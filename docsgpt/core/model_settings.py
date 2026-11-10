@@ -21,6 +21,7 @@ class ModelProvider(str, Enum):
     GOOGLE = "google"
     DOCSGPT = "docsgpt"
     NOVITA = "novita"
+    NVIDIA = "nvidia"
     # Not an LLM provider: the catalog of OCR models (``kind: ocr``), which
     # are priced like any model and never dispatched through ``LLMCreator``.
     OCR = "ocr"
