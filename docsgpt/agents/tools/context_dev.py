@@ -12,10 +12,23 @@ class ContextDevSearchTool(Tool):
     """
 
     def __init__(self, config: dict) -> None:
+        """Initialize without network access or requiring a configured key.
+
+        Args:
+            config: Native connection configuration containing the secret token.
+        """
         self.token = config.get("token", "")
 
-    def execute_action(self, action_name: str, **kwargs) -> dict:
-        """Run the advertised search action using this connection's API key."""
+    def execute_action(self, action_name: str, **kwargs: object) -> dict:
+        """Run the advertised search action using this connection's API key.
+
+        Args:
+            action_name: The native action name, context_web_search.
+            **kwargs: Search arguments; query must contain 1–500 characters.
+
+        Returns:
+            HTTP-style status and labelled search results, or a fixed error message.
+        """
         if action_name != "context_web_search":
             return {"status_code": 400, "message": "Unknown Context.dev action."}
         query = kwargs.get("query")
@@ -33,7 +46,8 @@ class ContextDevSearchTool(Tool):
             )
         except requests.Timeout:
             return {"status_code": 504, "message": "Context.dev search timed out."}
-        except requests.RequestException:
+        except (requests.RequestException, UnicodeError):
+            # The executor records exceptions; transport validation can include credentials.
             return {"status_code": 502, "message": "Could not reach Context.dev search."}
         if response.status_code != 200:
             status = response.status_code if response.status_code >= 400 else 502
@@ -90,11 +104,19 @@ class ContextDevSearchTool(Tool):
 
     @staticmethod
     def _invalid_response() -> dict:
-        """Return an error without exposing transport or provider validation data."""
+        """Return an error without exposing transport or provider validation data.
+
+        Returns:
+            A fixed failure message with status code 502.
+        """
         return {"status_code": 502, "message": "Context.dev returned an incomplete or invalid search response."}
 
     def get_actions_metadata(self) -> list:
-        """Describe the read-only action for native agent tool discovery."""
+        """Describe the read-only action for native agent tool discovery.
+
+        Returns:
+            One search action schema with its required query parameter.
+        """
         return [
             {
                 "name": "context_web_search",
@@ -118,7 +140,11 @@ class ContextDevSearchTool(Tool):
         ]
 
     def get_config_requirements(self) -> dict:
-        """Use the native per-connection secret credential field."""
+        """Use the native per-connection secret credential field.
+
+        Returns:
+            The required secret token field for the connection's API key.
+        """
         return {
             "token": {
                 "type": "string",
