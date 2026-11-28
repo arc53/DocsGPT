@@ -3585,6 +3585,7 @@
       "descriptions": {
         "brave": "Recherchez sur le web et dans les images avec l’API Brave Search.",
         "confluence": "Synchronisez les espaces et pages Confluence dans Connaissances.",
+        "context_dev": "Recherchez sur le Web avec des Highlights de Context.dev pertinents pour votre requête.",
         "custom_mcp": "Connectez n’importe quel serveur Model Context Protocol distant.",
         "custom_openapi": "Importez une spécification OpenAPI et appelez ses points de terminaison comme des outils.",
         "github": "Synchronisez des dépôts dans Connaissances et laissez les agents lire le code, les tickets et les pull requests.",

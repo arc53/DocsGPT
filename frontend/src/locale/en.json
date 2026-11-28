@@ -3477,6 +3477,7 @@
       "descriptions": {
         "brave": "Search the web and images with the Brave Search API.",
         "confluence": "Sync Confluence spaces and pages into Knowledge.",
+        "context_dev": "Search the web with query-relevant Highlights from Context.dev.",
         "custom_mcp": "Connect any remote Model Context Protocol server.",
         "custom_openapi": "Import an OpenAPI spec and call its endpoints as tools.",
         "github": "Sync repositories into Knowledge and let agents read code, issues and pull requests.",

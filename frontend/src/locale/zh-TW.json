@@ -3429,6 +3429,7 @@
       "descriptions": {
         "brave": "使用 Brave Search API 搜尋網頁和圖片。",
         "confluence": "將 Confluence 空間和頁面同步到知識庫。",
+        "context_dev": "使用 Context.dev 與查詢相關的 Highlights 搜尋網頁。",
         "custom_mcp": "連接任何遠端 Model Context Protocol 伺服器。",
         "custom_openapi": "匯入 OpenAPI 規格，並將其端點作為工具呼叫。",
         "github": "將儲存庫同步到知識庫，並讓代理讀取程式碼、Issue 和提取要求。",

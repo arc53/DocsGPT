@@ -3456,6 +3456,7 @@
       "descriptions": {
         "brave": "Web und Bilder mit der Brave Search API durchsuchen.",
         "confluence": "Confluence-Bereiche und -Seiten ins Wissen synchronisieren.",
+        "context_dev": "Durchsuche das Web mit anfragerelevanten Highlights von Context.dev.",
         "custom_mcp": "Einen beliebigen Remote-Server für das Model Context Protocol verbinden.",
         "custom_openapi": "Eine OpenAPI-Spezifikation importieren und ihre Endpunkte als Werkzeuge aufrufen.",
         "github": "Repositorys in Wissen synchronisieren und Agenten Code, Issues und Pull Requests lesen lassen.",

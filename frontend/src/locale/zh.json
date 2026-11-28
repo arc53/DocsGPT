@@ -3428,6 +3428,7 @@
       "descriptions": {
         "brave": "使用 Brave Search API 搜索网页和图片。",
         "confluence": "将 Confluence 空间和页面同步到知识库。",
+        "context_dev": "使用 Context.dev 与查询相关的 Highlights 搜索网页。",
         "custom_mcp": "连接任意远程 Model Context Protocol 服务器。",
         "custom_openapi": "导入 OpenAPI 规范，并将其端点作为工具调用。",
         "github": "将仓库同步到知识库，并让智能体读取代码、Issue 和拉取请求。",
