@@ -90,3 +90,144 @@ class TestToolCallDecisions:
                 with pytest.raises(IntegrityError):
                     with pg_conn.begin_nested():
                         _insert_attempt(pg_conn, f"bad-{index}", **decision)
+
+
+def _workflow_run(conn, status: str = "running") -> str:
+    workflow_id = conn.execute(
+        text("INSERT INTO workflows (user_id, name) VALUES ('alice', 'wf') RETURNING id")
+    ).scalar()
+    return str(
+        conn.execute(
+            text(
+                "INSERT INTO workflow_runs (workflow_id, user_id, status) "
+                "VALUES (:w, 'alice', :s) RETURNING id"
+            ),
+            {"w": workflow_id, "s": status},
+        ).scalar()
+    )
+
+
+class TestWaitingRuns:
+    """A run may wait for a person, with the checkpoint a resume reads."""
+
+    def test_round_trip_allows_waiting_then_ends_waiting_runs_as_failed(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            migration.upgrade()
+            assert "checkpoint" in _columns(pg_conn, "workflow_runs")
+            run_id = _workflow_run(pg_conn, "waiting")
+            pg_conn.execute(
+                text("UPDATE workflow_runs SET checkpoint = CAST(:c AS jsonb) WHERE id = CAST(:id AS uuid)"),
+                {"c": '{"node_id": "ask"}', "id": run_id},
+            )
+            with pytest.raises(IntegrityError):
+                with pg_conn.begin_nested():
+                    _workflow_run(pg_conn, "paused")
+
+            migration.downgrade()
+            migration.downgrade()
+            assert "checkpoint" not in _columns(pg_conn, "workflow_runs")
+            row = pg_conn.execute(
+                text("SELECT status, ended_at FROM workflow_runs WHERE id = CAST(:id AS uuid)"), {"id": run_id}
+            ).fetchone()
+            assert row[0] == "failed" and row[1] is not None
+            with pytest.raises(IntegrityError):
+                with pg_conn.begin_nested():
+                    _workflow_run(pg_conn, "waiting")
+
+            migration.upgrade()
+            assert "checkpoint" in _columns(pg_conn, "workflow_runs")
+
+
+def _team(conn) -> str:
+    return str(
+        conn.execute(
+            text("INSERT INTO teams (name, slug, owner_id) VALUES ('T', 't-0069', 'olga') RETURNING id")
+        ).scalar()
+    )
+
+
+def _insert_request(conn, **overrides) -> str:
+    values = {
+        "team_id": None,
+        "owner_id": "alice",
+        "kind": "tool",
+        "status": "open",
+        "title": "Approve refund",
+        "asked_user_ids": ["alice"],
+        "deadline": "2026-12-02T10:00:00Z",
+        "created_at": _AT,
+        **overrides,
+    }
+    columns = ", ".join(values)
+    params = ", ".join(
+        f"CAST(:{k} AS uuid)" if k in ("team_id", "workflow_run_id") else f":{k}" for k in values
+    )
+    return str(
+        conn.execute(text(f"INSERT INTO person_requests ({columns}) VALUES ({params}) RETURNING id"), values).scalar()
+    )
+
+
+class TestPersonRequests:
+    """The requests a run puts to people."""
+
+    def test_round_trip_creates_then_drops_the_table(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            migration.upgrade()
+            team_id = _team(pg_conn)
+            run_id = _workflow_run(pg_conn)
+            _insert_request(pg_conn)
+            _insert_request(
+                pg_conn, team_id=team_id, owner_id=f"__team__{team_id}", kind="step",
+                workflow_run_id=run_id, node_id="ask", asked_user_ids=["olga", "bob"],
+            )
+            _insert_request(
+                pg_conn, status="answered", answer="approve", answered_by="alice", answered_at=_AT,
+                comment="ok", field_values='{"amount": 5}', closed_at=_AT,
+            )
+            _insert_request(pg_conn, status="expired", closed_at=_AT)
+
+            migration.downgrade()
+            migration.downgrade()
+            assert not _columns(pg_conn, "person_requests")
+            migration.upgrade()
+            assert "asked_user_ids" in _columns(pg_conn, "person_requests")
+
+    def test_checks_refuse_rows_that_do_not_add_up(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            team_id = _team(pg_conn)
+            refused = [
+                {"kind": "question"},
+                {"status": "pending"},
+                {"trigger": "cron"},
+                # A team's request is owned by its principal; a Personal one by a person.
+                {"team_id": team_id, "owner_id": "alice"},
+                {"owner_id": f"__team__{team_id}"},
+                # A step names its run and node.
+                {"kind": "step"},
+                {"asked_user_ids": []},
+                {"deadline": "2026-11-29T09:00:00Z"},
+                # Answered means a whole answer, and a closing time.
+                {"status": "answered", "closed_at": _AT},
+                {"status": "answered", "answer": "approve", "answered_by": "alice", "answered_at": _AT},
+                {"comment": "too early"},
+                {"status": "expired"},
+                {"closed_at": _AT},
+            ]
+            for overrides in refused:
+                with pytest.raises(IntegrityError):
+                    with pg_conn.begin_nested():
+                        _insert_request(pg_conn, **overrides)
+
+    def test_a_run_has_at_most_one_open_request(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            run_id = _workflow_run(pg_conn, "waiting")
+            step = {"kind": "step", "workflow_run_id": run_id, "node_id": "ask"}
+            _insert_request(pg_conn, **step, status="expired", closed_at=_AT)
+            _insert_request(pg_conn, **step)
+            with pytest.raises(IntegrityError):
+                with pg_conn.begin_nested():
+                    _insert_request(pg_conn, **step)

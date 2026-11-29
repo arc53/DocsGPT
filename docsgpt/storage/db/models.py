@@ -1459,6 +1459,99 @@ workflow_runs_table = Table(
     Column("legacy_mongo_id", Text),
     # The step a running run is on (0053); kept after the run ends.
     Column("progress", JSONB),
+    # What a ``waiting`` run resumes from (0069); NULL for every other run. Its
+    # keys: ``docsgpt.agents.workflows.schemas.RunCheckpoint``.
+    Column("checkpoint", JSONB),
+)
+
+
+# --- Person requests (migration 0069) -----------------------------------------
+# One row per question a run puts to people: a workflow's Ask a Person step
+# (``step``) or a tool call waiting for approval with nobody in the chat
+# (``tool``). The CHECKs (kind, status, trigger, workspace, a whole answer,
+# ``closed_at`` exactly when not open) live in the migration.
+person_requests_table = Table(
+    "person_requests",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    # The workspace, as on the item it comes from: NULL is Personal.
+    Column("team_id", UUID(as_uuid=True), ForeignKey("teams.id", ondelete="CASCADE")),
+    # The Personal owner, or the team's principal.
+    Column("owner_id", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default="open"),
+    Column("workflow_run_id", UUID(as_uuid=True), ForeignKey("workflow_runs.id", ondelete="CASCADE")),
+    Column("node_id", Text),
+    Column("conversation_id", UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE")),
+    Column("agent_id", UUID(as_uuid=True), ForeignKey("agents.id", ondelete="SET NULL")),
+    # The person who started the run (a schedule's: who set it); NULL for outside access.
+    Column("starter_id", Text),
+    # ``app``, ``schedule``, ``webhook`` or ``api`` (an agent key, the widget, a public link).
+    Column("trigger", Text, nullable=False, server_default="app"),
+    Column("title", Text, nullable=False),
+    # Rendered once, when the request is made.
+    Column("message", Text, nullable=False, server_default=""),
+    Column("answers", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("fields", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("details", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    # The rule as applied (``mode``, ``role``, ``people``), re-checked at answer time.
+    Column("ask", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("asked_user_ids", ARRAY(Text), nullable=False),
+    Column("deadline", DateTime(timezone=True), nullable=False),
+    # The answer's handle (``answers[].sourceHandle``).
+    Column("answer", Text),
+    Column("answered_by", Text),
+    Column("answered_at", DateTime(timezone=True)),
+    Column("comment", Text),
+    Column("field_values", JSONB),
+    Column("closed_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+Index("person_requests_asked_gin", person_requests_table.c.asked_user_ids, postgresql_using="gin")
+Index(
+    "person_requests_open_deadline_idx",
+    person_requests_table.c.deadline,
+    postgresql_where=person_requests_table.c.status == "open",
+)
+Index(
+    "person_requests_open_run_uidx",
+    person_requests_table.c.workflow_run_id,
+    unique=True,
+    postgresql_where=text("status = 'open' AND workflow_run_id IS NOT NULL"),
+)
+Index(
+    "person_requests_run_idx",
+    person_requests_table.c.workflow_run_id,
+    person_requests_table.c.created_at,
+    postgresql_where=person_requests_table.c.workflow_run_id.isnot(None),
+)
+Index(
+    "person_requests_conversation_idx",
+    person_requests_table.c.conversation_id,
+    person_requests_table.c.created_at,
+    postgresql_where=person_requests_table.c.conversation_id.isnot(None),
+)
+Index(
+    "person_requests_starter_idx",
+    person_requests_table.c.starter_id,
+    person_requests_table.c.created_at.desc(),
+    postgresql_where=person_requests_table.c.starter_id.isnot(None),
+)
+Index(
+    "person_requests_closed_idx",
+    person_requests_table.c.closed_at.desc(),
+    postgresql_where=person_requests_table.c.closed_at.isnot(None),
+)
+Index(
+    "person_requests_team_idx",
+    person_requests_table.c.team_id,
+    postgresql_where=person_requests_table.c.team_id.isnot(None),
+)
+Index(
+    "person_requests_agent_idx",
+    person_requests_table.c.agent_id,
+    postgresql_where=person_requests_table.c.agent_id.isnot(None),
 )
 
 

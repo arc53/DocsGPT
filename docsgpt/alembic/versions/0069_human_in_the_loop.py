@@ -12,6 +12,20 @@ downgrade helper, applied in order (and undone in reverse).
   all set or all NULL, and ``decided_by`` set exactly for a person. A call
   nobody was asked about carries no decision; rows written before this keep
   none. Metadata-only columns, no backfill.
+* **Waiting runs.** ``workflow_runs.status`` may be ``waiting``: the run
+  stopped at an Ask a Person step until a person answers. ``checkpoint``
+  (jsonb) holds what a resume rebuilds the run from (state, the node it
+  stopped at, the step count, the payer, the trigger); NULL for every other
+  run. Downgrade ends waiting runs as ``failed`` first.
+* **Person requests.** ``person_requests``: one row per question a run puts
+  to people. The workspace is ``team_id`` (NULL for Personal) and
+  ``owner_id`` (the Personal owner, or the team's principal), as on the
+  items it comes from; ``asked_user_ids`` lists the people who may answer
+  (GIN-indexed for "open requests that ask me"). ``kind`` is ``step`` (a
+  workflow step) or ``tool`` (a tool call waiting for approval); ``status``
+  is ``open``, ``answered``, ``expired`` or ``cancelled``; the answer
+  columns are set exactly when it was answered, ``closed_at`` exactly when
+  it is no longer open. At most one open request per run.
 
 Idempotent both ways; downgrade drops what each section added.
 
@@ -81,14 +95,143 @@ def _downgrade_tool_call_decisions() -> None:
     )
 
 
+# --- Waiting runs ---------------------------------------------------------------
+
+
+def _upgrade_waiting_runs() -> None:
+    """Allow ``waiting`` on ``workflow_runs`` and add the ``checkpoint`` a resume reads."""
+    op.execute("ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS checkpoint jsonb")
+    _add_constraint(
+        "workflow_runs",
+        "workflow_runs_status_chk",
+        "CHECK (status IN ('pending', 'running', 'waiting', 'completed', 'failed'))",
+    )
+
+
+def _downgrade_waiting_runs() -> None:
+    """End waiting runs as failed, restore the old status check, drop ``checkpoint``."""
+    op.execute(
+        """
+        UPDATE workflow_runs
+        SET status = 'failed', ended_at = COALESCE(ended_at, now())
+        WHERE status = 'waiting'
+        """
+    )
+    _add_constraint(
+        "workflow_runs",
+        "workflow_runs_status_chk",
+        "CHECK (status IN ('pending', 'running', 'completed', 'failed'))",
+    )
+    op.execute("ALTER TABLE workflow_runs DROP COLUMN IF EXISTS checkpoint")
+
+
+# --- Person requests ------------------------------------------------------------
+
+
+def _upgrade_person_requests() -> None:
+    """Create ``person_requests`` with its checks and the indexes its reads use."""
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS person_requests (
+            id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            team_id          uuid REFERENCES teams(id) ON DELETE CASCADE,
+            owner_id         text NOT NULL,
+            kind             text NOT NULL,
+            status           text NOT NULL DEFAULT 'open',
+            workflow_run_id  uuid REFERENCES workflow_runs(id) ON DELETE CASCADE,
+            node_id          text,
+            conversation_id  uuid REFERENCES conversations(id) ON DELETE CASCADE,
+            agent_id         uuid REFERENCES agents(id) ON DELETE SET NULL,
+            starter_id       text,
+            trigger          text NOT NULL DEFAULT 'app',
+            title            text NOT NULL,
+            message          text NOT NULL DEFAULT '',
+            answers          jsonb NOT NULL DEFAULT '[]'::jsonb,
+            fields           jsonb NOT NULL DEFAULT '[]'::jsonb,
+            details          jsonb NOT NULL DEFAULT '{}'::jsonb,
+            ask              jsonb NOT NULL DEFAULT '{}'::jsonb,
+            asked_user_ids   text[] NOT NULL,
+            deadline         timestamptz NOT NULL,
+            answer           text,
+            answered_by      text,
+            answered_at      timestamptz,
+            comment          text,
+            field_values     jsonb,
+            closed_at        timestamptz,
+            created_at       timestamptz NOT NULL DEFAULT now()
+        )
+        """
+    )
+    checks = {
+        "person_requests_kind_chk": "CHECK (kind IN ('step', 'tool'))",
+        "person_requests_status_chk": "CHECK (status IN ('open', 'answered', 'expired', 'cancelled'))",
+        "person_requests_trigger_chk": "CHECK (trigger IN ('app', 'schedule', 'webhook', 'api'))",
+        # Personal: a person owns it and there is no team; a team: its principal owns it.
+        "person_requests_workspace_chk": """
+            CHECK (
+                (team_id IS NULL AND left(owner_id, 8) <> '__team__')
+                OR (team_id IS NOT NULL AND owner_id = '__team__' || team_id::text)
+            )
+        """,
+        # A workflow step names its run and node.
+        "person_requests_step_chk": """
+            CHECK (kind <> 'step' OR (workflow_run_id IS NOT NULL AND node_id IS NOT NULL))
+        """,
+        "person_requests_asked_chk": "CHECK (cardinality(asked_user_ids) > 0)",
+        "person_requests_deadline_chk": "CHECK (deadline > created_at)",
+        # The answer is whole exactly when answered; comment and values only with an answer.
+        "person_requests_answer_chk": """
+            CHECK (
+                (status = 'answered') = (answer IS NOT NULL AND answered_by IS NOT NULL AND answered_at IS NOT NULL)
+                AND (status = 'answered' OR (comment IS NULL AND field_values IS NULL))
+            )
+        """,
+        "person_requests_closed_chk": "CHECK ((status = 'open') = (closed_at IS NULL))",
+    }
+    for name, definition in checks.items():
+        _add_constraint("person_requests", name, definition)
+    for statement in (
+        # Open (and past) requests that ask a person: ``asked_user_ids @> ARRAY[:user]``.
+        "CREATE INDEX IF NOT EXISTS person_requests_asked_gin ON person_requests USING gin (asked_user_ids)",
+        # The expiry sweep.
+        "CREATE INDEX IF NOT EXISTS person_requests_open_deadline_idx ON person_requests (deadline) "
+        "WHERE status = 'open'",
+        # A run waits on one request at a time.
+        "CREATE UNIQUE INDEX IF NOT EXISTS person_requests_open_run_uidx ON person_requests (workflow_run_id) "
+        "WHERE status = 'open' AND workflow_run_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS person_requests_run_idx ON person_requests (workflow_run_id, created_at) "
+        "WHERE workflow_run_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS person_requests_conversation_idx ON person_requests (conversation_id, created_at) "
+        "WHERE conversation_id IS NOT NULL",
+        # What a person asked: History and "Waiting for".
+        "CREATE INDEX IF NOT EXISTS person_requests_starter_idx ON person_requests (starter_id, created_at DESC) "
+        "WHERE starter_id IS NOT NULL",
+        # History by time, and the cascades from teams and agents.
+        "CREATE INDEX IF NOT EXISTS person_requests_closed_idx ON person_requests (closed_at DESC) "
+        "WHERE closed_at IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS person_requests_team_idx ON person_requests (team_id) WHERE team_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS person_requests_agent_idx ON person_requests (agent_id) WHERE agent_id IS NOT NULL",
+    ):
+        op.execute(statement)
+
+
+def _downgrade_person_requests() -> None:
+    """Drop ``person_requests`` (its checks and indexes go with it)."""
+    op.execute("DROP TABLE IF EXISTS person_requests")
+
+
 # --- Apply ---------------------------------------------------------------------
 
 
 def upgrade() -> None:
     """Apply every section, in order."""
     _upgrade_tool_call_decisions()
+    _upgrade_waiting_runs()
+    _upgrade_person_requests()
 
 
 def downgrade() -> None:
     """Undo every section, in reverse order."""
+    _downgrade_person_requests()
+    _downgrade_waiting_runs()
     _downgrade_tool_call_decisions()
