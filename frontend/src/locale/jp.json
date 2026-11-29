@@ -1840,6 +1840,7 @@
         "notConnected": "未接続"
       },
       "tellAdmins": "管理者に知らせる",
+      "tellAdminsFailed": "管理者に知らせられませんでした。もう一度お試しください。",
       "title": "{{name}} · {{action}}",
       "undo": "元に戻す",
       "waitingForOthers": "この回答の他のリクエストがすべて決定されると送信されます。"

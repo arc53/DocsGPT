@@ -1871,6 +1871,7 @@
         "notConnected": "Not connected"
       },
       "tellAdmins": "Tell the Admins",
+      "tellAdminsFailed": "Couldn’t tell the Admins. Try again.",
       "title": "{{name}} · {{action}}",
       "undo": "Undo",
       "waitingForOthers": "Sent once the other requests in this answer are decided."

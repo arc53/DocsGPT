@@ -1897,6 +1897,7 @@
         "notConnected": "Non connecté"
       },
       "tellAdmins": "Prévenir les administrateurs",
+      "tellAdminsFailed": "Impossible de prévenir les administrateurs. Réessayez.",
       "title": "{{name}} · {{action}}",
       "undo": "Annuler",
       "waitingForOthers": "Envoyé une fois les autres demandes de cette réponse décidées."

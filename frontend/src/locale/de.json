@@ -1850,6 +1850,7 @@
         "notConnected": "Nicht verbunden"
       },
       "tellAdmins": "Admins informieren",
+      "tellAdminsFailed": "Die Admins konnten nicht informiert werden. Versuch es noch einmal.",
       "title": "{{name}} · {{action}}",
       "undo": "Rückgängig",
       "waitingForOthers": "Wird gesendet, sobald über die anderen Anfragen dieser Antwort entschieden ist."

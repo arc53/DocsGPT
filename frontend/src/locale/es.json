@@ -1897,6 +1897,7 @@
         "notConnected": "No conectado"
       },
       "tellAdmins": "Avisar a los administradores",
+      "tellAdminsFailed": "No se pudo avisar a los administradores. Inténtalo de nuevo.",
       "title": "{{name}} · {{action}}",
       "undo": "Deshacer",
       "waitingForOthers": "Se enviará cuando se decidan las demás solicitudes de esta respuesta."

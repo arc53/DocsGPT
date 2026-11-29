@@ -1840,6 +1840,7 @@
         "notConnected": "未連線"
       },
       "tellAdmins": "通知管理員",
+      "tellAdminsFailed": "無法通知管理員，請重試。",
       "title": "{{name}} · {{action}}",
       "undo": "復原",
       "waitingForOthers": "此回答中的其他請求都決定後才會送出。"

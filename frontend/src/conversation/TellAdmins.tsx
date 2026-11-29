@@ -32,6 +32,7 @@ export default function TellAdmins({
   const token = useSelector(selectToken);
   const [toldAt, setToldAt] = useState<string | null>(savedToldAt ?? null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   // A tell made here outranks the mount's read, should that answer later.
   const toldHere = useRef(false);
 
@@ -51,22 +52,29 @@ export default function TellAdmins({
 
   const tell = async () => {
     setBusy(true);
+    setFailed(false);
+    let told = false;
     try {
       const response = await connectorsService.tellAdmins(connectionId, token);
       if (response?.success && response.told_at) {
         toldHere.current = true;
+        told = true;
         setToldAt(response.told_at);
       }
     } catch {
-      // The link stays, to try again.
+      // Said below; the link stays, to try again.
     } finally {
       setBusy(false);
+      if (!told) setFailed(true);
     }
   };
 
   if (toldAt) {
     return (
-      <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">
+      <span
+        role="status"
+        className="text-muted-foreground inline-flex items-center gap-1.5 text-xs"
+      >
         <Check aria-hidden className="size-3.5" />
         {t('conversation.toolApproval.adminsTold', {
           time: formatRunTime(toldAt),
@@ -76,14 +84,21 @@ export default function TellAdmins({
     );
   }
   return (
-    <Button
-      type="button"
-      variant="link"
-      size="xs"
-      disabled={busy}
-      onClick={() => void tell()}
-    >
-      {t('conversation.toolApproval.tellAdmins')}
-    </Button>
+    <>
+      <Button
+        type="button"
+        variant="link"
+        size="xs"
+        disabled={busy}
+        onClick={() => void tell()}
+      >
+        {t('conversation.toolApproval.tellAdmins')}
+      </Button>
+      {failed && (
+        <p role="alert" className="text-destructive basis-full text-xs">
+          {t('conversation.toolApproval.tellAdminsFailed')}
+        </p>
+      )}
+    </>
   );
 }

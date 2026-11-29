@@ -1840,6 +1840,7 @@
         "notConnected": "未连接"
       },
       "tellAdmins": "通知管理员",
+      "tellAdminsFailed": "无法通知管理员，请重试。",
       "title": "{{name}} · {{action}}",
       "undo": "撤销",
       "waitingForOthers": "此回答中的其他请求都决定后才会发送。"
