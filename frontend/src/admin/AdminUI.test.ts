@@ -16,6 +16,13 @@ describe('eventLabel', () => {
     expect(eventLabel('source_defaults_set')).toBe('Source defaults changed');
   });
 
+  it('names the person request events', () => {
+    expect(eventLabel('request.created')).toBe('Request made');
+    expect(eventLabel('request.answered')).toBe('Request answered');
+    expect(eventLabel('request.expired')).toBe('Request expired');
+    expect(eventLabel('request.cancelled')).toBe('Request cancelled');
+  });
+
   it('names the tool approval events', () => {
     expect(eventLabel('tool_call.approved')).toBe('Tool call approved');
     expect(eventLabel('tool_call.denied')).toBe('Tool call denied');
