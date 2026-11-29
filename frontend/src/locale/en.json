@@ -1356,9 +1356,11 @@
         "monitor_expired": "Monitor expired",
         "monitor_paused": "Monitor paused",
         "payer_left": "Paused until someone takes over",
+        "question": "A question for you",
         "schedule": "Scheduled task finished",
         "schedule_failed": "Scheduled task failed",
         "schedule_paused": "Scheduled task paused",
+        "tool_approval": "Tool approval needed",
         "trigger": "Webhook received"
       }
     },

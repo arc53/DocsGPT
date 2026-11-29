@@ -1333,9 +1333,11 @@
         "monitor_expired": "モニターの期限が切れました",
         "monitor_paused": "モニターが一時停止されました",
         "payer_left": "誰かが引き継ぐまで一時停止中",
+        "question": "あなたへの質問があります",
         "schedule": "予定したタスクが完了しました",
         "schedule_failed": "予定したタスクが失敗しました",
         "schedule_paused": "予定したタスクが一時停止されました",
+        "tool_approval": "ツールの承認が必要です",
         "trigger": "Webhook を受信しました"
       }
     },

@@ -52,6 +52,7 @@ from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.events.publisher import publish_user_event
+from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
 from docsgpt.streaming.message_journal import (
     BatchedJournalWriter,
@@ -1802,59 +1803,22 @@ class BaseAnswerResource:
                         prior_turn={"response": response_full, "thought": thought, "segments": segments.items},
                     )
 
-                    # Notify the user out-of-band so they can navigate back and
-                    # resolve the pause. Only ``awaiting_approval`` pauses need a
-                    # human; ``requires_client_execution`` pauses are resolved by
-                    # the client, so notifying for those is non-actionable noise.
-                    # Also gated on ``state_saved``: a missing pending_tool_state
-                    # row would 404 the resume endpoint.
-                    user_id_for_event = (
-                        decoded_token.get("sub") if decoded_token else None
-                    )
-                    approval_calls = [
-                        tc
-                        for tc in (
-                            continuation.get("pending_tool_calls", [])
-                            if continuation
-                            else []
-                        )
-                        if isinstance(tc, dict)
-                        and tc.get("pause_type") == "awaiting_approval"
-                    ]
-                    if (
-                        state_saved
-                        and user_id_for_event
-                        and conversation_id
-                        and approval_calls
-                    ):
-                        # Trim each pending tool call to its identifying metadata
-                        # so a multi-MB argument can't blow out the per-event
-                        # payload cap. Full args come from pending_tool_state.
-                        pending_summaries = [
-                            {
-                                k: tc.get(k)
-                                for k in (
-                                    "call_id",
-                                    "tool_name",
-                                    "action_name",
-                                    "name",
-                                )
-                                if tc.get(k) is not None
-                            }
-                            for tc in approval_calls
-                        ]
-                        publish_user_event(
-                            user_id_for_event,
-                            "tool.approval.required",
-                            {
-                                "conversation_id": str(conversation_id),
-                                "message_id": reserved_message_id,
-                                "pending_tool_calls": pending_summaries,
-                            },
-                            scope={
-                                "kind": "conversation",
-                                "id": str(conversation_id),
-                            },
+                    # Tell the person the turn waits on (an approval or the
+                    # assistant's questions): the approval event, then a toast
+                    # or a push and the unread mark unless they watch the chat.
+                    # A ``requires_client_execution`` pause is the client's to
+                    # resolve, so nobody is told. Gated on ``state_saved``: a
+                    # missing pending_tool_state row would 404 the resume.
+                    if state_saved:
+                        notify_paused_turn(
+                            user_id=decoded_token.get("sub") if decoded_token else None,
+                            conversation_id=str(conversation_id),
+                            message_id=reserved_message_id,
+                            pending_tool_calls=continuation.get("pending_tool_calls") or [],
+                            # An API-key or widget client answers its own questions.
+                            outside_caller=getattr(
+                                getattr(agent, "tool_executor", None), "external_caller", False
+                            ) is True,
                         )
 
                 # Continuation state (and any first-turn conversation row) is

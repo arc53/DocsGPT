@@ -63,7 +63,9 @@ def notify_user(
             ``monitor_paused``, ``monitor_expired``, ``trigger``, ``approval``),
             ``schedule`` for a scheduled run's answer, ``schedule_paused`` /
             ``schedule_failed`` for a recurring schedule that paused itself or
-            started failing, ``docs_gaps`` for the weekly docs-gap digest, or
+            started failing, ``docs_gaps`` for the weekly docs-gap digest,
+            ``tool_approval`` / ``question`` for a chat turn paused for the
+            user (``notifications.paused_turn``), or
             any other short word; the app shows a generic label for kinds it
             does not know.
         title: One short line.

@@ -1366,9 +1366,11 @@
         "monitor_expired": "Moniteur expiré",
         "monitor_paused": "Moniteur en pause",
         "payer_left": "En pause jusqu’à ce que quelqu’un le reprenne",
+        "question": "Une question pour vous",
         "schedule": "Tâche planifiée terminée",
         "schedule_failed": "Échec de la tâche planifiée",
         "schedule_paused": "Tâche planifiée en pause",
+        "tool_approval": "Approbation d’outil requise",
         "trigger": "Webhook reçu"
       }
     },

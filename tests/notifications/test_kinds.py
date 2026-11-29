@@ -25,6 +25,8 @@ class TestHeading:
             ("schedule_paused", "Scheduled task paused"),
             ("schedule_failed", "Scheduled task failed"),
             ("docs_gaps", "Weekly docs-gap summary"),
+            ("tool_approval", "Tool approval needed"),
+            ("question", "A question for you"),
         ],
     )
     def test_known_kinds(self, kind, heading):
@@ -38,6 +40,11 @@ class TestHeading:
         from docsgpt.background.wake import WAKE_SOURCES
 
         assert set(WAKE_SOURCES) <= set(kinds.KIND_HEADINGS)
+
+    def test_a_paused_turns_kinds_are_known(self):
+        from docsgpt.notifications.paused_turn import QUESTION, TOOL_APPROVAL
+
+        assert {TOOL_APPROVAL, QUESTION} <= set(kinds.KIND_HEADINGS)
 
 
 class TestPlainPreview:

@@ -29,7 +29,9 @@ export const WAKE_SOURCES = [
  * body) and `docs_gaps` (an agent's weekly docs-gap digest: the agent's name
  * as the title, the top gaps as the body) and `payer_left` (a team's admins:
  * a member who left or lost the role pays for schedules or outside access
- * that are now paused). Others read generically. Mirrors
+ * that are now paused), `tool_approval` and `question` (a chat turn that
+ * paused for the user: a tool call to approve, or the assistant's
+ * questions). Others read generically. Mirrors
  * `docsgpt/notifications/kinds.py`.
  */
 export const NOTIFICATION_KINDS = [
@@ -39,7 +41,16 @@ export const NOTIFICATION_KINDS = [
   'schedule_failed',
   'docs_gaps',
   'payer_left',
+  'tool_approval',
+  'question',
 ] as const;
+
+/**
+ * Kinds another toast draws from its own event: a tool approval's
+ * `tool.approval.required` (`ToolApprovalToast`). Their `notification.created`
+ * twin only marks the chat unread and shows a system notification.
+ */
+export const KINDS_WITH_OWN_TOAST: readonly string[] = ['tool_approval'];
 
 const isIn = (list: readonly string[], value: unknown): value is string =>
   typeof value === 'string' && list.includes(value);
