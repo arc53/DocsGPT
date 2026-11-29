@@ -793,6 +793,41 @@ def reap_stale_workflow_runs(self):
     return {"reaped": reaped}
 
 
+@celery.task(
+    bind=True,
+    acks_late=True,
+    # Not retried: a resumed run has side effects, and the request it reads is settled only once.
+    autoretry_for=(),
+    max_retries=0,
+)
+def resume_workflow_run(self, run_id: str, request_id: str):
+    """Carry a ``waiting`` workflow run on once the request it waits on is settled.
+
+    The one seam between the answer side, which enqueues it after an answer,
+    an expiry or a cancel commits, and the engine, which rebuilds the run from
+    its row (``workflow_runs.checkpoint``) and walks on. The request row picks
+    the way out: ``answered`` follows the answer's handle, ``expired`` follows
+    ``no_answer`` (or ends the run when that is not connected), ``cancelled``
+    ends the run. Runs on the default queue, as a scheduled run does.
+
+    Args:
+        run_id: The waiting run.
+        request_id: The settled ``person_requests`` row it waited on.
+
+    Returns:
+        dict: What the resume did.
+    """
+    # The engine side provides ``resume_run``; until it is built, the task only logs.
+    try:
+        from docsgpt.person_requests.resume import resume_run
+    except ImportError:
+        logging.getLogger(__name__).warning(
+            "resume_workflow_run: no resume yet for run %s (request %s)", run_id, request_id
+        )
+        return {"resumed": False, "reason": "not_built"}
+    return resume_run(run_id, request_id)
+
+
 @celery.task(bind=True, acks_late=False)
 def sweep_background_jobs(self):
     """Mark background jobs whose process died ``lost`` and fail the ones past their deadline.
