@@ -188,9 +188,13 @@ export default function Now() {
   const reconnects = useSelector(selectActivityReconnects);
   const monitors = useSelector(selectMonitors);
   const summary = useActivitySummary();
-  // Stopwatches need every second; with nothing running, the overdue marks
-  // and "in 5 min" only need the minute.
-  const clock = useClock(true, snapshot?.running.length ? 1000 : 30_000);
+  // Stopwatches need every second; with nothing running (a run that waits
+  // for an answer shows none), the overdue marks and "in 5 min" only need
+  // the minute.
+  const clock = useClock(
+    true,
+    snapshot?.running.some((item) => !item.waiting_for) ? 1000 : 30_000,
+  );
   const listNames = (names: string[]) =>
     new Intl.ListFormat(intlLocale(i18n.language), {
       type: 'conjunction',
@@ -437,9 +441,12 @@ export default function Now() {
         ? Math.round(item.progress * 100)
         : null;
     // A workflow's bar says which step it is on; the meta line already
-    // counts the steps, so it has no percentage beside it.
-    const progress =
-      percent ?? workflowStep(item.workflow_progress)?.percent ?? null;
+    // counts the steps, so it has no percentage beside it. A run waiting
+    // for an answer has neither bar nor stopwatch: it may wait for days.
+    const waiting = Boolean(item.waiting_for);
+    const progress = waiting
+      ? null
+      : (percent ?? workflowStep(item.workflow_progress)?.percent ?? null);
     const tail =
       item.kind === 'job' && (item.status_message || item.output_tail);
     return (
@@ -476,9 +483,11 @@ export default function Now() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="text-muted-foreground hidden w-12 text-right text-xs tabular-nums sm:inline">
-            {formatElapsed(item.started_at, clock)}
-          </span>
+          {!waiting && (
+            <span className="text-muted-foreground hidden w-12 text-right text-xs tabular-nums sm:inline">
+              {formatElapsed(item.started_at, clock)}
+            </span>
+          )}
           {item.kind === 'job' ? (
             <Badge variant="neutral" className="hidden sm:inline-flex">
               {t('activity.now.background')}

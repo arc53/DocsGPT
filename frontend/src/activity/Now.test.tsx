@@ -688,6 +688,58 @@ describe('Now page', () => {
     expect(requests.get).toHaveBeenCalledWith('q7', 'tok');
   });
 
+  it('keeps no stopwatch or progress on a run that waits', async () => {
+    const now = Date.parse('2026-11-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    const interval = vi.spyOn(window, 'setInterval');
+    try {
+      await render({
+        ...SNAPSHOT,
+        running: [
+          {
+            kind: 'workflow' as const,
+            id: 'r8',
+            run_id: 'r8',
+            status: 'waiting',
+            title: 'Refund Desk',
+            agent_id: 'a1',
+            started_at: new Date(now - 95_000).toISOString(),
+            workflow_progress: {
+              done: 1,
+              total: 3,
+              current: { node_id: 'ask', title: 'Approve', type: 'ask_person' },
+            },
+            waiting_for: {
+              request_id: 'q8',
+              request_kind: 'step' as const,
+              title: 'Approve refund',
+              mode: 'starter' as const,
+              role: null,
+              asked: [],
+              count: 1,
+              deadline: REQUEST.deadline,
+              you_can_answer: false,
+            },
+          },
+        ],
+      });
+      const row = container.querySelector(
+        'li[data-kind="workflow"]',
+      ) as HTMLElement;
+      expect(row.textContent).not.toContain('1:35');
+      expect(row.querySelector('[role="progressbar"]')).toBeNull();
+      // Nothing under Running moves each second, so Now doesn't re-render
+      // every second.
+      expect(interval.mock.calls.some(([, every]) => every === 1000)).toBe(
+        false,
+      );
+    } finally {
+      interval.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('says on the Needs you card which item runs out first, of any kind', async () => {
     const sub = () =>
       Array.from(container.querySelectorAll('p')).find(
