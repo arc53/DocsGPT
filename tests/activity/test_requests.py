@@ -1,0 +1,293 @@
+"""Ask a Person requests in Activity: Now's Needs you and Running rows.
+
+The demo team: Dana owns Customer Support, Lena is an Admin, Julia an Editor,
+Vera a Viewer. Julia runs the team's Refund Desk workflow; its step asks Lena.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import text
+
+from docsgpt.activity import now as activity_now
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.teams import TeamsRepository
+from docsgpt.workspaces.context import Workspace
+from docsgpt.workspaces.principal import principal_id
+
+ANSWERS = [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}]
+
+
+@pytest.fixture(autouse=True)
+def _no_markers(monkeypatch):
+    monkeypatch.setattr(activity_now, "list_runs", lambda user_id: [])
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _emails(conn) -> None:
+    for user in ("dana", "lena", "julia", "vera"):
+        conn.execute(
+            text("INSERT INTO users (user_id, email) VALUES (:u, :e) ON CONFLICT (user_id) DO UPDATE SET email = :e"),
+            {"u": user, "e": f"{user}@meridian.test"},
+        )
+
+
+def _team(conn, name: str = "Customer Support", members=(("lena", "team_admin"), ("julia", "team_editor"),
+                                                         ("vera", "team_viewer"))) -> str:
+    team = TeamsRepository(conn).create(name, f"t-{uuid.uuid4().hex[:8]}", "dana")
+    tid = str(team["id"])
+    repo = TeamMembersRepository(conn)
+    for user, role in members:
+        repo.add_member(tid, user, role=role)
+    return tid
+
+
+def _set_role(conn, tid: str, user: str, role: str | None) -> None:
+    if role is None:
+        conn.execute(
+            text("DELETE FROM team_members WHERE team_id = CAST(:t AS uuid) AND user_id = :u"), {"t": tid, "u": user}
+        )
+    else:
+        conn.execute(
+            text("UPDATE team_members SET role = :r WHERE team_id = CAST(:t AS uuid) AND user_id = :u"),
+            {"t": tid, "u": user, "r": role},
+        )
+
+
+def _ws(tid: str, role: str = "editor") -> Workspace:
+    return Workspace(kind="team", team_id=tid, owner_id=principal_id(tid), role=role, outside_policy="admins")
+
+
+def _workflow(conn, owner: str, name: str = "Refund Desk flow", agent: str | None = "Refund Desk") -> tuple[str, str]:
+    workflow = str(
+        conn.execute(
+            text("INSERT INTO workflows (user_id, name) VALUES (:u, :n) RETURNING id"), {"u": owner, "n": name}
+        ).scalar()
+    )
+    agent_id = None
+    if agent:
+        agent_id = str(
+            conn.execute(
+                text(
+                    "INSERT INTO agents (user_id, name, status, workflow_id) "
+                    "VALUES (:u, :n, 'published', CAST(:w AS uuid)) RETURNING id"
+                ),
+                {"u": owner, "n": agent, "w": workflow},
+            ).scalar()
+        )
+    return workflow, agent_id
+
+
+def _run(conn, workflow: str, runner: str, status: str = "waiting", *, started_ago=timedelta(hours=1),
+         ended_ago=None, result=None, agent_id=None) -> str:
+    import json
+
+    inputs = {"agent_id": agent_id} if agent_id else None
+    return str(
+        conn.execute(
+            text(
+                "INSERT INTO workflow_runs (workflow_id, user_id, status, started_at, ended_at, result, inputs) "
+                "VALUES (CAST(:w AS uuid), :u, :s, :st, :en, CAST(:r AS jsonb), CAST(:i AS jsonb)) RETURNING id"
+            ),
+            {
+                "w": workflow, "u": runner, "s": status, "st": _now() - started_ago,
+                "en": (_now() - ended_ago) if ended_ago is not None else None,
+                "r": json.dumps(result) if result is not None else None,
+                "i": json.dumps(inputs) if inputs else None,
+            },
+        ).scalar()
+    )
+
+
+def _request(conn, *, team_id: str | None, run_id: str | None = None, kind: str = "step",
+             asked=("lena",), starter: str | None = "julia", ask=None, deadline_in=timedelta(days=3),
+             created_ago=timedelta(minutes=40), title: str = "Approve refund over €500", **kw) -> dict:
+    owner = principal_id(team_id) if team_id else (starter or "dana")
+    return PersonRequestsRepository(conn).create(
+        kind=kind, team_id=team_id, owner_id=owner, title=title, answers=ANSWERS, asked_user_ids=list(asked),
+        starter_id=starter, ask=ask or {"mode": "people", "people": list(asked), "configured_mode": "people"},
+        deadline=_now() + deadline_in, created_at=_now() - created_ago,
+        workflow_run_id=run_id, node_id="ask" if kind == "step" else None, **kw,
+    )
+
+
+def _requests(snapshot) -> list[dict]:
+    return [item for item in snapshot["needs_you"] if item["kind"] == "request"]
+
+
+@pytest.fixture
+def desk(pg_conn):
+    """The team, its Refund Desk workflow and agent, and Julia's run waiting on Lena."""
+    _emails(pg_conn)
+    tid = _team(pg_conn)
+    workflow, agent = _workflow(pg_conn, principal_id(tid))
+    run = _run(pg_conn, workflow, "julia", agent_id=agent)
+    request = _request(pg_conn, team_id=tid, run_id=run, agent_id=agent)
+    return {"tid": tid, "workflow": workflow, "agent": agent, "run": run, "request": request}
+
+
+class TestNeedsYou:
+    def test_lists_an_open_request_to_the_person_asked_in_its_workspace(self, pg_conn, desk):
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(desk["tid"], "admin"))
+        [item] = _requests(snap)
+        rid = desk["request"]["id"]
+        assert item["id"] == f"request:{rid}"
+        assert item["request_id"] == rid
+        assert item["request_kind"] == "step"
+        assert item["title"] == "Approve refund over €500"
+        assert item["trigger"] == "app"
+        assert item["source"] == {
+            "kind": "workflow", "name": "Refund Desk", "agent_id": desk["agent"], "workflow_id": desk["workflow"],
+        }
+        assert item["starter"] == {"user_id": "julia", "label": "julia@meridian.test"}
+        assert item["deadline"] and item["created_at"]
+        # Lena did not start it: neither the run nor a chat.
+        assert item["conversation_id"] is None
+        assert "workflow_run_id" not in item and "run_id" not in item
+        # Personal shows nothing of the team.
+        assert _requests(activity_now.build_now(pg_conn, "lena")) == []
+
+    def test_someone_not_asked_does_not_see_it(self, pg_conn, desk):
+        for user, role in (("julia", "editor"), ("dana", "owner"), ("vera", "viewer")):
+            assert _requests(activity_now.build_now(pg_conn, user, workspace=_ws(desk["tid"], role))) == []
+
+    def test_someone_who_lost_the_role_asked_or_left_drops_out(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        workflow, agent = _workflow(pg_conn, principal_id(tid))
+        run = _run(pg_conn, workflow, "julia")
+        _request(pg_conn, team_id=tid, run_id=run, asked=("dana", "lena", "vera"),
+                 ask={"mode": "roles", "role": "admin", "configured_mode": "roles"})
+        ws = _ws(tid)
+        assert len(_requests(activity_now.build_now(pg_conn, "lena", workspace=ws))) == 1
+        _set_role(pg_conn, tid, "lena", "team_editor")
+        assert _requests(activity_now.build_now(pg_conn, "lena", workspace=ws)) == []
+        # The owner always holds the role.
+        assert len(_requests(activity_now.build_now(pg_conn, "dana", workspace=ws))) == 1
+        # Vera was asked, then left.
+        _set_role(pg_conn, tid, "vera", None)
+        assert _requests(activity_now.build_now(pg_conn, "vera", workspace=ws)) == []
+
+    def test_soonest_deadline_first_and_an_overdue_one_left_out(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        workflow, _ = _workflow(pg_conn, principal_id(tid))
+        later = _request(pg_conn, team_id=tid, run_id=_run(pg_conn, workflow, "julia"), deadline_in=timedelta(days=3))
+        sooner = _request(pg_conn, team_id=tid, run_id=_run(pg_conn, workflow, "julia"), deadline_in=timedelta(hours=1))
+        # Past its deadline, before the sweep expires it: nobody can answer it any more.
+        _request(pg_conn, team_id=tid, run_id=_run(pg_conn, workflow, "julia"), deadline_in=timedelta(minutes=-1))
+        closed = _request(pg_conn, team_id=tid, run_id=_run(pg_conn, workflow, "julia"))
+        PersonRequestsRepository(pg_conn).cancel(closed["id"], "julia")
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        assert [item["request_id"] for item in _requests(snap)] == [sooner["id"], later["id"]]
+        assert snap["stats"]["soonest_deadline"] == {
+            "kind": "request", "id": f"request:{sooner['id']}", "at": sooner["deadline"],
+        }
+
+    def test_the_soonest_deadline_is_of_any_kind(self, pg_conn, desk):
+        conv = str(ConversationsRepository(pg_conn).create("lena", "Halvorsen reply", team_id=desk["tid"])["id"])
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+            pending_tool_calls=[{"call_id": "c1", "tool_name": "gmail", "pause_type": "awaiting_approval"}],
+        )
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(desk["tid"], "admin"))
+        soonest = snap["stats"]["soonest_deadline"]
+        assert soonest["kind"] == "approval"
+        assert soonest["id"] == f"approval:{conv}"
+        # Requests first, as H3 draws them, then the chat turns.
+        assert [item["kind"] for item in snap["needs_you"]] == ["request", "approval"]
+        assert activity_now.build_now(pg_conn, "julia")["stats"]["soonest_deadline"] is None
+
+    def test_the_starter_who_is_asked_gets_the_chat_and_its_mark(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        workflow, agent = _workflow(pg_conn, principal_id(tid))
+        conv = str(ConversationsRepository(pg_conn).create("lena", "Refunds", team_id=tid)["id"])
+        run = _run(pg_conn, workflow, "lena")
+        request = _request(pg_conn, team_id=tid, run_id=run, starter="lena", asked=("dana", "lena"),
+                           ask={"mode": "roles", "role": "admin", "configured_mode": "roles"},
+                           conversation_id=conv, agent_id=agent)
+        mine = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        [item] = _requests(mine)
+        assert item["conversation_id"] == conv
+        assert mine["approval_conversations"] == [conv]
+        # Dana is asked too, but the chat is Lena's.
+        theirs = activity_now.build_now(pg_conn, "dana", workspace=_ws(tid, "owner"))
+        [item] = _requests(theirs)
+        assert item["request_id"] == request["id"]
+        assert item["conversation_id"] is None
+        assert theirs["approval_conversations"] == []
+
+    def test_a_scheduled_tool_request_names_who_set_the_schedule(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        agent = str(
+            pg_conn.execute(
+                text("INSERT INTO agents (user_id, name, status) VALUES (:u, 'Vendor Due Diligence', 'published') "
+                     "RETURNING id"),
+                {"u": principal_id(tid)},
+            ).scalar()
+        )
+        _request(pg_conn, team_id=tid, kind="tool", starter="lena", asked=("dana",), trigger="schedule",
+                 agent_id=agent, title="Approve Gmail · send_message",
+                 details={"tool": "gmail", "action": "send_message"})
+        [item] = _requests(activity_now.build_now(pg_conn, "dana", workspace=_ws(tid, "owner")))
+        assert item["request_kind"] == "tool"
+        assert item["trigger"] == "schedule"
+        assert item["starter"]["label"] == "lena@meridian.test"
+        assert item["source"] == {"kind": "agent", "name": "Vendor Due Diligence", "agent_id": agent,
+                                  "workflow_id": None}
+
+
+class TestWaitingRuns:
+    def test_my_run_says_who_it_waits_for(self, pg_conn, desk):
+        snap = activity_now.build_now(pg_conn, "julia", workspace=_ws(desk["tid"]))
+        [row] = [item for item in snap["running"] if item["kind"] == "workflow"]
+        assert row["status"] == "waiting"
+        assert row["waiting_for"] == {
+            "request_id": desk["request"]["id"],
+            "request_kind": "step",
+            "title": "Approve refund over €500",
+            "mode": "people",
+            "role": None,
+            "asked": [{"user_id": "lena", "label": "lena@meridian.test"}],
+            "count": 1,
+            "deadline": desk["request"]["deadline"],
+            "you_can_answer": False,
+        }
+        assert snap["stats"]["waiting_runs"] == 1
+        # Nothing waits for Julia herself.
+        assert _requests(snap) == []
+        assert snap["stats"]["soonest_deadline"] is None
+
+    def test_a_run_asking_a_role_the_starter_holds_says_they_can_answer(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        workflow, _ = _workflow(pg_conn, principal_id(tid))
+        run = _run(pg_conn, workflow, "lena")
+        request = _request(pg_conn, team_id=tid, run_id=run, starter="lena", asked=("dana", "lena"),
+                           ask={"mode": "roles", "role": "admin", "configured_mode": "roles"})
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        [row] = [item for item in snap["running"] if item["kind"] == "workflow"]
+        waiting = row["waiting_for"]
+        assert (waiting["mode"], waiting["role"], waiting["count"]) == ("roles", "admin", 2)
+        assert [p["user_id"] for p in waiting["asked"]] == ["dana", "lena"]
+        assert waiting["you_can_answer"] is True
+        assert [item["request_id"] for item in _requests(snap)] == [request["id"]]
+
+    def test_a_running_run_has_no_waiting_for(self, pg_conn, desk):
+        _run(pg_conn, desk["workflow"], "julia", status="running")
+        snap = activity_now.build_now(pg_conn, "julia", workspace=_ws(desk["tid"]))
+        rows = {item["status"]: item for item in snap["running"] if item["kind"] == "workflow"}
+        assert rows["running"]["waiting_for"] is None
+        assert rows["waiting"]["waiting_for"]["request_id"] == desk["request"]["id"]
+        assert snap["stats"]["waiting_runs"] == 1

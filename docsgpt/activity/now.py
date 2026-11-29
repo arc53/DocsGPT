@@ -31,7 +31,9 @@ from docsgpt.activity.syncs import LATE_GRACE, due_batches, next_sync_times
 from docsgpt.agents.scheduler_utils import ScheduleValidationError, cron_runs
 from docsgpt.background.service import job_summary
 from docsgpt.core.settings import settings
+from docsgpt.person_requests.notices import person_labels, person_ref
 from docsgpt.storage.db.base_repository import looks_like_uuid
+from docsgpt.storage.db.repositories.person_requests import may_answer_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
 from docsgpt.workspaces.context import Workspace
 from docsgpt.workspaces.principal import canonical_team_id, team_of_principal
@@ -51,6 +53,9 @@ PER_KIND_LIMIT = 50
 
 #: Occurrences counted per recurring schedule inside the window.
 MAX_OCCURRENCES = 500
+
+#: People named on a waiting run's row; ``count`` says how many were asked in all.
+ASKED_SHOWN = 5
 
 #: A background job's workspace team (as text): its chat's, else its agent's
 #: (``c`` and ``a`` joined on the job's conversation and agent).
@@ -287,7 +292,10 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
         conn,
         """
         SELECT r.id, r.status, r.started_at, r.workflow_id, r.progress, w.name AS workflow_name,
-               r.inputs ->> 'started_by' AS started_by, a.id AS agent_id, a.name AS agent_name
+               r.inputs ->> 'started_by' AS started_by, a.id AS agent_id, a.name AS agent_name,
+               pr.id AS request_id, pr.kind AS request_kind, pr.title AS request_title, pr.ask AS request_ask,
+               pr.asked_user_ids, pr.deadline AS request_deadline,
+               COALESCE({may_answer}, FALSE) AS you_can_answer
         FROM workflow_runs r
         JOIN workflows w ON w.id = r.workflow_id
         LEFT JOIN LATERAL (
@@ -299,6 +307,9 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
                        ELSE user_id = r.user_id END
             ORDER BY created_at ASC LIMIT 1
         ) a ON TRUE
+        -- What a waiting run waits on: its one open request (a unique partial index).
+        LEFT JOIN person_requests pr
+          ON r.status = 'waiting' AND pr.workflow_run_id = r.id AND pr.status = 'open'
         WHERE r.user_id = :user_id AND r.status IN ('running', 'waiting')
           AND {workflow_in_workspace}
           AND {in_reach}
@@ -308,9 +319,11 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
             workflow_in_workspace=in_workspace_sql(workflow_run_team_sql("r", "w")),
             # Only while the runner may still read it (the run-access rule).
             in_reach=run_reach_sql("r", "w", ":user_id"),
+            may_answer=may_answer_sql("pr", ":user_id"),
         ),
         {"user_id": user_id, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
     )
+    labels = person_labels(conn, [u for r in rows for u in (r.get("asked_user_ids") or [])[:ASKED_SHOWN]])
     return [
         {
             "kind": "workflow",
@@ -323,11 +336,44 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
             "agent_name": r.get("agent_name"),
             "started_at": _iso(r.get("started_at")),
             "workflow_progress": r.get("progress"),
+            "waiting_for": _waiting_for(r, labels),
             # For ``_fold_workflows`` only; it drops it.
             "started_by": r.get("started_by"),
         }
         for r in rows
     ]
+
+
+def _waiting_for(row: Dict[str, Any], labels: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Who a waiting run waits for, from its open request, for the Running row's "Waiting for {name}".
+
+    The frontend words the line: one person by name, a role by its wording,
+    and says so when the caller is among those who may answer (the request is
+    then in their Needs you too).
+
+    Args:
+        row: A ``_running_workflows`` row with its open request's columns.
+        labels: ``{user_id: label}`` of the people asked.
+
+    Returns:
+        ``{request_id, request_kind, title, mode, role, asked, count, deadline,
+        you_can_answer}``, or None for a run that waits on nothing (running).
+    """
+    if not row.get("request_id"):
+        return None
+    ask = row.get("request_ask") if isinstance(row.get("request_ask"), dict) else {}
+    asked = list(row.get("asked_user_ids") or [])
+    return {
+        "request_id": _str(row["request_id"]),
+        "request_kind": row.get("request_kind"),
+        "title": row.get("request_title"),
+        "mode": ask.get("mode"),
+        "role": ask.get("role") if ask.get("mode") == "roles" else None,
+        "asked": [person_ref(u, labels) for u in asked[:ASKED_SHOWN]],
+        "count": len(asked),
+        "deadline": _iso(row.get("request_deadline")),
+        "you_can_answer": bool(row.get("you_can_answer")),
+    }
 
 
 def _marker_started(marker: Dict[str, Any]) -> Optional[str]:
@@ -495,6 +541,14 @@ def _running_webhooks(markers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def _absorb(host: Dict[str, Any], flow: Dict[str, Any]) -> None:
+    """Fold one workflow run into the row that started it: its step and, while it waits, who it waits for."""
+    host["workflow"] = True
+    host["workflow_progress"] = flow.get("workflow_progress")
+    if flow.get("waiting_for"):
+        host["waiting_for"] = flow["waiting_for"]
+
+
 def _fold_workflows(running: List[Dict[str, Any]], workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Fold each workflow run into the chat, scheduled run or webhook run that started it.
 
@@ -530,8 +584,7 @@ def _fold_workflows(running: List[Dict[str, Any]], workflows: List[Dict[str, Any
         elif started_by in by_id and id(by_id[started_by]) not in claimed:
             host = by_id[started_by]
             claimed.add(id(host))
-            host["workflow"] = True
-            host["workflow_progress"] = flow.get("workflow_progress")
+            _absorb(host, flow)
         elif started_by in api_by_message:
             api_by_message[started_by]["workflow"] = True
         else:
@@ -545,8 +598,7 @@ def _fold_workflows(running: List[Dict[str, Any]], workflows: List[Dict[str, Any
         waiting = hosts.get(flow.get("agent_id")) if flow.get("agent_id") else None
         if waiting:
             host = waiting.pop(0)
-            host["workflow"] = True
-            host["workflow_progress"] = flow.get("workflow_progress")
+            _absorb(host, flow)
         elif flow.get("agent_id") in api_rows:
             api_rows[flow["agent_id"]]["workflow"] = True
         else:
@@ -620,6 +672,106 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
             item["tools"] = tools
         out.append(item)
     return out
+
+
+def request_source(row: Dict[str, Any]) -> Dict[str, Any]:
+    """``{kind, name, agent_id, workflow_id}`` of a request row read with its agent's and workflow's names.
+
+    The same shape as ``person_requests.notices.source_ref``, without a query per row: ``kind`` is
+    ``workflow`` for a step, ``agent`` for a tool call; the name is the agent's, else the workflow's.
+
+    Args:
+        row: A row with ``kind``, ``agent_id``, ``agent_name``, ``workflow_id`` and ``workflow_name``.
+
+    Returns:
+        The source.
+    """
+    return {
+        "kind": "workflow" if row.get("kind") == "step" else "agent",
+        "name": row.get("agent_name") or row.get("workflow_name") or "",
+        "agent_id": _str(row.get("agent_id")),
+        "workflow_id": _str(row.get("workflow_id")),
+    }
+
+
+def _open_requests(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Open requests the user may answer in one workspace, soonest deadline first (Needs you).
+
+    The rule is ``may_answer_sql``: asked, still in the team and, for a role,
+    still holding it. A request past its deadline that the sweep has not
+    expired yet is left out: nobody can answer it any more. Someone only asked
+    never gets the run or the chat; the starter (asked too) gets the chat the
+    run started from, whose card they can answer in.
+
+    Args:
+        conn: A read-only connection.
+        user_id: The person.
+        team_id: The workspace; None for Personal.
+
+    Returns:
+        ``request`` items, ``id`` ``request:<request id>``.
+    """
+    rows = query_rows(
+        conn,
+        """
+        SELECT pr.id, pr.kind, pr.title, pr.trigger, pr.starter_id, pr.deadline, pr.created_at,
+               pr.agent_id, a.name AS agent_name, w.id AS workflow_id, w.name AS workflow_name,
+               CASE WHEN pr.starter_id = :user_id THEN pr.conversation_id END AS conversation_id
+        FROM person_requests pr
+        LEFT JOIN agents a ON a.id = pr.agent_id
+        LEFT JOIN workflow_runs r ON r.id = pr.workflow_run_id
+        LEFT JOIN workflows w ON w.id = r.workflow_id
+        WHERE pr.status = 'open'
+          AND pr.deadline > now()
+          AND {request_in_workspace}
+          AND {may_answer}
+        ORDER BY pr.deadline ASC, pr.id ASC
+        LIMIT :limit
+        """.format(
+            request_in_workspace=in_workspace_sql("pr.team_id::text"),
+            may_answer=may_answer_sql("pr", ":user_id"),
+        ),
+        {"user_id": user_id, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
+    )
+    labels = person_labels(conn, [r.get("starter_id") for r in rows])
+    return [
+        {
+            "kind": "request",
+            "id": f"request:{r['id']}",
+            "request_id": _str(r["id"]),
+            "request_kind": r.get("kind"),
+            "title": r.get("title"),
+            "trigger": r.get("trigger"),
+            "source": request_source(r),
+            "starter": person_ref(r.get("starter_id"), labels),
+            "agent_id": _str(r.get("agent_id")),
+            "agent_name": r.get("agent_name"),
+            "conversation_id": _str(r.get("conversation_id")),
+            "created_at": _iso(r.get("created_at")),
+            "deadline": _iso(r.get("deadline")),
+        }
+        for r in rows
+    ]
+
+
+def _soonest_deadline(items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The Needs you item that runs out first, of any kind, for the stat card's sub-line.
+
+    Args:
+        items: Needs you items; a request's time is its ``deadline``, a paused turn's its ``expires_at``.
+
+    Returns:
+        ``{kind, id, at}``, or None when nothing waiting has a deadline.
+    """
+    best: Optional[tuple] = None
+    for item in items:
+        at = item.get("deadline") if item.get("kind") == "request" else item.get("expires_at")
+        moment = as_datetime(at)
+        if moment is not None and (best is None or moment < best[0]):
+            best = (moment, item, at)
+    if best is None:
+        return None
+    return {"kind": best[1]["kind"], "id": best[1]["id"], "at": best[2]}
 
 
 def _autopaused_schedules(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -838,9 +990,13 @@ def build_now(
 
     Returns:
         ``{running, needs_you, up_next, approval_conversations,
-        failed_conversations, stats}``. ``approval_conversations`` lists the
+        failed_conversations, stats}``. ``needs_you`` starts with the
+        open requests the caller may answer (``request``), then the paused
+        turns and schedules. A waiting workflow run under ``running`` carries
+        ``waiting_for``. ``approval_conversations`` lists the
         chats paused on an approval or on clarifying questions. ``running`` and ``needs_you`` items
-        carry a ``kind``; ``stats`` holds ``next_24h`` and ``failed_24h``.
+        carry a ``kind``; ``stats`` holds ``next_24h``, ``failed_24h``,
+        ``soonest_deadline`` and ``waiting_runs``.
         The running and needs-you counts are the client's: it adds what it
         alone knows (answers started since, connections to sign in to).
     """
@@ -870,7 +1026,9 @@ def build_now(
         item for item in _paused_turns(conn, user_id, "question", team_id)
         if item["conversation_id"] not in approval_chats
     ]
-    needs_you = approvals + questions + _autopaused_schedules(conn, user_id, team_id)
+    # Requests first, soonest deadline first, as H3 draws them; then the chat turns.
+    requests = _open_requests(conn, user_id, team_id)
+    needs_you = requests + approvals + questions + _autopaused_schedules(conn, user_id, team_id)
     up_next = _up_next(conn, user_id, current, team_id)
     # Knowledge syncs join the schedules: one batch per frequency due today.
     syncs = due_batches(conn, owner, current, current + UP_NEXT_WINDOW, next_sync_times())
@@ -885,12 +1043,21 @@ def build_now(
         "needs_you": needs_you,
         "up_next": up_next,
         # The sidebar's "waiting for you" mark: a turn paused on an approval
-        # or on clarifying questions both wait for the user. One turn, one row
-        # and one mark.
-        "approval_conversations": list(dict.fromkeys(item["conversation_id"] for item in approvals + questions)),
+        # or on clarifying questions both wait for the user, as does a request
+        # of the user's own chat run that asks them (its card is in the chat).
+        # One turn, one row and one mark.
+        "approval_conversations": list(
+            dict.fromkeys(
+                item["conversation_id"] for item in approvals + questions + requests if item.get("conversation_id")
+            )
+        ),
         "failed_conversations": _failed_conversations(conn, user_id, team_id),
         "stats": {
             "next_24h": sum(item["runs_in_window"] for item in up_next),
             "failed_24h": _failed_last_day(conn, user_id, team_id),
+            # The Needs you card's sub-line: what runs out first, of any kind.
+            "soonest_deadline": _soonest_deadline(requests + approvals + questions),
+            # Rows under Running that wait for someone's answer: listed, but not work going on.
+            "waiting_runs": sum(1 for item in running if item.get("waiting_for") or item.get("status") == "waiting"),
         },
     }
