@@ -1,4 +1,4 @@
-"""Ask a Person requests in Activity: Now's Needs you and Running rows, the counts across workspaces.
+"""Ask a Person requests in Activity: Now's Needs you and Running rows, the counts across workspaces, History.
 
 The demo team: Dana owns Customer Support, Lena is an Admin, Julia an Editor,
 Vera a Viewer. Julia runs the team's Refund Desk workflow; its step asks Lena.
@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import text
 
+from docsgpt.activity import history
 from docsgpt.activity import now as activity_now
 from docsgpt.activity.waiting import needs_you_counts
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -354,3 +355,143 @@ class TestCountsAcrossWorkspaces:
             "total": 6,
         }
         assert needs_you_counts(pg_conn, "nobody") == {"workspaces": {}, "total": 0}
+
+
+class TestHistory:
+    def _answered(self, pg_conn, desk, *, by="lena", minutes=30, comment="Duplicate confirmed.", answer="approve"):
+        request = _request(pg_conn, team_id=desk["tid"], run_id=_run(pg_conn, desk["workflow"], "julia"),
+                           agent_id=desk["agent"], created_ago=timedelta(minutes=minutes + 5))
+        claim = PersonRequestsRepository(pg_conn).claim_answer(
+            request["id"], by, answer=answer, comment=comment, now=_now() - timedelta(minutes=5),
+        )
+        assert claim.won
+        return claim.request
+
+    def test_an_answered_request_is_a_row_for_the_person_asked(self, pg_conn, desk):
+        request = self._answered(pg_conn, desk)
+        [row] = history.list_history(pg_conn, "lena", team_id=desk["tid"])["runs"]
+        assert row["kind"] == "request"
+        assert row["id"] == request["id"]
+        assert row["title"] == "Approve refund over €500"
+        assert row["status"] == "answered"
+        assert row["trigger"] == "step"
+        assert row["agent_name"] == "Refund Desk"
+        # Asked 35 minutes ago, answered 5 minutes ago.
+        assert abs(row["duration_ms"] - 30 * 60 * 1000) < 1000
+        assert row["tokens"] is None
+        # Lena was only asked: no run and no chat of Julia's.
+        assert row["workflow_run_id"] is None and row["conversation_id"] is None
+        assert row["waited_ms"] is None
+        assert row["request"] == {
+            "id": request["id"],
+            "kind": "step",
+            "trigger": "app",
+            "answer": {"id": "approve", "label": "Approve"},
+            "answered_by": {"user_id": "lena", "label": "lena@meridian.test"},
+            "comment": "Duplicate confirmed.",
+            "source": {"kind": "workflow", "name": "Refund Desk", "agent_id": desk["agent"],
+                       "workflow_id": desk["workflow"]},
+            "starter": {"user_id": "julia", "label": "julia@meridian.test"},
+            "deadline": request["deadline"],
+            "created_at": request["created_at"],
+            "you": {"asked": True, "is_starter": False},
+        }
+        # Personal shows nothing of the team.
+        assert history.list_history(pg_conn, "lena")["runs"] == []
+
+    def test_the_starter_gets_the_row_with_their_run(self, pg_conn, desk):
+        request = self._answered(pg_conn, desk)
+        rows = history.list_history(pg_conn, "julia", team_id=desk["tid"], kind="request")["runs"]
+        [row] = rows
+        assert row["workflow_run_id"] == request["workflow_run_id"]
+        assert row["request"]["comment"] == "Duplicate confirmed."
+        assert row["request"]["you"] == {"asked": False, "is_starter": True}
+
+    def test_nobody_else_gets_it_and_someone_who_left_loses_it(self, pg_conn, desk):
+        self._answered(pg_conn, desk)
+        assert history.list_history(pg_conn, "dana", team_id=desk["tid"])["runs"] == []
+        assert history.list_history(pg_conn, "vera", team_id=desk["tid"])["runs"] == []
+        # A role lost since: she may still read what she was asked.
+        _set_role(pg_conn, desk["tid"], "lena", "team_viewer")
+        assert len(history.list_history(pg_conn, "lena", team_id=desk["tid"])["runs"]) == 1
+        _set_role(pg_conn, desk["tid"], "lena", None)
+        assert history.list_history(pg_conn, "lena", team_id=desk["tid"])["runs"] == []
+
+    def test_open_requests_are_not_history(self, pg_conn, desk):
+        assert history.list_history(pg_conn, "lena", team_id=desk["tid"])["runs"] == []
+
+    def test_expired_and_cancelled_and_the_status_filter(self, pg_conn, desk):
+        repo = PersonRequestsRepository(pg_conn)
+        answered = self._answered(pg_conn, desk)
+        expired = _request(pg_conn, team_id=desk["tid"], run_id=_run(pg_conn, desk["workflow"], "julia"),
+                           created_ago=timedelta(hours=2), deadline_in=timedelta(minutes=-60))
+        repo.expire_overdue()
+        cancelled = _request(pg_conn, team_id=desk["tid"], run_id=_run(pg_conn, desk["workflow"], "julia"))
+        repo.cancel(cancelled["id"], "julia")
+
+        def ids(**kw) -> list[str]:
+            return [r["id"] for r in history.list_history(pg_conn, "lena", team_id=desk["tid"], **kw)["runs"]]
+
+        assert ids(status="answered") == [answered["id"]]
+        assert ids(status="expired") == [expired["id"]]
+        assert ids(status="cancelled") == [cancelled["id"]]
+        assert set(ids(kind="request")) == {answered["id"], expired["id"], cancelled["id"]}
+        assert ids(status="failed") == []
+        rows = {r["id"]: r for r in history.list_history(pg_conn, "lena", team_id=desk["tid"])["runs"]}
+        assert rows[expired["id"]]["request"]["answer"] is None
+        assert rows[expired["id"]]["request"]["answered_by"] is None
+        # Created two hours ago, expired by the sweep just now.
+        assert abs(rows[expired["id"]]["duration_ms"] - 2 * 60 * 60 * 1000) < 60_000
+
+    def test_text_search_finds_a_request_by_its_title(self, pg_conn, desk):
+        self._answered(pg_conn, desk)
+        assert len(history.list_history(pg_conn, "lena", team_id=desk["tid"], query="REFUND OVER")["runs"]) == 1
+        assert history.list_history(pg_conn, "lena", team_id=desk["tid"], query="invoice")["runs"] == []
+
+    def test_pages_with_requests_mixed_in(self, pg_conn, desk):
+        repo = PersonRequestsRepository(pg_conn)
+        # Julia's own finished runs and the requests she started, closed in between.
+        expected = []
+        for i in range(3):
+            run = _run(pg_conn, desk["workflow"], "julia", status="completed",
+                       started_ago=timedelta(minutes=10 * i + 9), ended_ago=timedelta(minutes=10 * i + 2))
+            request = _request(pg_conn, team_id=desk["tid"], run_id=_run(pg_conn, desk["workflow"], "julia"),
+                               created_ago=timedelta(minutes=10 * i + 8))
+            repo.claim_answer(request["id"], "lena", answer="reject", now=_now() - timedelta(minutes=10 * i + 6))
+            expected += [run, request["id"]]
+        first = history.list_history(pg_conn, "julia", team_id=desk["tid"], limit=4)
+        second = history.list_history(pg_conn, "julia", team_id=desk["tid"], limit=4, offset=4)
+        assert [r["id"] for r in first["runs"]] == expected[:4]
+        assert first["has_more"] is True
+        assert [r["id"] for r in second["runs"]] == expected[4:]
+        assert second["has_more"] is False
+        kinds = [r["kind"] for r in first["runs"] + second["runs"]]
+        assert kinds == ["workflow", "request"] * 3
+
+    def test_a_run_row_says_how_long_it_waited(self, pg_conn, desk):
+        repo = PersonRequestsRepository(pg_conn)
+        run = _run(pg_conn, desk["workflow"], "julia", status="completed",
+                   started_ago=timedelta(hours=2), ended_ago=timedelta(minutes=1), agent_id=desk["agent"])
+        first = _request(pg_conn, team_id=desk["tid"], run_id=run, created_ago=timedelta(minutes=100))
+        repo.claim_answer(first["id"], "lena", answer="approve", now=_now() - timedelta(minutes=70))
+        second = _request(pg_conn, team_id=desk["tid"], run_id=run, created_ago=timedelta(minutes=60))
+        repo.claim_answer(second["id"], "lena", answer="approve", now=_now() - timedelta(minutes=50))
+        rows = history.list_history(pg_conn, "julia", team_id=desk["tid"], kind="workflow")["runs"]
+        [row] = rows
+        assert row["id"] == run
+        assert row["status"] == "success"
+        assert abs(row["waited_ms"] - 40 * 60 * 1000) < 1000
+        assert row["request"] is None
+
+    @pytest.mark.parametrize(
+        "reason, status",
+        [("request_expired", "failed"), ("request_cancelled", "cancelled"), (None, "failed")],
+    )
+    def test_a_run_ended_by_its_request_is_told_apart(self, pg_conn, desk, reason, status):
+        result = {"error": "Nobody answered in time.", "failed_reason": reason} if reason else {"error": "boom"}
+        run = _run(pg_conn, desk["workflow"], "julia", status="failed",
+                   started_ago=timedelta(hours=1), ended_ago=timedelta(minutes=1), result=result)
+        [row] = history.list_history(pg_conn, "julia", team_id=desk["tid"], kind="workflow")["runs"]
+        assert row["id"] == run
+        assert row["status"] == status
+        assert row["error_type"] == reason

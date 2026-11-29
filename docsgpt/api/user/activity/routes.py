@@ -162,7 +162,8 @@ class ActivityHistory(Resource):
     @api.doc(
         description=(
             "The caller's finished runs of every kind, newest first: scheduled, webhook and workflow "
-            "runs, background jobs, and monitor wakes, with one status vocabulary."
+            "runs, background jobs, monitor wakes, and closed requests they were asked or started "
+            "(status answered, expired or cancelled), with one status vocabulary."
         ),
         params={
             "kind": f"One of {', '.join(KINDS)}; all when left out.",

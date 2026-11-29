@@ -101,6 +101,27 @@ def workspace_params(team_id: Optional[str]) -> Dict[str, Any]:
     return {WS_PARAM: str(team_id) if team_id else None}
 
 
+def request_source(row: Dict[str, Any]) -> Dict[str, Any]:
+    """``{kind, name, agent_id, workflow_id}`` of a request row read with its agent's and workflow's names.
+
+    The same shape as ``person_requests.notices.source_ref``, without a query per row: ``kind`` is
+    ``workflow`` for a step, ``agent`` for a tool call; the name is the agent's, else the workflow's.
+
+    Args:
+        row: A row with ``kind``, ``agent_id``, ``agent_name``, ``workflow_id`` and ``workflow_name``.
+
+    Returns:
+        The source.
+    """
+    agent_id, workflow_id = row.get("agent_id"), row.get("workflow_id")
+    return {
+        "kind": "workflow" if row.get("kind") == "step" else "agent",
+        "name": row.get("agent_name") or row.get("workflow_name") or "",
+        "agent_id": str(agent_id) if agent_id else None,
+        "workflow_id": str(workflow_id) if workflow_id else None,
+    }
+
+
 def query_rows(conn: Connection, sql: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Run ``sql`` and return its rows as dicts.
 

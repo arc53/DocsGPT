@@ -21,6 +21,7 @@ from docsgpt.activity.common import (
     in_workspace_sql,
     owner_team_sql,
     query_rows,
+    request_source,
     schedule_team_sql,
     workflow_run_team_sql,
     workspace_params,
@@ -672,26 +673,6 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
             item["tools"] = tools
         out.append(item)
     return out
-
-
-def request_source(row: Dict[str, Any]) -> Dict[str, Any]:
-    """``{kind, name, agent_id, workflow_id}`` of a request row read with its agent's and workflow's names.
-
-    The same shape as ``person_requests.notices.source_ref``, without a query per row: ``kind`` is
-    ``workflow`` for a step, ``agent`` for a tool call; the name is the agent's, else the workflow's.
-
-    Args:
-        row: A row with ``kind``, ``agent_id``, ``agent_name``, ``workflow_id`` and ``workflow_name``.
-
-    Returns:
-        The source.
-    """
-    return {
-        "kind": "workflow" if row.get("kind") == "step" else "agent",
-        "name": row.get("agent_name") or row.get("workflow_name") or "",
-        "agent_id": _str(row.get("agent_id")),
-        "workflow_id": _str(row.get("workflow_id")),
-    }
 
 
 def _open_requests(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:

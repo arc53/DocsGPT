@@ -1,7 +1,8 @@
 """The Activity › History list: finished runs of every kind, newest first.
 
-Five sources are folded into one row shape with one status vocabulary
-(``success``, ``failed``, ``timeout``, ``skipped``, ``cancelled``):
+Six sources are folded into one row shape with one status vocabulary
+(``success``, ``failed``, ``timeout``, ``skipped``, ``cancelled``; a request
+has ``answered``, ``expired`` or ``cancelled``):
 
 - **schedule**: ``schedule_runs`` that ended.
 - **webhook**: webhook runs, from their ``request_traces`` row (a webhook run
@@ -14,6 +15,14 @@ Five sources are folded into one row shape with one status vocabulary
 - **job**: ``background_jobs`` that ended.
 - **monitor**: ``conversation_wakes`` a monitor, trigger link or approval
   link delivered to its conversation.
+- **request**: ``person_requests`` that closed (answered, expired or
+  cancelled), for each person asked and for the starter, while they are in
+  its workspace. Its run and chat are named only to the starter.
+
+A workflow run that waited for answers says for how long in all
+(``waited_ms``); one that ended because its request expired or was
+cancelled names that reason (``error_type``), so it reads apart from a
+failure.
 
 Settings › Logs stays the raw, technical log; this is the readable "what did
 my automations do" view.
@@ -29,16 +38,23 @@ from sqlalchemy.engine import Connection
 from docsgpt.activity.common import (
     WS_PARAM,
     owner_team_sql,
+    request_source,
     schedule_team_sql,
     workflow_run_team_sql,
     workspace_params,
 )
 from docsgpt.activity.labels import tool_labels
+from docsgpt.person_requests.notices import person_labels, person_ref
+from docsgpt.person_requests.state import answer_label
 from docsgpt.storage.db.base_repository import like_escape, row_to_dict
+from docsgpt.storage.db.repositories.person_requests import team_member_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
 
-KINDS = ("schedule", "webhook", "workflow", "job", "monitor")
-STATUSES = ("success", "failed", "timeout", "skipped", "cancelled")
+KINDS = ("schedule", "webhook", "workflow", "job", "monitor", "request")
+STATUSES = ("success", "failed", "timeout", "skipped", "cancelled", "answered", "expired")
+
+#: Kinds whose row is one workflow run, which may have waited for answers.
+_WAITING_KINDS = ("workflow", "webhook")
 
 #: Default and widest look-back, in days (traces are kept 30 days by default,
 #: scheduled runs 90, background jobs 7).
@@ -106,13 +122,18 @@ _WORKFLOW = f"""
            ag.id::text AS agent_id, ag.name AS agent_name,
            NULL::text AS conversation_id, NULL::text AS conversation_name,
            NULL::text AS trigger,
-           CASE r.status WHEN 'completed' THEN 'success' ELSE 'failed' END AS status,
+           -- A run whose starter cancelled its request was cancelled, not failed.
+           CASE WHEN r.status = 'completed' THEN 'success'
+                WHEN r.result ->> 'failed_reason' = 'request_cancelled' THEN 'cancelled'
+                ELSE 'failed' END AS status,
            COALESCE(r.ended_at, r.started_at) AS at,
            (EXTRACT(EPOCH FROM (r.ended_at - r.started_at)) * 1000)::bigint AS duration_ms,
            NULL::bigint AS tokens,
            NULL::text AS schedule_id, NULL::text AS trace_id,
            r.id::text AS workflow_run_id,
-           NULL::text AS error_type, NULL::text AS error,
+           -- Why it ended without going on: request_expired, request_cancelled, payer_left, ...
+           CASE WHEN r.status = 'failed' THEN r.result ->> 'failed_reason' END AS error_type,
+           NULL::text AS error,
            {workflow_run_team_sql("r", "w")} AS ws_team
     FROM workflow_runs r
     JOIN workflows w ON w.id = r.workflow_id
@@ -192,13 +213,127 @@ _MONITOR = """
       AND COALESCE(wk.delivered_at, wk.created_at) > now() - make_interval(days => :days)
 """
 
+# A request lists for each person asked and for its starter (the GIN index on
+# asked_user_ids and the starter index serve the OR), while they are in its
+# workspace; someone asked who lost the role since still reads it. The run and
+# the chat are the starter's alone. ``trigger`` is what asked: a workflow
+# ``step`` or a ``tool`` call; ``duration_ms`` the time it took to close.
+_REQUEST = f"""
+    SELECT 'request' AS kind, pr.id::text AS id,
+           pr.title AS title,
+           pr.agent_id::text AS agent_id, a.name AS agent_name,
+           CASE WHEN pr.starter_id = :user_id THEN pr.conversation_id::text END AS conversation_id,
+           CASE WHEN pr.starter_id = :user_id THEN c.name END AS conversation_name,
+           pr.kind AS trigger, pr.status AS status,
+           pr.closed_at AS at,
+           (EXTRACT(EPOCH FROM (pr.closed_at - pr.created_at)) * 1000)::bigint AS duration_ms,
+           NULL::bigint AS tokens,
+           NULL::text AS schedule_id, NULL::text AS trace_id,
+           CASE WHEN pr.starter_id = :user_id THEN pr.workflow_run_id::text END AS workflow_run_id,
+           NULL::text AS error_type, NULL::text AS error,
+           pr.team_id::text AS ws_team
+    FROM person_requests pr
+    LEFT JOIN agents a ON a.id = pr.agent_id
+    LEFT JOIN conversations c ON c.id = pr.conversation_id
+    WHERE pr.status IN ('answered', 'expired', 'cancelled')
+      AND pr.closed_at > now() - make_interval(days => :days)
+      AND (pr.asked_user_ids @> ARRAY[CAST(:user_id AS text)] OR pr.starter_id = :user_id)
+      AND {team_member_sql("pr", ":user_id")}
+"""
+
 _PARTS = {
     "schedule": _SCHEDULE,
     "webhook": _WEBHOOK,
     "workflow": _WORKFLOW,
     "job": _JOB,
     "monitor": _MONITOR,
+    "request": _REQUEST,
 }
+
+
+def _request_details(conn: Connection, user_id: str, ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """What a request row shows beyond the common columns, for the requests on one page.
+
+    Every viewer who gets the row is asked or its starter (``_REQUEST``), so
+    each may read who answered and their comment.
+
+    Args:
+        conn: A read-only connection.
+        user_id: The viewer.
+        ids: The page's request ids.
+
+    Returns:
+        ``{request id: {id, kind, trigger, answer, answered_by, comment, source, starter, deadline,
+        created_at, you}}``.
+    """
+    if not ids:
+        return {}
+    rows = [
+        row_to_dict(r)
+        for r in conn.execute(
+            text(
+                """
+                SELECT pr.id, pr.kind, pr.trigger, pr.answer, pr.answers, pr.answered_by, pr.comment,
+                       pr.starter_id, pr.asked_user_ids, pr.deadline, pr.created_at,
+                       pr.agent_id, a.name AS agent_name, w.id AS workflow_id, w.name AS workflow_name
+                FROM person_requests pr
+                LEFT JOIN agents a ON a.id = pr.agent_id
+                LEFT JOIN workflow_runs r ON r.id = pr.workflow_run_id
+                LEFT JOIN workflows w ON w.id = r.workflow_id
+                WHERE pr.id = ANY(CAST(:ids AS uuid[]))
+                """
+            ),
+            {"ids": ids},
+        ).fetchall()
+    ]
+    labels = person_labels(conn, [p for r in rows for p in (r.get("starter_id"), r.get("answered_by"))])
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        answer = r.get("answer")
+        out[str(r["id"])] = {
+            "id": str(r["id"]),
+            "kind": r.get("kind"),
+            "trigger": r.get("trigger"),
+            "answer": {"id": answer, "label": answer_label(r, answer)} if answer else None,
+            "answered_by": person_ref(r.get("answered_by"), labels),
+            "comment": r.get("comment"),
+            "source": request_source(r),
+            "starter": person_ref(r.get("starter_id"), labels),
+            "deadline": r.get("deadline"),
+            "created_at": r.get("created_at"),
+            "you": {
+                "asked": user_id in (r.get("asked_user_ids") or []),
+                "is_starter": r.get("starter_id") == user_id,
+            },
+        }
+    return out
+
+
+def _waited(conn: Connection, run_ids: List[str]) -> Dict[str, int]:
+    """How long each run waited for answers in all, in ms: its step requests' open time, summed.
+
+    Args:
+        conn: A read-only connection.
+        run_ids: Workflow run ids (the ``(workflow_run_id, created_at)`` index serves the lookup).
+
+    Returns:
+        ``{run id: ms}`` for the runs that asked anyone.
+    """
+    if not run_ids:
+        return {}
+    rows = conn.execute(
+        text(
+            """
+            SELECT workflow_run_id::text,
+                   (SUM(EXTRACT(EPOCH FROM (COALESCE(closed_at, now()) - created_at))) * 1000)::bigint
+            FROM person_requests
+            WHERE workflow_run_id = ANY(CAST(:ids AS uuid[])) AND kind = 'step'
+            GROUP BY workflow_run_id
+            """
+        ),
+        {"ids": run_ids},
+    ).fetchall()
+    return {str(run_id): int(ms) for run_id, ms in rows if ms is not None}
 
 
 def _tools_labelled(conn: Connection, user_id: str, query: str) -> List[str]:
@@ -241,8 +376,8 @@ def list_history(
         conn: A read-only connection.
         user_id: Whose runs.
         kind: One of ``KINDS``, or None for every kind.
-        status: ``failed`` (failed or timed out), another of ``STATUSES``,
-            or None for all.
+        status: ``failed`` (failed or timed out), another of ``STATUSES``
+            (``answered`` and ``expired`` are a request's), or None for all.
         query: Case-insensitive text matched against the run's title (a
             job's as shown), agent and conversation names.
         days: How far back to look (clamped to ``1..MAX_DAYS``).
@@ -253,7 +388,10 @@ def list_history(
 
     Returns:
         ``{runs, has_more}``. ``duration_ms`` and ``tokens`` are None when the
-        source doesn't record them.
+        source doesn't record them. Every row also carries ``waited_ms`` (a
+        workflow or webhook run's total wait for answers, else None) and
+        ``request`` (a request row's details, see ``_request_details``, else
+        None).
 
     Raises:
         ValueError: For an unknown ``kind`` or ``status``.
@@ -292,10 +430,19 @@ def list_history(
     )
     rows = [row_to_dict(r) for r in conn.execute(text(sql), params).fetchall()]
     # A job's title is its tool's id; show the name the user knows it by.
-    labels = tool_labels(conn, user_id, [r["title"] for r in rows if r.get("kind") == "job"])
-    for row in rows:
+    page = rows[:limit]
+    labels = tool_labels(conn, user_id, [r["title"] for r in page if r.get("kind") == "job"])
+    requests = _request_details(conn, user_id, [r["id"] for r in page if r.get("kind") == "request"])
+    waited = _waited(
+        conn, [r["workflow_run_id"] for r in page if r.get("kind") in _WAITING_KINDS and r.get("workflow_run_id")]
+    )
+    for row in page:
         row.pop("_id", None)
         row.pop("ws_team", None)
         if row.get("kind") == "job" and row.get("title") in labels:
             row["title"] = labels[row["title"]]
-    return {"runs": rows[:limit], "has_more": len(rows) > limit}
+        row["request"] = requests.get(row["id"]) if row.get("kind") == "request" else None
+        row["waited_ms"] = (
+            waited.get(row.get("workflow_run_id") or "") if row.get("kind") in _WAITING_KINDS else None
+        )
+    return {"runs": page, "has_more": len(rows) > limit}
