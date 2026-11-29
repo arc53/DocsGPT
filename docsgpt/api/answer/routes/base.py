@@ -1634,6 +1634,14 @@ class BaseAnswerResource:
                         if workflow_run_id:
                             query_metadata["workflow_run_id"] = workflow_run_id
                         yield _emit(line)
+                    elif line.get("type") == "person_request":
+                        # The workflow stopped at an Ask a Person step and was saved
+                        # waiting; the turn ends here. The message keeps the request
+                        # so the chat draws its card on reload; the rest of the run
+                        # arrives later as a new message.
+                        if isinstance(line.get("request"), dict):
+                            query_metadata["person_request"] = line["request"]
+                        yield _emit(line)
                     else:
                         yield _emit(line)
             _record_answered_by(agent, query_metadata)
@@ -2709,6 +2717,8 @@ class BaseAnswerResource:
         pending_tool_calls = None
         artifacts: List[Dict[str, Any]] = []
         attachments: List[Dict[str, Any]] = []
+        # The request a workflow run stopped at, if it did.
+        waiting: Optional[Dict[str, Any]] = None
 
         for line in stream:
             try:
@@ -2747,6 +2757,10 @@ class BaseAnswerResource:
                     )
                 elif event["type"] == "thought":
                     thought += event["thought"]
+                elif event["type"] == "person_request":
+                    from docsgpt.person_requests.chat import waiting_view
+
+                    waiting = waiting_view(event.get("request"))
                 elif event["type"] == "error":
                     logger.error(f"Error from stream: {event['error']}")
                     return {
@@ -2795,6 +2809,9 @@ class BaseAnswerResource:
 
         if is_structured:
             result["extra"] = {"structured": True, "schema": schema_info}
+
+        if waiting is not None:
+            result["extra"] = {**(result.get("extra") or {}), "waiting": waiting}
 
         return result
 

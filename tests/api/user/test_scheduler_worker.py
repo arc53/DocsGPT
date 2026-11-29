@@ -1587,3 +1587,79 @@ class TestDeactivatedOwnerPausesSchedules:
             conn.execute(text("UPDATE users SET active = true WHERE user_id = 'owner-x'"))
         with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=_OK):
             assert execute_scheduled_run_body(str(run["id"]), "celery-p")["status"] == "success"
+
+
+class TestWaitingForAPerson:
+    """A scheduled workflow that stops at an Ask a Person step, and the rest recorded after the answer."""
+
+    _WAITING = {
+        "answer": "Checked the invoice.",
+        "tool_calls": [],
+        "sources": [],
+        "thought": "",
+        "prompt_tokens": 10,
+        "generated_tokens": 5,
+        "denied": [],
+        "error_type": None,
+        "steps_completed": 2,
+        "waiting": {"id": "11111111-1111-1111-1111-111111111111", "status": "open", "title": "Approve", "deadline": None},
+    }
+
+    def _bump(self, pg_engine, schedule_id):
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE schedules SET consecutive_failure_count = 1 WHERE id = CAST(:id AS uuid)"),
+                {"id": schedule_id},
+            )
+
+    def test_the_task_ends_cleanly_and_counts_nothing(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-w")
+        assert result == {"status": "waiting", "run_id": str(run["id"]), "request_id": self._WAITING["waiting"]["id"]}
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice."
+        assert row["error_type"] is None
+        assert sched["consecutive_failure_count"] == 1, "a wait neither counts nor resets the streak"
+
+    def test_the_rest_lands_on_the_same_run_row(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+        result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        assert result["status"] == "success"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["output"] == "Checked the invoice.\n\nRefund issued."
+        assert row["prompt_tokens"] == 13
+        assert row["generated_tokens"] == 7
+
+    def test_a_run_that_ends_at_the_step_fails_its_row(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        result = finish_resumed_scheduled_run(
+            str(run["id"]),
+            {"answer": "", "tool_calls": [], "sources": [], "thought": "", "steps_completed": 1},
+            error_type="payer_out_of_allowance",
+            error_text="out",
+        )
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["status"] == "failed"
+        assert row["error_type"] == "payer_out_of_allowance"
+        assert sched["consecutive_failure_count"] == 0, "a payer's stop is not a failure"

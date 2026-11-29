@@ -669,6 +669,53 @@ def execute_scheduled_run_body(run_id: str, celery_task_id: Optional[str]) -> Di
         logger.exception("scheduler: agent run failed run=%s", run_id)
 
     finished = datetime.now(timezone.utc)
+    return finish_scheduled_run(
+        run_id,
+        run,
+        schedule,
+        outcome,
+        started=started,
+        finished=finished,
+        error_type=error_type,
+        error_text=error_text,
+        timed_out=timed_out,
+    )
+
+
+def finish_scheduled_run(
+    run_id: str,
+    run: Dict[str, Any],
+    schedule: Dict[str, Any],
+    outcome: Dict[str, Any],
+    *,
+    started: datetime,
+    finished: datetime,
+    error_type: Optional[str] = None,
+    error_text: Optional[str] = None,
+    timed_out: bool = False,
+) -> Dict[str, Any]:
+    """Record what a scheduled run did: its row, the failure count, a one-time task's chat turn, the events.
+
+    Called when the agent run ends, and again when a workflow run that
+    stopped at an Ask a Person step goes on after the answer
+    (:func:`finish_resumed_scheduled_run`). A run that stopped to wait
+    (``outcome["waiting"]``) is recorded by :func:`_record_waiting` instead.
+
+    Args:
+        run_id: The ``schedule_runs`` row.
+        run: That row, as claimed.
+        schedule: Its schedule.
+        outcome: ``run_agent_headless``'s outcome (or the empty one of a run that raised).
+        started: When the run started.
+        finished: When it ended.
+        error_type: Why it failed, when the run raised.
+        error_text: The failure's sentence.
+        timed_out: It hit the soft time limit.
+
+    Returns:
+        The task's result: ``status``, ``run_id``, ``error_type``.
+    """
+    engine = get_engine()
 
     # Honour the outcome the runner reported: it classifies headless denials
     # (``tool_not_allowed``) and mid-stream failures (``stream_error``) alike,
@@ -700,6 +747,11 @@ def execute_scheduled_run_body(run_id: str, celery_task_id: Optional[str]) -> Di
             f"used {used_tokens} tokens exceeds budget "
             f"{schedule['token_budget']}"
         )
+
+    # A workflow that stopped at an Ask a Person step waits for an answer; the
+    # run is not over and not failed. It goes on in ``resume_workflow_run``.
+    if error_type is None and not timed_out and isinstance(outcome.get("waiting"), dict):
+        return _record_waiting(run_id, run, schedule, outcome, started=started, finished=finished)
 
     # Backstop for silent failures that raise nothing and emit no error event:
     # a run that produced no answer, did no work and burned no completion
@@ -820,3 +872,99 @@ def execute_scheduled_run_body(run_id: str, celery_task_id: Optional[str]) -> Di
         "run_id": run_id,
         "error_type": error_type,
     }
+
+
+def _record_waiting(
+    run_id: str,
+    run: Dict[str, Any],
+    schedule: Dict[str, Any],
+    outcome: Dict[str, Any],
+    *,
+    started: datetime,
+    finished: datetime,
+) -> Dict[str, Any]:
+    """Record a scheduled run whose workflow stopped at an Ask a Person step to wait for an answer.
+
+    The task ends cleanly: the run's row is ``success`` with what it said so
+    far, the failure count neither grows nor resets, and a one-time task is
+    done with its cron run as usual. When the answer comes, the resume
+    records the rest on the same row (:func:`finish_resumed_scheduled_run`).
+
+    Returns:
+        ``{status: "waiting", run_id, request_id}``.
+    """
+    answer = outcome.get("answer") or ""
+    with get_engine().begin() as conn:
+        updated = ScheduleRunsRepository(conn).update(
+            run_id,
+            {
+                "status": "success",
+                "started_at": started,
+                "finished_at": finished,
+                "output": answer[:_OUTPUT_CAP_CHARS] or None,
+                "output_truncated": len(answer) > _OUTPUT_CAP_CHARS,
+                "prompt_tokens": int(outcome.get("prompt_tokens", 0) or 0),
+                "generated_tokens": int(outcome.get("generated_tokens", 0) or 0),
+            },
+        )
+        if (
+            schedule.get("trigger_type") == "once"
+            and run.get("trigger_source") != "manual"
+            and schedule.get("status") == "active"
+        ):
+            SchedulesRepository(conn).update_internal(str(schedule["id"]), {"status": "completed", "next_run_at": None})
+    _publish_run_event("schedule.run.completed", updated or run, schedule)
+    waiting = outcome.get("waiting") or {}
+    return {"status": "waiting", "run_id": run_id, "request_id": waiting.get("id")}
+
+
+def finish_resumed_scheduled_run(
+    schedule_run_id: str,
+    outcome: Dict[str, Any],
+    *,
+    error_type: Optional[str] = None,
+    error_text: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Record the rest of a scheduled run whose workflow went on after an Ask a Person step.
+
+    The run's row keeps what it said before the stop, then what it said
+    after; its tokens add up. Otherwise it ends as any scheduled run does
+    (:func:`finish_scheduled_run`): a failure counts toward auto-pause, a
+    one-time task set from a chat answers there, the events go out. When the
+    workflow stops again to ask, the row stays ``success`` until that answer.
+
+    Args:
+        schedule_run_id: The ``schedule_runs`` row that started the run.
+        outcome: The resumed run's outcome (``run_agent_headless``'s).
+        error_type: Why it ended without going on, when it did (``payer_left``...).
+        error_text: That sentence.
+
+    Returns:
+        The result of :func:`finish_scheduled_run`, or None when the run or its schedule is gone.
+    """
+    with get_engine().connect() as conn:
+        run = ScheduleRunsRepository(conn).get_internal(str(schedule_run_id))
+        schedule = SchedulesRepository(conn).get_internal(str(run["schedule_id"])) if run else None
+    if run is None or schedule is None:
+        return None
+    before = run.get("output") or ""
+    after = outcome.get("answer") or ""
+    merged = {
+        **outcome,
+        "answer": f"{before}\n\n{after}" if before and after else (before or after),
+        "prompt_tokens": int(run.get("prompt_tokens") or 0) + int(outcome.get("prompt_tokens", 0) or 0),
+        "generated_tokens": int(run.get("generated_tokens") or 0) + int(outcome.get("generated_tokens", 0) or 0),
+    }
+    started = run.get("started_at")
+    if isinstance(started, str):
+        started = datetime.fromisoformat(started)
+    return finish_scheduled_run(
+        str(schedule_run_id),
+        run,
+        schedule,
+        merged,
+        started=started or datetime.now(timezone.utc),
+        finished=datetime.now(timezone.utc),
+        error_type=error_type,
+        error_text=error_text,
+    )

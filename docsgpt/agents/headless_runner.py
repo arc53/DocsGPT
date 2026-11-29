@@ -192,6 +192,7 @@ def run_agent_headless(
     payer: Optional[str] = None,
     run_kind: Optional[str] = None,
     team_id: Any = _AGENT_TEAM,
+    workflow_resume: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run an agent with no live client; returns a structured outcome dict.
 
@@ -245,6 +246,12 @@ def run_agent_headless(
 
     A team principal is never a payer: a team agent's run with no person to
     bill (no ``payer`` given and no published-access payer) never starts.
+
+    A workflow run that stops at an Ask a Person step is saved ``waiting``
+    and ends here cleanly: the outcome's ``waiting`` holds the request it
+    waits on (the ``person_request`` event's ``request``), None otherwise.
+    ``workflow_resume`` (a workflow agent only) carries such a run on from
+    its step instead of starting one (``person_requests.resume``).
 
     The run's usage rows record ``run_kind`` (by default ``schedule`` for the
     ``schedule`` endpoint and ``published`` for ``webhook``; a continuation
@@ -302,6 +309,7 @@ def run_agent_headless(
                 on_event=on_event,
                 should_stop=should_stop,
                 payer=payer,
+                workflow_resume=workflow_resume,
             )
             if outcome.get("error"):
                 status = tracing.STATUS_ERROR
@@ -332,6 +340,7 @@ def _run_agent_headless(
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
     payer: Optional[str] = None,
+    workflow_resume: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     from docsgpt.core.model_utils import (
         get_api_key_for_provider,
@@ -528,6 +537,8 @@ def _run_agent_headless(
         agent_kwargs["wiki_config"] = wiki_config
     if agent_type == "workflow":
         agent_kwargs.update(_workflow_kwargs(agent_config, owner))
+        if workflow_resume is not None:
+            agent_kwargs["resume"] = workflow_resume
     else:
         retriever_config = internal_search_config(
             agent_type,
@@ -570,6 +581,8 @@ def _run_agent_headless(
     tool_since_text = False
     # Where the text of the model's last round starts: after its last tool call.
     last_round_start = 0
+    # The request a workflow run stopped at to wait for a person, if it did.
+    waiting: Optional[Dict[str, Any]] = None
     stopped = False
     events = agent.gen(query=query)
     if should_stop is not None:
@@ -606,6 +619,8 @@ def _run_agent_headless(
             elif event.get("type") == "workflow_step":
                 if event.get("status") == "completed":
                     steps_completed += 1
+            elif event.get("type") == "person_request":
+                waiting = event.get("request") if isinstance(event.get("request"), dict) else {}
             elif event.get("type") == "tool_call":
                 tool_since_text = True
             elif "answer" in event:
@@ -741,4 +756,5 @@ def _run_agent_headless(
         "metadata": message_metadata,
         "stopped": stopped,
         "budget_deferred": bool(message_metadata.get("budget_deferred")),
+        "waiting": waiting,
     }
