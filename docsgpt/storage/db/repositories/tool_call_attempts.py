@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Optional
 
 from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.serialization import PGNativeJSONEncoder
 from docsgpt.utils import strip_null_bytes
+
+#: ``decided_by_kind`` of a decision a person made; ``decided_by`` holds their user id.
+DECIDED_BY_USER = "user"
+
+#: ``decided_by_kind`` of a decision a request carrying the agent's key made; ``decided_by`` is NULL.
+DECIDED_BY_API_KEY = "api_key"
 
 
 def _dump_jsonb(value: Any) -> str:
@@ -188,6 +195,120 @@ class ToolCallAttemptsRepository:
             params["user_id"] = user_id
         result_proxy = self._conn.execute(text(sql), params)
         return result_proxy.rowcount > 0
+
+    def stamp_decision(
+        self,
+        call_id: str,
+        decision: str,
+        *,
+        decided_by: Optional[str],
+        decided_by_kind: str,
+        decided_at: datetime,
+        user_id: Optional[str] = None,
+    ) -> bool:
+        """Record who decided the approval of a call the executor journaled, and when.
+
+        Guarded to a row with no decision yet (and, when ``user_id`` is
+        given, to one owned by that user), so a reused ``call_id`` never
+        rewrites another call's decision.
+
+        Args:
+            call_id: The row's journal key.
+            decision: ``approved`` or ``denied``.
+            decided_by: The person's user id; None when an API key decided.
+            decided_by_kind: :data:`DECIDED_BY_USER` or :data:`DECIDED_BY_API_KEY`.
+            decided_at: When the decision was made.
+            user_id: The row's owner, when known.
+
+        Returns:
+            True when a row was stamped.
+        """
+        sql = (
+            "UPDATE tool_call_attempts SET decision = :decision, decided_by = :decided_by, "
+            "decided_by_kind = :kind, decided_at = :decided_at, updated_at = now() "
+            "WHERE call_id = :call_id AND decided_at IS NULL"
+        )
+        params: dict[str, Any] = {
+            "call_id": call_id,
+            "decision": decision,
+            "decided_by": decided_by,
+            "kind": decided_by_kind,
+            "decided_at": decided_at,
+        }
+        if user_id is not None:
+            sql += " AND user_id IS NOT DISTINCT FROM :user_id"
+            params["user_id"] = user_id
+        return self._conn.execute(text(sql), params).rowcount > 0
+
+    def record_denied(
+        self,
+        call_id: str,
+        tool_name: str,
+        action_name: str,
+        arguments: Any,
+        error: str,
+        *,
+        decided_by: Optional[str],
+        decided_by_kind: str,
+        decided_at: datetime,
+        tool_id: Optional[str] = None,
+        message_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+    ) -> bool:
+        """Journal a call its approval denied: it never ran, so it is ``failed`` with the denial as its error.
+
+        ``ON CONFLICT DO NOTHING`` leaves a row already under the key alone
+        (an id the model reused), as :meth:`record_proposed` does.
+
+        Args:
+            call_id: The journal key.
+            tool_name: The tool's name.
+            action_name: The action's name.
+            arguments: The arguments the model sent.
+            error: What the model was told instead of a result.
+            decided_by: The person's user id; None when an API key decided.
+            decided_by_kind: :data:`DECIDED_BY_USER` or :data:`DECIDED_BY_API_KEY`.
+            decided_at: When the decision was made.
+            tool_id: The tool row's id (a UUID), when known.
+            message_id: The turn's message, when it may be referenced.
+            user_id: The turn's owner.
+            agent_id: The turn's agent (a UUID), when known.
+
+        Returns:
+            True when the row was written.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                INSERT INTO tool_call_attempts
+                    (call_id, tool_id, tool_name, action_name, arguments, error,
+                     message_id, user_id, agent_id, status,
+                     decision, decided_by, decided_by_kind, decided_at)
+                VALUES
+                    (:call_id, CAST(:tool_id AS uuid), :tool_name, :action_name,
+                     CAST(:arguments AS jsonb), :error, CAST(:message_id AS uuid),
+                     :user_id, CAST(:agent_id AS uuid), 'failed',
+                     'denied', :decided_by, :kind, :decided_at)
+                ON CONFLICT (call_id) DO NOTHING
+                """
+            ),
+            {
+                "call_id": call_id,
+                "tool_id": tool_id,
+                "tool_name": tool_name,
+                "action_name": action_name,
+                "arguments": _dump_jsonb(arguments if arguments is not None else {}),
+                "error": strip_null_bytes(error),
+                "message_id": message_id,
+                "user_id": user_id,
+                "agent_id": agent_id,
+                "decided_by": decided_by,
+                "kind": decided_by_kind,
+                "decided_at": decided_at,
+            },
+        )
+        return result.rowcount > 0
 
     def get_app_result(self, message_id: str, call_id: str) -> Optional[dict]:
         """The MCP App view result journaled for a call of a message, or None.

@@ -1320,6 +1320,15 @@ tool_call_attempts_table = Table(
     Column("status", Text, nullable=False),
     Column("attempted_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # Who approved or denied a call that waited for approval, and when (0069).
+    # ``decision`` is approved | denied; ``decided_by_kind`` is user (a person,
+    # ``decided_by`` their id) or api_key (a request carrying the agent's key,
+    # ``decided_by`` NULL). All four NULL for a call nobody was asked about;
+    # ``tool_call_attempts_decision_chk`` keeps them consistent.
+    Column("decision", Text),
+    Column("decided_by", Text),
+    Column("decided_by_kind", Text),
+    Column("decided_at", DateTime(timezone=True)),
 )
 
 # Per-source ingest checkpoint. Heartbeat thread bumps ``last_updated``
