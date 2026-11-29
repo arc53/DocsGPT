@@ -1,4 +1,4 @@
-import { Clock, UserCheck, Users } from 'lucide-react';
+import { Clock, Users } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -11,71 +11,27 @@ import {
   DescriptionList,
 } from '@/components/ui/description-list';
 import { EmptyState } from '@/components/ui/empty-state';
-import { FormField } from '@/components/ui/form-field';
-import { Input } from '@/components/ui/input';
 import { LoadingState } from '@/components/ui/loading-state';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import {
   PanelBody,
   PanelFooter,
   PanelHeader,
   SidePanel,
 } from '@/components/ui/side-panel';
-import { Textarea } from '@/components/ui/textarea';
 
 import { selectToken } from '../preferences/preferenceSlice';
-import {
-  formatClock,
-  formatDeadline,
-  intlLocale,
-} from '../utils/dateTimeUtils';
+import { formatDeadline, intlLocale } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
-import { NO_ESCAPE, requestStarterLine } from './format';
-import type { PersonRequest, RequestField } from './types';
+import { RequestFields, useAnswerForm } from './answerForm';
+import {
+  NO_ESCAPE,
+  requestStarterLine,
+  SAID_BY_STATE,
+  whenText,
+} from './format';
+import RequestTile from './RequestTile';
+import type { PersonRequest } from './types';
 import { usePersonRequest, type RequestRefusal } from './usePersonRequest';
-
-/** Longest text a field keeps, and a long text field (`person_requests/state.py`). */
-const TEXT_MAX_CHARS = 1000;
-const LONG_TEXT_MAX_CHARS = 10000;
-/** Longest comment kept with an answer. */
-const COMMENT_MAX_CHARS = 4000;
-
-/** Refusals the panel's state already says (it moved to who answered, or why it closed). */
-const SAID_BY_STATE: ReadonlySet<string> = new Set([
-  'already_answered',
-  'expired',
-  'cancelled',
-]);
-
-/** The request's warning tile, as Needs you draws its row. */
-function RequestTile() {
-  return (
-    <span className="bg-warning/10 text-warning grid size-8 shrink-0 place-items-center rounded-md">
-      <UserCheck aria-hidden className="size-4" />
-    </span>
-  );
-}
-
-/** "14:02" today, else the date and time: when something happened. */
-const whenText = (iso: string | null | undefined, language: string) => {
-  if (!iso) return '';
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return '';
-  return at.toDateString() === new Date().toDateString()
-    ? formatClock(at)
-    : formatDeadline(iso, intlLocale(language));
-};
-
-const fieldDefault = (field: RequestField) =>
-  field.default === null || field.default === undefined
-    ? ''
-    : String(field.default);
 
 const valueText = (value: unknown): string =>
   value === null || value === undefined || value === ''
@@ -83,14 +39,6 @@ const valueText = (value: unknown): string =>
     : typeof value === 'object'
       ? JSON.stringify(value)
       : String(value);
-
-/** The fields a refused `bad_field_values` names: each server message starts with the field's label. */
-const fieldsNamedIn = (fields: RequestField[], messages: string[]) =>
-  fields
-    .filter((field) =>
-      messages.some((message) => message.startsWith(`${field.label} `)),
-    )
-    .map((field) => field.key);
 
 export type RequestPanelProps = {
   /** The request to show; null shows nothing. */
@@ -144,9 +92,7 @@ function RequestPanelContent({
   const token = useSelector(selectToken);
   const { request, load, pending, reload, answer, cancel } =
     usePersonRequest(requestId);
-  const [values, setValues] = useState<Record<string, string> | null>(null);
-  const [comment, setComment] = useState('');
-  const [invalid, setInvalid] = useState<Record<string, string>>({});
+  const form = useAnswerForm(request?.fields ?? []);
   const [refusal, setRefusal] = useState<RequestRefusal | null>(null);
   // Answered in this panel: the success state, even with no token to read
   // the reader's id from.
@@ -183,9 +129,6 @@ function RequestPanelContent({
   }
 
   const fields = request.fields ?? [];
-  const current =
-    values ??
-    Object.fromEntries(fields.map((field) => [field.key, fieldDefault(field)]));
   const readerId = readerIdFromToken(token);
   const pastDeadline =
     request.status === 'open' && Date.parse(request.deadline) <= Date.now();
@@ -220,31 +163,16 @@ function RequestPanelContent({
 
   const send = async (handle: string) => {
     setRefusal(null);
-    const problems: Record<string, string> = {};
-    for (const field of fields) {
-      const value = (current[field.key] ?? '').trim();
-      if (field.type === 'number' && value && Number.isNaN(Number(value)))
-        problems[field.key] = t('personRequests.numberInvalid');
-    }
-    setInvalid(problems);
-    if (Object.keys(problems).length) return;
-    const result = await answer(handle, comment, current);
+    if (!form.check(t)) return;
+    const result = await answer(handle, form.comment, form.values);
     if (!result) {
       setAnsweredHere(true);
       onSettled?.(null);
       return;
     }
     setRefusal(result);
-    if (result.code === 'bad_field_values') {
-      setInvalid(
-        Object.fromEntries(
-          fieldsNamedIn(fields, result.fieldErrors).map((key) => [
-            key,
-            t('personRequests.fieldInvalid'),
-          ]),
-        ),
-      );
-    }
+    if (result.code === 'bad_field_values')
+      form.markRefused(t, result.fieldErrors);
     if (SAID_BY_STATE.has(result.code) || result.code === 'not_allowed')
       onSettled?.(null);
   };
@@ -399,79 +327,24 @@ function RequestPanelContent({
           </DescriptionList>
         )}
         {canAnswer && (
-          <div className="flex flex-col gap-5">
-            {fields.map((field) => (
-              <FormField
-                key={field.key}
-                labelSurface="background"
-                label={field.label}
-                error={invalid[field.key]}
-              >
-                {field.type === 'choice' ? (
-                  <Select
-                    value={current[field.key] || undefined}
-                    onValueChange={(value) =>
-                      setValues({ ...current, [field.key]: value })
-                    }
-                  >
-                    <SelectTrigger size="field" className="w-full">
-                      <SelectValue placeholder={t('personRequests.choose')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(field.options ?? []).map((option) => (
-                        <SelectItem key={option} value={option}>
-                          {option}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : field.type === 'long_text' ? (
-                  <Textarea
-                    rows={3}
-                    maxLength={LONG_TEXT_MAX_CHARS}
-                    value={current[field.key] ?? ''}
-                    onChange={(e) =>
-                      setValues({ ...current, [field.key]: e.target.value })
-                    }
-                  />
-                ) : (
-                  <Input
-                    type="text"
-                    inputMode={field.type === 'number' ? 'decimal' : undefined}
-                    maxLength={TEXT_MAX_CHARS}
-                    value={current[field.key] ?? ''}
-                    onChange={(e) =>
-                      setValues({ ...current, [field.key]: e.target.value })
-                    }
-                  />
-                )}
-              </FormField>
-            ))}
-            <FormField
-              labelSurface="background"
-              label={t('personRequests.comment')}
-              hint={
-                request.starter && !request.you.is_starter
-                  ? t('personRequests.commentHint', {
-                      ...NO_ESCAPE,
-                      name: request.starter.label,
-                    })
-                  : undefined
-              }
-              error={
-                refusal?.code === 'comment_too_long'
-                  ? t('personRequests.errors.comment_too_long')
-                  : undefined
-              }
-            >
-              <Textarea
-                rows={2}
-                maxLength={COMMENT_MAX_CHARS}
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-              />
-            </FormField>
-          </div>
+          <RequestFields
+            form={form}
+            fields={fields}
+            labelSurface="background"
+            commentHint={
+              request.starter && !request.you.is_starter
+                ? t('personRequests.commentHint', {
+                    ...NO_ESCAPE,
+                    name: request.starter.label,
+                  })
+                : undefined
+            }
+            commentError={
+              refusal?.code === 'comment_too_long'
+                ? t('personRequests.errors.comment_too_long')
+                : undefined
+            }
+          />
         )}
         {status === 'open' && (
           <div className="text-muted-foreground flex flex-col gap-1.5 text-xs">

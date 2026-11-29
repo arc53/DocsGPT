@@ -1,7 +1,12 @@
 import type { TFunction } from 'i18next';
 
 import { askedLabel } from '../agents/workflow/askPersonConfig';
-import { formatCount } from '../utils/dateTimeUtils';
+import {
+  formatClock,
+  formatCount,
+  formatDeadline,
+  intlLocale,
+} from '../utils/dateTimeUtils';
 import type {
   ChosenAnswer,
   PersonRef,
@@ -13,6 +18,35 @@ import type {
 
 // Names (emails) and times carry slashes: React escapes on render.
 export const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
+
+/**
+ * Refusals a request's own state already says once the refusal moved it on
+ * (someone answered first, it expired, it was cancelled).
+ */
+export const SAID_BY_STATE: ReadonlySet<string> = new Set([
+  'already_answered',
+  'expired',
+  'cancelled',
+]);
+
+/**
+ * When something happened: "14:02" today, else the date and time.
+ *
+ * Args:
+ *   iso: The moment, as the API sends it.
+ *   language: The UI language.
+ */
+export function whenText(
+  iso: string | null | undefined,
+  language: string,
+): string {
+  if (!iso) return '';
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return '';
+  return at.toDateString() === new Date().toDateString()
+    ? formatClock(at)
+    : formatDeadline(iso, intlLocale(language));
+}
 
 /** The query parameter that opens a request's panel: `/activity?request=<id>`. */
 export const REQUEST_PARAM = 'request';
