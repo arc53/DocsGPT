@@ -1462,6 +1462,8 @@
       "monitor_expired": "监控已过期",
       "monitor_paused": "监控已暂停",
       "more": "另有 {{count}} 条",
+      "person_request": "请求已回答",
+      "person_request_expired": "请求已过期",
       "trigger": "收到 Webhook"
     }
   },
@@ -1646,6 +1648,24 @@
     },
     "openFile": "打开文件",
     "opensInNewTab": "在新标签页中打开",
+    "personRequest": {
+      "alsoAsked": "也询问了：{{names}}",
+      "askedAt": "询问于 {{time}}",
+      "cancelConfirm": "取消“{{title}}”？",
+      "cancelConsequence": "运行将在此步骤停止，被询问的人将无法再回答。",
+      "cancelledAt": "已于 {{time}} 取消",
+      "keepWaiting": "继续等待",
+      "needsYourAnswer": "需要你的回答",
+      "noAnswer": "无人及时回答",
+      "outside": "此运行正在等待某人的回答。",
+      "runEnded": {
+        "payer_left": "为此运行付费的人已无法继续付费，因此运行在回答后停止。",
+        "payer_out_of_allowance": "此运行的付费人额度已用完，因此运行在回答后停止。",
+        "resume_failed": "回答后运行无法继续。",
+        "stopped": "运行在此步骤停止。"
+      },
+      "waitingForTeam": "等待 {{team}} 的{{who}}"
+    },
     "question": {
       "collapse": "收起",
       "expand": "显示完整消息"

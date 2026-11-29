@@ -1,0 +1,50 @@
+import { useSelector } from 'react-redux';
+
+import { selectToken } from '../preferences/preferenceSlice';
+import { readerIdFromToken } from '../utils/personLabel';
+import {
+  type ChatRequestView,
+  isCardView,
+  isWaiting,
+  mergeDetail,
+} from './chatRequest';
+import { usePersonRequest } from './usePersonRequest';
+
+/**
+ * The request a chat message stopped at, kept current. While the message's
+ * record says it is open, its detail is read (who may answer or cancel it)
+ * and follows the `request.*` events, so an answer given elsewhere turns the
+ * card into its record without a reload. A settled record, an outside
+ * caller's minimal view, or `live: false` reads nothing.
+ *
+ * Args:
+ *   view: The request on the message.
+ *   live: The view may read the request (the chat; not a share or a preview).
+ */
+export function useChatRequest(
+  view: ChatRequestView | undefined,
+  live: boolean,
+) {
+  const token = useSelector(selectToken);
+  const id =
+    live && view && isCardView(view) && view.status === 'open'
+      ? (view.id ?? null)
+      : null;
+  const { request, load, pending, answer, cancel } = usePersonRequest(id);
+  const merged = view ? mergeDetail(view, request) : undefined;
+  return {
+    /** The request as shown: the record, brought up to date. */
+    view: merged,
+    /** The detail, once read. */
+    detail: request,
+    load: id ? load : null,
+    /** Still waiting for its answer (open and before its deadline). */
+    waiting: isWaiting(merged),
+    pending,
+    answer,
+    cancel,
+    readerId: readerIdFromToken(token),
+  };
+}
+
+export type ChatRequest = ReturnType<typeof useChatRequest>;

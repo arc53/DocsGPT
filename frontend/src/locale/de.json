@@ -1466,6 +1466,8 @@
       "monitor_expired": "Monitor abgelaufen",
       "monitor_paused": "Monitor pausiert",
       "more": "+{{count}} weitere",
+      "person_request": "Anfrage beantwortet",
+      "person_request_expired": "Anfrage abgelaufen",
       "trigger": "Webhook empfangen"
     }
   },
@@ -1653,6 +1655,24 @@
     },
     "openFile": "Datei öffnen",
     "opensInNewTab": "Öffnet sich in einem neuen Tab",
+    "personRequest": {
+      "alsoAsked": "Ebenfalls gefragt: {{names}}",
+      "askedAt": "gefragt {{time}}",
+      "cancelConfirm": "\"{{title}}\" abbrechen?",
+      "cancelConsequence": "Der Lauf endet bei diesem Schritt, und die Gefragten können nicht mehr antworten.",
+      "cancelledAt": "Abgebrochen · {{time}}",
+      "keepWaiting": "Weiter warten",
+      "needsYourAnswer": "Braucht deine Antwort",
+      "noAnswer": "Niemand hat rechtzeitig geantwortet",
+      "outside": "Dieser Lauf wartet auf die Antwort einer Person.",
+      "runEnded": {
+        "payer_left": "Die Person, die diesen Lauf bezahlt, kann ihn nicht mehr bezahlen, daher endete der Lauf nach der Antwort.",
+        "payer_out_of_allowance": "Das Kontingent der zahlenden Person ist aufgebraucht, daher endete der Lauf nach der Antwort.",
+        "resume_failed": "Der Lauf konnte nach der Antwort nicht weiterlaufen.",
+        "stopped": "Der Lauf endete bei diesem Schritt."
+      },
+      "waitingForTeam": "Wartet auf {{who}} von {{team}}"
+    },
     "question": {
       "collapse": "Weniger anzeigen",
       "expand": "Ganze Nachricht anzeigen"

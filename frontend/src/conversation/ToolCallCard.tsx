@@ -9,7 +9,13 @@ import { cn } from '@/lib/utils';
  * optional body and the actions row. It never grows past the chat column:
  * the title truncates, the body wraps and the actions wrap.
  *
+ * The request card of an Ask a Person step shares it too: a 32px tile in
+ * `leading`, and the `subtle` surface when it only says who is asked.
+ *
  * @param icon - The connector logo (or the tool's icon), 20px.
+ * @param leading - A 32px tile in place of `icon`.
+ * @param surface - `muted` (the default): a card that asks for something;
+ *   `subtle`: a quiet one on the page background.
  * @param title - The call's name, one line.
  * @param meta - A muted one-line extra after the title (an arguments preview).
  * @param state - The call's state, a Badge.
@@ -18,6 +24,8 @@ import { cn } from '@/lib/utils';
  */
 export default function ToolCallCard({
   icon,
+  leading,
+  surface = 'muted',
   title,
   meta,
   state,
@@ -27,6 +35,8 @@ export default function ToolCallCard({
   ...rest
 }: {
   icon?: ReactNode;
+  leading?: ReactNode;
+  surface?: 'muted' | 'subtle';
   title: ReactNode;
   meta?: ReactNode;
   state?: ReactNode;
@@ -37,17 +47,19 @@ export default function ToolCallCard({
   return (
     <div
       className={cn(
-        'border-border bg-muted mb-2 flex w-full min-w-0 flex-col gap-2 overflow-hidden rounded-2xl border px-4 py-3',
+        'border-border mb-2 flex w-full min-w-0 flex-col gap-2 overflow-hidden rounded-2xl border px-4 py-3',
+        surface === 'subtle' ? 'bg-background' : 'bg-muted',
         className,
       )}
       {...rest}
     >
       <div className="flex min-w-0 items-center gap-2">
-        {icon && (
-          <span className="flex size-5 shrink-0 items-center justify-center">
-            {icon}
-          </span>
-        )}
+        {leading ??
+          (icon && (
+            <span className="flex size-5 shrink-0 items-center justify-center">
+              {icon}
+            </span>
+          ))}
         <span
           className="min-w-0 truncate text-sm font-medium"
           title={typeof title === 'string' ? title : undefined}

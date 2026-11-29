@@ -1500,6 +1500,8 @@
       "monitor_expired": "Moniteur expiré",
       "monitor_paused": "Moniteur en pause",
       "more": "+{{count}} de plus",
+      "person_request": "Réponse reçue",
+      "person_request_expired": "Demande expirée",
       "trigger": "Webhook reçu"
     }
   },
@@ -1693,6 +1695,24 @@
     },
     "openFile": "Ouvrir le fichier",
     "opensInNewTab": "S’ouvre dans un nouvel onglet",
+    "personRequest": {
+      "alsoAsked": "Également sollicités : {{names}}",
+      "askedAt": "envoyée {{time}}",
+      "cancelConfirm": "Annuler « {{title}} » ?",
+      "cancelConsequence": "L’exécution s’arrête à cette étape et les personnes sollicitées ne peuvent plus répondre.",
+      "cancelledAt": "Annulée · {{time}}",
+      "keepWaiting": "Continuer d’attendre",
+      "needsYourAnswer": "Attend votre réponse",
+      "noAnswer": "Personne n’a répondu à temps",
+      "outside": "Cette exécution attend la réponse d’une personne.",
+      "runEnded": {
+        "payer_left": "La personne qui paie cette exécution ne peut plus la payer : l’exécution s’est arrêtée après la réponse.",
+        "payer_out_of_allowance": "Le payeur de l’exécution a épuisé son quota : l’exécution s’est arrêtée après la réponse.",
+        "resume_failed": "L’exécution n’a pas pu continuer après la réponse.",
+        "stopped": "L’exécution s’est arrêtée à cette étape."
+      },
+      "waitingForTeam": "En attente : {{who}} ({{team}})"
+    },
     "question": {
       "collapse": "Afficher moins",
       "expand": "Afficher le message complet"

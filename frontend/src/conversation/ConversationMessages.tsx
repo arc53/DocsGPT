@@ -84,6 +84,12 @@ type ConversationMessagesProps = {
   canAddToKnowledge?: boolean;
   /** A failed turn's files were accepted as Knowledge; ``index`` is the turn. */
   onKnowledgeAdded?: (index: number) => void;
+  /**
+   * How a request a workflow run stopped at shows: `chat` (the default), its
+   * card, answered here; `outside`, only that the run waits (a shared chat,
+   * the agent preview), where nothing would pick the rest up.
+   */
+  personRequestMode?: 'chat' | 'outside';
 };
 
 // The backend's code for a turn that did not fit the model's window.
@@ -142,6 +148,7 @@ export default function ConversationMessages({
   agentId,
   canAddToKnowledge = false,
   onKnowledgeAdded,
+  personRequestMode = 'chat',
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -499,7 +506,9 @@ export default function ConversationMessages({
       query.notice ||
       // An artifact-only workflow run may produce no textual answer / tool_calls;
       // the run id alone is enough to render its produced artifacts.
-      query.workflow_run_id;
+      query.workflow_run_id ||
+      // A run that stopped to ask a person may have said nothing yet.
+      query.personRequest;
     if (hasContent) {
       const isCurrentlyStreaming = status === 'loading' && index === lastIndex;
       return (
@@ -524,6 +533,8 @@ export default function ConversationMessages({
             segments={query.segments}
             workflowRunId={query.workflow_run_id}
             workflow={query.workflow}
+            personRequest={query.personRequest}
+            personRequestMode={personRequestMode}
             research={query.research}
             conversationArtifacts={conversationArtifacts}
             onOpenArtifact={onOpenArtifact}
@@ -634,6 +645,10 @@ export default function ConversationMessages({
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        // A turn whose run waits for a person is not edited:
+                        // a new run would start while the request stays
+                        // open in Activity, and its card would go.
+                        canEdit={query.personRequest?.status !== 'open'}
                         questionNumber={index}
                         sources={query.sources}
                         filesAttached={query.attachments}

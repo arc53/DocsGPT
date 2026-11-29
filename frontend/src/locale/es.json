@@ -1500,6 +1500,8 @@
       "monitor_expired": "Monitor caducado",
       "monitor_paused": "Monitor en pausa",
       "more": "+{{count}} más",
+      "person_request": "Solicitud respondida",
+      "person_request_expired": "Solicitud caducada",
       "trigger": "Webhook recibido"
     }
   },
@@ -1693,6 +1695,24 @@
     },
     "openFile": "Abrir archivo",
     "opensInNewTab": "Se abre en una pestaña nueva",
+    "personRequest": {
+      "alsoAsked": "También se ha preguntado a: {{names}}",
+      "askedAt": "solicitada {{time}}",
+      "cancelConfirm": "¿Cancelar \"{{title}}\"?",
+      "cancelConsequence": "La ejecución se detiene en este paso y las personas a las que se preguntó ya no pueden responder.",
+      "cancelledAt": "Cancelada · {{time}}",
+      "keepWaiting": "Seguir esperando",
+      "needsYourAnswer": "Necesita tu respuesta",
+      "noAnswer": "Nadie respondió a tiempo",
+      "outside": "Esta ejecución espera la respuesta de una persona.",
+      "runEnded": {
+        "payer_left": "La persona que paga esta ejecución ya no puede pagarla, así que la ejecución se detuvo tras la respuesta.",
+        "payer_out_of_allowance": "Quien paga la ejecución se quedó sin cuota, así que la ejecución se detuvo tras la respuesta.",
+        "resume_failed": "La ejecución no pudo continuar tras la respuesta.",
+        "stopped": "La ejecución se detuvo en este paso."
+      },
+      "waitingForTeam": "Esperando a {{who}} de {{team}}"
+    },
     "question": {
       "collapse": "Mostrar menos",
       "expand": "Mostrar mensaje completo"

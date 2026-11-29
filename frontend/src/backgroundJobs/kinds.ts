@@ -95,8 +95,19 @@ export function notificationHeadingKey(kind: unknown): string {
     : 'backgroundJobs.notify.title.default';
 }
 
-/** The system row's label for a woken turn's source. */
-export function wakeLabelKey(source: string): string {
+/**
+ * The system row's label for a woken turn's source. The rest of a workflow
+ * run after its request (`person_request`) reads by how the request ended.
+ *
+ * Args:
+ *   source: The wake's source.
+ *   status: The first event's status (`answered`, `expired`…).
+ */
+export function wakeLabelKey(source: string, status?: string): string {
+  if (source === 'person_request')
+    return status === 'expired'
+      ? 'backgroundJobs.wake.person_request_expired'
+      : 'backgroundJobs.wake.person_request';
   return isIn(WAKE_SOURCES, source)
     ? `backgroundJobs.wake.${source}`
     : 'backgroundJobs.wake.default';

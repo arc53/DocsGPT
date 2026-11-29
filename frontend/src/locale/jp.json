@@ -1462,6 +1462,8 @@
       "monitor_expired": "モニターの期限が切れました",
       "monitor_paused": "モニターが一時停止されました",
       "more": "ほか{{count}}件",
+      "person_request": "依頼に回答がありました",
+      "person_request_expired": "依頼の期限切れ",
       "trigger": "Webhook を受信しました"
     }
   },
@@ -1646,6 +1648,24 @@
     },
     "openFile": "ファイルを開く",
     "opensInNewTab": "新しいタブで開きます",
+    "personRequest": {
+      "alsoAsked": "ほかの依頼先: {{names}}",
+      "askedAt": "依頼日時: {{time}}",
+      "cancelConfirm": "「{{title}}」を取り消しますか？",
+      "cancelConsequence": "実行はこのステップで終了し、依頼先は回答できなくなります。",
+      "cancelledAt": "取り消し済み（{{time}}）",
+      "keepWaiting": "待ち続ける",
+      "needsYourAnswer": "あなたの回答が必要",
+      "noAnswer": "期限内に回答がありませんでした",
+      "outside": "この実行は担当者の回答を待っています。",
+      "runEnded": {
+        "payer_left": "この実行の支払者が支払えなくなったため、回答後に実行が停止しました。",
+        "payer_out_of_allowance": "実行の支払者の利用枠が上限に達したため、回答後に実行が停止しました。",
+        "resume_failed": "回答後に実行を続行できませんでした。",
+        "stopped": "実行はこのステップで停止しました。"
+      },
+      "waitingForTeam": "{{team}} の{{who}}の回答待ち"
+    },
     "question": {
       "collapse": "折りたたむ",
       "expand": "メッセージ全体を表示"

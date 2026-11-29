@@ -131,6 +131,15 @@ describe('notification kinds', () => {
     expect(wakeLabelKey('event')).toBe('backgroundJobs.wake.default');
   });
 
+  it('labels the rest of a workflow run by how its request ended', () => {
+    expect(wakeLabelKey('person_request', 'answered')).toBe(
+      'backgroundJobs.wake.person_request',
+    );
+    expect(wakeLabelKey('person_request', 'expired')).toBe(
+      'backgroundJobs.wake.person_request_expired',
+    );
+  });
+
   it('has a heading for every kind and a row label for every wake source in every locale', () => {
     for (const [locale, messages] of Object.entries(LOCALES)) {
       const jobs = messages.backgroundJobs as {

@@ -1487,6 +1487,8 @@
       "monitor_expired": "Monitor expired",
       "monitor_paused": "Monitor paused",
       "more": "+{{count}} more",
+      "person_request": "Request answered",
+      "person_request_expired": "Request expired",
       "trigger": "Webhook received"
     }
   },
@@ -1674,6 +1676,24 @@
     },
     "openFile": "Open file",
     "opensInNewTab": "Opens in a new tab",
+    "personRequest": {
+      "alsoAsked": "Also asked: {{names}}",
+      "askedAt": "asked {{time}}",
+      "cancelConfirm": "Cancel \"{{title}}\"?",
+      "cancelConsequence": "The run stops at this step, and the people asked can no longer answer.",
+      "cancelledAt": "Cancelled at {{time}}",
+      "keepWaiting": "Keep waiting",
+      "needsYourAnswer": "Needs your answer",
+      "noAnswer": "Nobody answered in time",
+      "outside": "This run is waiting for a person’s answer.",
+      "runEnded": {
+        "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
+        "payer_out_of_allowance": "The run’s payer is out of allowance, so the run stopped after the answer.",
+        "resume_failed": "The run couldn’t go on after the answer.",
+        "stopped": "The run stopped at this step."
+      },
+      "waitingForTeam": "Waiting for {{who}} of {{team}}"
+    },
     "question": {
       "collapse": "Show less",
       "expand": "Show full message"
