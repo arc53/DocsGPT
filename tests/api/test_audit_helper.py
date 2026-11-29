@@ -111,7 +111,12 @@ class TestCategories:
 
     @pytest.mark.parametrize(
         "event,expected",
-        [("device.run_command", "device"), ("guardrail.input", "safety")],
+        [
+            ("device.run_command", "device"),
+            ("guardrail.input", "safety"),
+            ("tool_call.approved", "safety"),
+            ("tool_call.denied", "safety"),
+        ],
     )
     def test_merged_feed_namespaces(self, event, expected):
         assert category_for(event) == expected

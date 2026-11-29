@@ -25,6 +25,7 @@ from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabi
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
+from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
     trace_unexecuted_tool_call,
@@ -904,6 +905,10 @@ class BaseAgent(ABC):
                             "status": "error",
                         },
                     }
+                finally:
+                    # After the run, which journals the call: the decision
+                    # is stamped on that row, however the run ended.
+                    record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
                 tool_response = _bound_tool_response_for_llm(tool_response)
@@ -934,6 +939,7 @@ class BaseAgent(ABC):
                     "status": "denied",
                 }
                 trace_unexecuted_tool_call(tc, {**denied_data, "error": comment or None})
+                record_tool_decision(self.tool_executor, pending, DENIED, error=denial)
                 self.tool_calls.append(denied_data)
                 yield {"type": "tool_call", "data": denied_data}
 

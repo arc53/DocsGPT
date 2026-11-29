@@ -2886,6 +2886,7 @@ class StreamProcessor:
             question_action_problem,
         )
         from docsgpt.agents.agent_creator import AgentCreator
+        from docsgpt.agents.tool_decisions import ToolDecider
         from docsgpt.agents.tool_executor import ToolExecutor
         from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
         from docsgpt.llm.llm_creator import LLMCreator
@@ -2937,6 +2938,8 @@ class StreamProcessor:
         if not state:
             # Decided already, moved past by a new turn, or expired.
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+        # The decisions were made when the pause was taken for them.
+        decided_at = datetime.datetime.now(datetime.timezone.utc)
 
         # A request that names an agent (by key or id) resumes only that
         # agent's turn; the claim goes back so its rightful caller can resume.
@@ -3047,6 +3050,15 @@ class StreamProcessor:
             api_write_allowlist=agent_config.get("api_write_allowlist"),
         )
         tool_executor.conversation_id = conversation_id
+        # Who decided this pause's approvals: the person sending the request,
+        # or the agent's key when it came from outside (a widget, API or /v1
+        # client), never the owner it runs as.
+        tool_executor.tool_decider = ToolDecider.for_resume(
+            by_api_key=request_external,
+            user_id=(original_token.get("sub") if isinstance(original_token, dict) else None)
+            or self.initial_user_id,
+            at=decided_at,
+        )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         tool_executor.workspace_team_id = getattr(self, "workspace_team_id", None)
         # A turn that offered questions still does after its resume when the

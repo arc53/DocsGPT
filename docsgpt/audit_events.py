@@ -58,6 +58,8 @@ _NAMESPACES: dict[str, str] = {
     "device": "device",
     "guardrail": "safety",
     "tool": "safety",
+    # A person (or an agent's API key) approving or denying a tool call.
+    "tool_call": "safety",
 }
 
 

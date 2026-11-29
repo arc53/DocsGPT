@@ -834,6 +834,9 @@ class ToolExecutor:
         # path), and the call running now: ``monitor`` binds an approval only
         # when the call that creates it was really approved.
         self.approved_call_ids: set = set()
+        # Who decided a resumed turn's approvals (``tool_decisions.ToolDecider``,
+        # set by the resume path); None when nobody decided anything.
+        self.tool_decider: Optional[Any] = None
         self.current_call_id: Optional[str] = None
         # Link secrets filled into this turn's approved calls (``{secret: reference}``):
         # every later result in the turn is redacted with them too. The call ids
