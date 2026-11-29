@@ -291,7 +291,7 @@ class TestSettledBehindWaiting:
         return row
 
     def _find(self, repo) -> list:
-        return repo.settled_behind_waiting(before=NOW + timedelta(hours=1), after=NOW - timedelta(days=1))
+        return repo.settled_behind_waiting(before=NOW + timedelta(hours=1))
 
     def test_a_settled_tool_request_finds_its_waiting_pause(self, pg_conn, repo):
         row = self._settled_tool_request(repo, self._pause(pg_conn))
@@ -302,14 +302,15 @@ class TestSettledBehindWaiting:
         self._settled_tool_request(repo, "not-a-uuid")
         assert self._find(repo) == []
 
-    def test_the_pause_is_matched_on_its_key_not_on_its_key_as_text(self, pg_conn, repo):
-        # ``p.id::text = …`` casts every pause's key, so the primary key can't serve the lookup.
+    def test_it_starts_from_what_waits_and_never_scans_the_settled_requests(self, pg_conn, repo):
+        # Settled requests pile up forever; waiting runs and pauses are few and indexed on their status.
         self._settled_tool_request(repo, self._pause(pg_conn))
+        pg_conn.execute(text("SET LOCAL enable_seqscan = off"))
         plan = "\n".join(
             r[0]
             for r in pg_conn.execute(
-                text(f"EXPLAIN VERBOSE {repo.SETTLED_BEHIND_WAITING_SQL}"),
-                {"before": NOW + timedelta(hours=1), "after": NOW - timedelta(days=1), "limit": 50},
+                text(f"EXPLAIN {repo.SETTLED_BEHIND_WAITING_SQL}"), {"before": NOW + timedelta(hours=1), "limit": 50}
             )
         )
-        assert "(p.id)::text" not in plan
+        assert "Seq Scan" not in plan
+        assert "person_requests_closed_idx" not in plan

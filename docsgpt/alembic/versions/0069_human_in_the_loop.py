@@ -25,7 +25,9 @@ downgrade helper, applied in order (and undone in reverse).
   workflow step) or ``tool`` (a tool call waiting for approval); ``status``
   is ``open``, ``answered``, ``expired`` or ``cancelled``; the answer
   columns are set exactly when it was answered, ``closed_at`` exactly when
-  it is no longer open. At most one open request per run.
+  it is no longer open. At most one open request per run. Deleting the chat
+  a request came from leaves the request (``conversation_id`` becomes NULL):
+  the run still waits on it and the people asked can still answer it.
 * **Agent run pauses.** ``agent_run_pauses``: an agent run with nobody in
   the chat (scheduled, webhook, API) stopped at a tool call that needs
   approval while a ``tool`` request asks someone (the agent's
@@ -184,7 +186,7 @@ def _upgrade_person_requests() -> None:
             status           text NOT NULL DEFAULT 'open',
             workflow_run_id  uuid REFERENCES workflow_runs(id) ON DELETE CASCADE,
             node_id          text,
-            conversation_id  uuid REFERENCES conversations(id) ON DELETE CASCADE,
+            conversation_id  uuid REFERENCES conversations(id) ON DELETE SET NULL,
             agent_id         uuid REFERENCES agents(id) ON DELETE SET NULL,
             starter_id       text,
             trigger          text NOT NULL DEFAULT 'app',
@@ -255,6 +257,9 @@ def _upgrade_person_requests() -> None:
         "WHERE closed_at IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS person_requests_team_idx ON person_requests (team_id) WHERE team_id IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS person_requests_agent_idx ON person_requests (agent_id) WHERE agent_id IS NOT NULL",
+        # The tool requests about a paused run (the reconcile and the pause sweep start from the pause).
+        "CREATE INDEX IF NOT EXISTS person_requests_pause_idx ON person_requests ((details ->> 'pause_id')) "
+        "WHERE kind = 'tool'",
     ):
         op.execute(statement)
 

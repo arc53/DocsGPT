@@ -270,6 +270,41 @@ class WorkflowRunsRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def waiting_without_request(self, *, paused_before: datetime, limit: int = 50) -> list[dict]:
+        """Runs saved ``waiting`` whose request was never made, paused before ``paused_before``.
+
+        The run is saved waiting with its request's id before the request is
+        made (``pause_for_person``); a worker that died between the two leaves
+        a run waiting on nothing. Such a run has no open request and none under
+        the id its checkpoint names. A run whose request was settled is the
+        reconcile's (``PersonRequestsRepository.settled_behind_waiting``), not this.
+
+        Args:
+            paused_before: Only runs that stopped before this (now minus a grace for the request on its way).
+            limit: Most rows.
+
+        Returns:
+            The run rows, oldest stop first.
+        """
+        rows = self._conn.execute(
+            text(
+                """
+                SELECT r.* FROM workflow_runs r
+                WHERE r.status = 'waiting'
+                  AND COALESCE(CAST(r.checkpoint ->> 'paused_at' AS timestamptz), r.started_at) < :before
+                  AND NOT EXISTS (
+                      SELECT 1 FROM person_requests pr
+                      WHERE pr.workflow_run_id = r.id
+                        AND (pr.status = 'open' OR CAST(pr.id AS text) = r.checkpoint ->> 'request_id')
+                  )
+                ORDER BY r.started_at ASC, r.id ASC
+                LIMIT :limit
+                """
+            ),
+            {"before": paused_before, "limit": max(1, int(limit))},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
+
     def mark_stale_running_failed(self, older_than: datetime) -> int:
         """Fail runs left in ``running`` (no ``ended_at``) since before ``older_than``.
 

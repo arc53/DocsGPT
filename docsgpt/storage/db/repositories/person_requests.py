@@ -116,33 +116,27 @@ class Claim:
 class PersonRequestsRepository:
     """Reads and writes of ``person_requests``."""
 
-    #: :meth:`settled_behind_waiting`'s query. A tool request's ``details.pause_id`` is cast to the pause's key
-    #: (a malformed value matches nothing), so the pause is found by its primary key.
+    #: :meth:`settled_behind_waiting`'s query. It starts from what still waits (``waiting`` runs and pauses, both
+    #: indexed on their status), so its cost follows how much waits, not how many requests were ever settled.
     SETTLED_BEHIND_WAITING_SQL = """
-        SELECT pr.* FROM person_requests pr
-        WHERE pr.status <> 'open' AND pr.closed_at < :before AND pr.closed_at > :after
-          AND (
-            (pr.kind = 'step' AND EXISTS (
-                SELECT 1 FROM workflow_runs r
-                WHERE r.id = pr.workflow_run_id AND r.status = 'waiting'
-                  AND r.checkpoint ->> 'node_id' = pr.node_id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM person_requests later
-                      WHERE later.workflow_run_id = pr.workflow_run_id AND later.created_at > pr.created_at
-                  )
-            ))
-            OR (pr.kind = 'tool' AND EXISTS (
-                SELECT 1 FROM agent_run_pauses p
-                WHERE p.id = CASE
-                        WHEN pr.details ->> 'pause_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                        THEN CAST(pr.details ->> 'pause_id' AS uuid)
-                    END
-                  AND p.status = 'waiting'
-                  AND p.current_call_id = pr.details ->> 'call_id'
-            ))
-          )
-        ORDER BY pr.closed_at ASC, pr.id ASC
-        LIMIT :limit
+        WITH behind AS (
+            SELECT pr.* FROM workflow_runs r
+            JOIN person_requests pr ON pr.workflow_run_id = r.id
+            WHERE r.status = 'waiting' AND pr.kind = 'step' AND pr.status <> 'open' AND pr.closed_at < :before
+              AND pr.node_id = r.checkpoint ->> 'node_id'
+              AND (r.checkpoint ->> 'request_id' IS NULL OR r.checkpoint ->> 'request_id' = CAST(pr.id AS text))
+              AND NOT EXISTS (
+                  SELECT 1 FROM person_requests later
+                  WHERE later.workflow_run_id = r.id AND later.created_at > pr.created_at
+              )
+            UNION ALL
+            SELECT pr.* FROM agent_run_pauses p
+            JOIN person_requests pr
+              ON pr.kind = 'tool' AND pr.details ->> 'pause_id' = CAST(p.id AS text)
+             AND pr.details ->> 'call_id' = p.current_call_id
+            WHERE p.status = 'waiting' AND pr.status <> 'open' AND pr.closed_at < :before
+        )
+        SELECT * FROM behind ORDER BY closed_at ASC, id ASC LIMIT :limit
     """
 
     def __init__(self, conn: Connection) -> None:
@@ -503,18 +497,17 @@ class PersonRequestsRepository:
         expired.sort(key=lambda r: (str(r.get("deadline")), str(r.get("id"))))
         return expired
 
-    def settled_behind_waiting(self, *, before: datetime, after: datetime, limit: int = 50) -> list[dict]:
+    def settled_behind_waiting(self, *, before: datetime, limit: int = 50) -> list[dict]:
         """Settled requests whose run still waits on them: a resume that was never enqueued (the reconcile).
 
-        A ``step`` request counts when its run is still ``waiting`` at the request's step and this is the
-        run's latest request; a ``tool`` request when its paused agent run (``agent_run_pauses``) still
-        waits on the request's call. Only requests settled between ``after`` and ``before``: the
-        grace before leaves an enqueue that is on its way alone, and the age after gives up on a run whose
-        resume keeps finding nothing to do.
+        A ``step`` request counts when its run is still ``waiting`` on it (its step, the request its
+        checkpoint names) and this is the run's latest request; a ``tool`` request when its paused agent
+        run (``agent_run_pauses``) still waits on the request's call. Only requests settled before
+        ``before``: the grace leaves an enqueue that is on its way alone. There is no oldest: a run
+        that waits through a long broker outage is still found; each match is one the resume carries on.
 
         Args:
             before: Settled before this (now minus the grace).
-            after: Settled after this (now minus the longest age).
             limit: Most rows in one call.
 
         Returns:
@@ -522,7 +515,7 @@ class PersonRequestsRepository:
         """
         rows = self._conn.execute(
             text(self.SETTLED_BEHIND_WAITING_SQL),
-            {"before": before, "after": after, "limit": _limit(limit)},
+            {"before": before, "limit": _limit(limit)},
         ).fetchall()
         return [row_to_dict(r) for r in rows]
 

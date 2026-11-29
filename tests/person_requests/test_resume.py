@@ -444,6 +444,20 @@ class TestChat:
         assert row[1] == "complete"
         assert row[2]["resumed_from"]["answer"]["label"] == "Approve"
 
+    def test_a_deleted_chat_keeps_the_request_and_the_rest_runs_without_it(self, pg_conn, headless):
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        pg_conn.execute(text("DELETE FROM conversations WHERE id = CAST(:c AS uuid)"), {"c": chat["conversation_id"]})
+        kept = PersonRequestsRepository(pg_conn).get(str(request["id"]))
+        assert (kept["status"], kept["conversation_id"]) == ("open", None)
+        _approve(pg_conn, kept)
+        FakeLiveTurn.opened = []
+        with patch("docsgpt.background.live_turn.LiveTurn", FakeLiveTurn):
+            result = _resume(pg_conn, run_id, kept)
+        assert result["status"] == "completed"
+        assert FakeLiveTurn.opened == []
+        assert headless.calls[0]["conversation_id"] is None
+
     def test_a_turn_still_saving_defers_the_resume(self, pg_conn, headless):
         chat = self._chat(pg_conn)
         pg_conn.execute(
@@ -460,6 +474,59 @@ class TestChat:
         later.assert_called_once()
         assert later.call_args.kwargs["kwargs"] == {"attempt": 1}
         assert _run(pg_conn, run_id)["status"] == "waiting"
+
+
+class TestRunWithoutItsRequest:
+    """A run saved waiting whose request was never made (the worker died between the two) is ended."""
+
+    def _orphan(self, conn, built=None, *, schedule_run_id=None) -> str:
+        run_id, request = _pause(conn, built)
+        conn.execute(text("DELETE FROM person_requests WHERE id = CAST(:i AS uuid)"), {"i": str(request["id"])})
+        if schedule_run_id:
+            conn.execute(
+                text(
+                    "UPDATE workflow_runs SET checkpoint = checkpoint || jsonb_build_object("
+                    "'trigger', 'schedule', 'schedule_run_id', CAST(:s AS text)) WHERE id = CAST(:id AS uuid)"
+                ),
+                {"s": schedule_run_id, "id": run_id},
+            )
+        return run_id
+
+    def _sweep(self, conn, at, sent=None):
+        with routed(conn, sent):
+            return resume.end_runs_without_request(now=at)
+
+    def test_after_the_grace_it_ends_failed_and_the_starter_is_told(self, pg_conn, headless):
+        run_id = self._orphan(pg_conn)
+        now = datetime.now(timezone.utc)
+        assert self._sweep(pg_conn, now) == []
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+
+        sent: dict = {}
+        assert self._sweep(pg_conn, now + timedelta(hours=2), sent) == [run_id]
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed" and row["checkpoint"] is None
+        assert row["result"]["failed_reason"] == resume.REQUEST_MISSING
+        assert row["steps"][-1]["status"] == "failed"
+        (note,) = [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
+        assert note["user_id"] == OWNER and note["title"] == "Approve refund"
+        assert self._sweep(pg_conn, now + timedelta(hours=3)) == []
+
+    def test_a_scheduled_run_is_recorded_as_its_trigger_records_any_ending(self, pg_conn, headless):
+        run_id = self._orphan(pg_conn, schedule_run_id="11111111-1111-1111-1111-111111111111")
+        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            self._sweep(pg_conn, datetime.now(timezone.utc) + timedelta(hours=2))
+        assert finish.call_args.args[0] == "11111111-1111-1111-1111-111111111111"
+        assert finish.call_args.kwargs["error_type"] == "agent_error"
+        assert _run(pg_conn, run_id)["status"] == "failed"
+
+    def test_a_run_with_its_request_open_or_settled_is_left_alone(self, pg_conn, headless):
+        open_run, _request = _pause(pg_conn)
+        settled_run, settled = _pause(pg_conn)
+        _approve(pg_conn, settled)
+        assert self._sweep(pg_conn, datetime.now(timezone.utc) + timedelta(days=40)) == []
+        assert _run(pg_conn, open_run)["status"] == "waiting"
+        assert _run(pg_conn, settled_run)["status"] == "waiting"
 
 
 class TestTask:

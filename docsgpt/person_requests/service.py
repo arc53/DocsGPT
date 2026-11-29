@@ -82,9 +82,8 @@ SYSTEM_ACTOR = "system"
 EXPIRE_BATCH = 100
 
 #: How long after a request was settled a run still waiting on it counts as missed by its resume: the enqueue
-#: that follows the commit had time to land. Past ``RECONCILE_MAX_AGE_SECONDS`` the reconcile gives up on it.
+#: that follows the commit had time to land. There is no upper age: a broker outage of any length is caught up.
 RECONCILE_GRACE_SECONDS = 120
-RECONCILE_MAX_AGE_SECONDS = 24 * 3600
 #: Missed resumes one sweep enqueues at most.
 RECONCILE_BATCH = 50
 
@@ -458,9 +457,8 @@ def reenqueue_missed_resumes(*, now: Optional[datetime] = None, limit: int = REC
     The answer side enqueues a resume once the settle commits; when that
     enqueue fails (the broker was down) nothing else would, and the run would
     wait forever on a request nobody can answer any more. Every minute this
-    takes the requests settled more than ``RECONCILE_GRACE_SECONDS`` (and less
-    than ``RECONCILE_MAX_AGE_SECONDS``) ago whose run still waits on them and
-    enqueues their resume again through the same dispatch point
+    takes the requests settled more than ``RECONCILE_GRACE_SECONDS`` ago whose
+    run still waits on them, however long ago, and enqueues their resume again through the same dispatch point
     (:func:`_resume`). A resume that is already on its way is harmless to
     repeat: the run is claimed once (``claim_resume``), and the loser does
     nothing.
@@ -476,7 +474,6 @@ def reenqueue_missed_resumes(*, now: Optional[datetime] = None, limit: int = REC
     with db_readonly() as conn:
         missed = PersonRequestsRepository(conn).settled_behind_waiting(
             before=moment - timedelta(seconds=RECONCILE_GRACE_SECONDS),
-            after=moment - timedelta(seconds=RECONCILE_MAX_AGE_SECONDS),
             limit=limit,
         )
     for request in missed:

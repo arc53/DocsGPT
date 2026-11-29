@@ -75,26 +75,29 @@ class TestReenqueueMissedResumes:
         pg_conn.execute(text("UPDATE workflow_runs SET status = 'running' WHERE id = CAST(:id AS uuid)"), {"id": run_id})
         assert _reconcile(pg_conn, now) == []
 
-    def test_a_request_settled_long_ago_is_given_up_on(self, pg_conn):
-        _run_id, request = _waiting_run(pg_conn)
+    def test_a_resume_missed_through_a_long_outage_is_still_enqueued(self, pg_conn):
+        run_id, request = _waiting_run(pg_conn)
         now = datetime.now(timezone.utc)
         _answer(pg_conn, request, now - timedelta(hours=2))
 
-        assert _reconcile(pg_conn, now + timedelta(days=2)) == []
+        assert _reconcile(pg_conn, now + timedelta(days=40)) == [(run_id, str(request["id"]))]
 
 
 _SERVICE = "docsgpt.person_requests.service"
 _REAP = "docsgpt.person_requests.tool_resume.reap_pauses"
+_ORPHANS = "docsgpt.person_requests.resume.end_runs_without_request"
 
 
 @pytest.mark.unit
-def test_the_minute_sweep_also_reenqueues_missed_resumes_and_reaps_pauses():
+def test_the_minute_sweep_also_reenqueues_missed_resumes_reaps_pauses_and_ends_runs_without_a_request():
     from docsgpt.api.user.tasks import expire_person_requests
 
     with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[]), patch(_REAP, return_value=[{"id": "p"}]), patch(
         f"{_SERVICE}.reenqueue_missed_resumes", return_value=[{"id": "r"}]
-    ) as reconcile:
-        assert expire_person_requests.run() == {"expired": 0, "reenqueued": 1, "reaped_pauses": 1}
+    ) as reconcile, patch(_ORPHANS, return_value=["run"]):
+        assert expire_person_requests.run() == {
+            "expired": 0, "reenqueued": 1, "reaped_pauses": 1, "ended_without_request": 1,
+        }
     reconcile.assert_called_once_with()
 
 
@@ -104,5 +107,5 @@ def test_a_failing_reconcile_never_crashes_the_beat():
 
     with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[{"id": "a"}]), patch(_REAP, return_value=[]), patch(
         f"{_SERVICE}.reenqueue_missed_resumes", side_effect=RuntimeError("db down")
-    ):
+    ), patch(_ORPHANS, return_value=[]):
         assert expire_person_requests.run() == {"expired": 1, "reenqueued": 0, "error": True}

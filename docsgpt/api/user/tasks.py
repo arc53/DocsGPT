@@ -863,9 +863,10 @@ def expire_person_requests(self):
     Then the reconcile: a run still waiting behind a request settled minutes
     ago, whose resume was never enqueued (the broker was down), is enqueued
     again (``reenqueue_missed_resumes``); the resume claims a run once, so a
-    repeat is harmless. Last, paused agent runs a dead resume or a broken
-    pause left behind are deleted (``tool_resume.reap_pauses``). Each part
-    fails on its own.
+    repeat is harmless. Then paused agent runs a dead resume or a broken
+    pause left behind are deleted (``tool_resume.reap_pauses``), and workflow
+    runs saved waiting whose request was never made are ended
+    (``resume.end_runs_without_request``). Each part fails on its own.
     """
     from docsgpt.person_requests import service
 
@@ -889,6 +890,15 @@ def expire_person_requests(self):
             result["reaped_pauses"] = reaped
     except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
         log.exception("reaping paused agent runs failed; the next beat retries")
+        result["error"] = True
+    try:
+        from docsgpt.person_requests.resume import end_runs_without_request
+
+        orphans = len(end_runs_without_request())
+        if orphans:
+            result["ended_without_request"] = orphans
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("ending runs that wait on no request failed; the next beat retries")
         result["error"] = True
     return result
 

@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import text
@@ -65,6 +65,8 @@ PAYER_LEFT = "payer_left"
 PAYER_OUT_OF_ALLOWANCE = "payer_out_of_allowance"
 #: The resume itself broke before the run could go on (the run row says why).
 RESUME_FAILED = "resume_failed"
+#: The run was saved waiting but its request was never made (the worker died between the two).
+REQUEST_MISSING = "request_missing"
 
 #: The sentence each ending carries (the run's ``result.error`` and the ask step's ``error``).
 END_SENTENCES = {
@@ -73,7 +75,13 @@ END_SENTENCES = {
     PAYER_LEFT: "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
     PAYER_OUT_OF_ALLOWANCE: "The run's payer is out of allowance, so the run stopped after the answer.",
     RESUME_FAILED: "The run could not go on after the answer.",
+    REQUEST_MISSING: "The run stopped to ask a person, but the request could not be made, so the run ended here.",
 }
+
+#: A run waiting with no request is ended this long after it stopped (its request is made within moments).
+ORPHAN_RUN_SECONDS = 3600
+#: Such runs one sweep ends at most.
+ORPHAN_RUN_BATCH = 50
 
 #: The endpoint a resumed run records, by trigger: a schedule and a webhook keep theirs.
 _ENDPOINTS = {"schedule": "schedule", "webhook": "webhook"}
@@ -242,7 +250,7 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
     starter = checkpoint.get("starter_id")
     conversation_id = checkpoint.get("conversation_id")
     try:
-        if trigger == "app" and checkpoint.get("message_id"):
+        if trigger == "app" and checkpoint.get("message_id") and reason != REQUEST_MISSING:
             card = _record_on_message(
                 checkpoint["message_id"], request, {"run_ended": {"failed_reason": reason, "error": sentence}}
             )
@@ -257,15 +265,21 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
                     },
                     scope={"kind": "conversation", "id": str(conversation_id)},
                 )
-        if reason in (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED) and starter and not is_principal_id(starter):
+        told = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED, REQUEST_MISSING)
+        if reason in told and starter and not is_principal_id(starter):
             # Expiry and cancel are told by the request's own events; these only by this.
+            chat = _conversation(checkpoint) if conversation_id else None
+            if chat is not None:
+                url = f"/c/{conversation_id}"
+            else:
+                url = "/activity" if reason == REQUEST_MISSING else request_url(request)
             notify_user(
                 user_id=starter,
-                conversation_id=str(conversation_id) if conversation_id else None,
+                conversation_id=str(conversation_id) if chat is not None else None,
                 kind=STOPPED_KIND,
                 title=request.get("title") or "",
                 body=sentence,
-                url=f"/c/{conversation_id}" if conversation_id else request_url(request),
+                url=url,
             )
         if trigger == "schedule" and checkpoint.get("schedule_run_id"):
             from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
@@ -305,6 +319,9 @@ def _carry_on(claimed: dict, checkpoint: dict, request: dict, handle: str, outpu
     conversation = _conversation(checkpoint) if trigger == "app" else None
     if conversation is not None:
         return _deliver_in_chat(claimed, checkpoint, request, agent_config, resume, conversation)
+    if checkpoint.get("conversation_id") and _conversation(checkpoint) is None:
+        # The chat was deleted while the run waited: the rest runs without it.
+        checkpoint = {**checkpoint, "conversation_id": None}
     outcome = _run(claimed, checkpoint, request, agent_config, resume)
     if outcome is None:
         return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
@@ -659,6 +676,59 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
     if pause is None:
         return None
     return PAYER_OUT_OF_ALLOWANCE if pause.reason == OUT else PAYER_LEFT
+
+
+def end_runs_without_request(*, now: Optional[datetime] = None, limit: int = ORPHAN_RUN_BATCH) -> list[str]:
+    """End the runs saved ``waiting`` whose request was never made; the minute sweep calls it.
+
+    ``pause_for_person`` saves the run waiting (its checkpoint naming the
+    request's id) and then makes the request; a worker that died between the
+    two leaves a run nobody can answer. Past :data:`ORPHAN_RUN_SECONDS` after
+    it stopped, each is claimed (so a late resume can't race it) and ended
+    ``failed`` with ``request_missing``, its starter and trigger told as for
+    any other ending (:func:`_end_run`). At most ``limit`` per call.
+
+    Args:
+        now: The sweep's time (tests); now otherwise.
+        limit: Most runs in one call.
+
+    Returns:
+        The ids of the runs it ended.
+    """
+    moment = now or datetime.now(timezone.utc)
+    with db_readonly() as conn:
+        orphans = WorkflowRunsRepository(conn).waiting_without_request(
+            paused_before=moment - timedelta(seconds=ORPHAN_RUN_SECONDS), limit=limit
+        )
+    ended: list[str] = []
+    for run in orphans:
+        checkpoint = run.get("checkpoint") or {}
+        try:
+            with db_session() as conn:
+                claimed = WorkflowRunsRepository(conn).claim_resume(
+                    str(run["id"]), checkpoint.get("request_id") and str(checkpoint["request_id"])
+                )
+            if claimed is None:
+                continue
+            logger.warning("workflow run %s waited on a request that was never made; it ends here", run["id"])
+            stub = {
+                "id": checkpoint.get("request_id"),
+                "title": _node_title(checkpoint, checkpoint.get("node_id")),
+                "workflow_run_id": str(run["id"]),
+            }
+            _end_run(claimed, claimed.get("checkpoint") or checkpoint, stub, REQUEST_MISSING, output=None)
+            ended.append(str(run["id"]))
+        except Exception:
+            logger.exception("Ending workflow run %s, which waits on no request, failed", run.get("id"))
+    return ended
+
+
+def _node_title(checkpoint: dict, node_id: Optional[str]) -> str:
+    """The title of a node of the checkpoint's graph."""
+    for node in (checkpoint.get("graph") or {}).get("nodes") or []:
+        if node.get("id") == node_id:
+            return str(node.get("title") or "")
+    return ""
 
 
 def _ended_reason(claimed: dict) -> Optional[str]:

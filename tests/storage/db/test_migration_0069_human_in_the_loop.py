@@ -234,7 +234,7 @@ def _insert_request(conn, **overrides) -> str:
     }
     columns = ", ".join(values)
     params = ", ".join(
-        f"CAST(:{k} AS uuid)" if k in ("team_id", "workflow_run_id") else f":{k}" for k in values
+        f"CAST(:{k} AS uuid)" if k in ("team_id", "workflow_run_id", "conversation_id") else f":{k}" for k in values
     )
     return str(
         conn.execute(text(f"INSERT INTO person_requests ({columns}) VALUES ({params}) RETURNING id"), values).scalar()
@@ -293,6 +293,20 @@ class TestPersonRequests:
                 with pytest.raises(IntegrityError):
                     with pg_conn.begin_nested():
                         _insert_request(pg_conn, **overrides)
+
+    def test_deleting_the_chat_keeps_the_request_without_it(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            conversation_id = str(
+                pg_conn.execute(text("INSERT INTO conversations (user_id) VALUES ('alice') RETURNING id")).scalar()
+            )
+            request_id = _insert_request(pg_conn, conversation_id=conversation_id)
+            pg_conn.execute(text("DELETE FROM conversations WHERE id = CAST(:c AS uuid)"), {"c": conversation_id})
+            row = pg_conn.execute(
+                text("SELECT status, conversation_id FROM person_requests WHERE id = CAST(:i AS uuid)"),
+                {"i": request_id},
+            ).fetchone()
+            assert tuple(row) == ("open", None)
 
     def test_a_run_has_at_most_one_open_request(self, pg_conn):
         with _ops(pg_conn) as migration:
