@@ -176,6 +176,9 @@ class TestList:
         assert [r["id"] for r in by_agent] == [failed]
         assert [r["id"] for r in by_status] == [failed]
         assert {r["id"] for r in since} == {failed, late}
+        waiting = _run(db, status="waiting")
+        by_waiting = _body(_get(client, "/api/workflow_runs?status=waiting", claims))["runs"]
+        assert [r["id"] for r in by_waiting] == [waiting]
         assert [r["id"] for r in limited] == [late]
         assert early not in {r["id"] for r in since}
 

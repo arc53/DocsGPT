@@ -245,6 +245,19 @@ class TestWorkflowRuns:
         assert len(flows) == 1
         assert flows[0]["agent_name"] == "Renewal Desk"
 
+    def test_a_waiting_run_stays_listed_and_says_it_waits(self, pg_conn):
+        workflow = self._workflow(pg_conn)
+        self._run(pg_conn, workflow)
+        pg_conn.execute(
+            text(
+                "INSERT INTO workflow_runs (workflow_id, user_id, status, started_at) "
+                "VALUES (CAST(:w AS uuid), 'u1', 'waiting', now() - interval '3 days')"
+            ),
+            {"w": workflow},
+        )
+        flows = [item for item in activity_now.build_now(pg_conn, "u1")["running"] if item["kind"] == "workflow"]
+        assert sorted(item["status"] for item in flows) == ["running", "waiting"]
+
     def _teammates_workflow(self, conn) -> tuple[str, str]:
         """u2's workflow under a private agent and, newer, a shared one; returns (workflow, shared)."""
         workflow = str(

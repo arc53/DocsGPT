@@ -135,6 +135,15 @@ class TestMarkStaleRunningFailed:
         assert repo.get(done["id"])["status"] == "completed"
 
 
+    def test_leaves_waiting_runs_however_old(self, pg_conn):
+        wf = _wf(pg_conn)
+        repo = _repo(pg_conn)
+        now = datetime.now(timezone.utc)
+        waiting = repo.create(wf["id"], "user-1", "waiting", started_at=now - timedelta(days=20))
+        assert repo.mark_stale_running_failed(now - timedelta(hours=1)) == 0
+        assert repo.get(waiting["id"])["status"] == "waiting"
+
+
 class TestSetProgress:
     _PROGRESS = {
         "done": 2,

@@ -596,7 +596,7 @@ CATALOG: tuple[Action, ...] = (
         {
             "agent_id": _param("Only runs of this agent."),
             "since": _param("Only runs started at or after this ISO 8601 moment."),
-            "status": _param("One of pending, running, completed, failed."),
+            "status": _param("One of pending, running, waiting, completed, failed."),
             "limit": _int("Most runs to return, 1 to 100 (default 20)."),
         },
     ),

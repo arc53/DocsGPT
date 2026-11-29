@@ -2209,7 +2209,8 @@ class GetUserLogs(Resource):
                             "workflow_progress": payload.get("progress"),
                             "started_at": payload.get("started_at"),
                             "finished_at": payload.get("finished_at"),
-                            "running": payload.get("status") == "running",
+                            # Waiting for a person's answer is not finished either.
+                            "running": payload.get("status") in ("running", "waiting"),
                         }
                     )
                 else:  # schedule

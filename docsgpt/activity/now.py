@@ -278,6 +278,7 @@ def _running_schedule_runs(conn: Connection, user_id: str, team_id: Optional[str
 def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Workflow runs still going in one workspace (the one each was started in), with the step they are on.
 
+    A run waiting for a person's answer is still going: it lists with ``status`` ``waiting``.
     Most are folded into the chat, scheduled run or webhook that started them
     (``_fold_workflows``); the agent is the one that ran it (several can share
     a workflow).
@@ -285,7 +286,7 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
     rows = query_rows(
         conn,
         """
-        SELECT r.id, r.started_at, r.workflow_id, r.progress, w.name AS workflow_name,
+        SELECT r.id, r.status, r.started_at, r.workflow_id, r.progress, w.name AS workflow_name,
                r.inputs ->> 'started_by' AS started_by, a.id AS agent_id, a.name AS agent_name
         FROM workflow_runs r
         JOIN workflows w ON w.id = r.workflow_id
@@ -298,7 +299,7 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
                        ELSE user_id = r.user_id END
             ORDER BY created_at ASC LIMIT 1
         ) a ON TRUE
-        WHERE r.user_id = :user_id AND r.status = 'running'
+        WHERE r.user_id = :user_id AND r.status IN ('running', 'waiting')
           AND {workflow_in_workspace}
           AND {in_reach}
         ORDER BY r.started_at ASC
@@ -315,6 +316,7 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
             "kind": "workflow",
             "id": _str(r["id"]),
             "run_id": _str(r["id"]),
+            "status": r.get("status"),
             "workflow_id": _str(r["workflow_id"]),
             "title": r.get("agent_name") or r.get("workflow_name"),
             "agent_id": _str(r.get("agent_id")),

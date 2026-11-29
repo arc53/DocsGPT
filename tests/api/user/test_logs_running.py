@@ -168,6 +168,14 @@ class TestRunningWorkflowRuns:
         assert rows[0]["started_at"] == rows[0]["timestamp"]
 
 
+    def test_a_waiting_run_is_not_finished(self, app, pg_conn, markers):
+        wf = WorkflowsRepository(pg_conn).create("owner", "Refund flow")
+        WorkflowRunsRepository(pg_conn).create(str(wf["id"]), "owner", "waiting", started_at=_now())
+        rows = _running(_post(app, pg_conn, "owner", {"event_type": "workflow"}))
+        assert len(rows) == 1
+        assert rows[0]["status"] == "waiting"
+
+
 class TestRunningWebhooks:
     def _marker(self, agent_id: str, *, age: int = 30, summary: str | None = "New ticket #88") -> dict:
         return {
