@@ -1,0 +1,488 @@
+"""Repository for ``person_requests``: what a run asks people, and their answers (migration 0069).
+
+A request is made ``open`` and leaves that state once, through one of three
+conditional updates: :meth:`PersonRequestsRepository.claim_answer` (first
+answer wins), :meth:`~PersonRequestsRepository.cancel` (the starter, or the
+system) and :meth:`~PersonRequestsRepository.expire_overdue` (the sweep).
+Each is a single ``UPDATE … WHERE status = 'open' … RETURNING``, so two of
+them racing settle on the row lock and the loser matches nothing.
+
+Who may still answer is re-checked in SQL on every list (:func:`may_answer_sql`):
+a person removed from the team, or no longer holding the role asked, drops
+out of "Needs you" without the row changing. The answer endpoint re-checks
+it in Python too (``docsgpt.person_requests.asked.may_answer``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Iterable, Optional
+
+from sqlalchemy import Connection, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
+from docsgpt.storage.db.models import person_requests_table
+
+#: Request kinds: a workflow's Ask a Person step, a tool call waiting for approval.
+KINDS = ("step", "tool")
+
+#: Request statuses; only ``open`` changes.
+STATUSES = ("open", "answered", "expired", "cancelled")
+
+#: What started the run: a person in the app, a schedule, a webhook, or an agent key / widget / public link.
+TRIGGERS = ("app", "schedule", "webhook", "api")
+
+_DEFAULT_LIMIT = 50
+_MAX_LIMIT = 200
+
+
+def team_member_sql(alias: str, user_param: str) -> str:
+    """SQL that holds while a person is in the request's workspace: any request in Personal; in a team, its
+    owner or a member of any role.
+
+    Args:
+        alias: The SQL alias of the ``person_requests`` row.
+        user_param: The bound parameter naming the person, with its colon (``:user_id``).
+
+    Returns:
+        str: A parenthesized boolean SQL expression.
+    """
+    return (
+        f"({alias}.team_id IS NULL"
+        f" OR EXISTS (SELECT 1 FROM teams prm_t WHERE prm_t.id = {alias}.team_id AND prm_t.owner_id = {user_param})"
+        f" OR EXISTS (SELECT 1 FROM team_members prm_m WHERE prm_m.team_id = {alias}.team_id"
+        f" AND prm_m.user_id = {user_param}))"
+    )
+
+
+def may_answer_sql(alias: str, user_param: str) -> str:
+    """SQL that holds while a person may answer a request: asked, and still allowed.
+
+    Asked: in ``asked_user_ids`` (the GIN index serves the ``@>``). Still
+    allowed: any request in Personal; in a team, its owner, or a member who
+    still holds the role the request asked for (``ask.mode = 'roles'``:
+    ``team_admin``, or for ``ask.role = 'editor'`` also ``team_editor``) or
+    any role for the other modes. The same rule as
+    ``docsgpt.person_requests.asked.may_answer``; this one is for lists and counts.
+
+    Args:
+        alias: The SQL alias of the ``person_requests`` row.
+        user_param: The bound parameter naming the person, with its colon (``:user_id``).
+
+    Returns:
+        str: A parenthesized boolean SQL expression.
+    """
+    return (
+        f"({alias}.asked_user_ids @> ARRAY[CAST({user_param} AS text)]"
+        f" AND ({alias}.team_id IS NULL"
+        f" OR EXISTS (SELECT 1 FROM teams pra_t WHERE pra_t.id = {alias}.team_id AND pra_t.owner_id = {user_param})"
+        f" OR EXISTS (SELECT 1 FROM team_members pra_m WHERE pra_m.team_id = {alias}.team_id"
+        f" AND pra_m.user_id = {user_param}"
+        f" AND ({alias}.ask ->> 'mode' IS DISTINCT FROM 'roles' OR pra_m.role = 'team_admin'"
+        f" OR ({alias}.ask ->> 'role' = 'editor' AND pra_m.role = 'team_editor')))))"
+    )
+
+
+def _workspace_sql(alias: str) -> str:
+    """SQL matching the ``:team_id`` workspace (NULL for Personal)."""
+    return f"({alias}.team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid))"
+
+
+def _limit(limit: Optional[int]) -> int:
+    return max(1, min(int(limit or _DEFAULT_LIMIT), _MAX_LIMIT))
+
+
+def _now(now: Optional[datetime]) -> datetime:
+    return now or datetime.now(timezone.utc)
+
+
+@dataclass(frozen=True)
+class Claim:
+    """The outcome of :meth:`PersonRequestsRepository.claim_answer`.
+
+    Attributes:
+        won: True when this answer was recorded.
+        request: The row after the attempt: answered by this person when ``won``; else as it stands (answered
+            by someone else first, expired, cancelled, or still open when the answer was refused), or None for
+            an unknown id.
+    """
+
+    won: bool
+    request: Optional[dict]
+
+
+class PersonRequestsRepository:
+    """Reads and writes of ``person_requests``."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        kind: str,
+        team_id: Optional[str],
+        owner_id: str,
+        title: str,
+        asked_user_ids: Iterable[str],
+        deadline: datetime,
+        message: str = "",
+        answers: Optional[list] = None,
+        fields: Optional[list] = None,
+        details: Optional[dict] = None,
+        ask: Optional[dict] = None,
+        starter_id: Optional[str] = None,
+        trigger: str = "app",
+        workflow_run_id: Optional[str] = None,
+        node_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        created_at: Optional[datetime] = None,
+    ) -> dict:
+        """Insert an open request.
+
+        Args:
+            kind: ``step`` or ``tool``.
+            team_id: The workspace's team, or None for Personal.
+            owner_id: The Personal owner, or the team's principal.
+            title: What the request is called (the step's title).
+            asked_user_ids: The people who may answer; deduplicated and sorted, never empty.
+            deadline: When it expires.
+            message: The rendered message.
+            answers: ``[{label, sourceHandle}]``.
+            fields: ``[{key, label, type, default, options}]``, defaults rendered.
+            details: What a tool request shows (``{tool, action, arguments, …}``); empty for a step.
+            ask: The rule as applied (``{mode, role?, people?, configured_mode?}``).
+            starter_id: The person who started the run, if any.
+            trigger: ``app``, ``schedule``, ``webhook`` or ``api``.
+            workflow_run_id: The run that waits (required for a step).
+            node_id: The step's node id (required for a step).
+            conversation_id: The chat it came from, if any.
+            agent_id: The agent it came from, if any.
+            created_at: Override of the creation time (tests); the database's ``now()`` otherwise.
+
+        Returns:
+            dict: The new row.
+
+        Raises:
+            ValueError: Nobody is asked, or an unknown kind or trigger.
+        """
+        asked = sorted({str(u) for u in asked_user_ids if u})
+        if not asked:
+            raise ValueError("a request needs at least one person to ask")
+        if kind not in KINDS:
+            raise ValueError(f"unknown request kind: {kind!r}")
+        if trigger not in TRIGGERS:
+            raise ValueError(f"unknown request trigger: {trigger!r}")
+        values: dict[str, Any] = {
+            "kind": kind,
+            "team_id": str(team_id) if team_id else None,
+            "owner_id": owner_id,
+            "title": title,
+            "message": message or "",
+            "answers": list(answers or []),
+            "fields": list(fields or []),
+            "details": dict(details or {}),
+            "ask": dict(ask or {}),
+            "asked_user_ids": asked,
+            "deadline": deadline,
+            "starter_id": starter_id,
+            "trigger": trigger,
+            "workflow_run_id": str(workflow_run_id) if workflow_run_id else None,
+            "node_id": node_id,
+            "conversation_id": str(conversation_id) if conversation_id else None,
+            "agent_id": str(agent_id) if agent_id else None,
+        }
+        if created_at is not None:
+            values["created_at"] = created_at
+        stmt = pg_insert(person_requests_table).values(**values).returning(person_requests_table)
+        return row_to_dict(self._conn.execute(stmt).fetchone())
+
+    def get(self, request_id: str) -> Optional[dict]:
+        """One request by id, or None (a malformed id included)."""
+        if not looks_like_uuid(request_id):
+            return None
+        row = self._conn.execute(
+            text("SELECT * FROM person_requests WHERE id = CAST(:id AS uuid)"), {"id": str(request_id)}
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def list_open_for_person(self, user_id: str, team_id: Optional[str], *, limit: int = _DEFAULT_LIMIT) -> list[dict]:
+        """Open requests a person may answer in one workspace, soonest deadline first ("Needs you").
+
+        Args:
+            user_id: The person.
+            team_id: The workspace's team, or None for Personal.
+            limit: Most rows (capped at 200).
+
+        Returns:
+            The rows.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT pr.* FROM person_requests pr "
+                f"WHERE pr.status = 'open' AND {_workspace_sql('pr')} AND {may_answer_sql('pr', ':user_id')} "
+                "ORDER BY pr.deadline ASC, pr.id ASC LIMIT :limit"
+            ),
+            {"user_id": user_id, "team_id": str(team_id) if team_id else None, "limit": _limit(limit)},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
+
+    def open_counts_for_person(self, user_id: str) -> dict[Optional[str], int]:
+        """How many open requests wait for a person in each workspace, in one query (the workspace switcher).
+
+        Args:
+            user_id: The person.
+
+        Returns:
+            ``{team_id or None (Personal): count}``; workspaces with none are absent.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT pr.team_id, count(*) FROM person_requests pr "
+                f"WHERE pr.status = 'open' AND {may_answer_sql('pr', ':user_id')} GROUP BY pr.team_id"
+            ),
+            {"user_id": user_id},
+        ).fetchall()
+        return {(str(team) if team else None): int(count) for team, count in rows}
+
+    def list_open_started_by(
+        self, starter_id: str, team_id: Optional[str], *, limit: int = _DEFAULT_LIMIT
+    ) -> list[dict]:
+        """Open requests a person's runs wait on in one workspace, oldest first ("Waiting for {name}").
+
+        Args:
+            starter_id: The person who started the runs.
+            team_id: The workspace's team, or None for Personal.
+            limit: Most rows (capped at 200).
+
+        Returns:
+            The rows, while the starter is still in the workspace.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT pr.* FROM person_requests pr "
+                f"WHERE pr.status = 'open' AND pr.starter_id = :user_id AND {_workspace_sql('pr')} "
+                f"AND {team_member_sql('pr', ':user_id')} "
+                "ORDER BY pr.created_at ASC, pr.id ASC LIMIT :limit"
+            ),
+            {"user_id": starter_id, "team_id": str(team_id) if team_id else None, "limit": _limit(limit)},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
+
+    def list_history(
+        self,
+        user_id: str,
+        team_id: Optional[str],
+        *,
+        since: Optional[datetime] = None,
+        statuses: Optional[Iterable[str]] = None,
+        limit: int = _DEFAULT_LIMIT,
+    ) -> list[dict]:
+        """Closed requests a person was asked or started in one workspace, newest closed first (History).
+
+        Args:
+            user_id: The person.
+            team_id: The workspace's team, or None for Personal.
+            since: Only requests closed at or after this moment.
+            statuses: Only these of ``answered``, ``expired``, ``cancelled``; all three by default.
+            limit: Most rows (capped at 200).
+
+        Returns:
+            The rows, while the person is still in the workspace.
+        """
+        closed = [s for s in (statuses or STATUSES) if s != "open" and s in STATUSES]
+        if not closed:
+            return []
+        clauses = [
+            "pr.status = ANY(:statuses)",
+            _workspace_sql("pr"),
+            "(pr.asked_user_ids @> ARRAY[CAST(:user_id AS text)] OR pr.starter_id = :user_id)",
+            team_member_sql("pr", ":user_id"),
+        ]
+        params: dict[str, Any] = {
+            "user_id": user_id,
+            "team_id": str(team_id) if team_id else None,
+            "statuses": closed,
+            "limit": _limit(limit),
+        }
+        if since is not None:
+            clauses.append("pr.closed_at >= :since")
+            params["since"] = since
+        rows = self._conn.execute(
+            text(
+                f"SELECT pr.* FROM person_requests pr WHERE {' AND '.join(clauses)} "
+                "ORDER BY pr.closed_at DESC, pr.id DESC LIMIT :limit"
+            ),
+            params,
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
+
+    def claim_answer(
+        self,
+        request_id: str,
+        user_id: str,
+        *,
+        answer: str,
+        comment: Optional[str] = None,
+        field_values: Optional[dict] = None,
+        now: Optional[datetime] = None,
+    ) -> Claim:
+        """Record an answer if it is the first: one conditional update, first answer wins.
+
+        It takes only while the request is open, before its deadline, from someone in ``asked_user_ids``,
+        with an answer id among ``answers[].sourceHandle``. Whether the person still holds the role asked is
+        the caller's check (``may_answer``), as is the validation of ``field_values``.
+
+        Args:
+            request_id: The request.
+            user_id: Who answers.
+            answer: The chosen answer's handle.
+            comment: Their comment, if any.
+            field_values: ``{field key: value}``, already validated.
+            now: The answer's time (tests); now otherwise.
+
+        Returns:
+            Claim: ``won`` and the row as it stands.
+        """
+        if not looks_like_uuid(request_id):
+            return Claim(False, None)
+        moment = _now(now)
+        stmt = (
+            person_requests_table.update()
+            .where(person_requests_table.c.id == str(request_id))
+            .where(person_requests_table.c.status == "open")
+            .where(person_requests_table.c.deadline > moment)
+            .where(person_requests_table.c.asked_user_ids.contains([str(user_id)]))
+            .where(
+                text(
+                    "EXISTS (SELECT 1 FROM jsonb_array_elements(person_requests.answers) pr_a "
+                    "WHERE pr_a ->> 'sourceHandle' = :claimed_answer)"
+                ).bindparams(claimed_answer=str(answer))
+            )
+            .values(
+                status="answered",
+                answer=str(answer),
+                answered_by=str(user_id),
+                answered_at=moment,
+                closed_at=moment,
+                comment=comment if comment else None,
+                field_values=field_values if field_values else None,
+            )
+            .returning(person_requests_table)
+        )
+        row = self._conn.execute(stmt).fetchone()
+        if row is not None:
+            return Claim(True, row_to_dict(row))
+        return Claim(False, self.get(request_id))
+
+    def cancel(self, request_id: str, starter_id: Optional[str], *, now: Optional[datetime] = None) -> Optional[dict]:
+        """Cancel an open request.
+
+        Args:
+            request_id: The request.
+            starter_id: The person cancelling, who must be its starter; None for the system (a run deleted or
+                ended another way), which skips that check.
+            now: The time (tests); now otherwise.
+
+        Returns:
+            The cancelled row, or None when it was not open, not theirs, or unknown.
+        """
+        if not looks_like_uuid(request_id):
+            return None
+        stmt = (
+            person_requests_table.update()
+            .where(person_requests_table.c.id == str(request_id))
+            .where(person_requests_table.c.status == "open")
+        )
+        if starter_id is not None:
+            stmt = stmt.where(person_requests_table.c.starter_id == str(starter_id))
+        row = self._conn.execute(
+            stmt.values(status="cancelled", closed_at=_now(now)).returning(person_requests_table)
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def expire_overdue(self, *, now: Optional[datetime] = None, limit: int = 100) -> list[dict]:
+        """Expire open requests past their deadline and return them (the expiry sweep).
+
+        Rows another sweep (or an answer) holds are skipped, and the update re-checks ``open``, so two sweeps
+        racing never expire one request twice; each row comes back from exactly one of them.
+
+        Args:
+            now: The sweep's time (tests); now otherwise.
+            limit: Most rows in one call; the next sweep takes the rest.
+
+        Returns:
+            The rows it expired, soonest deadline first.
+        """
+        moment = _now(now)
+        rows = self._conn.execute(
+            text(
+                """
+                -- Materialized: a subquery in FROM may be scanned again per row, and LIMIT with
+                -- SKIP LOCKED would then pick further rows each time.
+                WITH due AS MATERIALIZED (
+                    SELECT id FROM person_requests
+                    WHERE status = 'open' AND deadline <= :now
+                    ORDER BY deadline ASC, id ASC
+                    LIMIT :limit
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE person_requests pr SET status = 'expired', closed_at = :now
+                FROM due
+                WHERE pr.id = due.id AND pr.status = 'open'
+                RETURNING pr.*
+                """
+            ),
+            {"now": moment, "limit": max(1, int(limit))},
+        ).fetchall()
+        expired = [row_to_dict(r) for r in rows]
+        expired.sort(key=lambda r: (str(r.get("deadline")), str(r.get("id"))))
+        return expired
+
+    def list_for_run(self, run_id: str) -> list[dict]:
+        """Every request of a run, oldest first."""
+        if not looks_like_uuid(run_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                "SELECT * FROM person_requests WHERE workflow_run_id = CAST(:id AS uuid) "
+                "ORDER BY created_at ASC, id ASC"
+            ),
+            {"id": str(run_id)},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
+
+    def open_for_run(self, run_id: str) -> Optional[dict]:
+        """The request a run waits on, or None (a run waits on one at a time)."""
+        if not looks_like_uuid(run_id):
+            return None
+        row = self._conn.execute(
+            text("SELECT * FROM person_requests WHERE workflow_run_id = CAST(:id AS uuid) AND status = 'open'"),
+            {"id": str(run_id)},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def list_for_conversation(self, conversation_id: str, *, open_only: bool = False) -> list[dict]:
+        """The requests made from a chat, oldest first.
+
+        Args:
+            conversation_id: The chat.
+            open_only: Only the open ones.
+
+        Returns:
+            The rows.
+        """
+        if not looks_like_uuid(conversation_id):
+            return []
+        status = " AND status = 'open'" if open_only else ""
+        rows = self._conn.execute(
+            text(
+                f"SELECT * FROM person_requests WHERE conversation_id = CAST(:id AS uuid){status} "
+                "ORDER BY created_at ASC, id ASC"
+            ),
+            {"id": str(conversation_id)},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
