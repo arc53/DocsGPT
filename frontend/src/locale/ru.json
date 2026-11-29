@@ -328,6 +328,7 @@
       "timesToday_one": "{{formatted}} запуск за 24 часа",
       "timesToday_other": "{{formatted}} запуска за 24 часа",
       "upNext": "Далее",
+      "viewRequest": "Показать запрос",
       "viewRuns": "Показать запуски",
       "waitingForAnswer": "Ждёт вашего ответа",
       "watching": "Под наблюдением",

@@ -292,6 +292,7 @@
       "timesToday_one": "{{formatted}} run in the next 24 hours",
       "timesToday_other": "{{formatted}} runs in the next 24 hours",
       "upNext": "Up next",
+      "viewRequest": "View request",
       "viewRuns": "View runs",
       "waitingForAnswer": "Waiting for your answer",
       "watching": "Watching",

@@ -310,6 +310,7 @@
       "timesToday_one": "{{formatted}} ejecución en las próximas 24 horas",
       "timesToday_other": "{{formatted}} ejecuciones en las próximas 24 horas",
       "upNext": "A continuación",
+      "viewRequest": "Ver solicitud",
       "viewRuns": "Ver ejecuciones",
       "waitingForAnswer": "Esperando tu respuesta",
       "watching": "Vigilando",

@@ -292,6 +292,7 @@
       "timesToday_one": "{{formatted}} Ausführung in den nächsten 24 Stunden",
       "timesToday_other": "{{formatted}} Ausführungen in den nächsten 24 Stunden",
       "upNext": "Als Nächstes",
+      "viewRequest": "Anfrage ansehen",
       "viewRuns": "Ausführungen ansehen",
       "waitingForAnswer": "Wartet auf deine Antwort",
       "watching": "Beobachtet",

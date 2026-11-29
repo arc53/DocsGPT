@@ -291,6 +291,7 @@
       "timesToday_one": "未来 24 小时运行 {{formatted}} 次",
       "timesToday_other": "未来 24 小时运行 {{formatted}} 次",
       "upNext": "接下来",
+      "viewRequest": "查看请求",
       "viewRuns": "查看运行",
       "waitingForAnswer": "等待你的回答",
       "watching": "监控中",

@@ -688,6 +688,142 @@ describe('Now page', () => {
     expect(requests.get).toHaveBeenCalledWith('q7', 'tok');
   });
 
+  it('opens the request of a run waiting for someone else, where its starter can cancel it', async () => {
+    const waitingFor = {
+      title: 'Approve refund over €500',
+      mode: 'roles' as const,
+      role: 'admin' as const,
+      asked: [{ user_id: 'dana', label: 'dana@meridian.test' }],
+      count: 1,
+      deadline: REQUEST.deadline,
+      you_can_answer: false,
+    };
+    const starterView = {
+      ...DETAIL,
+      you: {
+        asked: false,
+        is_starter: true,
+        can_answer: false,
+        can_cancel: true,
+      },
+    };
+    const cases = [
+      {
+        row: {
+          kind: 'workflow' as const,
+          id: 'r9',
+          run_id: 'r9',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            ...waitingFor,
+            request_id: 'q9',
+            request_kind: 'step' as const,
+          },
+        },
+        detail: { ...starterView, id: 'q9' },
+      },
+      // A scheduled run waiting for a tool approval, listed for whoever set the schedule.
+      {
+        row: {
+          kind: 'schedule' as const,
+          id: 'sr1',
+          run_id: 'sr1',
+          schedule_id: 's1',
+          status: 'waiting',
+          title: 'Vendor Due Diligence',
+          agent_id: 'a2',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            ...waitingFor,
+            request_id: 'q10',
+            request_kind: 'tool' as const,
+            title: 'Approve Gmail · send_message',
+          },
+        },
+        detail: {
+          ...starterView,
+          id: 'q10',
+          kind: 'tool',
+          title: 'Approve Gmail · send_message',
+          answers: [
+            { label: 'Approve', sourceHandle: 'approve' },
+            { label: 'Deny', sourceHandle: 'deny' },
+          ],
+          details: { tool: 'Gmail', action: 'send_message', arguments: {} },
+          trigger: 'schedule',
+        },
+      },
+    ];
+    for (const { row: item, detail } of cases) {
+      requests.get.mockReset().mockResolvedValue(detail);
+      await render({
+        ...SNAPSHOT,
+        running: [item],
+        stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+      });
+      const row = container.querySelector(
+        `li[data-kind="${item.kind}"]`,
+      ) as HTMLElement;
+      // Not theirs to answer: no Review, but a quiet way to the request.
+      expect(row.textContent).not.toContain('activity.now.review');
+      const view = Array.from(row.querySelectorAll('button')).find(
+        (b) => b.textContent === 'activity.now.viewRequest',
+      ) as HTMLButtonElement;
+      expect(view).toBeDefined();
+      await act(async () => view.click());
+      expect(requests.get).toHaveBeenCalledWith(
+        item.waiting_for.request_id,
+        'tok',
+      );
+      const panel = sheet()?.textContent ?? '';
+      expect(panel).toContain('personRequests.asked');
+      expect(panel).toContain('personRequests.waitingUntil');
+      expect(
+        Array.from(sheet()?.querySelectorAll('button') ?? []).some(
+          (b) => b.textContent === 'personRequests.cancel',
+        ),
+      ).toBe(true);
+      await act(async () => root.render(<></>));
+    }
+  });
+
+  it('gives a run the caller may answer only its Review', async () => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'workflow' as const,
+          id: 'r9',
+          run_id: 'r9',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            request_id: 'q9',
+            request_kind: 'step' as const,
+            title: 'Approve refund over €500',
+            mode: 'roles' as const,
+            role: 'admin' as const,
+            asked: [],
+            count: 3,
+            deadline: REQUEST.deadline,
+            you_can_answer: true,
+          },
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('activity.now.review');
+    expect(row.textContent).not.toContain('activity.now.viewRequest');
+  });
+
   it('keeps no stopwatch or progress on a run that waits', async () => {
     const now = Date.parse('2026-11-15T12:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'] });

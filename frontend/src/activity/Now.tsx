@@ -505,10 +505,17 @@ export default function Now() {
                 disabled: busy(item.id) || item.cancel_requested,
               },
             )}
-          {item.waiting_for?.you_can_answer &&
-            outlineButton(t('activity.now.review'), () =>
-              openRequest(item.waiting_for?.request_id as string),
-            )}
+          {/* The request it waits on: Review when the caller may answer it,
+              else a quiet way to see who is asked and, for its starter,
+              to cancel it. */}
+          {item.waiting_for &&
+            (item.waiting_for.you_can_answer
+              ? outlineButton(t('activity.now.review'), () =>
+                  openRequest(item.waiting_for?.request_id as string),
+                )
+              : ghostButton(t('activity.now.viewRequest'), () =>
+                  openRequest(item.waiting_for?.request_id as string),
+                ))}
           {canOpen(item) &&
             ghostButton(t('activity.now.open'), () => openRunning(item))}
         </div>

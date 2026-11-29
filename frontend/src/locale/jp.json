@@ -291,6 +291,7 @@
       "timesToday_one": "今後24時間で {{formatted}} 回",
       "timesToday_other": "今後24時間で {{formatted}} 回",
       "upNext": "次の予定",
+      "viewRequest": "依頼を表示",
       "viewRuns": "実行を表示",
       "waitingForAnswer": "回答を待っています",
       "watching": "監視中",

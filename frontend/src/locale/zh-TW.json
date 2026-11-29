@@ -291,6 +291,7 @@
       "timesToday_one": "未來 24 小時執行 {{formatted}} 次",
       "timesToday_other": "未來 24 小時執行 {{formatted}} 次",
       "upNext": "接下來",
+      "viewRequest": "查看請求",
       "viewRuns": "查看執行",
       "waitingForAnswer": "等待你的回答",
       "watching": "監控中",
