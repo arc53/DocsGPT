@@ -354,6 +354,32 @@ class TestHousekeeping:
         assert _pauses(pg_conn) == []
         assert str(request["id"])
 
+    def test_a_pause_whose_link_write_failed_is_kept_while_its_request_is_open(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        with patch.object(AgentRunPausesRepository, "set_request", side_effect=RuntimeError("db blip")):
+            _pause(pg_conn, agent)
+        [pause] = _pauses(pg_conn)
+        [request] = _open_tool_requests(pg_conn)
+        assert pause["request_id"] is None
+        with routed(pg_conn):
+            assert tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2)) == []
+        assert len(_pauses(pg_conn)) == 1
+        # The answer still finds it, through the request's details.
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", FakeHeadless()):
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"][0]["resumed"] is True
+
+    def test_a_pause_whose_request_was_never_made_is_reaped(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        with patch.object(tool_pause, "ask_about_call", side_effect=RuntimeError("down")), patch.object(
+            tool_pause, "_forget", lambda pause_id: None
+        ):
+            _pause(pg_conn, agent)
+        [pause] = _pauses(pg_conn)
+        with routed(pg_conn):
+            gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2))
+        assert [str(g["id"]) for g in gone] == [str(pause["id"])]
+
     def test_a_dead_resume_ends_its_scheduled_row_unless_the_run_paused_again(self, pg_conn):
         agent = _agent(pg_conn, OWNER)
         run_id, other_run = str(uuid.uuid4()), str(uuid.uuid4())

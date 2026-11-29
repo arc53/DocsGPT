@@ -338,8 +338,8 @@ def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
 
     A ``resuming`` pause untouched for :data:`STUCK_RESUME_SECONDS` belongs
     to a resume whose worker died (at most once: it is not run again); a
-    ``waiting`` pause with no request for :data:`ORPHAN_PAUSE_SECONDS` is one
-    whose request was never made.
+    ``waiting`` pause no request about its current call points at, for
+    :data:`ORPHAN_PAUSE_SECONDS`, is one whose request was never made.
 
     Args:
         now: The sweep's time (tests); now otherwise.

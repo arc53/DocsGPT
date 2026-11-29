@@ -129,8 +129,11 @@ class AgentRunPausesRepository:
 
         A ``resuming`` row last touched before ``resuming_before`` belongs to a
         resume whose worker died: what it did is not repeated (at most once). A
-        ``waiting`` row with no request, last touched before ``orphaned_before``,
-        is a pause whose request was never made.
+        ``waiting`` row last touched before ``orphaned_before`` that no request
+        about its current call points at (``details.pause_id`` / ``call_id``,
+        whatever ``request_id`` says: recording it on the pause may have failed)
+        is a pause whose request was never made. One whose request is open
+        waits for its answer; one whose request was settled is the reconcile's.
 
         Returns:
             The deleted rows (``state`` included, for the trigger's bookkeeping).
@@ -141,7 +144,11 @@ class AgentRunPausesRepository:
                 WITH gone AS MATERIALIZED (
                     SELECT id FROM agent_run_pauses
                     WHERE (status = 'resuming' AND updated_at < :resuming_before)
-                       OR (status = 'waiting' AND request_id IS NULL AND updated_at < :orphaned_before)
+                       OR (status = 'waiting' AND updated_at < :orphaned_before AND NOT EXISTS (
+                           SELECT 1 FROM person_requests pr
+                           WHERE pr.kind = 'tool' AND pr.details ->> 'pause_id' = CAST(agent_run_pauses.id AS text)
+                             AND pr.details ->> 'call_id' = agent_run_pauses.current_call_id
+                       ))
                     ORDER BY updated_at ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
