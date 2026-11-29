@@ -57,6 +57,7 @@ _NAMESPACES: dict[str, str] = {
     "monitor": "data",
     "device": "device",
     "guardrail": "safety",
+    "tool": "safety",
 }
 
 

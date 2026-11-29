@@ -820,10 +820,15 @@ class ConnectionToolPermissions(Resource):
             access, refused = _access(conn, connection_id, user_id, "manage")
             if refused is not None:
                 return refused
+            from docsgpt.api.user.tools.permission_audit import record_permission_changes
+            from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
             row = dict(access.row)
+            before = UserToolsRepository(conn).get_any(tool_id, access.owner_id)
             tool = service.set_tool_permissions(conn, access.owner_id, connection_id, tool_id, permissions)
             if tool is None:
                 return _not_found()
+            record_permission_changes(conn, actor=user_id, before=before or {}, after=tool)
             payload = service.serialize_tool(tool, service.connection_parameters(row))
         return make_response(jsonify({"success": True, "tool": payload}), 200)
 

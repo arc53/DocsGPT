@@ -14,6 +14,7 @@ from docsgpt.api.user.folders.service import FolderError, filing_folder, filing_
 from docsgpt.api.user.resource_access import AccessDenied, require
 from docsgpt.api.user.tasks import mcp_oauth_task
 from docsgpt.api.user.team_sharing import visible_with_access
+from docsgpt.api.user.tools.permission_audit import record_permission_changes
 from docsgpt.api.user.tools.routes import (
     _CREDENTIALS_FOR_NEW_SERVER,
     _MCP_CREDENTIAL_AUTH_TYPES,
@@ -936,6 +937,8 @@ class MCPServerSave(Resource):
                     # Fixed values the owner set survive a re-save.
                     fields_out["actions"] = carry_pins_between(existing_doc.get("actions"), transformed_actions)
                     repo.update(str(existing_doc["id"]), owner_id, fields_out)
+                    # A re-save starts each action from its default permission.
+                    record_permission_changes(conn, actor=user, before=existing_doc, after=fields_out)
                     saved_id = str(existing_doc["id"])
                     response_data = {
                         "success": True,
@@ -972,6 +975,7 @@ class MCPServerSave(Resource):
                             existing_by_name.get("actions"), transformed_actions,
                         )
                         repo.update(str(existing_by_name["id"]), owner_id, fields_out)
+                        record_permission_changes(conn, actor=user, before=existing_by_name, after=fields_out)
                         saved_id = str(existing_by_name["id"])
                         response_data = {
                             "success": True,
