@@ -257,8 +257,13 @@
         "needsYou": "Action requise",
         "next24h": "Prochaines 24 heures",
         "nextAt": "Prochaine à {{time}}, {{name}}",
+        "questionExpires": "Une question expire {{time}}",
+        "requestExpires": "Une demande expire {{time}}",
         "running": "En cours",
-        "viewInHistory": "Voir dans l’historique"
+        "viewInHistory": "Voir dans l’historique",
+        "waiting_many": "{{formatted}} en attente d’une réponse",
+        "waiting_one": "{{formatted}} en attente d’une réponse",
+        "waiting_other": "{{formatted}} en attente d’une réponse"
       },
       "step": "étape {{step}}",
       "stepOf": "étape {{step}} sur {{total}}",

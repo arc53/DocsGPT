@@ -268,8 +268,14 @@
         "needsYou": "Ждёт вас",
         "next24h": "Следующие 24 часа",
         "nextAt": "Далее в {{time}}: {{name}}",
+        "questionExpires": "Вопрос истекает {{time}}",
+        "requestExpires": "Запрос истекает {{time}}",
         "running": "Выполняется",
-        "viewInHistory": "Открыть в истории"
+        "viewInHistory": "Открыть в истории",
+        "waiting_few": "ждут ответа: {{formatted}}",
+        "waiting_many": "ждут ответа: {{formatted}}",
+        "waiting_one": "ждут ответа: {{formatted}}",
+        "waiting_other": "ждут ответа: {{formatted}}"
       },
       "step": "шаг {{step}}",
       "stepOf": "шаг {{step}} из {{total}}",

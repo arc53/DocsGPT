@@ -246,8 +246,11 @@
         "needsYou": "需要你处理",
         "next24h": "未来 24 小时",
         "nextAt": "下一个：{{time}}，{{name}}",
+        "questionExpires": "有一个问题将于{{time}}过期",
+        "requestExpires": "有一个请求将于{{time}}过期",
         "running": "运行中",
-        "viewInHistory": "在历史中查看"
+        "viewInHistory": "在历史中查看",
+        "waiting_other": "{{formatted}} 个等待回答"
       },
       "step": "第 {{step}} 步",
       "stepOf": "第 {{step}} 步，共 {{total}} 步",

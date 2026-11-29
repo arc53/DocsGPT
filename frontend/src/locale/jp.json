@@ -246,8 +246,11 @@
         "needsYou": "対応待ち",
         "next24h": "今後24時間",
         "nextAt": "次は {{time}}、{{name}}",
+        "questionExpires": "質問の期限: {{time}}",
+        "requestExpires": "依頼の期限: {{time}}",
         "running": "実行中",
-        "viewInHistory": "履歴で表示"
+        "viewInHistory": "履歴で表示",
+        "waiting_other": "{{formatted}} 件が回答待ち"
       },
       "step": "ステップ {{step}}",
       "stepOf": "ステップ {{step}}/{{total}}",

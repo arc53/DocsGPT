@@ -257,8 +257,13 @@
         "needsYou": "Te necesita",
         "next24h": "Próximas 24 horas",
         "nextAt": "Siguiente a las {{time}}, {{name}}",
+        "questionExpires": "Una pregunta caduca {{time}}",
+        "requestExpires": "Una solicitud caduca {{time}}",
         "running": "En curso",
-        "viewInHistory": "Ver en el historial"
+        "viewInHistory": "Ver en el historial",
+        "waiting_many": "{{formatted}} esperan una respuesta",
+        "waiting_one": "{{formatted}} espera una respuesta",
+        "waiting_other": "{{formatted}} esperan una respuesta"
       },
       "step": "paso {{step}}",
       "stepOf": "paso {{step}} de {{total}}",

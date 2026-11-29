@@ -129,6 +129,52 @@ describe('ActivityNavBadge', () => {
     expect(container.textContent).toContain('activity.nav.running:2');
   });
 
+  it('leaves a run that waits for an answer out of the number, but not off the dot', () => {
+    const s = store([], 2);
+    const base = s.getState().activity;
+    const waiting = (needs: NeedsYouItem[]) =>
+      configureStore({
+        reducer: {
+          activity: () => ({
+            ...base,
+            now: {
+              ...base.now,
+              needs_you: needs,
+              stats: { ...base.now.stats, waiting_runs: 1 },
+            },
+          }),
+          connectors: () => ({ connections: [] }),
+        },
+      });
+    render(waiting([]));
+    expect(container.textContent).toContain('activity.nav.running:1');
+    // A run of mine waiting for someone else lights nothing.
+    expect(dot()).toBeNull();
+    // A request I may answer lights the dot.
+    render(
+      waiting([
+        {
+          kind: 'request',
+          id: 'request:q1',
+          request_id: 'q1',
+          request_kind: 'step',
+          title: 'Approve refund',
+          trigger: 'app',
+          source: {
+            kind: 'workflow',
+            name: 'Refund Desk',
+            agent_id: null,
+            workflow_id: null,
+          },
+          starter: null,
+          deadline: new Date().toISOString(),
+        },
+      ]),
+    );
+    expect(dot()?.className).toContain('bg-warning');
+    expect(container.textContent).toContain('activity.nav.needsYou:1');
+  });
+
   it('counts each connection to reconnect, as Now does', () => {
     render(store([approval], 0, 3));
     expect(container.textContent).toContain('activity.nav.needsYou:4');

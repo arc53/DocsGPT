@@ -246,8 +246,12 @@
         "needsYou": "Needs you",
         "next24h": "Next 24 hours",
         "nextAt": "Next at {{time}}, {{name}}",
+        "questionExpires": "A question expires {{time}}",
+        "requestExpires": "A request expires {{time}}",
         "running": "Running",
-        "viewInHistory": "View in History"
+        "viewInHistory": "View in History",
+        "waiting_one": "{{formatted}} waiting for an answer",
+        "waiting_other": "{{formatted}} waiting for an answer"
       },
       "step": "step {{step}}",
       "stepOf": "step {{step}} of {{total}}",

@@ -246,8 +246,12 @@
         "needsYou": "Braucht dich",
         "next24h": "Nächste 24 Stunden",
         "nextAt": "Als Nächstes um {{time}}, {{name}}",
+        "questionExpires": "Eine Frage läuft {{time}} ab",
+        "requestExpires": "Eine Anfrage läuft {{time}} ab",
         "running": "Läuft",
-        "viewInHistory": "Im Verlauf ansehen"
+        "viewInHistory": "Im Verlauf ansehen",
+        "waiting_one": "{{formatted}} wartet auf eine Antwort",
+        "waiting_other": "{{formatted}} warten auf eine Antwort"
       },
       "step": "Schritt {{step}}",
       "stepOf": "Schritt {{step}} von {{total}}",

@@ -6,6 +6,7 @@ import {
   Clock,
   FileUp,
   Globe,
+  Hourglass,
   MessageCircleQuestion,
   MessageSquare,
   Plug,
@@ -45,6 +46,13 @@ import { cancelBackgroundJob } from '../backgroundJobs/backgroundSlice';
 import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { useClock } from '../hooks/useClock';
 import { selectMonitors } from '../monitors/monitorsSlice';
+import {
+  requestOrigin,
+  requestStarterLine,
+  waitingForLabel,
+} from '../personRequests/format';
+import RequestPanel from '../personRequests/RequestPanel';
+import { useRequestParam } from '../personRequests/useRequestParam';
 import { selectToken } from '../preferences/preferenceSlice';
 import type { AppDispatch } from '../store';
 import {
@@ -70,6 +78,7 @@ import type {
   ApprovalItem,
   PausedScheduleItem,
   QuestionItem,
+  RequestItem,
   RunningItem,
   RunningKind,
   ScheduleUpNext,
@@ -87,6 +96,13 @@ const FILTER_KINDS: Record<Exclude<Filter, 'all'>, RunningKind[]> = {
   automations: ['api', 'schedule', 'workflow', 'webhook'],
   knowledge: ['ingest'],
 };
+
+/** The Needs you tile's sub-line, by the kind that runs out first. */
+const SOONEST_KEY = {
+  request: 'activity.now.stats.requestExpires',
+  approval: 'activity.now.stats.approvalExpires',
+  question: 'activity.now.stats.questionExpires',
+} as const;
 
 /** Rows of "Up next" and "Watching" before the "All …" link takes over. */
 const SIDE_LIST_LIMIT = 6;
@@ -127,6 +143,16 @@ function KindIcon({
     >
       <Icon aria-hidden className="size-4" />
     </span>
+  );
+}
+
+/** A run that waits for someone's answer: neutral, with an hourglass. */
+function WaitingBadge({ label }: { label: string }) {
+  return (
+    <Badge variant="neutral" className="max-w-56" title={label}>
+      <Hourglass aria-hidden className="size-3" />
+      <span className="truncate">{label}</span>
+    </Badge>
   );
 }
 
@@ -173,6 +199,16 @@ export default function Now() {
   // Rows whose Stop / Cancel / Resume is on its way.
   const [pending, setPending] = useState<Record<string, true>>({});
   const [stopError, setStopError] = useState<string | null>(null);
+  // The request whose panel is open (`?request=<id>`: a notification or the
+  // toast opens it too, in any workspace).
+  const { requestId, openRequest, closeRequest } = useRequestParam();
+  const panel = (
+    <RequestPanel
+      requestId={requestId}
+      onClose={closeRequest}
+      onSettled={() => void dispatch(loadActivityNow('event'))}
+    />
+  );
 
   const busy = (id: string) => Boolean(pending[id]);
   const withPending = async (id: string, work: () => Promise<unknown>) => {
@@ -189,14 +225,19 @@ export default function Now() {
   };
 
   if (!snapshot) {
-    return failed ? (
-      <EmptyState
-        tone="destructive"
-        title={t('activity.now.loadError')}
-        onRetry={() => dispatch(loadActivityNow())}
-      />
-    ) : (
-      <LoadingState fill="block" />
+    return (
+      <>
+        {failed ? (
+          <EmptyState
+            tone="destructive"
+            title={t('activity.now.loadError')}
+            onRetry={() => dispatch(loadActivityNow())}
+          />
+        ) : (
+          <LoadingState fill="block" />
+        )}
+        {panel}
+      </>
     );
   }
 
@@ -210,6 +251,15 @@ export default function Now() {
   const firstApproval = snapshot.needs_you.find(
     (item): item is ApprovalItem => item.kind === 'approval',
   );
+  // The item that runs out first, of any kind (an older server sends none:
+  // then the first approval's).
+  const soonest =
+    snapshot.stats.soonest_deadline !== undefined
+      ? snapshot.stats.soonest_deadline
+      : firstApproval?.expires_at
+        ? { kind: 'approval' as const, at: firstApproval.expires_at }
+        : null;
+
   const background = snapshot.running.filter(
     (item) => item.kind === 'job',
   ).length;
@@ -360,6 +410,23 @@ export default function Now() {
     </Button>
   );
 
+  const outlineButton = (
+    label: ReactNode,
+    onClick: () => void,
+    disabled = false,
+  ) => (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      shape="pill"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {label}
+    </Button>
+  );
+
   const runningRow = (item: RunningItem) => {
     const Icon =
       item.kind === 'job' && item.job_kind === 'code_exec'
@@ -416,6 +483,10 @@ export default function Now() {
             <Badge variant="neutral" className="hidden sm:inline-flex">
               {t('activity.now.background')}
             </Badge>
+          ) : item.waiting_for ? (
+            <span className="hidden min-w-0 sm:inline-flex">
+              <WaitingBadge label={waitingForLabel(t, item.waiting_for)} />
+            </span>
           ) : item.kind !== 'ingest' ? (
             <span className="hidden sm:inline-flex">
               <RunningBadge label={t('activity.now.running')} />
@@ -440,6 +511,10 @@ export default function Now() {
                 disabled: busy(item.id) || item.cancel_requested,
               },
             )}
+          {item.waiting_for?.you_can_answer &&
+            outlineButton(t('activity.now.review'), () =>
+              openRequest(item.waiting_for?.request_id as string),
+            )}
           {canOpen(item) &&
             ghostButton(t('activity.now.open'), () => openRunning(item))}
         </div>
@@ -447,21 +522,34 @@ export default function Now() {
     );
   };
 
-  const outlineButton = (
-    label: ReactNode,
-    onClick: () => void,
-    disabled = false,
-  ) => (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      shape="pill"
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {label}
-    </Button>
+  // A request the caller may answer: drawn like an approval, answered in
+  // the panel (H3, H4).
+  const requestRow = (item: RequestItem) => (
+    <ListRow
+      key={item.id}
+      selected={requestId === item.request_id}
+      leading={<KindIcon icon={UserCheck} tone="warning" />}
+      title={item.title || t('personRequests.request')}
+      description={meta(
+        requestOrigin(t, item),
+        item.source?.name || item.agent_name,
+        requestStarterLine(t, item.trigger, item.starter),
+        t('personRequests.answerBy', {
+          ...NO_ESCAPE,
+          time: formatRunTime(item.deadline, clock),
+        }),
+      )}
+      trailing={
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge variant="warning" className="hidden sm:inline-flex">
+            {t('personRequests.request')}
+          </Badge>
+          {outlineButton(t('activity.now.review'), () =>
+            openRequest(item.request_id),
+          )}
+        </div>
+      }
+    />
   );
 
   const approvalRow = (item: ApprovalItem) => (
@@ -692,12 +780,18 @@ export default function Now() {
             label={t('activity.now.stats.running')}
             value={summary.running}
             sub={
-              background > 0
-                ? t('activity.now.stats.background', {
+              meta(
+                background > 0 &&
+                  t('activity.now.stats.background', {
                     count: background,
                     formatted: formatCount(background),
-                  })
-                : undefined
+                  }),
+                summary.waiting > 0 &&
+                  t('activity.now.stats.waiting', {
+                    count: summary.waiting,
+                    formatted: formatCount(summary.waiting),
+                  }),
+              ) || undefined
             }
           />
           <StatCard
@@ -705,12 +799,10 @@ export default function Now() {
             value={summary.needsYou}
             valueTone={summary.needsYou > 0 ? 'warning' : undefined}
             sub={
-              firstApproval?.expires_at
-                ? t('activity.now.stats.approvalExpires', {
+              soonest
+                ? t(SOONEST_KEY[soonest.kind], {
                     ...NO_ESCAPE,
-                    time: formatRelative(firstApproval.expires_at, {
-                      future: true,
-                    }),
+                    time: formatRelative(soonest.at, { future: true }),
                   })
                 : undefined
             }
@@ -764,11 +856,13 @@ export default function Now() {
             <Card variant="subtle" padding="none" className="overflow-hidden">
               <ListRows>
                 {snapshot.needs_you.map((item) =>
-                  item.kind === 'approval'
-                    ? approvalRow(item)
-                    : item.kind === 'question'
-                      ? questionRow(item)
-                      : pausedRow(item),
+                  item.kind === 'request'
+                    ? requestRow(item)
+                    : item.kind === 'approval'
+                      ? approvalRow(item)
+                      : item.kind === 'question'
+                        ? questionRow(item)
+                        : pausedRow(item),
                 )}
                 <ReconnectRows
                   connections={reconnects}
@@ -905,6 +999,7 @@ export default function Now() {
           </section>
         </div>
       </div>
+      {panel}
     </>
   );
 }
