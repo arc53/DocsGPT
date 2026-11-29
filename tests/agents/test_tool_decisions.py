@@ -86,6 +86,11 @@ class TestToolDecider:
         decider = ToolDecider.for_resume(by_api_key=True, user_id="owner", at=AT)
         assert (decider.kind, decider.user_id, decider.actor) == (DECIDED_BY_API_KEY, None, SYSTEM_ACTOR_API_KEY)
 
+    def test_a_token_is_kept_for_a_person_only(self):
+        assert ToolDecider.for_resume(by_api_key=False, user_id="alice", token_id="tok-1").token_id == "tok-1"
+        assert ToolDecider.for_resume(by_api_key=False, user_id="alice").token_id is None
+        assert ToolDecider.for_resume(by_api_key=True, user_id="owner", token_id="tok-1").token_id is None
+
     def test_the_time_defaults_to_now(self):
         before = datetime.now(timezone.utc)
         decider = ToolDecider.for_resume(by_api_key=False, user_id="alice")
@@ -121,6 +126,20 @@ class TestRecordToolDecision:
             "conversation_id": CONV,
             "decided_by_kind": "user",
         }
+
+    def test_a_decision_sent_with_a_personal_access_token_says_so_in_the_audit(self, db):
+        # The journal row's ``decided_by_kind`` can only be user or api_key (its CHECK), so the
+        # token is recorded on the audit event: the person's decision, made through that token.
+        ToolCallAttemptsRepository(db).record_proposed("c3", "github", "create_issue", {}, user_id="owner")
+        decider = ToolDecider.for_resume(by_api_key=False, user_id="alice", at=AT, token_id="tok-1")
+
+        record_tool_decision(_executor(decider), _pending("c3"), "approved")
+
+        assert _attempt(db, "c3")["decided_by_kind"] == "user"
+        [event] = _audit(db, TOOL_CALL_APPROVED_EVENT)
+        assert event["actor_id"] == "alice"
+        assert event["metadata"]["via"] == "personal_access_token"
+        assert event["metadata"]["token_id"] == "tok-1"
 
     def test_a_denial_by_api_key_is_journaled_and_audited_as_the_key(self, db):
         decider = ToolDecider.for_resume(by_api_key=True, user_id="owner", at=AT)

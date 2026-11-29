@@ -108,3 +108,13 @@ class TestResumeKnowsWhoDecided:
         processor, decider_of = resume
         decider = decider_of(processor(data={"api_key": "agent-key"}, token={"sub": "owner"}))
         assert (decider.kind, decider.user_id) == (DECIDED_BY_USER, "owner")
+
+    def test_a_personal_access_token_decides_as_its_person_through_the_token(self, resume):
+        processor, decider_of = resume
+        token = {"sub": "alice", "auth_method": "pat", "pat_id": "tok-1", "scopes": ["chat:run"]}
+        decider = decider_of(processor(token=token))
+        assert (decider.kind, decider.user_id, decider.token_id) == (DECIDED_BY_USER, "alice", "tok-1")
+
+    def test_a_session_decides_with_no_token(self, resume):
+        processor, decider_of = resume
+        assert decider_of(processor(token={"sub": "alice"})).token_id is None

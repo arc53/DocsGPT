@@ -2921,6 +2921,7 @@ class StreamProcessor:
         from docsgpt.agents.agent_creator import AgentCreator
         from docsgpt.agents.tool_decisions import ToolDecider
         from docsgpt.agents.tool_executor import ToolExecutor
+        from docsgpt.api.pat.tokens import is_pat
         from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
         from docsgpt.llm.llm_creator import LLMCreator
 
@@ -3095,6 +3096,8 @@ class StreamProcessor:
             user_id=(original_token.get("sub") if isinstance(original_token, dict) else None)
             or self.initial_user_id,
             at=decided_at,
+            # A personal access token decides as its person, and the audit says it was the token.
+            token_id=original_token.get("pat_id") if is_pat(original_token) else None,
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         tool_executor.workspace_team_id = getattr(self, "workspace_team_id", None)

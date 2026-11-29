@@ -6,7 +6,10 @@ app (or on the agent's public link), or a request carrying the agent's API key
 (:meth:`ToolDecider.for_resume`); :func:`record_tool_decision` writes each
 decision on the call's ``tool_call_attempts`` row and to the audit trail
 (``tool_call.approved`` / ``tool_call.denied``). A key is recorded as the key,
-never as the agent's owner, who did not decide anything.
+never as the agent's owner, who did not decide anything. A person's decision
+sent with one of their personal access tokens is theirs, and its audit event
+says it came through that token (``via``, ``token_id``): the journal row's
+``decided_by_kind`` only knows a person or a key.
 """
 
 from __future__ import annotations
@@ -38,6 +41,9 @@ TOOL_CALL_DENIED_EVENT = "tool_call.denied"
 APPROVED = "approved"
 DENIED = "denied"
 
+#: The audit ``via`` of a decision sent with a personal access token.
+VIA_PERSONAL_ACCESS_TOKEN = "personal_access_token"
+
 #: The pause a decision answers; other paused calls (client calls, questions) are not approvals.
 _AWAITING_APPROVAL = "awaiting_approval"
 
@@ -54,15 +60,23 @@ class ToolDecider:
         kind: :data:`DECIDED_BY_USER` (a person) or :data:`DECIDED_BY_API_KEY`.
         user_id: The person's user id; None for an API key.
         at: When the resume that carried the decisions was taken.
+        token_id: The person's personal access token the decisions came
+            with; None for a signed-in session (or a key).
     """
 
     kind: str
     user_id: Optional[str]
     at: datetime = field(default_factory=_now)
+    token_id: Optional[str] = None
 
     @classmethod
     def for_resume(
-        cls, *, by_api_key: bool, user_id: Optional[str], at: Optional[datetime] = None
+        cls,
+        *,
+        by_api_key: bool,
+        user_id: Optional[str],
+        at: Optional[datetime] = None,
+        token_id: Optional[str] = None,
     ) -> "ToolDecider":
         """The decider of a resume request.
 
@@ -71,6 +85,8 @@ class ToolDecider:
                 else's behalf (``is_external_api_caller``, or a ``/v1`` call).
             user_id: The signed-in person sending it; ignored for a key.
             at: When the decision was taken; now when omitted.
+            token_id: The personal access token the person sent it with, if
+                any; ignored for a key.
 
         Returns:
             The decider.
@@ -78,7 +94,7 @@ class ToolDecider:
         moment = at or _now()
         if by_api_key:
             return cls(kind=DECIDED_BY_API_KEY, user_id=None, at=moment)
-        return cls(kind=DECIDED_BY_USER, user_id=user_id, at=moment)
+        return cls(kind=DECIDED_BY_USER, user_id=user_id, at=moment, token_id=token_id or None)
 
     @property
     def actor(self) -> str:
@@ -193,6 +209,8 @@ def record_tool_decision(
                 conversation_id=str(conversation_id) if conversation_id else None,
                 team_id=str(team_id) if team_id else None,
                 decided_by_kind=decider.kind,
+                via=VIA_PERSONAL_ACCESS_TOKEN if decider.token_id else None,
+                token_id=decider.token_id,
                 not_run=not_run,
             )
     except Exception as exc:
