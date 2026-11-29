@@ -336,6 +336,28 @@ class TestPayer:
         assert _run(pg_conn, run_id)["result"]["failed_reason"] == "payer_left"
 
 
+class TestStoppedNoticeReachesOnlyTheTeam:
+    """A team request's stopped-run notice goes to its starter only while they are still in the team."""
+
+    def _tell(self, conn, team_id: str, starter: str) -> list:
+        sent: dict = {}
+        checkpoint = {"trigger": "webhook", "starter_id": starter, "workflow_owner_id": f"__team__{team_id}"}
+        request = {"id": str(uuid.uuid4()), "team_id": team_id, "title": "Approve refund", "workflow_run_id": "r"}
+        with routed(conn, sent):
+            resume._tell_ended(checkpoint, request, resume.PAYER_LEFT, resume.END_SENTENCES[resume.PAYER_LEFT])
+        return [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
+
+    def test_a_starter_who_left_the_team_is_not_told(self, pg_conn):
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+        team = str(TeamsRepository(pg_conn).create("Ops", f"o-{uuid.uuid4().hex[:6]}", "olga")["id"])
+        TeamMembersRepository(pg_conn).add_member(team, "member", role="team_editor")
+        assert self._tell(pg_conn, team, "gone") == []
+        assert [n["user_id"] for n in self._tell(pg_conn, team, "member")] == ["member"]
+        assert [n["user_id"] for n in self._tell(pg_conn, team, "olga")] == ["olga"]
+
+
 class FakeLiveTurn:
     """Records what a chat's new message would stream and store."""
 

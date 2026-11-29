@@ -266,7 +266,7 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
                     scope={"kind": "conversation", "id": str(conversation_id)},
                 )
         told = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED, REQUEST_MISSING)
-        if reason in told and starter and not is_principal_id(starter):
+        if reason in told and starter and not is_principal_id(starter) and _still_in_team(checkpoint, request, starter):
             # Expiry and cancel are told by the request's own events; these only by this.
             chat = _conversation(checkpoint) if conversation_id else None
             if chat is not None:
@@ -729,6 +729,18 @@ def _node_title(checkpoint: dict, node_id: Optional[str]) -> str:
         if node.get("id") == node_id:
             return str(node.get("title") or "")
     return ""
+
+
+def _still_in_team(checkpoint: dict, request: dict, user_id: str) -> bool:
+    """Whether ``user_id`` is still in the team the request belongs to (always, for Personal)."""
+    from docsgpt.workspaces.principal import team_of_principal
+    from docsgpt.workspaces.roles import team_role_for
+
+    team_id = request.get("team_id") or team_of_principal(str(checkpoint.get("workflow_owner_id") or ""))
+    if not team_id:
+        return True
+    with db_readonly() as conn:
+        return team_role_for(conn, user_id, str(team_id)) is not None
 
 
 def _ended_reason(claimed: dict) -> Optional[str]:
