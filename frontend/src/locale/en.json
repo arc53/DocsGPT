@@ -3118,11 +3118,52 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "Also asked: {{names}}. The first answer counts.",
     "andMore_one": "{{name}} and {{formatted}} more",
     "andMore_other": "{{name}} and {{formatted}} more",
+    "answerBy": "answer by {{time}}",
+    "answerByLong": "Answer by {{time}}",
+    "answeredBy": "{{name}} answered “{{answer}}” at {{time}}",
+    "answeredByYou": "You answered “{{answer}}” at {{time}}",
+    "asked": "Asked: {{names}}. The first answer counts.",
+    "cancel": "Cancel request",
+    "cancelled": "This request was cancelled.",
+    "cannotAnswer": "You can no longer answer this request.",
+    "choose": "Choose one",
+    "comment": "Comment (optional)",
+    "commentHint": "{{name}} sees it with your answer.",
+    "details": {
+      "action": "Action",
+      "arguments": "Arguments",
+      "tool": "Tool"
+    },
+    "errors": {
+      "already_answered": "Someone answered this request first.",
+      "bad_answer": "That answer isn’t one of this request’s. Reload and try again.",
+      "bad_field_values": "Some details aren’t valid. Check the marked fields.",
+      "bad_request": "The answer couldn’t be read. Try again.",
+      "cancelled": "This request was cancelled.",
+      "comment_too_long": "The comment is too long.",
+      "expired": "This request expired before it was answered.",
+      "internal_error": "Something went wrong. Try again.",
+      "network": "Couldn’t reach the server. Try again.",
+      "not_allowed": "You aren’t among the people who may answer this request.",
+      "not_found": "This request isn’t there, or isn’t yours to see.",
+      "not_starter": "Only the person who started the run can cancel this request.",
+      "unauthorized": "Sign in to answer requests."
+    },
+    "expired": "Nobody answered in time, so the request expired.",
+    "fieldInvalid": "Check this value.",
+    "loadError": "Couldn’t load the request",
+    "notFound": "This request isn’t there, or isn’t yours to see.",
+    "nothingLeft": "Nothing is left for you to do.",
+    "numberInvalid": "Enter a number.",
+    "quoted": "“{{text}}”",
+    "request": "Request",
     "setBy": "set by {{name}}",
     "startedBy": "started by {{name}}",
-    "waitingFor": "Waiting for {{name}}"
+    "waitingFor": "Waiting for {{name}}",
+    "waitingUntil": "Waiting for an answer until {{time}}"
   },
   "prompts": {
     "checks": {

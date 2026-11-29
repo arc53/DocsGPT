@@ -3069,10 +3069,51 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "ほかの依頼先: {{names}}。最初の回答が採用されます。",
     "andMore_other": "{{name}} ほか {{formatted}} 人",
+    "answerBy": "回答期限: {{time}}",
+    "answerByLong": "回答期限: {{time}}",
+    "answeredBy": "{{name}} が「{{answer}}」と回答しました（{{time}}）",
+    "answeredByYou": "あなたが「{{answer}}」と回答しました（{{time}}）",
+    "asked": "依頼先: {{names}}。最初の回答が採用されます。",
+    "cancel": "依頼を取り消す",
+    "cancelled": "この依頼は取り消されました。",
+    "cannotAnswer": "この依頼にはもう回答できません。",
+    "choose": "選択してください",
+    "comment": "コメント（任意）",
+    "commentHint": "{{name}} に回答と一緒に表示されます。",
+    "details": {
+      "action": "アクション",
+      "arguments": "引数",
+      "tool": "ツール"
+    },
+    "errors": {
+      "already_answered": "ほかの人が先にこの依頼に回答しました。",
+      "bad_answer": "この依頼にない回答です。再読み込みしてやり直してください。",
+      "bad_field_values": "一部の項目が正しくありません。マークされた項目を確認してください。",
+      "bad_request": "回答を読み取れませんでした。もう一度お試しください。",
+      "cancelled": "この依頼は取り消されました。",
+      "comment_too_long": "コメントが長すぎます。",
+      "expired": "この依頼は回答される前に期限切れになりました。",
+      "internal_error": "問題が発生しました。もう一度お試しください。",
+      "network": "サーバーに接続できませんでした。もう一度お試しください。",
+      "not_allowed": "この依頼に回答できるメンバーに含まれていません。",
+      "not_found": "この依頼は存在しないか、表示する権限がありません。",
+      "not_starter": "この依頼を取り消せるのは、実行を開始した人だけです。",
+      "unauthorized": "依頼に回答するにはサインインしてください。"
+    },
+    "expired": "期限内に回答がなかったため、依頼は期限切れになりました。",
+    "fieldInvalid": "この値を確認してください。",
+    "loadError": "依頼を読み込めませんでした",
+    "notFound": "この依頼は存在しないか、表示する権限がありません。",
+    "nothingLeft": "対応は不要です。",
+    "numberInvalid": "数値を入力してください。",
+    "quoted": "「{{text}}」",
+    "request": "依頼",
     "setBy": "設定者: {{name}}",
     "startedBy": "開始者: {{name}}",
-    "waitingFor": "{{name}} の回答待ち"
+    "waitingFor": "{{name}} の回答待ち",
+    "waitingUntil": "{{time}} まで回答を待ちます"
   },
   "prompts": {
     "checks": {

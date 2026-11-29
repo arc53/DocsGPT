@@ -3205,12 +3205,53 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "Également sollicités : {{names}}. La première réponse compte.",
     "andMore_many": "{{name}} et {{formatted}} autres",
     "andMore_one": "{{name}} et {{formatted}} autre",
     "andMore_other": "{{name}} et {{formatted}} autres",
+    "answerBy": "réponse avant {{time}}",
+    "answerByLong": "Répondre avant le {{time}}",
+    "answeredBy": "{{name}} a répondu « {{answer}} » · {{time}}",
+    "answeredByYou": "Vous avez répondu « {{answer}} » · {{time}}",
+    "asked": "Sollicités : {{names}}. La première réponse compte.",
+    "cancel": "Annuler la demande",
+    "cancelled": "Cette demande a été annulée.",
+    "cannotAnswer": "Vous ne pouvez plus répondre à cette demande.",
+    "choose": "Choisir",
+    "comment": "Commentaire (facultatif)",
+    "commentHint": "{{name}} le verra avec votre réponse.",
+    "details": {
+      "action": "Action",
+      "arguments": "Arguments",
+      "tool": "Outil"
+    },
+    "errors": {
+      "already_answered": "Quelqu’un a répondu à cette demande avant vous.",
+      "bad_answer": "Cette réponse ne fait pas partie de la demande. Rechargez et réessayez.",
+      "bad_field_values": "Certains détails ne sont pas valides. Vérifiez les champs signalés.",
+      "bad_request": "La réponse n’a pas pu être lue. Réessayez.",
+      "cancelled": "Cette demande a été annulée.",
+      "comment_too_long": "Le commentaire est trop long.",
+      "expired": "Cette demande a expiré avant d’avoir reçu une réponse.",
+      "internal_error": "Un problème est survenu. Réessayez.",
+      "network": "Impossible de joindre le serveur. Réessayez.",
+      "not_allowed": "Vous ne faites pas partie des personnes qui peuvent répondre à cette demande.",
+      "not_found": "Cette demande n’existe pas, ou vous ne pouvez pas la voir.",
+      "not_starter": "Seule la personne qui a lancé l’exécution peut annuler cette demande.",
+      "unauthorized": "Connectez-vous pour répondre aux demandes."
+    },
+    "expired": "Personne n’a répondu à temps : la demande a expiré.",
+    "fieldInvalid": "Vérifiez cette valeur.",
+    "loadError": "Impossible de charger la demande",
+    "notFound": "Cette demande n’existe pas, ou vous ne pouvez pas la voir.",
+    "nothingLeft": "Vous n’avez plus rien à faire.",
+    "numberInvalid": "Saisissez un nombre.",
+    "quoted": "« {{text}} »",
+    "request": "Demande",
     "setBy": "programmée par {{name}}",
     "startedBy": "lancée par {{name}}",
-    "waitingFor": "En attente de {{name}}"
+    "waitingFor": "En attente de {{name}}",
+    "waitingUntil": "En attente d’une réponse jusqu’au {{time}}"
   },
   "prompts": {
     "checks": {

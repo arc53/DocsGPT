@@ -3068,10 +3068,51 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "也询问了：{{names}}。以第一个回答为准。",
     "andMore_other": "{{name}} 和另外 {{formatted}} 人",
+    "answerBy": "请在{{time}}前回答",
+    "answerByLong": "请在 {{time}} 前回答",
+    "answeredBy": "{{name}} 于 {{time}} 回答了“{{answer}}”",
+    "answeredByYou": "你于 {{time}} 回答了“{{answer}}”",
+    "asked": "已询问：{{names}}。以第一个回答为准。",
+    "cancel": "取消请求",
+    "cancelled": "此请求已取消。",
+    "cannotAnswer": "你已无法回答此请求。",
+    "choose": "请选择",
+    "comment": "备注（可选）",
+    "commentHint": "{{name}} 会和你的回答一起看到它。",
+    "details": {
+      "action": "操作",
+      "arguments": "参数",
+      "tool": "工具"
+    },
+    "errors": {
+      "already_answered": "有人先回答了此请求。",
+      "bad_answer": "此请求没有这个回答。请重新加载后再试。",
+      "bad_field_values": "部分信息无效。请检查标出的字段。",
+      "bad_request": "无法读取回答。请重试。",
+      "cancelled": "此请求已取消。",
+      "comment_too_long": "备注太长。",
+      "expired": "此请求在得到回答前已过期。",
+      "internal_error": "出了点问题。请重试。",
+      "network": "无法连接服务器。请重试。",
+      "not_allowed": "你不在可以回答此请求的人员之列。",
+      "not_found": "此请求不存在，或你无权查看。",
+      "not_starter": "只有启动此运行的人才能取消此请求。",
+      "unauthorized": "请登录后回答请求。"
+    },
+    "expired": "无人及时回答，请求已过期。",
+    "fieldInvalid": "请检查此值。",
+    "loadError": "无法加载请求",
+    "notFound": "此请求不存在，或你无权查看。",
+    "nothingLeft": "你无需再做任何操作。",
+    "numberInvalid": "请输入数字。",
+    "quoted": "“{{text}}”",
+    "request": "请求",
     "setBy": "由 {{name}} 设置",
     "startedBy": "由 {{name}} 启动",
-    "waitingFor": "等待 {{name}}"
+    "waitingFor": "等待 {{name}}",
+    "waitingUntil": "等待回答至 {{time}}"
   },
   "prompts": {
     "checks": {

@@ -3069,10 +3069,51 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "也詢問了：{{names}}。以第一個回答為準。",
     "andMore_other": "{{name}} 和另外 {{formatted}} 人",
+    "answerBy": "請在{{time}}前回答",
+    "answerByLong": "請在 {{time}} 前回答",
+    "answeredBy": "{{name}} 於 {{time}} 回答了「{{answer}}」",
+    "answeredByYou": "你於 {{time}} 回答了「{{answer}}」",
+    "asked": "已詢問：{{names}}。以第一個回答為準。",
+    "cancel": "取消請求",
+    "cancelled": "此請求已取消。",
+    "cannotAnswer": "你已無法回答此請求。",
+    "choose": "請選擇",
+    "comment": "備註（選填）",
+    "commentHint": "{{name}} 會和你的回答一起看到它。",
+    "details": {
+      "action": "動作",
+      "arguments": "參數",
+      "tool": "工具"
+    },
+    "errors": {
+      "already_answered": "有人先回答了此請求。",
+      "bad_answer": "此請求沒有這個回答。請重新載入後再試。",
+      "bad_field_values": "部分資訊無效。請檢查標出的欄位。",
+      "bad_request": "無法讀取回答。請再試一次。",
+      "cancelled": "此請求已取消。",
+      "comment_too_long": "備註太長。",
+      "expired": "此請求在得到回答前已過期。",
+      "internal_error": "發生問題。請再試一次。",
+      "network": "無法連線至伺服器。請再試一次。",
+      "not_allowed": "你不在可以回答此請求的人員之列。",
+      "not_found": "此請求不存在，或你無權查看。",
+      "not_starter": "只有啟動此執行的人才能取消此請求。",
+      "unauthorized": "請登入後回答請求。"
+    },
+    "expired": "無人及時回答，請求已過期。",
+    "fieldInvalid": "請檢查此值。",
+    "loadError": "無法載入請求",
+    "notFound": "此請求不存在，或你無權查看。",
+    "nothingLeft": "你無須再做任何操作。",
+    "numberInvalid": "請輸入數字。",
+    "quoted": "「{{text}}」",
+    "request": "請求",
     "setBy": "由 {{name}} 設定",
     "startedBy": "由 {{name}} 啟動",
-    "waitingFor": "等待 {{name}}"
+    "waitingFor": "等待 {{name}}",
+    "waitingUntil": "等待回答至 {{time}}"
   },
   "prompts": {
     "checks": {

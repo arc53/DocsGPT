@@ -3097,11 +3097,52 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "Ebenfalls gefragt: {{names}}. Die erste Antwort zählt.",
     "andMore_one": "{{name}} und {{formatted}} weitere",
     "andMore_other": "{{name}} und {{formatted}} weitere",
+    "answerBy": "Antwort bis {{time}}",
+    "answerByLong": "Antwort bis {{time}}",
+    "answeredBy": "{{name}} hat „{{answer}}“ geantwortet · {{time}}",
+    "answeredByYou": "Du hast „{{answer}}“ geantwortet · {{time}}",
+    "asked": "Gefragt: {{names}}. Die erste Antwort zählt.",
+    "cancel": "Anfrage abbrechen",
+    "cancelled": "Diese Anfrage wurde abgebrochen.",
+    "cannotAnswer": "Du kannst diese Anfrage nicht mehr beantworten.",
+    "choose": "Auswählen",
+    "comment": "Kommentar (optional)",
+    "commentHint": "{{name}} sieht ihn mit deiner Antwort.",
+    "details": {
+      "action": "Aktion",
+      "arguments": "Argumente",
+      "tool": "Tool"
+    },
+    "errors": {
+      "already_answered": "Jemand hat diese Anfrage zuerst beantwortet.",
+      "bad_answer": "Diese Antwort gehört nicht zu dieser Anfrage. Lade neu und versuche es erneut.",
+      "bad_field_values": "Einige Angaben sind ungültig. Prüfe die markierten Felder.",
+      "bad_request": "Die Antwort konnte nicht gelesen werden. Versuche es erneut.",
+      "cancelled": "Diese Anfrage wurde abgebrochen.",
+      "comment_too_long": "Der Kommentar ist zu lang.",
+      "expired": "Diese Anfrage ist abgelaufen, bevor sie beantwortet wurde.",
+      "internal_error": "Etwas ist schiefgelaufen. Versuche es erneut.",
+      "network": "Der Server ist nicht erreichbar. Versuche es erneut.",
+      "not_allowed": "Du gehörst nicht zu den Personen, die diese Anfrage beantworten dürfen.",
+      "not_found": "Diese Anfrage gibt es nicht, oder du darfst sie nicht sehen.",
+      "not_starter": "Nur die Person, die die Ausführung gestartet hat, kann diese Anfrage abbrechen.",
+      "unauthorized": "Melde dich an, um Anfragen zu beantworten."
+    },
+    "expired": "Niemand hat rechtzeitig geantwortet, die Anfrage ist abgelaufen.",
+    "fieldInvalid": "Prüfe diesen Wert.",
+    "loadError": "Die Anfrage konnte nicht geladen werden",
+    "notFound": "Diese Anfrage gibt es nicht, oder du darfst sie nicht sehen.",
+    "nothingLeft": "Für dich ist nichts mehr zu tun.",
+    "numberInvalid": "Gib eine Zahl ein.",
+    "quoted": "„{{text}}“",
+    "request": "Anfrage",
     "setBy": "eingerichtet von {{name}}",
     "startedBy": "gestartet von {{name}}",
-    "waitingFor": "Wartet auf {{name}}"
+    "waitingFor": "Wartet auf {{name}}",
+    "waitingUntil": "Wartet bis {{time}} auf eine Antwort"
   },
   "prompts": {
     "checks": {

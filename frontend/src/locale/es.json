@@ -3205,12 +3205,53 @@
     }
   },
   "personRequests": {
+    "alsoAsked": "También se ha preguntado a: {{names}}. Cuenta la primera respuesta.",
     "andMore_many": "{{name}} y {{formatted}} más",
     "andMore_one": "{{name}} y {{formatted}} más",
     "andMore_other": "{{name}} y {{formatted}} más",
+    "answerBy": "responder antes de {{time}}",
+    "answerByLong": "Responde antes del {{time}}",
+    "answeredBy": "{{name}} respondió «{{answer}}» · {{time}}",
+    "answeredByYou": "Respondiste «{{answer}}» · {{time}}",
+    "asked": "Se ha preguntado a: {{names}}. Cuenta la primera respuesta.",
+    "cancel": "Cancelar solicitud",
+    "cancelled": "Esta solicitud se canceló.",
+    "cannotAnswer": "Ya no puedes responder a esta solicitud.",
+    "choose": "Elige una opción",
+    "comment": "Comentario (opcional)",
+    "commentHint": "{{name}} lo verá con tu respuesta.",
+    "details": {
+      "action": "Acción",
+      "arguments": "Argumentos",
+      "tool": "Herramienta"
+    },
+    "errors": {
+      "already_answered": "Otra persona respondió primero a esta solicitud.",
+      "bad_answer": "Esa respuesta no es de esta solicitud. Recarga e inténtalo de nuevo.",
+      "bad_field_values": "Algunos datos no son válidos. Revisa los campos marcados.",
+      "bad_request": "No se pudo leer la respuesta. Inténtalo de nuevo.",
+      "cancelled": "Esta solicitud se canceló.",
+      "comment_too_long": "El comentario es demasiado largo.",
+      "expired": "Esta solicitud caducó antes de recibir respuesta.",
+      "internal_error": "Algo salió mal. Inténtalo de nuevo.",
+      "network": "No se pudo conectar con el servidor. Inténtalo de nuevo.",
+      "not_allowed": "No estás entre las personas que pueden responder a esta solicitud.",
+      "not_found": "Esta solicitud no existe o no puedes verla.",
+      "not_starter": "Solo quien inició la ejecución puede cancelar esta solicitud.",
+      "unauthorized": "Inicia sesión para responder solicitudes."
+    },
+    "expired": "Nadie respondió a tiempo y la solicitud caducó.",
+    "fieldInvalid": "Revisa este valor.",
+    "loadError": "No se pudo cargar la solicitud",
+    "notFound": "Esta solicitud no existe o no puedes verla.",
+    "nothingLeft": "No te queda nada por hacer.",
+    "numberInvalid": "Introduce un número.",
+    "quoted": "«{{text}}»",
+    "request": "Solicitud",
     "setBy": "programada por {{name}}",
     "startedBy": "iniciada por {{name}}",
-    "waitingFor": "Esperando a {{name}}"
+    "waitingFor": "Esperando a {{name}}",
+    "waitingUntil": "Espera una respuesta hasta el {{time}}"
   },
   "prompts": {
     "checks": {
