@@ -83,14 +83,18 @@ class TestReenqueueMissedResumes:
         assert _reconcile(pg_conn, now + timedelta(days=2)) == []
 
 
+_SERVICE = "docsgpt.person_requests.service"
+_REAP = "docsgpt.person_requests.tool_resume.reap_pauses"
+
+
 @pytest.mark.unit
-def test_the_minute_sweep_also_reenqueues_missed_resumes():
+def test_the_minute_sweep_also_reenqueues_missed_resumes_and_reaps_pauses():
     from docsgpt.api.user.tasks import expire_person_requests
 
-    with patch("docsgpt.person_requests.service.expire_overdue_requests", return_value=[]), patch(
-        "docsgpt.person_requests.service.reenqueue_missed_resumes", return_value=[{"id": "r"}]
+    with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[]), patch(_REAP, return_value=[{"id": "p"}]), patch(
+        f"{_SERVICE}.reenqueue_missed_resumes", return_value=[{"id": "r"}]
     ) as reconcile:
-        assert expire_person_requests.run() == {"expired": 0, "reenqueued": 1}
+        assert expire_person_requests.run() == {"expired": 0, "reenqueued": 1, "reaped_pauses": 1}
     reconcile.assert_called_once_with()
 
 
@@ -98,7 +102,7 @@ def test_the_minute_sweep_also_reenqueues_missed_resumes():
 def test_a_failing_reconcile_never_crashes_the_beat():
     from docsgpt.api.user.tasks import expire_person_requests
 
-    with patch("docsgpt.person_requests.service.expire_overdue_requests", return_value=[{"id": "a"}]), patch(
-        "docsgpt.person_requests.service.reenqueue_missed_resumes", side_effect=RuntimeError("db down")
+    with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[{"id": "a"}]), patch(_REAP, return_value=[]), patch(
+        f"{_SERVICE}.reenqueue_missed_resumes", side_effect=RuntimeError("db down")
     ):
         assert expire_person_requests.run() == {"expired": 1, "reenqueued": 0, "error": True}

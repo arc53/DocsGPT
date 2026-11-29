@@ -281,8 +281,9 @@ def _resume(request: dict) -> None:
 
     The one dispatch point, keyed on the request's kind: a ``step`` request
     enqueues ``resume_workflow_run`` for its run; a ``tool`` request (a tool
-    call waiting for approval with nobody in the chat) is resumed by the tool
-    side, which is not built yet, so it is only logged here.
+    call waiting for approval with nobody in the chat) enqueues
+    ``resume_tool_request``, which applies the decision to the paused run
+    (``person_requests.tool_resume``).
 
     Args:
         request: The settled row.
@@ -299,8 +300,9 @@ def _resume(request: dict) -> None:
 
             resume_workflow_run.delay(str(run_id), request_id)
         elif kind == "tool":
-            # The tool side (a paused tool call) resumes here once it is built.
-            logger.info("request %s: tool requests are not resumed yet", request_id)
+            from docsgpt.api.user.tasks import resume_tool_request
+
+            resume_tool_request.delay(request_id)
     except Exception:
         logger.exception("enqueuing the resume of request %s failed", request_id)
 

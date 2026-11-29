@@ -945,6 +945,11 @@ class BaseAgent(ABC):
                     if comment
                     else "Tool execution denied by user."
                 )
+                # A denial the server words itself (a tool request nobody answered in
+                # time, or one that was cancelled); never one a client sends.
+                worded = getattr(self.tool_executor, "denial_texts", None)
+                if isinstance(worded, dict) and isinstance(worded.get(call_id), str):
+                    denial = worded[call_id]
                 yield from self._deny_paused_call(pending, denial, messages, comment=comment or None)
 
             elif pending.get("pause_type") == "awaiting_approval" and "result" in action:

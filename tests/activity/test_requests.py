@@ -593,3 +593,69 @@ class TestHistory:
         assert row["id"] == run
         assert row["status"] == status
         assert row["error_type"] == reason
+
+
+def _paused_tool_run(conn, tid: str, *, starter="julia", asked=("lena",), schedule_run_id=None) -> dict:
+    """A scheduled agent run waiting on a tool request, as ``tool_pause`` saves it."""
+    import json
+
+    agent = str(
+        conn.execute(
+            text("INSERT INTO agents (user_id, name, status) VALUES (:u, 'Vendor Due Diligence', 'published') "
+                 "RETURNING id"),
+            {"u": principal_id(tid)},
+        ).scalar()
+    )
+    run = schedule_run_id or str(uuid.uuid4())
+    pause = str(
+        conn.execute(
+            text("INSERT INTO agent_run_pauses (trigger, current_call_id, state) "
+                 "VALUES ('schedule', 'call-1', CAST(:s AS json)) RETURNING id"),
+            {"s": json.dumps({"schedule_run_id": run, "schedule_id": "sched-1", "messages": []})},
+        ).scalar()
+    )
+    request = _request(
+        conn, team_id=tid, kind="tool", asked=asked, starter=starter, title="Approve Gmail · send_message",
+        agent_id=agent, trigger="schedule", details={"pause_id": pause, "call_id": "call-1", "tool": "Gmail"},
+        ask={"mode": "roles", "role": "admin", "configured_mode": "roles"},
+    )
+    conn.execute(text("UPDATE agent_run_pauses SET request_id = CAST(:r AS uuid) WHERE id = CAST(:p AS uuid)"),
+                 {"r": request["id"], "p": pause})
+    return {"agent": agent, "run": run, "pause": pause, "request": request}
+
+
+class TestWaitingToolRuns:
+    """A scheduled agent run that stopped at a gated tool call shows under Running for whoever set it."""
+
+    def test_the_setter_sees_the_run_waiting_and_who_it_waits_for(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        paused = _paused_tool_run(pg_conn, tid)
+        snap = activity_now.build_now(pg_conn, "julia", workspace=_ws(tid))
+        [row] = [item for item in snap["running"] if item.get("status") == "waiting"]
+        assert row["kind"] == "schedule" and row["id"] == paused["run"] and row["run_id"] == paused["run"]
+        assert row["schedule_id"] == "sched-1"
+        assert row["title"] == "Vendor Due Diligence" and row["agent_id"] == paused["agent"]
+        assert row["waiting_for"]["request_id"] == paused["request"]["id"]
+        assert row["waiting_for"]["request_kind"] == "tool"
+        assert row["waiting_for"]["title"] == "Approve Gmail · send_message"
+        assert (row["waiting_for"]["mode"], row["waiting_for"]["role"]) == ("roles", "admin")
+        assert row["waiting_for"]["asked"] == [{"user_id": "lena", "label": "lena@meridian.test"}]
+        assert row["waiting_for"]["you_can_answer"] is False
+        assert snap["stats"]["waiting_runs"] == 1
+
+    def test_only_the_setter_and_only_in_that_workspace(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        _paused_tool_run(pg_conn, tid)
+        for user, ws in (("lena", _ws(tid, "admin")), ("julia", None)):
+            snap = activity_now.build_now(pg_conn, user, workspace=ws)
+            assert [i for i in snap["running"] if i.get("status") == "waiting"] == []
+
+    def test_a_setter_who_left_the_team_no_longer_sees_it(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        _paused_tool_run(pg_conn, tid)
+        _set_role(pg_conn, tid, "julia", None)
+        snap = activity_now.build_now(pg_conn, "julia", workspace=_ws(tid))
+        assert [i for i in snap["running"] if i.get("status") == "waiting"] == []

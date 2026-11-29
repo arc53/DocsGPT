@@ -820,6 +820,19 @@ class ToolExecutor:
         self._tool_to_name: Dict[Tuple[str, str], str] = {}
         # Filled by the LLMHandler.handle_tool_calls headless loop.
         self.headless_denials: List[Dict] = []
+        # A run nobody watches (scheduled, webhook) or a team agent's key, of an
+        # agent whose ``unattended_approvals`` setting asks: a call that needs
+        # approval pauses (``awaiting_approval``) for a ``tool`` request in
+        # Activity instead of being refused. Set by whoever runs the turn and
+        # can save such a pause (``person_requests.tool_pause``); never inherited
+        # by a workflow's agent steps.
+        self.asks_for_approval = False
+        # Who decided each paused call, by call id, when the calls of one turn
+        # were decided by different people (``tool_decisions``); else ``tool_decider``.
+        self.tool_deciders: Dict[str, Any] = {}
+        # What the model reads for a paused call the server denied (a tool request nobody
+        # answered in time, or one that was cancelled), by call id; set by the resume only.
+        self.denial_texts: Dict[str, str] = {}
         # The reason a scheduled run's ``report_cannot_complete`` call gave, if it made one.
         self.cannot_complete: Optional[str] = None
         # Per-turn connection resolution for connection-backed tools, keyed
@@ -1752,6 +1765,10 @@ class ToolExecutor:
             require_approval = True
 
         if require_approval:
+            # Asked in Activity instead of refused (the agent's setting), except a call
+            # carrying a link secret: approving it fills the owner's secret in, which only
+            # the person chatting may do.
+            asks = self.asks_for_approval and secret_plan is None
             if self.headless:
                 tool_row_id = str(tool_data.get("id") or tool_id)
                 # A denylist-forced prompt is never pre-authorizable: a
@@ -1761,6 +1778,11 @@ class ToolExecutor:
                 if tool_row_id in self.tool_allowlist and not denylist_forced:
                     # Pre-authorized for headless execution — fall through.
                     return None
+                if asks:
+                    return self._approval_payload(
+                        call, call_id, llm_name, tool_id, tool_data, action_name, action_data, arguments, resolved,
+                        None,
+                    )
                 return {
                     "call_id": call_id,
                     "name": llm_name,
@@ -1775,7 +1797,7 @@ class ToolExecutor:
                     "thought_signature": getattr(call, "thought_signature", None),
                 }
             team_key_refusal = self._team_key_approval_refusal()
-            if team_key_refusal is not None:
+            if team_key_refusal is not None and not asks:
                 return {
                     "call_id": call_id,
                     "name": llm_name,
@@ -1789,47 +1811,75 @@ class ToolExecutor:
                     "error_type": "tool_not_allowed",
                     "thought_signature": getattr(call, "thought_signature", None),
                 }
-            payload = {
-                "call_id": call_id,
-                "name": llm_name,
-                "tool_name": tool_data.get("name", "unknown"),
-                "tool_id": tool_id,
-                "action_name": action_name,
-                "llm_name": llm_name,
-                "arguments": arguments,
-                "pause_type": "awaiting_approval",
-                "thought_signature": getattr(call, "thought_signature", None),
-            }
-            # The card names the service a connection-backed tool acts on
-            # (logo + "GitHub · Create issue"), never the account behind it.
-            if resolved is not None and resolved.connector_key:
-                from docsgpt.connectors.permissions import action_access
-
-                payload["connector_key"] = resolved.connector_key
-                payload["connector_name"] = resolved.connector_name
-                payload["access"] = action_access(tool_data.get("name"), action_data)
-            # The card shows what will be sent: fixed values replace what the
-            # model asked for. ``arguments`` stays as the model sent it, since
-            # resuming replays it to the model, which never sees fixed values.
-            sent = sent_arguments(action_data, arguments, self._connection_parameters(tool_data))
-            if action_data and sent != arguments:
-                payload["sent_arguments"] = sent
-            # Surface the device id so the approval UI can offer a
-            # "don't ask again" sticky-pattern action for remote devices.
-            if tool_data.get("name") == "remote_device":
-                config = tool_data.get("config") or {}
-                if config.get("device_id"):
-                    payload["device_id"] = config["device_id"]
-            # The card says approving fills these link secrets in.
-            if secret_plan is not None:
-                payload["secret_refs"] = list(secret_plan.refs)
-                # Named by its monitor: a bare id means nothing to the user.
-                ref_labels = secret_refs.labels(str(self.user or ""), secret_plan.refs) if self.user else {}
-                if ref_labels:
-                    payload["secret_ref_labels"] = ref_labels
-            return payload
+            return self._approval_payload(
+                call, call_id, llm_name, tool_id, tool_data, action_name, action_data, arguments, resolved,
+                secret_plan,
+            )
 
         return None
+
+    def _approval_payload(
+        self,
+        call: Any,
+        call_id: str,
+        llm_name: str,
+        tool_id: str,
+        tool_data: Dict,
+        action_name: str,
+        action_data: Dict,
+        arguments: Dict,
+        resolved: Any,
+        secret_plan: Any,
+    ) -> Dict:
+        """The ``awaiting_approval`` pending action of a call that waits for someone to approve it.
+
+        What the approval card (or a ``tool`` request) shows: the tool and its
+        action, the arguments as the model sent them, what will be sent once
+        fixed values replace them, the service a connection-backed tool acts
+        on, a remote device, and the link secrets approving fills in.
+
+        Returns:
+            The pending action.
+        """
+        payload = {
+            "call_id": call_id,
+            "name": llm_name,
+            "tool_name": tool_data.get("name", "unknown"),
+            "tool_id": tool_id,
+            "action_name": action_name,
+            "llm_name": llm_name,
+            "arguments": arguments,
+            "pause_type": "awaiting_approval",
+            "thought_signature": getattr(call, "thought_signature", None),
+        }
+        # The card names the service a connection-backed tool acts on
+        # (logo + "GitHub · Create issue"), never the account behind it.
+        if resolved is not None and resolved.connector_key:
+            from docsgpt.connectors.permissions import action_access
+
+            payload["connector_key"] = resolved.connector_key
+            payload["connector_name"] = resolved.connector_name
+            payload["access"] = action_access(tool_data.get("name"), action_data)
+        # The card shows what will be sent: fixed values replace what the
+        # model asked for. ``arguments`` stays as the model sent it, since
+        # resuming replays it to the model, which never sees fixed values.
+        sent = sent_arguments(action_data, arguments, self._connection_parameters(tool_data))
+        if action_data and sent != arguments:
+            payload["sent_arguments"] = sent
+        # Surface the device id so the approval UI can offer a
+        # "don't ask again" sticky-pattern action for remote devices.
+        if tool_data.get("name") == "remote_device":
+            config = tool_data.get("config") or {}
+            if config.get("device_id"):
+                payload["device_id"] = config["device_id"]
+        # The card says approving fills these link secrets in.
+        if secret_plan is not None:
+            payload["secret_refs"] = list(secret_plan.refs)
+            # Named by its monitor: a bare id means nothing to the user.
+            ref_labels = secret_refs.labels(str(self.user or ""), secret_plan.refs) if self.user else {}
+            if ref_labels:
+                payload["secret_ref_labels"] = ref_labels
+        return payload
 
     @staticmethod
     def _is_ask_user(tool_data: Dict) -> bool:

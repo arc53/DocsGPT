@@ -345,6 +345,56 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
     ]
 
 
+def _waiting_tool_runs(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Agent runs the caller set that stopped at a tool call waiting for approval (a ``tool`` request).
+
+    A scheduled run of an agent whose ``unattended_approvals`` asks is saved
+    in ``agent_run_pauses`` and its ``schedule_runs`` row already ended, so
+    nothing else lists it: it shows here as a ``schedule`` row ``waiting``,
+    with the request it waits on as ``waiting_for`` (the shape of a waiting
+    workflow run's). Only the request's starter (who set the schedule), in
+    the request's workspace, while still in it.
+    """
+    from docsgpt.storage.db.repositories.person_requests import team_member_sql
+
+    rows = query_rows(
+        conn,
+        """
+        SELECT pr.id AS request_id, pr.kind AS request_kind, pr.title AS request_title, pr.ask AS request_ask,
+               pr.asked_user_ids, pr.deadline AS request_deadline, pr.created_at, pr.agent_id,
+               a.name AS agent_name,
+               p.state ->> 'schedule_run_id' AS schedule_run_id, p.state ->> 'schedule_id' AS schedule_id,
+               COALESCE({may_answer}, FALSE) AS you_can_answer
+        FROM person_requests pr
+        JOIN agent_run_pauses p ON p.id::text = pr.details ->> 'pause_id'
+        LEFT JOIN agents a ON a.id = pr.agent_id
+        WHERE pr.kind = 'tool' AND pr.status = 'open' AND pr.starter_id = :user_id
+          AND pr.team_id IS NOT DISTINCT FROM CAST(:tool_team_id AS uuid)
+          AND {in_team}
+        ORDER BY pr.created_at ASC
+        LIMIT :limit
+        """.format(may_answer=may_answer_sql("pr", ":user_id"), in_team=team_member_sql("pr", ":user_id")),
+        {"user_id": user_id, "tool_team_id": team_id, "limit": PER_KIND_LIMIT},
+    )
+    labels = person_labels(conn, [u for r in rows for u in (r.get("asked_user_ids") or [])[:ASKED_SHOWN]])
+    return [
+        {
+            "kind": "schedule",
+            "id": r.get("schedule_run_id") or _str(r["request_id"]),
+            "run_id": r.get("schedule_run_id"),
+            "schedule_id": r.get("schedule_id"),
+            "title": r.get("agent_name") or r.get("request_title"),
+            "agent_id": _str(r.get("agent_id")),
+            "agent_name": r.get("agent_name"),
+            "status": "waiting",
+            "started_at": _iso(r.get("created_at")),
+            "workflow": False,
+            "waiting_for": _waiting_for(r, labels),
+        }
+        for r in rows
+    ]
+
+
 def _waiting_for(row: Dict[str, Any], labels: Dict[str, str]) -> Optional[Dict[str, Any]]:
     """Who a waiting run waits for, from its open request, for the Running row's "Waiting for {name}".
 
@@ -992,6 +1042,7 @@ def build_now(
         running += _running_api(conn, owner)
     running += _running_jobs(conn, user_id, team_id)
     running += _running_schedule_runs(conn, user_id, team_id)
+    running += _waiting_tool_runs(conn, user_id, team_id)
     if team_id is None:
         markers = _workspace_markers(conn, user_id, None)
     else:

@@ -26,6 +26,15 @@ downgrade helper, applied in order (and undone in reverse).
   is ``open``, ``answered``, ``expired`` or ``cancelled``; the answer
   columns are set exactly when it was answered, ``closed_at`` exactly when
   it is no longer open. At most one open request per run.
+* **Agent run pauses.** ``agent_run_pauses``: an agent run with nobody in
+  the chat (scheduled, webhook, API) stopped at a tool call that needs
+  approval while a ``tool`` request asks someone (the agent's
+  ``unattended_approvals`` setting). ``state`` (``json``, key order kept: the
+  resumed turn replays it to the model) holds the paused turn and what the
+  run needs to go on; ``current_call_id`` the call the open request is
+  about; ``request_id`` that request (NULL for the moment between two calls
+  of one turn), and the pause goes with it. ``status`` is ``waiting``, or
+  ``resuming`` once a resume claimed it.
 
 Idempotent both ways; downgrade drops what each section added.
 
@@ -220,6 +229,47 @@ def _downgrade_person_requests() -> None:
     op.execute("DROP TABLE IF EXISTS person_requests")
 
 
+# --- Agent run pauses -----------------------------------------------------------
+
+
+def _upgrade_agent_run_pauses() -> None:
+    """Create ``agent_run_pauses``: a paused agent run waiting on a ``tool`` request."""
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_run_pauses (
+            id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            request_id       uuid REFERENCES person_requests(id) ON DELETE CASCADE,
+            current_call_id  text NOT NULL,
+            status           text NOT NULL DEFAULT 'waiting',
+            trigger          text NOT NULL,
+            state            json NOT NULL,
+            created_at       timestamptz NOT NULL DEFAULT now(),
+            updated_at       timestamptz NOT NULL DEFAULT now()
+        )
+        """
+    )
+    checks = {
+        "agent_run_pauses_status_chk": "CHECK (status IN ('waiting', 'resuming'))",
+        "agent_run_pauses_trigger_chk": "CHECK (trigger IN ('schedule', 'webhook', 'api'))",
+        "agent_run_pauses_call_chk": "CHECK (current_call_id <> '')",
+    }
+    for name, definition in checks.items():
+        _add_constraint("agent_run_pauses", name, definition)
+    for statement in (
+        # The pause a request is about (the resume finds it from the request, the reconcile the other way).
+        "CREATE UNIQUE INDEX IF NOT EXISTS agent_run_pauses_request_uidx ON agent_run_pauses (request_id) "
+        "WHERE request_id IS NOT NULL",
+        # The sweep of pauses a dead resume or a broken pause left behind.
+        "CREATE INDEX IF NOT EXISTS agent_run_pauses_status_idx ON agent_run_pauses (status, updated_at)",
+    ):
+        op.execute(statement)
+
+
+def _downgrade_agent_run_pauses() -> None:
+    """Drop ``agent_run_pauses`` (its checks and indexes go with it)."""
+    op.execute("DROP TABLE IF EXISTS agent_run_pauses")
+
+
 # --- Apply ---------------------------------------------------------------------
 
 
@@ -228,10 +278,12 @@ def upgrade() -> None:
     _upgrade_tool_call_decisions()
     _upgrade_waiting_runs()
     _upgrade_person_requests()
+    _upgrade_agent_run_pauses()
 
 
 def downgrade() -> None:
     """Undo every section, in reverse order."""
+    _downgrade_agent_run_pauses()
     _downgrade_person_requests()
     _downgrade_waiting_runs()
     _downgrade_tool_call_decisions()

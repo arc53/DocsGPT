@@ -824,6 +824,33 @@ def resume_workflow_run(self, run_id: str, request_id: str, attempt: int = 0):
     return resume_run(run_id, request_id, attempt=attempt)
 
 
+@celery.task(
+    bind=True,
+    acks_late=True,
+    # Not retried: an approved tool call has side effects, and the claim makes the resume at most once.
+    autoretry_for=(),
+    max_retries=0,
+)
+def resume_tool_request(self, request_id: str):
+    """Carry a paused unattended agent run on once the tool request about one of its calls is settled.
+
+    The answer side enqueues it after an answer, a cancel or an expiry of a
+    ``tool`` request commits (``person_requests.service._resume``). The request
+    picks the decision (``approve`` runs the call, anything else denies it),
+    the next gated call of the same turn is asked about, or the run goes on
+    through ``run_agent_headless`` and its trigger's bookkeeping. Default queue.
+
+    Args:
+        request_id: The settled ``tool`` request.
+
+    Returns:
+        dict: What the resume did (``person_requests.tool_resume.resume_tool_run``).
+    """
+    from docsgpt.person_requests.tool_resume import resume_tool_run
+
+    return resume_tool_run(request_id)
+
+
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
 def expire_person_requests(self):
     """Expire the person requests nobody answered in time, then carry their runs on.
@@ -836,7 +863,9 @@ def expire_person_requests(self):
     Then the reconcile: a run still waiting behind a request settled minutes
     ago, whose resume was never enqueued (the broker was down), is enqueued
     again (``reenqueue_missed_resumes``); the resume claims a run once, so a
-    repeat is harmless. Each part fails on its own.
+    repeat is harmless. Last, paused agent runs a dead resume or a broken
+    pause left behind are deleted (``tool_resume.reap_pauses``). Each part
+    fails on its own.
     """
     from docsgpt.person_requests import service
 
@@ -851,6 +880,15 @@ def expire_person_requests(self):
         result["reenqueued"] = len(service.reenqueue_missed_resumes())
     except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
         log.exception("re-enqueuing missed resumes failed; the next beat retries")
+        result["error"] = True
+    try:
+        from docsgpt.person_requests.tool_resume import reap_pauses
+
+        reaped = len(reap_pauses())
+        if reaped:
+            result["reaped_pauses"] = reaped
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("reaping paused agent runs failed; the next beat retries")
         result["error"] = True
     return result
 

@@ -119,3 +119,23 @@ class TestNoCallIsLeftUnanswered:
         assert [m["content"] for m in tool_messages] == [NO_DECISION_GIVEN]
         calls = [e["data"] for e in events if e.get("type") == "tool_call"]
         assert [(c["call_id"], c["status"]) for c in calls] == [("c1", "denied")]
+
+
+@pytest.mark.unit
+class TestAServerSideDenial:
+    def test_a_denial_the_resume_words_itself_is_what_the_model_reads(self):
+        agent = _agent()
+        agent.tool_executor.denial_texts = {"c1": "Not run: nobody approved this action in time."}
+        _events, tool_messages, recorded = _resume(
+            agent, [_pending()], [{"call_id": "c1", "decision": "denied", "comment": "ignored"}]
+        )
+        assert [m["content"] for m in tool_messages] == ["Not run: nobody approved this action in time."]
+        assert recorded.call_args_list[0].kwargs == {"error": "Not run: nobody approved this action in time."}
+
+    def test_without_one_the_persons_reason_is_quoted(self):
+        agent = _agent()
+        agent.tool_executor.denial_texts = {}
+        _events, tool_messages, _recorded = _resume(
+            agent, [_pending()], [{"call_id": "c1", "decision": "denied", "comment": "Wrong vendor"}]
+        )
+        assert [m["content"] for m in tool_messages] == ["Tool execution denied by user. Reason: Wrong vendor"]

@@ -278,3 +278,21 @@ class TestApprovedButNotRun:
         assert row["error"] == f"denied: {reason}"
         [event] = _audit(db, TOOL_CALL_APPROVED_EVENT)
         assert event["metadata"]["not_run"] == reason
+
+
+class TestDecidersPerCall:
+    """The calls of one paused turn decided by different people, one tool request each."""
+
+    def test_each_call_is_recorded_as_decided_by_its_own_person(self, db):
+        executor = _executor(ToolDecider.for_resume(by_api_key=False, user_id="fallback", at=AT))
+        executor.tool_deciders = {"c2": ToolDecider.for_resume(by_api_key=False, user_id="dana", at=AT)}
+        record_tool_decision(executor, _pending("c1"), "denied", error="no")
+        record_tool_decision(executor, _pending("c2"), "denied", error="no")
+        assert _attempt(db, "c1")["decided_by"] == "fallback"
+        assert _attempt(db, "c2")["decided_by"] == "dana"
+
+    def test_a_call_nobody_decided_records_nothing(self, db):
+        executor = _executor(None)
+        executor.tool_deciders = {"c2": ToolDecider.for_resume(by_api_key=False, user_id="dana", at=AT)}
+        record_tool_decision(executor, _pending("c1"), "denied", error="Not run: nobody approved it in time.")
+        assert _attempt(db, "c1") is None

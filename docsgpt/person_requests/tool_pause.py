@@ -1,0 +1,368 @@
+"""A run with nobody in the chat stops at a tool call that needs approval and asks someone in Activity.
+
+With the agent's ``unattended_approvals`` setting on ``ask``
+(``agents.unattended_approvals``), a scheduled or webhook run, or a team
+agent's key, does not refuse a gated call: its turn ends with the call
+pending (``ToolExecutor.asks_for_approval``), and :func:`pause_for_approval`
+
+1. saves the paused turn in ``agent_run_pauses`` (``waiting``): the messages,
+   the tools, the pending calls and their reasoning, the Responses
+   continuity, the sources so far, plus what the run needs to go on with no
+   chat open (the agent, trigger, payer, run kind, workspace, schedule run or
+   webhook task, conversation, caller rules, model, query, the setting);
+2. then makes a ``tool`` request about the first pending call
+   (:func:`ask_about_call`, ``create_request``), so an answer can never reach
+   a pause that is not saved yet;
+3. then records the request on the pause.
+
+Several gated calls in one model turn are asked about one at a time, in the
+order the model made them: the resume (``person_requests.tool_resume``)
+records each answer and asks about the next before the turn goes on.
+
+Why a table of its own and not ``pending_tool_state``: that row is keyed by
+conversation (a webhook or a recurring schedule has none), lives 30 minutes,
+is resumed by the chat's own request with the chat's stream, and is read by
+the chat (Activity's approvals, a new turn retiring it, the continuation
+turn's "busy" check). A paused unattended run has no chat to belong to and
+waits up to 30 days, so it gets its own row and a Celery resume.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+from typing import Any, Dict, List, Mapping, Optional
+
+from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+from docsgpt.storage.db.session import db_session
+from docsgpt.workspaces.principal import is_principal_id, team_of_principal
+
+logger = logging.getLogger(__name__)
+
+#: The answers of a tool request; the first is the positive one.
+APPROVE = "approve"
+DENY = "deny"
+TOOL_ANSWERS = ({"label": "Approve", "sourceHandle": APPROVE}, {"label": "Deny", "sourceHandle": DENY})
+
+#: ``state["version"]``.
+STATE_VERSION = 1
+
+#: The state keys fixed when the run started; a resumed run that pauses again keeps them.
+FIXED_KEYS = (
+    "agent_id",
+    "owner_id",
+    "agent_name",
+    "trigger",
+    "endpoint",
+    "starter_id",
+    "payer",
+    "run_kind",
+    "team_id",
+    "schedule_id",
+    "schedule_run_id",
+    "webhook_task_id",
+    "conversation_id",
+    "trace_user_id",
+    "query",
+    "model_id",
+    "caller",
+    "setting",
+)
+
+#: How a trigger is named in the request's message.
+_RUN_NAMES = {"schedule": "a scheduled run", "webhook": "a webhook run", "api": "a call through its API key"}
+
+#: The longest argument value a request shows, in characters.
+_ARGUMENT_CHARS = 2000
+
+
+def run_context(
+    agent: Mapping[str, Any],
+    *,
+    trigger: str,
+    endpoint: str,
+    setting: Any,
+    payer: Optional[str],
+    run_kind: Optional[str],
+    team_id: Optional[str],
+    query: str,
+    model_id: Optional[str],
+    request_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    trace_user_id: Optional[str] = None,
+    external_caller: bool = False,
+    public_link_caller: bool = False,
+    tool_allowlist: Any = None,
+) -> Dict[str, Any]:
+    """What a paused run keeps of how it started (the state's :data:`FIXED_KEYS`).
+
+    The starter is whoever set the schedule; a webhook or a key has none. In
+    Personal the owner approves the owner's tools, so a schedule someone else
+    set on a shared Personal agent has no starter and asks the owner.
+
+    Args:
+        agent: The agent row.
+        trigger: ``schedule``, ``webhook`` or ``api``.
+        endpoint: The endpoint the run records (the resume records it again).
+        setting: The agent's ``UnattendedApprovals``.
+        payer: Who the run bills.
+        run_kind: The usage rows' run kind.
+        team_id: The workspace the spend belongs to.
+        query: The run's input.
+        model_id: The model it ran on.
+        request_id: The schedule run's id (``schedule``) or the webhook's task id (``webhook``).
+        conversation_id: The run's conversation, if it has one.
+        trace_user_id: Who owns the run's trace.
+        external_caller: An API-key caller's rules apply.
+        public_link_caller: A public-link caller's rules apply.
+        tool_allowlist: The schedule's tools that run unasked.
+
+    Returns:
+        dict: The fixed keys.
+    """
+    owner = str(agent.get("user_id") or agent.get("user") or "")
+    starter = payer if trigger == "schedule" and payer and not is_principal_id(payer) else None
+    if starter and team_of_principal(owner) is None and starter != owner:
+        starter = None
+    schedule_run_id = str(request_id) if trigger == "schedule" and request_id else None
+    return {
+        "agent_id": str(agent.get("id") or agent.get("_id") or "") or None,
+        "owner_id": owner,
+        "agent_name": agent.get("name") or "",
+        "trigger": trigger,
+        "endpoint": endpoint,
+        "starter_id": starter,
+        "payer": payer,
+        "run_kind": run_kind,
+        "team_id": str(team_id) if team_id else None,
+        "schedule_id": _schedule_of(schedule_run_id),
+        "schedule_run_id": schedule_run_id,
+        "webhook_task_id": str(request_id) if trigger == "webhook" and request_id else None,
+        "conversation_id": str(conversation_id) if conversation_id else None,
+        "trace_user_id": trace_user_id,
+        "query": query,
+        "model_id": model_id,
+        "caller": {
+            "external_caller": bool(external_caller),
+            "public_link_caller": bool(public_link_caller),
+            "tool_allowlist": sorted(str(t) for t in tool_allowlist or ()),
+        },
+        "setting": setting.model_dump(mode="json") if hasattr(setting, "model_dump") else dict(setting or {}),
+    }
+
+
+def _schedule_of(schedule_run_id: Optional[str]) -> Optional[str]:
+    """The schedule a ``schedule_runs`` row belongs to, or None."""
+    if not schedule_run_id:
+        return None
+    from docsgpt.agents.workflow_agent import WorkflowAgent
+
+    return WorkflowAgent._schedule_of(schedule_run_id)
+
+
+def paused_state(fixed: Mapping[str, Any], *, agent: Any, continuation: Mapping[str, Any]) -> Dict[str, Any]:
+    """The pause's ``state``: the run's fixed keys and the turn as it stopped.
+
+    Args:
+        fixed: :func:`run_context` (or a resumed run's fixed keys).
+        agent: The paused turn's agent.
+        continuation: Its ``_pending_continuation``.
+
+    Returns:
+        dict: The state, JSON-ready.
+    """
+    from docsgpt.connectors.attribution import client_sources
+    from docsgpt.storage.db.serialization import coerce_pg_native
+
+    llm = getattr(agent, "llm", None)
+    exporter = getattr(llm, "export_responses_state", None)
+    docs = [d for d in getattr(agent, "retrieved_docs", None) or [] if isinstance(d, dict)]
+    state = {key: copy.deepcopy(fixed.get(key)) for key in FIXED_KEYS}
+    state.update(
+        {
+            "version": STATE_VERSION,
+            "messages": continuation.get("messages") or [],
+            "tools_dict": continuation.get("tools_dict") or {},
+            "pending_tool_calls": list(continuation.get("pending_tool_calls") or []),
+            "reasoning_content": continuation.get("reasoning_content") or "",
+            "responses_state": exporter() if callable(exporter) else None,
+            "retrieved_docs": client_sources(docs),
+            "decisions": {},
+        }
+    )
+    return coerce_pg_native(state)
+
+
+def pause_for_approval(fixed: Mapping[str, Any], *, agent: Any, continuation: Mapping[str, Any]) -> Optional[dict]:
+    """Save a paused unattended run and ask about its first gated call.
+
+    Called once the agent's turn ended with calls pending (all of them
+    ``awaiting_approval``: an unattended run refuses every other kind of
+    pause). The pause is saved first, then the request made, so an answer
+    always finds it.
+
+    Args:
+        fixed: The run's fixed keys (:func:`run_context`, or a resumed run's).
+        agent: The paused turn's agent.
+        continuation: Its ``_pending_continuation``.
+
+    Returns:
+        The ``person_request`` event's ``request`` (the minimal view outside callers get), or None when
+        the run could not be paused: nothing was saved and the run should end.
+    """
+    from docsgpt.person_requests.chat import request_view
+
+    pending = [c for c in continuation.get("pending_tool_calls") or [] if isinstance(c, dict)]
+    if not pending or any(c.get("pause_type") != "awaiting_approval" for c in pending):
+        logger.warning("an unattended run paused on a call that is not an approval; it can't wait for it")
+        return None
+    try:
+        state = paused_state(fixed, agent=agent, continuation=continuation)
+        with db_session() as conn:
+            pause = AgentRunPausesRepository(conn).create(
+                trigger=str(fixed.get("trigger")), current_call_id=str(pending[0]["call_id"]), state=state
+            )
+    except Exception:
+        logger.exception("saving the paused run of agent %s failed", fixed.get("agent_id"))
+        return None
+    try:
+        request = ask_about_call(state, str(pause["id"]), pending[0])
+    except Exception:
+        logger.exception("asking about a tool call of agent %s failed", fixed.get("agent_id"))
+        _forget(str(pause["id"]))
+        return None
+    _link(str(pause["id"]), str(request["id"]))
+    return request_view(request, trigger=str(fixed.get("trigger")), starter_id=fixed.get("starter_id"))
+
+
+def _forget(pause_id: str) -> None:
+    try:
+        with db_session() as conn:
+            AgentRunPausesRepository(conn).delete(pause_id)
+    except Exception:
+        logger.exception("deleting pause %s failed (the sweep takes it)", pause_id)
+
+
+def _link(pause_id: str, request_id: str) -> None:
+    try:
+        with db_session() as conn:
+            AgentRunPausesRepository(conn).set_request(pause_id, request_id)
+    except Exception:
+        # The resume finds the pause from the request's details; this is the record the reconcile reads.
+        logger.exception("recording request %s on pause %s failed", request_id, pause_id)
+
+
+def ask_about_call(state: Mapping[str, Any], pause_id: str, call: Mapping[str, Any]) -> dict:
+    """Make the ``tool`` request about one paused call of a saved run.
+
+    Who is asked and for how long come from the agent's setting as the run
+    started (``state["setting"]``); the title reads "Approve {tool} ·
+    {action}"; ``details`` hold what the person sees (tool, action, arguments,
+    the service) and what finds the paused call (``pause_id``, ``call_id``).
+
+    Args:
+        state: The pause's state.
+        pause_id: The pause.
+        call: The pending call to ask about.
+
+    Returns:
+        dict: The request row.
+
+    Raises:
+        Exception: The request could not be made (``create_request``).
+    """
+    from docsgpt.person_requests.service import create_request
+
+    setting = state.get("setting") or {}
+    trigger = str(state.get("trigger") or "schedule")
+    tool = tool_label(call, state.get("tools_dict") or {})
+    action = str(call.get("action_name") or call.get("llm_name") or call.get("name") or "")
+    agent_name = str(state.get("agent_name") or "The agent")
+    return create_request(
+        kind="tool",
+        owner_id=str(state["owner_id"]),
+        title=f"Approve {tool} · {action}" if action else f"Approve {tool}",
+        message=(
+            f"{agent_name} wants to run {action or 'an action'} on {tool} in {_RUN_NAMES.get(trigger, 'a run')}. "
+            "Approve it to let it run, or deny it; either way the run goes on."
+        ),
+        answers=list(TOOL_ANSWERS),
+        ask=setting.get("ask") or {"mode": "starter"},
+        wait=setting.get("wait") or "3d",
+        trigger=trigger,
+        starter_id=state.get("starter_id"),
+        details=request_details(call, tool=tool, action=action, pause_id=pause_id, owner=str(state["owner_id"])),
+        agent_id=state.get("agent_id"),
+    )
+
+
+def tool_label(call: Mapping[str, Any], tools_dict: Mapping[str, Any]) -> str:
+    """The tool's name as people know it: the service it acts on, its own name, else its catalog name."""
+    if call.get("connector_name"):
+        return str(call["connector_name"])
+    entry = tools_dict.get(str(call.get("tool_id") or "")) if isinstance(tools_dict, Mapping) else None
+    entry = entry if isinstance(entry, Mapping) else {}
+    for key in ("custom_name", "display_name"):
+        if isinstance(entry.get(key), str) and entry[key].strip():
+            return entry[key].strip()
+    from docsgpt.activity.labels import catalog_name
+
+    return catalog_name(str(call.get("tool_name") or entry.get("name") or "tool"))
+
+
+def request_details(
+    call: Mapping[str, Any], *, tool: str, action: str, pause_id: str, owner: str
+) -> Dict[str, Any]:
+    """A tool request's ``details``: what the person asked sees, and what finds the paused call.
+
+    The arguments are the ones the approval card in the chat shows: what will
+    be sent, a fixed value of the tool's own settings masked
+    (``sent_arguments``), else the model's; a secret the owner chose to show
+    the assistant is put back to its reference; long values are cut.
+
+    Returns:
+        ``{tool, action, arguments, call_id, pause_id, tool_name, connector_key?, access?, device_id?}``.
+    """
+    shown = call.get("sent_arguments") if isinstance(call.get("sent_arguments"), dict) else call.get("arguments")
+    details: Dict[str, Any] = {
+        "tool": tool,
+        "action": action,
+        "arguments": _shown(shown if isinstance(shown, dict) else {}, owner),
+        "tool_name": call.get("tool_name"),
+        "call_id": str(call.get("call_id")),
+        "pause_id": str(pause_id),
+    }
+    for key in ("connector_key", "access", "device_id"):
+        if call.get(key):
+            details[key] = call[key]
+    return details
+
+
+def _shown(arguments: Dict[str, Any], owner: str) -> Dict[str, Any]:
+    from docsgpt.monitors import secret_refs
+
+    try:
+        exposed = secret_refs.exposed_values(owner) if owner and not is_principal_id(owner) else {}
+    except Exception:
+        logger.warning("reading the owner's shown secrets failed; arguments are shown as the call made them")
+        exposed = {}
+    sealed = secret_refs.redact(arguments, exposed) if exposed else arguments
+    return _cut(copy.deepcopy(sealed))
+
+
+def _cut(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= _ARGUMENT_CHARS else value[:_ARGUMENT_CHARS] + "…"
+    if isinstance(value, dict):
+        return {k: _cut(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_cut(v) for v in value[:100]]
+    return value
+
+
+def undecided(state: Mapping[str, Any]) -> List[dict]:
+    """The paused calls nobody has decided yet, in the order the model made them."""
+    decided = state.get("decisions") or {}
+    return [
+        c for c in state.get("pending_tool_calls") or [] if isinstance(c, dict) and str(c.get("call_id")) not in decided
+    ]

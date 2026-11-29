@@ -92,6 +92,27 @@ def _uuid_or_none(value: Any) -> Optional[str]:
     return str(value) if value and looks_like_uuid(str(value)) else None
 
 
+def _decider_for(executor: Any, pending: Mapping[str, Any]) -> Optional[ToolDecider]:
+    """Who decided this call: its own decider when it has one, else the turn's (None: nobody decided it).
+
+    A paused turn of a run nobody watches asks about its calls one request at a
+    time, and each may be answered by someone else (``executor.tool_deciders``).
+
+    Args:
+        executor: The resumed turn's ``ToolExecutor``.
+        pending: The paused call.
+
+    Returns:
+        The decider, or None when nobody decided it.
+    """
+    deciders = getattr(executor, "tool_deciders", None)
+    if isinstance(deciders, dict):
+        own = deciders.get(str(pending.get("call_id") or ""))
+        if own is not None:
+            return own
+    return getattr(executor, "tool_decider", None)
+
+
 def record_tool_decision(
     executor: Any,
     pending: Mapping[str, Any],
@@ -119,7 +140,7 @@ def record_tool_decision(
         error: What the model was told for a denied call.
         not_run: Why an approved call did not run after all, when it did not.
     """
-    decider = getattr(executor, "tool_decider", None)
+    decider = _decider_for(executor, pending)
     if not isinstance(decider, ToolDecider) or pending.get("pause_type") != _AWAITING_APPROVAL:
         return
     if decider.kind == DECIDED_BY_USER and not decider.user_id:

@@ -1,0 +1,155 @@
+"""Repository for ``agent_run_pauses``: agent runs with nobody in the chat, paused at a tool call that needs approval.
+
+One row per paused run. ``state`` is the paused turn and what the run needs to
+go on (``person_requests.tool_pause``); ``current_call_id`` the call the open
+``tool`` request asks about; ``request_id`` that request. Lifecycle:
+
+- :meth:`create` (``waiting``, no request yet) → :meth:`set_request`;
+- :meth:`claim` (``waiting`` → ``resuming``, once: a double enqueue resumes once);
+- then either :meth:`rearm` (back to ``waiting`` for the next call of the
+  same turn, request cleared until the next one is made) or :meth:`delete`
+  (the run went on and ended, or paused again under a new row);
+- :meth:`reap` deletes rows a dead resume or a broken pause left behind.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any, Optional
+
+from sqlalchemy import Connection, text
+
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
+from docsgpt.storage.db.serialization import PGNativeJSONEncoder, coerce_pg_native
+
+
+def _json(state: Any) -> str:
+    return json.dumps(coerce_pg_native(state), cls=PGNativeJSONEncoder)
+
+
+class AgentRunPausesRepository:
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    def create(self, *, trigger: str, current_call_id: str, state: dict) -> dict:
+        """Save a paused run, waiting, before its request is made.
+
+        Args:
+            trigger: ``schedule``, ``webhook`` or ``api``.
+            current_call_id: The call the first request will ask about.
+            state: The paused turn and the run's context (kept as ``json``, in key order).
+
+        Returns:
+            The new row.
+        """
+        row = self._conn.execute(
+            text(
+                """
+                INSERT INTO agent_run_pauses (trigger, current_call_id, state)
+                VALUES (:trigger, :call_id, CAST(:state AS json))
+                RETURNING *
+                """
+            ),
+            {"trigger": trigger, "call_id": str(current_call_id), "state": _json(state)},
+        ).fetchone()
+        return row_to_dict(row)
+
+    def get(self, pause_id: str) -> Optional[dict]:
+        """The pause, or None (a malformed id included)."""
+        if not looks_like_uuid(str(pause_id or "")):
+            return None
+        row = self._conn.execute(
+            text("SELECT * FROM agent_run_pauses WHERE id = CAST(:id AS uuid)"), {"id": str(pause_id)}
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def set_request(self, pause_id: str, request_id: str) -> bool:
+        """Record the request the pause now waits on."""
+        result = self._conn.execute(
+            text(
+                "UPDATE agent_run_pauses SET request_id = CAST(:r AS uuid), updated_at = clock_timestamp() "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": str(pause_id), "r": str(request_id)},
+        )
+        return result.rowcount > 0
+
+    def claim(self, pause_id: str, call_id: str) -> Optional[dict]:
+        """Take a waiting pause to carry it on, if it still waits on ``call_id``.
+
+        One conditional update: a second claim (a double enqueue, a redelivered
+        task, a stale request about an earlier call) gets None.
+
+        Returns:
+            The claimed row (``resuming``), or None.
+        """
+        if not looks_like_uuid(str(pause_id or "")):
+            return None
+        row = self._conn.execute(
+            text(
+                """
+                UPDATE agent_run_pauses SET status = 'resuming', updated_at = clock_timestamp()
+                WHERE id = CAST(:id AS uuid) AND status = 'waiting' AND current_call_id = :call
+                RETURNING *
+                """
+            ),
+            {"id": str(pause_id), "call": str(call_id)},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def rearm(self, pause_id: str, *, current_call_id: str, state: dict) -> bool:
+        """Put a claimed pause back to waiting on the next call of its turn; its request is made next.
+
+        Returns:
+            True when the claimed row was put back.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                UPDATE agent_run_pauses
+                SET status = 'waiting', current_call_id = :call, state = CAST(:state AS json),
+                    request_id = NULL, updated_at = clock_timestamp()
+                WHERE id = CAST(:id AS uuid) AND status = 'resuming'
+                """
+            ),
+            {"id": str(pause_id), "call": str(current_call_id), "state": _json(state)},
+        )
+        return result.rowcount > 0
+
+    def delete(self, pause_id: str) -> bool:
+        """Delete the pause (its run went on)."""
+        result = self._conn.execute(
+            text("DELETE FROM agent_run_pauses WHERE id = CAST(:id AS uuid)"), {"id": str(pause_id)}
+        )
+        return result.rowcount > 0
+
+    def reap(self, *, resuming_before: datetime, orphaned_before: datetime, limit: int = 100) -> list[dict]:
+        """Delete pauses nothing will carry on, and return them.
+
+        A ``resuming`` row last touched before ``resuming_before`` belongs to a
+        resume whose worker died: what it did is not repeated (at most once). A
+        ``waiting`` row with no request, last touched before ``orphaned_before``,
+        is a pause whose request was never made.
+
+        Returns:
+            The deleted rows (``state`` included, for the trigger's bookkeeping).
+        """
+        rows = self._conn.execute(
+            text(
+                """
+                WITH gone AS MATERIALIZED (
+                    SELECT id FROM agent_run_pauses
+                    WHERE (status = 'resuming' AND updated_at < :resuming_before)
+                       OR (status = 'waiting' AND request_id IS NULL AND updated_at < :orphaned_before)
+                    ORDER BY updated_at ASC
+                    LIMIT :limit
+                    FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM agent_run_pauses p USING gone WHERE p.id = gone.id
+                RETURNING p.*
+                """
+            ),
+            {"resuming_before": resuming_before, "orphaned_before": orphaned_before, "limit": max(1, int(limit))},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]

@@ -1,0 +1,378 @@
+"""A run with nobody in the chat stops at a gated tool call, asks in Activity, and goes on with the answer.
+
+``pause_for_approval`` saves the paused turn and makes the ``tool`` request;
+the answer side settles it and ``resume_tool_run`` applies the decision and
+carries the run on through ``run_agent_headless`` (faked here: what it is
+handed is the contract). Real repositories on ``pg_conn``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import uuid
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import text
+
+from docsgpt.person_requests import service, tool_pause, tool_resume
+from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.teams import TeamsRepository
+from docsgpt.workspaces.principal import principal_id
+
+OWNER, ADMIN, SETTER = "t-owner", "t-admin", "t-setter"
+
+_ROUTED = (
+    "docsgpt.person_requests.tool_pause.db_session",
+    "docsgpt.person_requests.tool_resume.db_session",
+    "docsgpt.person_requests.tool_resume.db_readonly",
+    "docsgpt.person_requests.service.db_session",
+    "docsgpt.person_requests.service.db_readonly",
+    "docsgpt.person_requests.notices.db_readonly",
+    "docsgpt.person_requests.chat.db_readonly",
+    "docsgpt.person_requests.resume.db_readonly",
+    "docsgpt.agents.workflow_agent.db_readonly",
+)
+
+
+@contextmanager
+def routed(conn, *, resume_now: bool = True):
+    """Every transaction on ``conn``; events and notices recorded; a settled request resumes in-process."""
+    sent: dict = {"events": [], "notes": [], "enqueued": []}
+
+    @contextmanager
+    def _conn():
+        yield conn
+
+    def _resume_now(request_id):
+        sent["enqueued"].append(request_id)
+        if resume_now:
+            sent.setdefault("results", []).append(tool_resume.resume_tool_run(request_id))
+
+    with ExitStack() as stack:
+        for target in _ROUTED:
+            stack.enter_context(patch(target, _conn))
+        stack.enter_context(
+            patch("docsgpt.person_requests.notices.publish_user_event", lambda *a, **k: sent["events"].append(a))
+        )
+        stack.enter_context(patch("docsgpt.person_requests.notices.notify_user", lambda **k: sent["notes"].append(k)))
+        stack.enter_context(patch("docsgpt.api.user.tasks.resume_tool_request.delay", _resume_now))
+        yield sent
+
+
+class FakeHeadless:
+    """Stands in for ``run_agent_headless``: records what the resume hands it and returns an outcome."""
+
+    def __init__(self, outcome=None):
+        self.calls: list = []
+        self.outcome = outcome or {"answer": "Sent the digest.", "tool_calls": [], "sources": [], "thought": "",
+                                   "error": None, "error_type": None, "waiting": None}
+
+    def __call__(self, agent_config, query, **kw):
+        self.calls.append({"agent_config": agent_config, "query": query, **kw})
+        return dict(self.outcome)
+
+
+@pytest.fixture
+def headless():
+    fake = FakeHeadless()
+    with patch("docsgpt.agents.headless_runner.run_agent_headless", fake):
+        yield fake
+
+
+def _team(conn) -> str:
+    team = TeamsRepository(conn).create("Procurement", f"proc-{uuid.uuid4().hex[:6]}", OWNER)
+    tid = str(team["id"])
+    members = TeamMembersRepository(conn)
+    members.add_member(tid, OWNER, role="team_admin")
+    members.add_member(tid, ADMIN, role="team_admin")
+    members.add_member(tid, SETTER, role="team_editor")
+    return tid
+
+
+def _agent(conn, owner: str, ask=None) -> dict:
+    setting = {"mode": "ask", "ask": ask or {"mode": "starter"}, "wait": "1d"}
+    return AgentsRepository(conn).create(
+        owner, "Vendor Due Diligence", "published", agent_type="classic",
+        config={"unattended_approvals": setting},
+    )
+
+
+def _call(call_id="call-1", action="send_message", **extra) -> dict:
+    return {
+        "call_id": call_id,
+        "name": f"{action}_t1",
+        "llm_name": f"{action}_t1",
+        "tool_name": "gmail",
+        "tool_id": "t1",
+        "action_name": action,
+        "arguments": {"to": "procurement@meridianfreight.com", "body": "Digest"},
+        "pause_type": "awaiting_approval",
+        **extra,
+    }
+
+
+def _paused_agent():
+    llm = SimpleNamespace(export_responses_state=lambda: {"chain_key": "k", "items": []})
+    return SimpleNamespace(llm=llm, retrieved_docs=[{"title": "Filing", "text": "x", "source": "s"}])
+
+
+def _continuation(*calls) -> dict:
+    return {
+        "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "Check filings"}],
+        "pending_tool_calls": list(calls or [_call()]),
+        "tools_dict": {"t1": {"id": "t1", "name": "gmail", "display_name": "Gmail", "actions": []}},
+        "reasoning_content": "",
+    }
+
+
+def _fixed(agent: dict, *, trigger="schedule", payer=SETTER, request_id=None) -> dict:
+    from docsgpt.guardrails.config import unattended_approvals_of
+
+    return tool_pause.run_context(
+        agent, trigger=trigger, endpoint=trigger, setting=unattended_approvals_of(agent["config"]),
+        payer=payer, run_kind="schedule" if trigger == "schedule" else "published",
+        team_id=agent.get("team_id"), query="Check this week's vendor filings", model_id="gpt-4o-mini",
+        request_id=request_id,
+    )
+
+
+def _pause(conn, agent, *calls, **fixed):
+    with routed(conn):
+        view = tool_pause.pause_for_approval(_fixed(agent, **fixed), agent=_paused_agent(),
+                                             continuation=_continuation(*calls))
+    return view
+
+
+def _open_tool_requests(conn) -> list:
+    rows = conn.execute(text("SELECT * FROM person_requests WHERE kind = 'tool' AND status = 'open'")).fetchall()
+    return [dict(r._mapping) for r in rows]
+
+
+def _pauses(conn) -> list:
+    return [dict(r._mapping) for r in conn.execute(text("SELECT * FROM agent_run_pauses")).fetchall()]
+
+
+class TestThePause:
+    def test_a_team_schedule_asks_whoever_set_it_with_the_call_in_details(self, pg_conn):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        view = _pause(pg_conn, agent)
+
+        [request] = _open_tool_requests(pg_conn)
+        assert view == {"id": str(request["id"]), "status": "open", "title": "Approve Gmail · send_message",
+                        "deadline": view["deadline"]}
+        assert request["title"] == "Approve Gmail · send_message"
+        assert "Vendor Due Diligence wants to run send_message on Gmail in a scheduled run" in request["message"]
+        assert request["answers"] == [{"label": "Approve", "sourceHandle": "approve"},
+                                      {"label": "Deny", "sourceHandle": "deny"}]
+        assert request["asked_user_ids"] == [SETTER] and request["starter_id"] == SETTER
+        assert request["trigger"] == "schedule" and str(request["agent_id"]) == str(agent["id"])
+        [pause] = _pauses(pg_conn)
+        details = request["details"]
+        assert details["tool"] == "Gmail" and details["action"] == "send_message"
+        assert details["arguments"] == {"to": "procurement@meridianfreight.com", "body": "Digest"}
+        assert details["call_id"] == "call-1" and details["pause_id"] == str(pause["id"])
+        assert str(pause["request_id"]) == str(request["id"]) and pause["status"] == "waiting"
+        waited = request["deadline"] - request["created_at"]
+        assert timedelta(hours=23, minutes=59) < waited < timedelta(days=1, minutes=1)
+        state = pause["state"]
+        assert state["messages"][1]["content"] == "Check filings"
+        assert state["responses_state"] == {"chain_key": "k", "items": []}
+        assert state["payer"] == SETTER and state["trigger"] == "schedule"
+
+    def test_a_webhook_run_asks_the_teams_admins(self, pg_conn):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent, trigger="webhook", payer=OWNER)
+        [request] = _open_tool_requests(pg_conn)
+        assert request["asked_user_ids"] == sorted([OWNER, ADMIN]) and request["starter_id"] is None
+
+    def test_personal_asks_the_owner_even_on_someone_elses_schedule(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, payer="someone-else")
+        [request] = _open_tool_requests(pg_conn)
+        assert request["asked_user_ids"] == [OWNER] and request["starter_id"] is None
+
+    def test_what_the_card_masks_stays_masked(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, _call(sent_arguments={"to": "a@b.c", "api_key": "••••"}, connector_name="Gmail",
+                                     connector_key="gmail", access="write"))
+        [request] = _open_tool_requests(pg_conn)
+        assert request["details"]["arguments"] == {"to": "a@b.c", "api_key": "••••"}
+        assert request["details"]["connector_key"] == "gmail" and request["details"]["access"] == "write"
+
+    def test_a_request_that_cannot_be_made_saves_nothing(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        with patch("docsgpt.person_requests.service.create_request", side_effect=RuntimeError("down")):
+            assert _pause(pg_conn, agent) is None
+        assert _pauses(pg_conn) == [] and _open_tool_requests(pg_conn) == []
+
+    def test_a_pause_that_is_not_an_approval_is_not_saved(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        assert _pause(pg_conn, agent, _call(pause_type="requires_client_execution")) is None
+        assert _pauses(pg_conn) == []
+
+
+def _answer(conn, request_id, user, answer="approve", comment=None):
+    with routed(conn) as sent:
+        outcome = service.answer_request(str(request_id), user, answer=answer, comment=comment)
+    assert outcome.error is None, outcome
+    return sent
+
+
+class TestTheAnswer:
+    def test_approve_runs_the_call_as_decided_by_who_answered(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+
+        sent = _answer(pg_conn, request["id"], SETTER)
+
+        assert sent["results"] == [{"resumed": True, "status": "completed"}]
+        [call] = headless.calls
+        resumed = call["tool_resume"]
+        assert resumed["actions"] == [{"call_id": "call-1", "decision": "approved"}]
+        assert resumed["deciders"]["call-1"].user_id == SETTER and resumed["denials"] == {}
+        assert resumed["state"]["messages"][1]["content"] == "Check filings"
+        assert call["endpoint"] == "schedule" and call["payer"] == SETTER and call["run_kind"] == "schedule"
+        assert call["query"] == "Check this week's vendor filings" and call["model_id_override"] == "gpt-4o-mini"
+        assert str(call["agent_config"]["id"]) == str(agent["id"])
+        assert _pauses(pg_conn) == []
+
+    def test_deny_denies_it_with_the_comment(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        _answer(pg_conn, request["id"], SETTER, answer="deny", comment="Wrong vendor list")
+        resumed = headless.calls[0]["tool_resume"]
+        assert resumed["actions"] == [{"call_id": "call-1", "decision": "denied", "comment": "Wrong vendor list"}]
+        assert resumed["deciders"]["call-1"].user_id == SETTER
+
+    @pytest.mark.parametrize("ending", ["expired", "cancelled"])
+    def test_no_answer_in_time_or_a_cancel_denies_it_and_the_run_goes_on(self, pg_conn, headless, ending):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        with routed(pg_conn):
+            if ending == "expired":
+                service.expire_overdue_requests(now=datetime.now(timezone.utc) + timedelta(days=2))
+            else:
+                assert service.cancel_request(str(request["id"]), SETTER).error is None
+        resumed = headless.calls[0]["tool_resume"]
+        assert resumed["actions"] == [{"call_id": "call-1", "decision": "denied"}]
+        assert resumed["deciders"] == {}
+        expected = tool_resume.NOT_ANSWERED if ending == "expired" else tool_resume.CANCELLED
+        assert resumed["denials"] == {"call-1": expected}
+
+    def test_two_gated_calls_of_one_turn_are_asked_one_after_the_other(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent, _call("call-1"), _call("call-2", action="delete_message"))
+        [first] = _open_tool_requests(pg_conn)
+        assert first["details"]["call_id"] == "call-1"
+
+        sent = _answer(pg_conn, first["id"], SETTER)
+        assert headless.calls == []
+        [second] = _open_tool_requests(pg_conn)
+        assert second["details"]["call_id"] == "call-2" and second["title"] == "Approve Gmail · delete_message"
+        assert sent["results"] == [{"resumed": False, "waiting": str(second["id"])}]
+        assert str(_pauses(pg_conn)[0]["request_id"]) == str(second["id"])
+
+        _answer(pg_conn, second["id"], SETTER, answer="deny")
+        resumed = headless.calls[0]["tool_resume"]
+        assert resumed["actions"] == [
+            {"call_id": "call-1", "decision": "approved"}, {"call_id": "call-2", "decision": "denied"},
+        ]
+
+    def test_a_double_enqueue_resumes_once(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        _answer(pg_conn, request["id"], SETTER)
+        with routed(pg_conn):
+            assert tool_resume.resume_tool_run(str(request["id"])) == {"resumed": False, "reason": "already_resumed"}
+        assert len(headless.calls) == 1
+
+    def test_a_step_request_or_an_open_one_is_not_resumed_here(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        with routed(pg_conn):
+            assert tool_resume.resume_tool_run(str(request["id"]))["reason"] == "request_open"
+            assert tool_resume.resume_tool_run("nope")["reason"] == "not_found"
+
+    def test_a_scheduled_runs_rest_finishes_its_row(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        schedule_run_id = str(uuid.uuid4())
+        _pause(pg_conn, agent, request_id=schedule_run_id)
+        [request] = _open_tool_requests(pg_conn)
+        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            _answer(pg_conn, request["id"], SETTER)
+        run_id, outcome = finish.call_args.args
+        assert run_id == schedule_run_id and outcome["answer"] == "Sent the digest."
+        assert headless.calls[0]["request_id"] == schedule_run_id
+
+    def test_a_payer_who_left_ends_the_run_and_its_scheduled_row(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        with patch("docsgpt.person_requests.resume._payer_stop", return_value="payer_left"), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            sent = _answer(pg_conn, request["id"], SETTER)
+        assert sent["results"] == [{"resumed": False, "ended": "payer_left"}]
+        assert headless.calls == []
+        assert finish.call_args.kwargs["error_type"] == "payer_left"
+        assert _pauses(pg_conn) == []
+
+    def test_a_deleted_agent_ends_the_run(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        with patch("docsgpt.person_requests.tool_resume._agent_config", return_value=None):
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"] == [{"resumed": False, "ended": "resume_failed"}]
+        assert _pauses(pg_conn) == []
+
+
+
+class TestHousekeeping:
+    def test_a_resume_that_died_leaves_a_pause_the_sweep_deletes(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [pause] = _pauses(pg_conn)
+        [request] = _open_tool_requests(pg_conn)
+        with routed(pg_conn):
+            AgentRunPausesRepository(pg_conn).claim(str(pause["id"]), "call-1")
+            assert tool_resume.reap_pauses(now=datetime.now(timezone.utc)) == []
+            gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2))
+        assert [str(g["id"]) for g in gone] == [str(pause["id"])]
+        assert _pauses(pg_conn) == []
+        assert str(request["id"])
+
+    def test_a_missed_resume_is_enqueued_again(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        with routed(pg_conn, resume_now=False) as sent:
+            PersonRequestsRepository(pg_conn).claim_answer(
+                str(request["id"]), OWNER, answer="approve", now=datetime.now(timezone.utc) - timedelta(minutes=5)
+            )
+            missed = service.reenqueue_missed_resumes()
+        assert [str(m["id"]) for m in missed] == [str(request["id"])]
+        assert sent["enqueued"] == [str(request["id"])]
+
+
+@pytest.mark.unit
+def test_the_resume_task_is_registered_on_the_default_queue():
+    from docsgpt.api.user.tasks import resume_tool_request
+    from docsgpt.celeryconfig import task_routes
+
+    assert resume_tool_request.name == "docsgpt.api.user.tasks.resume_tool_request"
+    assert resume_tool_request.name not in task_routes
+    assert resume_tool_request.max_retries == 0
+    assert importlib.import_module("docsgpt.person_requests.tool_resume")

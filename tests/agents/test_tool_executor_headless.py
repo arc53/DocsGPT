@@ -252,3 +252,36 @@ class TestTeamPrincipalCaller:
         ex._name_to_tool = {"send": ("tool-a", "send")}
         result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
         assert result["pause_type"] == "awaiting_approval"
+
+
+class TestAskingForApproval:
+    """With the agent's ``unattended_approvals`` on ``ask`` the gated call pauses instead of being denied."""
+
+    def test_a_headless_gated_call_waits_for_approval(self):
+        ex = _executor(headless=True, allowlist=[])
+        ex.asks_for_approval = True
+        result = ex.check_pause(_tools_dict(), _call("send", {"text": "hi"}), "MockLLM")
+        assert result["pause_type"] == "awaiting_approval"
+        assert result["tool_id"] == "tool-a" and result["action_name"] == "send"
+        assert result["arguments"] == {"text": "hi"}
+
+    def test_a_ticked_tool_still_runs_unasked(self):
+        ex = _executor(headless=True, allowlist=["tool-a"])
+        ex.asks_for_approval = True
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM") is None
+
+    def test_a_client_side_tool_is_still_denied(self):
+        ex = _executor(headless=True)
+        ex.asks_for_approval = True
+        assert ex.check_pause(_tools_dict(), _call("client_only"), "MockLLM")["pause_type"] == "headless_denied"
+
+    def test_off_by_default(self):
+        assert _executor(headless=True).asks_for_approval is False
+
+    def test_a_team_agents_key_asks_instead_of_refusing(self):
+        ex = _executor(headless=False)
+        ex.user = "__team__5b0e0000-0000-0000-0000-000000000000"
+        refused = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert refused["pause_type"] == "headless_denied"
+        ex.asks_for_approval = True
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM")["pause_type"] == "awaiting_approval"

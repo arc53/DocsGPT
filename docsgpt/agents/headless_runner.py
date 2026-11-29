@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from docsgpt import tracing
 from docsgpt.agents.agent_creator import AgentCreator
+from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.segments import merge_tool_calls, separated
@@ -193,6 +194,7 @@ def run_agent_headless(
     run_kind: Optional[str] = None,
     team_id: Any = _AGENT_TEAM,
     workflow_resume: Optional[Dict[str, Any]] = None,
+    tool_resume: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run an agent with no live client; returns a structured outcome dict.
 
@@ -253,6 +255,18 @@ def run_agent_headless(
     ``workflow_resume`` (a workflow agent only) carries such a run on from
     its step instead of starting one (``person_requests.resume``).
 
+    A tool call that needs approval is refused (``tool_not_allowed``) unless
+    its tool is on ``tool_allowlist``, or the agent's ``unattended_approvals``
+    setting asks (a scheduled or webhook run of a classic or agentic agent,
+    and the rest of such a run): the turn then stops at the call, the run is
+    saved in ``agent_run_pauses`` and a ``tool`` request asks someone in
+    Activity (``person_requests.tool_pause``). It ends here cleanly, as at an
+    Ask a Person step: ``waiting`` holds the request. ``tool_resume`` carries
+    such a run on once the request is settled (``person_requests.tool_resume``):
+    ``{state, actions, deciders, denials}`` -- the saved pause, the decision
+    for each paused call, who decided each, and the sentence the model reads
+    for a call nobody approved in time.
+
     The run's usage rows record ``run_kind`` (by default ``schedule`` for the
     ``schedule`` endpoint and ``published`` for ``webhook``; a continuation
     passes its conversation's) and ``team_id``, the workspace the spend belongs
@@ -310,6 +324,10 @@ def run_agent_headless(
                 should_stop=should_stop,
                 payer=payer,
                 workflow_resume=workflow_resume,
+                tool_resume=tool_resume,
+                run_kind=run_kind,
+                team_id=team_id,
+                trace_user_id=trace_user_id,
             )
             if outcome.get("error"):
                 status = tracing.STATUS_ERROR
@@ -341,6 +359,10 @@ def _run_agent_headless(
     should_stop: Optional[Callable[[], bool]] = None,
     payer: Optional[str] = None,
     workflow_resume: Optional[Dict[str, Any]] = None,
+    tool_resume: Optional[Dict[str, Any]] = None,
+    run_kind: Optional[str] = None,
+    team_id: Optional[str] = None,
+    trace_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     from docsgpt.core.model_utils import (
         get_api_key_for_provider,
@@ -435,8 +457,12 @@ def _run_agent_headless(
     retrieved_docs: List[Dict[str, Any]] = []
     search_outcome: Optional[SearchOutcome] = None
     prefetch_sources = per_source_list(per_source, use.exposure)
+    resumed_state: Optional[Dict[str, Any]] = (tool_resume or {}).get("state") if tool_resume else None
+    if resumed_state is not None:
+        # A paused turn goes on from its saved messages: its sources were found before the pause.
+        retrieved_docs = [d for d in resumed_state.get("retrieved_docs") or [] if isinstance(d, dict)]
     # A pre-fetch scoped to an exposure with no source in it searches nothing.
-    if use.prefetch and (use.exposure is None or prefetch_sources):
+    elif use.prefetch and (use.exposure is None or prefetch_sources):
         retriever_kwargs: Dict[str, Any] = dict(
             source=source if use.exposure is None else source_for_docs([e["id"] for e in prefetch_sources]),
             chat_history=chat_history or [],
@@ -479,6 +505,13 @@ def _run_agent_headless(
         public_link_caller=public_link_caller,
         api_write_allowlist=AgentConfig.parse(agent_config.get("config")).api_write_allowlist,
     )
+    # The trigger a gated call asks for (the agent's setting): a scheduled or webhook run, and the rest
+    # of a paused one. Any other headless run (a continuation turn) refuses it, as before.
+    ask_trigger = (resumed_state or {}).get("trigger") if resumed_state is not None else (
+        endpoint if endpoint in ("schedule", "webhook") else None
+    )
+    approval_setting = asking_setting(agent_config) if ask_trigger else None
+    tool_executor.asks_for_approval = approval_setting is not None
     if conversation_id:
         tool_executor.conversation_id = str(conversation_id)
     else:
@@ -584,7 +617,14 @@ def _run_agent_headless(
     # The request a workflow run stopped at to wait for a person, if it did.
     waiting: Optional[Dict[str, Any]] = None
     stopped = False
-    events = agent.gen(query=query)
+    # The turn stopped at calls waiting for approval (an asking run only).
+    paused_for_approval = False
+    # Nobody could be asked about such a call: the run ends there.
+    pause_failed: Optional[str] = None
+    if resumed_state is not None:
+        events = _resume_paused_turn(agent, tool_executor, tool_resume)
+    else:
+        events = agent.gen(query=query)
     if should_stop is not None:
         events = interruptible(events, lambda: StreamCancelled() if should_stop() else None)
     budget_error = False
@@ -621,6 +661,8 @@ def _run_agent_headless(
                     steps_completed += 1
             elif event.get("type") == "person_request":
                 waiting = event.get("request") if isinstance(event.get("request"), dict) else {}
+            elif event.get("type") == "tool_calls_pending":
+                paused_for_approval = True
             elif event.get("type") == "tool_call":
                 tool_since_text = True
             elif "answer" in event:
@@ -688,6 +730,47 @@ def _run_agent_headless(
         # The agent reports its calls when its turn ends, which a stopped run never reaches.
         tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
 
+    if paused_for_approval and not stopped and limit_stop is None and not budget_error:
+        continuation = getattr(agent, "_pending_continuation", None)
+        request_view = None
+        if approval_setting is not None and isinstance(continuation, dict):
+            from docsgpt.person_requests.tool_pause import pause_for_approval, run_context
+
+            if resumed_state is not None:
+                fixed = {**resumed_state, "setting": approval_setting.model_dump(mode="json")}
+            else:
+                fixed = run_context(
+                    agent_config,
+                    trigger=str(ask_trigger),
+                    endpoint=endpoint,
+                    setting=approval_setting,
+                    payer=payer,
+                    run_kind=run_kind,
+                    team_id=team_id,
+                    query=query,
+                    model_id=model_id,
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    trace_user_id=trace_user_id,
+                    external_caller=external_caller,
+                    public_link_caller=public_link_caller,
+                    tool_allowlist=tool_allowlist,
+                )
+            request_view = pause_for_approval(fixed, agent=agent, continuation=continuation)
+        if request_view is not None:
+            waiting = request_view
+            if on_event is not None:
+                try:
+                    on_event({"type": "person_request", "request": request_view})
+                except Exception:
+                    logger.exception("Headless run for agent %s: its event observer failed", agent_id)
+        else:
+            pending = (continuation or {}).get("pending_tool_calls") if isinstance(continuation, dict) else None
+            names = ", ".join(
+                str(c.get("action_name") or c.get("tool_name") or "?") for c in pending or [] if isinstance(c, dict)
+            )
+            pause_failed = f"Nobody could be asked to approve {names or 'a tool call'}, so the run stopped there."
+
     denied = list(getattr(tool_executor, "headless_denials", []))
     cannot_complete: Optional[str] = None
     if endpoint == "schedule":
@@ -705,6 +788,9 @@ def _run_agent_headless(
     elif budget_error:
         error_type = "TimeLimit"
         error = stream_error
+    elif pause_failed:
+        error_type = "tool_not_allowed"
+        error = pause_failed[:500]
     # A refused tool is the exact cause of a run that then says it couldn't
     # do its task, so the refusal, which names the tool, is what's recorded.
     elif denied and (not answer_full.strip() or cannot_complete):
@@ -758,3 +844,44 @@ def _run_agent_headless(
         "budget_deferred": bool(message_metadata.get("budget_deferred")),
         "waiting": waiting,
     }
+
+
+def _resume_paused_turn(agent: Any, tool_executor: Any, tool_resume: Dict[str, Any]) -> Any:
+    """Carry a paused unattended turn on from its saved state with the decisions its requests got.
+
+    The same path a chat approval takes (``BaseAgent.gen_continuation``): an
+    approved call runs once the tool's switch and the action's permission
+    are read again (``approval_recheck``), any other call is denied, each is
+    recorded as decided by the person who answered its request, and the model
+    goes on.
+
+    Args:
+        agent: The rebuilt agent.
+        tool_executor: Its executor.
+        tool_resume: ``{state, actions, deciders, denials}``.
+
+    Returns:
+        The turn's events.
+    """
+    from docsgpt.agents.tools.wiki import apply_resume_caller_rules
+
+    state = tool_resume["state"]
+    tools_dict = state.get("tools_dict") or {}
+    caller = state.get("caller") or {}
+    apply_resume_caller_rules(
+        tools_dict,
+        outside_caller=bool(caller.get("external_caller")),
+        public_link_caller=bool(caller.get("public_link_caller")),
+    )
+    importer = getattr(getattr(agent, "llm", None), "import_responses_state", None)
+    if callable(importer) and state.get("responses_state"):
+        importer(state["responses_state"])
+    tool_executor.tool_deciders = dict(tool_resume.get("deciders") or {})
+    tool_executor.denial_texts = dict(tool_resume.get("denials") or {})
+    return agent.gen_continuation(
+        list(state.get("messages") or []),
+        tools_dict,
+        list(state.get("pending_tool_calls") or []),
+        list(tool_resume.get("actions") or []),
+        state.get("reasoning_content") or "",
+    )

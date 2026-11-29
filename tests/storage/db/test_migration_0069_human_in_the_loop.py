@@ -231,3 +231,56 @@ class TestPersonRequests:
             with pytest.raises(IntegrityError):
                 with pg_conn.begin_nested():
                     _insert_request(pg_conn, **step)
+
+
+def _insert_pause(conn, **overrides) -> str:
+    values = {"current_call_id": "call-1", "trigger": "schedule", "state": '{"messages": []}', **overrides}
+    columns = ", ".join(values)
+    params = ", ".join(f"CAST(:{k} AS uuid)" if k == "request_id" else f":{k}" for k in values)
+    return str(
+        conn.execute(text(f"INSERT INTO agent_run_pauses ({columns}) VALUES ({params}) RETURNING id"), values).scalar()
+    )
+
+
+class TestAgentRunPauses:
+    """An agent run with nobody in the chat, paused at a tool call until someone approves it."""
+
+    def test_round_trip_creates_then_drops_the_table(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            migration.upgrade()
+            request_id = _insert_request(pg_conn)
+            pause_id = _insert_pause(pg_conn, request_id=request_id)
+            _insert_pause(pg_conn, trigger="webhook", status="resuming")
+            # The state keeps its key order (a resumed turn replays it to the model).
+            stored = pg_conn.execute(
+                text("SELECT state::text FROM agent_run_pauses WHERE id = CAST(:i AS uuid)"), {"i": pause_id}
+            ).scalar()
+            assert stored == '{"messages": []}'
+
+            migration.downgrade()
+            migration.downgrade()
+            assert not _columns(pg_conn, "agent_run_pauses")
+            migration.upgrade()
+            assert "current_call_id" in _columns(pg_conn, "agent_run_pauses")
+
+    def test_checks_refuse_rows_that_do_not_add_up(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            for overrides in ({"status": "done"}, {"trigger": "app"}, {"current_call_id": ""}):
+                with pytest.raises(IntegrityError):
+                    with pg_conn.begin_nested():
+                        _insert_pause(pg_conn, **overrides)
+
+    def test_one_pause_per_request_and_it_goes_with_its_request(self, pg_conn):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            request_id = _insert_request(pg_conn)
+            pause_id = _insert_pause(pg_conn, request_id=request_id)
+            with pytest.raises(IntegrityError):
+                with pg_conn.begin_nested():
+                    _insert_pause(pg_conn, request_id=request_id)
+            pg_conn.execute(text("DELETE FROM person_requests WHERE id = CAST(:i AS uuid)"), {"i": request_id})
+            assert pg_conn.execute(
+                text("SELECT count(*) FROM agent_run_pauses WHERE id = CAST(:i AS uuid)"), {"i": pause_id}
+            ).scalar() == 0

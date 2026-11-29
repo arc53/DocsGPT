@@ -1555,6 +1555,37 @@ Index(
 )
 
 
+
+# --- Agent run pauses (migration 0069) ------------------------------------------
+# An agent run with nobody in the chat (scheduled, webhook, API) stopped at a
+# tool call that needs approval, while a ``tool`` request asks someone. The
+# CHECKs (status, trigger, a call id) live in the migration.
+agent_run_pauses_table = Table(
+    "agent_run_pauses",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    # The open request it waits on; NULL only between two calls of one turn.
+    Column("request_id", UUID(as_uuid=True), ForeignKey("person_requests.id", ondelete="CASCADE")),
+    # The call that request is about.
+    Column("current_call_id", Text, nullable=False),
+    # ``waiting``, or ``resuming`` once a resume claimed it.
+    Column("status", Text, nullable=False, server_default="waiting"),
+    # ``schedule``, ``webhook`` or ``api``.
+    Column("trigger", Text, nullable=False),
+    # The paused turn and what the run needs to go on (``person_requests.tool_pause``); ``json`` keeps key order.
+    Column("state", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+Index(
+    "agent_run_pauses_request_uidx",
+    agent_run_pauses_table.c.request_id,
+    unique=True,
+    postgresql_where=agent_run_pauses_table.c.request_id.isnot(None),
+)
+Index("agent_run_pauses_status_idx", agent_run_pauses_table.c.status, agent_run_pauses_table.c.updated_at)
+
 # --- Scheduler (migration 0010) ---------------------------------------------
 
 schedules_table = Table(
