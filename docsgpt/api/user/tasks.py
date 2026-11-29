@@ -828,6 +828,25 @@ def resume_workflow_run(self, run_id: str, request_id: str):
     return resume_run(run_id, request_id)
 
 
+@celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
+def expire_person_requests(self):
+    """Expire the person requests nobody answered in time, then carry their runs on.
+
+    Every ``PERSON_REQUEST_SWEEP_SECONDS``; at most ``EXPIRE_BATCH`` per run, the next tick takes the rest.
+    Two beats or two workers racing are safe: each overdue request is expired, announced and resumed by
+    exactly one of them (``PersonRequestsRepository.expire_overdue`` skips rows another one holds).
+    Without beat, requests never expire.
+    """
+    from docsgpt.person_requests.service import expire_overdue_requests
+
+    try:
+        expired = expire_overdue_requests()
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        logging.getLogger(__name__).exception("expire_person_requests failed; the next beat retries")
+        return {"expired": 0, "error": True}
+    return {"expired": len(expired)}
+
+
 @celery.task(bind=True, acks_late=False)
 def sweep_background_jobs(self):
     """Mark background jobs whose process died ``lost`` and fail the ones past their deadline.
@@ -948,6 +967,10 @@ def cleanup_background_jobs(self):
     from docsgpt.background.reconciler import cleanup
 
     return cleanup()
+
+
+#: How often the person-request expiry sweep runs.
+PERSON_REQUEST_SWEEP_SECONDS = 60
 
 
 @celery.on_after_configure.connect
@@ -1078,6 +1101,14 @@ def setup_periodic_tasks(sender, **kwargs):
     sender.add_periodic_task(timedelta(hours=1), cleanup_orphaned_ingests.s(), name="cleanup-orphaned-ingests")
     # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
     sender.add_periodic_task(timedelta(hours=24), cleanup_parsed_files.s(), name="cleanup-parsed-files")
+    # Person requests past their deadline: expired, and their runs go on down No answer. A request's
+    # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
+    sender.add_periodic_task(
+        timedelta(seconds=PERSON_REQUEST_SWEEP_SECONDS),
+        expire_person_requests.s(),
+        name="expire-person-requests",
+        expires=PERSON_REQUEST_SWEEP_SECONDS,
+    )
     # Conversation analytics (``docsgpt.analytics.tasks``). The sweep and the
     # digest run on ANALYTICS_QUEUE and are only scheduled while
     # DECISION_ANALYTICS_ENABLED is on (beat reads it when it starts; RedBeat
