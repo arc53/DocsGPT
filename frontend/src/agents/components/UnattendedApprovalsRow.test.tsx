@@ -86,7 +86,7 @@ describe('UnattendedApprovalsRow', () => {
     document.body.innerHTML = '';
   });
 
-  const render = (value: unknown, workspace = TEAM) => {
+  const render = (value: unknown, workspace = TEAM, disabled = false) => {
     const onChange = vi.fn();
     act(() =>
       root.render(
@@ -94,6 +94,7 @@ describe('UnattendedApprovalsRow', () => {
           value={value}
           workspace={workspace}
           onChange={onChange}
+          disabled={disabled}
         />,
       ),
     );
@@ -143,6 +144,20 @@ describe('UnattendedApprovalsRow', () => {
     await act(async () => {});
     expect(listMembers).toHaveBeenCalledWith('team_1', null);
     expect(container.textContent).toContain('lena@example.com');
+  });
+
+  it('a read-only viewer cannot change who is named', async () => {
+    render(
+      { mode: 'ask', ask: { mode: 'people', people: ['u2'] } },
+      TEAM,
+      true,
+    );
+    await act(async () => {});
+    const picker = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('lena@example.com'),
+    )!;
+    expect(picker).toBeDefined();
+    expect(picker.disabled).toBe(true);
   });
 
   it('loads no members until Specific people is picked', () => {

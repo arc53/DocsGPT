@@ -153,6 +153,7 @@ export default function UnattendedApprovalsRow({
                       'agents.workflow.askPerson.who.peopleSearch',
                     )}
                     emptyText={t('agents.workflow.askPerson.who.peopleEmpty')}
+                    disabled={disabled}
                   />
                 )}
                 <FormField
