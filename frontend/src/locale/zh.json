@@ -999,10 +999,39 @@
         "untitled": "产物 {{id}}"
       },
       "askPerson": {
+        "addAnswer": "添加回答",
+        "addField": "添加字段",
+        "answerRow": "回答 {{index}}",
+        "answers": "回答",
+        "answersDescription": "每个回答都是一个按钮，也是此步骤的一个独立出口。",
+        "answersHint": "最多 {{max}} 个回答。“无回答”始终存在。",
         "approve": "批准",
+        "details": "需要填写的信息",
+        "detailsDescription": "可选。对方在回答前填写的字段。",
+        "fieldDefault": "初始值",
+        "fieldName": "名称",
+        "fieldOptions": "可选项",
+        "fieldOptionsHint": "用逗号分隔。",
+        "fieldRow": "字段 {{index}}",
+        "fieldType": "类型",
+        "fieldTypes": {
+          "choice": "选项",
+          "long_text": "长文本",
+          "number": "数字",
+          "text": "文本"
+        },
+        "ifNobody": "如果无人回答",
+        "intro": "运行会在此暂停，直到有人回答或等待时间结束。",
+        "message": "消息",
+        "messageHint": "对方看到的内容。运行中的值（例如 <code>{{example}}</code>）会被填入。",
         "meta": "{{who}} · 最长 {{wait}}",
         "noAnswer": "无回答",
+        "noAnswerWhen": "· 等待时间结束时",
         "reject": "拒绝",
+        "removeAnswer": "移除回答 {{index}}",
+        "removeField": "移除字段 {{index}}",
+        "savedAs": "保存为",
+        "savedAsHint": "用 <code>{{example}}</code> 读取回答，另有 <code>.comment</code>、<code>.by</code> 和每个字段。",
         "wait": {
           "1d": "1 天",
           "1h": "1 小时",
@@ -1010,12 +1039,28 @@
           "3d": "3 天",
           "7d": "7 天"
         },
+        "waitHint": "之后运行会走“无回答”。如果“无回答”没有连接任何步骤，运行将以已过期结束。",
+        "waitLabel": "最长等待",
         "who": {
           "admins": "管理员",
           "editors": "编辑者和管理员",
+          "hint": "发起运行的人如果拥有所询问的角色，也可以回答。不是在应用中发起的运行（定时任务、Webhook 或 API 密钥）会询问设置定时任务的人，否则询问团队管理员。",
+          "people": "指定人员",
           "peopleCount_other": "{{count}} 人",
-          "starter": "发起运行的人"
-        }
+          "peopleEmpty": "未找到成员",
+          "peopleHint": "选择 {{team}} 的成员。",
+          "peopleHintTeam": "选择团队成员。",
+          "peoplePlaceholder": "选择人员",
+          "peopleSearch": "搜索成员",
+          "personal": "会询问你。将工作流移到团队中即可询问其他人。",
+          "roleLabel": "询问的角色",
+          "roles": "团队角色",
+          "rolesHint": "{{team}} 中拥有该角色的任何人。以第一个回答为准。",
+          "rolesHintTeam": "团队中拥有该角色的任何人。以第一个回答为准。",
+          "starter": "发起运行的人",
+          "starterHint": "在聊天中，就是正在聊天的人。请求会显示在聊天中。"
+        },
+        "whoTitle": "询问谁"
       },
       "builder": {
         "addAssignment": "添加赋值",

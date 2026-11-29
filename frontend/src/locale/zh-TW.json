@@ -999,10 +999,39 @@
         "untitled": "產出物 {{id}}"
       },
       "askPerson": {
+        "addAnswer": "新增回覆",
+        "addField": "新增欄位",
+        "answerRow": "回覆 {{index}}",
+        "answers": "回覆",
+        "answersDescription": "每個回覆都是一個按鈕，也是此步驟的一個獨立出口。",
+        "answersHint": "最多 {{max}} 個回覆。「無回覆」始終存在。",
         "approve": "核准",
+        "details": "需要填寫的資訊",
+        "detailsDescription": "選填。對方在回覆前填寫的欄位。",
+        "fieldDefault": "初始值",
+        "fieldName": "名稱",
+        "fieldOptions": "可選項",
+        "fieldOptionsHint": "以逗號分隔。",
+        "fieldRow": "欄位 {{index}}",
+        "fieldType": "類型",
+        "fieldTypes": {
+          "choice": "選項",
+          "long_text": "長文字",
+          "number": "數字",
+          "text": "文字"
+        },
+        "ifNobody": "如果無人回覆",
+        "intro": "執行會在此暫停，直到有人回覆或等待時間結束。",
+        "message": "訊息",
+        "messageHint": "對方看到的內容。執行中的值（例如 <code>{{example}}</code>）會被填入。",
         "meta": "{{who}} · 最長 {{wait}}",
         "noAnswer": "無回覆",
+        "noAnswerWhen": "· 等待時間結束時",
         "reject": "拒絕",
+        "removeAnswer": "移除回覆 {{index}}",
+        "removeField": "移除欄位 {{index}}",
+        "savedAs": "儲存為",
+        "savedAsHint": "用 <code>{{example}}</code> 讀取回覆，另有 <code>.comment</code>、<code>.by</code> 和每個欄位。",
         "wait": {
           "1d": "1 天",
           "1h": "1 小時",
@@ -1010,12 +1039,28 @@
           "3d": "3 天",
           "7d": "7 天"
         },
+        "waitHint": "之後執行會走「無回覆」。如果「無回覆」沒有連接任何步驟，執行將以已逾期結束。",
+        "waitLabel": "最長等待",
         "who": {
           "admins": "管理員",
           "editors": "編輯者和管理員",
+          "hint": "啟動執行的人如果擁有所詢問的角色，也可以回覆。不是在應用程式中啟動的執行（排程、Webhook 或 API 金鑰）會詢問設定排程的人，否則詢問團隊管理員。",
+          "people": "指定人員",
           "peopleCount_other": "{{count}} 人",
-          "starter": "啟動執行的人"
-        }
+          "peopleEmpty": "找不到成員",
+          "peopleHint": "選擇 {{team}} 的成員。",
+          "peopleHintTeam": "選擇團隊成員。",
+          "peoplePlaceholder": "選擇人員",
+          "peopleSearch": "搜尋成員",
+          "personal": "會詢問你。將工作流程移到團隊中即可詢問其他人。",
+          "roleLabel": "詢問的角色",
+          "roles": "團隊角色",
+          "rolesHint": "{{team}} 中擁有該角色的任何人。以第一個回覆為準。",
+          "rolesHintTeam": "團隊中擁有該角色的任何人。以第一個回覆為準。",
+          "starter": "啟動執行的人",
+          "starterHint": "在聊天中，就是正在聊天的人。請求會顯示在聊天中。"
+        },
+        "whoTitle": "詢問誰"
       },
       "builder": {
         "addAssignment": "新增指定",

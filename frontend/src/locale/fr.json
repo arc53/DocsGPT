@@ -1028,10 +1028,39 @@
         "untitled": "Artefact {{id}}"
       },
       "askPerson": {
+        "addAnswer": "Ajouter une réponse",
+        "addField": "Ajouter un champ",
+        "answerRow": "Réponse {{index}}",
+        "answers": "Réponses",
+        "answersDescription": "Chaque réponse est un bouton et une sortie propre de l’étape.",
+        "answersHint": "Jusqu’à {{max}} réponses. « Pas de réponse » est toujours là.",
         "approve": "Approuver",
+        "details": "Informations à demander",
+        "detailsDescription": "Facultatif. Champs que la personne remplit avant de répondre.",
+        "fieldDefault": "Valeur initiale",
+        "fieldName": "Nom",
+        "fieldOptions": "Choix proposés",
+        "fieldOptionsHint": "Séparez-les par des virgules.",
+        "fieldRow": "Champ {{index}}",
+        "fieldType": "Type",
+        "fieldTypes": {
+          "choice": "Choix",
+          "long_text": "Texte long",
+          "number": "Nombre",
+          "text": "Texte"
+        },
+        "ifNobody": "Si personne ne répond",
+        "intro": "L’exécution s’arrête ici jusqu’à ce que quelqu’un réponde ou que le délai d’attente expire.",
+        "message": "Message",
+        "messageHint": "Ce que la personne lit. Les valeurs de l’exécution, comme <code>{{example}}</code>, sont renseignées.",
         "meta": "{{who}} · jusqu’à {{wait}}",
         "noAnswer": "Pas de réponse",
+        "noAnswerWhen": "· quand le délai d’attente expire",
         "reject": "Refuser",
+        "removeAnswer": "Supprimer la réponse {{index}}",
+        "removeField": "Supprimer le champ {{index}}",
+        "savedAs": "Enregistré sous",
+        "savedAsHint": "Lisez la réponse avec <code>{{example}}</code>, ainsi que <code>.comment</code>, <code>.by</code> et chaque champ.",
         "wait": {
           "1d": "1 jour",
           "1h": "1 heure",
@@ -1039,14 +1068,30 @@
           "3d": "3 jours",
           "7d": "7 jours"
         },
+        "waitHint": "Ensuite, l’exécution suit « Pas de réponse ». Si « Pas de réponse » ne mène nulle part, l’exécution se termine comme expirée.",
+        "waitLabel": "Attendre jusqu’à",
         "who": {
           "admins": "Administrateurs",
           "editors": "Éditeurs et administrateurs",
+          "hint": "La personne qui a lancé l’exécution peut aussi répondre si elle a le rôle sollicité. Une exécution que personne n’a lancée dans l’app (une planification, un webhook ou une clé d’API) sollicite la personne qui a créé la planification, ou sinon les administrateurs de l’équipe.",
+          "people": "Personnes précises",
           "peopleCount_many": "{{count}} personnes",
           "peopleCount_one": "{{count}} personne",
           "peopleCount_other": "{{count}} personnes",
-          "starter": "La personne qui a lancé l’exécution"
-        }
+          "peopleEmpty": "Aucun membre trouvé",
+          "peopleHint": "Choisissez des membres de {{team}}.",
+          "peopleHintTeam": "Choisissez des membres de l’équipe.",
+          "peoplePlaceholder": "Choisir des personnes",
+          "peopleSearch": "Rechercher des membres",
+          "personal": "C’est à vous que la question est posée. Déplacez le workflow dans une équipe pour solliciter d’autres personnes.",
+          "roleLabel": "Rôle sollicité",
+          "roles": "Rôles de l’équipe",
+          "rolesHint": "Toute personne ayant le rôle dans {{team}}. La première réponse compte.",
+          "rolesHintTeam": "Toute personne ayant le rôle dans l’équipe. La première réponse compte.",
+          "starter": "La personne qui a lancé l’exécution",
+          "starterHint": "Dans une conversation, la personne qui discute. La demande s’affiche dans la conversation."
+        },
+        "whoTitle": "Qui est sollicité"
       },
       "builder": {
         "addAssignment": "Ajouter une affectation",

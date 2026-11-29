@@ -1000,10 +1000,39 @@
         "untitled": "Artefakt {{id}}"
       },
       "askPerson": {
+        "addAnswer": "Antwort hinzufügen",
+        "addField": "Feld hinzufügen",
+        "answerRow": "Antwort {{index}}",
+        "answers": "Antworten",
+        "answersDescription": "Jede Antwort ist eine Schaltfläche und ein eigener Ausgang des Schritts.",
+        "answersHint": "Bis zu {{max}} Antworten. „Keine Antwort“ ist immer da.",
         "approve": "Genehmigen",
+        "details": "Abzufragende Angaben",
+        "detailsDescription": "Optional. Felder, die die Person vor dem Antworten ausfüllt.",
+        "fieldDefault": "Vorbelegt mit",
+        "fieldName": "Name",
+        "fieldOptions": "Auswahlmöglichkeiten",
+        "fieldOptionsHint": "Mit Kommas trennen.",
+        "fieldRow": "Feld {{index}}",
+        "fieldType": "Typ",
+        "fieldTypes": {
+          "choice": "Auswahl",
+          "long_text": "Langer Text",
+          "number": "Zahl",
+          "text": "Text"
+        },
+        "ifNobody": "Wenn niemand antwortet",
+        "intro": "Der Lauf hält hier an, bis jemand antwortet oder die Wartezeit abläuft.",
+        "message": "Nachricht",
+        "messageHint": "Was die Person liest. Werte aus dem Lauf, etwa <code>{{example}}</code>, werden eingesetzt.",
         "meta": "{{who}} · höchstens {{wait}}",
         "noAnswer": "Keine Antwort",
+        "noAnswerWhen": "· wenn die Wartezeit abläuft",
         "reject": "Ablehnen",
+        "removeAnswer": "Antwort {{index}} entfernen",
+        "removeField": "Feld {{index}} entfernen",
+        "savedAs": "Gespeichert als",
+        "savedAsHint": "Lies die Antwort als <code>{{example}}</code>, dazu <code>.comment</code>, <code>.by</code> und jedes Feld.",
         "wait": {
           "1d": "1 Tag",
           "1h": "1 Stunde",
@@ -1011,13 +1040,29 @@
           "3d": "3 Tage",
           "7d": "7 Tage"
         },
+        "waitHint": "Danach folgt der Lauf „Keine Antwort“. Führt „Keine Antwort“ nirgendwohin, endet der Lauf als abgelaufen.",
+        "waitLabel": "Höchstens warten",
         "who": {
           "admins": "Admins",
           "editors": "Bearbeiter und Admins",
+          "hint": "Wer den Lauf gestartet hat, kann ebenfalls antworten, wenn er die gefragte Rolle hat. Ein Lauf, den niemand in der App gestartet hat (ein Zeitplan, Webhook oder API-Schlüssel), fragt die Person, die den Zeitplan eingerichtet hat, sonst die Admins des Teams.",
+          "people": "Bestimmte Personen",
           "peopleCount_one": "{{count}} Person",
           "peopleCount_other": "{{count}} Personen",
-          "starter": "Wer den Lauf gestartet hat"
-        }
+          "peopleEmpty": "Keine Mitglieder gefunden",
+          "peopleHint": "Wähle Mitglieder von {{team}} aus.",
+          "peopleHintTeam": "Wähle Mitglieder des Teams aus.",
+          "peoplePlaceholder": "Personen auswählen",
+          "peopleSearch": "Mitglieder suchen",
+          "personal": "Du wirst gefragt. Verschiebe den Workflow in ein Team, um andere zu fragen.",
+          "roleLabel": "Gefragte Rolle",
+          "roles": "Team-Rollen",
+          "rolesHint": "Alle mit der Rolle in {{team}}. Die erste Antwort zählt.",
+          "rolesHintTeam": "Alle mit der Rolle im Team. Die erste Antwort zählt.",
+          "starter": "Wer den Lauf gestartet hat",
+          "starterHint": "In einem Chat die Person, die chattet. Die Anfrage erscheint im Chat."
+        },
+        "whoTitle": "Wer gefragt wird"
       },
       "builder": {
         "addAssignment": "Zuweisung hinzufügen",

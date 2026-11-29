@@ -999,10 +999,39 @@
         "untitled": "アーティファクト {{id}}"
       },
       "askPerson": {
+        "addAnswer": "回答を追加",
+        "addField": "項目を追加",
+        "answerRow": "回答 {{index}}",
+        "answers": "回答",
+        "answersDescription": "各回答はボタンになり、それぞれがこのステップの出口になります。",
+        "answersHint": "回答は最大 {{max}} 個です。「回答なし」は常にあります。",
         "approve": "承認",
+        "details": "入力してもらう項目",
+        "detailsDescription": "任意。回答する前に相手が入力する項目です。",
+        "fieldDefault": "初期値",
+        "fieldName": "名前",
+        "fieldOptions": "選択肢",
+        "fieldOptionsHint": "カンマで区切ってください。",
+        "fieldRow": "項目 {{index}}",
+        "fieldType": "種類",
+        "fieldTypes": {
+          "choice": "選択肢",
+          "long_text": "長いテキスト",
+          "number": "数値",
+          "text": "テキスト"
+        },
+        "ifNobody": "誰も回答しない場合",
+        "intro": "誰かが回答するか待機時間が切れるまで、実行はここで止まります。",
+        "message": "メッセージ",
+        "messageHint": "相手が読む内容です。<code>{{example}}</code> などの実行中の値が埋め込まれます。",
         "meta": "{{who}} · 最長 {{wait}}",
         "noAnswer": "回答なし",
+        "noAnswerWhen": "· 待機時間が切れたとき",
         "reject": "却下",
+        "removeAnswer": "回答 {{index}} を削除",
+        "removeField": "項目 {{index}} を削除",
+        "savedAs": "保存先",
+        "savedAsHint": "回答は <code>{{example}}</code> で読み取れます。<code>.comment</code>、<code>.by</code>、各項目も使えます。",
         "wait": {
           "1d": "1 日",
           "1h": "1 時間",
@@ -1010,12 +1039,28 @@
           "3d": "3 日間",
           "7d": "7 日間"
         },
+        "waitHint": "その後、実行は「回答なし」に進みます。「回答なし」がどこにもつながっていない場合、実行は期限切れとして終了します。",
+        "waitLabel": "最長待機時間",
         "who": {
           "admins": "管理者",
           "editors": "編集者と管理者",
+          "hint": "実行を開始した人も、確認対象のロールを持っていれば回答できます。アプリ内で誰も開始していない実行（スケジュール、Webhook、API キー）では、スケジュールを設定した人、いなければチームの管理者に確認します。",
+          "people": "特定のメンバー",
           "peopleCount_other": "{{count}} 人",
-          "starter": "実行を開始した人"
-        }
+          "peopleEmpty": "メンバーが見つかりません",
+          "peopleHint": "{{team}} のメンバーを選んでください。",
+          "peopleHintTeam": "チームのメンバーを選んでください。",
+          "peoplePlaceholder": "メンバーを選択",
+          "peopleSearch": "メンバーを検索",
+          "personal": "あなたに確認します。他の人に確認するには、ワークフローをチームに移動してください。",
+          "roleLabel": "確認するロール",
+          "roles": "チームのロール",
+          "rolesHint": "{{team}} でそのロールを持つ全員。最初の回答が採用されます。",
+          "rolesHintTeam": "チームでそのロールを持つ全員。最初の回答が採用されます。",
+          "starter": "実行を開始した人",
+          "starterHint": "チャットでは、チャット中の人です。リクエストはチャットに表示されます。"
+        },
+        "whoTitle": "確認する相手"
       },
       "builder": {
         "addAssignment": "割り当てを追加",

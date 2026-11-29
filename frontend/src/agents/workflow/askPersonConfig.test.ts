@@ -176,6 +176,14 @@ describe('field keys', () => {
     ]);
   });
 
+  it('parses choices separated by any kind of comma', () => {
+    expect(parseChoiceOptions('全額，一部、なし')).toEqual([
+      '全額',
+      '一部',
+      'なし',
+    ]);
+  });
+
   it('parses comma-separated choices', () => {
     expect(parseChoiceOptions(' Full, Partial ,, None ')).toEqual([
       'Full',

@@ -114,6 +114,7 @@ import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
 import type { ItemWorkspace } from '../../components/pickerScope';
 import AgentPanel from './panels/AgentPanel';
+import AskPersonPanel from './panels/AskPersonPanel';
 import CodePanel from './panels/CodePanel';
 import ConditionPanel from './panels/ConditionPanel';
 import LoopPanel from './panels/LoopPanel';
@@ -2722,6 +2723,16 @@ function WorkflowBuilderInner() {
                 <ConditionPanel
                   node={selectedNode}
                   onUpdate={handleUpdateNodeData}
+                  onRemoveBranch={handleRemoveConditionBranch}
+                />
+              )}
+              {selectedNode.type === 'ask_person' && (
+                <AskPersonPanel
+                  node={selectedNode}
+                  onUpdate={handleUpdateNodeData}
+                  nodes={nodes}
+                  edges={edges}
+                  workspace={askWorkspace}
                   onRemoveBranch={handleRemoveConditionBranch}
                 />
               )}

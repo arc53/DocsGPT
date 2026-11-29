@@ -1021,10 +1021,39 @@
         "untitled": "Artifact {{id}}"
       },
       "askPerson": {
+        "addAnswer": "Add an answer",
+        "addField": "Add a field",
+        "answerRow": "Answer {{index}}",
+        "answers": "Answers",
+        "answersDescription": "Each answer is a button and its own way out of the step.",
+        "answersHint": "Up to {{max}} answers. No answer is always there.",
         "approve": "Approve",
+        "details": "Details to ask for",
+        "detailsDescription": "Optional. Fields the person fills in before answering.",
+        "fieldDefault": "Starts as",
+        "fieldName": "Name",
+        "fieldOptions": "Choices",
+        "fieldOptionsHint": "Separate them with commas.",
+        "fieldRow": "Field {{index}}",
+        "fieldType": "Type",
+        "fieldTypes": {
+          "choice": "Choice",
+          "long_text": "Long text",
+          "number": "Number",
+          "text": "Text"
+        },
+        "ifNobody": "If nobody answers",
+        "intro": "The run stops here until someone answers or the wait runs out.",
+        "message": "Message",
+        "messageHint": "What the person reads. Values from the run, such as <code>{{example}}</code>, are filled in.",
         "meta": "{{who}} · up to {{wait}}",
         "noAnswer": "No answer",
+        "noAnswerWhen": "· when the wait runs out",
         "reject": "Reject",
+        "removeAnswer": "Remove answer {{index}}",
+        "removeField": "Remove field {{index}}",
+        "savedAs": "Saved as",
+        "savedAsHint": "Read the answer as <code>{{example}}</code>, with <code>.comment</code>, <code>.by</code> and each field.",
         "wait": {
           "1d": "1 day",
           "1h": "1 hour",
@@ -1032,13 +1061,29 @@
           "3d": "3 days",
           "7d": "7 days"
         },
+        "waitHint": "Then the run follows No answer. If No answer leads nowhere, the run ends as expired.",
+        "waitLabel": "Wait up to",
         "who": {
           "admins": "Admins",
           "editors": "Editors and Admins",
+          "hint": "The person who started the run can answer too, when they hold the role asked. A run nobody started in the app (a schedule, webhook or API key) asks whoever set the schedule, or else the team's Admins.",
+          "people": "Specific people",
           "peopleCount_one": "{{count}} person",
           "peopleCount_other": "{{count}} people",
-          "starter": "Whoever started the run"
-        }
+          "peopleEmpty": "No members found",
+          "peopleHint": "Pick members of {{team}}.",
+          "peopleHintTeam": "Pick members of the team.",
+          "peoplePlaceholder": "Pick people",
+          "peopleSearch": "Search members",
+          "personal": "You are asked. Move the workflow to a team to ask other people.",
+          "roleLabel": "Role asked",
+          "roles": "Team roles",
+          "rolesHint": "Anyone with the role in {{team}}. The first answer counts.",
+          "rolesHintTeam": "Anyone with the role in the team. The first answer counts.",
+          "starter": "Whoever started the run",
+          "starterHint": "In a chat, the person chatting. The request shows in the chat."
+        },
+        "whoTitle": "Who is asked"
       },
       "builder": {
         "addAssignment": "Add assignment",

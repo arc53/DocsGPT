@@ -197,8 +197,8 @@ export function withFieldKeys(fields: AskPersonField[]): AskPersonField[] {
 }
 
 /**
- * A choice field's options from what the author typed: comma-separated,
- * trimmed, empty entries dropped.
+ * A choice field's options from what the author typed: separated by commas
+ * (the Chinese and Japanese ones too), trimmed, empty entries dropped.
  *
  * Args:
  *   text: The typed list.
@@ -208,7 +208,7 @@ export function withFieldKeys(fields: AskPersonField[]): AskPersonField[] {
  */
 export function parseChoiceOptions(text: string): string[] {
   return text
-    .split(',')
+    .split(/[,，、]/)
     .map((option) => option.trim())
     .filter(Boolean);
 }

@@ -1028,10 +1028,39 @@
         "untitled": "Artefacto {{id}}"
       },
       "askPerson": {
+        "addAnswer": "Añadir una respuesta",
+        "addField": "Añadir un campo",
+        "answerRow": "Respuesta {{index}}",
+        "answers": "Respuestas",
+        "answersDescription": "Cada respuesta es un botón y una salida propia del paso.",
+        "answersHint": "Hasta {{max}} respuestas. «Sin respuesta» siempre está.",
         "approve": "Aprobar",
+        "details": "Datos que pedir",
+        "detailsDescription": "Opcional. Campos que la persona rellena antes de responder.",
+        "fieldDefault": "Valor inicial",
+        "fieldName": "Nombre",
+        "fieldOptions": "Opciones",
+        "fieldOptionsHint": "Sepáralas con comas.",
+        "fieldRow": "Campo {{index}}",
+        "fieldType": "Tipo",
+        "fieldTypes": {
+          "choice": "Opción",
+          "long_text": "Texto largo",
+          "number": "Número",
+          "text": "Texto"
+        },
+        "ifNobody": "Si nadie responde",
+        "intro": "La ejecución se detiene aquí hasta que alguien responda o se agote la espera.",
+        "message": "Mensaje",
+        "messageHint": "Lo que lee la persona. Los valores de la ejecución, como <code>{{example}}</code>, se rellenan.",
         "meta": "{{who}} · hasta {{wait}}",
         "noAnswer": "Sin respuesta",
+        "noAnswerWhen": "· cuando se agota la espera",
         "reject": "Rechazar",
+        "removeAnswer": "Quitar la respuesta {{index}}",
+        "removeField": "Quitar el campo {{index}}",
+        "savedAs": "Guardado como",
+        "savedAsHint": "Lee la respuesta como <code>{{example}}</code>, con <code>.comment</code>, <code>.by</code> y cada campo.",
         "wait": {
           "1d": "1 día",
           "1h": "1 hora",
@@ -1039,14 +1068,30 @@
           "3d": "3 días",
           "7d": "7 días"
         },
+        "waitHint": "Después, la ejecución sigue «Sin respuesta». Si «Sin respuesta» no lleva a ninguna parte, la ejecución termina como caducada.",
+        "waitLabel": "Esperar hasta",
         "who": {
           "admins": "Administradores",
           "editors": "Editores y administradores",
+          "hint": "Quien inició la ejecución también puede responder si tiene el rol solicitado. Una ejecución que nadie inició en la app (una programación, un webhook o una clave de API) pregunta a quien creó la programación o, si no, a los administradores del equipo.",
+          "people": "Personas concretas",
           "peopleCount_many": "{{count}} personas",
           "peopleCount_one": "{{count}} persona",
           "peopleCount_other": "{{count}} personas",
-          "starter": "Quien inició la ejecución"
-        }
+          "peopleEmpty": "No se encontraron miembros",
+          "peopleHint": "Elige miembros de {{team}}.",
+          "peopleHintTeam": "Elige miembros del equipo.",
+          "peoplePlaceholder": "Elegir personas",
+          "peopleSearch": "Buscar miembros",
+          "personal": "Se te pregunta a ti. Mueve el flujo de trabajo a un equipo para preguntar a otras personas.",
+          "roleLabel": "Rol al que se pregunta",
+          "roles": "Roles del equipo",
+          "rolesHint": "Cualquiera con el rol en {{team}}. Cuenta la primera respuesta.",
+          "rolesHintTeam": "Cualquiera con el rol en el equipo. Cuenta la primera respuesta.",
+          "starter": "Quien inició la ejecución",
+          "starterHint": "En un chat, la persona que chatea. La solicitud aparece en el chat."
+        },
+        "whoTitle": "A quién se pregunta"
       },
       "builder": {
         "addAssignment": "Añadir asignación",
