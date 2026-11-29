@@ -19,6 +19,7 @@ import {
   SidePanel,
 } from '@/components/ui/side-panel';
 
+import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import type { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { formatDeadline, intlLocale } from '../utils/dateTimeUtils';
@@ -100,6 +101,9 @@ function RequestPanelContent({
   // the reader's id from.
   const [answeredHere, setAnsweredHere] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState<ActiveState>('INACTIVE');
+  // Read again when the deadline passes: the buttons give way to "Nobody
+  // answered in time" without a click.
+  const now = useDeadlineClock([request?.deadline]);
 
   if (!request) {
     return (
@@ -134,7 +138,7 @@ function RequestPanelContent({
   const fields = request.fields ?? [];
   const readerId = readerIdFromToken(token);
   const pastDeadline =
-    request.status === 'open' && Date.parse(request.deadline) <= Date.now();
+    request.status === 'open' && Date.parse(request.deadline) <= now;
   const status = pastDeadline ? 'expired' : request.status;
   const byYou =
     status === 'answered' &&

@@ -263,6 +263,24 @@ describe('WaitingToast', () => {
     ]);
   });
 
+  it('drops a row when its time runs out while the card is shown', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      load([
+        { ...refund, deadline: new Date(Date.now() + 60_000).toISOString() },
+        question,
+      ]);
+      await renderAt('/');
+      expect(rows()).toHaveLength(2);
+      await act(async () => vi.advanceTimersByTime(61_000));
+      expect(rows().map((row) => row.getAttribute('data-kind'))).toEqual([
+        'question',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps out of the way of the chat and the request's panel on screen", async () => {
     load([refund, approval(), question]);
     await renderAt('/c/c1');

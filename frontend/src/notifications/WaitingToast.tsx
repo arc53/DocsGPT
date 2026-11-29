@@ -17,6 +17,7 @@ import {
 import { ACTIVITY_ROOT } from '../activity/paths';
 import { conversationIdFromPath } from '../backgroundJobs/backgroundListener';
 import { usePageAttended } from '../backgroundJobs/usePageVisible';
+import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import {
   NO_ESCAPE,
   REQUEST_PARAM,
@@ -82,7 +83,8 @@ export default function WaitingToast() {
       ? new URLSearchParams(location.search).get(REQUEST_PARAM)
       : null;
 
-  const now = Date.now();
+  // Read again when the soonest row runs out, so it leaves on time.
+  const now = useDeadlineClock(items.map(endsAt));
   const shown: WaitingItem[] = [];
   const seen: string[] = [];
   for (const item of items) {

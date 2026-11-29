@@ -411,6 +411,26 @@ describe('RequestPanel', () => {
     expect(onSettled).toHaveBeenCalled();
   });
 
+  it('turns to expired when the deadline passes, without a click', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      service.get.mockResolvedValue({
+        ...OPEN,
+        deadline: new Date(Date.now() + 60_000).toISOString(),
+      });
+      await render();
+      expect(buttons().map((b) => b.textContent)).toEqual([
+        'Reject',
+        'Approve',
+      ]);
+      await act(async () => vi.advanceTimersByTime(61_000));
+      expect(text()).toContain('Nobody answered in time');
+      expect(buttons()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says when a request isn't there or isn't the caller's", async () => {
     service.get.mockRejectedValue(
       new PersonRequestError(404, 'Request not found.', 'not_found', {}),

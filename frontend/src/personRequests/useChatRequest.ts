@@ -1,5 +1,6 @@
 import { useSelector } from 'react-redux';
 
+import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import { selectToken } from '../preferences/preferenceSlice';
 import { readerIdFromToken } from '../utils/personLabel';
 import {
@@ -32,6 +33,10 @@ export function useChatRequest(
       : null;
   const { request, load, pending, answer, cancel } = usePersonRequest(id);
   const merged = view ? mergeDetail(view, request) : undefined;
+  // Read again when the deadline passes, so the card stops offering answers.
+  const now = useDeadlineClock([
+    merged?.status === 'open' ? merged.deadline : null,
+  ]);
   return {
     /** The request as shown: the record, brought up to date. */
     view: merged,
@@ -39,7 +44,7 @@ export function useChatRequest(
     detail: request,
     load: id ? load : null,
     /** Still waiting for its answer (open and before its deadline). */
-    waiting: isWaiting(merged),
+    waiting: isWaiting(merged, now),
     pending,
     answer,
     cancel,

@@ -214,6 +214,21 @@ describe('the request card: the person chatting is asked', () => {
     expect(button('Details').getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('folds into "Nobody answered in time" when the deadline passes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const soon = new Date(Date.now() + 60_000).toISOString();
+      service.get.mockResolvedValue({ ...OPEN, deadline: soon });
+      await render({ personRequest: { ...CARD, deadline: soon } });
+      expect(button('Approve')).toBeDefined();
+      await act(async () => vi.advanceTimersByTime(61_000));
+      expect(button('Approve')).toBeUndefined();
+      expect(record()!.textContent).toContain('Nobody answered in time');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers with the fields from Details and the comment, then folds into "You answered"', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockResolvedValue({
