@@ -341,7 +341,9 @@ class TestCancel:
     def test_not_after_the_deadline(self, pg_conn, team, world):
         past = datetime.now(timezone.utc) - timedelta(days=2)
         request = _fresh(world, _ask(team, _run(pg_conn, team), now=past))
-        assert service.cancel_request(request["id"], "julia").error == "expired"
+        outcome = service.cancel_request(request["id"], "julia")
+        assert outcome.error == "expired"
+        assert outcome.request["you"]["can_cancel"] is False
 
 
 class TestExpire:

@@ -87,7 +87,9 @@ def serialize_request(conn: Connection, request: dict, viewer_id: Optional[str])
                 and _before_deadline(request.get("deadline"))
                 and may_answer(conn, request, viewer_id)
             ),
-            "can_cancel": request.get("status") == "open" and is_starter,
+            "can_cancel": (
+                request.get("status") == "open" and is_starter and _before_deadline(request.get("deadline"))
+            ),
         },
     }
     if is_starter:
