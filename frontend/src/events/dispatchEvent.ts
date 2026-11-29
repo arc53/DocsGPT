@@ -1,7 +1,6 @@
 import { REQUEST_EVENTS } from '../personRequests/types';
 import type { AppDispatch } from '../store';
 import {
-  resolveToolApproval,
   sseEventReceived,
   sseLastEventIdReset,
   type SSEEvent,
@@ -25,8 +24,10 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   'mcp.oauth.in_progress',
   'mcp.oauth.completed',
   'mcp.oauth.failed',
+  // A chat turn paused for a tool approval, and the pause over (decided,
+  // moved past, expired); consumed by waitingSlice (the "Waiting for you"
+  // toast), activitySlice and the open chat.
   'tool.approval.required',
-  // Revokes a stale tool.approval.required (reconciler / TTL cleanup).
   'tool.approval.cleared',
   // Scheduler envelopes (scheduler_worker.py); consumed by schedulesSlice.
   'schedule.run.completed',
@@ -69,7 +70,8 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   'workflow.run.step',
   // A run asked people for an answer, and it was answered, expired or was
   // cancelled (docsgpt/person_requests/notices.py); consumed by activitySlice
-  // (Now, History) and an open request's panel (usePersonRequest).
+  // (Now, History), an open request's panel (usePersonRequest) and
+  // waitingSlice (the "Waiting for you" toast, the switcher's marks).
   ...REQUEST_EVENTS,
 ]);
 
@@ -95,12 +97,6 @@ export function dispatchSSEEvent(
       // retained window. Slices that care about full-state freshness
       // can subscribe to ``sseEventReceived`` and refetch.
       dispatch(sseLastEventIdReset());
-      break;
-    case 'tool.approval.cleared':
-      // Evict the matching tool.approval.required and persist its id as
-      // dismissed BEFORE it lands in the ring, so the toast surface never
-      // sees a revoked approval (live or on backlog replay).
-      dispatch(resolveToolApproval(envelope));
       break;
     default:
       // No central side effect; rely on slice-level extraReducers.

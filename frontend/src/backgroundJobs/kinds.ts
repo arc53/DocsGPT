@@ -31,10 +31,12 @@ export const WAKE_SOURCES = [
  * a member who left or lost the role pays for schedules or outside access
  * that are now paused), `tool_approval` and `question` (a chat turn that
  * paused for the user: a tool call to approve, or the assistant's
- * questions), `request_answered` and `request_expired` (the starter of a run
- * with no chat: the request it made was answered, or nobody answered in
- * time; it opens the request). Others read generically. Mirrors
- * `docsgpt/notifications/kinds.py`.
+ * questions), `request` (a run asks the user: Ask a Person, or a tool call
+ * to approve with nobody in the chat), `request_answered` and
+ * `request_expired` (the starter of a run with no chat: the request it made
+ * was answered, or nobody answered in time; it opens the request) and
+ * `workflow_stopped` (the starter: the run could not go on after the
+ * answer). Others read generically. Mirrors `docsgpt/notifications/kinds.py`.
  */
 export const NOTIFICATION_KINDS = [
   ...WAKE_SOURCES,
@@ -45,16 +47,38 @@ export const NOTIFICATION_KINDS = [
   'payer_left',
   'tool_approval',
   'question',
+  'request',
   'request_answered',
   'request_expired',
+  'workflow_stopped',
 ] as const;
 
 /**
- * Kinds another toast draws from its own event: a tool approval's
- * `tool.approval.required` (`ToolApprovalToast`). Their `notification.created`
- * twin only marks the chat unread and shows a system notification.
+ * Kinds of something that waits for the user: a chat turn paused on a tool
+ * approval or on questions, and a request a run made of them. The "Waiting
+ * for you" toast (`WaitingToast`) lists them all, so their
+ * `notification.created` only marks the chat unread, shows a system
+ * notification and refreshes what waits; it draws no toast of its own.
  */
-export const KINDS_WITH_OWN_TOAST: readonly string[] = ['tool_approval'];
+export const KINDS_WITH_OWN_TOAST: readonly string[] = [
+  'tool_approval',
+  'question',
+  'request',
+];
+
+/**
+ * Whether an event is a notice of something waiting for the user (a
+ * `notification.created` of a {@link KINDS_WITH_OWN_TOAST} kind): a question
+ * arrives only this way.
+ */
+export function isWaitingNotice(event: {
+  type: string;
+  payload?: unknown;
+}): boolean {
+  if (event.type !== 'notification.created') return false;
+  const kind = (event.payload as { kind?: unknown } | undefined)?.kind;
+  return typeof kind === 'string' && KINDS_WITH_OWN_TOAST.includes(kind);
+}
 
 const isIn = (list: readonly string[], value: unknown): value is string =>
   typeof value === 'string' && list.includes(value);

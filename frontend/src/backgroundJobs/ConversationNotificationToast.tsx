@@ -147,7 +147,8 @@ function NotificationCard({
  * dismissed, so they don't surface later when the user moves to another chat.
  * A notice about a schedule (it paused itself) opens the schedule, and is
  * dismissed once a later event shows the schedule resumed, ran fine or gone.
- * A tool approval's notice is skipped: `ToolApprovalToast` draws it.
+ * The notice of something waiting for the user (a tool approval, a question,
+ * a request) is skipped: `WaitingToast` lists it.
  */
 export default function ConversationNotificationToast() {
   const dispatch = useDispatch<AppDispatch>();

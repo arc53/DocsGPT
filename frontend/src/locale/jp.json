@@ -1432,13 +1432,15 @@
         "monitor_paused": "モニターが一時停止されました",
         "payer_left": "誰かが引き継ぐまで一時停止中",
         "question": "あなたへの質問があります",
+        "request": "あなたの対応待ち",
         "request_answered": "依頼に回答がありました",
         "request_expired": "依頼の期限切れ",
         "schedule": "予定したタスクが完了しました",
         "schedule_failed": "予定したタスクが失敗しました",
         "schedule_paused": "予定したタスクが一時停止されました",
         "tool_approval": "ツールの承認が必要です",
-        "trigger": "Webhook を受信しました"
+        "trigger": "Webhook を受信しました",
+        "workflow_stopped": "ワークフローが停止しました"
       }
     },
     "push": {
@@ -2870,9 +2872,7 @@
     "sharedBody": "チームに{{type}}が共有されました: {{name}}（{{access}}）",
     "sharedBodyNoName": "チームに{{type}}が共有されました（{{access}}）",
     "sharedTitle": "あなたに共有されました",
-    "toolApprovalFallbackName": "会話",
-    "toolApprovalReview": "確認",
-    "toolApprovalTitle": "ツールの承認が必要です"
+    "waitingMeta": "{{workspace}} · {{source}}"
   },
   "pageNotFound": {
     "goHome": "ホームに戻る",

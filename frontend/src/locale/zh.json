@@ -1432,13 +1432,15 @@
         "monitor_paused": "监控已暂停",
         "payer_left": "已暂停，等待有人接管",
         "question": "有一个问题需要你回答",
+        "request": "等待你处理",
         "request_answered": "请求已回答",
         "request_expired": "请求已过期",
         "schedule": "计划任务已完成",
         "schedule_failed": "计划任务失败",
         "schedule_paused": "计划任务已暂停",
         "tool_approval": "需要批准工具",
-        "trigger": "收到 Webhook"
+        "trigger": "收到 Webhook",
+        "workflow_stopped": "工作流已停止"
       }
     },
     "push": {
@@ -2869,9 +2871,7 @@
     "sharedBody": "{{type}}已共享给您的团队：{{name}}（{{access}}）",
     "sharedBodyNoName": "已与您的团队共享一个{{type}}（{{access}}）",
     "sharedTitle": "与您共享",
-    "toolApprovalFallbackName": "对话",
-    "toolApprovalReview": "查看",
-    "toolApprovalTitle": "需要批准工具"
+    "waitingMeta": "{{workspace}} · {{source}}"
   },
   "pageNotFound": {
     "goHome": "返回首页",

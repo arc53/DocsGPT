@@ -10,6 +10,7 @@ import zh from '../locale/zh.json';
 import zhTW from '../locale/zh-TW.json';
 import {
   humanTitle,
+  isWaitingNotice,
   NOTIFICATION_KINDS,
   WAKE_SOURCES,
   notificationHeadingKey,
@@ -53,8 +54,10 @@ describe('notification kinds', () => {
       'payer_left',
       'tool_approval',
       'question',
+      'request',
       'request_answered',
       'request_expired',
+      'workflow_stopped',
     ]);
     expect(notificationHeadingKey('schedule')).toBe(
       'backgroundJobs.notify.title.schedule',
@@ -287,5 +290,28 @@ describe('humanTitle', () => {
     );
     expect(humanTitle('BTC below $50k')).toBe('BTC below $50k');
     expect(humanTitle('Docs page: expired')).toBe('Docs page: expired');
+  });
+});
+
+describe('isWaitingNotice', () => {
+  it('is a notice of an approval, a question or a request', () => {
+    for (const kind of ['tool_approval', 'question', 'request']) {
+      expect(
+        isWaitingNotice({ type: 'notification.created', payload: { kind } }),
+      ).toBe(true);
+    }
+  });
+
+  it('is not another notice, nor another event', () => {
+    expect(
+      isWaitingNotice({
+        type: 'notification.created',
+        payload: { kind: 'job' },
+      }),
+    ).toBe(false);
+    expect(isWaitingNotice({ type: 'notification.created' })).toBe(false);
+    expect(
+      isWaitingNotice({ type: 'job.updated', payload: { kind: 'question' } }),
+    ).toBe(false);
   });
 });

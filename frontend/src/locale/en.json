@@ -1457,13 +1457,15 @@
         "monitor_paused": "Monitor paused",
         "payer_left": "Paused until someone takes over",
         "question": "A question for you",
+        "request": "Waiting for you",
         "request_answered": "Request answered",
         "request_expired": "Request expired",
         "schedule": "Scheduled task finished",
         "schedule_failed": "Scheduled task failed",
         "schedule_paused": "Scheduled task paused",
         "tool_approval": "Tool approval needed",
-        "trigger": "Webhook received"
+        "trigger": "Webhook received",
+        "workflow_stopped": "Workflow stopped"
       }
     },
     "push": {
@@ -2920,9 +2922,7 @@
     "sharedBody": "{{type}} shared with your team: {{name}} ({{access}})",
     "sharedBodyNoName": "{{type}} shared with your team ({{access}})",
     "sharedTitle": "Shared with you",
-    "toolApprovalFallbackName": "Conversation",
-    "toolApprovalReview": "Review",
-    "toolApprovalTitle": "Tool approval needed"
+    "waitingMeta": "{{workspace}} · {{source}}"
   },
   "pageNotFound": {
     "goHome": "Go home",

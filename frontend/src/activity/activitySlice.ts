@@ -9,6 +9,7 @@ import {
 
 import activityService from '../api/services/activityService';
 import { markConversationRead } from '../backgroundJobs/backgroundSlice';
+import { isWaitingNotice } from '../backgroundJobs/kinds';
 import {
   removeAllConversations,
   removeConversation,
@@ -332,9 +333,12 @@ export const activityListenerMiddleware = createListenerMiddleware();
 
 activityListenerMiddleware.startListening({
   // Another workspace's event changes nothing the current snapshot shows.
+  // A question's notice too: it has no event of its own, and the "Waiting
+  // for you" toast lists it at once, so the dot follows.
   predicate: (action, state) =>
     action.type === sseEventReceived.type &&
-    REFRESH_EVENTS.has((action as PayloadAction<SSEEvent>).payload?.type) &&
+    (REFRESH_EVENTS.has((action as PayloadAction<SSEEvent>).payload?.type) ||
+      isWaitingNotice((action as PayloadAction<SSEEvent>).payload)) &&
     !fromOtherWorkspace(
       (action as PayloadAction<SSEEvent>).payload,
       (state as WithActivity).activity?.workspace ?? requestWorkspace(),

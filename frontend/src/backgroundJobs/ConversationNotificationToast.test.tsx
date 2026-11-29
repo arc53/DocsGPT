@@ -153,35 +153,24 @@ describe('ConversationNotificationToast', () => {
     expect(buttonByText('backgroundJobs.notify.open')).toBeDefined();
   });
 
-  it('shows a question as a toast with its own heading', async () => {
-    store.dispatch(
-      sseEventReceived(
-        notification('n1', {
-          kind: 'question',
-          title: 'Carrier onboarding',
-          body: 'Which carrier should I use?',
-        }),
-      ),
-    );
-    await renderAt('/');
-    expect(cards()).toHaveLength(1);
-    expect(
-      container.querySelector('[data-slot="toast-title"]')?.textContent,
-    ).toBe('backgroundJobs.notify.title.question');
-    expect(container.textContent).toContain('Which carrier should I use?');
-  });
-
-  it('leaves a tool approval to the approval toast', async () => {
-    // The approval's own tool.approval.required event draws its toast; the
-    // notice that rides with it only marks the chat and pushes.
-    store.dispatch(
-      sseEventReceived(
-        notification('n1', { kind: 'tool_approval', title: 'Renewal' }),
-      ),
-    );
-    await renderAt('/');
-    expect(cards()).toHaveLength(0);
-  });
+  it.each(['tool_approval', 'question', 'request'])(
+    'leaves a %s notice to the Waiting for you toast',
+    async (kind) => {
+      // WaitingToast lists what waits; the notice only marks the chat and
+      // pushes, so the person never sees it twice.
+      store.dispatch(
+        sseEventReceived(
+          notification('n1', {
+            kind,
+            title: 'Carrier onboarding',
+            body: 'Which carrier should I use?',
+          }),
+        ),
+      );
+      await renderAt('/');
+      expect(cards()).toHaveLength(0);
+    },
+  );
 
   it('drops the job id from the title', async () => {
     store.dispatch(

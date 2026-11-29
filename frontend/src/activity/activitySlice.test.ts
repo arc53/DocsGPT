@@ -395,6 +395,16 @@ describe('activitySlice', () => {
       }
     });
 
+    it('refetches on the notice of a question, which has no event of its own', async () => {
+      // The "Waiting for you" toast lists the question at once; the dot
+      // follows it, or the two would disagree until the next poll.
+      await after({
+        id: 'e',
+        type: 'notification.created',
+        payload: { kind: 'question', conversation_id: 'c2', title: 'Renewal' },
+      } as SSEEvent);
+    });
+
     it('reloads after a scheduled run is skipped for its payer', async () => {
       // The run was announced as started; without a reload it stays running.
       expect(

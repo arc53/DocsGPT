@@ -277,6 +277,10 @@ const endpoints = {
       `/api/user/models/${encodeURIComponent(id)}/usage`,
     CUSTOM_MODEL_TEST_PAYLOAD: '/api/user/models/test',
     ACTIVITY_NOW: '/api/activity/now',
+    /** What waits for the caller in each workspace (the switcher's marks); any workspace. */
+    ACTIVITY_NEEDS_YOU_COUNTS: '/api/activity/needs_you_counts',
+    /** What waits for the caller, as rows (the "Waiting for you" toast); any workspace. */
+    ACTIVITY_WAITING_FOR_YOU: '/api/activity/waiting_for_you',
     ACTIVITY_HISTORY: (params: string) => `/api/activity/history?${params}`,
     ACTIVITY_PLANNED: (from: string, to: string, tz: string) =>
       `/api/activity/planned?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tz=${encodeURIComponent(tz)}`,
