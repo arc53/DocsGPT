@@ -62,7 +62,7 @@ def routed(conn, *, resume_now: bool = True):
             patch("docsgpt.person_requests.notices.publish_user_event", lambda *a, **k: sent["events"].append(a))
         )
         stack.enter_context(patch("docsgpt.person_requests.notices.notify_user", lambda **k: sent["notes"].append(k)))
-        stack.enter_context(patch("docsgpt.api.user.tasks.resume_tool_request.delay", _resume_now))
+        stack.enter_context(patch("docsgpt.api.user.tasks.resume_tool_request.apply_async", lambda args, **kw: _resume_now(*args)))
         yield sent
 
 
@@ -315,6 +315,38 @@ class TestTheAnswer:
         run_id, outcome = finish.call_args.args
         assert run_id == schedule_run_id and outcome["answer"] == "Sent the digest."
         assert headless.calls[0]["request_id"] == schedule_run_id
+
+    def test_a_rest_that_runs_out_of_time_ends_its_scheduled_row_once(self, pg_conn):
+        from celery.exceptions import SoftTimeLimitExceeded
+
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        with patch(
+            "docsgpt.agents.headless_runner.run_agent_headless", side_effect=SoftTimeLimitExceeded()
+        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"] == [{"resumed": False, "ended": "timeout"}]
+        assert finish.call_count == 1
+        assert finish.call_args.kwargs["timed_out"] is True
+        assert _pauses(pg_conn) == []
+
+    def test_a_rest_whose_pause_the_sweep_took_meanwhile_is_not_recorded_again(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        fake = FakeHeadless()
+
+        def reaped_while_running(agent_config, query, **kw):
+            tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2))
+            return fake(agent_config, query, **kw)
+
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", reaped_while_running), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            _answer(pg_conn, request["id"], OWNER)
+        assert finish.call_count == 1
+        assert finish.call_args.kwargs["error_type"] == "agent_error"
 
     def test_a_payer_who_left_ends_the_run_and_its_scheduled_row(self, pg_conn, headless):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))

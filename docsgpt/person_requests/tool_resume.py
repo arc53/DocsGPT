@@ -42,6 +42,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from docsgpt.person_requests import tool_pause
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
@@ -61,10 +63,13 @@ _ENDPOINTS = {"schedule": "schedule", "webhook": "webhook", "api": "tool_resume"
 
 #: Why the rest of a run did not go on (the scheduled run's ``error_type``), and its sentence.
 RESUME_FAILED = "resume_failed"
+#: The rest ran past its trigger's time limit (``tasks.resume_time_limits``).
+TIMED_OUT = "timeout"
 _SENTENCE = {
     "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
     "payer_out_of_allowance": "The run's payer is out of allowance, so the run stopped after the answer.",
     RESUME_FAILED: "The run could not go on after the answer.",
+    TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
 #: A pause a resume claimed and never finished, and one whose request was never made, are deleted after these.
@@ -129,10 +134,15 @@ def resume_tool_run(request_id: str) -> dict:
         return _skipped("already_resumed")
     try:
         return _go_on(claimed, request)
+    except SoftTimeLimitExceeded:
+        logger.warning("Resuming the paused run of request %s ran past its time limit", request_id)
+        if _release(str(claimed["id"])):
+            _end(claimed.get("state") or {}, TIMED_OUT)
+        return {"resumed": False, "ended": TIMED_OUT}
     except Exception:
         logger.exception("Resuming the paused run of request %s failed", request_id)
-        _end(claimed.get("state") or {}, RESUME_FAILED)
-        _delete(str(claimed["id"]))
+        if _release(str(claimed["id"])):
+            _end(claimed.get("state") or {}, RESUME_FAILED)
         return {"resumed": False, "ended": RESUME_FAILED}
 
 
@@ -170,15 +180,18 @@ def _carry_on(pause_id: str, state: dict) -> dict:
 
     stop = _payer_stop({**state, "workflow_owner_id": state.get("owner_id")})
     if stop is not None:
-        _end(state, stop)
-        _delete(pause_id)
+        if _release(pause_id):
+            _end(state, stop)
         return {"resumed": False, "ended": stop}
+    state["_pause_id"] = pause_id
     outcome = _run(state)
     if outcome is None:
-        _delete(pause_id)
         return {"resumed": False, "ended": state.get("_ended") or RESUME_FAILED}
-    _deliver(state, outcome)
-    _delete(pause_id)
+    if _release(pause_id):
+        _deliver(state, outcome)
+    else:
+        # The sweep took the pause while the rest was still going, and ended the run then: not recorded twice.
+        logger.warning("pause %s was reaped while its resume ran; the rest is not recorded again", pause_id)
     result: Dict[str, Any] = {"resumed": True, "status": _status(outcome)}
     if isinstance(outcome.get("waiting"), dict):
         result["waiting"] = outcome["waiting"].get("id")
@@ -231,10 +244,12 @@ def _run(state: dict) -> Optional[dict]:
     from docsgpt.quotas.agent_limits import AgentLimitExceededError
     from docsgpt.quotas.service import NoPayerError, QuotaExceededError
 
+    pause_id = str(state.get("_pause_id") or "")
     agent_config = _agent_config(state)
     if agent_config is None:
         state["_ended"] = RESUME_FAILED
-        _end(state, RESUME_FAILED)
+        if _release(pause_id):
+            _end(state, RESUME_FAILED)
         return None
     caller = state.get("caller") or {}
     trigger = state.get("trigger")
@@ -260,7 +275,8 @@ def _run(state: dict) -> Optional[dict]:
     except QuotaExceededError as exc:
         reason = RESUME_FAILED if isinstance(exc, AgentLimitExceededError) else "payer_out_of_allowance"
     state["_ended"] = reason
-    _end(state, reason)
+    if _release(pause_id):
+        _end(state, reason)
     return None
 
 
@@ -274,8 +290,9 @@ def _end(state: dict, reason: str) -> None:
                 state["schedule_run_id"],
                 {"answer": "", "tool_calls": [], "sources": [], "thought": ""},
                 # A payer's stop is a pause reason and never counts toward auto-pause; the rest do.
-                error_type=reason if reason in ("payer_left", "payer_out_of_allowance") else "agent_error",
+                error_type=reason if reason in ("payer_left", "payer_out_of_allowance", TIMED_OUT) else "agent_error",
                 error_text=_SENTENCE.get(reason, _SENTENCE[RESUME_FAILED]),
+                timed_out=reason == TIMED_OUT,
             )
         else:
             logger.warning("the paused run of agent %s ended without going on: %s", state.get("agent_id"), reason)
@@ -325,12 +342,17 @@ def _append_to_conversation(state: dict, outcome: dict) -> None:
         )
 
 
-def _delete(pause_id: str) -> None:
+def _release(pause_id: str) -> bool:
+    """Delete the pause this resume claimed; False only when the sweep took it meanwhile (it ended the run).
+
+    A failed delete counts as held: the run's end is still recorded, and the sweep deletes the row later.
+    """
     try:
         with db_session() as conn:
-            AgentRunPausesRepository(conn).delete(pause_id)
+            return AgentRunPausesRepository(conn).release(pause_id)
     except Exception:
         logger.exception("deleting pause %s failed (the sweep takes it)", pause_id)
+        return True
 
 
 def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:

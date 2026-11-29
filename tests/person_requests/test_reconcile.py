@@ -34,7 +34,7 @@ def _reconcile(conn, now: datetime) -> list:
     enqueued: list = []
     with routed(conn), patch(
         "docsgpt.person_requests.service.db_readonly", _ctx(conn)
-    ), patch("docsgpt.api.user.tasks.resume_workflow_run.delay", lambda *a: enqueued.append(a)):
+    ), patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: enqueued.append(tuple(args))):
         service.reenqueue_missed_resumes(now=now)
     return enqueued
 

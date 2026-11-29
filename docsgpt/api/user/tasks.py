@@ -793,6 +793,33 @@ def reap_stale_workflow_runs(self):
     return {"reaped": reaped}
 
 
+def resume_time_limits(trigger: Optional[str]) -> Dict[str, int]:
+    """The soft and hard time limits of a resume, by what started the run.
+
+    A resumed run is held to the limit its trigger holds a run to: a schedule's
+    ``SCHEDULE_RUN_TIMEOUT``, a webhook's or outside access's
+    ``WEBHOOK_RUN_TIMEOUT``, and a chat's ``CONTINUATION_RUN_TIMEOUT`` (its
+    rest arrives in the background, as a continuation does). Past the soft
+    limit the resume ends the run as ``timeout``; the hard limit kills the
+    worker 60 seconds later if it has not stopped.
+
+    Args:
+        trigger: ``app``, ``schedule``, ``webhook`` or ``api`` (the request's).
+
+    Returns:
+        ``{soft_time_limit, time_limit}`` for ``apply_async``.
+    """
+    from docsgpt.core.settings import settings
+
+    seconds = {
+        "schedule": settings.SCHEDULE_RUN_TIMEOUT,
+        "webhook": settings.WEBHOOK_RUN_TIMEOUT,
+        "api": settings.WEBHOOK_RUN_TIMEOUT,
+    }.get(str(trigger), settings.CONTINUATION_RUN_TIMEOUT)
+    soft = max(30, int(seconds))
+    return {"soft_time_limit": soft, "time_limit": soft + 60}
+
+
 @celery.task(
     bind=True,
     acks_late=True,
@@ -849,6 +876,13 @@ def resume_tool_request(self, request_id: str):
     from docsgpt.person_requests.tool_resume import resume_tool_run
 
     return resume_tool_run(request_id)
+
+
+# A resume is enqueued with its trigger's limits (``resume_time_limits``); these hold one enqueued without them.
+_RESUME_BACKSTOP = max(resume_time_limits(t)["soft_time_limit"] for t in ("app", "schedule", "webhook", "api"))
+for _resume_task in (resume_workflow_run, resume_tool_request):
+    _resume_task.soft_time_limit = _RESUME_BACKSTOP
+    _resume_task.time_limit = _RESUME_BACKSTOP + 60
 
 
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)

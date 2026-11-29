@@ -953,7 +953,15 @@ class WorkflowAgent(BaseAgent):
                         result=run.outputs,
                         steps=steps_json,
                         ended_at=run.completed_at,
+                        # A resumed run a sweep already ended keeps that verdict.
+                        only_running=self._resume is not None,
                     )
+                    if not updated and self._resume is not None:
+                        logger.warning(
+                            "Resumed workflow run %s was ended meanwhile; its outcome is not written",
+                            self._engine.workflow_run_id,
+                        )
+                        return
                     if not updated:
                         logger.warning(
                             "Workflow run %s finalize matched no row; "

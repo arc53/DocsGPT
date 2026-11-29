@@ -126,11 +126,14 @@ class WorkflowRunsRepository:
         result: dict | None = None,
         steps: list | None = None,
         ended_at: Optional[datetime] = None,
+        only_running: bool = False,
     ) -> bool:
         """Update a pre-created run row with its terminal status/result; owner-scoped.
 
         A finished run (``completed`` / ``failed``) drops its ``checkpoint``:
-        the state it held is the run's ``result`` now.
+        the state it held is the run's ``result`` now. ``only_running`` writes
+        only while the run is still ``running``: a resumed run that a sweep
+        already ended (``stale_reaper``) keeps that verdict.
         """
         values: dict = {"status": status}
         if status in ("completed", "failed"):
@@ -147,6 +150,8 @@ class WorkflowRunsRepository:
             .where(workflow_runs_table.c.user_id == user_id)
             .values(**values)
         )
+        if only_running:
+            stmt = stmt.where(workflow_runs_table.c.status == "running")
         res = self._conn.execute(stmt)
         return res.rowcount > 0
 

@@ -47,7 +47,7 @@ def db(pg_conn, monkeypatch):
     monkeypatch.setattr(notices, "db_readonly", _use_conn)
     monkeypatch.setattr(notices, "publish_user_event", lambda *a, **k: None)
     monkeypatch.setattr(notices, "notify_user", lambda **kw: None)
-    with patch("docsgpt.api.user.tasks.resume_workflow_run.delay", lambda *a: enqueued.append(a)):
+    with patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: enqueued.append(tuple(args))):
         yield {"conn": pg_conn, "enqueued": enqueued}
 
 

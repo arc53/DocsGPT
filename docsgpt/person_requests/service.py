@@ -285,7 +285,8 @@ def _resume(request: dict) -> None:
     enqueues ``resume_workflow_run`` for its run; a ``tool`` request (a tool
     call waiting for approval with nobody in the chat) enqueues
     ``resume_tool_request``, which applies the decision to the paused run
-    (``person_requests.tool_resume``).
+    (``person_requests.tool_resume``). Either is held to the time limit of
+    the trigger that started the run (``tasks.resume_time_limits``).
 
     Args:
         request: The settled row.
@@ -293,6 +294,9 @@ def _resume(request: dict) -> None:
     kind = request.get("kind")
     request_id = str(request["id"])
     try:
+        from docsgpt.api.user.tasks import resume_time_limits
+
+        limits = resume_time_limits(request.get("trigger"))
         if kind == "step":
             run_id = request.get("workflow_run_id")
             if not run_id:
@@ -300,11 +304,11 @@ def _resume(request: dict) -> None:
                 return
             from docsgpt.api.user.tasks import resume_workflow_run
 
-            resume_workflow_run.delay(str(run_id), request_id)
+            resume_workflow_run.apply_async(args=(str(run_id), request_id), **limits)
         elif kind == "tool":
             from docsgpt.api.user.tasks import resume_tool_request
 
-            resume_tool_request.delay(request_id)
+            resume_tool_request.apply_async(args=(request_id,), **limits)
     except Exception:
         logger.exception("enqueuing the resume of request %s failed", request_id)
 

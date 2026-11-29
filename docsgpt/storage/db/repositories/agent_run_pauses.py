@@ -117,6 +117,18 @@ class AgentRunPausesRepository:
         )
         return result.rowcount > 0
 
+    def release(self, pause_id: str) -> bool:
+        """Delete a pause this resume claimed, if it still holds it: False when the sweep took it meanwhile.
+
+        The resume that finishes is the one that records the run's end; a pause the sweep reaped
+        (``reap``) was already ended by it.
+        """
+        result = self._conn.execute(
+            text("DELETE FROM agent_run_pauses WHERE id = CAST(:id AS uuid) AND status = 'resuming'"),
+            {"id": str(pause_id)},
+        )
+        return result.rowcount > 0
+
     def delete(self, pause_id: str) -> bool:
         """Delete the pause (its run went on)."""
         result = self._conn.execute(

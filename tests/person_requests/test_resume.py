@@ -573,6 +573,82 @@ class TestRunWithoutItsRequest:
         assert _run(pg_conn, settled_run)["status"] == "waiting"
 
 
+class TestTimeLimits:
+    """A resumed run is held to its trigger's time limit and ends cleanly; a reaper's verdict is never rewritten."""
+
+    def _scheduled(self, conn, run_id):
+        conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = checkpoint || jsonb_build_object("
+                "'trigger', 'schedule', 'schedule_run_id', '11111111-1111-1111-1111-111111111111') "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": run_id},
+        )
+
+    @pytest.mark.parametrize(
+        "trigger, setting", [("schedule", "SCHEDULE_RUN_TIMEOUT"), ("webhook", "WEBHOOK_RUN_TIMEOUT")]
+    )
+    def test_the_resume_is_enqueued_with_its_triggers_limit(self, trigger, setting):
+        from docsgpt.core.settings import settings
+        from docsgpt.person_requests import service
+
+        limit = max(30, int(getattr(settings, setting)))
+        for kind, task in (("step", "resume_workflow_run"), ("tool", "resume_tool_request")):
+            request = {"id": str(uuid.uuid4()), "kind": kind, "workflow_run_id": str(uuid.uuid4()), "trigger": trigger}
+            with patch(f"docsgpt.api.user.tasks.{task}.apply_async") as enqueue:
+                service._resume(request)
+            assert enqueue.call_args.kwargs["soft_time_limit"] == limit
+            assert enqueue.call_args.kwargs["time_limit"] == limit + 60
+
+    def test_a_resume_that_runs_out_of_time_ends_the_run_and_its_scheduled_row_once(self, pg_conn, headless):
+        from celery.exceptions import SoftTimeLimitExceeded
+
+        run_id, request = _pause(pg_conn)
+        self._scheduled(pg_conn, run_id)
+        _approve(pg_conn, request)
+
+        def out_of_time(agent_config, query, *, workflow_resume=None, **kw):
+            agent = make_agent(agent_config["workflow"], agent_config["workflow_id"], owner=agent_config["user_id"],
+                               resume=workflow_resume, endpoint="schedule")
+            events = agent.gen(query)
+            next(events)
+            events.throw(SoftTimeLimitExceeded())
+
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", out_of_time), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            result = _resume(pg_conn, run_id, request)
+
+        assert result == {"resumed": False, "ended": resume.TIMED_OUT, "run_id": run_id}
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert row["result"]["failed_reason"] == resume.TIMED_OUT
+        assert finish.call_count == 1
+        assert finish.call_args.kwargs["timed_out"] is True
+
+    def test_a_run_the_stale_sweep_failed_meanwhile_keeps_that_verdict(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        self._scheduled(pg_conn, run_id)
+        _approve(pg_conn, request)
+        real = headless.__call__
+
+        def reaped_while_running(agent_config, query, **kw):
+            WorkflowRunsRepository(pg_conn).mark_stale_running_failed(datetime.now(timezone.utc) + timedelta(hours=2))
+            return real(agent_config, query, **kw)
+
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", reaped_while_running), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            _resume(pg_conn, run_id, request)
+
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert row["result"]["failed_reason"] == "stale_reaper"
+        assert finish.call_count == 1
+        assert finish.call_args.kwargs["error_type"] == "timeout"
+
+
 class TestTask:
     def test_the_task_calls_the_resume(self):
         from docsgpt.api.user.tasks import resume_workflow_run

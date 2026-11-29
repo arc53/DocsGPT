@@ -33,6 +33,12 @@ it at-most-once. A worker that dies after the claim leaves the run
 loses the claim and does nothing, and the hourly stale sweep fails the run
 (``stale_reaper``) an hour after the resume began. The request stays settled;
 nothing runs twice.
+
+Time limit: the task runs under its trigger's limit (``tasks.resume_time_limits``:
+a schedule's ``SCHEDULE_RUN_TIMEOUT``, a webhook's ``WEBHOOK_RUN_TIMEOUT``),
+and a rest that runs past it ends the run ``timeout``, recorded once. A run
+the stale sweep failed while its resume was still going keeps that verdict:
+the resume's own finalize writes only over a ``running`` row.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import text
 
 from docsgpt.agents.workflows.schemas import NO_ANSWER_HANDLE
@@ -67,6 +74,10 @@ PAYER_OUT_OF_ALLOWANCE = "payer_out_of_allowance"
 RESUME_FAILED = "resume_failed"
 #: The run was saved waiting but its request was never made (the worker died between the two).
 REQUEST_MISSING = "request_missing"
+#: The rest ran past its trigger's time limit (``tasks.resume_time_limits``).
+TIMED_OUT = "timeout"
+#: Why the stale sweep failed a run (``WorkflowRunsRepository.mark_stale_running_failed``).
+_STALE_REAPER = "stale_reaper"
 
 #: The sentence each ending carries (the run's ``result.error`` and the ask step's ``error``).
 END_SENTENCES = {
@@ -76,6 +87,7 @@ END_SENTENCES = {
     PAYER_OUT_OF_ALLOWANCE: "The run's payer is out of allowance, so the run stopped after the answer.",
     RESUME_FAILED: "The run could not go on after the answer.",
     REQUEST_MISSING: "The run stopped to ask a person, but the request could not be made, so the run ended here.",
+    TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
 #: A run waiting with no request is ended this long after it stopped (its request is made within moments).
@@ -141,10 +153,13 @@ def resume_run(run_id: str, request_id: str, *, attempt: int = 0) -> dict:
     ):
         return _skipped("waits_on_another_request")
     if attempt < MAX_DEFERRALS and _turn_still_streaming(checkpoint):
-        from docsgpt.api.user.tasks import resume_workflow_run
+        from docsgpt.api.user.tasks import resume_time_limits, resume_workflow_run
 
         resume_workflow_run.apply_async(
-            args=(str(run_id), str(request_id)), kwargs={"attempt": attempt + 1}, countdown=DEFER_SECONDS
+            args=(str(run_id), str(request_id)),
+            kwargs={"attempt": attempt + 1},
+            countdown=DEFER_SECONDS,
+            **resume_time_limits(request.get("trigger")),
         )
         return _skipped("deferred")
     with db_session() as conn:
@@ -154,6 +169,10 @@ def resume_run(run_id: str, request_id: str, *, attempt: int = 0) -> dict:
     checkpoint = claimed.get("checkpoint") or {}
     try:
         return _go_on(claimed, checkpoint, request)
+    except SoftTimeLimitExceeded:
+        logger.warning("Resuming workflow run %s ran past its time limit", run_id)
+        _end_run(claimed, checkpoint, request, TIMED_OUT, output=None, overwrite_finished=False)
+        return {"resumed": False, "ended": TIMED_OUT, "run_id": str(run_id)}
     except Exception:
         logger.exception("Resuming workflow run %s after request %s failed", run_id, request_id)
         _end_run(claimed, checkpoint, request, RESUME_FAILED, output=None, overwrite_finished=False)
@@ -230,8 +249,18 @@ def _end_run(
         repo = WorkflowRunsRepository(conn)
         if not overwrite_finished:
             current = repo.get(str(claimed["id"]))
-            if current is None or current.get("status") != "running":
+            # Still running, or failed by the resumed agent's own finalize as it unwound (no reason given):
+            # this ending says why. A run a sweep ended, or one the resume finished, is left alone.
+            unwound = (
+                current is not None
+                and current.get("status") == "failed"
+                and not (current.get("result") or {}).get("failed_reason")
+                and reason == TIMED_OUT
+            )
+            if current is None or (current.get("status") != "running" and not unwound):
                 return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
+            if unwound:
+                steps = current.get("steps") or steps
         repo.finalize(
             str(claimed["id"]),
             str(claimed["user_id"]),
@@ -265,7 +294,7 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
                     },
                     scope={"kind": "conversation", "id": str(conversation_id)},
                 )
-        told = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED, REQUEST_MISSING)
+        told = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED, REQUEST_MISSING, TIMED_OUT)
         if reason in told and starter and not is_principal_id(starter) and _still_in_team(checkpoint, request, starter):
             # Expiry and cancel are told by the request's own events; these only by this.
             chat = _conversation(checkpoint) if conversation_id else None
@@ -285,11 +314,13 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
             from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
 
             # A payer's stop never counts toward auto-pause (it is a pause reason); the rest do.
+            error_type = reason if reason in (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT) else "agent_error"
             finish_resumed_scheduled_run(
                 checkpoint["schedule_run_id"],
                 {"answer": "", "tool_calls": [], "sources": [], "thought": "", "steps_completed": 1},
-                error_type=reason if reason in (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE) else "agent_error",
+                error_type=error_type,
                 error_text=sentence,
+                timed_out=reason == TIMED_OUT,
             )
     except Exception:
         logger.exception("Telling that run %s ended at its step failed", request.get("workflow_run_id"))
@@ -329,7 +360,14 @@ def _carry_on(claimed: dict, checkpoint: dict, request: dict, handle: str, outpu
         try:
             from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
 
-            finish_resumed_scheduled_run(checkpoint["schedule_run_id"], outcome)
+            reaped = _reaped(claimed)
+            if reaped is not None:
+                # The stale sweep failed the run while it was still going: its row records that, once.
+                finish_resumed_scheduled_run(
+                    checkpoint["schedule_run_id"], outcome, error_type=TIMED_OUT, error_text=reaped
+                )
+            else:
+                finish_resumed_scheduled_run(checkpoint["schedule_run_id"], outcome)
         except Exception:
             logger.exception("Recording the resumed scheduled run %s failed", checkpoint["schedule_run_id"])
     return _resumed(claimed, outcome)
@@ -741,6 +779,16 @@ def _still_in_team(checkpoint: dict, request: dict, user_id: str) -> bool:
         return True
     with db_readonly() as conn:
         return team_role_for(conn, user_id, str(team_id)) is not None
+
+
+def _reaped(claimed: dict) -> Optional[str]:
+    """The sweep's sentence when the stale sweep failed the run while its resume was still going, else None."""
+    with db_readonly() as conn:
+        row = WorkflowRunsRepository(conn).get(str(claimed["id"]))
+    result = (row or {}).get("result") or {}
+    if (row or {}).get("status") == "failed" and result.get("failed_reason") == _STALE_REAPER:
+        return str(result.get("error") or "")
+    return None
 
 
 def _ended_reason(claimed: dict) -> Optional[str]:

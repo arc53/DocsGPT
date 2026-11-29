@@ -924,6 +924,7 @@ def finish_resumed_scheduled_run(
     *,
     error_type: Optional[str] = None,
     error_text: Optional[str] = None,
+    timed_out: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Record the rest of a scheduled run whose workflow went on after an Ask a Person step.
 
@@ -938,6 +939,7 @@ def finish_resumed_scheduled_run(
         outcome: The resumed run's outcome (``run_agent_headless``'s).
         error_type: Why it ended without going on, when it did (``payer_left``...).
         error_text: That sentence.
+        timed_out: The rest ran past its time limit (the row ends ``timeout``, as a run that did).
 
     Returns:
         The result of :func:`finish_scheduled_run`, or None when the run or its schedule is gone.
@@ -967,4 +969,5 @@ def finish_resumed_scheduled_run(
         finished=datetime.now(timezone.utc),
         error_type=error_type,
         error_text=error_text,
+        timed_out=timed_out,
     )

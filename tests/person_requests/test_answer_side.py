@@ -64,7 +64,7 @@ def world(pg_conn):
     with patch.object(service, "db_session", _session), patch.object(service, "db_readonly", _readonly), \
             patch.object(notices, "db_readonly", _readonly), patch.object(notices, "publish_user_event", _event), \
             patch.object(notices, "notify_user", _note), \
-            patch("docsgpt.api.user.tasks.resume_workflow_run.delay", _delay):
+            patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: _delay(*args)):
         yield state
 
 
@@ -412,7 +412,7 @@ def committed(pg_engine):
 
     with patch.object(notices, "publish_user_event", _event), \
             patch.object(notices, "notify_user", lambda **kw: state["notes"].append(kw)), \
-            patch("docsgpt.api.user.tasks.resume_workflow_run.delay", _delay):
+            patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: _delay(*args)):
         yield state
 
 
