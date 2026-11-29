@@ -25,9 +25,12 @@ from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabi
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
+from docsgpt.agents.approval_recheck import approved_call_refusal
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
+    journal_refused_call,
+    refusal_texts,
     trace_unexecuted_tool_call,
     result_status,
     truncate_tool_result,
@@ -876,6 +879,14 @@ class BaseAgent(ABC):
             if ask_user.is_awaiting_answer(pending):
                 yield from self._resume_question_call(pending, answers.get(call_id, ""), messages)
 
+            elif action.get("decision") == "approved" and (
+                refusal := approved_call_refusal(self.tool_executor, tools_dict, pending)
+            ):
+                # The tool or action was switched off while the call waited:
+                # the saved copy is not run. The approval is still recorded,
+                # on the call's failed row, with why it did not run.
+                yield from self._refuse_approved_call(pending, refusal, messages)
+
             elif action.get("decision") == "approved":
                 approved = getattr(self.tool_executor, "approved_call_ids", None)
                 if isinstance(approved, set):
@@ -1035,6 +1046,43 @@ class BaseAgent(ABC):
         record_tool_decision(self.tool_executor, pending, DENIED, error=denial)
         self.tool_calls.append(denied_data)
         yield {"type": "tool_call", "data": denied_data}
+
+    def _refuse_approved_call(
+        self, pending: Dict[str, Any], reason: str, messages: List[Dict]
+    ) -> Generator[Dict, None, None]:
+        """Answer an approved call that may no longer run with ``reason``, as a refused call.
+
+        It is journaled and kept on the message as a failed call, like a call
+        refused before it paused, and the approval is recorded with why the
+        call did not run.
+
+        Args:
+            pending: The paused call, as the pause saved it.
+            reason: Why it may not run (:func:`approved_call_refusal`).
+            messages: The resumed messages; the tool result is appended.
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        model_text, journal_error = refusal_texts(self.tool_executor, reason)
+        pause_info = {**pending, "error_type": "tool_not_allowed"}
+        journal_refused_call(self.tool_executor, pause_info, journal_error)
+        tc = ToolCall(id=pending["call_id"], name=pending["name"], arguments=pending["arguments"])
+        messages.append(self.llm_handler.create_tool_message(tc, model_text))
+        entry = {
+            "tool_name": pending.get("tool_name") or "unknown",
+            "call_id": pending["call_id"],
+            "action_name": pending.get("llm_name", pending["name"]),
+            "arguments": pending.get("arguments") or {},
+            "result": model_text,
+            "error": reason,
+            "error_type": "tool_not_allowed",
+            "status": "error",
+        }
+        trace_unexecuted_tool_call(tc, {**entry, "status": "denied"})
+        record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
+        self.tool_calls.append(entry)
+        yield {"type": "tool_call", "data": dict(entry)}
 
     def _screen_question_answers(
         self, pending_tool_calls: List[Dict[str, Any]], actions_by_id: Dict[str, Dict[str, Any]]

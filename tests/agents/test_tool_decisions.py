@@ -258,3 +258,23 @@ class TestContinuationRecordsDecisions:
                                         [_pending("c1")], [{"call_id": "c1", "decision": "approved"}]))
 
         assert [c.args[2] for c in recorded.call_args_list] == ["approved"]
+
+
+@pytest.mark.unit
+class TestApprovedButNotRun:
+    def test_the_approval_is_stamped_on_the_refused_row_and_audited_with_why(self, db):
+        from docsgpt.agents.tool_executor import journal_refused_call
+
+        decider = ToolDecider.for_resume(by_api_key=False, user_id="alice", at=AT)
+        executor = _executor(decider)
+        pending = _pending("c8")
+        reason = "This tool was switched off before the call was approved."
+        with patch("docsgpt.agents.tool_executor.db_session", lambda: nullcontext(db)):
+            journal_refused_call(executor, pending, f"denied: {reason}")
+        record_tool_decision(executor, pending, "approved", not_run=reason)
+
+        row = _attempt(db, "c8")
+        assert (row["status"], row["decision"], row["decided_by"]) == ("failed", "approved", "alice")
+        assert row["error"] == f"denied: {reason}"
+        [event] = _audit(db, TOOL_CALL_APPROVED_EVENT)
+        assert event["metadata"]["not_run"] == reason

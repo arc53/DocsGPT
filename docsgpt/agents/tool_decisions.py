@@ -93,13 +93,21 @@ def _uuid_or_none(value: Any) -> Optional[str]:
 
 
 def record_tool_decision(
-    executor: Any, pending: Mapping[str, Any], decision: str, *, error: Optional[str] = None
+    executor: Any,
+    pending: Mapping[str, Any],
+    decision: str,
+    *,
+    error: Optional[str] = None,
+    not_run: Optional[str] = None,
 ) -> None:
     """Record who approved or denied a paused call, on its journal row and in the audit trail.
 
     An approval stamps the row the call ran under (the executor journals it
     while running it, so call this after). A denial writes the call's row
-    itself, as a failed call carrying ``error``: it never ran. Only a call
+    itself, as a failed call carrying ``error``: it never ran. An approval of
+    a call that may no longer run (its tool switched off while it waited)
+    stamps the failed row the refusal journaled, and the audit event says why
+    (``not_run``). Only a call
     that waited for approval is a decision, and only a resume that knows who
     sent it (``executor.tool_decider``) records one. Best-effort: a failed
     write is logged and never fails the turn.
@@ -109,6 +117,7 @@ def record_tool_decision(
         pending: The paused call, as the pause saved it.
         decision: :data:`APPROVED` or :data:`DENIED`.
         error: What the model was told for a denied call.
+        not_run: Why an approved call did not run after all, when it did not.
     """
     decider = getattr(executor, "tool_decider", None)
     if not isinstance(decider, ToolDecider) or pending.get("pause_type") != _AWAITING_APPROVAL:
@@ -163,6 +172,7 @@ def record_tool_decision(
                 conversation_id=str(conversation_id) if conversation_id else None,
                 team_id=str(team_id) if team_id else None,
                 decided_by_kind=decider.kind,
+                not_run=not_run,
             )
     except Exception as exc:
         if is_budget_exhausted(exc):
