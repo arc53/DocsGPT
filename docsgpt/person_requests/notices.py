@@ -15,6 +15,11 @@ themselves: an answer someone else gave (``request_answered``) or an expiry
 (``request_expired``). A run started from a chat goes on as a new message in
 that chat, with its own notification, so nothing is sent here for it. A
 cancel is the starter's own act and tells nobody beyond the event.
+
+A team request reaches only people still in the team when the event is sent
+(:func:`current_recipients`, one query): the payload names the request, the
+workspace, the source and who answered, which someone who has left may no
+longer see. When the team cannot be read, nobody is told.
 """
 
 from __future__ import annotations
@@ -149,8 +154,32 @@ def recipients(request: dict) -> list[str]:
     return [p for p in dict.fromkeys(people) if p and not is_principal_id(p)]
 
 
-def publish_request_event(event_type: str, request: dict, payload: dict) -> None:
-    """Send a ``request.*`` event to each recipient (:func:`recipients`); never raises.
+def current_recipients(request: dict) -> list[str]:
+    """:func:`recipients` still in the request's team (all of them in Personal); none when it cannot be read.
+
+    Args:
+        request: The row.
+
+    Returns:
+        The people to tell now, in :func:`recipients` order.
+    """
+    people = recipients(request)
+    team_id = request.get("team_id")
+    if not team_id or not people:
+        return people
+    try:
+        with db_readonly() as conn:
+            in_team = set(TeamsRepository(conn).ids_at_least(str(team_id), "viewer"))
+    except Exception:
+        logger.exception("reading team %s to tell about request %s failed; nobody is told", team_id, request.get("id"))
+        return []
+    return [p for p in people if p in in_team]
+
+
+def publish_request_event(
+    event_type: str, request: dict, payload: dict, people: Optional[list[str]] = None
+) -> list[str]:
+    """Send a ``request.*`` event to each recipient still in the team (:func:`current_recipients`); never raises.
 
     The starter's copy also carries ``workflow_run_id`` and ``conversation_id``: run and chat ids go only to
     the person who started them.
@@ -159,10 +188,15 @@ def publish_request_event(event_type: str, request: dict, payload: dict) -> None
         event_type: ``request.created``, ``request.answered``, ``request.expired`` or ``request.cancelled``.
         request: The row.
         payload: :func:`event_payload` of it.
+        people: Who to send it to, when the caller read :func:`current_recipients` already.
+
+    Returns:
+        The people it was sent to, for the notifications that follow.
     """
     asked = set(request.get("asked_user_ids") or [])
     scope = {"kind": "person_request", "id": str(request["id"])}
-    for person in recipients(request):
+    people = current_recipients(request) if people is None else people
+    for person in people:
         body = {**payload, "you_are_asked": person in asked}
         if person == request.get("starter_id"):
             body["workflow_run_id"] = request.get("workflow_run_id")
@@ -171,6 +205,7 @@ def publish_request_event(event_type: str, request: dict, payload: dict) -> None
             publish_user_event(person, event_type, body, scope=scope)
         except Exception:
             logger.exception("publishing %s for request %s to %s failed", event_type, request.get("id"), person)
+    return people
 
 
 def announce_created(request: dict, payload: Optional[dict] = None) -> None:
@@ -189,10 +224,10 @@ def announce_created(request: dict, payload: Optional[dict] = None) -> None:
     except Exception:
         logger.exception("reading the notice for request %s failed", request.get("id"))
         return
-    publish_request_event(REQUEST_CREATED, request, payload)
+    told = set(publish_request_event(REQUEST_CREATED, request, payload))
     body = " · ".join(p for p in (payload["workspace"]["name"], payload["source"]["name"]) if p)
     for person in request.get("asked_user_ids") or []:
-        if is_principal_id(person):
+        if is_principal_id(person) or person not in told:
             continue
         # The starter's own chat shows the request as a card: nothing while they watch it, else Open goes
         # there. Anyone else has no chat to open, only Activity.
@@ -219,10 +254,13 @@ def _payload(request: dict, payload: Optional[dict]) -> Optional[dict]:
         return None
 
 
-def _tell_starter(request: dict, *, kind: str, body: str) -> None:
-    """Notify the starter that their request is settled, unless the run has a chat or they settled it."""
+def _tell_starter(request: dict, told: list[str], *, kind: str, body: str) -> None:
+    """Notify the starter that their request is settled, unless the run has a chat, they settled it, or they left.
+
+    ``told`` is who the event went to (:func:`publish_request_event`): a starter not among them is not told.
+    """
     starter = request.get("starter_id")
-    if not starter or is_principal_id(starter) or starter == request.get("answered_by"):
+    if not starter or is_principal_id(starter) or starter == request.get("answered_by") or starter not in told:
         return
     if request.get("conversation_id"):
         # The run goes on in that chat as a new message, which notifies on its own.
@@ -249,10 +287,10 @@ def announce_answered(request: dict, payload: Optional[dict] = None) -> None:
     payload = _payload(request, payload)
     if payload is None:
         return
-    publish_request_event(REQUEST_ANSWERED, request, payload)
+    told = publish_request_event(REQUEST_ANSWERED, request, payload)
     answer = (payload.get("answer") or {}).get("label") or request.get("answer") or ""
     by = (payload.get("answered_by") or {}).get("label") or request.get("answered_by") or ""
-    _tell_starter(request, kind=NOTIFY_KIND_ANSWERED, body=" · ".join(p for p in (answer, by) if p))
+    _tell_starter(request, told, kind=NOTIFY_KIND_ANSWERED, body=" · ".join(p for p in (answer, by) if p))
 
 
 def announce_expired(request: dict, payload: Optional[dict] = None) -> None:
@@ -267,8 +305,8 @@ def announce_expired(request: dict, payload: Optional[dict] = None) -> None:
     payload = _payload(request, payload)
     if payload is None:
         return
-    publish_request_event(REQUEST_EXPIRED, request, payload)
-    _tell_starter(request, kind=NOTIFY_KIND_EXPIRED, body=EXPIRED_BODY)
+    told = publish_request_event(REQUEST_EXPIRED, request, payload)
+    _tell_starter(request, told, kind=NOTIFY_KIND_EXPIRED, body=EXPIRED_BODY)
 
 
 def announce_cancelled(request: dict, payload: Optional[dict] = None) -> None:

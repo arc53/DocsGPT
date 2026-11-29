@@ -199,3 +199,58 @@ class TestSerialize:
         assert seen["comment"] == "Duplicate confirmed."
         assert seen["field_values"] == {"amount": 550}
         assert seen["you"]["can_answer"] is False
+
+
+def _leave(conn, team_id: str, *users: str) -> None:
+    conn.execute(
+        text("DELETE FROM team_members WHERE team_id = CAST(:t AS uuid) AND user_id = ANY(:u)"),
+        {"t": team_id, "u": list(users)},
+    )
+
+
+class TestPeopleWhoLeft:
+    """A team request's events and notifications reach only people still in the team."""
+
+    @pytest.mark.parametrize(
+        "announce, event",
+        [
+            (notices.announce_answered, "request.answered"),
+            (notices.announce_expired, "request.expired"),
+            (notices.announce_cancelled, "request.cancelled"),
+        ],
+    )
+    def test_a_settled_request_skips_the_asked_and_the_starter_who_left(
+        self, pg_conn, team, sent, announce, event
+    ):
+        run_id, agent_id, _ = _team_run(pg_conn, team)
+        request = _step(team, run_id, agent_id, None)
+        _leave(pg_conn, team["id"], "ann", "julia")
+        sent["events"].clear()
+        sent["notes"].clear()
+
+        announce({**request, "status": event.split(".")[1], "answered_by": "olga", "answer": "approve"})
+
+        assert {user for user, kind, *_ in sent["events"] if kind == event} == {"olga"}
+        assert sent["notes"] == []
+
+    def test_a_new_request_skips_a_starter_who_left(self, pg_conn, team, sent):
+        run_id, agent_id, conversation_id = _team_run(pg_conn, team)
+        _leave(pg_conn, team["id"], "julia")
+        _step(team, run_id, agent_id, conversation_id)
+        assert {user for user, *_ in sent["events"]} == {"ann", "olga"}
+
+    def test_a_starter_still_in_the_team_is_told(self, pg_conn, team, sent):
+        run_id, agent_id, _ = _team_run(pg_conn, team)
+        request = _step(team, run_id, agent_id, None)
+        sent["notes"].clear()
+        notices.announce_expired({**request, "status": "expired"})
+        assert [n["user_id"] for n in sent["notes"]] == ["julia"]
+
+    def test_nobody_is_told_when_the_team_cannot_be_read(self, pg_conn, team, sent):
+        run_id, agent_id, _ = _team_run(pg_conn, team)
+        request = _step(team, run_id, agent_id, None)
+        sent["events"].clear()
+        sent["notes"].clear()
+        with patch.object(notices.TeamsRepository, "ids_at_least", side_effect=RuntimeError("db down")):
+            notices.announce_expired({**request, "status": "expired"})
+        assert sent["events"] == [] and sent["notes"] == []
