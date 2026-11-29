@@ -541,7 +541,7 @@ class TestNeedsYou:
         # The chat gets the sidebar's waiting mark, as an approval's does.
         assert snap["approval_conversations"] == [conv]
 
-    def test_a_turn_waiting_on_an_approval_and_questions_is_marked_once(self, pg_conn):
+    def test_a_turn_waiting_on_an_approval_and_questions_is_one_row(self, pg_conn):
         conv = _chat(pg_conn, "Carrier onboarding")
         PendingToolStateRepository(pg_conn).save_state(
             conv, "u1",
@@ -552,8 +552,21 @@ class TestNeedsYou:
             ],
         )
         snap = activity_now.build_now(pg_conn, "u1")
-        assert sorted(item["kind"] for item in snap["needs_you"]) == ["approval", "question"]
+        # One turn, one row: the approval, which names the tool waiting.
+        [item] = snap["needs_you"]
+        assert item["kind"] == "approval"
+        assert item["id"] == f"approval:{conv}"
+        assert item["tools"] == ["send_email"]
         assert snap["approval_conversations"] == [conv]
+
+    def test_turns_in_different_chats_keep_a_row_each(self, pg_conn):
+        approval, question = _chat(pg_conn, "Renewal"), _chat(pg_conn, "Onboarding")
+        self._pending(pg_conn, approval)
+        self._pending(pg_conn, question, pause_type="awaiting_answer")
+        snap = activity_now.build_now(pg_conn, "u1")
+        assert sorted((item["kind"], item["conversation_id"]) for item in snap["needs_you"]) == sorted(
+            [("approval", approval), ("question", question)]
+        )
 
     def test_an_expired_question_pause_is_not_listed(self, pg_conn):
         conv = _chat(pg_conn)

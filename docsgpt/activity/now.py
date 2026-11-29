@@ -561,7 +561,8 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
 
     An ``approval`` waits for the user to approve a tool call and lists the
     ``tools`` waiting; a ``question`` waits for answers to the assistant's
-    questions and has no ``tools``. A turn paused on both is listed under each.
+    questions and has no ``tools``. A turn paused on both is in each list;
+    ``build_now`` keeps only its approval.
 
     Args:
         conn: A read-only connection.
@@ -861,7 +862,12 @@ def build_now(
     running += _running_ingests(conn, owner, markers)
 
     approvals = _paused_turns(conn, user_id, "approval", team_id)
-    questions = _paused_turns(conn, user_id, "question", team_id)
+    # One row per turn: a turn paused on an approval and questions shows as its approval.
+    approval_chats = {item["conversation_id"] for item in approvals}
+    questions = [
+        item for item in _paused_turns(conn, user_id, "question", team_id)
+        if item["conversation_id"] not in approval_chats
+    ]
     needs_you = approvals + questions + _autopaused_schedules(conn, user_id, team_id)
     up_next = _up_next(conn, user_id, current, team_id)
     # Knowledge syncs join the schedules: one batch per frequency due today.
@@ -877,8 +883,8 @@ def build_now(
         "needs_you": needs_you,
         "up_next": up_next,
         # The sidebar's "waiting for you" mark: a turn paused on an approval
-        # or on clarifying questions both wait for the user. A turn paused on
-        # both is listed under each, but its chat is marked once.
+        # or on clarifying questions both wait for the user. One turn, one row
+        # and one mark.
         "approval_conversations": list(dict.fromkeys(item["conversation_id"] for item in approvals + questions)),
         "failed_conversations": _failed_conversations(conn, user_id, team_id),
         "stats": {
