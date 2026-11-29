@@ -29,6 +29,7 @@ import {
   selectSendableAttachmentIds,
 } from '../upload/uploadSlice';
 import { wakeFromMetadata } from '../backgroundJobs/kinds';
+import { readChatRequest } from '../personRequests/chatRequest';
 import { newIdempotencyKey } from '../utils/idempotency';
 import {
   captureWorkspace,
@@ -146,6 +147,9 @@ export function mapServerQueryToClient(raw: any): Query {
   if (raw?.compression_summary) query.compressionSummary = true;
   const wake = wakeFromMetadata(metadata);
   if (wake) query.wake = wake;
+  // The request the turn stopped at (an Ask a Person step): its card.
+  const personRequest = readChatRequest(metadata.person_request);
+  if (personRequest) query.personRequest = personRequest;
   const jobArtifacts = readJobArtifacts(metadata.job_artifacts);
   if (jobArtifacts) query.job_artifacts = jobArtifacts;
 
@@ -574,6 +578,13 @@ async function answerQuestion(
               dispatch(
                 conversationSlice.actions.setStatus('awaiting_tool_actions'),
               );
+            } else if (data.type === 'person_request') {
+              dispatch(
+                conversationSlice.actions.setPersonRequest({
+                  index: targetIndex,
+                  request: data.request,
+                }),
+              );
             } else if (data.type === 'notice') {
               dispatch(
                 conversationSlice.actions.raiseNotice({
@@ -737,6 +748,15 @@ async function answerQuestion(
                 conversationSlice.actions.updateWorkflowLoopItem({
                   index: targetIndex,
                   item: data,
+                }),
+              );
+            } else if (data.type === 'person_request') {
+              // The run stopped at an Ask a Person step; the turn ends next
+              // (`end`), and its card shows who is asked.
+              dispatch(
+                conversationSlice.actions.setPersonRequest({
+                  index: targetIndex,
+                  request: data.request,
                 }),
               );
             } else if (data.type === 'research_plan') {
@@ -1509,6 +1529,7 @@ export const conversationSlice = createSlice({
       // A new run answers it; the old run's files are not this answer's.
       delete state.queries[index].workflow_run_id;
       delete state.queries[index].workflow;
+      delete state.queries[index].personRequest;
       // Drop stale WAL refs; the next stream's message_id event repopulates.
       delete state.queries[index].messageId;
       delete state.queries[index].messageStatus;
@@ -1669,6 +1690,18 @@ export const conversationSlice = createSlice({
       if (!query || !step?.node_id) return;
       if (!query.workflow) query.workflow = { steps: [] };
       applyWorkflowStep(query.workflow, step, at, query.response);
+    },
+    // The request a workflow run stopped at: the turn ends at it and the
+    // chat shows its card (the stream's ``person_request`` event).
+    setPersonRequest(
+      state,
+      action: PayloadAction<{ index: number; request: unknown }>,
+    ) {
+      const { index, request } = action.payload;
+      const query = state.queries[index];
+      const view = readChatRequest(request);
+      if (!query || !view) return;
+      query.personRequest = view;
     },
     // One item of a loop ended; the loop's step counts it.
     updateWorkflowLoopItem(
@@ -1840,6 +1873,12 @@ export const conversationSlice = createSlice({
         query.thought,
       );
       if (tailSegments) query.segments = tailSegments;
+      // A turn followed by polling (another tab's, or the rest of a run
+      // after its request was answered) that stopped at an Ask a Person step.
+      const personRequest = readChatRequest(tail?.person_request);
+      if (personRequest) query.personRequest = personRequest;
+      if (typeof tail?.workflow_run_id === 'string' && !query.workflow_run_id)
+        query.workflow_run_id = tail.workflow_run_id;
       if (status === 'complete') {
         delete query.error;
         delete query.errorCode;
@@ -1990,6 +2029,7 @@ export const {
   setWorkflowRunId,
   updateWorkflowStep,
   updateWorkflowLoopItem,
+  setPersonRequest,
   updateResearchPlan,
   updateResearchProgress,
   setConversation,
@@ -2190,19 +2230,18 @@ conversationListenerMiddleware.startListening({
     if (!conversationId) return;
     if (envelope.type === 'message.started') {
       // An answer this tab is not streaming started in the chat it shows: a
-      // continuation after a background job, or a turn from another tab.
-      // Loading the chat picks its in-flight message up and tails it, so it
-      // streams here and can be stopped. Never mid-stream (see above).
-      const state = listenerApi.getState() as RootState;
+      // continuation after a background job, the rest of a workflow run once
+      // its request was answered, or a turn from another tab. Loading the
+      // chat picks its in-flight message up and tails it, so it streams here
+      // and can be stopped. Never mid-stream (see above): one that starts
+      // while this tab streams its own answer is picked up once that ends.
       const messageId = String(payload.message_id ?? '');
-      if (
-        messageId &&
+      const shownHere = (state: RootState) =>
         state.conversation.conversationId === conversationId &&
-        state.conversation.status !== 'loading' &&
         !state.conversation.queries.some(
           (query) => query.messageId === messageId,
-        )
-      ) {
+        );
+      const load = () =>
         listenerApi.dispatch(
           loadConversation({
             id: conversationId,
@@ -2210,12 +2249,23 @@ conversationListenerMiddleware.startListening({
             unlessStreaming: true,
           }),
         );
-      }
+      const state = listenerApi.getState() as RootState;
+      const streaming = state.conversation.status === 'loading';
+      if (messageId && shownHere(state) && !streaming) load();
       await listNewConversation(
         conversationId,
         listenerApi.getState,
         listenerApi.dispatch,
       );
+      if (messageId && shownHere(state) && streaming) {
+        const ended = await listenerApi.condition(
+          (_, current) =>
+            (current as RootState).conversation.status !== 'loading',
+          CONTINUATION_REFRESH_WAIT_MS,
+        );
+        // This tab's own answer carries the id by now; another's does not.
+        if (ended && shownHere(listenerApi.getState() as RootState)) load();
+      }
     } else if (envelope.type === 'message.finished') {
       // An answer that ended while the user was elsewhere is marked unread
       // on the server; refresh the list for its mark. The chat this tab
