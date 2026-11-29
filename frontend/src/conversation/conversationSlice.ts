@@ -1955,6 +1955,26 @@ export const conversationSlice = createSlice({
       .addCase(switchWorkspace, (state) => {
         conversationSlice.caseReducers.resetConversation(state);
       })
+      // A run started here ended at its Ask a Person step without going on
+      // (its payer, a broken resume, or the request's own end): the server
+      // sends the card as it stored it, with why the run stopped, so the
+      // open chat shows it without a reload.
+      .addCase(sseEventReceived, (state, action) => {
+        if (action.payload.type !== 'conversation.request_ended') return;
+        const payload = (action.payload.payload || {}) as Record<
+          string,
+          unknown
+        >;
+        if (payload.conversation_id !== state.conversationId) return;
+        const view = readChatRequest(payload.person_request);
+        const query = state.queries.find(
+          (q) => q.messageId && q.messageId === payload.message_id,
+        );
+        if (!view || !query?.personRequest) return;
+        if (query.personRequest.id && query.personRequest.id !== view.id)
+          return;
+        query.personRequest = view;
+      })
       .addCase(fetchAnswer.pending, (state) => {
         state.status = 'loading';
         // Sending a new message moves past a turn still waiting on an

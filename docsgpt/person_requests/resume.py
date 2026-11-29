@@ -44,6 +44,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from docsgpt.agents.workflows.schemas import NO_ANSWER_HANDLE
+from docsgpt.events.publisher import publish_user_event
 from docsgpt.notifications.notify import notify_user
 from docsgpt.person_requests.chat import settled_record
 from docsgpt.person_requests.notices import person_labels, request_url
@@ -85,6 +86,10 @@ _ACTIVE_HEARTBEAT_SECONDS = 120
 
 #: The notification kind a run that stopped for its payer tells the starter with.
 STOPPED_KIND = "workflow_stopped"
+
+#: The event that brings an open chat the card of a run that ended at its step: the notification above is not
+#: sent while the starter watches the chat, and a ``request.*`` event carries no ``run_ended``.
+REQUEST_ENDED_EVENT = "conversation.request_ended"
 
 
 def _skipped(reason: str, **extra: Any) -> dict:
@@ -237,9 +242,20 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
     conversation_id = checkpoint.get("conversation_id")
     try:
         if trigger == "app" and checkpoint.get("message_id"):
-            _record_on_message(
+            card = _record_on_message(
                 checkpoint["message_id"], request, {"run_ended": {"failed_reason": reason, "error": sentence}}
             )
+            if card is not None and conversation_id and starter and not is_principal_id(starter):
+                publish_user_event(
+                    starter,
+                    REQUEST_ENDED_EVENT,
+                    {
+                        "conversation_id": str(conversation_id),
+                        "message_id": str(checkpoint["message_id"]),
+                        "person_request": card,
+                    },
+                    scope={"kind": "conversation", "id": str(conversation_id)},
+                )
         if reason in (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED) and starter and not is_principal_id(starter):
             # Expiry and cancel are told by the request's own events; these only by this.
             notify_user(
@@ -466,10 +482,14 @@ def _append_message(conversation: dict, message_id: str, request: dict, outcome:
         )
 
 
-def _record_on_message(message_id: str, request: dict, extra: dict) -> None:
-    """Write the settled request into the chat message that showed its card; never raises."""
+def _record_on_message(message_id: str, request: dict, extra: dict) -> Optional[dict]:
+    """Write the settled request into the chat message that showed its card; never raises.
+
+    Returns:
+        The card as stored, or None when the message, or its card of this request, isn't there.
+    """
     if not looks_like_uuid(str(message_id)):
-        return
+        return None
     from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 
     try:
@@ -479,18 +499,20 @@ def _record_on_message(message_id: str, request: dict, extra: dict) -> None:
                 {"id": str(message_id)},
             ).fetchone()
             if row is None:
-                return
+                return None
             stored = (row[0] or {}).get("person_request")
             card = dict(stored) if isinstance(stored, dict) else {"id": str(request["id"])}
             if card.get("id") != str(request["id"]):
-                return
+                return None
             card.update(settled_record(request))
             card.update(extra)
             # An open chat learns of the answer from ``request.answered`` (the answer side sends it to the
             # starter); this is what a reload reads.
             ConversationsRepository(conn).update_message_by_id(str(message_id), {"metadata": {"person_request": card}})
+            return card
     except Exception:
         logger.exception("Recording request %s on message %s failed", request.get("id"), message_id)
+        return None
 
 
 # ---------------------------------------------------------------------------

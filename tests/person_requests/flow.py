@@ -124,6 +124,7 @@ def routed(conn, sent: Optional[dict] = None):
         stack.enter_context(patch("docsgpt.agents.workflow_agent.publish_user_event", _event))
         if importlib.util.find_spec("docsgpt.person_requests.resume") is not None:
             stack.enter_context(patch("docsgpt.person_requests.resume.notify_user", _note))
+            stack.enter_context(patch("docsgpt.person_requests.resume.publish_user_event", _event))
         yield sent
 
 

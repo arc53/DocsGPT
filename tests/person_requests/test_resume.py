@@ -359,6 +359,32 @@ class TestChat:
         assert card["continued_in"] == turn.message_id
         assert any(n["kind"] == "continuation" and n["user_id"] == OWNER for n in sent["notes"])
 
+    def test_an_open_chat_gets_the_card_of_a_run_that_ended_at_its_step(self, pg_conn, headless):
+        # The starter watches the chat, so ``workflow_stopped`` sends nothing there: an event brings the card.
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        self._store_card(pg_conn, chat, run_id)
+        pg_conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = checkpoint || CAST(:v AS jsonb) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"v": __import__("json").dumps({"payer": OWNER}), "id": run_id},
+        )
+        _approve(pg_conn, request)
+        sent: dict = {}
+        with patch("docsgpt.quotas.service.QuotaService.check", return_value=object()):
+            assert _resume(pg_conn, run_id, request, sent)["ended"] == "payer_out_of_allowance"
+
+        (event,) = [e for e in sent["events"] if e[1] == resume.REQUEST_ENDED_EVENT]
+        user, _, payload = event
+        assert user == OWNER
+        assert payload["conversation_id"] == chat["conversation_id"]
+        assert payload["message_id"] == chat["message_id"]
+        card = payload["person_request"]
+        assert card["id"] == str(request["id"])
+        assert card["status"] == "answered"
+        assert card["run_ended"]["failed_reason"] == "payer_out_of_allowance"
+
     def test_without_a_live_row_the_rest_is_appended(self, pg_conn, headless):
         chat = self._chat(pg_conn)
         run_id, request = _pause(pg_conn, chat=chat)

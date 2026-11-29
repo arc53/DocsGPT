@@ -19,6 +19,7 @@ vi.mock('../preferences/preferenceApi', () => ({
 
 import { configureStore } from '@reduxjs/toolkit';
 
+import { sseEventReceived } from '../notifications/notificationsSlice';
 import uploadReducer from '../upload/uploadSlice';
 import { handleFetchAnswerSteaming } from './conversationHandlers';
 import reducer, {
@@ -164,6 +165,48 @@ describe('a workflow run that stops to ask a person', () => {
       answers: CARD.answers,
       asked: CARD.asked,
       workspace: CARD.workspace,
+    });
+  });
+
+  it('shows why the run stopped once the server says it ended at the step', async () => {
+    pausedRun();
+    const store = makeStore();
+    store.dispatch(addQuery({ prompt: 'Refund INV-20418' }));
+    await store.dispatch(fetchAnswer({ question: 'Refund INV-20418' }));
+    const ended = (conversationId: string, requestId = 'req-1') =>
+      sseEventReceived({
+        id: 'e-1',
+        type: 'conversation.request_ended',
+        payload: {
+          conversation_id: conversationId,
+          message_id: 'm-1',
+          person_request: {
+            ...CARD,
+            id: requestId,
+            status: 'answered',
+            answer: { id: 'approve', label: 'Approve' },
+            run_ended: {
+              failed_reason: 'payer_out_of_allowance',
+              error: 'Out of allowance.',
+            },
+          },
+        },
+      } as never);
+
+    // Another chat's, or another request's, leaves this one alone.
+    store.dispatch(ended('c-2'));
+    store.dispatch(ended('c-1', 'req-9'));
+    expect(
+      store.getState().conversation.queries[0].personRequest,
+    ).toMatchObject({ status: 'open' });
+
+    store.dispatch(ended('c-1'));
+    expect(
+      store.getState().conversation.queries[0].personRequest,
+    ).toMatchObject({
+      id: 'req-1',
+      status: 'answered',
+      run_ended: { failed_reason: 'payer_out_of_allowance' },
     });
   });
 

@@ -68,6 +68,9 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   'schedule.run.started',
   'activity.updated',
   'workflow.run.step',
+  // A run started from a chat ended at its Ask a Person step without going
+  // on (person_requests/resume.py); consumed by conversationSlice.
+  'conversation.request_ended',
   // A run asked people for an answer, and it was answered, expired or was
   // cancelled (docsgpt/person_requests/notices.py); consumed by activitySlice
   // (Now, History), an open request's panel (usePersonRequest) and
