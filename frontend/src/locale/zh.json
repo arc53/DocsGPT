@@ -5950,7 +5950,8 @@
       "teamMeta_one": "{{count}} 人 · {{role}}",
       "teamMeta_other": "{{count}} 人 · {{role}}",
       "teamRole": "团队 · {{role}}",
-      "teams": "团队"
+      "teams": "团队",
+      "waitingElsewhere": "其他工作区中有事项等待你处理"
     },
     "team": {
       "navEntry": "团队"

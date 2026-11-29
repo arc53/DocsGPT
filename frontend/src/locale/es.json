@@ -6223,7 +6223,8 @@
       "teamMeta_one": "{{count}} persona · {{role}}",
       "teamMeta_other": "{{count}} personas · {{role}}",
       "teamRole": "Equipo · {{role}}",
-      "teams": "Equipos"
+      "teams": "Equipos",
+      "waitingElsewhere": "Algo te está esperando en otro espacio de trabajo"
     },
     "team": {
       "navEntry": "Equipo"

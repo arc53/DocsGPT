@@ -6012,7 +6012,8 @@
       "teamMeta_one": "{{count}} person · {{role}}",
       "teamMeta_other": "{{count}} people · {{role}}",
       "teamRole": "Team · {{role}}",
-      "teams": "Teams"
+      "teams": "Teams",
+      "waitingElsewhere": "Something is waiting for you in another workspace"
     },
     "team": {
       "navEntry": "Team"

@@ -6455,7 +6455,8 @@
       "teamMeta_one": "{{count}} человек · {{role}}",
       "teamMeta_other": "{{count}} человека · {{role}}",
       "teamRole": "Команда · {{role}}",
-      "teams": "Команды"
+      "teams": "Команды",
+      "waitingElsewhere": "В другом рабочем пространстве что-то ждёт вашего действия"
     },
     "team": {
       "navEntry": "Команда"

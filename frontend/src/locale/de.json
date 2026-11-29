@@ -5991,7 +5991,8 @@
       "teamMeta_one": "{{count}} Person · {{role}}",
       "teamMeta_other": "{{count}} Personen · {{role}}",
       "teamRole": "Team · {{role}}",
-      "teams": "Teams"
+      "teams": "Teams",
+      "waitingElsewhere": "In einem anderen Arbeitsbereich wartet etwas auf dich"
     },
     "team": {
       "navEntry": "Team"

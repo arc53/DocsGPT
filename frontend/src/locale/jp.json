@@ -5952,7 +5952,8 @@
       "teamMeta_one": "{{count}}人 · {{role}}",
       "teamMeta_other": "{{count}}人 · {{role}}",
       "teamRole": "チーム · {{role}}",
-      "teams": "チーム"
+      "teams": "チーム",
+      "waitingElsewhere": "別のワークスペースであなたの対応を待っている項目があります"
     },
     "team": {
       "navEntry": "チーム"
