@@ -67,7 +67,9 @@ RESUME_FAILED = "resume_failed"
 TIMED_OUT = "timeout"
 _SENTENCE = {
     "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
-    "payer_out_of_allowance": "The run's payer is out of allowance, so the run stopped after the answer.",
+    "payer_out_of_allowance": (
+        "The person who pays for this run is out of allowance, so the run stopped after the answer."
+    ),
     RESUME_FAILED: "The run could not go on after the answer.",
     TIMED_OUT: "The run went on after the answer but ran out of time.",
 }

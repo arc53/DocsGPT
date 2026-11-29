@@ -84,7 +84,9 @@ END_SENTENCES = {
     REQUEST_EXPIRED: "Nobody answered in time, so the run stopped at this step.",
     REQUEST_CANCELLED: "The request was cancelled, so the run stopped at this step.",
     PAYER_LEFT: "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
-    PAYER_OUT_OF_ALLOWANCE: "The run's payer is out of allowance, so the run stopped after the answer.",
+    PAYER_OUT_OF_ALLOWANCE: (
+        "The person who pays for this run is out of allowance, so the run stopped after the answer."
+    ),
     RESUME_FAILED: "The run could not go on after the answer.",
     REQUEST_MISSING: "The run stopped to ask a person, but the request could not be made, so the run ended here.",
     TIMED_OUT: "The run went on after the answer but ran out of time.",
