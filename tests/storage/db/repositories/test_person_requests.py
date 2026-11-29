@@ -270,3 +270,46 @@ class TestOpenToolCount:
         assert repo.count_open_tool_for_agent(agent_id, limit=2) == 2
         assert repo.count_open_tool_for_agent(other, limit=10) == 1
         assert repo.count_open_tool_for_agent("not-a-uuid", limit=10) == 0
+
+
+class TestSettledBehindWaiting:
+    """The reconcile's read: a tool request finds its paused run by the pause's primary key."""
+
+    def _pause(self, conn) -> str:
+        return str(
+            conn.execute(
+                text(
+                    "INSERT INTO agent_run_pauses (current_call_id, trigger, state) "
+                    "VALUES ('call-1', 'schedule', '{}') RETURNING id"
+                )
+            ).scalar()
+        )
+
+    def _settled_tool_request(self, repo, pause_id: str) -> dict:
+        row = _create(repo, details={"pause_id": pause_id, "call_id": "call-1"})
+        repo.cancel(str(row["id"]), None, now=NOW + timedelta(minutes=1))
+        return row
+
+    def _find(self, repo) -> list:
+        return repo.settled_behind_waiting(before=NOW + timedelta(hours=1), after=NOW - timedelta(days=1))
+
+    def test_a_settled_tool_request_finds_its_waiting_pause(self, pg_conn, repo):
+        row = self._settled_tool_request(repo, self._pause(pg_conn))
+        assert [r["id"] for r in self._find(repo)] == [row["id"]]
+
+    def test_a_malformed_pause_id_finds_nothing_and_raises_nothing(self, pg_conn, repo):
+        self._pause(pg_conn)
+        self._settled_tool_request(repo, "not-a-uuid")
+        assert self._find(repo) == []
+
+    def test_the_pause_is_matched_on_its_key_not_on_its_key_as_text(self, pg_conn, repo):
+        # ``p.id::text = …`` casts every pause's key, so the primary key can't serve the lookup.
+        self._settled_tool_request(repo, self._pause(pg_conn))
+        plan = "\n".join(
+            r[0]
+            for r in pg_conn.execute(
+                text(f"EXPLAIN VERBOSE {repo.SETTLED_BEHIND_WAITING_SQL}"),
+                {"before": NOW + timedelta(hours=1), "after": NOW - timedelta(days=1), "limit": 50},
+            )
+        )
+        assert "(p.id)::text" not in plan

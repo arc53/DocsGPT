@@ -116,6 +116,35 @@ class Claim:
 class PersonRequestsRepository:
     """Reads and writes of ``person_requests``."""
 
+    #: :meth:`settled_behind_waiting`'s query. A tool request's ``details.pause_id`` is cast to the pause's key
+    #: (a malformed value matches nothing), so the pause is found by its primary key.
+    SETTLED_BEHIND_WAITING_SQL = """
+        SELECT pr.* FROM person_requests pr
+        WHERE pr.status <> 'open' AND pr.closed_at < :before AND pr.closed_at > :after
+          AND (
+            (pr.kind = 'step' AND EXISTS (
+                SELECT 1 FROM workflow_runs r
+                WHERE r.id = pr.workflow_run_id AND r.status = 'waiting'
+                  AND r.checkpoint ->> 'node_id' = pr.node_id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM person_requests later
+                      WHERE later.workflow_run_id = pr.workflow_run_id AND later.created_at > pr.created_at
+                  )
+            ))
+            OR (pr.kind = 'tool' AND EXISTS (
+                SELECT 1 FROM agent_run_pauses p
+                WHERE p.id = CASE
+                        WHEN pr.details ->> 'pause_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        THEN CAST(pr.details ->> 'pause_id' AS uuid)
+                    END
+                  AND p.status = 'waiting'
+                  AND p.current_call_id = pr.details ->> 'call_id'
+            ))
+          )
+        ORDER BY pr.closed_at ASC, pr.id ASC
+        LIMIT :limit
+    """
+
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
@@ -487,30 +516,7 @@ class PersonRequestsRepository:
             The request rows, oldest settled first.
         """
         rows = self._conn.execute(
-            text(
-                """
-                SELECT pr.* FROM person_requests pr
-                WHERE pr.status <> 'open' AND pr.closed_at < :before AND pr.closed_at > :after
-                  AND (
-                    (pr.kind = 'step' AND EXISTS (
-                        SELECT 1 FROM workflow_runs r
-                        WHERE r.id = pr.workflow_run_id AND r.status = 'waiting'
-                          AND r.checkpoint ->> 'node_id' = pr.node_id
-                          AND NOT EXISTS (
-                              SELECT 1 FROM person_requests later
-                              WHERE later.workflow_run_id = pr.workflow_run_id AND later.created_at > pr.created_at
-                          )
-                    ))
-                    OR (pr.kind = 'tool' AND EXISTS (
-                        SELECT 1 FROM agent_run_pauses p
-                        WHERE p.id::text = pr.details ->> 'pause_id' AND p.status = 'waiting'
-                          AND p.current_call_id = pr.details ->> 'call_id'
-                    ))
-                  )
-                ORDER BY pr.closed_at ASC, pr.id ASC
-                LIMIT :limit
-                """
-            ),
+            text(self.SETTLED_BEHIND_WAITING_SQL),
             {"before": before, "after": after, "limit": _limit(limit)},
         ).fetchall()
         return [row_to_dict(r) for r in rows]
