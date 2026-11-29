@@ -19,6 +19,11 @@ named people still in the team. In Personal the owner is always asked.
 Only an agent whose turn can stop and carry on later asks (classic and
 agentic). A research agent's steps and a workflow's agent steps keep
 denying (see ``ASKING_AGENT_TYPES``).
+
+At most :data:`OPEN_TOOL_REQUESTS_CAP` of an agent's ``tool`` requests wait at
+once: a published widget key is public, and each request notifies everyone it
+asks. Past the cap a gated call is refused as with ``deny``, with
+:data:`TOO_MANY_WAITING` as its reason (:func:`tool_requests_full`).
 """
 
 from __future__ import annotations
@@ -38,6 +43,15 @@ SETTING_KEY = "unattended_approvals"
 #: Agent types whose turn can pause at a tool call and carry on from a saved state (``BaseAgent.gen_continuation``).
 #: An unset type is classic.
 ASKING_AGENT_TYPES = frozenset({"classic", "agentic"})
+
+#: The most ``tool`` requests of one agent open at a time; the docs' agent page says so too.
+OPEN_TOOL_REQUESTS_CAP = 10
+
+#: What the caller and the model read for a gated call refused at the cap.
+TOO_MANY_WAITING = (
+    "This action needs someone to approve it, and too many of this agent's approval requests are already "
+    "waiting in Activity, so it was not run. It can be asked about again once some of them are answered."
+)
 
 
 def _agent_type(agent: Mapping[str, Any]) -> str:
@@ -59,6 +73,37 @@ def asking_setting(agent: Optional[Mapping[str, Any]]) -> Optional[UnattendedApp
     if setting is None or setting.mode != "ask":
         return None
     return setting
+
+
+def tool_requests_full(agent_id: Optional[str]) -> bool:
+    """Whether the agent already has :data:`OPEN_TOOL_REQUESTS_CAP` ``tool`` requests open.
+
+    A count that cannot be read reads as full: the call is refused rather
+    than ask without a bound. No agent has nothing to count.
+
+    Args:
+        agent_id: The agent the run belongs to.
+
+    Returns:
+        True when a gated call must be refused instead of asked about.
+    """
+    if not agent_id:
+        return False
+    from docsgpt.core.run_budget import is_budget_exhausted
+    from docsgpt.storage.db import session
+    from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+
+    try:
+        with session.db_readonly() as conn:
+            waiting = PersonRequestsRepository(conn).count_open_tool_for_agent(
+                str(agent_id), limit=OPEN_TOOL_REQUESTS_CAP
+            )
+    except Exception as exc:
+        if is_budget_exhausted(exc):
+            raise
+        logger.exception("counting the open tool requests of agent %s failed", agent_id)
+        return True
+    return waiting >= OPEN_TOOL_REQUESTS_CAP
 
 
 def forget_named_people(config: Any) -> Any:

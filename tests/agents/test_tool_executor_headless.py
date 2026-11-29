@@ -285,3 +285,53 @@ class TestAskingForApproval:
         assert refused["pause_type"] == "headless_denied"
         ex.asks_for_approval = True
         assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM")["pause_type"] == "awaiting_approval"
+
+
+class TestAskingAtTheCap:
+    """Past the cap of an agent's open tool requests a gated call is refused as with the setting off."""
+
+    AGENT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def _asking(self, ex):
+        ex.asks_for_approval = True
+        ex.agent_id = self.AGENT
+        return ex
+
+    def test_a_headless_call_is_refused_with_a_reason_the_caller_reads(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        counted = []
+        monkeypatch.setattr(ua, "tool_requests_full", lambda agent_id: counted.append(agent_id) or True)
+        ex = self._asking(_executor(headless=True, allowlist=[]))
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "headless_denied"
+        assert result["error_type"] == "tool_not_allowed"
+        assert result["deny_reason"] == ua.TOO_MANY_WAITING
+        assert counted == [self.AGENT]
+
+    def test_a_team_key_call_is_refused_with_a_reason_the_caller_reads(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        monkeypatch.setattr(ua, "tool_requests_full", lambda agent_id: True)
+        ex = self._asking(_executor(headless=False))
+        ex.user = "__team__5b0e0000-0000-0000-0000-000000000000"
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "headless_denied"
+        assert result["deny_reason"] == ua.TOO_MANY_WAITING
+
+    def test_under_the_cap_the_call_still_waits(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        monkeypatch.setattr(ua, "tool_requests_full", lambda agent_id: False)
+        ex = self._asking(_executor(headless=True, allowlist=[]))
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM")["pause_type"] == "awaiting_approval"
+
+    def test_a_ticked_tool_is_never_counted(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        def _never(agent_id):
+            raise AssertionError("counted")
+
+        monkeypatch.setattr(ua, "tool_requests_full", _never)
+        ex = self._asking(_executor(headless=True, allowlist=["tool-a"]))
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM") is None

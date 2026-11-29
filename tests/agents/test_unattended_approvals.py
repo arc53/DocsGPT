@@ -121,3 +121,49 @@ class TestScopeErrors:
         _tid, owner = _team(pg_conn)
         named = {"unattended_approvals": {"mode": "ask", "ask": {"mode": "people", "people": ["lena", "gone"]}}}
         assert scope_errors(named, owner, pg_conn, stored=named) == []
+
+
+class TestOpenToolRequestsCap:
+    """A key or unattended run asks in Activity only while fewer than the cap of the agent's requests wait."""
+
+    def _agent(self, conn) -> str:
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        return str(AgentsRepository(conn).create("alice", "A", "published")["id"])
+
+    def _ask(self, conn, agent_id: str) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+
+        PersonRequestsRepository(conn).create(
+            kind="tool", team_id=None, owner_id="alice", title="Approve", asked_user_ids=["alice"],
+            deadline=datetime.now(timezone.utc) + timedelta(days=1), agent_id=agent_id, trigger="schedule",
+        )
+
+    def test_full_at_the_cap(self, pg_conn, monkeypatch):
+        from contextlib import nullcontext
+
+        from docsgpt.agents import unattended_approvals as ua
+
+        monkeypatch.setattr("docsgpt.storage.db.session.db_readonly", lambda: nullcontext(pg_conn))
+        agent_id = self._agent(pg_conn)
+        for _ in range(ua.OPEN_TOOL_REQUESTS_CAP - 1):
+            self._ask(pg_conn, agent_id)
+        assert ua.tool_requests_full(agent_id) is False
+        self._ask(pg_conn, agent_id)
+        assert ua.tool_requests_full(agent_id) is True
+
+    def test_a_failed_count_reads_as_full(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        def _broken():
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr("docsgpt.storage.db.session.db_readonly", _broken)
+        assert ua.tool_requests_full("11111111-1111-1111-1111-111111111111") is True
+
+    def test_no_agent_has_nothing_to_count(self):
+        from docsgpt.agents.unattended_approvals import tool_requests_full
+
+        assert tool_requests_full(None) is False

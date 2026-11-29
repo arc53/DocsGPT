@@ -246,3 +246,27 @@ class TestLookups:
         assert [r["id"] for r in repo.list_for_conversation(conversation_id)] == [old["id"], current["id"]]
         assert repo.list_for_conversation(conversation_id, open_only=True)[0]["id"] == current["id"]
         assert repo.open_for_run("00000000-0000-0000-0000-000000000000") is None
+
+
+class TestOpenToolCount:
+    def test_counts_an_agents_open_tool_requests_up_to_a_limit(self, pg_conn, repo):
+        agent_id = str(
+            pg_conn.execute(
+                text("INSERT INTO agents (user_id, name, status) VALUES ('alice', 'A', 'published') RETURNING id")
+            ).scalar()
+        )
+        other = str(
+            pg_conn.execute(
+                text("INSERT INTO agents (user_id, name, status) VALUES ('alice', 'B', 'published') RETURNING id")
+            ).scalar()
+        )
+        for _ in range(3):
+            _create(repo, agent_id=agent_id)
+        _create(repo, agent_id=other)
+        answered = _create(repo, agent_id=agent_id)
+        repo.claim_answer(answered["id"], "alice", answer="approve", now=NOW)
+
+        assert repo.count_open_tool_for_agent(agent_id, limit=10) == 3
+        assert repo.count_open_tool_for_agent(agent_id, limit=2) == 2
+        assert repo.count_open_tool_for_agent(other, limit=10) == 1
+        assert repo.count_open_tool_for_agent("not-a-uuid", limit=10) == 0

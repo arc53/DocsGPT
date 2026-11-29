@@ -248,6 +248,33 @@ class PersonRequestsRepository:
         ).fetchall()
         return {(str(team) if team else None): int(count) for team, count in rows}
 
+    def count_open_tool_for_agent(self, agent_id: str, *, limit: int) -> int:
+        """How many ``tool`` requests of an agent are open, counted up to ``limit`` (the cap on asking).
+
+        One query on ``person_requests_agent_idx``; the count stops at
+        ``limit``, so an agent with many waiting costs no more than one at the cap.
+
+        Args:
+            agent_id: The agent; a malformed id counts none.
+            limit: The most to count.
+
+        Returns:
+            The count, at most ``limit``.
+        """
+        if not looks_like_uuid(agent_id):
+            return 0
+        return int(
+            self._conn.execute(
+                text(
+                    "SELECT count(*) FROM (SELECT 1 FROM person_requests "
+                    "WHERE agent_id = CAST(:agent_id AS uuid) AND status = 'open' AND kind = 'tool' "
+                    "LIMIT :limit) AS waiting"
+                ),
+                {"agent_id": str(agent_id), "limit": max(int(limit), 0)},
+            ).scalar()
+            or 0
+        )
+
     def list_open_started_by(
         self, starter_id: str, team_id: Optional[str], *, limit: int = _DEFAULT_LIMIT
     ) -> list[dict]:

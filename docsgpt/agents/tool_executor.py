@@ -17,7 +17,7 @@ from docsgpt.agents.default_tools import (
     synthesized_default_tools,
 )
 from docsgpt import tracing
-from docsgpt.agents import mcp_apps
+from docsgpt.agents import mcp_apps, unattended_approvals
 from docsgpt.agents.tool_pins import (
     PARAM_SECTIONS,
     iter_parameters,
@@ -30,6 +30,7 @@ from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.agents.tools.tool_manager import ToolManager
+from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
 from docsgpt.guardrails.types import Stage as GuardrailStage, resolve_tool_result
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
@@ -827,6 +828,8 @@ class ToolExecutor:
         # can save such a pause (``person_requests.tool_pause``); never inherited
         # by a workflow's agent steps.
         self.asks_for_approval = False
+        # Whether the agent's open tool requests reached the cap, read at its turn's first gated call.
+        self._requests_full: Optional[bool] = None
         # Who decided each paused call, by call id, when the calls of one turn
         # were decided by different people (``tool_decisions``); else ``tool_decider``.
         self.tool_deciders: Dict[str, Any] = {}
@@ -1510,6 +1513,12 @@ class ToolExecutor:
             logger.exception("owner name lookup failed")
             return None
 
+    def _tool_requests_full(self) -> bool:
+        """Whether this agent already has as many open tool requests as it may (read once per turn)."""
+        if self._requests_full is None:
+            self._requests_full = unattended_approvals.tool_requests_full(self.agent_id)
+        return self._requests_full
+
     def _team_key_approval_refusal(self) -> Optional[str]:
         """Why a call that needs approval can't wait for one in this run, or None when it can.
 
@@ -1778,7 +1787,8 @@ class ToolExecutor:
                 if tool_row_id in self.tool_allowlist and not denylist_forced:
                     # Pre-authorized for headless execution — fall through.
                     return None
-                if asks:
+                full = asks and self._tool_requests_full()
+                if asks and not full:
                     return self._approval_payload(
                         call, call_id, llm_name, tool_id, tool_data, action_name, action_data, arguments, resolved,
                         None,
@@ -1792,11 +1802,15 @@ class ToolExecutor:
                     "llm_name": llm_name,
                     "arguments": arguments,
                     "pause_type": "headless_denied",
-                    "deny_reason": ("This tool requires approval and is not in the run's tool_allowlist."),
+                    "deny_reason": (
+                        TOO_MANY_WAITING if full else "This tool requires approval and is not in the run's tool_allowlist."
+                    ),
                     "error_type": "tool_not_allowed",
                     "thought_signature": getattr(call, "thought_signature", None),
                 }
             team_key_refusal = self._team_key_approval_refusal()
+            if team_key_refusal is not None and asks and self._tool_requests_full():
+                asks, team_key_refusal = False, TOO_MANY_WAITING
             if team_key_refusal is not None and not asks:
                 return {
                     "call_id": call_id,
