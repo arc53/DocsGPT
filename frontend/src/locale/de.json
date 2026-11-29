@@ -1053,6 +1053,7 @@
           "number": "Zahl",
           "text": "Text"
         },
+        "fieldVariableHint": "Lies es als <code>{{example}}</code>.",
         "ifNobody": "Wenn niemand antwortet",
         "intro": "Der Lauf hält hier an, bis jemand antwortet oder die Wartezeit abläuft.",
         "message": "Nachricht",
@@ -1328,14 +1329,19 @@
         "agentSchema": "JSON-Schema von Agent „{{name}}“: {{error}}",
         "agentStructuredOutput": "Das für Agent „{{name}}“ ausgewählte Modell unterstützt keine strukturierte Ausgabe",
         "askPerson": {
-          "answerHandle": "Schritt „{{name}}“ hat eine Antwort, deren ID „{{handle}}“ fehlt, doppelt oder reserviert ist",
+          "answerConnections": "Antwort „{{answer}}“ von „{{name}}“ hat mehr als eine Verbindung: Behalte eine",
+          "answerHandle": "„{{name}}“ hat eine Antwort, die sich nicht verbinden lässt: Entferne sie und füge sie neu hinzu",
           "answerLabel": "Antwort {{index}} von „{{name}}“ braucht eine Beschriftung",
           "answerNoConnection": "Antwort „{{answer}}“ von „{{name}}“ ist mit keinem nächsten Schritt verbunden",
           "choiceOptions": "Feld „{{field}}“ von „{{name}}“ braucht mindestens eine Auswahlmöglichkeit",
           "fieldKey": "Zwei Felder von „{{name}}“ werden als „{{key}}“ gespeichert",
           "fieldLabel": "Feld {{index}} von „{{name}}“ braucht einen Namen",
+          "fieldVariable": "Feld „{{field}}“ von „{{name}}“ kann nicht als „{{key}}“ gespeichert werden: Die Antwort selbst nutzt diesen Namen, oder er ist kein Variablenname. Benenne das Feld um",
           "inLoop": "Schritt „{{name}}“ (Person fragen) darf nicht in einer Schleife liegen",
+          "message": "„{{name}}“ (Person fragen) braucht eine Nachricht",
+          "noAnswerConnections": "„Keine Antwort“ von „{{name}}“ hat mehr als eine Verbindung: Behalte eine",
           "noAnswers": "Schritt „{{name}}“ braucht mindestens eine Antwort",
+          "noPeople": "„{{name}}“ fragt bestimmte Personen, nennt aber niemanden",
           "reachEnd": "Antwort „{{answer}}“ von „{{name}}“ muss am Ende einen Endknoten erreichen",
           "tooManyAnswers": "Schritt „{{name}}“ kann höchstens {{max}} Antworten haben",
           "unknownBranch": "Schritt „{{name}}“ hat eine Verbindung von „{{handle}}“, das keine seiner Antworten ist"

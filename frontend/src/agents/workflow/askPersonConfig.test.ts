@@ -4,16 +4,18 @@ import { describe, expect, it } from 'vitest';
 
 import {
   askedLabel,
+  askPersonConfigToSave,
   askPersonMeta,
   askPersonProblems,
+  askPersonSavedFieldKeys,
   askPersonWorkspace,
   createDefaultAskPersonConfig,
   fieldKeyFromLabel,
   nextAnswerHandle,
   normalizeAskPersonConfig,
   parseChoiceOptions,
+  renameField,
   waitLabel,
-  withFieldKeys,
 } from './askPersonConfig';
 
 // Keys with their values, so a test can read what was filled in.
@@ -36,7 +38,11 @@ const askNode = (
   position: { x: 0, y: 0 },
   data: {
     title: 'Approve refund',
-    config: { ...createDefaultAskPersonConfig(LABELS), ...config },
+    config: {
+      ...createDefaultAskPersonConfig(LABELS),
+      message: 'Refund {{ agent.amount }}?',
+      ...config,
+    },
   },
   ...extra,
 });
@@ -48,8 +54,8 @@ const edge = (sourceHandle: string, target = 'end'): Edge => ({
   sourceHandle,
 });
 
-const keys = (node: Node, edges: Edge[]) =>
-  askPersonProblems(node, edges).map((problem) => problem.key);
+const keys = (node: Node, edges: Edge[], personal = false) =>
+  askPersonProblems(node, edges, personal).map((problem) => problem.key);
 
 describe('createDefaultAskPersonConfig', () => {
   it('emits the shared shape: Approve / Reject, starter, three days', () => {
@@ -115,6 +121,12 @@ describe('normalizeAskPersonConfig', () => {
     );
   });
 
+  it('asks whoever started the run in Personal, whatever was saved', () => {
+    const saved = { ask: { mode: 'roles', role: 'editor', people: ['u1'] } };
+    expect(normalizeAskPersonConfig(saved, true).ask.mode).toBe('starter');
+    expect(normalizeAskPersonConfig(saved).ask.mode).toBe('roles');
+  });
+
   it('reads an unknown wait or mode as the default', () => {
     const config = normalizeAskPersonConfig({
       wait: '2w',
@@ -122,6 +134,32 @@ describe('normalizeAskPersonConfig', () => {
     });
     expect(config.wait).toBe('3d');
     expect(config.ask).toEqual({ mode: 'starter', role: 'admin', people: [] });
+  });
+});
+
+describe('askPersonConfigToSave', () => {
+  it('saves Personal steps as asking whoever started the run', () => {
+    const config = createDefaultAskPersonConfig(LABELS);
+    const roles = { ...config, ask: { ...config.ask, mode: 'roles' as const } };
+    expect(askPersonConfigToSave(roles, true).ask.mode).toBe('starter');
+    expect(askPersonConfigToSave(roles, false)).toBe(roles);
+  });
+});
+
+describe('askPersonSavedFieldKeys', () => {
+  it('reads each step’s field keys from the saved payload', () => {
+    const payload = JSON.stringify({
+      nodes: [
+        { id: 'a1', type: 'agent', data: {} },
+        {
+          id: 'ask_1',
+          type: 'ask_person',
+          data: { fields: [{ key: 'amount', label: 'Amount' }] },
+        },
+      ],
+    });
+    expect(askPersonSavedFieldKeys(payload)).toEqual({ ask_1: ['amount'] });
+    expect(askPersonSavedFieldKeys(null)).toEqual({});
   });
 });
 
@@ -160,20 +198,45 @@ describe('field keys', () => {
   });
 
   it('keeps keys unique within the node', () => {
-    const fields = withFieldKeys(
-      ['Amount', 'Amount', 'amount'].map((label) => ({
-        key: '',
-        label,
-        type: 'text' as const,
-        default: '',
-        options: [],
-      })),
-    );
-    expect(fields.map((f) => f.key)).toEqual([
-      'amount',
-      'amount_2',
+    expect(fieldKeyFromLabel('Amount', ['amount'], 2)).toBe('amount_2');
+    expect(fieldKeyFromLabel('amount', ['amount', 'amount_2'], 3)).toBe(
       'amount_3',
-    ]);
+    );
+  });
+
+  it('steps around the names the answer itself takes', () => {
+    expect(fieldKeyFromLabel('Comment', [], 1)).toBe('comment_2');
+    expect(fieldKeyFromLabel('Answer', [], 1)).toBe('answer_2');
+    expect(fieldKeyFromLabel('By', ['by_2'], 1)).toBe('by_3');
+  });
+
+  const field = (label: string, key: string) => ({
+    key,
+    label,
+    type: 'text' as const,
+    default: '',
+    options: [],
+  });
+
+  it('derives only the renamed field’s key, never the others’', () => {
+    const fields = [field('Amount', 'amount'), field('Amount', 'amount_2')];
+    // Removing the first leaves the second's key alone.
+    expect(fields.slice(1).map((f) => f.key)).toEqual(['amount_2']);
+    const renamed = renameField(fields, 0, 'Refund');
+    expect(renamed.map((f) => f.key)).toEqual(['refund', 'amount_2']);
+  });
+
+  it('follows the label until a save holds the key', () => {
+    const fields = [field('Amount', 'amount')];
+    expect(renameField(fields, 0, 'Total')[0].key).toBe('total');
+    expect(renameField(fields, 0, 'Total', ['amount'])[0]).toMatchObject({
+      label: 'Total',
+      key: 'amount',
+    });
+    // A saved key the backend refuses is not kept.
+    expect(
+      renameField([field('Comment', 'comment')], 0, 'Note', ['comment'])[0].key,
+    ).toBe('note');
   });
 
   it('parses choices separated by any kind of comma', () => {
@@ -231,14 +294,12 @@ describe('askPersonProblems', () => {
       key: 'agents.workflow.validation.askPerson.answerLabel',
       values: { index: 1 },
     });
-    expect(problems).toContainEqual({
-      key: 'agents.workflow.validation.askPerson.answerHandle',
-      values: { handle: 'approve' },
-    });
-    expect(problems).toContainEqual({
-      key: 'agents.workflow.validation.askPerson.answerHandle',
-      values: { handle: 'no_answer' },
-    });
+    // One line, naming no handle: the author never sees one.
+    expect(
+      problems.filter(
+        (p) => p.key === 'agents.workflow.validation.askPerson.answerHandle',
+      ),
+    ).toEqual([{ key: 'agents.workflow.validation.askPerson.answerHandle' }]);
   });
 
   it('needs every answer connected, but not No answer', () => {
@@ -282,6 +343,62 @@ describe('askPersonProblems', () => {
       'agents.workflow.validation.askPerson.fieldLabel',
       'agents.workflow.validation.askPerson.fieldKey',
       'agents.workflow.validation.askPerson.choiceOptions',
+    ]);
+  });
+
+  it('needs a message, as a new step has none', () => {
+    expect(keys(askNode({ message: ' ' }), connected)).toEqual([
+      'agents.workflow.validation.askPerson.message',
+    ]);
+  });
+
+  it('refuses a field saved under a name the answer takes', () => {
+    expect(
+      askPersonProblems(
+        askNode({
+          fields: [
+            { key: 'comment', label: 'Comment', type: 'text', options: [] },
+            { key: '2x', label: 'Two', type: 'text', options: [] },
+          ],
+        }),
+        connected,
+      ),
+    ).toEqual([
+      {
+        key: 'agents.workflow.validation.askPerson.fieldVariable',
+        values: { field: 'Comment', key: 'comment' },
+      },
+      {
+        key: 'agents.workflow.validation.askPerson.fieldVariable',
+        values: { field: 'Two', key: '2x' },
+      },
+    ]);
+  });
+
+  it('needs somebody named for Specific people, in a team only', () => {
+    const node = askNode({
+      ask: { mode: 'people', role: 'admin', people: [] },
+    });
+    expect(keys(node, connected)).toEqual([
+      'agents.workflow.validation.askPerson.noPeople',
+    ]);
+    expect(keys(node, connected, true)).toEqual([]);
+  });
+
+  it('refuses more than one connection from one way out', () => {
+    expect(
+      askPersonProblems(askNode(), [
+        ...connected,
+        edge('approve', 'other'),
+        edge('no_answer'),
+        { ...edge('no_answer', 'other'), id: 'e_no_answer_2' },
+      ]),
+    ).toEqual([
+      {
+        key: 'agents.workflow.validation.askPerson.answerConnections',
+        values: { answer: 'Approve' },
+      },
+      { key: 'agents.workflow.validation.askPerson.noAnswerConnections' },
     ]);
   });
 

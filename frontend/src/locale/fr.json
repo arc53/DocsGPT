@@ -1082,6 +1082,7 @@
           "number": "Nombre",
           "text": "Texte"
         },
+        "fieldVariableHint": "Lisez-le avec <code>{{example}}</code>.",
         "ifNobody": "Si personne ne répond",
         "intro": "L’exécution s’arrête ici jusqu’à ce que quelqu’un réponde ou que le délai d’attente expire.",
         "message": "Message",
@@ -1362,14 +1363,19 @@
         "agentSchema": "Agent « {{name}} » : le schéma JSON {{error}}",
         "agentStructuredOutput": "Le modèle sélectionné pour l’agent « {{name}} » ne prend pas en charge la sortie structurée",
         "askPerson": {
-          "answerHandle": "L’étape « {{name}} » a une réponse dont l’identifiant « {{handle}} » manque, est en double ou est réservé",
+          "answerConnections": "La réponse « {{answer}} » de « {{name}} » a plus d’une connexion : n’en gardez qu’une",
+          "answerHandle": "L’étape « {{name}} » a une réponse impossible à relier : supprimez-la et ajoutez-la de nouveau",
           "answerLabel": "La réponse {{index}} de « {{name}} » a besoin d’un libellé",
           "answerNoConnection": "La réponse « {{answer}} » de « {{name}} » n’est reliée à aucune étape suivante",
           "choiceOptions": "Le champ « {{field}} » de « {{name}} » a besoin d’au moins un choix",
           "fieldKey": "Deux champs de « {{name}} » sont enregistrés sous « {{key}} »",
           "fieldLabel": "Le champ {{index}} de « {{name}} » a besoin d’un nom",
+          "fieldVariable": "Le champ « {{field}} » de « {{name}} » ne peut pas être enregistré sous « {{key}} » : la réponse elle-même utilise ce nom, ou ce n’est pas un nom de variable. Renommez le champ",
           "inLoop": "L’étape « {{name}} » (Demander à une personne) ne peut pas être dans une boucle",
+          "message": "L’étape « {{name}} » (Demander à une personne) a besoin d’un message",
+          "noAnswerConnections": "« Pas de réponse » de « {{name}} » a plus d’une connexion : n’en gardez qu’une",
           "noAnswers": "L’étape « {{name}} » a besoin d’au moins une réponse",
+          "noPeople": "L’étape « {{name}} » interroge des personnes précises, mais n’en nomme aucune",
           "reachEnd": "La réponse « {{answer}} » de « {{name}} » doit finir par atteindre un nœud de fin",
           "tooManyAnswers": "L’étape « {{name}} » peut avoir au plus {{max}} réponses",
           "unknownBranch": "L’étape « {{name}} » a une connexion depuis « {{handle}} », qui n’est pas l’une de ses réponses"

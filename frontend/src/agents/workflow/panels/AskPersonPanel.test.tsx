@@ -71,7 +71,11 @@ describe('AskPersonPanel', () => {
     document.body.innerHTML = '';
   });
 
-  const render = (node = makeNode(), workspace = TEAM) => {
+  const render = (
+    node = makeNode(),
+    workspace = TEAM,
+    savedFieldKeys: string[] = [],
+  ) => {
     const onUpdate = vi.fn();
     const onRemoveBranch = vi.fn();
     act(() => {
@@ -83,6 +87,7 @@ describe('AskPersonPanel', () => {
           edges={[]}
           workspace={workspace}
           onRemoveBranch={onRemoveBranch}
+          savedFieldKeys={savedFieldKeys}
         />,
       );
     });
@@ -201,6 +206,59 @@ describe('AskPersonPanel', () => {
     const [name] = labelled('agents.workflow.askPerson.fieldName');
     type(name, 'Refund amount');
     expect(lastConfig(next.onUpdate).fields[0].key).toBe('refund_amount');
+  });
+
+  const textField = (label: string, key: string) => ({
+    key,
+    label,
+    type: 'text',
+    default: '',
+    options: [],
+  });
+
+  it('keeps a saved field’s key when it is renamed, and shows it', () => {
+    const { onUpdate } = render(
+      makeNode({ fields: [textField('Amount', 'amount')] }),
+      TEAM,
+      ['amount'],
+    );
+    expect(container.textContent).toContain(
+      'agents.workflow.askPerson.fieldVariableHint',
+    );
+    const [name] = labelled('agents.workflow.askPerson.fieldName');
+    type(name, 'Refund total');
+    expect(lastConfig(onUpdate).fields[0]).toMatchObject({
+      label: 'Refund total',
+      key: 'amount',
+    });
+  });
+
+  it('leaves other fields’ keys alone when one is removed', () => {
+    const { onUpdate } = render(
+      makeNode({
+        fields: [
+          textField('Amount', 'amount'),
+          textField('Amount', 'amount_2'),
+        ],
+      }),
+    );
+    const trash = container.querySelectorAll(
+      '[aria-label="agents.workflow.askPerson.removeField"]',
+    );
+    act(() => (trash[0] as HTMLButtonElement).click());
+    expect(
+      lastConfig(onUpdate).fields.map((f: { key: string }) => f.key),
+    ).toEqual(['amount_2']);
+  });
+
+  it('saves a team-only choice as the starter in Personal', () => {
+    const { onUpdate } = render(
+      makeNode({ ask: { mode: 'roles', role: 'admin', people: [] } }),
+      PERSONAL,
+    );
+    const [savedAs] = labelled('agents.workflow.askPerson.savedAs');
+    type(savedAs, 'review');
+    expect(lastConfig(onUpdate).ask.mode).toBe('starter');
   });
 
   it('asks for choices only on a choice field', () => {

@@ -1051,6 +1051,7 @@
           "number": "数値",
           "text": "テキスト"
         },
+        "fieldVariableHint": "<code>{{example}}</code> で読み取れます。",
         "ifNobody": "誰も回答しない場合",
         "intro": "誰かが回答するか待機時間が切れるまで、実行はここで止まります。",
         "message": "メッセージ",
@@ -1324,14 +1325,19 @@
         "agentSchema": "エージェント「{{name}}」の JSON スキーマ: {{error}}",
         "agentStructuredOutput": "エージェント「{{name}}」で選択したモデルは構造化出力に対応していません",
         "askPerson": {
-          "answerHandle": "「{{name}}」に、ID「{{handle}}」が欠けている、重複している、または予約済みの回答があります",
+          "answerConnections": "「{{name}}」の回答「{{answer}}」に接続が複数あります。1 つだけ残してください",
+          "answerHandle": "「{{name}}」に接続できない回答があります。削除してから追加し直してください",
           "answerLabel": "「{{name}}」の回答 {{index}} にラベルが必要です",
           "answerNoConnection": "「{{name}}」の回答「{{answer}}」が次のステップにつながっていません",
           "choiceOptions": "「{{name}}」の項目「{{field}}」には選択肢が 1 つ以上必要です",
           "fieldKey": "「{{name}}」の 2 つの項目が「{{key}}」として保存されます",
           "fieldLabel": "「{{name}}」の項目 {{index}} に名前が必要です",
+          "fieldVariable": "「{{name}}」の項目「{{field}}」は「{{key}}」として保存できません。回答自体がこの名前を使っているか、変数名として使えません。項目の名前を変えてください",
           "inLoop": "「{{name}}」（人に確認）はループ内に置けません",
+          "message": "「{{name}}」（人に確認）にはメッセージが必要です",
+          "noAnswerConnections": "「{{name}}」の「回答なし」に接続が複数あります。1 つだけ残してください",
           "noAnswers": "「{{name}}」には回答が 1 つ以上必要です",
+          "noPeople": "「{{name}}」は特定のメンバーに確認する設定ですが、誰も選ばれていません",
           "reachEnd": "「{{name}}」の回答「{{answer}}」は最終的に終了ノードに到達する必要があります",
           "tooManyAnswers": "「{{name}}」の回答は最大 {{max}} 個までです",
           "unknownBranch": "「{{name}}」に、回答ではない「{{handle}}」からの接続があります"

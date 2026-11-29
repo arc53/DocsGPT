@@ -35,9 +35,9 @@ import {
   nextAnswerHandle,
   normalizeAskPersonConfig,
   parseChoiceOptions,
+  renameField,
   WAIT_OPTIONS,
   waitLabel,
-  withFieldKeys,
 } from '../askPersonConfig';
 import PromptTextArea from '../components/PromptTextArea';
 import { useTeamPeopleOptions } from '../hooks/useTeamPeopleOptions';
@@ -51,6 +51,11 @@ interface AskPersonPanelProps extends NodePanelBodyProps {
   workspace: AskPersonWorkspace;
   /** Drop the edges leaving the node from a removed answer's handle. */
   onRemoveBranch: (sourceHandle: string) => void;
+  /**
+   * The node's field keys as last saved: those stay when their field is
+   * renamed, since later steps may read them.
+   */
+  savedFieldKeys?: string[];
 }
 
 const ASK_MODES: AskPersonAsk['mode'][] = ['starter', 'roles', 'people'];
@@ -110,10 +115,11 @@ export default function AskPersonPanel({
   edges,
   workspace,
   onRemoveBranch,
+  savedFieldKeys = [],
 }: AskPersonPanelProps) {
   const { t } = useTranslation();
   const whoId = useId();
-  const config = normalizeAskPersonConfig(node.data.config);
+  const config = normalizeAskPersonConfig(node.data.config, workspace.personal);
   const { answers, fields, ask } = config;
 
   const updateConfig = (patch: Partial<AskPersonNodeConfig>) =>
@@ -139,12 +145,16 @@ export default function AskPersonPanel({
     updateConfig({ answers: [...answers, answer] });
   };
 
+  // A key is made from the name and kept once saved (`renameField`); other
+  // edits never touch a key.
   const updateFields = (next: AskPersonField[]) =>
-    updateConfig({ fields: withFieldKeys(next) });
+    updateConfig({ fields: next });
   const updateField = (index: number, patch: Partial<AskPersonField>) =>
     updateFields(
       fields.map((field, i) => (i === index ? { ...field, ...patch } : field)),
     );
+  const renameFieldAt = (index: number, label: string) =>
+    updateFields(renameField(fields, index, label, savedFieldKeys));
   const addField = () =>
     updateFields([
       ...fields,
@@ -301,11 +311,21 @@ export default function AskPersonPanel({
             <FormField
               label={t('agents.workflow.askPerson.fieldName')}
               labelSurface="background"
+              hint={
+                field.key ? (
+                  <Trans
+                    i18nKey="agents.workflow.askPerson.fieldVariableHint"
+                    values={{ example: `{{ agent.${savedAs}.${field.key} }}` }}
+                    components={{ code: mono }}
+                    tOptions={NO_ESCAPE}
+                  />
+                ) : undefined
+              }
             >
               <Input
                 type="text"
                 value={field.label}
-                onChange={(e) => updateField(index, { label: e.target.value })}
+                onChange={(e) => renameFieldAt(index, e.target.value)}
               />
             </FormField>
             <div className="flex gap-2">

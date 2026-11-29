@@ -27,6 +27,11 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 
+import {
+  ASK_PERSON_RECORD_KEYS,
+  normalizeAskPersonConfig,
+} from '../askPersonConfig';
+
 export interface WorkflowVariable {
   label: string;
   templatePath: string;
@@ -218,23 +223,28 @@ export function extractUpstreamVariables(
     }
 
     if (node.type === 'ask_person') {
-      // The answer is a record: offer it whole, and its `answer`.
-      const outputVariable = String(
-        node.data?.config?.output_variable || '',
-      ).trim();
+      // The answer is a record: offer it whole, then its answer, comment,
+      // who answered and each field.
+      const config = normalizeAskPersonConfig(node.data?.config);
+      const outputVariable = config.output_variable.trim();
       const saved = outputVariable || `node_${node.id}_output`;
       pushNodeOutput(node, `node_${node.id}_output`, 'Ask a Person', false);
       if (outputVariable)
         pushNodeOutput(node, outputVariable, 'Ask a Person', false);
-      const answerPath = `${toAgentTemplatePath(saved)}.answer`;
-      if (!seen.has(answerPath)) {
-        seen.add(answerPath);
+      const parts = [
+        ...ASK_PERSON_RECORD_KEYS,
+        ...config.fields.map((field) => field.key).filter(Boolean),
+      ];
+      parts.forEach((part) => {
+        const templatePath = `${toAgentTemplatePath(saved)}.${part}`;
+        if (seen.has(templatePath)) return;
+        seen.add(templatePath);
         variables.push({
-          label: answerPath,
-          templatePath: answerPath,
+          label: templatePath,
+          templatePath,
           section: node.data.title || node.data.label || 'Ask a Person',
         });
-      }
+      });
     }
 
     if (node.type === 'state') {

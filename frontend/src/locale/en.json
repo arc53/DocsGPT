@@ -1074,6 +1074,7 @@
           "number": "Number",
           "text": "Text"
         },
+        "fieldVariableHint": "Read it as <code>{{example}}</code>.",
         "ifNobody": "If nobody answers",
         "intro": "The run stops here until someone answers or the wait runs out.",
         "message": "Message",
@@ -1349,14 +1350,19 @@
         "agentSchema": "Agent \"{{name}}\" JSON schema {{error}}",
         "agentStructuredOutput": "Agent \"{{name}}\" selected model does not support structured output",
         "askPerson": {
-          "answerHandle": "Ask a Person \"{{name}}\" has an answer whose id \"{{handle}}\" is missing, repeated or reserved",
+          "answerConnections": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" has more than one connection: keep one",
+          "answerHandle": "Ask a Person \"{{name}}\" has an answer that can't be connected: remove it and add it again",
           "answerLabel": "Answer {{index}} of Ask a Person \"{{name}}\" needs a label",
           "answerNoConnection": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" isn't connected to a next step",
           "choiceOptions": "Field \"{{field}}\" of Ask a Person \"{{name}}\" needs at least one choice",
           "fieldKey": "Two fields of Ask a Person \"{{name}}\" are saved as \"{{key}}\"",
           "fieldLabel": "Field {{index}} of Ask a Person \"{{name}}\" needs a name",
+          "fieldVariable": "Field \"{{field}}\" of Ask a Person \"{{name}}\" can't be saved as \"{{key}}\": the answer itself uses that name, or it isn't a variable name. Rename the field",
           "inLoop": "Ask a Person \"{{name}}\" can't be inside a loop",
+          "message": "Ask a Person \"{{name}}\" needs a message",
+          "noAnswerConnections": "No answer of Ask a Person \"{{name}}\" has more than one connection: keep one",
           "noAnswers": "Ask a Person \"{{name}}\" needs at least one answer",
+          "noPeople": "Ask a Person \"{{name}}\" asks specific people but names nobody",
           "reachEnd": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" must eventually reach an end node",
           "tooManyAnswers": "Ask a Person \"{{name}}\" can have at most {{max}} answers",
           "unknownBranch": "Ask a Person \"{{name}}\" has a connection from \"{{handle}}\", which is not one of its answers"

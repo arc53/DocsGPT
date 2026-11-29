@@ -1051,6 +1051,7 @@
           "number": "数字",
           "text": "文本"
         },
+        "fieldVariableHint": "用 <code>{{example}}</code> 读取。",
         "ifNobody": "如果无人回答",
         "intro": "运行会在此暂停，直到有人回答或等待时间结束。",
         "message": "消息",
@@ -1324,14 +1325,19 @@
         "agentSchema": "智能体“{{name}}”的 JSON Schema：{{error}}",
         "agentStructuredOutput": "智能体“{{name}}”所选模型不支持结构化输出",
         "askPerson": {
-          "answerHandle": "“{{name}}”有一个回答的 ID“{{handle}}”缺失、重复或为保留值",
+          "answerConnections": "“{{name}}”的回答“{{answer}}”有多个连接：只保留一个",
+          "answerHandle": "“{{name}}”有一个无法连接的回答：请删除后重新添加",
           "answerLabel": "“{{name}}”的回答 {{index}} 需要标签",
           "answerNoConnection": "“{{name}}”的回答“{{answer}}”没有连接到下一步",
           "choiceOptions": "“{{name}}”的字段“{{field}}”至少需要一个可选项",
           "fieldKey": "“{{name}}”有两个字段都保存为“{{key}}”",
           "fieldLabel": "“{{name}}”的字段 {{index}} 需要名称",
+          "fieldVariable": "“{{name}}”的字段“{{field}}”不能保存为“{{key}}”：回答本身使用了这个名称，或者它不是有效的变量名。请重命名该字段",
           "inLoop": "“{{name}}”（询问他人）不能放在循环内",
+          "message": "“{{name}}”（询问他人）需要一条消息",
+          "noAnswerConnections": "“{{name}}”的“无回答”有多个连接：只保留一个",
           "noAnswers": "“{{name}}”至少需要一个回答",
+          "noPeople": "“{{name}}”设为询问指定人员，但没有选择任何人",
           "reachEnd": "“{{name}}”的回答“{{answer}}”最终必须到达结束节点",
           "tooManyAnswers": "“{{name}}”最多只能有 {{max}} 个回答",
           "unknownBranch": "“{{name}}”有一条来自“{{handle}}”的连接，但它不是此步骤的回答"

@@ -1051,6 +1051,7 @@
           "number": "數字",
           "text": "文字"
         },
+        "fieldVariableHint": "用 <code>{{example}}</code> 讀取。",
         "ifNobody": "如果無人回覆",
         "intro": "執行會在此暫停，直到有人回覆或等待時間結束。",
         "message": "訊息",
@@ -1324,14 +1325,19 @@
         "agentSchema": "代理「{{name}}」的 JSON Schema：{{error}}",
         "agentStructuredOutput": "代理「{{name}}」所選模型不支援結構化輸出",
         "askPerson": {
-          "answerHandle": "「{{name}}」有一個回覆的 ID「{{handle}}」缺少、重複或為保留值",
+          "answerConnections": "「{{name}}」的回覆「{{answer}}」有多個連接：只保留一個",
+          "answerHandle": "「{{name}}」有一個無法連接的回覆：請刪除後重新新增",
           "answerLabel": "「{{name}}」的回覆 {{index}} 需要標籤",
           "answerNoConnection": "「{{name}}」的回覆「{{answer}}」沒有連接到下一步",
           "choiceOptions": "「{{name}}」的欄位「{{field}}」至少需要一個可選項",
           "fieldKey": "「{{name}}」有兩個欄位都儲存為「{{key}}」",
           "fieldLabel": "「{{name}}」的欄位 {{index}} 需要名稱",
+          "fieldVariable": "「{{name}}」的欄位「{{field}}」不能儲存為「{{key}}」：回覆本身使用了這個名稱，或它不是有效的變數名稱。請重新命名該欄位",
           "inLoop": "「{{name}}」（詢問他人）不能放在迴圈內",
+          "message": "「{{name}}」（詢問他人）需要一則訊息",
+          "noAnswerConnections": "「{{name}}」的「無回覆」有多個連接：只保留一個",
           "noAnswers": "「{{name}}」至少需要一個回覆",
+          "noPeople": "「{{name}}」設為詢問指定人員，但沒有選擇任何人",
           "reachEnd": "「{{name}}」的回覆「{{answer}}」最終必須到達結束節點",
           "tooManyAnswers": "「{{name}}」最多只能有 {{max}} 個回覆",
           "unknownBranch": "「{{name}}」有一條來自「{{handle}}」的連線，但它不是此步驟的回覆"

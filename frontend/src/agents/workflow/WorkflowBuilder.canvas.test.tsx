@@ -1198,7 +1198,35 @@ describe('WorkflowBuilder canvas', () => {
       ],
     });
 
+    const publishAsk = async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+        { id: 'e4', source: 'ask', target: 'end', sourceHandle: 'reject' },
+      ]);
+      api.updateAgent.mockImplementation(async () =>
+        json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      await render();
+      expect(button('agents.form.buttons.publish')!.disabled).toBe(false);
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; type: string; data: { ask: unknown } }[];
+      };
+      return graph.nodes.find((n) => n.id === 'ask')!;
+    };
+
+    it('asks whoever started the run once the workflow is in Personal', async () => {
+      // Moved from a team: the saved step still asks the Admins, which the
+      // backend refuses in Personal.
+      const ask = await publishAsk();
+      expect(ask.data.ask).toEqual({ ...ASK_CONFIG.ask, mode: 'starter' });
+    });
+
     it('saves its config as the node data, as it was loaded', async () => {
+      api.agentExtra = { workspace: { kind: 'team', team_id: 't1' } };
       api.agentStatus = 'draft';
       api.workflow = withAsk([
         { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },

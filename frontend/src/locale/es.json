@@ -1082,6 +1082,7 @@
           "number": "Número",
           "text": "Texto"
         },
+        "fieldVariableHint": "Léelo como <code>{{example}}</code>.",
         "ifNobody": "Si nadie responde",
         "intro": "La ejecución se detiene aquí hasta que alguien responda o se agote la espera.",
         "message": "Mensaje",
@@ -1362,14 +1363,19 @@
         "agentSchema": "Esquema JSON del agente «{{name}}»: {{error}}",
         "agentStructuredOutput": "El modelo seleccionado para el agente «{{name}}» no admite salida estructurada",
         "askPerson": {
-          "answerHandle": "El paso «{{name}}» tiene una respuesta cuyo id «{{handle}}» falta, está repetido o reservado",
+          "answerConnections": "La respuesta «{{answer}}» de «{{name}}» tiene más de una conexión: deja solo una",
+          "answerHandle": "«{{name}}» tiene una respuesta que no se puede conectar: quítala y vuelve a añadirla",
           "answerLabel": "La respuesta {{index}} de «{{name}}» necesita un texto",
           "answerNoConnection": "La respuesta «{{answer}}» de «{{name}}» no está conectada a un paso siguiente",
           "choiceOptions": "El campo «{{field}}» de «{{name}}» necesita al menos una opción",
           "fieldKey": "Dos campos de «{{name}}» se guardan como «{{key}}»",
           "fieldLabel": "El campo {{index}} de «{{name}}» necesita un nombre",
+          "fieldVariable": "El campo «{{field}}» de «{{name}}» no se puede guardar como «{{key}}»: la propia respuesta usa ese nombre o no es un nombre de variable. Cambia el nombre del campo",
           "inLoop": "El paso «{{name}}» (Preguntar a una persona) no puede estar dentro de un bucle",
+          "message": "«{{name}}» (Preguntar a una persona) necesita un mensaje",
+          "noAnswerConnections": "«Sin respuesta» de «{{name}}» tiene más de una conexión: deja solo una",
           "noAnswers": "El paso «{{name}}» necesita al menos una respuesta",
+          "noPeople": "«{{name}}» pregunta a personas concretas, pero no indica a nadie",
           "reachEnd": "La respuesta «{{answer}}» de «{{name}}» debe llegar finalmente a un nodo de fin",
           "tooManyAnswers": "El paso «{{name}}» puede tener como máximo {{max}} respuestas",
           "unknownBranch": "El paso «{{name}}» tiene una conexión desde «{{handle}}», que no es una de sus respuestas"

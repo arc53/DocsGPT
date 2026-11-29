@@ -30,6 +30,33 @@ export const FIELD_TYPES: AskPersonFieldType[] = [
 const ASK_MODES: AskPersonAsk['mode'][] = ['starter', 'roles', 'people'];
 
 /**
+ * Names the answer record itself takes, which a field's key may not use (the
+ * backend's `ASK_PERSON_RESERVED_KEYS`).
+ */
+export const ASK_PERSON_RESERVED_KEYS = [
+  'answer',
+  'answer_id',
+  'comment',
+  'by',
+  'by_id',
+  'at',
+  'expired',
+];
+
+/** The parts of the answer record a later step reads, besides the fields. */
+export const ASK_PERSON_RECORD_KEYS = ['answer', 'comment', 'by'];
+
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Whether a field may be saved under `key`: a variable name that the answer
+ * record doesn't take itself.
+ */
+export function isUsableFieldKey(key: string): boolean {
+  return IDENTIFIER.test(key) && !ASK_PERSON_RESERVED_KEYS.includes(key);
+}
+
+/**
  * A new step's config: Approve and Reject, asking whoever started the run,
  * waiting up to three days.
  *
@@ -63,15 +90,20 @@ const asString = (value: unknown): string =>
  * A saved config read into the shape the builder edits: every key present,
  * unknown values replaced by the defaults, other keys kept. Answers and
  * fields keep their order, handles and keys as saved, so the edges that leave
- * them survive.
+ * them survive. In Personal the step asks whoever started the run, whatever
+ * was saved (a workflow moved from a team, a template adopted into Personal).
  *
  * Args:
  *   raw: The node's data as the API returned it.
+ *   personal: The workflow lives in Personal.
  *
  * Returns:
  *   The config.
  */
-export function normalizeAskPersonConfig(raw: unknown): AskPersonNodeConfig {
+export function normalizeAskPersonConfig(
+  raw: unknown,
+  personal = false,
+): AskPersonNodeConfig {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Record<
     string,
     unknown
@@ -113,9 +145,10 @@ export function normalizeAskPersonConfig(raw: unknown): AskPersonNodeConfig {
     answers,
     fields,
     ask: {
-      mode: ASK_MODES.includes(ask.mode as AskPersonAsk['mode'])
-        ? (ask.mode as AskPersonAsk['mode'])
-        : 'starter',
+      mode:
+        !personal && ASK_MODES.includes(ask.mode as AskPersonAsk['mode'])
+          ? (ask.mode as AskPersonAsk['mode'])
+          : 'starter',
       role: ask.role === 'editor' ? 'editor' : 'admin',
       people: Array.isArray(ask.people) ? ask.people.map(String) : [],
     },
@@ -124,6 +157,25 @@ export function normalizeAskPersonConfig(raw: unknown): AskPersonNodeConfig {
       : DEFAULT_WAIT,
     output_variable: asString(data.output_variable),
   };
+}
+
+/**
+ * The config a save sends: in Personal the step asks whoever started the run,
+ * which is the only choice the backend takes there.
+ *
+ * Args:
+ *   config: The node's config.
+ *   personal: The workflow lives in Personal.
+ *
+ * Returns:
+ *   The config, its `ask.mode` `starter` in Personal.
+ */
+export function askPersonConfigToSave<T extends { ask?: AskPersonAsk }>(
+  config: T,
+  personal: boolean,
+): T {
+  if (!personal || !config?.ask || config.ask.mode === 'starter') return config;
+  return { ...config, ask: { ...config.ask, mode: 'starter' } };
 }
 
 /**
@@ -145,8 +197,9 @@ export function nextAnswerHandle(answers: AskPersonAnswer[]): string {
 
 /**
  * A field's variable name from its label: lower case, letters, digits and
- * underscores, made unique among the node's other fields. A label with no
- * Latin letters or digits (Japanese, Russian) becomes `field_<n>`.
+ * underscores, made unique among the node's other fields and kept clear of
+ * the names the answer record takes (`comment` becomes `comment_2`). A label
+ * with no Latin letters or digits (Japanese, Russian) becomes `field_<n>`.
  *
  * Args:
  *   label: The field's label.
@@ -164,13 +217,13 @@ export function fieldKeyFromLabel(
   if (!label.trim()) return '';
   let base = label
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   if (!base) base = `field_${position}`;
   if (/^[0-9]/.test(base)) base = `field_${base}`;
-  const used = new Set(taken);
+  const used = new Set([...taken, ...ASK_PERSON_RESERVED_KEYS]);
   if (!used.has(base)) return base;
   let suffix = 2;
   while (used.has(`${base}_${suffix}`)) suffix += 1;
@@ -178,22 +231,72 @@ export function fieldKeyFromLabel(
 }
 
 /**
- * The fields with each key derived again from its label, in order, so two
- * fields never share one.
+ * The fields with one field renamed. Its key follows the new label until a
+ * save holds it: a key in `fixedKeys` (what the last save or load had) stays
+ * whatever the label becomes, so steps that read it keep working. Other
+ * fields' keys never change, so removing or renaming one field leaves the
+ * rest alone. A fixed key the backend would refuse is not kept.
  *
  * Args:
- *   fields: The fields as edited.
+ *   fields: The fields as they are.
+ *   index: The renamed field's place.
+ *   label: Its new label.
+ *   fixedKeys: The node's field keys as last saved.
  *
  * Returns:
- *   The fields with their keys.
+ *   The fields.
  */
-export function withFieldKeys(fields: AskPersonField[]): AskPersonField[] {
-  const taken: string[] = [];
-  return fields.map((field, index) => {
-    const key = fieldKeyFromLabel(field.label, taken, index + 1);
-    if (key) taken.push(key);
-    return { ...field, key };
+export function renameField(
+  fields: AskPersonField[],
+  index: number,
+  label: string,
+  fixedKeys: string[] = [],
+): AskPersonField[] {
+  return fields.map((field, i) => {
+    if (i !== index) return field;
+    if (
+      field.key &&
+      fixedKeys.includes(field.key) &&
+      isUsableFieldKey(field.key)
+    )
+      return { ...field, label };
+    const taken = fields
+      .filter((_, other) => other !== index)
+      .map((other) => other.key)
+      .filter(Boolean);
+    return { ...field, label, key: fieldKeyFromLabel(label, taken, index + 1) };
   });
+}
+
+/**
+ * Each Ask a Person step's field keys in a saved workflow payload, the ones
+ * a rename keeps (`renameField`).
+ *
+ * Args:
+ *   payload: The payload last loaded or saved, as JSON; null before one.
+ *
+ * Returns:
+ *   The keys by node id.
+ */
+export function askPersonSavedFieldKeys(
+  payload: string | null,
+): Record<string, string[]> {
+  const keys: Record<string, string[]> = {};
+  if (!payload) return keys;
+  let nodes: unknown;
+  try {
+    nodes = (JSON.parse(payload) as { nodes?: unknown }).nodes;
+  } catch {
+    return keys;
+  }
+  if (!Array.isArray(nodes)) return keys;
+  nodes.forEach((node) => {
+    if (node?.type !== 'ask_person' || typeof node.id !== 'string') return;
+    keys[node.id] = normalizeAskPersonConfig(node.data)
+      .fields.map((field) => field.key)
+      .filter(Boolean);
+  });
+  return keys;
 }
 
 /**
@@ -222,14 +325,18 @@ export type AskPersonProblem = {
 const PROBLEM = 'agents.workflow.validation.askPerson';
 
 /**
- * What stops an Ask a Person step from running: no answers or more than
- * four, an empty or repeated answer, an answer that leads nowhere, an edge
- * from a way out the step doesn't have, a field without a name, two fields
- * with one name, a choice without choices, and a place inside a loop.
+ * What stops an Ask a Person step from running, the backend's save checks
+ * apart from reaching an end: no message, no answers or more than four, an
+ * empty or repeated answer, an answer that leads nowhere or more than one
+ * way, an edge from a way out the step doesn't have, a field without a name,
+ * two fields with one name or one the answer itself takes, a choice without
+ * choices, Specific people with nobody named, and a place inside a loop.
  *
  * Args:
  *   node: The step.
  *   edges: The workflow's edges.
+ *   personal: The workflow lives in Personal, where the step asks whoever
+ *     started the run whatever its config says.
  *
  * Returns:
  *   The problems, in the order the panel shows the parts.
@@ -237,10 +344,12 @@ const PROBLEM = 'agents.workflow.validation.askPerson';
 export function askPersonProblems(
   node: Node,
   edges: Edge[],
+  personal = false,
 ): AskPersonProblem[] {
   const problems: AskPersonProblem[] = [];
-  const config = normalizeAskPersonConfig(node.data?.config);
+  const config = normalizeAskPersonConfig(node.data?.config, personal);
   if (node.parentNode) problems.push({ key: `${PROBLEM}.inLoop` });
+  if (!config.message.trim()) problems.push({ key: `${PROBLEM}.message` });
 
   const { answers } = config;
   if (answers.length === 0) problems.push({ key: `${PROBLEM}.noAnswers` });
@@ -251,7 +360,7 @@ export function askPersonProblems(
     });
 
   const handles = new Set<string>();
-  const repeated = new Set<string>();
+  let badHandle = false;
   answers.forEach((answer, index) => {
     if (!answer.label.trim())
       problems.push({
@@ -260,12 +369,12 @@ export function askPersonProblems(
       });
     const handle = answer.sourceHandle.trim();
     if (!handle || handle === NO_ANSWER_HANDLE || handles.has(handle))
-      repeated.add(handle || `#${index + 1}`);
+      badHandle = true;
     handles.add(handle);
   });
-  repeated.forEach((handle) =>
-    problems.push({ key: `${PROBLEM}.answerHandle`, values: { handle } }),
-  );
+  // Only edited data gets here (the builder makes the handles): the way out
+  // is an id the author never sees, so the line names none.
+  if (badHandle) problems.push({ key: `${PROBLEM}.answerHandle` });
 
   const outgoing = edges.filter((edge) => edge.source === node.id);
   answers.forEach((answer) => {
@@ -276,10 +385,27 @@ export function askPersonProblems(
         values: { answer: answer.label.trim() || handle },
       });
   });
+  const counted = new Map<string, number>();
   outgoing.forEach((edge) => {
     const handle = edge.sourceHandle || '';
     if (handle !== NO_ANSWER_HANDLE && !handles.has(handle))
       problems.push({ key: `${PROBLEM}.unknownBranch`, values: { handle } });
+    counted.set(handle, (counted.get(handle) ?? 0) + 1);
+  });
+  counted.forEach((count, handle) => {
+    if (count < 2) return;
+    if (handle === NO_ANSWER_HANDLE)
+      problems.push({ key: `${PROBLEM}.noAnswerConnections` });
+    else if (handles.has(handle))
+      problems.push({
+        key: `${PROBLEM}.answerConnections`,
+        values: {
+          answer:
+            answers
+              .find((a) => a.sourceHandle.trim() === handle)
+              ?.label.trim() || handle,
+        },
+      });
   });
 
   const keys = new Set<string>();
@@ -291,7 +417,12 @@ export function askPersonProblems(
       });
       return;
     }
-    if (keys.has(field.key))
+    if (!isUsableFieldKey(field.key))
+      problems.push({
+        key: `${PROBLEM}.fieldVariable`,
+        values: { field: field.label, key: field.key },
+      });
+    else if (keys.has(field.key))
       problems.push({ key: `${PROBLEM}.fieldKey`, values: { key: field.key } });
     keys.add(field.key);
     if (field.type === 'choice' && field.options.length === 0)
@@ -300,6 +431,9 @@ export function askPersonProblems(
         values: { field: field.label },
       });
   });
+
+  if (config.ask.mode === 'people' && config.ask.people.length === 0)
+    problems.push({ key: `${PROBLEM}.noPeople` });
   return problems;
 }
 

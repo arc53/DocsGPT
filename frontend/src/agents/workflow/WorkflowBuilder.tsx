@@ -92,7 +92,9 @@ import { extractUpstreamVariables } from './components/PromptTextArea';
 import { toDocumentVariableOptions } from './documentConfig';
 import { useUndoRedo, WorkflowSnapshot } from './hooks/useUndoRedo';
 import {
+  askPersonConfigToSave,
   askPersonProblems,
+  askPersonSavedFieldKeys,
   askPersonWorkspace,
   createDefaultAskPersonConfig,
   NO_ANSWER_HANDLE,
@@ -240,13 +242,15 @@ const CONFIG_DATA_TYPES = new Set([
  * A canvas node as the workflow API stores it: the type's config (or the
  * node's data), plus the loop it sits in and a loop's canvas size.
  */
-function serializeNode(node: Node): WorkflowNode {
+function serializeNode(node: Node, personal: boolean): WorkflowNode {
   const data =
     node.type === 'code'
       ? serializeCodeConfig(node.data.config)
-      : CONFIG_DATA_TYPES.has(node.type ?? '')
-        ? node.data.config
-        : node.data;
+      : node.type === 'ask_person'
+        ? askPersonConfigToSave(node.data.config, personal)
+        : CONFIG_DATA_TYPES.has(node.type ?? '')
+          ? node.data.config
+          : node.data;
   const extra = containerData(node);
   return {
     id: node.id,
@@ -260,7 +264,8 @@ function serializeNode(node: Node): WorkflowNode {
 /**
  * What a save sends, and what the unsaved-changes check compares: the
  * agent's name, description and starters (cleaned, as the server stores
- * them), and the workflow's graph.
+ * them), and the workflow's graph. In Personal an Ask a Person step is sent
+ * asking whoever started the run, the only choice the backend takes there.
  */
 function createWorkflowPayload(
   name: string,
@@ -269,6 +274,7 @@ function createWorkflowPayload(
   workflowNodes: Node[],
   workflowEdges: Edge[],
   retryDefaults: RetryConfig | null,
+  personal = false,
 ) {
   return {
     name,
@@ -276,7 +282,7 @@ function createWorkflowPayload(
     starters: cleanStarters(starters),
     // Always sent, so clearing the defaults saves too.
     retry_defaults: normalizeRetryConfig(retryDefaults) ?? null,
-    nodes: workflowNodes.map(serializeNode),
+    nodes: workflowNodes.map((node) => serializeNode(node, personal)),
     edges: workflowEdges.map((edge) => ({
       id: edge.id,
       source: edge.source,
@@ -451,6 +457,17 @@ function WorkflowBuilderInner() {
   const [currentAgent, setCurrentAgent] = useState<Agent>(
     createEmptyWorkflowAgent(),
   );
+  const holderWorkspace = (currentAgent as { workspace?: ItemWorkspace })
+    .workspace;
+  // Where the workflow lives: Ask a Person asks only its starter in Personal.
+  const askWorkspace = useMemo(
+    () => askPersonWorkspace(holderWorkspace, appWorkspaceId, workspaceRows),
+    [holderWorkspace, appWorkspaceId, workspaceRows],
+  );
+  const askPersonal = askWorkspace.personal;
+  // Read by the graph load, which must not run again when it changes.
+  const askPersonalRef = useRef(askPersonal);
+  askPersonalRef.current = askPersonal;
   const [imageFile, setImageFile] = useState<File | null>(null);
   // The config keys changed in Workflow details (insights, context limit),
   // laid over the saved config with the next save; null when none changed.
@@ -528,6 +545,7 @@ function WorkflowBuilderInner() {
         nodes,
         edges,
         retryDefaults,
+        askPersonal,
       ),
     [
       workflowName,
@@ -536,6 +554,7 @@ function WorkflowBuilderInner() {
       nodes,
       edges,
       retryDefaults,
+      askPersonal,
     ],
   );
 
@@ -565,6 +584,7 @@ function WorkflowBuilderInner() {
     dirty: hasUnsavedWork,
     hasBaseline,
     markSaved,
+    baseline: savedPayload,
   } = useBuilderDirtyState(workflowPayloadSignature, {
     ready: opensNew,
     extras:
@@ -573,6 +593,12 @@ function WorkflowBuilderInner() {
       takeovers.length > 0 ||
       pendingSchemaNodes.length > 0,
   });
+  // Each Ask a Person step's field keys as last loaded or saved: a renamed
+  // field keeps those, since later steps may read them.
+  const savedFieldKeys = useMemo(
+    () => askPersonSavedFieldKeys(savedPayload),
+    [savedPayload],
+  );
   // Saves wait for what they would replace: the graph (or, for a draft with
   // none yet, the agent) has loaded, and no load failed.
   const canSave = hasBaseline && !loadFailed;
@@ -1489,7 +1515,10 @@ function WorkflowBuilderInner() {
             } else if (n.type === 'state' && n.data) {
               nodeData.config = savedData;
             } else if (n.type === 'ask_person') {
-              nodeData.config = normalizeAskPersonConfig(savedData);
+              nodeData.config = normalizeAskPersonConfig(
+                savedData,
+                askPersonalRef.current,
+              );
             } else if (n.type === 'code') {
               nodeData.config = normalizeCodeConfig(savedData);
             } else if (n.data) {
@@ -1538,6 +1567,7 @@ function WorkflowBuilderInner() {
               mappedNodes,
               mappedEdges,
               nextRetryDefaults,
+              askPersonalRef.current,
             ),
           ),
         );
@@ -1861,7 +1891,7 @@ function WorkflowBuilderInner() {
       .filter((n) => n.type === 'ask_person')
       .forEach((node) => {
         const name = node.data?.title || node.id;
-        askPersonProblems(node, edges).forEach(({ key, values }) =>
+        askPersonProblems(node, edges, askPersonal).forEach(({ key, values }) =>
           errors.push(t(key, { ...NO_ESCAPE, ...values, name })),
         );
         // Each way out, No answer included, must lead to an End.
@@ -1919,17 +1949,11 @@ function WorkflowBuilderInner() {
     agentJsonSchemaErrors,
     availableModels,
     retryDefaults,
+    askPersonal,
     t,
   ]);
 
   const canManageAgent = Boolean(currentAgentId || currentAgent.id);
-  const holderWorkspace = (currentAgent as { workspace?: ItemWorkspace })
-    .workspace;
-  // Where the workflow lives: Ask a Person asks only its starter in Personal.
-  const askWorkspace = useMemo(
-    () => askPersonWorkspace(holderWorkspace, appWorkspaceId, workspaceRows),
-    [holderWorkspace, appWorkspaceId, workspaceRows],
-  );
   const effectiveAgentId = currentAgentId || currentAgent.id || '';
   const currentAgentImage = currentAgent.image || '';
 
@@ -2764,6 +2788,7 @@ function WorkflowBuilderInner() {
                   edges={edges}
                   workspace={askWorkspace}
                   onRemoveBranch={handleRemoveConditionBranch}
+                  savedFieldKeys={savedFieldKeys[selectedNode.id]}
                 />
               )}
               {selectedNode.type === 'loop' && (
@@ -2841,7 +2866,9 @@ function WorkflowBuilderInner() {
               name: workflowName,
               description: workflowDescription,
               retry_defaults: normalizeRetryConfig(retryDefaults) ?? null,
-              nodes: nodes.filter((n) => n.type !== 'note').map(serializeNode),
+              nodes: nodes
+                .filter((n) => n.type !== 'note')
+                .map((n) => serializeNode(n, askPersonal)),
               edges: edges.map((e) => ({
                 id: e.id,
                 source: e.source,

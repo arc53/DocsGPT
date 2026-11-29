@@ -144,7 +144,7 @@ describe('PromptTextArea mention menu', () => {
 });
 
 describe('extractUpstreamVariables', () => {
-  it('offers an Ask a Person answer, whole and its answer', () => {
+  it('offers an Ask a Person answer, whole and each part', () => {
     const nodes = [
       {
         id: 'ask_1',
@@ -152,7 +152,13 @@ describe('extractUpstreamVariables', () => {
         position: { x: 0, y: 0 },
         data: {
           title: 'Approve refund',
-          config: { output_variable: 'review' },
+          config: {
+            output_variable: 'review',
+            fields: [
+              { key: 'amount', label: 'Amount', type: 'number' },
+              { key: '', label: '', type: 'text' },
+            ],
+          },
         },
       },
       { id: 'n1', type: 'agent', position: { x: 0, y: 0 }, data: {} },
@@ -167,6 +173,9 @@ describe('extractUpstreamVariables', () => {
       'agent.node_ask_1_output',
       'agent.review',
       'agent.review.answer',
+      'agent.review.comment',
+      'agent.review.by',
+      'agent.review.amount',
     ]);
   });
 });
