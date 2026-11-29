@@ -25,6 +25,24 @@ import {
 // clock skew before treating a still-present approval event as moot.
 const APPROVAL_EVENT_MAX_AGE_MS = 35 * 60 * 1000;
 
+type ApprovalPayload = {
+  conversation_name?: string | null;
+  workspace?: { id?: string | null; name?: string | null } | null;
+};
+
+/**
+ * The card's label from the event: the chat's name, and its team when it
+ * lives in one ("Refund for Nordhaven · Customer Support"). Null when the
+ * event names no chat (sent before the server added it).
+ */
+function labelFromEvent(payload: unknown): string | null {
+  const { conversation_name: name, workspace } = (payload ??
+    {}) as ApprovalPayload;
+  if (typeof name !== 'string' || !name.trim()) return null;
+  const team = workspace?.name;
+  return typeof team === 'string' && team.trim() ? `${name} · ${team}` : name;
+}
+
 /**
  * Surface ``tool.approval.required`` events as toast cards in the shared
  * ``ToastViewport`` (mounted in App.tsx, between the team notifications
@@ -75,7 +93,7 @@ export default function ToolApprovalToast() {
   const dismissedSet = new Set(dismissed);
   const pendingByConversation = new Map<
     string,
-    { eventId: string; conversationId: string }
+    { eventId: string; conversationId: string; label: string | null }
   >();
   const now = Date.now();
   for (const event of events) {
@@ -102,11 +120,13 @@ export default function ToolApprovalToast() {
     pendingByConversation.set(conversationId, {
       eventId: event.id,
       conversationId,
+      label: labelFromEvent(event.payload),
     });
   }
 
   if (pendingByConversation.size === 0) return null;
 
+  // Older events carry no name: look it up in the open workspace's list.
   const conversationName = (conversationId: string): string => {
     const found = conversations?.find((c) => c.id === conversationId);
     return found?.name ?? t('notifications.toolApprovalFallbackName');
@@ -115,7 +135,7 @@ export default function ToolApprovalToast() {
   return (
     <>
       {Array.from(pendingByConversation.values()).map(
-        ({ eventId, conversationId }) => (
+        ({ eventId, conversationId, label }) => (
           <Toast key={eventId}>
             <ToastHeader variant="warning">
               <ToastTitle>{t('notifications.toolApprovalTitle')}</ToastTitle>
@@ -135,8 +155,8 @@ export default function ToolApprovalToast() {
               <ToastItem
                 icon={<ToastStatus status="warning" />}
                 label={
-                  <span title={conversationName(conversationId)}>
-                    {conversationName(conversationId)}
+                  <span title={label ?? conversationName(conversationId)}>
+                    {label ?? conversationName(conversationId)}
                   </span>
                 }
               >

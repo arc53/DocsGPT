@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import pytest
 from docsgpt.notifications import paused_turn
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.teams import TeamsRepository
 
 APPROVAL = {
     "call_id": "a1",
@@ -121,8 +122,18 @@ class TestNothingToTell:
         )
         assert sent["events"] == [] and sent["notices"] == []
 
-    def test_never_raises(self, monkeypatch):
+    def test_an_unreadable_chat_still_notifies_unnamed(self, sent, monkeypatch):
         monkeypatch.setattr(paused_turn, "_chat_of", lambda conversation_id: 1 / 0)
+        paused_turn.notify_paused_turn(
+            user_id="u1", conversation_id="conv-1", message_id="m1", pending_tool_calls=[APPROVAL]
+        )
+        [(args, _)] = sent["events"]
+        assert args[2]["conversation_name"] is None
+        assert sent["notices"][0]["title"] == ""
+
+    def test_never_raises(self, monkeypatch):
+        monkeypatch.setattr(paused_turn, "_chat_of", lambda conversation_id: {})
+        monkeypatch.setattr(paused_turn, "publish_user_event", lambda *a, **k: 1 / 0)
         paused_turn.notify_paused_turn(
             user_id="u1", conversation_id="conv-1", message_id="m1", pending_tool_calls=[APPROVAL]
         )
@@ -138,8 +149,8 @@ class TestChatName:
         monkeypatch.setattr("docsgpt.storage.db.session.db_readonly", _yield)
         return pg_conn
 
-    def _chat(self, conn, name: str) -> str:
-        return str(ConversationsRepository(conn).create("u1", name)["id"])
+    def _chat(self, conn, name: str, team_id: str | None = None) -> str:
+        return str(ConversationsRepository(conn).create("u1", name, team_id=team_id)["id"])
 
     def test_the_notice_is_titled_with_the_chat_name(self, db, monkeypatch):
         notices: list = []
@@ -154,3 +165,29 @@ class TestChatName:
     def test_an_unknown_chat_has_no_name(self, db):
         assert paused_turn._chat_of(str(uuid.uuid4())) == {}
         assert paused_turn._chat_of("not-a-uuid") == {}
+
+    def test_the_approval_event_names_the_chat_and_its_team(self, db, monkeypatch):
+        """The toast names the chat from the event, whichever workspace is open."""
+        events: list = []
+        monkeypatch.setattr(paused_turn, "publish_user_event", lambda *args, **kwargs: events.append(args))
+        monkeypatch.setattr(paused_turn, "notify_user", lambda **kwargs: None)
+        team = TeamsRepository(db).create("Customer Support", f"cs-{uuid.uuid4().hex[:6]}", "u1")
+        conv = self._chat(db, "Refund for Halvorsen", team_id=str(team["id"]))
+        paused_turn.notify_paused_turn(
+            user_id="u1", conversation_id=conv, message_id="m1", pending_tool_calls=[APPROVAL]
+        )
+        payload = events[0][2]
+        assert payload["conversation_name"] == "Refund for Halvorsen"
+        assert payload["workspace"] == {"id": str(team["id"]), "name": "Customer Support"}
+
+    def test_a_personal_chat_names_no_team(self, db, monkeypatch):
+        events: list = []
+        monkeypatch.setattr(paused_turn, "publish_user_event", lambda *args, **kwargs: events.append(args))
+        monkeypatch.setattr(paused_turn, "notify_user", lambda **kwargs: None)
+        conv = self._chat(db, "Carrier onboarding")
+        paused_turn.notify_paused_turn(
+            user_id="u1", conversation_id=conv, message_id="m1", pending_tool_calls=[APPROVAL]
+        )
+        payload = events[0][2]
+        assert payload["conversation_name"] == "Carrier onboarding"
+        assert payload["workspace"] == {"id": None, "name": None}

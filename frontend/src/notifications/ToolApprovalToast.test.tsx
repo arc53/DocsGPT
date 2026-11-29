@@ -110,6 +110,44 @@ describe('ToolApprovalToast', () => {
     expect(item?.querySelector('[data-status="warning"]')).not.toBeNull();
   });
 
+  it('names the chat and its team from the event, whichever workspace is open', async () => {
+    // A team chat seen from Personal is not in the open workspace's list.
+    store.dispatch(
+      sseEventReceived({
+        id: 'e1',
+        type: 'tool.approval.required',
+        scope: { kind: 'conversation', id: 'c9' },
+        payload: {
+          conversation_id: 'c9',
+          conversation_name: 'Refund for Nordhaven',
+          workspace: { id: 't1', name: 'Customer Support' },
+        },
+      }),
+    );
+    await renderAt('/');
+    const item = container.querySelector('[data-slot="toast-item"]');
+    expect(item?.textContent).toContain('Refund for Nordhaven');
+    expect(item?.textContent).toContain('Customer Support');
+    expect(item?.textContent).not.toContain('Conversation');
+  });
+
+  it('names a Personal chat from the event without a workspace', async () => {
+    store.dispatch(
+      sseEventReceived({
+        id: 'e1',
+        type: 'tool.approval.required',
+        scope: { kind: 'conversation', id: 'c9' },
+        payload: {
+          conversation_name: 'Carrier onboarding',
+          workspace: { id: null, name: null },
+        },
+      }),
+    );
+    await renderAt('/');
+    const item = container.querySelector('[data-slot="toast-item"]');
+    expect(item?.textContent).toBe('Carrier onboardingReview');
+  });
+
   it('dedups per conversation and hides the one in view', async () => {
     pause('e1', 'c1');
     pause('e2', 'c1');

@@ -9,7 +9,9 @@ approval.
 
 An approval also keeps its ``tool.approval.required`` event, sent whatever the
 person's presence: the app's approval toast and Activity read it from the
-event backlog, and ``tool.approval.cleared`` retracts it. Its
+event backlog, and ``tool.approval.cleared`` retracts it. Its payload names the
+chat (``conversation_name``) and the workspace it lives in (``workspace``:
+``{id, name}``, both None for Personal). Its
 ``notification.created`` twin is not drawn as a second toast (the app skips
 the ``tool_approval`` kind there).
 
@@ -79,6 +81,11 @@ def notify_paused_turn(
     conversation_id = str(conversation_id)
     try:
         chat = _chat_of(conversation_id)
+    except Exception:
+        # The notice still goes out, unnamed: the toast falls back to a generic name.
+        logger.exception("reading the paused chat %s failed", conversation_id)
+        chat = {}
+    try:
         if approvals:
             publish_user_event(
                 str(user_id),
@@ -89,6 +96,10 @@ def notify_paused_turn(
                     "pending_tool_calls": [
                         {key: call.get(key) for key in _CALL_KEYS if call.get(key) is not None} for call in approvals
                     ],
+                    # The toast names the chat and its workspace from here, not from the
+                    # open workspace's chat list (a team chat seen from Personal isn't in it).
+                    "conversation_name": chat.get("name"),
+                    "workspace": {"id": chat.get("team_id"), "name": chat.get("team_name")},
                 },
                 scope={"kind": "conversation", "id": conversation_id},
             )
@@ -130,13 +141,14 @@ def _question_body(call: Mapping[str, Any]) -> str:
 
 
 def _chat_of(conversation_id: str) -> Dict[str, Any]:
-    """The chat's name; empty for an unknown chat.
+    """The chat's name and the team workspace it lives in.
 
     Args:
         conversation_id: The chat's id.
 
     Returns:
-        ``{"name"}``, or ``{}`` when there is no such chat.
+        ``{"name", "team_id", "team_name"}`` (the team ones None for a
+        Personal chat), or ``{}`` when there is no such chat.
     """
     from docsgpt.storage.db.session import db_readonly
 
@@ -144,7 +156,16 @@ def _chat_of(conversation_id: str) -> Dict[str, Any]:
         return {}
     with db_readonly() as conn:
         row = conn.execute(
-            text("SELECT c.name FROM conversations c WHERE c.id = CAST(:id AS uuid)"),
+            text(
+                "SELECT c.name, c.team_id, t.name AS team_name FROM conversations c "
+                "LEFT JOIN teams t ON t.id = c.team_id WHERE c.id = CAST(:id AS uuid)"
+            ),
             {"id": conversation_id},
         ).mappings().first()
-    return {"name": row["name"]} if row is not None else {}
+    if row is None:
+        return {}
+    return {
+        "name": row["name"],
+        "team_id": str(row["team_id"]) if row["team_id"] else None,
+        "team_name": row["team_name"],
+    }
