@@ -68,6 +68,7 @@ from typing import Any, Iterable, Optional
 from flask import Response, jsonify, make_response
 from sqlalchemy import Connection, text
 
+from docsgpt.agents.unattended_approvals import forget_named_people
 from docsgpt.agents.tool_executor import API_TOOL_SECRETS_KEY
 from docsgpt.api.audit import record_event
 from docsgpt.api.user.agents.sharing import access_payer_fields
@@ -1564,6 +1565,10 @@ class _Executor:
             if len(folders) != len(row.get("knowledge_folder_ids") or []):
                 fields["knowledge_folder_ids"] = folders
             fields.update(self._agent_models(row))
+            # The people it names to approve unattended tool calls are users of the workspace it leaves.
+            config = forget_named_people(row.get("config"))
+            if config is not row.get("config"):
+                fields["config"] = config
             if fields:
                 repo.update(agent_id, self.new, fields)
 

@@ -73,6 +73,7 @@ from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from docsgpt.agents.unattended_approvals import scope_errors as unattended_scope_errors
 from docsgpt.api.user.workflows.routes import (
     ask_person_scope_errors,
     custom_model_refusal,
@@ -1300,6 +1301,9 @@ class CreateAgent(Resource):
                     scope_errors = ask_person_scope_errors(inline_graph["nodes"], owner_id, conn)
                     if scope_errors:
                         return _graph_validation_failed(scope_errors)
+                approval_errors = unattended_scope_errors(data.get("config"), owner_id, conn)
+                if approval_errors:
+                    return _reject(approval_errors[0], user, "config")
                 model_refusal = _custom_model_refusal(conn, owner_id, data, inline_graph, user)
                 if model_refusal is not None:
                     return model_refusal
@@ -1824,6 +1828,14 @@ class UpdateAgent(Resource):
                         update_fields["config"] = keep_owner_only_config(
                             normalized_config or {}, existing_agent, is_team_editor,
                         )
+                        approval_errors = unattended_scope_errors(
+                            update_fields["config"],
+                            existing_agent.get("user_id"),
+                            conn,
+                            stored=existing_agent.get("config") or {},
+                        )
+                        if approval_errors:
+                            return _reject(approval_errors[0], user, field)
                     elif field == "limited_token_mode":
                         raw_value = data.get("limited_token_mode", False)
                         bool_value = (

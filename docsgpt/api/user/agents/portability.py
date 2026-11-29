@@ -48,6 +48,7 @@ import yaml
 from flask import current_app, has_request_context, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
+from docsgpt.agents.unattended_approvals import forget_named_people
 from docsgpt.agents.default_tools import (
     default_tool_id,
     is_synthesized_tool_id,
@@ -1130,7 +1131,8 @@ def serialize_agent(
         },
         "json_schema": agent.get("json_schema"),
         "allow_system_prompt_override": bool(agent.get("allow_system_prompt_override", False)),
-        "config": agent.get("config") or {},
+        # The people named to approve unattended tool calls are this workspace's users: their ids stay here.
+        "config": forget_named_people(agent.get("config") or {}),
     }
     if is_workflow:
         spec["workflow"] = workflow_block

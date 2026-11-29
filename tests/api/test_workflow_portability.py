@@ -662,3 +662,18 @@ def test_export_leaves_out_the_people_an_ask_person_step_names(pg_conn):
     node = export["spec"]["workflow"]["nodes"][0]
     assert node["config"]["config"]["ask"] == {"mode": "people", "role": "admin", "people": []}
     assert "lena-sub" not in agent_to_yaml(export)
+
+
+def test_export_leaves_out_the_people_who_approve_unattended_tool_calls(pg_conn):
+    user = "u_unattended_export"
+    setting = {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": ["lena-sub"]}, "wait": "1d"}
+    agent = AgentsRepository(pg_conn).create(
+        user, "Vendor desk", "draft", description="d", agent_type="classic",
+        config={"unattended_approvals": setting},
+    )
+
+    export = serialize_agent(pg_conn, agent, user)
+    assert export["spec"]["config"]["unattended_approvals"] == {
+        "mode": "ask", "ask": {"mode": "people", "role": "admin", "people": []}, "wait": "1d",
+    }
+    assert "lena-sub" not in agent_to_yaml(export)

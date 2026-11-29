@@ -607,3 +607,19 @@ class TestLegacyNodeRefs:
         assert cannot[("source", theirs)]["effect"] == "removed_from_holder"
         assert owner_of(pg_conn, "source", theirs) == "olga"
         assert self._node(pg_conn, wid)["sources"] == []
+
+
+class TestUnattendedApprovals:
+    """The people an agent names to approve its unattended tool calls belong to the workspace it leaves."""
+
+    def test_a_moved_agent_forgets_the_people_and_keeps_asking(self, pg_conn):
+        tid, _ = team(pg_conn)
+        ag = agent(pg_conn, "eddie")
+        setting = {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}, "wait": "7d"}
+        pg_conn.execute(
+            text("UPDATE agents SET config = CAST(:c AS jsonb) WHERE id = CAST(:i AS uuid)"),
+            {"c": __import__("json").dumps({"unattended_approvals": setting}), "i": ag},
+        )
+        apply(pg_conn, "eddie", body(tid, [("agent", ag)]))
+        stored = _row(pg_conn, "agents", ag)["config"]["unattended_approvals"]
+        assert stored == {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": []}, "wait": "7d"}

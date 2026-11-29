@@ -8,7 +8,7 @@ all-defaults so a malformed row never breaks a stream).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, StrictInt, TypeAdapter, ValidationError, field_validator, model_validator
 
@@ -234,6 +234,50 @@ class GuardrailsConfig(BaseModel):
         return parsed
 
 
+#: Most people the unattended-approval setting may name.
+MAX_UNATTENDED_PEOPLE = 50
+
+
+class UnattendedAsk(BaseModel):
+    """Who a run with nobody in the chat asks to approve a tool call (``UnattendedApprovals.ask``).
+
+    The Ask a Person step's ``ask`` shape: ``starter`` is whoever set the
+    schedule (else the team's Admins; in Personal the owner), ``roles`` the
+    team's Admins, ``people`` the named members of the team.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["starter", "roles", "people"] = "starter"
+    role: Literal["admin"] = "admin"
+    people: List[str] = []
+
+    @field_validator("people")
+    @classmethod
+    def _check_people(cls, value: List[str]) -> List[str]:
+        if len(value) > MAX_UNATTENDED_PEOPLE:
+            raise ValueError(f"people accepts at most {MAX_UNATTENDED_PEOPLE} people")
+        if any(not isinstance(p, str) or not p.strip() for p in value):
+            raise ValueError("people must be user ids")
+        return list(dict.fromkeys(p.strip() for p in value))
+
+
+class UnattendedApprovals(BaseModel):
+    """What a scheduled, webhook or API run does at a tool call that needs approval.
+
+    ``deny`` (the default, and what a missing setting means) answers the call
+    with a refusal and the run goes on; ``ask`` makes a ``tool`` request in
+    Activity (``ask``: who; ``wait``: how long, as an Ask a Person step) and
+    the run waits for the answer.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["deny", "ask"] = "deny"
+    ask: UnattendedAsk = UnattendedAsk()
+    wait: Literal["1h", "1d", "3d", "7d", "30d"] = "3d"
+
+
 class AgentConfig(BaseModel):
     """Per-agent behavior contract stored in ``agents.config``."""
 
@@ -295,6 +339,9 @@ class AgentConfig(BaseModel):
     # it, the older messages are summarized and the newest half stay
     # (``CompressionOrchestrator``). None summarizes only near the window.
     history_token_limit: Optional[StrictInt] = None
+    # A tool call that needs approval in a scheduled, webhook or API run:
+    # denied (None, or ``mode: deny``) or asked in Activity. ``docsgpt.agents.unattended_approvals``.
+    unattended_approvals: Optional[UnattendedApprovals] = None
 
     @field_validator("context_window_limit")
     @classmethod
@@ -363,6 +410,7 @@ class AgentConfig(BaseModel):
                 allowed_origins=_salvage_origins(raw.get("allowed_origins")),
                 context_window_limit=context_window_limit_of(raw),
                 history_token_limit=history_token_limit_of(raw),
+                unattended_approvals=unattended_approvals_of(raw),
             )
 
 
@@ -419,6 +467,26 @@ def context_window_limit_of(raw: Optional[dict]) -> Optional[int]:
         return AgentConfig.model_validate(
             {"context_window_limit": raw.get("context_window_limit")}
         ).context_window_limit
+    except Exception:
+        return None
+
+
+def unattended_approvals_of(raw: Optional[dict]) -> Optional[UnattendedApprovals]:
+    """The unattended-approval setting in a stored ``agents.config``, without validating the rest.
+
+    Lenient like ``context_window_limit_of``: a missing or invalid value is
+    None, which denies (the safe side: nobody is asked, nothing waits).
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The setting, or None.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("unattended_approvals"), dict):
+        return None
+    try:
+        return UnattendedApprovals.model_validate(raw["unattended_approvals"])
     except Exception:
         return None
 
