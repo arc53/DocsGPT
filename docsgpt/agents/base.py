@@ -66,6 +66,14 @@ from docsgpt.logging import (
 
 logger = logging.getLogger(__name__)
 
+#: What the model reads for a call that waited for approval and got a tool result instead of a decision.
+APPROVAL_NOT_GIVEN_BY_RESULT = "Not run: this action needs approval, and a tool result can't stand in for one."
+
+#: The same, for a ``/v1`` client: its tool message is the only answer it can send, and it can't approve.
+APPROVAL_NOT_GIVEN_ON_V1 = (
+    "Not run: this action needs approval, and approval can't be given through the OpenAI-compatible API."
+)
+
 
 def _parse_epoch(value: Any) -> Optional[datetime]:
     """Parse a compression timestamp as stored anywhere it lands.
@@ -923,25 +931,15 @@ class BaseAgent(ABC):
                     if comment
                     else "Tool execution denied by user."
                 )
-                tc = ToolCall(
-                    id=call_id, name=pending["name"], arguments=args
-                )
-                messages.append(
-                    self.llm_handler.create_tool_message(tc, denial)
-                )
-                denied_data = {
-                    "tool_name": pending.get("tool_name", "unknown"),
-                    "call_id": call_id,
-                    "action_name": pending.get("llm_name", pending["name"]),
-                    "arguments": args,
-                    # Replayed to the model on later turns, so it keeps the decision.
-                    "result": truncate_tool_result(denial),
-                    "status": "denied",
-                }
-                trace_unexecuted_tool_call(tc, {**denied_data, "error": comment or None})
-                record_tool_decision(self.tool_executor, pending, DENIED, error=denial)
-                self.tool_calls.append(denied_data)
-                yield {"type": "tool_call", "data": denied_data}
+                yield from self._deny_paused_call(pending, denial, messages, comment=comment or None)
+
+            elif pending.get("pause_type") == "awaiting_approval" and "result" in action:
+                # A reply never stands in for an approval: the tool does not
+                # run and the caller's text is not its output. Native clients
+                # are refused before the resume (``question_action_problem``);
+                # a /v1 client can only send a tool message, so it lands here.
+                denial = APPROVAL_NOT_GIVEN_ON_V1 if self.is_v1 else APPROVAL_NOT_GIVEN_BY_RESULT
+                yield from self._deny_paused_call(pending, denial, messages)
 
             elif "result" in action:
                 # Images in a client's result are shown to the model, not
@@ -991,6 +989,43 @@ class BaseAgent(ABC):
         yield {"sources": self.retrieved_docs}
         yield {"tool_calls": self._get_truncated_tool_calls()}
         yield from self._emit_responses_metadata()
+
+    def _deny_paused_call(
+        self,
+        pending: Dict[str, Any],
+        denial: str,
+        messages: List[Dict],
+        *,
+        comment: Optional[str] = None,
+    ) -> Generator[Dict, None, None]:
+        """Answer a paused call that will not run with ``denial``, and record it as denied.
+
+        Args:
+            pending: The paused call, as the pause saved it.
+            denial: What the model and the chat read instead of a result.
+            messages: The resumed messages; the tool result is appended.
+            comment: The person's reason, when they gave one (for the trace).
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        call_id = pending["call_id"]
+        args = pending["arguments"]
+        tc = ToolCall(id=call_id, name=pending["name"], arguments=args)
+        messages.append(self.llm_handler.create_tool_message(tc, denial))
+        denied_data = {
+            "tool_name": pending.get("tool_name", "unknown"),
+            "call_id": call_id,
+            "action_name": pending.get("llm_name", pending["name"]),
+            "arguments": args,
+            # Replayed to the model on later turns, so it keeps the decision.
+            "result": truncate_tool_result(denial),
+            "status": "denied",
+        }
+        trace_unexecuted_tool_call(tc, {**denied_data, "error": comment})
+        record_tool_decision(self.tool_executor, pending, DENIED, error=denial)
+        self.tool_calls.append(denied_data)
+        yield {"type": "tool_call", "data": denied_data}
 
     def _screen_question_answers(
         self, pending_tool_calls: List[Dict[str, Any]], actions_by_id: Dict[str, Dict[str, Any]]

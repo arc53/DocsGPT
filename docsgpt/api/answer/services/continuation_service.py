@@ -169,17 +169,24 @@ def not_run_entry(pending: Mapping[str, Any], reason: str) -> Dict[str, Any]:
     return entry
 
 
-def question_action_problem(pending_tool_calls: Any, tool_actions: Any) -> Optional[str]:
-    """What is wrong with the resume actions for a pause's question and other calls, if anything.
+def question_action_problem(
+    pending_tool_calls: Any, tool_actions: Any, *, result_denies_approval: bool = False
+) -> Optional[str]:
+    """What is wrong with the resume actions for a pause's question, approval and other calls, if anything.
 
     A call waiting on questions (``awaiting_answer``) takes exactly one of a
     non-empty ``answer`` or ``skipped: true``, and never a ``decision`` or a
-    ``result``; any other call never takes ``answer`` or ``skipped``. Actions
-    naming calls the pause does not wait on are checked elsewhere.
+    ``result``; any other call never takes ``answer`` or ``skipped``. A call
+    waiting for approval never takes a ``result``: a reply can't stand in for
+    the approval. Actions naming calls the pause does not wait on are checked
+    elsewhere.
 
     Args:
         pending_tool_calls: The calls the pause waits on.
         tool_actions: The request's ``tool_actions``.
+        result_denies_approval: Let a ``result`` through for an approval call,
+            which the resumed turn then denies (``/v1``, whose clients can only
+            send a tool message).
 
     Returns:
         The problem, addressed to the client, or None when the actions fit.
@@ -205,6 +212,8 @@ def question_action_problem(pending_tool_calls: Any, tool_actions: Any) -> Optio
                 return "A question call takes either a non-empty answer or skipped: true."
         elif "answer" in action or "skipped" in action:
             return "Only a question call takes an answer or skipped."
+        elif pending.get("pause_type") == "awaiting_approval" and "result" in action and not result_denies_approval:
+            return "An approval call takes a decision, approved or denied, not a result."
     return None
 
 

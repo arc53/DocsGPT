@@ -2989,7 +2989,11 @@ class StreamProcessor:
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
         # Questions take an answer (or skipping them), approvals a decision,
         # client calls a result; a mixed-up action is refused before anything runs.
-        problem = question_action_problem(state.get("pending_tool_calls"), tool_actions)
+        # A /v1 client can only answer with a tool message, so its result for an
+        # approval call goes through and the resumed turn denies the call.
+        problem = question_action_problem(
+            state.get("pending_tool_calls"), tool_actions, result_denies_approval=self._is_v1_request()
+        )
         if problem:
             try:
                 cont_service.release_claim(conversation_id, self.initial_user_id)
