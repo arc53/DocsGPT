@@ -122,3 +122,160 @@ class TestBrokenSince:
     def test_an_error_row_from_before_the_stamp_falls_back_to_its_last_change(self, pg_conn, team):
         row = _team_row(pg_conn, team, status="error")
         assert service.broken_since(row) == service.serialize_connection(row)["updated_at"]
+
+
+class TestTellAdmins:
+    def test_a_member_tells_the_owner_and_admins(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        deliveries = _Deliveries()
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", side_effect=deliveries):
+            resp = _call(app, "post", str(row["id"]), "eddie")
+
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["told"] is True and body["told_at"]
+        assert deliveries.recipients() == ["adam", "alice", "ana"]
+        payload = deliveries.calls[0][2]
+        assert payload["connection_id"] == str(row["id"])
+        assert payload["requested_by"] == "eddie"
+        assert service.admins_told_at(_get(pg_conn, row)) == body["told_at"]
+
+    def test_only_once_a_day_across_members(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        deliveries = _Deliveries()
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", side_effect=deliveries):
+            first = _call(app, "post", str(row["id"]), "eddie").get_json()
+            second = _call(app, "post", str(row["id"]), "vi")
+
+        assert second.status_code == 200
+        assert second.get_json() == {"success": True, "told": False, "told_at": first["told_at"]}
+        assert len(deliveries.calls) == 3  # the first tell only, to its three people
+
+    def test_a_day_later_they_can_be_told_again(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        pg_conn.execute(
+            text("UPDATE connector_sessions SET session_data = jsonb_build_object('reconnect', "
+                 "jsonb_build_object('admins_told_at', to_jsonb(now() - interval '25 hours'))) "
+                 "WHERE id = CAST(:id AS uuid)"),
+            {"id": str(row["id"])},
+        )
+        assert service.admins_told_at(_get(pg_conn, row)) is None
+        deliveries = _Deliveries()
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", side_effect=deliveries):
+            resp = _call(app, "post", str(row["id"]), "vi")
+        assert resp.get_json()["told"] is True
+        assert deliveries.recipients() == ["adam", "alice", "ana"]
+
+    def test_the_time_they_were_told_is_read_back(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
+            assert _call(app, "get", str(row["id"]), "vi").get_json() == {"success": True, "told_at": None}
+            told = _call(app, "post", str(row["id"]), "eddie").get_json()["told_at"]
+            assert _call(app, "get", str(row["id"]), "vi").get_json() == {"success": True, "told_at": told}
+
+    def test_a_new_break_keeps_todays_tell(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
+            told = _call(app, "post", str(row["id"]), "eddie").get_json()["told_at"]
+            ConnectorSessionsRepository(pg_conn).update(str(row["id"]), {"status": "connected"})
+            service.mark_reconnect_needed(str(row["id"]), "revoked")
+        assert service.admins_told_at(_get(pg_conn, row)) == told
+
+    def test_an_outsider_is_told_it_does_not_exist(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver") as deliver:
+            assert _call(app, "post", str(row["id"]), "mallory").status_code == 404
+            assert _call(app, "get", str(row["id"]), "mallory").status_code == 404
+        deliver.assert_not_called()
+
+    def test_a_working_connection_needs_no_tell(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team)
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver") as deliver:
+            resp = _call(app, "post", str(row["id"]), "eddie")
+        assert resp.status_code == 409
+        assert resp.get_json()["error"] == "connection_working"
+        deliver.assert_not_called()
+
+    def test_a_personal_connection_has_no_admins(self, app, pg_conn):
+        row = _row(pg_conn, "eddie", status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver") as deliver:
+            resp = _call(app, "post", str(row["id"]), "eddie")
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "not_a_team_connection"
+        deliver.assert_not_called()
+
+    def test_signed_out_is_refused(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn):
+            assert _call(app, "post", str(row["id"]), None).status_code == 401
+
+
+def _telegram_tool(principal, cid):
+    return {
+        "id": str(uuid.uuid4()), "user_id": principal, "name": "telegram", "config": {},
+        "actions": [{"name": "telegram_send_message", "active": True, "require_approval": False}],
+        "connection_id": cid, "credential_mode": "owner",
+    }
+
+
+def _pause(user, tool, **flags):
+    from types import SimpleNamespace
+
+    from docsgpt.agents.tool_executor import ToolExecutor
+
+    call = SimpleNamespace(id="call-1", name="telegram_send_message", arguments="{}", thought_signature=None)
+    with patch("docsgpt.agents.tool_executor.ToolActionParser") as parser:
+        parser.return_value.parse_args.return_value = ("t1", "telegram_send_message", {})
+        return ToolExecutor(user=user, **flags).check_pause({"t1": tool}, call, "OpenAILLM")
+
+
+@contextmanager
+def _run_db(conn):
+    @contextmanager
+    def _yield():
+        yield conn
+
+    with patch.multiple("docsgpt.connectors.service", db_session=_yield, db_readonly=_yield), \
+            patch.multiple("docsgpt.connectors.resolve", db_readonly=_yield), \
+            patch.multiple("docsgpt.agents.tool_executor", db_readonly=_yield):
+        yield
+
+
+class TestChatCard:
+    def _broken_telegram(self, conn, team):
+        row = ConnectorSessionsRepository(conn).create(
+            principal_id(team), "telegram", connector_key="telegram", auth_kind="api_key",
+            account_label=f"{uuid.uuid4().hex[:6]}-bot", connected_by="adam", status="reconnect_needed",
+            encrypted_credentials=encrypt_json({"credentials": {"token": "bot"}}, principal_id(team)),
+        )
+        return str(row["id"])
+
+    def test_a_member_can_tell_the_admins_about_the_teams_account(self, pg_conn, team):
+        cid = self._broken_telegram(pg_conn, team)
+        with _run_db(pg_conn):
+            pause = _pause("eddie", _telegram_tool(principal_id(team), cid))
+        required = pause["connection_required"]
+        assert required["owner_account"] is True
+        assert "connection_id" not in required
+        assert required["team_connection_id"] == cid
+        assert required["admins_told_at"] is None
+
+    def test_the_card_says_when_they_were_told(self, pg_conn, team):
+        cid = self._broken_telegram(pg_conn, team)
+        with _run_db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
+            told, told_at = service.tell_admins(pg_conn, ConnectorSessionsRepository(pg_conn).get(cid), "vi")
+            pause = _pause("eddie", _telegram_tool(principal_id(team), cid))
+        assert told is True
+        assert pause["connection_required"]["admins_told_at"] == told_at
+
+    def test_a_persons_account_has_no_admins_to_tell(self, pg_conn):
+        row = ConnectorSessionsRepository(pg_conn).create(
+            "alice", "telegram", connector_key="telegram", auth_kind="api_key", account_label="alice-bot",
+            status="reconnect_needed", encrypted_credentials=encrypt_json({"credentials": {"token": "b"}}, "alice"),
+        )
+        with _run_db(pg_conn):
+            pause = _pause("bob", _telegram_tool("alice", str(row["id"])))
+        required = pause["connection_required"]
+        assert required["owner_account"] is True
+        assert "team_connection_id" not in required
+        assert "admins_told_at" not in required

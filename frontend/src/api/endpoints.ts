@@ -185,6 +185,9 @@ const endpoints = {
       `/api/connections/${encodeURIComponent(id)}/setup`,
     CONNECTION_RECONNECT: (id: string) =>
       `/api/connections/${encodeURIComponent(id)}/reconnect`,
+    /** A broken team account's "Tell the Admins": GET when, POST to tell. */
+    CONNECTION_TELL_ADMINS: (id: string) =>
+      `/api/connections/${encodeURIComponent(id)}/tell-admins`,
     CONNECTION_PICKER_TOKEN: (id: string) =>
       `/api/connections/${encodeURIComponent(id)}/picker-token`,
     CONNECTION_REFRESH_TOOLS: (id: string) =>

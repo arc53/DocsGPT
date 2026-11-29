@@ -1714,6 +1714,7 @@
       "wikiRead": "Leyendo la página de la wiki {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Se avisó a los administradores a las {{time}}",
       "approve": "Aprobar",
       "approveAll": "Aprobar todo ({{formatted}})",
       "approveAlways": "Aprobar y no volver a preguntar",
@@ -1738,6 +1739,7 @@
         "denied": "Denegado",
         "notConnected": "No conectado"
       },
+      "tellAdmins": "Avisar a los administradores",
       "title": "{{name}} · {{action}}",
       "undo": "Deshacer",
       "waitingForOthers": "Se enviará cuando se decidan las demás solicitudes de esta respuesta."

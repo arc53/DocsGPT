@@ -1664,6 +1664,7 @@
       "wikiRead": "Wiki ページ {{path}} を読み込み中…"
     },
     "toolApproval": {
+      "adminsTold": "{{time}} に管理者に知らせました",
       "approve": "承認",
       "approveAll": "すべて承認 ({{formatted}})",
       "approveAlways": "承認し、今後は確認しない",
@@ -1688,6 +1689,7 @@
         "denied": "拒否済み",
         "notConnected": "未接続"
       },
+      "tellAdmins": "管理者に知らせる",
       "title": "{{name}} · {{action}}",
       "undo": "元に戻す",
       "waitingForOthers": "この回答の他のリクエストがすべて決定されると送信されます。"

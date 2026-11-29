@@ -771,6 +771,58 @@ class ConnectionReconnect(Resource):
         return make_response(jsonify({"success": True, "kind": "api_key", "connection": connection}), 200)
 
 
+@connections_ns.route("/connections/<string:connection_id>/tell-admins")
+class ConnectionTellAdmins(Resource):
+    @api.doc(description="When a member last told a broken team connection's Admins ({told_at}, null when they "
+                         "may be told). Any member.")
+    def get(self, connection_id: str):
+        user_id = _user_id()
+        if not user_id:
+            return _unauthorized()
+        with db_readonly() as conn:
+            access, refused = _access(conn, connection_id, user_id, "view")
+            if refused is not None:
+                return refused
+            told_at = service.admins_told_at(dict(access.row))
+        return make_response(jsonify({"success": True, "told_at": told_at}), 200)
+
+    @api.doc(
+        description=(
+            "Tell a broken team connection's owner and Admins it needs reconnecting (the "
+            "connection.reconnect_needed notice). At most once a day per connection: a later call answers "
+            "{told: false, told_at} with the earlier time. Any member; 400 not_a_team_connection, 409 "
+            "connection_working."
+        )
+    )
+    def post(self, connection_id: str):
+        user_id = _user_id()
+        if not user_id:
+            return _unauthorized()
+        try:
+            with db_session() as conn:
+                access, refused = _access(conn, connection_id, user_id, "view")
+                if refused is not None:
+                    return refused
+                row = dict(access.row)
+                if not access.is_team:
+                    return _refusal(400, "not_a_team_connection", "Only a team's connection has Admins to tell")
+                if service.broken_since(row) is None:
+                    return _refusal(409, "connection_working", "This connection works; nobody needs telling")
+                told, told_at = service.tell_admins(conn, row, user_id)
+                counts = ConnectorSessionsRepository(conn).resource_counts([connection_id]).get(connection_id) or {}
+        except Exception as err:
+            current_app.logger.error(f"Error telling a team's admins: {err}", exc_info=True)
+            return _error("Failed to tell the admins", 500)
+        if told:
+            service.publish_reconnect_notice(row, counts, requested_by=user_id)
+        return make_response(jsonify({"success": True, "told": told, "told_at": told_at}), 200)
+
+
+def _refusal(status: int, code: str, message: str):
+    """``{"success": false, "error": code, "message"}``, the shape the team connection refusals answer with."""
+    return make_response(jsonify({"success": False, "error": code, "message": message}), status)
+
+
 @connections_ns.route("/connections/<string:connection_id>/picker-token")
 class ConnectionPickerToken(Resource):
     @api.doc(

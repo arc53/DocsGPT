@@ -239,6 +239,7 @@ def _connection_payload(row: dict, key: Optional[str], definition: Any, counts: 
         "credential_mode": row.get("credential_mode"),
         "url_parameters": connection_url_parameters(row),
         "broken_since": broken_since(row),
+        "admins_told_at": admins_told_at(row),
     }
 
 
@@ -774,20 +775,40 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
             {"id": connection_id},
         )
     if not already:
-        from docsgpt.events.publisher import publish_user_event
+        publish_reconnect_notice(row, counts)
 
-        publish_user_event(
-            row["user_id"],
-            "connection.reconnect_needed",
-            {
-                "connection_id": connection_id,
-                "connector_key": catalog.connector_key_for_row(row),
-                "name": serialize_connection(row)["name"],
-                "source_count": counts.get("sources", 0),
-                "tool_count": counts.get("tools", 0),
-            },
-            scope={"kind": "connection", "id": connection_id},
-        )
+
+def publish_reconnect_notice(row: dict, counts: dict, *, requested_by: Optional[str] = None) -> None:
+    """Publish ``connection.reconnect_needed`` to whoever can reconnect the connection.
+
+    A person's connection tells that person; a team's (owned by its principal) tells the team's owner and
+    Admins (``ADMIN_NOTICE_KINDS``). Sent when the connection first breaks, and again when a member tells
+    the Admins (:func:`tell_admins`).
+
+    Args:
+        row: The connection row.
+        counts: ``{sources, tools}`` linked to it.
+        requested_by: The member who asked the Admins to reconnect it, if any.
+    """
+    from docsgpt.events.publisher import publish_user_event
+
+    connection_id = str(row["id"])
+    payload = {
+        "connection_id": connection_id,
+        "connector_key": catalog.connector_key_for_row(row),
+        "name": serialize_connection(row)["name"],
+        "source_count": counts.get("sources", 0),
+        "tool_count": counts.get("tools", 0),
+    }
+    if requested_by:
+        payload["requested_by"] = requested_by
+    publish_user_event(
+        row["user_id"], "connection.reconnect_needed", payload, scope={"kind": "connection", "id": connection_id},
+    )
+
+
+#: How long one member's "Tell the Admins" holds for a connection, for every member.
+ADMINS_TOLD_INTERVAL_HOURS = 24
 
 
 def _reconnect_marker(row: dict) -> dict:
@@ -815,6 +836,71 @@ def broken_since(row: dict) -> Optional[str]:
         return None
     since = _reconnect_marker(row).get("since")
     return since if isinstance(since, str) and since else _iso(row.get("updated_at"))
+
+
+def admins_told_at(row: dict) -> Optional[str]:
+    """When a member last told a broken team connection's Admins, while that still holds.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        The ISO time, or None: not a team's, working, never told, or told over a day ago (they may be
+        told again).
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from docsgpt.workspaces.principal import is_principal_id
+
+    if not is_principal_id(row.get("user_id")) or not _is_broken(row):
+        return None
+    told = _reconnect_marker(row).get("admins_told_at")
+    if not isinstance(told, str) or not told:
+        return None
+    try:
+        when = datetime.fromisoformat(told)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - when >= timedelta(hours=ADMINS_TOLD_INTERVAL_HOURS):
+        return None
+    return told
+
+
+def tell_admins(conn, row: dict, user_id: str) -> tuple[bool, Optional[str]]:
+    """Record that a member told a broken team connection's Admins, at most once a day per connection.
+
+    The check and the write are one statement, so two members telling at once record (and send) one.
+    The caller publishes the notice (:func:`publish_reconnect_notice`) once its transaction commits.
+
+    Args:
+        conn: Open connection inside a transaction.
+        row: The team's connection, already authorised for ``user_id`` and broken.
+        user_id: The member telling them.
+
+    Returns:
+        ``(told, told_at)``: True with the new time when this call told them; False with the earlier
+        time when they were already told within the day.
+    """
+    from sqlalchemy import text
+
+    result = conn.execute(
+        text(
+            "UPDATE connector_sessions SET session_data = COALESCE(session_data, '{}'::jsonb) "
+            "|| jsonb_build_object('reconnect', COALESCE(session_data -> 'reconnect', '{}'::jsonb) "
+            "|| jsonb_build_object('admins_told_at', now(), 'admins_told_by', CAST(:user AS text))) "
+            "WHERE id = CAST(:id AS uuid) AND NOT COALESCE("
+            "  (session_data #>> '{reconnect,admins_told_at}')::timestamptz "
+            "    > now() - make_interval(hours => :hours), false) "
+            "RETURNING session_data #>> '{reconnect,admins_told_at}' AS told_at"
+        ),
+        {"id": str(row["id"]), "user": user_id, "hours": ADMINS_TOLD_INTERVAL_HOURS},
+    ).fetchone()
+    if result is not None:
+        return True, result.told_at
+    current = ConnectorSessionsRepository(conn).get(str(row["id"])) or row
+    return False, _reconnect_marker(current).get("admins_told_at")
 
 
 def resume_sources(conn, connection_id: str) -> None:

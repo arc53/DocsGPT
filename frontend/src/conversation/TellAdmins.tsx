@@ -1,0 +1,89 @@
+import { Check } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useSelector } from 'react-redux';
+
+import { formatRunTime } from '../activity/format';
+import connectorsService from '../api/services/connectorsService';
+import { Button } from '../components/ui/button';
+import { selectToken } from '../preferences/preferenceSlice';
+
+/**
+ * The Connect card's "Tell the Admins" on a team's broken account, which
+ * only the team's owner and Admins can reconnect: it sends them the
+ * reconnect notice again, then reads "Admins were told at 09:12". The server
+ * allows one tell a day per account, across members, and says when it
+ * happened; the card asks it on mount, so the line survives a reload and
+ * shows a tell another member made.
+ *
+ * Args:
+ *   connectionId: The team's connection (`team_connection_id`).
+ *   toldAt: When they were told, as the card was saved; shown until the
+ *     server answers.
+ */
+export default function TellAdmins({
+  connectionId,
+  toldAt: savedToldAt,
+}: {
+  connectionId: string;
+  toldAt?: string | null;
+}) {
+  const { t } = useTranslation();
+  const token = useSelector(selectToken);
+  const [toldAt, setToldAt] = useState<string | null>(savedToldAt ?? null);
+  const [busy, setBusy] = useState(false);
+  // A tell made here outranks the mount's read, should that answer later.
+  const toldHere = useRef(false);
+
+  useEffect(() => {
+    let current = true;
+    connectorsService
+      .getAdminsTold(connectionId, token)
+      .then((response) => {
+        if (current && response?.success && !toldHere.current)
+          setToldAt(response.told_at ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [connectionId, token]);
+
+  const tell = async () => {
+    setBusy(true);
+    try {
+      const response = await connectorsService.tellAdmins(connectionId, token);
+      if (response?.success && response.told_at) {
+        toldHere.current = true;
+        setToldAt(response.told_at);
+      }
+    } catch {
+      // The link stays, to try again.
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (toldAt) {
+    return (
+      <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">
+        <Check aria-hidden className="size-3.5" />
+        {t('conversation.toolApproval.adminsTold', {
+          time: formatRunTime(toldAt),
+          interpolation: { escapeValue: false },
+        })}
+      </span>
+    );
+  }
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="xs"
+      disabled={busy}
+      onClick={() => void tell()}
+    >
+      {t('conversation.toolApproval.tellAdmins')}
+    </Button>
+  );
+}

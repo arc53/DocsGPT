@@ -1664,6 +1664,7 @@
       "wikiRead": "正在閱讀 Wiki 頁面 {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "已於 {{time}} 通知管理員",
       "approve": "核准",
       "approveAll": "全部核准 ({{formatted}})",
       "approveAlways": "核准，不再詢問",
@@ -1688,6 +1689,7 @@
         "denied": "已拒絕",
         "notConnected": "未連線"
       },
+      "tellAdmins": "通知管理員",
       "title": "{{name}} · {{action}}",
       "undo": "復原",
       "waitingForOthers": "此回答中的其他請求都決定後才會送出。"

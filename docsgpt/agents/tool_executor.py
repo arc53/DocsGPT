@@ -1443,7 +1443,9 @@ class ToolExecutor:
         reconnects in place; an owner's account (``owner_account``) is not
         the caller's to reconnect. ``owner_name`` (the owner's email) is
         withheld from API-key and public-link callers, who are strangers to
-        the owner.
+        the owner. A team's account, which only its Admins can reconnect,
+        adds ``team_connection_id`` (any member may view it) and
+        ``admins_told_at``, for the card's "Tell the Admins".
         """
         payload = {
             "connector_key": resolved.connector_key,
@@ -1461,6 +1463,11 @@ class ToolExecutor:
             owner_name = ToolExecutor._owner_name(resolved.row.get("user_id"))
             if owner_name:
                 payload["owner_name"] = owner_name
+            if is_principal_id(resolved.row.get("user_id")):
+                from docsgpt.connectors.service import admins_told_at
+
+                payload["team_connection_id"] = str(resolved.row["id"])
+                payload["admins_told_at"] = admins_told_at(resolved.row)
         return payload
 
     @staticmethod

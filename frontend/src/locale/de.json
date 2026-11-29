@@ -1672,6 +1672,7 @@
       "wikiRead": "Lese Wiki-Seite {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Admins wurden um {{time}} informiert",
       "approve": "Genehmigen",
       "approveAll": "Alle genehmigen ({{formatted}})",
       "approveAlways": "Genehmigen, nicht mehr fragen",
@@ -1696,6 +1697,7 @@
         "denied": "Abgelehnt",
         "notConnected": "Nicht verbunden"
       },
+      "tellAdmins": "Admins informieren",
       "title": "{{name}} · {{action}}",
       "undo": "Rückgängig",
       "waitingForOthers": "Wird gesendet, sobald über die anderen Anfragen dieser Antwort entschieden ist."

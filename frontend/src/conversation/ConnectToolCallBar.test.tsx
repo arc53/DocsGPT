@@ -17,7 +17,13 @@ vi.mock('../api/services/connectorsService', () => ({
     listConnections: vi
       .fn()
       .mockResolvedValue({ success: true, connections: [] }),
+    getAdminsTold: (...args: unknown[]) => tellService.getAdminsTold(...args),
+    tellAdmins: (...args: unknown[]) => tellService.tellAdmins(...args),
   },
+}));
+const tellService = vi.hoisted(() => ({
+  getAdminsTold: vi.fn(),
+  tellAdmins: vi.fn(),
 }));
 
 const launch = vi.fn();
@@ -298,5 +304,85 @@ describe('ConnectToolCallBar', () => {
     );
     expect(button('conversation.toolApproval.skip')).toBeDefined();
     expect(button('settings.connectors.status.reconnect')).toBeUndefined();
+  });
+  const teamCall = (admins_told_at: string | null = null): ToolCallsType => ({
+    ...call('reconnect_needed'),
+    tool_name: 'google_drive',
+    action_name: 'search_files',
+    connection_required: {
+      connector_key: 'google_drive',
+      connector_name: 'Google Drive',
+      status: 'reconnect_needed',
+      owner_account: true,
+      owner_name: 'Team Customer Support',
+      team_connection_id: 'team-drive',
+      admins_told_at,
+    },
+  });
+
+  it("lets a member tell the Admins about the team's broken account, once", async () => {
+    tellService.getAdminsTold
+      .mockReset()
+      .mockResolvedValue({ success: true, told_at: null });
+    tellService.tellAdmins.mockReset().mockResolvedValue({
+      success: true,
+      told: true,
+      told_at: '2026-11-29T09:12:00+00:00',
+    });
+    await render(teamCall());
+    expect(tellService.getAdminsTold).toHaveBeenCalledWith('team-drive', null);
+    const labels = Array.from(container.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    expect(labels).toEqual([
+      'conversation.toolApproval.skip',
+      'conversation.toolApproval.tellAdmins',
+    ]);
+    await act(async () =>
+      button('conversation.toolApproval.tellAdmins').click(),
+    );
+    expect(tellService.tellAdmins).toHaveBeenCalledWith('team-drive', null);
+    expect(container.textContent).toContain(
+      'conversation.toolApproval.adminsTold',
+    );
+    expect(button('conversation.toolApproval.tellAdmins')).toBeUndefined();
+  });
+
+  it('says when the Admins were told, also after a reload', async () => {
+    // The card was saved before anyone told them; the server knows better.
+    tellService.getAdminsTold.mockReset().mockResolvedValue({
+      success: true,
+      told_at: '2026-11-29T09:12:00+00:00',
+    });
+    await render(teamCall());
+    expect(container.textContent).toContain(
+      'conversation.toolApproval.adminsTold',
+    );
+    expect(button('conversation.toolApproval.tellAdmins')).toBeUndefined();
+  });
+
+  it('shows the time the card was saved with until the server answers', async () => {
+    tellService.getAdminsTold
+      .mockReset()
+      .mockReturnValue(new Promise(() => undefined));
+    await render(teamCall('2026-11-29T09:12:00+00:00'));
+    expect(container.textContent).toContain(
+      'conversation.toolApproval.adminsTold',
+    );
+  });
+
+  it('keeps Tell the Admins when telling them failed', async () => {
+    tellService.getAdminsTold
+      .mockReset()
+      .mockResolvedValue({ success: true, told_at: null });
+    tellService.tellAdmins.mockReset().mockResolvedValue({ success: false });
+    await render(teamCall());
+    await act(async () =>
+      button('conversation.toolApproval.tellAdmins').click(),
+    );
+    expect(button('conversation.toolApproval.tellAdmins')).toBeDefined();
+    expect(container.textContent).not.toContain(
+      'conversation.toolApproval.adminsTold',
+    );
   });
 });
