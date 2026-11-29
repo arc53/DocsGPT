@@ -74,6 +74,9 @@ APPROVAL_NOT_GIVEN_ON_V1 = (
     "Not run: this action needs approval, and approval can't be given through the OpenAI-compatible API."
 )
 
+#: What the model reads for a paused call whose action carried neither a known decision nor a result.
+NO_DECISION_GIVEN = "Not run: no decision was given for this call."
+
 
 def _parse_epoch(value: Any) -> Optional[datetime]:
     """Parse a compression timestamp as stored anywhere it lands.
@@ -977,6 +980,12 @@ class BaseAgent(ABC):
                 trace_unexecuted_tool_call(tc, client_data, **{"docsgpt.client_executed": True})
                 self.tool_calls.append(client_data)
                 yield {"type": "tool_call", "data": client_data}
+
+            else:
+                # No known decision and no result. The routes refuse this
+                # before the resume; should one get here, the call is still
+                # answered, so the transcript never holds an open call.
+                yield from self._deny_paused_call(pending, NO_DECISION_GIVEN, messages)
 
         # Resume the LLM loop with the updated messages
         llm_response = self._llm_gen(messages, preserve_responses_state=True)

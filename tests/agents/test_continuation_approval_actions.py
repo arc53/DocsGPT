@@ -103,3 +103,19 @@ class TestAResultNeverApproves:
 
         assert [m["content"] for m in tool_messages] == ["18°C, clear"]
         assert recorded.call_count == 0
+
+
+@pytest.mark.unit
+class TestNoCallIsLeftUnanswered:
+    @pytest.mark.parametrize("pause_type", ["awaiting_approval", "requires_client_execution"])
+    @pytest.mark.parametrize("action", [{"call_id": "c1", "decision": "maybe"}, {"call_id": "c1"}])
+    def test_an_action_without_a_known_decision_denies_the_call(self, pause_type, action):
+        from docsgpt.agents.base import NO_DECISION_GIVEN
+
+        agent = _agent()
+        events, tool_messages, _recorded = _resume(agent, [_pending(pause_type=pause_type)], [action])
+
+        agent.tool_executor.execute.assert_not_called()
+        assert [m["content"] for m in tool_messages] == [NO_DECISION_GIVEN]
+        calls = [e["data"] for e in events if e.get("type") == "tool_call"]
+        assert [(c["call_id"], c["status"]) for c in calls] == [("c1", "denied")]

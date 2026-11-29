@@ -98,3 +98,47 @@ class TestApprovalActions:
 
         assert result[4] == [{"call_id": "c1", "result": "18°C"}]
         service.release_claim.assert_not_called()
+
+
+class TestUnknownDecisions:
+    @pytest.mark.parametrize(
+        "action",
+        [
+            {"call_id": "c1", "decision": "maybe"},
+            {"call_id": "c1", "decision": "Approved"},
+            {"call_id": "c1", "decision": None},
+            {"call_id": "c1"},
+            {"call_id": "c1", "comment": "hmm"},
+        ],
+    )
+    def test_an_approval_without_a_known_decision_is_refused(self, resume, action):
+        from docsgpt.api.answer.services.continuation_service import InvalidToolActionsError
+
+        sp, service = resume
+        service.claim_state.return_value = _state()
+
+        with pytest.raises(InvalidToolActionsError) as raised:
+            sp.resume_from_tool_actions([action], CONV_ID)
+
+        assert raised.value.message == "An approval call takes a decision: approved or denied."
+        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+
+    @pytest.mark.parametrize("action", [{"call_id": "c1", "decision": "maybe"}, {"call_id": "c1"}])
+    def test_a_client_call_without_a_result_or_a_known_decision_is_refused(self, resume, action):
+        from docsgpt.api.answer.services.continuation_service import InvalidToolActionsError
+
+        sp, service = resume
+        service.claim_state.return_value = _state("requires_client_execution")
+
+        with pytest.raises(InvalidToolActionsError) as raised:
+            sp.resume_from_tool_actions([action], CONV_ID)
+
+        assert raised.value.message == "A call takes a result, or a decision: approved or denied."
+
+    def test_a_client_call_may_still_be_denied(self, resume):
+        sp, service = resume
+        service.claim_state.return_value = _state("requires_client_execution")
+
+        result = sp.resume_from_tool_actions([{"call_id": "c1", "decision": "denied"}], CONV_ID)
+
+        assert result[4] == [{"call_id": "c1", "decision": "denied"}]

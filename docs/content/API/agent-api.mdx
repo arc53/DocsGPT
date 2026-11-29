@@ -352,7 +352,9 @@ Each action names a `call_id` and one of:
 
 - `"decision": "approved"`: the server runs the tool.
 - `"decision": "denied"`, with an optional `comment`: the model is told the call was denied, and why.
-- `"result": ...`: for a client-side tool, the output your code produced. A call that waits for approval never takes a `result`: one is refused with HTTP `400` and `"code": "invalid_tool_actions"`, and nothing runs.
+- `"result": ...`: for a client-side tool, the output your code produced.
+
+A call that waits for approval never takes a `result`, and an action with neither a `result` nor a `decision` of `approved` or `denied` is not an answer. Either is refused with HTTP `400` and `"code": "invalid_tool_actions"`; nothing runs and the turn stays paused.
 
 A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key.
 
