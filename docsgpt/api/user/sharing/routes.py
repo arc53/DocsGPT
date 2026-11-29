@@ -452,6 +452,27 @@ def _shared_tool_calls(tool_calls: Any) -> list:
     ]
 
 
+def _shared_person_request(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """``{"person_request": {status, title, deadline}}`` for a turn that stopped to ask a person, else ``{}``.
+
+    A share's reader is an outside caller: it learns that the run waits (or
+    no longer does), never who was asked, the message, the answer or the
+    request's id (CONTRACT §11.6).
+
+    Args:
+        metadata: The message's ``message_metadata``.
+
+    Returns:
+        The keys to merge into the shared query.
+    """
+    if not isinstance(metadata, dict):
+        return {}
+    card = metadata.get("person_request")
+    if not isinstance(card, dict):
+        return {}
+    return {"person_request": {key: card.get(key) for key in ("status", "title", "deadline")}}
+
+
 def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """``{"wake": {source, count}}`` for a continuation turn, else ``{}``.
 
@@ -564,6 +585,8 @@ class GetPubliclySharedConversations(Resource):
                         "segments": (msg.get("metadata") or {}).get("segments"),
                         # What woke the agent, so the prompt reads as an event row.
                         **wake,
+                        # A turn that waits for a person: only that it waits.
+                        **_shared_person_request(msg.get("metadata")),
                         "timestamp": (
                             msg["timestamp"].isoformat()
                             if hasattr(msg.get("timestamp"), "isoformat")

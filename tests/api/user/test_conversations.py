@@ -586,6 +586,49 @@ class TestGetMessageTail:
         assert response.json["error_code"] == "context_length_exceeded"
         assert response.json["error_params"] == {"needed_tokens": 300000, "available_tokens": 200000}
 
+    def test_finished_tail_carries_the_request_it_stopped_at(self, app, pg_conn):
+        """A turn (or the rest of a run) that stopped at an Ask a Person step tails its request card."""
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        owner = "user-owner-request"
+        _, msg_id = self._seed_in_flight_message(pg_conn, owner)
+        card = {"id": "r1", "status": "open", "title": "Approve refund", "deadline": "2026-12-02T13:02:00+00:00"}
+        ConversationsRepository(pg_conn).update_message_by_id(
+            msg_id,
+            {"status": "complete", "response": "", "metadata": {"person_request": card, "workflow_run_id": "run-1"}},
+        )
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/messages/{msg_id}/tail"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(msg_id)
+
+        assert response.json["person_request"] == card
+        assert response.json["workflow_run_id"] == "run-1"
+
+    def test_tail_without_a_request_says_none(self, app, pg_conn):
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+
+        owner = "user-owner-no-request"
+        _, msg_id = self._seed_in_flight_message(pg_conn, owner)
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/messages/{msg_id}/tail"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(msg_id)
+
+        assert response.json["person_request"] is None
+        assert response.json["workflow_run_id"] is None
+
     def test_shared_user_can_tail(self, app, pg_conn):
         """A user in ``conversations.shared_with`` must be able to tail
         an in-flight placeholder. Without the shared-with predicate

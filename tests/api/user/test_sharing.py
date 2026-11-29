@@ -556,6 +556,62 @@ class TestGetPubliclySharedConversations:
         # The event text written for the model stays private.
         assert queries[1]["prompt"] == "" and queries[0]["prompt"] == "run it"
 
+    def test_a_turn_waiting_for_a_person_shares_only_that_it_waits(self, app, pg_conn):
+        from docsgpt.api.user.sharing.routes import (
+            GetPubliclySharedConversations,
+            ShareConversation,
+        )
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        user = "user-shared-request"
+        conv_id = _seed_conversation(pg_conn, user, name="Refund")
+        repo = ConversationsRepository(pg_conn)
+        repo.append_message(conv_id, {"prompt": "hello", "response": "hi"})
+        repo.append_message(
+            conv_id,
+            {
+                "prompt": "Refund INV-20418",
+                "response": "",
+                "metadata": {
+                    "workflow_run_id": "run-1",
+                    "person_request": {
+                        "id": "req-1",
+                        "status": "open",
+                        "title": "Approve refund",
+                        "deadline": "2026-12-02T13:02:00+00:00",
+                        "message": "Refund 640 to Halvorsen",
+                        "asked": [{"user_id": "u-dana", "label": "dana@example.com"}],
+                        "you_are_asked": False,
+                    },
+                },
+            },
+        )
+
+        with _patch_sharing_db(pg_conn), app.test_request_context(
+            "/api/share?isPromptable=false",
+            method="POST",
+            json={"conversation_id": conv_id},
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            identifier = ShareConversation().post().json["identifier"]
+
+        with _patch_sharing_db(pg_conn), app.test_request_context(
+            f"/api/shared_conversation/{identifier}"
+        ):
+            queries = GetPubliclySharedConversations().get(identifier).json["queries"]
+
+        assert "person_request" not in queries[0]
+        # Who was asked, the message and the request's id stay with the chat's owner.
+        assert queries[1]["person_request"] == {
+            "status": "open",
+            "title": "Approve refund",
+            "deadline": "2026-12-02T13:02:00+00:00",
+        }
+
     def test_returns_api_key_for_promptable_share(self, app, pg_conn):
         from docsgpt.api.user.sharing.routes import (
             GetPubliclySharedConversations,

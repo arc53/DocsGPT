@@ -613,6 +613,11 @@ class GetMessageTail(Resource):
                     # The values the curated text is built from, so the
                     # chat can word it in the user's language.
                     "error_params": metadata.get("error_params"),
+                    # A turn (or the rest of a run, in a new message) that
+                    # stopped at an Ask a Person step: the chat draws its
+                    # request card from this, as it does on a reload.
+                    "person_request": metadata.get("person_request"),
+                    "workflow_run_id": metadata.get("workflow_run_id"),
                 }
             ),
             200,
