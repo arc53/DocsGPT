@@ -92,6 +92,44 @@ class TestNeedsYouCounts:
         }
 
 
+class TestWaitingForYou:
+    def test_unauthorized(self, app):
+        from docsgpt.api.user.activity.routes import ActivityWaitingForYou
+
+        resp = _call(app, "/api/activity/waiting_for_you", "GET", ActivityWaitingForYou().get, user=None)
+        assert resp.status_code == 401
+
+    def test_lists_every_workspace_whatever_the_header(self, app, pg_conn):
+        from docsgpt.api.user.activity.routes import ActivityWaitingForYou
+
+        conv = str(ConversationsRepository(pg_conn).create("u1", "Q4 carrier rates")["id"])
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "u1", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+            pending_tool_calls=[{"call_id": "c", "tool_name": "gmail", "pause_type": "awaiting_approval"}],
+        )
+        with _patch_db(pg_conn), app.test_request_context(
+            "/api/activity/waiting_for_you", headers={"X-DocsGPT-Workspace": "not-a-team"}
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": "u1"}
+            resp = ActivityWaitingForYou().get()
+        assert resp.status_code == 200
+        [item] = resp.get_json()["items"]
+        assert item["id"] == f"approval:{conv}"
+        assert item["conversation_name"] == "Q4 carrier rates"
+        assert item["workspace"] == {"id": None, "name": "Personal"}
+
+    def test_a_failure_answers_500(self, app, pg_conn):
+        from docsgpt.api.user.activity.routes import ActivityWaitingForYou
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.activity.routes.waiting_for_you", side_effect=RuntimeError("boom")
+        ):
+            resp = _call(app, "/api/activity/waiting_for_you", "GET", ActivityWaitingForYou().get)
+        assert resp.status_code == 500
+
+
 class TestPlanned:
     def test_unauthorized(self, app):
         from docsgpt.api.user.activity.routes import ActivityPlanned

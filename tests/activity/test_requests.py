@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from docsgpt.activity import history
 from docsgpt.activity import now as activity_now
-from docsgpt.activity.waiting import needs_you_counts
+from docsgpt.activity.waiting import needs_you_counts, waiting_for_you
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
@@ -355,6 +355,99 @@ class TestCountsAcrossWorkspaces:
             "total": 6,
         }
         assert needs_you_counts(pg_conn, "nobody") == {"workspaces": {}, "total": 0}
+
+
+class TestWaitingForYou:
+    """The "Waiting for you" toast's first load: the same things the counts count, as rows."""
+
+    def test_lists_requests_and_paused_turns_of_every_workspace_with_their_names(self, pg_conn):
+        _emails(pg_conn)
+        support = _team(pg_conn)
+        left = _team(pg_conn, "Old team", members=(("lena", "team_admin"),))
+        workflow, agent = _workflow(pg_conn, principal_id(support))
+        request = _request(pg_conn, team_id=support, run_id=_run(pg_conn, workflow, "julia"), agent_id=agent)
+        # Not hers to answer, overdue, or settled: left out, as in the counts.
+        _request(pg_conn, team_id=support, run_id=_run(pg_conn, workflow, "julia"), asked=("julia",))
+        _request(pg_conn, team_id=support, run_id=_run(pg_conn, workflow, "julia"), deadline_in=timedelta(minutes=-5))
+        cancelled = _request(pg_conn, team_id=support, run_id=_run(pg_conn, workflow, "julia"))
+        PersonRequestsRepository(pg_conn).cancel(cancelled["id"], None)
+        # Personal: her own run asks her, started from her chat.
+        personal_flow, _ = _workflow(pg_conn, "lena", name="Expenses", agent=None)
+        convs = ConversationsRepository(pg_conn)
+        own_run_chat = str(convs.create("lena", "Expense check")["id"])
+        mine = _request(pg_conn, team_id=None, run_id=_run(pg_conn, personal_flow, "lena"), starter="lena",
+                        asked=("lena",), ask={"mode": "starter", "configured_mode": "starter"},
+                        conversation_id=own_run_chat, title="Approve the expense report")
+        repo = PendingToolStateRepository(pg_conn)
+        own = str(convs.create("lena", "Q4 carrier rates")["id"])
+        repo.save_state(own, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "gmail", "pause_type": "awaiting_approval"}])
+        # A team chat paused on an approval and questions: one row, its approval.
+        team_chat = str(convs.create("lena", "Halvorsen reply", team_id=support)["id"])
+        repo.save_state(team_chat, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[
+                            {"call_id": "c1", "tool_name": "gmail", "pause_type": "awaiting_approval"},
+                            {"call_id": "c2", "tool_name": "crm", "pause_type": "awaiting_approval"},
+                            {"call_id": "c3", "tool_name": "ask_user", "pause_type": "awaiting_answer"},
+                        ])
+        asking = str(convs.create("lena", "Renewal terms", team_id=support)["id"])
+        repo.save_state(asking, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "ask_user", "pause_type": "awaiting_answer"}])
+        client = str(convs.create("lena", "Client tool", team_id=support)["id"])
+        repo.save_state(client, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "client_tool"}])
+        # She left the old team: its chat and its request no longer wait for her.
+        _request(pg_conn, team_id=left, run_id=_run(pg_conn, _workflow(pg_conn, principal_id(left))[0], "julia"))
+        old_chat = str(convs.create("lena", "Old chat", team_id=left)["id"])
+        repo.save_state(old_chat, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "awaiting_approval"}])
+        _set_role(pg_conn, left, "lena", None)
+
+        items = {item["id"]: item for item in waiting_for_you(pg_conn, "lena")["items"]}
+        assert set(items) == {
+            f"request:{request['id']}", f"request:{mine['id']}",
+            f"approval:{own}", f"approval:{team_chat}", f"question:{asking}",
+        }
+        team_request = items[f"request:{request['id']}"]
+        assert team_request == {
+            "kind": "request",
+            "id": f"request:{request['id']}",
+            "request_id": request["id"],
+            "request_kind": "step",
+            "title": "Approve refund over €500",
+            "trigger": "app",
+            "workspace": {"id": support, "name": "Customer Support"},
+            "source": {"kind": "workflow", "name": "Refund Desk", "agent_id": agent, "workflow_id": workflow},
+            # Lena did not start the run: no chat of hers holds it.
+            "conversation_id": None,
+            "created_at": team_request["created_at"],
+            "deadline": team_request["deadline"],
+        }
+        assert team_request["created_at"] and team_request["deadline"]
+        own_request = items[f"request:{mine['id']}"]
+        assert own_request["workspace"] == {"id": None, "name": "Personal"}
+        assert own_request["source"]["name"] == "Expenses"
+        assert own_request["conversation_id"] == own_run_chat
+        approval = items[f"approval:{team_chat}"]
+        assert approval["kind"] == "approval"
+        assert approval["conversation_id"] == team_chat
+        assert approval["conversation_name"] == "Halvorsen reply"
+        assert approval["tools"] == ["gmail", "crm"]
+        assert approval["workspace"] == {"id": support, "name": "Customer Support"}
+        assert approval["created_at"] and approval["expires_at"]
+        assert items[f"approval:{own}"]["workspace"] == {"id": None, "name": "Personal"}
+        question = items[f"question:{asking}"]
+        assert question["conversation_name"] == "Renewal terms"
+        assert "tools" not in question
+
+        # The switcher's counts say the same, workspace by workspace.
+        per_workspace: dict = {}
+        for item in items.values():
+            ws = item["workspace"]["id"] or "personal"
+            per_workspace[ws] = per_workspace.get(ws, 0) + 1
+        counts = needs_you_counts(pg_conn, "lena")
+        assert per_workspace == {ws: entry["total"] for ws, entry in counts["workspaces"].items()}
+        assert waiting_for_you(pg_conn, "nobody") == {"items": []}
 
 
 class TestHistory:

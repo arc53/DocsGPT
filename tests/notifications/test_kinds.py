@@ -30,6 +30,7 @@ class TestHeading:
             ("request", "Waiting for you"),
             ("request_answered", "Request answered"),
             ("request_expired", "Request expired"),
+            ("workflow_stopped", "Workflow stopped"),
         ],
     )
     def test_known_kinds(self, kind, heading):
@@ -48,6 +49,11 @@ class TestHeading:
         from docsgpt.notifications.paused_turn import QUESTION, TOOL_APPROVAL
 
         assert {TOOL_APPROVAL, QUESTION} <= set(kinds.KIND_HEADINGS)
+
+    def test_a_resumed_runs_stop_is_a_known_kind(self):
+        from docsgpt.person_requests.resume import STOPPED_KIND
+
+        assert STOPPED_KIND in kinds.KIND_HEADINGS
 
 
 class TestPlainPreview:

@@ -2,7 +2,8 @@
 
 ``GET /api/activity/now`` is what the Now page and the sidebar marks read;
 ``GET /api/activity/needs_you_counts`` what the workspace switcher marks read
-(every workspace at once).
+and ``GET /api/activity/waiting_for_you`` what the "Waiting for you" toast
+lists (every workspace at once).
 Now, planned and history are per workspace: the ``X-DocsGPT-Workspace``
 header (or ``?workspace=``) picks it, Personal without one, and a team the
 caller is not in answers 404 ``workspace_not_found``.
@@ -23,7 +24,7 @@ from docsgpt.activity.flags import request_stop
 from docsgpt.activity.history import KINDS, STATUSES, list_history
 from docsgpt.activity.now import build_now
 from docsgpt.activity.planned import WindowError, build_planned, parse_window, parse_zone
-from docsgpt.activity.waiting import needs_you_counts
+from docsgpt.activity.waiting import needs_you_counts, waiting_for_you
 from docsgpt.api import api
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
@@ -103,6 +104,33 @@ class ActivityNeedsYouCounts(Resource):
             logger.exception("activity: counting what waits across workspaces failed")
             return _err("Failed to load activity", 500)
         return make_response(jsonify(counts), 200)
+
+
+@activity_ns.route("/activity/waiting_for_you")
+class ActivityWaitingForYou(Resource):
+    @api.doc(
+        description=(
+            "What waits for the caller in every workspace they belong to, for the \"Waiting for you\" toast: open "
+            "requests they may answer and their chat turns paused on a tool approval or on questions, each with "
+            "its workspace. Not per workspace: the workspace header is ignored."
+        ),
+    )
+    def get(self):
+        """Return what waits for the caller across workspaces.
+
+        Returns:
+            A Flask response with ``items`` (``request``, ``approval`` and ``question`` rows).
+        """
+        user_id = _user_id()
+        if not user_id:
+            return _err("Unauthorized", 401)
+        try:
+            with db_readonly() as conn:
+                waiting = waiting_for_you(conn, user_id)
+        except Exception:
+            logger.exception("activity: listing what waits across workspaces failed")
+            return _err("Failed to load activity", 500)
+        return make_response(jsonify(waiting), 200)
 
 
 @activity_ns.route("/activity/planned")
