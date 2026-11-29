@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
@@ -17,23 +17,47 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 90  # seconds
 
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
-def _redirect_display_url(url: str) -> str:
-    """Reduce a redirect target to scheme://host[:port]/path for messages and logs.
 
-    Redirects commonly echo the original query string, so printing the full target
-    would leak credentials configured as query parameters (for example
-    ``Location: /v1/orders/?api_key=...``). Dropping userinfo, query and fragment
-    keeps only what identifies the target.
+def _display_url(url: str, secrets: Optional[Iterable[str]] = None) -> str:
+    """Reduce a URL to scheme://host[:port]/path for messages and logs.
+
+    Query strings and fragments are dropped because redirects commonly echo the
+    request query and the configured query parameters often hold credentials
+    (for example ``Location: /v1/orders/?api_key=...``). Values substituted from
+    ``query_params`` are masked in the path, since they can also appear there
+    (``/bot{token}/sendMessage``). Userinfo is never printed.
+
+    Args:
+        url: Absolute or relative URL to reduce.
+        secrets: Values to mask wherever they appear in the path.
+
+    Returns:
+        URL without userinfo, query or fragment, with secret values masked.
     """
     parsed = urlsplit(url)
     host = parsed.hostname or ""
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     netloc = host
-    if parsed.port:
-        netloc = f"{netloc}:{parsed.port}"
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    try:
+        port = parsed.port
+    except ValueError:
+        # A malformed Location port must not turn a redirect into a generic error.
+        port = None
+    if port:
+        netloc = f"{netloc}:{port}"
+
+    path = parsed.path
+    for secret in secrets or ():
+        value = str(secret)
+        if not value:
+            continue
+        for variant in {value, quote(value, safe="")}:
+            path = path.replace(variant, "***")
+
+    return urlunsplit((parsed.scheme, netloc, path, "", ""))
 
 
 class APITool(Tool):
@@ -86,7 +110,7 @@ class APITool(Tool):
             encoding_rules: OpenAPI encoding rules
 
         Returns:
-            Dict with status_code, data, and message
+            Dict with status, status_code, data, and message
         """
         _VALID_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
@@ -155,20 +179,21 @@ class APITool(Tool):
                 timeout=DEFAULT_TIMEOUT,
             )
 
-            if 300 <= response.status_code < 400:
+            if response.status_code in _REDIRECT_STATUS_CODES:
                 raw_location = response.headers.get("Location", "")
                 if raw_location:
-                    target_url = _redirect_display_url(
-                        urljoin(request_url, raw_location)
+                    target_url = _display_url(
+                        urljoin(request_url, raw_location),
+                        secrets=[str(v) for v in query_params.values()],
                     )
                     msg = (
-                        f"URL redirects to '{target_url}'. "
-                        "Call that URL directly instead."
+                        f"The API redirects to '{target_url}'. "
+                        "The tool's URL needs updating in its settings."
                     )
                 else:
                     target_url = ""
                     msg = "URL responded with a redirect but no target location."
-                logger.error(
+                logger.warning(
                     f"API call redirect (not followed): {response.status_code} -> {target_url}"
                 )
                 return {
@@ -196,19 +221,21 @@ class APITool(Tool):
                 "data": None,
             }
         except requests.exceptions.Timeout:
-            logger.error(f"Request timeout for {request_url}")
+            logger.error(
+                f"Request timeout for {_display_url(request_url, secrets=[str(v) for v in query_params.values()])}"
+            )
             return {
                 "status": "error",
                 "status_code": None,
                 "message": f"Request timeout ({DEFAULT_TIMEOUT}s exceeded)",
                 "data": None,
             }
-        except requests.exceptions.ConnectionError as e:
-            logger.error(f"Connection error: {str(e)}")
+        except requests.exceptions.ConnectionError:
+            logger.error("Connection error while calling the API")
             return {
                 "status": "error",
                 "status_code": None,
-                "message": f"Connection error: {str(e)}",
+                "message": "Connection error: could not reach the API.",
                 "data": None,
             }
         except requests.exceptions.HTTPError as e:
@@ -224,11 +251,11 @@ class APITool(Tool):
                 "data": error_data,
             }
         except requests.exceptions.RequestException as e:
-            logger.error(f"Request failed: {str(e)}")
+            logger.error(f"Request failed: {type(e).__name__}")
             return {
                 "status": "error",
                 "status_code": response.status_code if response else None,
-                "message": f"API call failed: {str(e)}",
+                "message": "API call failed.",
                 "data": None,
             }
         except Exception as e:
