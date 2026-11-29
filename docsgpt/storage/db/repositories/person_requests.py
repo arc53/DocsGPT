@@ -442,6 +442,44 @@ class PersonRequestsRepository:
         expired.sort(key=lambda r: (str(r.get("deadline")), str(r.get("id"))))
         return expired
 
+    def settled_behind_waiting(self, *, before: datetime, after: datetime, limit: int = 50) -> list[dict]:
+        """Settled requests whose run still waits on them: a resume that was never enqueued (the reconcile).
+
+        A ``step`` request counts when its run is still ``waiting`` at the request's step and this is the
+        run's latest request. Only requests settled between ``after`` and ``before``: the
+        grace before leaves an enqueue that is on its way alone, and the age after gives up on a run whose
+        resume keeps finding nothing to do.
+
+        Args:
+            before: Settled before this (now minus the grace).
+            after: Settled after this (now minus the longest age).
+            limit: Most rows in one call.
+
+        Returns:
+            The request rows, oldest settled first.
+        """
+        rows = self._conn.execute(
+            text(
+                """
+                SELECT pr.* FROM person_requests pr
+                WHERE pr.status <> 'open' AND pr.closed_at < :before AND pr.closed_at > :after
+                  AND pr.kind = 'step' AND EXISTS (
+                      SELECT 1 FROM workflow_runs r
+                      WHERE r.id = pr.workflow_run_id AND r.status = 'waiting'
+                        AND r.checkpoint ->> 'node_id' = pr.node_id
+                        AND NOT EXISTS (
+                            SELECT 1 FROM person_requests later
+                            WHERE later.workflow_run_id = pr.workflow_run_id AND later.created_at > pr.created_at
+                        )
+                  )
+                ORDER BY pr.closed_at ASC, pr.id ASC
+                LIMIT :limit
+                """
+            ),
+            {"before": before, "after": after, "limit": _limit(limit)},
+        ).fetchall()
+        return [row_to_dict(r) for r in rows]
+
     def list_for_run(self, run_id: str) -> list[dict]:
         """Every request of a run, oldest first."""
         if not looks_like_uuid(run_id):

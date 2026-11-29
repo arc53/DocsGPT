@@ -832,15 +832,27 @@ def expire_person_requests(self):
     Two beats or two workers racing are safe: each overdue request is expired, announced and resumed by
     exactly one of them (``PersonRequestsRepository.expire_overdue`` skips rows another one holds).
     Without beat, requests never expire.
-    """
-    from docsgpt.person_requests.service import expire_overdue_requests
 
+    Then the reconcile: a run still waiting behind a request settled minutes
+    ago, whose resume was never enqueued (the broker was down), is enqueued
+    again (``reenqueue_missed_resumes``); the resume claims a run once, so a
+    repeat is harmless. Each part fails on its own.
+    """
+    from docsgpt.person_requests import service
+
+    log = logging.getLogger(__name__)
+    result: dict = {"expired": 0, "reenqueued": 0}
     try:
-        expired = expire_overdue_requests()
+        result["expired"] = len(service.expire_overdue_requests())
     except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
-        logging.getLogger(__name__).exception("expire_person_requests failed; the next beat retries")
-        return {"expired": 0, "error": True}
-    return {"expired": len(expired)}
+        log.exception("expire_person_requests failed; the next beat retries")
+        result["error"] = True
+    try:
+        result["reenqueued"] = len(service.reenqueue_missed_resumes())
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("re-enqueuing missed resumes failed; the next beat retries")
+        result["error"] = True
+    return result
 
 
 @celery.task(bind=True, acks_late=False)
