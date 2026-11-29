@@ -1005,6 +1005,7 @@
         "agentType": "智能体类型",
         "agentTypePlaceholder": "选择智能体类型",
         "aiAgent": "AI 智能体",
+        "approvalToolWarning": "{{tools}} 的部分操作设为“先询问”，而工作流步骤目前还无法等待审批：如果此步骤用到这些操作，运行会停止。请在工具设置中将这些操作改为“允许”。",
         "assignValue": "赋值",
         "assignment": "赋值 {{index}}",
         "branchName": "分支名称",

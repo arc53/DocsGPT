@@ -1034,6 +1034,7 @@
         "agentType": "Tipo de agente",
         "agentTypePlaceholder": "Selecciona el tipo de agente",
         "aiAgent": "Agente de IA",
+        "approvalToolWarning": "Algunas acciones de {{tools}} están en «Preguntar antes», y un paso del flujo de trabajo aún no puede esperar una aprobación: la ejecución se detiene si este paso usa una. Cambia esas acciones a «Permitir» en los ajustes de la herramienta.",
         "assignValue": "Asignar valor",
         "assignment": "Asignación {{index}}",
         "branchName": "Nombre de la rama",

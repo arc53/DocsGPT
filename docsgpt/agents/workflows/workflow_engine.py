@@ -134,6 +134,39 @@ class WorkflowLoopError(ValueError):
     """A loop node is misconfigured or one of its items failed; the message is safe to show."""
 
 
+class WorkflowToolPauseError(ValueError):
+    """A step's tool stopped to wait for a person, which a step can't do; the message is safe to show."""
+
+
+def tool_pause_message(pending_calls: Any) -> str:
+    """What to tell the person when a step's tool call waits for someone.
+
+    Args:
+        pending_calls: The ``pending_tool_calls`` of a ``tool_calls_pending`` event.
+
+    Returns:
+        A sentence that says why the step stopped and what to change.
+    """
+    calls = [call for call in pending_calls if isinstance(call, dict)] if isinstance(pending_calls, list) else []
+    first = calls[0] if calls else {}
+    if first.get("connection_required"):
+        return (
+            "A tool in this step needs its account connected first, and a workflow step can't wait for that. "
+            "Connect the account in the tool's settings, then run the workflow again."
+        )
+    if first.get("pause_type") not in (None, "awaiting_approval"):
+        return (
+            "A tool in this step needs someone to act in the chat, and a workflow step can't wait for that. "
+            "Remove the tool from this step."
+        )
+    action = str(first.get("action_name") or "").strip()
+    subject = f'The "{action}" action' if action else "One of this step's tool actions"
+    return (
+        f"{subject} asks for approval first, and a workflow step can't wait for approval yet. "
+        "Set the action to Allow in the tool's settings, or remove the tool from this step."
+    )
+
+
 class _LoopItemFailed(Exception):
     """A node in a loop item's body failed; carries the message shown for it."""
 
@@ -430,7 +463,9 @@ class WorkflowEngine:
                 # provider errors are not for end users.
                 # A document a node could not be given whole is the same: the
                 # message names the document and says what to change.
-                is_config_error = isinstance(e, (CelEvaluationError, WorkflowLoopError, WorkflowDocumentError))
+                is_config_error = isinstance(
+                    e, (CelEvaluationError, WorkflowLoopError, WorkflowDocumentError, WorkflowToolPauseError)
+                )
                 user_friendly_error = (
                     f"{node.title or node.type.value}: {e}"
                     if is_config_error
@@ -1058,12 +1093,11 @@ class WorkflowEngine:
                 # A tool that pauses for approval makes the LLM handler yield
                 # ``tool_calls_pending`` and end. An ephemeral node agent has no resume path,
                 # so silently continuing would leave the node with empty output (or a confusing
-                # "Structured output was expected" when it has a json_schema). Fail visibly.
+                # "Structured output was expected" when it has a json_schema). Fail visibly,
+                # with a sentence the person chatting can act on.
                 if event.get("type") == "tool_calls_pending":
-                    raise ValueError(
-                        f'Node "{node.title}" uses a tool that requires approval, which is not '
-                        "supported inside a workflow. Disable require_approval for tools used in "
-                        "workflow nodes."
+                    raise WorkflowToolPauseError(
+                        tool_pause_message((event.get("data") or {}).get("pending_tool_calls"))
                     )
                 if event.get("type") == "tool_call":
                     last_round_parts = []

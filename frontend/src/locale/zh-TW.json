@@ -1005,6 +1005,7 @@
         "agentType": "代理類型",
         "agentTypePlaceholder": "選擇代理類型",
         "aiAgent": "AI 代理",
+        "approvalToolWarning": "{{tools}} 的部分操作設為「先詢問」，而工作流程步驟目前還無法等待核准：如果此步驟用到這些操作，執行會停止。請在工具設定中將這些操作改為「允許」。",
         "assignValue": "指定值",
         "assignment": "指定 {{index}}",
         "branchName": "分支名稱",

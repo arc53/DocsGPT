@@ -1006,6 +1006,7 @@
         "agentType": "Agententyp",
         "agentTypePlaceholder": "Agententyp auswählen",
         "aiAgent": "KI-Agent",
+        "approvalToolWarning": "Einige Aktionen von {{tools}} stehen auf „Vorher fragen“, und ein Workflow-Schritt kann noch nicht auf eine Freigabe warten: Der Lauf bricht ab, wenn dieser Schritt eine davon nutzt. Stelle diese Aktionen in den Einstellungen des Tools auf „Erlauben“.",
         "assignValue": "Wert zuweisen",
         "assignment": "Zuweisung {{index}}",
         "branchName": "Name des Zweigs",

@@ -1034,6 +1034,7 @@
         "agentType": "Type d’agent",
         "agentTypePlaceholder": "Sélectionnez un type d’agent",
         "aiAgent": "Agent IA",
+        "approvalToolWarning": "Certaines actions de {{tools}} sont réglées sur « Demander d’abord », et une étape de workflow ne peut pas encore attendre une approbation : l’exécution s’arrête si cette étape en utilise une. Réglez ces actions sur « Autoriser » dans les paramètres de l’outil.",
         "assignValue": "Attribuer une valeur",
         "assignment": "Affectation {{index}}",
         "branchName": "Nom de la branche",

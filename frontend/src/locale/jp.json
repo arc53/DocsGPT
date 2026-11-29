@@ -1005,6 +1005,7 @@
         "agentType": "エージェントの種類",
         "agentTypePlaceholder": "エージェントの種類を選択",
         "aiAgent": "AI エージェント",
+        "approvalToolWarning": "{{tools}} の一部のアクションが「事前に確認」に設定されていますが、ワークフローのステップはまだ承認を待てません。このステップがそのアクションを使うと実行が止まります。ツールの設定でそれらのアクションを「許可」にしてください。",
         "assignValue": "値を割り当て",
         "assignment": "割り当て {{index}}",
         "branchName": "分岐名",

@@ -1027,6 +1027,7 @@
         "agentType": "Agent Type",
         "agentTypePlaceholder": "Select agent type",
         "aiAgent": "AI Agent",
+        "approvalToolWarning": "Some actions of {{tools}} are set to Ask first, and a workflow step can't wait for an approval yet: the run stops if this step uses one. Set those actions to Allow in the tool's settings.",
         "assignValue": "Assign value",
         "assignment": "Assignment {{index}}",
         "branchName": "Branch name",
