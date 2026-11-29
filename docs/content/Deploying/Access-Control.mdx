@@ -351,6 +351,8 @@ Admin, team, token and data-plane actions are appended to the `auth_events` tabl
 | `conversation.deleted`, `conversation.deleted_all` | `data` | Conversations are deleted. |
 | `device.<action>` | `device` | A remote-device command (from `device_audit_log`; Audit log feed only). |
 | `guardrail.<stage>` | `safety` | A guardrail decision (from `guardrail_events`; Audit log feed only). |
+| `tool_call.approved` / `tool_call.denied` | `safety` | A tool call that waited for approval is approved or denied. The actor is the person who decided, or `system:api_key` when a request carrying the agent's API key decided (a widget, API or `/v1` client), never the agent's owner. The metadata has the `call_id`, `tool_name`, `action_name`, `agent_id`, `conversation_id`, `team_id` and `decided_by_kind` (`user` or `api_key`). An approved call that did not run after all, because its tool or action was switched off while it waited, also has `not_run` with the reason. A call left unanswered when its turn resumes is recorded as denied. |
+| `tool.action_permission_changed` | `safety` | Someone changes a tool action's permission (`always`, `ask` or `off`). The metadata names the tool (`tool_id`, `tool_type`, `tool_name`), its owner and team, the `action`, and the permission `from` and `to`. A change of the tool's own approval switch has `scope` `tool` and no action. |
 | Any other name | `other` | An event this release doesn't recognize, such as one an older release wrote. The feed still shows it. |
 
 Every row carries `actor_id` (who did it) and `target_id` (the user it was done to, or `NULL` when the event is not about a user), so "everything this admin did" is a single query:
@@ -368,7 +370,7 @@ The **Admin → Audit log** tab merges three append-only journals into one timel
 
 | Journal | Category | What it records |
 | --- | --- | --- |
-| `auth_events` | `identity`, `access`, `config`, `data`, `other` | Sign-ins, provisioning, role and account changes, quota changes, resource mutations. |
+| `auth_events` | `identity`, `access`, `config`, `data`, `safety`, `other` | Sign-ins, provisioning, role and account changes, quota changes, resource mutations. |
 | `device_audit_log` | `device` | Every remote-device command dispatch and its verdict. |
 | `guardrail_events` | `safety` | Every guardrail decision on a request. |
 
