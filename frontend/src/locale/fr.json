@@ -211,6 +211,9 @@
         "tool_not_allowed": "un outil n’était pas autorisé"
       },
       "expires": "expire {{time}}",
+      "feedsSources_many": "alimente {{formatted}} sources",
+      "feedsSources_one": "alimente {{formatted}} source",
+      "feedsSources_other": "alimente {{formatted}} sources",
       "filter": "Afficher",
       "filters": {
         "all": "Tout",
@@ -244,6 +247,7 @@
       "review": "Examiner",
       "running": "En cours",
       "runningTitle": "En cours",
+      "since": "depuis {{time}}",
       "stats": {
         "approvalExpires": "Une approbation expire {{time}}",
         "background_many": "{{formatted}} en arrière-plan",
@@ -272,6 +276,7 @@
       "syncSources_many": "{{formatted}} sources",
       "syncSources_one": "{{formatted}} source",
       "syncSources_other": "{{formatted}} sources",
+      "teamConnection": "Connexion de l’équipe",
       "thinking": "réflexion",
       "timesToday_many": "{{formatted}} exécutions dans les prochaines 24 heures",
       "timesToday_one": "{{formatted}} exécution dans les prochaines 24 heures",

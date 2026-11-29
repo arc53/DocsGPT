@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
-import { selectSignInNeededCount } from '../connectors/connectorsSlice';
+import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { formatCount } from '../utils/dateTimeUtils';
 import { selectActivityNow, selectLiveConversations } from './activitySlice';
 
@@ -23,12 +23,13 @@ export type ActivitySummary = {
  * The Activity counts, one definition for the sidebar and Now: running is
  * the rows Now lists (an API row is one; it says how many requests) plus
  * chats that started since the snapshot; needs-you is its items plus each
- * connection to sign in to again.
+ * connection to sign in to again that the user can reconnect here
+ * (`selectActivityReconnects`: a team's for its Admins, else their own).
  */
 export function useActivitySummary(): ActivitySummary {
   const now = useSelector(selectActivityNow);
   const live = useSelector(selectLiveConversations);
-  const reconnects = useSelector(selectSignInNeededCount);
+  const reconnects = useSelector(selectActivityReconnects).length;
   const runningChats = new Set(
     (now?.running ?? [])
       .filter((item) => item.kind === 'chat' && item.conversation_id)

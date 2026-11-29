@@ -203,6 +203,8 @@
         "tool_not_allowed": "a tool was not allowed"
       },
       "expires": "expires {{time}}",
+      "feedsSources_one": "feeds {{formatted}} source",
+      "feedsSources_other": "feeds {{formatted}} sources",
       "filter": "Show",
       "filters": {
         "all": "All",
@@ -235,6 +237,7 @@
       "review": "Review",
       "running": "Running",
       "runningTitle": "Running",
+      "since": "since {{time}}",
       "stats": {
         "approvalExpires": "An approval expires {{time}}",
         "background_one": "{{formatted}} in the background",
@@ -260,6 +263,7 @@
       "syncBlocked_other": "{{formatted}} need reconnecting",
       "syncSources_one": "{{formatted}} source",
       "syncSources_other": "{{formatted}} sources",
+      "teamConnection": "Team connection",
       "thinking": "thinking",
       "timesToday_one": "{{formatted}} run in the next 24 hours",
       "timesToday_other": "{{formatted}} runs in the next 24 hours",

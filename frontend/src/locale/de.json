@@ -203,6 +203,8 @@
         "tool_not_allowed": "ein Werkzeug war nicht erlaubt"
       },
       "expires": "läuft ab {{time}}",
+      "feedsSources_one": "speist {{formatted}} Quelle",
+      "feedsSources_other": "speist {{formatted}} Quellen",
       "filter": "Anzeigen",
       "filters": {
         "all": "Alle",
@@ -235,6 +237,7 @@
       "review": "Prüfen",
       "running": "Läuft",
       "runningTitle": "Läuft",
+      "since": "seit {{time}}",
       "stats": {
         "approvalExpires": "Eine Freigabe läuft {{time}} ab",
         "background_one": "{{formatted}} im Hintergrund",
@@ -260,6 +263,7 @@
       "syncBlocked_other": "{{formatted}} müssen neu verbunden werden",
       "syncSources_one": "{{formatted}} Quelle",
       "syncSources_other": "{{formatted}} Quellen",
+      "teamConnection": "Team-Verbindung",
       "thinking": "denkt nach",
       "timesToday_one": "{{formatted}} Ausführung in den nächsten 24 Stunden",
       "timesToday_other": "{{formatted}} Ausführungen in den nächsten 24 Stunden",

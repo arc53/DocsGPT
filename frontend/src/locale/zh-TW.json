@@ -203,6 +203,8 @@
         "tool_not_allowed": "工具未被允許"
       },
       "expires": "{{time}}過期",
+      "feedsSources_one": "供 {{formatted}} 個來源使用",
+      "feedsSources_other": "供 {{formatted}} 個來源使用",
       "filter": "顯示",
       "filters": {
         "all": "全部",
@@ -235,6 +237,7 @@
       "review": "查看",
       "running": "執行中",
       "runningTitle": "執行中",
+      "since": "自 {{time}} 起",
       "stats": {
         "approvalExpires": "有一個核准將於{{time}}過期",
         "background_one": "背景 {{formatted}} 個",
@@ -260,6 +263,7 @@
       "syncBlocked_other": "{{formatted}} 個需要重新連線",
       "syncSources_one": "{{formatted}} 個來源",
       "syncSources_other": "{{formatted}} 個來源",
+      "teamConnection": "團隊連線",
       "thinking": "思考中",
       "timesToday_one": "未來 24 小時執行 {{formatted}} 次",
       "timesToday_other": "未來 24 小時執行 {{formatted}} 次",

@@ -134,6 +134,44 @@ describe('ActivityNavBadge', () => {
     expect(container.textContent).toContain('activity.nav.needsYou:4');
   });
 
+  it("counts in a team only the team's accounts its Admins can reconnect, never a personal one", () => {
+    const s = store([], 0, 2);
+    const base = s.getState();
+    const inTeam = (actions: string[]) =>
+      configureStore({
+        reducer: {
+          activity: () => base.activity,
+          connectors: () => ({
+            ...base.connectors,
+            teams: {
+              t1: {
+                catalog: [],
+                loaded: true,
+                failed: false,
+                latestRequestId: null,
+                connections: [
+                  {
+                    id: 'drive',
+                    owner: 'team',
+                    status: 'reconnect_needed',
+                    allowed_actions: actions,
+                  },
+                ],
+              },
+            },
+          }),
+          workspace: () => ({ current: 't1' }),
+        },
+      });
+    render(inTeam(['view', 'sync', 'manage']));
+    expect(container.textContent).toContain('activity.nav.needsYou:1');
+    expect(dot()?.className).toContain('bg-warning');
+    // An Editor can't reconnect it: no dot for them, and their own two
+    // broken accounts wait for Personal.
+    render(inTeam(['view', 'sync']));
+    expect(container.textContent).toBe('');
+  });
+
   it('adds a chat whose answer started since the snapshot, once', () => {
     const s = store([], 1);
     const base = s.getState().activity;

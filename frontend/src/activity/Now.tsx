@@ -42,10 +42,7 @@ import { agentLogsPath, agentSchedulesPath } from '../agents/paths';
 import { setSchedulePaused } from '../agents/schedules/schedulesSlice';
 import activityService from '../api/services/activityService';
 import { cancelBackgroundJob } from '../backgroundJobs/backgroundSlice';
-import {
-  connectionNeedsSignIn,
-  selectConnections,
-} from '../connectors/connectorsSlice';
+import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { useClock } from '../hooks/useClock';
 import { selectMonitors } from '../monitors/monitorsSlice';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -61,6 +58,7 @@ import {
   selectActivityNow,
 } from './activitySlice';
 import { useActivitySummary } from './ActivityNavBadge';
+import ReconnectRows from './ReconnectRows';
 import { formatElapsed, formatRunTime, workflowStep } from './format';
 import {
   ACTIVITY_CALENDAR_PATH,
@@ -161,7 +159,7 @@ export default function Now() {
   const token = useSelector(selectToken);
   const snapshot = useSelector(selectActivityNow);
   const failed = useSelector(selectActivityError);
-  const connections = useSelector(selectConnections);
+  const reconnects = useSelector(selectActivityReconnects);
   const monitors = useSelector(selectMonitors);
   const summary = useActivitySummary();
   // Stopwatches need every second; with nothing running, the overdue marks
@@ -202,7 +200,6 @@ export default function Now() {
     );
   }
 
-  const reconnects = (connections ?? []).filter(connectionNeedsSignIn);
   const watching = monitors.filter((monitor) => monitor.status === 'active');
   const running =
     filter === 'all'
@@ -773,21 +770,10 @@ export default function Now() {
                       ? questionRow(item)
                       : pausedRow(item),
                 )}
-                {reconnects.map((connection) => (
-                  <ListRow
-                    key={connection.id}
-                    leading={<KindIcon icon={Plug} tone="warning" />}
-                    title={t('activity.now.reconnect', {
-                      ...NO_ESCAPE,
-                      name: connection.display_name || connection.name,
-                    })}
-                    description={connection.account_label}
-                    trailing={outlineButton(
-                      t('activity.now.reconnectAction'),
-                      () => navigate('/settings/connectors'),
-                    )}
-                  />
-                ))}
+                <ReconnectRows
+                  connections={reconnects}
+                  leading={<KindIcon icon={Plug} tone="warning" />}
+                />
               </ListRows>
             </Card>
           </section>

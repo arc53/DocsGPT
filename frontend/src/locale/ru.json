@@ -219,6 +219,10 @@
         "tool_not_allowed": "инструмент не разрешён"
       },
       "expires": "истекает {{time}}",
+      "feedsSources_few": "данные для {{formatted}} источников",
+      "feedsSources_many": "данные для {{formatted}} источников",
+      "feedsSources_one": "данные для {{formatted}} источника",
+      "feedsSources_other": "данные для {{formatted}} источника",
       "filter": "Показать",
       "filters": {
         "all": "Все",
@@ -253,6 +257,7 @@
       "review": "Проверить",
       "running": "Выполняется",
       "runningTitle": "Выполняется",
+      "since": "с {{time}}",
       "stats": {
         "approvalExpires": "Одобрение истекает {{time}}",
         "background_few": "в фоне: {{formatted}}",
@@ -284,6 +289,7 @@
       "syncSources_many": "{{formatted}} источников",
       "syncSources_one": "{{formatted}} источник",
       "syncSources_other": "{{formatted}} источников",
+      "teamConnection": "Подключение команды",
       "thinking": "думает",
       "timesToday_few": "{{formatted}} запуска за 24 часа",
       "timesToday_many": "{{formatted}} запусков за 24 часа",

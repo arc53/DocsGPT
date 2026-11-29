@@ -203,6 +203,8 @@
         "tool_not_allowed": "許可されていないツール"
       },
       "expires": "{{time}}に期限切れ",
+      "feedsSources_one": "{{formatted}} 件のソースで使用中",
+      "feedsSources_other": "{{formatted}} 件のソースで使用中",
       "filter": "表示",
       "filters": {
         "all": "すべて",
@@ -235,6 +237,7 @@
       "review": "確認",
       "running": "実行中",
       "runningTitle": "実行中",
+      "since": "{{time}} から",
       "stats": {
         "approvalExpires": "承認の期限: {{time}}",
         "background_one": "バックグラウンドで {{formatted}} 件",
@@ -260,6 +263,7 @@
       "syncBlocked_other": "{{formatted}} 件は再接続が必要",
       "syncSources_one": "{{formatted}} 件のソース",
       "syncSources_other": "{{formatted}} 件のソース",
+      "teamConnection": "チームの接続",
       "thinking": "考え中",
       "timesToday_one": "今後24時間で {{formatted}} 回",
       "timesToday_other": "今後24時間で {{formatted}} 回",

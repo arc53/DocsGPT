@@ -8,6 +8,10 @@ const activity = vi.hoisted(() => ({ now: vi.fn(), stopMessage: vi.fn() }));
 vi.mock('../api/services/activityService', () => ({ default: activity }));
 const schedules = vi.hoisted(() => ({ setPaused: vi.fn() }));
 vi.mock('../api/services/schedulesService', () => ({ default: schedules }));
+const signInAgain = vi.hoisted(() => ({ reconnect: vi.fn() }));
+vi.mock('../connectors/SignInAgainNotice', () => ({
+  useSignInAgain: () => ({ reconnect: signInAgain.reconnect, modals: null }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     // Counts and name lists show as the text the key interpolates.
@@ -212,6 +216,85 @@ describe('Now page', () => {
       'activity.now.approve:send_email and http_request',
     );
     expect(container.textContent).toContain('activity.now.reconnect');
+  });
+
+  it("asks a team's Admins to reconnect the team's broken account, and nobody else", async () => {
+    const teamStore = (actions: string[]) => {
+      const store = configureStore({
+        reducer: {
+          activity: activityReducer,
+          preference: () => ({ token: 'tok' }),
+          connectors: () => ({
+            // The caller's own broken account waits for Personal.
+            connections: [
+              {
+                id: 'k1',
+                name: 'Slack',
+                display_name: null,
+                account_label: 'dana@example.com',
+                status: 'reconnect_needed',
+              },
+            ],
+            teams: {
+              t1: {
+                catalog: [],
+                loaded: true,
+                failed: false,
+                latestRequestId: null,
+                connections: [
+                  {
+                    id: 'drive',
+                    connector_key: 'google_drive',
+                    name: 'Google Drive',
+                    display_name: null,
+                    account_label: 'ops@example.com',
+                    owner: 'team',
+                    status: 'reconnect_needed',
+                    allowed_actions: actions,
+                    source_count: 3,
+                    broken_since: new Date().toISOString(),
+                  },
+                ],
+              },
+            },
+          }),
+          workspace: () => ({ current: 't1' }),
+          monitors: () => ({ order: [], byId: {}, loading: false }),
+          schedules: (state = {}) => state,
+        },
+      });
+      store.dispatch(loadActivityNow.fulfilled(SNAPSHOT, 'req'));
+      return store;
+    };
+    const renderIn = async (store: ReturnType<typeof teamStore>) =>
+      act(async () => {
+        root.render(
+          <Provider store={store}>
+            <TooltipProvider>
+              <MemoryRouter>
+                <Now />
+              </MemoryRouter>
+            </TooltipProvider>
+          </Provider>,
+        );
+      });
+    signInAgain.reconnect.mockReset();
+    await renderIn(teamStore(['view', 'sync', 'manage']));
+    const rows = Array.from(container.querySelectorAll('li')).filter((li) =>
+      li.textContent?.includes('activity.now.reconnect'),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('activity.now.teamConnection');
+    expect(rows[0].textContent).toContain('activity.now.feedsSources:3');
+    expect(rows[0].textContent).toContain('activity.now.since');
+    expect(rows[0].textContent).not.toContain('dana@example.com');
+    await act(async () => button('activity.now.reconnectAction').click());
+    expect(signInAgain.reconnect).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'drive', owner: 'team' }),
+    );
+    // An Editor gets no row: only the owner and Admins can reconnect it.
+    await renderIn(teamStore(['view', 'sync']));
+    expect(container.textContent).not.toContain('activity.now.reconnect');
   });
 
   it('lists a chat waiting on its questions, counted with the rest', async () => {

@@ -238,6 +238,7 @@ def _connection_payload(row: dict, key: Optional[str], definition: Any, counts: 
         "tool_count": counts.get("tools", 0),
         "credential_mode": row.get("credential_mode"),
         "url_parameters": connection_url_parameters(row),
+        "broken_since": broken_since(row),
     }
 
 
@@ -746,7 +747,6 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
     """
     from sqlalchemy import text
 
-    from docsgpt.events.publisher import publish_user_event
     with db_session() as conn:
         repo = ConnectorSessionsRepository(conn)
         row = repo.get(connection_id)
@@ -755,6 +755,17 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
         already = normalize_status(row) == STATUS_RECONNECT
         counts = repo.resource_counts([connection_id]).get(str(connection_id), {})
         repo.update(connection_id, {"status": STATUS_RECONNECT, "last_error": error[:500]})
+        if not already:
+            # When it broke (Activity's "since 02:14"); a tell of the Admins today is kept.
+            conn.execute(
+                text(
+                    "UPDATE connector_sessions SET session_data = COALESCE(session_data, '{}'::jsonb) "
+                    "|| jsonb_build_object('reconnect', COALESCE(session_data -> 'reconnect', '{}'::jsonb) "
+                    "|| jsonb_build_object('since', now())) "
+                    "WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": connection_id},
+            )
         conn.execute(
             text(
                 "UPDATE sources SET metadata = metadata || '{\"sync_state\": \"paused_reconnect\"}'::jsonb "
@@ -763,6 +774,8 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
             {"id": connection_id},
         )
     if not already:
+        from docsgpt.events.publisher import publish_user_event
+
         publish_user_event(
             row["user_id"],
             "connection.reconnect_needed",
@@ -775,6 +788,33 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
             },
             scope={"kind": "connection", "id": connection_id},
         )
+
+
+def _reconnect_marker(row: dict) -> dict:
+    """``session_data.reconnect``: ``since`` (when it broke) and ``admins_told_at``; empty when unset."""
+    session_data = _json(row.get("session_data")) or {}
+    marker = session_data.get("reconnect") if isinstance(session_data, dict) else None
+    return marker if isinstance(marker, dict) else {}
+
+
+def _is_broken(row: dict) -> bool:
+    return normalize_status(row) in (STATUS_RECONNECT, STATUS_ERROR)
+
+
+def broken_since(row: dict) -> Optional[str]:
+    """When a connection that needs signing in again broke; None while it works.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        ISO time of the break (stamped by :func:`mark_reconnect_needed`); a row flagged before the stamp
+        existed falls back to its last change.
+    """
+    if not _is_broken(row):
+        return None
+    since = _reconnect_marker(row).get("since")
+    return since if isinstance(since, str) and since else _iso(row.get("updated_at"))
 
 
 def resume_sources(conn, connection_id: str) -> None:

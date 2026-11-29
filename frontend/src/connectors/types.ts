@@ -162,6 +162,13 @@ export type Connection = ConnectionTeamFields & {
   tool_count: number;
   /** The URL parameter values its preset needs, as last saved (a project ref). */
   url_parameters?: Record<string, string>;
+  /** When it broke, while it needs signing in again; null while it works. */
+  broken_since?: string | null;
+  /**
+   * When a member last told a broken team account's Admins ("Tell the
+   * Admins"), while that holds (a day); null when they may be told.
+   */
+  admins_told_at?: string | null;
 };
 
 export type ActionAccess = 'read' | 'write';
