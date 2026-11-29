@@ -76,6 +76,8 @@ class RunCheckpoint(TypedDict, total=False):
         node_id: The Ask a Person node the run stopped at.
         request_id: The ``person_requests`` row it waits on, decided before the run is saved waiting.
         state: The run's state at the stop (serialized as the run's ``result`` is).
+        documents_published: ``state["documents"]`` is the engine's list of the run's documents, kept
+            without their text; the resume drops it so the documents are read again on first use.
         step_count: Steps executed so far, so the per-run step cap carries over.
         payer: The person billed, fixed when the run started (``quotas.payer``); None for the owner's default.
         trigger: ``app``, ``schedule``, ``webhook`` or ``api`` (as ``person_requests.trigger``).
@@ -107,6 +109,7 @@ class RunCheckpoint(TypedDict, total=False):
     node_id: str
     request_id: str
     state: Dict[str, Any]
+    documents_published: bool
     step_count: int
     payer: Optional[str]
     trigger: str

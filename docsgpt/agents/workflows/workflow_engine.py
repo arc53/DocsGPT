@@ -367,6 +367,7 @@ class WorkflowEngine:
         output_variable: Optional[str],
         step_count: int,
         step_offset: int,
+        reload_documents: bool = False,
     ) -> Generator[Dict[str, Any], None, None]:
         """Carry a run on from the Ask a Person step it waited at, down the way out ``handle``.
 
@@ -386,10 +387,16 @@ class WorkflowEngine:
             output_variable: The step's ``output_variable``, if set.
             step_count: Steps the run made before, the ask step included.
             step_offset: Steps saved before the resume, the ask step included.
+            reload_documents: ``state["documents"]`` is the engine's own list as the record keeps it
+                (:meth:`documents_published` at the stop): metadata without the text. It is dropped, so
+                the first reader loads the documents again, as in a fresh run, instead of taking that
+                list for one the workflow set itself.
 
         Yields:
             The run's events, as :meth:`execute` does.
         """
+        if reload_documents:
+            state = {key: value for key, value in state.items() if key != DOCUMENTS_STATE_KEY}
         try:
             yield from self._resume_graph(
                 state,
@@ -821,6 +828,10 @@ class WorkflowEngine:
             A shallow copy of the state with ``documents`` reduced to metadata.
         """
         return {key: self._snapshot_value(key, value) for key, value in self.state.items()}
+
+    def documents_published(self) -> bool:
+        """Whether ``state["documents"]`` is the list the engine read (snapshots keep it without the text)."""
+        return self._is_published_documents(DOCUMENTS_STATE_KEY, self.state.get(DOCUMENTS_STATE_KEY))
 
     def _snapshot_value(self, key: Any, value: Any) -> Any:
         """``value`` as snapshots and stream events carry it."""

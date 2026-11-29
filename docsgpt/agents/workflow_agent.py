@@ -218,6 +218,7 @@ class WorkflowAgent(BaseAgent):
             output_variable=resume.get("output_variable"),
             step_count=int(checkpoint.get("step_count") or 0),
             step_offset=len(self._prior_steps),
+            reload_documents=bool(checkpoint.get("documents_published")),
         )
         interrupted = True
         try:
@@ -348,6 +349,8 @@ class WorkflowAgent(BaseAgent):
             "node_id": node.id,
             "request_id": request_id,
             "state": self._serialize_state(engine.snapshot_state()),
+            # The state's ``documents`` is the engine's list without its text: a resume reads them again.
+            "documents_published": engine.documents_published(),
             "step_count": int(step_count),
             "paused_at": now,
         }

@@ -217,6 +217,28 @@ class TestReentry:
         assert row["result"]["second"]["answer"] == "Approve"
         assert row["result"]["review"]["answer"] == "Approve"
 
+    def test_documents_the_engine_read_are_read_again_after_the_pause(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        assert _run(pg_conn, run_id)["checkpoint"]["documents_published"] is False
+        pg_conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = checkpoint || '{\"documents_published\": true}' "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": run_id},
+        )
+        _approve(pg_conn, request)
+        seen: list = []
+        real = WorkflowEngine.resume
+
+        def spy(self, state, **kwargs):
+            seen.append(kwargs.get("reload_documents"))
+            return real(self, state, **kwargs)
+
+        with patch.object(WorkflowEngine, "resume", spy):
+            _resume(pg_conn, run_id, request)
+        assert seen == [True]
+
     def test_the_step_limit_counts_across_the_pause(self, pg_conn, headless, monkeypatch):
         run_id, request = _pause(pg_conn)
         _approve(pg_conn, request)
