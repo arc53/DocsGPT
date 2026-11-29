@@ -1432,6 +1432,8 @@
         "monitor_paused": "監控已暫停",
         "payer_left": "已暫停，直到有人接手",
         "question": "有一個問題需要你回答",
+        "request_answered": "請求已回答",
+        "request_expired": "請求已過期",
         "schedule": "排程工作已完成",
         "schedule_failed": "排程工作失敗",
         "schedule_paused": "排程工作已暫停",

@@ -53,6 +53,8 @@ describe('notification kinds', () => {
       'payer_left',
       'tool_approval',
       'question',
+      'request_answered',
+      'request_expired',
     ]);
     expect(notificationHeadingKey('schedule')).toBe(
       'backgroundJobs.notify.title.schedule',

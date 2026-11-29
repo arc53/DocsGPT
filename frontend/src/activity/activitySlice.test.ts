@@ -377,6 +377,24 @@ describe('activitySlice', () => {
       expect(await after(job('completed'))).toBe(1);
     });
 
+    it('refetches on a request made, and reloads the other pages once one closes', async () => {
+      const request = (type: string): SSEEvent =>
+        ({
+          id: 'e',
+          type,
+          payload: { request_id: 'q1', status: 'open' },
+        }) as SSEEvent;
+      // A new request adds a Needs you row; nothing ended.
+      expect(await after(request('request.created'))).toBe(0);
+      for (const type of [
+        'request.answered',
+        'request.expired',
+        'request.cancelled',
+      ]) {
+        expect(await after(request(type))).toBe(1);
+      }
+    });
+
     it('reloads after a scheduled run is skipped for its payer', async () => {
       // The run was announced as started; without a reload it stays running.
       expect(

@@ -31,7 +31,9 @@ export const WAKE_SOURCES = [
  * a member who left or lost the role pays for schedules or outside access
  * that are now paused), `tool_approval` and `question` (a chat turn that
  * paused for the user: a tool call to approve, or the assistant's
- * questions). Others read generically. Mirrors
+ * questions), `request_answered` and `request_expired` (the starter of a run
+ * with no chat: the request it made was answered, or nobody answered in
+ * time; it opens the request). Others read generically. Mirrors
  * `docsgpt/notifications/kinds.py`.
  */
 export const NOTIFICATION_KINDS = [
@@ -43,6 +45,8 @@ export const NOTIFICATION_KINDS = [
   'payer_left',
   'tool_approval',
   'question',
+  'request_answered',
+  'request_expired',
 ] as const;
 
 /**

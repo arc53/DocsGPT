@@ -1457,6 +1457,8 @@
         "monitor_paused": "Monitor paused",
         "payer_left": "Paused until someone takes over",
         "question": "A question for you",
+        "request_answered": "Request answered",
+        "request_expired": "Request expired",
         "schedule": "Scheduled task finished",
         "schedule_failed": "Scheduled task failed",
         "schedule_paused": "Scheduled task paused",

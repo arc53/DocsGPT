@@ -22,6 +22,7 @@ import {
   requestWorkspace,
 } from '../workspace/requestWorkspace';
 import { switchWorkspace } from '../workspace/workspaceSlice';
+import { REQUEST_EVENTS } from '../personRequests/types';
 import type { NowSnapshot } from './types';
 
 export type ActivityState = {
@@ -80,8 +81,9 @@ const initialState: ActivityState = {
 
 /**
  * Whether a live event is about another workspace than the one shown: its
- * payload's `team_id` names another team, or a team while Personal shows
- * (null names Personal). An event without the field is taken.
+ * payload's `team_id` (or a request's `workspace.id`) names another team, or
+ * a team while Personal shows (null names Personal). An event without the
+ * field is taken.
  *
  * Args:
  *   event: The live event.
@@ -91,9 +93,15 @@ export function fromOtherWorkspace(
   event: SSEEvent,
   workspace: string,
 ): boolean {
-  const payload = event.payload as { team_id?: string | null } | undefined;
-  if (!payload || !('team_id' in payload)) return false;
-  return (payload.team_id ?? PERSONAL_WORKSPACE) !== workspace;
+  const payload = event.payload as
+    | { team_id?: string | null; workspace?: { id?: string | null } | null }
+    | undefined;
+  if (!payload) return false;
+  if ('team_id' in payload)
+    return (payload.team_id ?? PERSONAL_WORKSPACE) !== workspace;
+  if (payload.workspace && typeof payload.workspace === 'object')
+    return (payload.workspace.id ?? PERSONAL_WORKSPACE) !== workspace;
+  return false;
 }
 
 /** Whether a fetch's answer is the latest one's (or none is being tracked). */
@@ -280,6 +288,9 @@ const REFRESH_EVENTS: ReadonlySet<string> = new Set([
   'source.ingest.queued',
   'source.ingest.completed',
   'source.ingest.failed',
+  // A request made (Needs you, a run now waiting), answered, expired or
+  // cancelled (it leaves Needs you, lands in History).
+  ...REQUEST_EVENTS,
 ]);
 
 /** Events that start or move something, never end it. */
@@ -287,6 +298,7 @@ const PROGRESS_EVENTS: ReadonlySet<string> = new Set([
   'message.started',
   'workflow.run.step',
   'source.ingest.queued',
+  'request.created',
 ]);
 
 const JOB_ENDED: ReadonlySet<string> = new Set([

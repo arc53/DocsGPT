@@ -1432,6 +1432,8 @@
         "monitor_paused": "监控已暂停",
         "payer_left": "已暂停，等待有人接管",
         "question": "有一个问题需要你回答",
+        "request_answered": "请求已回答",
+        "request_expired": "请求已过期",
         "schedule": "计划任务已完成",
         "schedule_failed": "计划任务失败",
         "schedule_paused": "计划任务已暂停",

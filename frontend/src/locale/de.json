@@ -1436,6 +1436,8 @@
         "monitor_paused": "Monitor pausiert",
         "payer_left": "Pausiert, bis jemand übernimmt",
         "question": "Eine Frage an dich",
+        "request_answered": "Anfrage beantwortet",
+        "request_expired": "Anfrage abgelaufen",
         "schedule": "Geplante Aufgabe fertig",
         "schedule_failed": "Geplante Aufgabe fehlgeschlagen",
         "schedule_paused": "Geplante Aufgabe pausiert",

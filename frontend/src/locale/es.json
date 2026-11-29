@@ -1470,6 +1470,8 @@
         "monitor_paused": "Monitor en pausa",
         "payer_left": "En pausa hasta que alguien lo asuma",
         "question": "Una pregunta para ti",
+        "request_answered": "Solicitud respondida",
+        "request_expired": "Solicitud caducada",
         "schedule": "Tarea programada terminada",
         "schedule_failed": "Tarea programada fallida",
         "schedule_paused": "Tarea programada en pausa",

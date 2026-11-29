@@ -1432,6 +1432,8 @@
         "monitor_paused": "モニターが一時停止されました",
         "payer_left": "誰かが引き継ぐまで一時停止中",
         "question": "あなたへの質問があります",
+        "request_answered": "依頼に回答がありました",
+        "request_expired": "依頼の期限切れ",
         "schedule": "予定したタスクが完了しました",
         "schedule_failed": "予定したタスクが失敗しました",
         "schedule_paused": "予定したタスクが一時停止されました",

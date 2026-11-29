@@ -1,3 +1,4 @@
+import { REQUEST_EVENTS } from '../personRequests/types';
 import type { AppDispatch } from '../store';
 import {
   resolveToolApproval,
@@ -66,6 +67,10 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   'schedule.run.started',
   'activity.updated',
   'workflow.run.step',
+  // A run asked people for an answer, and it was answered, expired or was
+  // cancelled (docsgpt/person_requests/notices.py); consumed by activitySlice
+  // (Now, History) and an open request's panel (usePersonRequest).
+  ...REQUEST_EVENTS,
 ]);
 
 /**
