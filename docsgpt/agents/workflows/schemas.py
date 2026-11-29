@@ -89,6 +89,18 @@ class RunCheckpoint(TypedDict, total=False):
         query: The run's input.
         passthrough: The request's passthrough values, if any.
         paused_at: When it stopped (ISO 8601).
+        graph: The graph the run walks, in the embedded shape (``{name, description, retry_defaults,
+            nodes: [{id, type, title, description, position, data}], edges: [{id, source, target,
+            sourceHandle, targetHandle}]}``): a resume walks the graph the run started on, even after the
+            workflow is edited (saving drops older versions).
+        run_user_id: The run row's owner (the person who started it; the agent's owner for outside access).
+        run_kind: The billing's run kind (``chat``, ``schedule``, ``published``), as ``quotas.payer.RUN_KINDS``.
+        team_id: The workspace the run's spend belongs to (the billing's), or None for Personal.
+        model_id: The model the run's agent ran on.
+        caller: The caller's rules for tools: ``{external_caller, public_link_caller, tool_allowlist}``.
+        schedule_run_id: The ``schedule_runs`` row that started it, for a scheduled run.
+        webhook_task_id: The webhook's Celery task id, for a webhook run.
+        resumed_at: When the last resume claimed the run (ISO 8601); the stale sweep times a resumed run from it.
     """
 
     version: int
@@ -108,6 +120,15 @@ class RunCheckpoint(TypedDict, total=False):
     query: str
     passthrough: Optional[Dict[str, Any]]
     paused_at: str
+    graph: Dict[str, Any]
+    run_user_id: str
+    run_kind: Optional[str]
+    team_id: Optional[str]
+    model_id: Optional[str]
+    caller: Dict[str, Any]
+    schedule_run_id: Optional[str]
+    webhook_task_id: Optional[str]
+    resumed_at: str
 
 
 class Position(BaseModel):

@@ -9,10 +9,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Iterable, Optional
 
-from sqlalchemy import Connection, func, text
+from sqlalchemy import Connection, DateTime, cast, func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from docsgpt.storage.db.base_repository import row_to_dict
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import workflow_runs_table
 from docsgpt.workspaces.outside import POLICIES, POLICY_LOCKED
 
@@ -127,8 +127,14 @@ class WorkflowRunsRepository:
         steps: list | None = None,
         ended_at: Optional[datetime] = None,
     ) -> bool:
-        """Update a pre-created run row with its terminal status/result; owner-scoped."""
+        """Update a pre-created run row with its terminal status/result; owner-scoped.
+
+        A finished run (``completed`` / ``failed``) drops its ``checkpoint``:
+        the state it held is the run's ``result`` now.
+        """
         values: dict = {"status": status}
+        if status in ("completed", "failed"):
+            values["checkpoint"] = None
         if result is not None:
             values["result"] = result
         if steps is not None:
@@ -165,6 +171,112 @@ class WorkflowRunsRepository:
         )
         return self._conn.execute(stmt).rowcount > 0
 
+    def mark_waiting(
+        self,
+        run_id: str,
+        user_id: str,
+        *,
+        steps: list,
+        result: dict,
+        progress: Optional[dict],
+        checkpoint: dict,
+    ) -> bool:
+        """Save a running run as ``waiting`` at an Ask a Person step; owner-scoped.
+
+        Written before the request is made, so an answer can never reach a run
+        that is not yet waiting for it.
+
+        Args:
+            run_id: The run.
+            user_id: The run's owner (the person who started it).
+            steps: The steps so far, the ask step's entry ``waiting``.
+            result: The state at the stop, as a finished run keeps it.
+            progress: ``{done, total, current}`` with the ask step as ``current``; None keeps the stored one.
+            checkpoint: What the resume needs (``schemas.RunCheckpoint``).
+
+        Returns:
+            True when a running run was saved; False for any other status (a run
+            stopped meanwhile) or another user's run.
+        """
+        values: dict = {"status": "waiting", "steps": steps, "result": result, "checkpoint": checkpoint}
+        if progress is not None:
+            values["progress"] = progress
+        stmt = (
+            workflow_runs_table.update()
+            .where(workflow_runs_table.c.id == run_id)
+            .where(workflow_runs_table.c.user_id == user_id)
+            .where(workflow_runs_table.c.status == "running")
+            .values(**values)
+        )
+        return self._conn.execute(stmt).rowcount > 0
+
+    def set_checkpoint_request(self, run_id: str, request_id: str) -> bool:
+        """Name, in a waiting run's checkpoint, the request it waits on (``checkpoint.request_id``).
+
+        Args:
+            run_id: The waiting run.
+            request_id: The ``person_requests`` row just made.
+
+        Returns:
+            True when a waiting run was updated.
+        """
+        res = self._conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = COALESCE(checkpoint, '{}'::jsonb) "
+                "|| jsonb_build_object('request_id', CAST(:request_id AS text)) "
+                "WHERE id = CAST(:id AS uuid) AND status = 'waiting'"
+            ),
+            {"id": str(run_id), "request_id": str(request_id)},
+        )
+        return res.rowcount > 0
+
+    def release_waiting(self, run_id: str) -> bool:
+        """Put a run saved ``waiting`` back to ``running``: its request could not be made.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            True when a waiting run was released.
+        """
+        res = self._conn.execute(
+            text(
+                "UPDATE workflow_runs SET status = 'running', checkpoint = NULL "
+                "WHERE id = CAST(:id AS uuid) AND status = 'waiting'"
+            ),
+            {"id": str(run_id)},
+        )
+        return res.rowcount > 0
+
+    def claim_resume(self, run_id: str) -> Optional[dict]:
+        """Take a waiting run to carry it on: ``waiting`` becomes ``running``, once.
+
+        One conditional update, so a request answered twice over (a double
+        enqueue, a redelivered task) resumes the run once; the loser gets None.
+        ``checkpoint.resumed_at`` is stamped: the stale sweep times a resumed
+        run from it, not from the run's start.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The run row as claimed (its ``checkpoint`` kept), or None when the run
+            is not waiting (already claimed, finished, gone, or a malformed id).
+        """
+        if not looks_like_uuid(str(run_id)):
+            return None
+        row = self._conn.execute(
+            text(
+                "UPDATE workflow_runs SET status = 'running', "
+                "checkpoint = COALESCE(checkpoint, '{}'::jsonb) "
+                "|| jsonb_build_object('resumed_at', to_char(now() AT TIME ZONE 'UTC', "
+                "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')) "
+                "WHERE id = CAST(:id AS uuid) AND status = 'waiting' RETURNING *"
+            ),
+            {"id": str(run_id)},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def mark_stale_running_failed(self, older_than: datetime) -> int:
         """Fail runs left in ``running`` (no ``ended_at``) since before ``older_than``.
 
@@ -173,12 +285,18 @@ class WorkflowRunsRepository:
         forever, since nothing else finalizes it. This closes those rows out so they
         don't linger. Returns the number of rows updated.
         """
+        # A resumed run is timed from its resume (``checkpoint.resumed_at``): its start may be days old.
+        since = func.coalesce(
+            cast(workflow_runs_table.c.checkpoint["resumed_at"].astext, DateTime(timezone=True)),
+            workflow_runs_table.c.started_at,
+        )
         stmt = (
             workflow_runs_table.update()
             .where(workflow_runs_table.c.status == "running")
             .where(workflow_runs_table.c.ended_at.is_(None))
-            .where(workflow_runs_table.c.started_at < older_than)
+            .where(since < older_than)
             .values(
+                checkpoint=None,
                 status="failed",
                 ended_at=func.now(),
                 # failed_reason marks the reap so readers know ended_at is the

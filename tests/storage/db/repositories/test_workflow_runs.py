@@ -224,3 +224,82 @@ class TestListForUser:
         run = _repo(pg_conn).list_for_user("user-1")[0]
         assert "result" not in run and "steps" not in run
         assert run["step_count"] == 1
+
+
+class TestWaitingAndResume:
+    """A run that stops at Ask a Person: saved waiting, claimed once, finished with its checkpoint cleared."""
+
+    def _running(self, conn, *, started_at=None) -> tuple[WorkflowRunsRepository, str]:
+        wf = _wf(conn)
+        repo = _repo(conn)
+        run = repo.create(wf["id"], "user-1", "running", started_at=started_at)
+        return repo, str(run["id"])
+
+    def test_mark_waiting_saves_the_steps_progress_and_checkpoint(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        steps = [{"node_id": "ask", "status": "waiting"}]
+        assert repo.mark_waiting(
+            run_id, "user-1", steps=steps, result={"query": "q"}, progress={"done": 1}, checkpoint={"node_id": "ask"}
+        )
+        row = repo.get(run_id)
+        assert row["status"] == "waiting"
+        assert row["steps"] == steps
+        assert row["result"] == {"query": "q"}
+        assert row["progress"] == {"done": 1}
+        assert row["checkpoint"] == {"node_id": "ask"}
+        assert row["ended_at"] is None
+
+    def test_mark_waiting_needs_a_running_run_of_that_user(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        assert not repo.mark_waiting(run_id, "someone-else", steps=[], result={}, progress={}, checkpoint={})
+        repo.finalize(run_id, "user-1", "failed")
+        assert not repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={})
+
+    def test_the_request_id_is_written_into_the_checkpoint(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask"})
+        assert repo.set_checkpoint_request(run_id, "11111111-1111-1111-1111-111111111111")
+        assert repo.get(run_id)["checkpoint"] == {
+            "node_id": "ask",
+            "request_id": "11111111-1111-1111-1111-111111111111",
+        }
+
+    def test_release_waiting_puts_the_run_back_to_running(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask"})
+        assert repo.release_waiting(run_id)
+        row = repo.get(run_id)
+        assert row["status"] == "running"
+        assert row["checkpoint"] is None
+
+    def test_claim_resume_wins_once(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask"})
+        first = repo.claim_resume(run_id)
+        assert first is not None
+        assert first["status"] == "running"
+        assert first["checkpoint"]["node_id"] == "ask"
+        assert first["checkpoint"]["resumed_at"]
+        assert repo.claim_resume(run_id) is None
+
+    def test_claim_resume_refuses_a_run_that_is_not_waiting(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        assert repo.claim_resume(run_id) is None
+        assert repo.claim_resume("not-a-uuid") is None
+
+    def test_finalize_clears_the_checkpoint(self, pg_conn):
+        repo, run_id = self._running(pg_conn)
+        repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask"})
+        repo.claim_resume(run_id)
+        repo.finalize(run_id, "user-1", "completed", result={"x": 1}, steps=[])
+        assert repo.get(run_id)["checkpoint"] is None
+
+    def test_the_stale_sweep_times_a_resumed_run_from_its_resume(self, pg_conn):
+        now = datetime.now(timezone.utc)
+        repo, run_id = self._running(pg_conn, started_at=now - timedelta(days=3))
+        repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask"})
+        repo.claim_resume(run_id)
+        assert repo.mark_stale_running_failed(now - timedelta(hours=1)) == 0
+        assert repo.get(run_id)["status"] == "running"
+        assert repo.mark_stale_running_failed(now + timedelta(hours=2)) == 1
+        assert repo.get(run_id)["status"] == "failed"

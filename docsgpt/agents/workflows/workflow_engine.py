@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from docsgpt import tracing
 from docsgpt.agents.cannot_complete import cannot_complete_reason
 from docsgpt.agents.workflows.cel_evaluator import CelEvaluationError, evaluate_cel
@@ -44,6 +46,7 @@ from docsgpt.agents.workflows.schemas import (
     STREAM_OUTPUT_VALUES,
     AgentNodeConfig,
     AgentType,
+    AskPersonNodeConfig,
     CodeNodeConfig,
     ConditionNodeConfig,
     ExecutionStatus,
@@ -136,6 +139,11 @@ class WorkflowLoopError(ValueError):
 
 class WorkflowToolPauseError(ValueError):
     """A step's tool stopped to wait for a person, which a step can't do; the message is safe to show."""
+
+
+class WorkflowAskPersonError(ValueError):
+    """An Ask a Person step could not stop the run to ask; the message is safe to show."""
+
 
 
 def tool_pause_message(pending_calls: Any) -> str:
@@ -329,6 +337,16 @@ class WorkflowEngine:
         self._condition_result: Optional[str] = None
         self._template_engine = TemplateEngine()
         self._namespace_manager = NamespaceManager()
+        # Set by an Ask a Person handler for ``_walk`` to stop the run there.
+        self._pending_ask: Optional[Dict[str, Any]] = None
+        # Set once the run stopped at an Ask a Person step and was saved
+        # ``waiting``: ``{node_id, request_id, step_count}``. The run's
+        # finalizer then leaves the row alone; a resume carries it on.
+        self.paused: Optional[Dict[str, Any]] = None
+        # Steps a resumed run saved before its pause: new steps' indexes follow them.
+        self._step_index_offset = 0
+        # What a resume's answer added to state, for the ask step's saved entry.
+        self.resumed_state_delta: Dict[str, Any] = {}
 
     def execute(
         self, initial_inputs: WorkflowState, query: str
@@ -337,18 +355,122 @@ class WorkflowEngine:
         try:
             yield from self._run_graph(initial_inputs, query)
         finally:
-            # The sandbox session is keyed by the run id and shared by every code
-            # node and agent-node tool in this run, so it is torn down exactly once
-            # here rather than per node. peek_manager() never builds the manager, so
-            # a run that never opened a session closes nothing.
-            from docsgpt.sandbox.sandbox_creator import SandboxCreator
+            self._close_sandbox()
 
-            mgr = SandboxCreator.peek_manager()
-            if mgr is not None:
-                try:
-                    mgr.close(self._session_id())
-                except Exception:
-                    logger.exception("Workflow run failed to close its sandbox session")
+    def resume(
+        self,
+        state: WorkflowState,
+        *,
+        node_id: str,
+        handle: str,
+        output: Dict[str, Any],
+        output_variable: Optional[str],
+        step_count: int,
+        step_offset: int,
+    ) -> Generator[Dict[str, Any], None, None]:
+        """Carry a run on from the Ask a Person step it waited at, down the way out ``handle``.
+
+        The answer (``output``) lands under ``node_<id>_output`` and
+        ``output_variable`` like any node's output, the step is reported
+        completed, and the walk goes on from the edge whose ``source_handle``
+        is ``handle``; with no such edge the run ends there. Steps count on
+        from ``step_count``, so the run's step cap spans the pause, and new
+        steps are numbered after the ``step_offset`` steps saved before it.
+        Another Ask a Person step later on stops the run again.
+
+        Args:
+            state: The run's state at the stop (``checkpoint.state``).
+            node_id: The Ask a Person node.
+            handle: The way out: an answer's handle, or ``no_answer``.
+            output: What the answer puts in state (``person_requests.state``).
+            output_variable: The step's ``output_variable``, if set.
+            step_count: Steps the run made before, the ask step included.
+            step_offset: Steps saved before the resume, the ask step included.
+
+        Yields:
+            The run's events, as :meth:`execute` does.
+        """
+        try:
+            yield from self._resume_graph(
+                state,
+                node_id=node_id,
+                handle=handle,
+                output=output,
+                output_variable=output_variable,
+                step_count=step_count,
+                step_offset=step_offset,
+            )
+        finally:
+            self._close_sandbox()
+
+    def _resume_graph(
+        self,
+        state: WorkflowState,
+        *,
+        node_id: str,
+        handle: str,
+        output: Dict[str, Any],
+        output_variable: Optional[str],
+        step_count: int,
+        step_offset: int,
+    ) -> Generator[Dict[str, Any], None, None]:
+        self.state.update(state)
+        tracing.bind_if_unset(workflow_run_id=self.workflow_run_id)
+        self._step_index_offset = step_offset
+        yield {
+            "type": "workflow_run",
+            "workflow_run_id": self.workflow_run_id,
+            "step_total": None,
+            "run_saved": self.run_persisted,
+            "resumed": True,
+        }
+        node = self.graph.get_node_by_id(node_id)
+        if node is None:
+            # The checkpoint's own graph lacks the step: the run can't go on (its finalizer fails it).
+            raise WorkflowAskPersonError(f"The step the run waited at ({node_id}) is not in its workflow.")
+        pre_state = dict(self.state)
+        self.state[f"node_{node.id}_output"] = output
+        if output_variable:
+            self.state[output_variable] = output
+        self.resumed_state_delta = self._state_delta(pre_state)
+        yield self._finished_step_event(
+            node, "completed", step_offset - 1, self.resumed_state_delta, output=output
+        )
+        next_id = self.way_out(node.id, handle)
+        if next_id is None:
+            logger.warning(f"Ask a Person step '{node.title}' ({node.id}) has no way out for {handle!r}")
+            return
+        yield from self._walk(next_id, dict(self.state), steps=step_count)
+
+    def way_out(self, node_id: str, handle: str) -> Optional[str]:
+        """The node the edge leaving ``node_id`` by ``handle`` leads to, or None when none does.
+
+        Args:
+            node_id: The node (an Ask a Person or a condition).
+            handle: The edge's ``source_handle``.
+
+        Returns:
+            The target node id, or None.
+        """
+        for edge in self.graph.get_outgoing_edges(node_id):
+            if edge.source_handle == handle:
+                return edge.target_id
+        return None
+
+    def _close_sandbox(self) -> None:
+        """Close the run's sandbox session (a run stopping, a pause included)."""
+        # The sandbox session is keyed by the run id and shared by every code
+        # node and agent-node tool in this run, so it is torn down exactly once
+        # here rather than per node. peek_manager() never builds the manager, so
+        # a run that never opened a session closes nothing.
+        from docsgpt.sandbox.sandbox_creator import SandboxCreator
+
+        mgr = SandboxCreator.peek_manager()
+        if mgr is not None:
+            try:
+                mgr.close(self._session_id())
+            except Exception:
+                logger.exception("Workflow run failed to close its sandbox session")
 
     def _run_graph(
         self, initial_inputs: WorkflowState, query: str
@@ -384,20 +506,21 @@ class WorkflowEngine:
         yield from self._walk(start_node.id, {})
 
     def _walk(
-        self, current_node_id: Optional[str], pre_state: Dict[str, Any]
+        self, current_node_id: Optional[str], pre_state: Dict[str, Any], *, steps: int = 0
     ) -> Generator[Dict[str, Any], None, None]:
         """Run nodes from ``current_node_id`` along the graph's edges.
 
-        The top-level run stops at an end node or a failed node. A loop item
-        walks its body the same way and stops where the body has no next node;
-        a failed node there raises ``_LoopItemFailed`` instead of yielding the
-        run's error event.
+        The top-level run stops at an end node, a failed node, or an Ask a
+        Person step (the run is then saved ``waiting``; see :attr:`paused`). A
+        loop item walks its body the same way and stops where the body has no
+        next node; a failed node there raises ``_LoopItemFailed`` instead of
+        yielding the run's error event.
 
         Args:
             current_node_id: The node to start at.
             pre_state: State before the first node, for its delta.
+            steps: Steps already made (a resumed run's), toward ``MAX_EXECUTION_STEPS``.
         """
-        steps = 0
         while current_node_id and steps < self.MAX_EXECUTION_STEPS:
             if self._loop_cancel is not None and self._loop_cancel.is_set():
                 raise _LoopItemCancelled()
@@ -410,7 +533,7 @@ class WorkflowEngine:
             log_entry = self._create_log_entry(node)
             # The entry's place in the saved steps, so a client can fetch a
             # summarized step's full values later.
-            step_index = len(self.execution_log)
+            step_index = self._step_index_offset + len(self.execution_log)
             self._last_node_tool_calls = []
             self._last_loop_items = None
             self._last_node_attempts = []
@@ -427,9 +550,19 @@ class WorkflowEngine:
 
             yield self._step_event(node, "running")
 
+            pause_event: Optional[Dict[str, Any]] = None
             try:
                 with step_span:
                     yield from self._execute_node(node)
+                    if self._pending_ask is not None:
+                        pause_event = self._stop_to_ask(node, log_entry, pre_state, steps + 1)
+                if pause_event is not None:
+                    yield self._step_event(
+                        node, ExecutionStatus.WAITING.value, step_index=step_index,
+                        request_id=self.paused["request_id"],
+                    )
+                    yield pause_event
+                    return
                 log_entry["status"] = ExecutionStatus.COMPLETED.value
                 self._finalize_log_entry(log_entry, pre_state)
 
@@ -464,7 +597,14 @@ class WorkflowEngine:
                 # A document a node could not be given whole is the same: the
                 # message names the document and says what to change.
                 is_config_error = isinstance(
-                    e, (CelEvaluationError, WorkflowLoopError, WorkflowDocumentError, WorkflowToolPauseError)
+                    e,
+                    (
+                        CelEvaluationError,
+                        WorkflowLoopError,
+                        WorkflowDocumentError,
+                        WorkflowToolPauseError,
+                        WorkflowAskPersonError,
+                    ),
                 )
                 user_friendly_error = (
                     f"{node.title or node.type.value}: {e}"
@@ -744,6 +884,7 @@ class WorkflowEngine:
             NodeType.CONDITION: self._execute_condition_node,
             NodeType.END: self._execute_end_node,
             NodeType.LOOP: self._execute_loop_node,
+            NodeType.ASK_PERSON: self._execute_ask_person_node,
         }
 
         handler = node_handlers.get(node.type)
@@ -1996,6 +2137,89 @@ class WorkflowEngine:
             for chunk in _answer_chunks(formatted_output):
                 yield {"answer": chunk}
             self._has_streamed = True
+
+    def _execute_ask_person_node(
+        self, node: WorkflowNode
+    ) -> Generator[Dict[str, Any], None, None]:
+        """Read an Ask a Person step and render what the person reads; ``_walk`` then stops the run there.
+
+        The message and each field's "Starts as" are rendered with the run's
+        state, once, now. Nothing is written here: the run is saved
+        ``waiting`` and the request made by :meth:`_stop_to_ask`, after the
+        step's span closes.
+
+        Raises:
+            WorkflowAskPersonError: The step is in a loop body, or its settings can't be read.
+        """
+        title = node.title or "Ask a Person"
+        if self._loop_item is not None:
+            raise WorkflowAskPersonError(
+                f'"{title}" asks a person, which a loop body can\'t do: its items run side by side. '
+                "Move the step out of the loop."
+            )
+        raw = node.config.get("config", node.config) if isinstance(node.config, dict) else {}
+        raw = raw if isinstance(raw, dict) else {}
+        try:
+            # An explicit null means the default, as an omitted key does.
+            config = AskPersonNodeConfig(**{key: value for key, value in raw.items() if value is not None})
+        except ValidationError as exc:
+            problem = exc.errors()[0].get("msg") if exc.errors() else str(exc)
+            raise WorkflowAskPersonError(
+                f'"{title}" is not set up right ({problem}). Fix the step in the workflow builder.'
+            ) from exc
+        fields = []
+        for spec in config.fields:
+            field = spec.model_dump()
+            field["default"] = self._format_template(spec.default) if spec.default else ""
+            fields.append(field)
+        self._pending_ask = {
+            "config": config,
+            "title": title,
+            "message": self._format_template(config.message) if config.message else "",
+            "fields": fields,
+        }
+        yield from ()
+
+    def _stop_to_ask(
+        self, node: WorkflowNode, log_entry: Dict[str, Any], pre_state: Dict[str, Any], step_count: int
+    ) -> Dict[str, Any]:
+        """Stop the run at an Ask a Person step: save it ``waiting`` and make the request.
+
+        The step's log entry is kept as ``waiting`` (it becomes completed when
+        the run resumes). The run's agent does the writing
+        (``pause_for_person``): the run row first, then the request, so an
+        answer never reaches a run that is not yet waiting for it.
+
+        Args:
+            node: The Ask a Person node.
+            log_entry: The step's log entry.
+            pre_state: State before the step.
+            step_count: Steps made so far, this one included.
+
+        Returns:
+            The ``person_request`` event the stream carries.
+
+        Raises:
+            WorkflowAskPersonError: The run can't wait (no saved run row, or no agent able to save it).
+        """
+        ask, self._pending_ask = self._pending_ask, None
+        pause = getattr(self.agent, "pause_for_person", None)
+        if not callable(pause) or not self.run_persisted:
+            raise WorkflowAskPersonError(
+                f'"{ask["title"]}" waits for a person, which needs the workflow saved: save it, then run it again.'
+            )
+        log_entry["status"] = ExecutionStatus.WAITING.value
+        log_entry["state_delta"] = self._state_delta(pre_state)
+        self.execution_log.append(log_entry)
+        try:
+            event, request = pause(node=node, step_count=step_count, **ask)
+        except Exception:
+            # The step failed instead; ``_walk`` logs it as failed.
+            self.execution_log.pop()
+            log_entry["status"] = ExecutionStatus.RUNNING.value
+            raise
+        self.paused = {"node_id": node.id, "request_id": str(request["id"]), "step_count": step_count}
+        return event
 
     def _execute_loop_node(
         self, node: WorkflowNode
