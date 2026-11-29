@@ -194,7 +194,7 @@ class TestSerialize:
         )
         seen = serialize_request(pg_conn, claim.request, "olga")
         assert seen["status"] == "answered"
-        assert seen["answer"] == {"id": "approve", "label": "Approve"}
+        assert seen["answer"] == {"id": "approve", "label": "Approve", "is_first": True}
         assert seen["answered_by"] == {"user_id": "ann", "label": "ann@example.com"}
         assert seen["comment"] == "Duplicate confirmed."
         assert seen["field_values"] == {"amount": 550}

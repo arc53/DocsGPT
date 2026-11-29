@@ -17,7 +17,7 @@ from sqlalchemy import Connection
 
 from docsgpt.person_requests.asked import may_answer
 from docsgpt.person_requests.notices import person_labels, person_ref, source_ref, workspace_ref
-from docsgpt.person_requests.state import answer_label
+from docsgpt.person_requests.state import answer_ref
 
 
 def _before_deadline(deadline: Any) -> bool:
@@ -73,7 +73,7 @@ def serialize_request(conn: Connection, request: dict, viewer_id: Optional[str])
         "deadline": request.get("deadline"),
         "created_at": request.get("created_at"),
         "closed_at": request.get("closed_at"),
-        "answer": {"id": answer, "label": answer_label(request, answer)} if answer else None,
+        "answer": answer_ref(request, answer),
         "answered_by": person_ref(request.get("answered_by"), labels),
         "answered_at": request.get("answered_at"),
         "comment": request.get("comment"),

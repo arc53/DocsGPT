@@ -33,6 +33,30 @@ def answer_label(request: dict, handle: Optional[str]) -> Optional[str]:
     return None
 
 
+def answer_ref(request: dict, handle: Optional[str]) -> Optional[dict]:
+    """The chosen answer as the API shows it, or None while nobody answered.
+
+    Answers are free labels, so the app cannot tell a yes from a no; its rule
+    is that the step's first answer is the positive one (the panel draws it as
+    the primary button, History as a success badge). ``is_first`` carries that.
+
+    Args:
+        request: The ``person_requests`` row (its ``answers``).
+        handle: The chosen answer's ``sourceHandle``.
+
+    Returns:
+        ``{id, label, is_first}``, or None when ``handle`` is empty.
+    """
+    if not handle:
+        return None
+    answers = [a for a in request.get("answers") or [] if isinstance(a, dict)]
+    return {
+        "id": handle,
+        "label": answer_label(request, handle),
+        "is_first": bool(answers) and answers[0].get("sourceHandle") == handle,
+    }
+
+
 def answer_output(request: dict, by_label: str) -> dict:
     """The state an answered request leaves under the step's ``output_variable``.
 

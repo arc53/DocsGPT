@@ -7,6 +7,7 @@ import pytest
 from docsgpt.person_requests.state import (
     TEXT_MAX_CHARS,
     answer_output,
+    answer_ref,
     clean_field_values,
     no_answer_output,
 )
@@ -44,6 +45,20 @@ class TestOutput:
 
     def test_no_answer(self):
         assert no_answer_output() == {"answer": None, "answer_id": "no_answer", "expired": True}
+
+
+@pytest.mark.unit
+class TestAnswerRef:
+    ANSWERS = [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}]
+
+    def test_the_first_answer_says_so(self):
+        request = {"answers": self.ANSWERS}
+        assert answer_ref(request, "approve") == {"id": "approve", "label": "Approve", "is_first": True}
+        assert answer_ref(request, "reject") == {"id": "reject", "label": "Reject", "is_first": False}
+
+    def test_no_answer_is_none(self):
+        assert answer_ref({"answers": self.ANSWERS}, None) is None
+        assert answer_ref({"answers": []}, "approve") == {"id": "approve", "label": None, "is_first": False}
 
 
 @pytest.mark.unit

@@ -386,7 +386,7 @@ class TestHistory:
             "id": request["id"],
             "kind": "step",
             "trigger": "app",
-            "answer": {"id": "approve", "label": "Approve"},
+            "answer": {"id": "approve", "label": "Approve", "is_first": True},
             "answered_by": {"user_id": "lena", "label": "lena@meridian.test"},
             "comment": "Duplicate confirmed.",
             "source": {"kind": "workflow", "name": "Refund Desk", "agent_id": desk["agent"],
@@ -406,6 +406,11 @@ class TestHistory:
         assert row["workflow_run_id"] == request["workflow_run_id"]
         assert row["request"]["comment"] == "Duplicate confirmed."
         assert row["request"]["you"] == {"asked": False, "is_starter": True}
+
+    def test_an_answer_other_than_the_first_says_so(self, pg_conn, desk):
+        self._answered(pg_conn, desk, answer="reject")
+        [row] = history.list_history(pg_conn, "lena", team_id=desk["tid"])["runs"]
+        assert row["request"]["answer"] == {"id": "reject", "label": "Reject", "is_first": False}
 
     def test_nobody_else_gets_it_and_someone_who_left_loses_it(self, pg_conn, desk):
         self._answered(pg_conn, desk)

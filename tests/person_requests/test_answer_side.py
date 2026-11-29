@@ -177,7 +177,7 @@ class TestAnswer:
 
         assert outcome.error is None
         assert outcome.request["status"] == "answered"
-        assert outcome.request["answer"] == {"id": "approve", "label": "Approve"}
+        assert outcome.request["answer"] == {"id": "approve", "label": "Approve", "is_first": True}
         assert outcome.request["answered_by"] == {"user_id": "ann", "label": "ann@example.com"}
         assert outcome.request["field_values"] == {"amount": 550, "note": None}
         assert outcome.request["comment"] == "Duplicate confirmed."

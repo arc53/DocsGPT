@@ -119,9 +119,9 @@ def event_payload(conn: Connection, request: dict) -> dict:
     Returns:
         ``{request_id, kind, title, status, deadline, created_at, closed_at, workspace {id, name},
         source {kind, name, agent_id, workflow_id}, starter {user_id, label} | None, trigger,
-        answered_by {user_id, label} | None, answer {id, label} | None, url}``.
+        answered_by {user_id, label} | None, answer {id, label, is_first} | None, url}``.
     """
-    from docsgpt.person_requests.state import answer_label
+    from docsgpt.person_requests.state import answer_ref
 
     labels = person_labels(conn, [request.get("starter_id"), request.get("answered_by")])
     answer = request.get("answer")
@@ -138,7 +138,7 @@ def event_payload(conn: Connection, request: dict) -> dict:
         "starter": person_ref(request.get("starter_id"), labels),
         "trigger": request.get("trigger"),
         "answered_by": person_ref(request.get("answered_by"), labels),
-        "answer": {"id": answer, "label": answer_label(request, answer)} if answer else None,
+        "answer": answer_ref(request, answer),
         "url": request_url(request),
     }
 

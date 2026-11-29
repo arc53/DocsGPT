@@ -45,7 +45,7 @@ from docsgpt.activity.common import (
 )
 from docsgpt.activity.labels import tool_labels
 from docsgpt.person_requests.notices import person_labels, person_ref
-from docsgpt.person_requests.state import answer_label
+from docsgpt.person_requests.state import answer_ref
 from docsgpt.storage.db.base_repository import like_escape, row_to_dict
 from docsgpt.storage.db.repositories.person_requests import team_member_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
@@ -294,7 +294,7 @@ def _request_details(conn: Connection, user_id: str, ids: List[str]) -> Dict[str
             "id": str(r["id"]),
             "kind": r.get("kind"),
             "trigger": r.get("trigger"),
-            "answer": {"id": answer, "label": answer_label(r, answer)} if answer else None,
+            "answer": answer_ref(r, answer),
             "answered_by": person_ref(r.get("answered_by"), labels),
             "comment": r.get("comment"),
             "source": request_source(r),
