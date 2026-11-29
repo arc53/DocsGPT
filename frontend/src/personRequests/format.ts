@@ -1,8 +1,8 @@
 import type { TFunction } from 'i18next';
 
 import { askedLabel } from '../agents/workflow/askPersonConfig';
+import { formatRunTime } from '../activity/format';
 import {
-  formatClock,
   formatCount,
   formatDeadline,
   intlLocale,
@@ -30,22 +30,32 @@ export const SAID_BY_STATE: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * When something happened: "14:02" today, else the date and time.
+ * A request's time, in the one shape each kind of time takes:
+ *
+ * - a deadline someone must act before ("Answer by …") reads in full with its
+ *   zone (`formatDeadline`): it may be read in another country, and a
+ *   weekday alone is ambiguous a week out;
+ * - a moment that already happened (asked, answered, cancelled) reads as
+ *   Activity lists runs (`formatRunTime`): "14:02" today, "Wed 14:02" this
+ *   week, else the date.
  *
  * Args:
- *   iso: The moment, as the API sends it.
+ *   iso: The time, as the API sends it.
  *   language: The UI language.
+ *   kind: `deadline` or `event` (the default).
+ *
+ * Returns:
+ *   The time; empty when there is none or it doesn't parse.
  */
-export function whenText(
+export function requestTime(
   iso: string | null | undefined,
   language: string,
+  kind: 'deadline' | 'event' = 'event',
 ): string {
-  if (!iso) return '';
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return '';
-  return at.toDateString() === new Date().toDateString()
-    ? formatClock(at)
-    : formatDeadline(iso, intlLocale(language));
+  if (!iso || Number.isNaN(Date.parse(iso))) return '';
+  return kind === 'deadline'
+    ? formatDeadline(iso, intlLocale(language))
+    : formatRunTime(iso, Date.now(), language);
 }
 
 /** The query parameter that opens a request's panel: `/activity?request=<id>`. */

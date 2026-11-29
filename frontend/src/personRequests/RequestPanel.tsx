@@ -28,7 +28,7 @@ import {
 import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import type { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
-import { formatDeadline, intlLocale } from '../utils/dateTimeUtils';
+import { intlLocale } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
 import { RequestFields, useAnswerForm } from './answerForm';
 import CancelRequestConfirm from './CancelRequestConfirm';
@@ -36,7 +36,7 @@ import {
   NO_ESCAPE,
   requestStarterLine,
   SAID_BY_STATE,
-  whenText,
+  requestTime,
 } from './format';
 import RequestTile from './RequestTile';
 import type { PersonRequest } from './types';
@@ -187,7 +187,7 @@ function RequestPanelContent({
       description={[
         request.source?.name,
         requestStarterLine(t, request.trigger, request.starter),
-        whenText(request.created_at, i18n.language),
+        requestTime(request.created_at, i18n.language),
       ]
         .filter(Boolean)
         .join(' · ')}
@@ -228,7 +228,10 @@ function RequestPanelContent({
       const values = {
         ...NO_ESCAPE,
         answer: request.answer?.label ?? request.answer?.id ?? '',
-        time: whenText(request.answered_at ?? request.closed_at, i18n.language),
+        time: requestTime(
+          request.answered_at ?? request.closed_at,
+          i18n.language,
+        ),
       };
       const quote = request.comment
         ? t('personRequests.quoted', { ...NO_ESCAPE, text: request.comment })
@@ -266,7 +269,7 @@ function RequestPanelContent({
           <AlertDescription>
             {t('personRequests.expired', {
               ...NO_ESCAPE,
-              time: whenText(
+              time: requestTime(
                 request.closed_at ?? request.deadline,
                 i18n.language,
               ),
@@ -281,7 +284,7 @@ function RequestPanelContent({
           <AlertDescription>
             {t('personRequests.cancelled', {
               ...NO_ESCAPE,
-              time: whenText(request.closed_at, i18n.language),
+              time: requestTime(request.closed_at, i18n.language),
             })}
           </AlertDescription>
         </Alert>
@@ -420,9 +423,10 @@ function RequestPanelContent({
                     : 'personRequests.waitingUntil',
                   {
                     ...NO_ESCAPE,
-                    time: formatDeadline(
+                    time: requestTime(
                       request.deadline,
-                      intlLocale(i18n.language),
+                      i18n.language,
+                      'deadline',
                     ),
                   },
                 )}

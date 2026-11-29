@@ -8,11 +8,9 @@ import { ListRow } from '@/components/ui/list-row';
 import { useSignInAgain } from '../connectors/SignInAgainNotice';
 import { isTeamConnection } from '../connectors/teamConnections';
 import type { Connection } from '../connectors/types';
+import { NO_ESCAPE } from '../personRequests/format';
 import { formatCount } from '../utils/dateTimeUtils';
 import { formatRunTime } from './format';
-
-// Names and times carry slashes: React escapes on render.
-const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
 
 /**
  * Needs you's rows for connections to sign in to again

@@ -1161,12 +1161,16 @@ percent, one `sr-only` run per row) and of its Analyzing state.
 wizard header. `shape`: `none`, `circle`, `square`; `variant`: `default`,
 `primary` (brand initials on `secondary`), `muted` (a grey
 `bg-muted-foreground/15` box with `foreground` initials), `icon` (the icon
-tile: `bg-muted` with muted text). Initials boxes pass the letters as
-children.
+tile: `bg-muted` with muted text), `warning` and `destructive` (the icon
+tile of a row that waits on the person or failed, in Badge's status tints).
+Initials boxes pass the letters as children.
 
 The icon tile leading a row is `<Avatar size="sm" shape="square"
 variant="icon"><Icon className="size-4" /></Avatar>` (32px; `xs`, 28px, in
-the team switcher). Never a hand-built `bg-muted … size-8 rounded-md` span.
+the team switcher), with `variant="warning"` or `"destructive"` for a
+status-tinted one (`personRequests/RequestTile` for a request or an
+approval). Never a hand-built `bg-muted … size-8 rounded-md` span, nor a
+tinted one.
 
 ### Dropzone (`ui/dropzone.tsx`)
 

@@ -37,7 +37,6 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Progress } from '@/components/ui/progress';
 import { SectionHeader } from '@/components/ui/section-header';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { cn } from '@/lib/utils';
 
 import { agentLogsPath, agentSchedulesPath } from '../agents/paths';
 import { setSchedulePaused } from '../agents/schedules/schedulesSlice';
@@ -47,11 +46,14 @@ import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { useClock } from '../hooks/useClock';
 import { selectMonitors } from '../monitors/monitorsSlice';
 import {
+  NO_ESCAPE,
   requestOrigin,
   requestStarterLine,
+  requestTime,
   waitingForLabel,
 } from '../personRequests/format';
 import RequestPanel from '../personRequests/RequestPanel';
+import RequestTile from '../personRequests/RequestTile';
 import { useRequestParam } from '../personRequests/useRequestParam';
 import { selectToken } from '../preferences/preferenceSlice';
 import type { AppDispatch } from '../store';
@@ -85,9 +87,6 @@ import type {
   SyncUpNext,
   UpNextItem,
 } from './types';
-
-// Names and dates carry slashes: React escapes on render.
-const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
 
 type Filter = 'all' | 'chats' | 'automations' | 'knowledge';
 
@@ -125,24 +124,10 @@ function KindIcon({
   icon: LucideIcon;
   tone?: 'muted' | 'warning' | 'destructive';
 }) {
-  if (tone === 'muted') {
-    return (
-      <Avatar variant="icon" size="sm" shape="square">
-        <Icon aria-hidden className="size-4" />
-      </Avatar>
-    );
-  }
   return (
-    <span
-      className={cn(
-        'grid size-8 shrink-0 place-items-center rounded-md',
-        tone === 'warning'
-          ? 'bg-warning/10 text-warning'
-          : 'bg-destructive/10 text-destructive',
-      )}
-    >
+    <Avatar variant={tone === 'muted' ? 'icon' : tone} size="sm" shape="square">
       <Icon aria-hidden className="size-4" />
-    </span>
+    </Avatar>
   );
 }
 
@@ -538,7 +523,7 @@ export default function Now() {
       key={item.id}
       data-request-id={item.request_id}
       selected={requestId === item.request_id}
-      leading={<KindIcon icon={UserCheck} tone="warning" />}
+      leading={<RequestTile />}
       title={item.title || t('personRequests.request')}
       description={meta(
         requestOrigin(t, item),
@@ -546,7 +531,7 @@ export default function Now() {
         requestStarterLine(t, item.trigger, item.starter),
         t('personRequests.answerBy', {
           ...NO_ESCAPE,
-          time: formatRunTime(item.deadline, clock),
+          time: requestTime(item.deadline, i18n.language, 'deadline'),
         }),
       )}
       trailing={
@@ -565,7 +550,7 @@ export default function Now() {
   const approvalRow = (item: ApprovalItem) => (
     <ListRow
       key={item.id}
-      leading={<KindIcon icon={UserCheck} tone="warning" />}
+      leading={<RequestTile />}
       title={
         item.tools.length
           ? t('activity.now.approve', {

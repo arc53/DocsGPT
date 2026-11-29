@@ -19,13 +19,13 @@ import {
   NO_ESCAPE,
   SAID_BY_STATE,
   waitingForLabel,
-  whenText,
+  requestTime,
 } from '../personRequests/format';
 import RequestTile from '../personRequests/RequestTile';
 import type { PersonRequestStatus } from '../personRequests/types';
 import type { ChatRequest } from '../personRequests/useChatRequest';
 import type { RequestRefusal } from '../personRequests/usePersonRequest';
-import { formatDeadline, intlLocale } from '../utils/dateTimeUtils';
+import { intlLocale } from '../utils/dateTimeUtils';
 import { cn } from '@/lib/utils';
 import ToolCallCard from './ToolCallCard';
 
@@ -93,7 +93,7 @@ export function settledText(
     const values = {
       ...NO_ESCAPE,
       answer: view.answer?.label ?? view.answer?.id ?? '',
-      time: whenText(view.answered_at ?? view.closed_at, language),
+      time: requestTime(view.answered_at ?? view.closed_at, language),
     };
     return byYou
       ? t('personRequests.answeredByYou', values)
@@ -103,7 +103,7 @@ export function settledText(
         });
   }
   if (status === 'cancelled') {
-    const time = whenText(view.closed_at, language);
+    const time = requestTime(view.closed_at, language);
     return time
       ? t('conversation.personRequest.cancelledAt', { ...NO_ESCAPE, time })
       : t('personRequests.cancelled');
@@ -141,7 +141,7 @@ export function requestStepDetail(
   const until = view.deadline
     ? t('personRequests.answerBy', {
         ...NO_ESCAPE,
-        time: formatDeadline(view.deadline, intlLocale(language)),
+        time: requestTime(view.deadline, language, 'deadline'),
       })
     : '';
   return [who, until].filter(Boolean).join(' · ');
@@ -255,7 +255,7 @@ function ChatRequestCard({
       ? t(`personRequests.errors.${refusal.code}`)
       : null;
   const deadline = view.deadline
-    ? formatDeadline(view.deadline, intlLocale(i18n.language))
+    ? requestTime(view.deadline, i18n.language, 'deadline')
     : '';
 
   const send = async (handle: string) => {
@@ -399,7 +399,7 @@ function ChatRequestCard({
     view.created_at &&
       t('conversation.personRequest.askedAt', {
         ...NO_ESCAPE,
-        time: whenText(view.created_at, i18n.language),
+        time: requestTime(view.created_at, i18n.language),
       }),
     deadline && t('personRequests.answerBy', { ...NO_ESCAPE, time: deadline }),
   ].filter(Boolean);

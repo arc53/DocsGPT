@@ -6,8 +6,11 @@ import {
   requestOrigin,
   requestPath,
   requestStarterLine,
+  requestTime,
   waitingForLabel,
 } from './format';
+import { formatRunTime } from '../activity/format';
+import { formatDeadline } from '../utils/dateTimeUtils';
 
 // The key, then each value it interpolates.
 const t = ((key: string, opts?: Record<string, unknown>) =>
@@ -115,5 +118,19 @@ describe('request format', () => {
       false,
     );
     expect(isFirstAnswer(null)).toBe(false);
+  });
+});
+
+describe('requestTime', () => {
+  const iso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+
+  it('reads a deadline in full, with its zone', () => {
+    expect(requestTime(iso, 'en', 'deadline')).toBe(formatDeadline(iso, 'en'));
+  });
+
+  it('reads a moment that happened as Activity lists runs', () => {
+    expect(requestTime(iso, 'en')).toBe(formatRunTime(iso, Date.now(), 'en'));
+    expect(requestTime(null, 'en')).toBe('');
+    expect(requestTime('soon', 'en', 'deadline')).toBe('');
   });
 });
