@@ -376,6 +376,23 @@
         "tokenLimit": "Token-Limit",
         "tokenLimiting": "Token-Limitierung",
         "tokenLimitingDescription": "Begrenze die täglich von diesem Agenten verwendbaren Tokens",
+        "unattended": {
+          "ask": "In der Aktivität fragen und warten",
+          "askHint": "Der Lauf pausiert, bis jemand die Aktion freigibt oder ablehnt.",
+          "deny": "Aktion ablehnen",
+          "denyHint": "Der Agent erfährt, dass er sie nicht ausführen darf, und macht ohne sie weiter.",
+          "hint": "Gilt für geplante, Webhook- und API-Läufe.",
+          "title": "Wenn ein Tool eine Freigabe braucht und niemand im Chat ist",
+          "wait": "Höchstens warten",
+          "waitHint": "Kommt bis dahin keine Antwort, wird die Aktion abgelehnt und der Lauf geht weiter.",
+          "who": {
+            "admins": "Admins",
+            "label": "Wer gefragt wird",
+            "people": "Bestimmte Personen",
+            "personal": "Du wirst gefragt, als Inhaber des Agenten.",
+            "starter": "Wer den Zeitplan angelegt hat, sonst die Admins"
+          }
+        },
         "validJson": "Gültiges JSON"
       },
       "agentTypes": {

@@ -1,7 +1,6 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useId, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useSelector } from 'react-redux';
 import { type Edge, type Node } from 'reactflow';
 
 import { Button } from '@/components/ui/button';
@@ -22,12 +21,6 @@ import {
 } from '@/components/ui/select';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 
-import teamsService, {
-  type TeamMember,
-} from '../../../api/services/teamsService';
-import { selectToken } from '../../../preferences/preferenceSlice';
-import { truncateSub } from '../../../teams/page/teamGrants';
-import { personLabel } from '../../../utils/personLabel';
 import type {
   AskPersonAnswer,
   AskPersonAsk,
@@ -47,6 +40,7 @@ import {
   withFieldKeys,
 } from '../askPersonConfig';
 import PromptTextArea from '../components/PromptTextArea';
+import { useTeamPeopleOptions } from '../hooks/useTeamPeopleOptions';
 import { NO_ESCAPE } from '../workflowHelpers';
 import { type NodePanelBodyProps } from './types';
 
@@ -118,7 +112,6 @@ export default function AskPersonPanel({
   onRemoveBranch,
 }: AskPersonPanelProps) {
   const { t } = useTranslation();
-  const token = useSelector(selectToken);
   const whoId = useId();
   const config = normalizeAskPersonConfig(node.data.config);
   const { answers, fields, ask } = config;
@@ -162,42 +155,12 @@ export default function AskPersonPanel({
     updateConfig({ ask: { ...ask, ...patch } });
 
   // The team's members, for Specific people.
-  const [members, setMembers] = useState<TeamMember[]>([]);
   const teamId = workspace.personal ? null : workspace.teamId;
-  const wantsMembers = Boolean(teamId) && ask.mode === 'people';
-  useEffect(() => {
-    if (!wantsMembers || !teamId) return;
-    let cancelled = false;
-    teamsService
-      .listMembers(teamId, token)
-      .then((response) => {
-        if (cancelled) return;
-        const rows = (response?.members ?? []) as TeamMember[];
-        // One entry per person: the list may repeat one per role source.
-        setMembers(
-          Array.from(new Map(rows.map((m) => [m.user_id, m])).values()),
-        );
-      })
-      .catch(() => {
-        // The picker stays empty; the picked people still show by id.
-        if (!cancelled) setMembers([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [wantsMembers, teamId, token]);
-
-  const peopleOptions = useMemo(() => {
-    const options = members.map((member) => ({
-      value: member.user_id,
-      label: personLabel(member) ?? truncateSub(member.user_id),
-    }));
-    const listed = new Set(options.map((option) => option.value));
-    ask.people
-      .filter((id) => !listed.has(id))
-      .forEach((id) => options.push({ value: id, label: truncateSub(id) }));
-    return options;
-  }, [members, ask.people]);
+  const peopleOptions = useTeamPeopleOptions(
+    teamId,
+    ask.mode === 'people',
+    ask.people,
+  );
 
   const team = workspace.teamName;
   const savedAs = config.output_variable.trim() || `node_${node.id}_output`;

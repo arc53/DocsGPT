@@ -391,6 +391,23 @@
         "tokenLimit": "Límite de tokens",
         "tokenLimiting": "Límite de tokens",
         "tokenLimitingDescription": "Limita el total diario de tokens que puede usar este agente",
+        "unattended": {
+          "ask": "Preguntar en Actividad y esperar",
+          "askHint": "La ejecución se pausa hasta que alguien apruebe o deniegue la acción.",
+          "deny": "Denegar la acción",
+          "denyHint": "Se le indica al agente que no puede y sigue sin ella.",
+          "hint": "Se aplica a ejecuciones programadas, de webhook y de la API.",
+          "title": "Cuando una herramienta necesita aprobación y no hay nadie en el chat",
+          "wait": "Esperar hasta",
+          "waitHint": "Si no hay respuesta para entonces, la acción se deniega y la ejecución continúa.",
+          "who": {
+            "admins": "Administradores",
+            "label": "A quién se pregunta",
+            "people": "Personas concretas",
+            "personal": "Se te pregunta a ti, como propietario del agente.",
+            "starter": "Quien programó la tarea; si no, los administradores"
+          }
+        },
         "validJson": "JSON válido"
       },
       "agentTypes": {

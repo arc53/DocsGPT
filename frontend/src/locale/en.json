@@ -397,6 +397,23 @@
         "tokenLimit": "Token limit",
         "tokenLimiting": "Token limiting",
         "tokenLimitingDescription": "Limit daily total tokens that can be used by this agent",
+        "unattended": {
+          "ask": "Ask in Activity and wait",
+          "askHint": "The run pauses until someone approves or denies it.",
+          "deny": "Deny the action",
+          "denyHint": "The agent is told it can't and carries on without it.",
+          "hint": "Applies to scheduled, webhook and API runs.",
+          "title": "When a tool needs approval and nobody is in the chat",
+          "wait": "Wait up to",
+          "waitHint": "With no answer by then, the action is denied and the run goes on.",
+          "who": {
+            "admins": "Admins",
+            "label": "Who is asked",
+            "people": "Specific people",
+            "personal": "You are asked, as the agent's owner.",
+            "starter": "Whoever set the schedule, else Admins"
+          }
+        },
         "validJson": "Valid JSON"
       },
       "agentTypes": {

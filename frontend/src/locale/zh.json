@@ -375,6 +375,23 @@
         "tokenLimit": "令牌上限",
         "tokenLimiting": "令牌限制",
         "tokenLimitingDescription": "限制此智能体每天可使用的总令牌数",
+        "unattended": {
+          "ask": "在活动中询问并等待",
+          "askHint": "运行会暂停，直到有人批准或拒绝。",
+          "deny": "拒绝该操作",
+          "denyHint": "告知智能体无法执行，它会在没有该操作的情况下继续。",
+          "hint": "适用于计划、Webhook 和 API 运行。",
+          "title": "当工具需要批准而聊天中无人时",
+          "wait": "最长等待",
+          "waitHint": "到时仍无回答，该操作会被拒绝，运行继续。",
+          "who": {
+            "admins": "管理员",
+            "label": "询问谁",
+            "people": "指定人员",
+            "personal": "会询问你（智能体的所有者）。",
+            "starter": "设置计划的人，否则为管理员"
+          }
+        },
         "validJson": "有效的JSON"
       },
       "agentTypes": {

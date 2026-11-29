@@ -150,6 +150,9 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
+import { offersUnattendedApprovals } from './unattendedApprovals';
+import { askPersonWorkspace } from './workflow/askPersonConfig';
 import { analyticsOf, configToSave } from './analyticsConfig';
 import {
   isContextLimitInvalid,
@@ -236,6 +239,10 @@ const selectTeamName = (state: { workspace?: WorkspaceState }) =>
   state.workspace && state.workspace.current !== PERSONAL_WORKSPACE
     ? selectCurrentWorkspace(state as { workspace: WorkspaceState }).name
     : null;
+
+/** The app's workspace and the caller's workspaces; null in a store without the workspace slice. */
+const selectAppWorkspace = (state: { workspace?: WorkspaceState }) =>
+  state.workspace ?? null;
 
 const IMPROVE_ICONS: Record<ImproveSuggestion, LucideIcon> = {
   safety: ShieldCheck,
@@ -406,6 +413,17 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     (agent as { workspace?: ItemWorkspace }).workspace,
   );
   const teamName = useSelector(selectTeamName);
+  const appWorkspace = useSelector(selectAppWorkspace);
+  // Where the agent lives, for who its unattended tool approvals may ask.
+  const approvalsWorkspace = useMemo(
+    () =>
+      askPersonWorkspace(
+        (agent as { workspace?: ItemWorkspace }).workspace,
+        appWorkspace?.current,
+        appWorkspace?.workspaces,
+      ),
+    [agent, appWorkspace],
+  );
   const workspaceRole = useSelector(selectWorkspaceRoleOrNull);
   const outsidePolicy = useSelector(selectCurrentOutsidePolicyOrNull);
   // The agent's folder (a new one's, from the address it was started in):
@@ -3313,6 +3331,22 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }
                           />
                         </SettingRow>
+                        {offersUnattendedApprovals(agent.agent_type) && (
+                          <UnattendedApprovalsRow
+                            value={agent.config?.unattended_approvals}
+                            workspace={approvalsWorkspace}
+                            disabled={!canEditPolicy}
+                            onChange={(next) =>
+                              setAgent((prev) => ({
+                                ...prev,
+                                config: {
+                                  ...(prev.config ?? {}),
+                                  unattended_approvals: next,
+                                },
+                              }))
+                            }
+                          />
+                        )}
                       </SettingRows>
                     </div>
                   </Collapsible>

@@ -375,6 +375,23 @@
         "tokenLimit": "權杖上限",
         "tokenLimiting": "權杖限制",
         "tokenLimitingDescription": "限制此代理每天可使用的總權杖數",
+        "unattended": {
+          "ask": "在活動中詢問並等待",
+          "askHint": "執行會暫停，直到有人核准或拒絕。",
+          "deny": "拒絕該動作",
+          "denyHint": "告知代理無法執行，它會在沒有該動作的情況下繼續。",
+          "hint": "適用於排程、Webhook 和 API 執行。",
+          "title": "當工具需要核准而聊天中無人時",
+          "wait": "最長等待",
+          "waitHint": "屆時仍無回覆，該動作會被拒絕，執行繼續。",
+          "who": {
+            "admins": "管理員",
+            "label": "詢問誰",
+            "people": "指定人員",
+            "personal": "會詢問你（代理的擁有者）。",
+            "starter": "設定排程的人，否則為管理員"
+          }
+        },
         "validJson": "有效的JSON"
       },
       "agentTypes": {

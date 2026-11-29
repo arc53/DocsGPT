@@ -391,6 +391,23 @@
         "tokenLimit": "Limite de jetons",
         "tokenLimiting": "Limitation des jetons",
         "tokenLimitingDescription": "Limitez le nombre total de jetons que cet agent peut utiliser par jour",
+        "unattended": {
+          "ask": "Demander dans Activité et attendre",
+          "askHint": "L’exécution est mise en pause jusqu’à ce que quelqu’un approuve ou refuse l’action.",
+          "deny": "Refuser l’action",
+          "denyHint": "L’agent apprend qu’il ne peut pas et continue sans elle.",
+          "hint": "S’applique aux exécutions planifiées, par webhook et par API.",
+          "title": "Quand un outil a besoin d’une approbation et que personne n’est dans le chat",
+          "wait": "Attendre jusqu’à",
+          "waitHint": "Sans réponse d’ici là, l’action est refusée et l’exécution continue.",
+          "who": {
+            "admins": "Administrateurs",
+            "label": "Qui est sollicité",
+            "people": "Personnes précises",
+            "personal": "C’est à vous que la question est posée, en tant que propriétaire de l’agent.",
+            "starter": "La personne qui a planifié la tâche, sinon les administrateurs"
+          }
+        },
         "validJson": "JSON valide"
       },
       "agentTypes": {
