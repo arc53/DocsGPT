@@ -1490,6 +1490,25 @@ class ToolExecutor:
             logger.exception("owner name lookup failed")
             return None
 
+    def _team_key_approval_refusal(self) -> Optional[str]:
+        """Why a call that needs approval can't wait for one in this run, or None when it can.
+
+        A team agent called with its API key (widget, API, ``/v1``) runs as
+        the team's principal, which nobody signs in as: a pause saved under it
+        would reach nobody and expire unseen. So the call is refused, with a
+        reason the caller reads. This is the one place that decides it; asking
+        the team's Admins instead is planned to replace it.
+
+        Returns:
+            The refusal for the caller, or None when someone can approve.
+        """
+        if not is_principal_id(self.user):
+            return None
+        return (
+            "This action needs someone to approve it, and nobody can approve it for a call made with a team "
+            "agent's API key. Ask the team to run it from the team's chat in DocsGPT instead."
+        )
+
     def check_pause(self, tools_dict: Dict, call, llm_class_name: str) -> Optional[Dict]:
         """Return a pending-action dict (approval / client / headless_denied) or None.
 
@@ -1745,6 +1764,21 @@ class ToolExecutor:
                     "arguments": arguments,
                     "pause_type": "headless_denied",
                     "deny_reason": ("This tool requires approval and is not in the run's tool_allowlist."),
+                    "error_type": "tool_not_allowed",
+                    "thought_signature": getattr(call, "thought_signature", None),
+                }
+            team_key_refusal = self._team_key_approval_refusal()
+            if team_key_refusal is not None:
+                return {
+                    "call_id": call_id,
+                    "name": llm_name,
+                    "tool_name": tool_data.get("name", "unknown"),
+                    "tool_id": tool_id,
+                    "action_name": action_name,
+                    "llm_name": llm_name,
+                    "arguments": arguments,
+                    "pause_type": "headless_denied",
+                    "deny_reason": team_key_refusal,
                     "error_type": "tool_not_allowed",
                     "thought_signature": getattr(call, "thought_signature", None),
                 }

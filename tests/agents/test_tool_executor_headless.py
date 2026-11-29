@@ -208,3 +208,47 @@ class TestHeadlessSchedulerExclusion:
         )
         tools_headless = ex_headless._get_tools_by_api_key("k")
         assert sched_id not in tools_headless
+
+
+class TestTeamPrincipalCaller:
+    """A team agent's API key runs as the team itself: nobody can be asked.
+
+    The call is refused with a reason the caller reads (the model answers
+    with it), so no pause is saved under the team where nobody would see it.
+    """
+
+    TEAM_ID = "3f1d2c4b-5a69-4e7f-8a1b-2c3d4e5f6a7b"
+
+    def _team_executor(self, **kwargs):
+        from docsgpt.workspaces.principal import principal_id
+
+        ex = ToolExecutor(user=principal_id(self.TEAM_ID), **kwargs)
+        ex._name_to_tool = {
+            "send": ("tool-a", "send"),
+            "freecall": ("tool-b", "freecall"),
+            "client_only": ("ct0", "client_only"),
+        }
+        return ex
+
+    def test_an_approval_is_refused_not_paused(self):
+        ex = self._team_executor(external_caller=True)
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "headless_denied"
+        assert result["error_type"] == "tool_not_allowed"
+        assert "team agent's API key" in result["deny_reason"]
+        assert result["call_id"] == "c1"
+
+    def test_a_tool_without_approval_still_runs(self):
+        ex = self._team_executor(external_caller=True)
+        assert ex.check_pause(_tools_dict(), _call("freecall"), "MockLLM") is None
+
+    def test_a_client_tool_is_still_the_callers(self):
+        ex = self._team_executor(external_caller=True)
+        result = ex.check_pause(_tools_dict(), _call("client_only"), "MockLLM")
+        assert result["pause_type"] == "requires_client_execution"
+
+    def test_a_person_still_gets_the_approval(self):
+        ex = ToolExecutor(user="alice", external_caller=True)
+        ex._name_to_tool = {"send": ("tool-a", "send")}
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "awaiting_approval"
