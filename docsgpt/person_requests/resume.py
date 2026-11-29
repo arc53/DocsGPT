@@ -668,7 +668,9 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
     The pause reasons of the run's kind (``quotas.pause``): a schedule's
     (its setter), outside access's (the published-access payer); a chat's
     payer must still be an active account, in the chat's team, with allowance
-    left. Waiting costs nothing; only going on bills.
+    left. A schedule deleted while the run waited ends it as ``payer_left``;
+    a scheduled run that never recorded its schedule checks its payer as a
+    chat's. Waiting costs nothing; only going on bills.
     """
     from docsgpt.quotas.pause import (
         PAYER_OUT_OF_ALLOWANCE as OUT,
@@ -690,19 +692,19 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
             ).fetchone()
             agent = row_to_dict(row) if row is not None else None
         pause = None
-        if trigger == "schedule":
+        if trigger == "schedule" and checkpoint.get("schedule_id"):
             from docsgpt.storage.db.repositories.schedules import SchedulesRepository
 
-            schedule = (
-                SchedulesRepository(conn).get_internal(str(checkpoint["schedule_id"]))
-                if checkpoint.get("schedule_id")
-                else None
-            )
-            if schedule is not None:
-                pause = schedule_pause(conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks)
+            schedule = SchedulesRepository(conn).get_internal(str(checkpoint["schedule_id"]))
+            if schedule is None:
+                # Deleted while the run waited: a deleted schedule's runs never run (its pending ones are
+                # skipped, its rows go with it), so its setter pays for nothing more.
+                return PAYER_LEFT
+            pause = schedule_pause(conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks)
         elif trigger in ("webhook", "api") and agent is not None:
             pause = outside_access_pause(conn, agent, checks=checks)
         elif payer and not is_principal_id(payer):
+            # A chat's payer, or a scheduled run that never knew its schedule: the payer as a person.
             if checks.deactivated(conn, payer):
                 return PAYER_LEFT
             team_id = checkpoint.get("team_id")

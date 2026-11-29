@@ -325,6 +325,20 @@ class TestPayer:
         (note,) = [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
         assert note["user_id"] == OWNER
 
+    def test_a_scheduled_run_whose_schedule_was_deleted_ends_as_its_payer_left(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        self._with_payer(pg_conn, run_id, payer=OWNER, trigger="schedule", schedule_id=str(uuid.uuid4()))
+        _approve(pg_conn, request)
+        assert _resume(pg_conn, run_id, request)["ended"] == "payer_left"
+        assert headless.calls == []
+
+    def test_a_scheduled_run_that_never_knew_its_schedule_checks_its_payer_as_a_person(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        self._with_payer(pg_conn, run_id, payer=OWNER, trigger="schedule", schedule_id=None)
+        _approve(pg_conn, request)
+        with patch("docsgpt.quotas.service.QuotaService.check", return_value=object()):
+            assert _resume(pg_conn, run_id, request)["ended"] == "payer_out_of_allowance"
+
     def test_a_payer_who_left_the_team_ends_the_run(self, pg_conn, headless):
         from docsgpt.storage.db.repositories.teams import TeamsRepository
 
