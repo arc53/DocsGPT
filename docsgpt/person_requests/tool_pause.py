@@ -366,3 +366,69 @@ def undecided(state: Mapping[str, Any]) -> List[dict]:
     return [
         c for c in state.get("pending_tool_calls") or [] if isinstance(c, dict) and str(c.get("call_id")) not in decided
     ]
+
+
+def pause_key_turn(
+    agent: Any,
+    continuation: Mapping[str, Any],
+    *,
+    conversation_id: Optional[str],
+    query: str,
+    model_id: Optional[str],
+) -> Optional[dict]:
+    """Pause a team agent's key turn at its gated calls and ask the team, instead of refusing them.
+
+    The turn ran as the team's principal, which nobody signs in as, so no
+    chat pause can be answered (``ToolExecutor._team_key_approval_refusal``).
+    With the agent's setting on ``ask`` the turn is saved here like an
+    unattended run (trigger ``api``: outside traffic, so the team's Admins or
+    the named people are asked) and its rest is billed as the key's traffic is
+    (the published-access payer).
+
+    Args:
+        agent: The paused turn's agent (its ``agent_id`` and executor are read).
+        continuation: Its ``_pending_continuation``.
+        conversation_id: The key's conversation, where the rest is added as a new message; None for none.
+        query: The turn's question.
+        model_id: The turn's model.
+
+    Returns:
+        The request's view for the caller, or None when nothing could be saved or nobody asked.
+    """
+    from sqlalchemy import text
+
+    from docsgpt.agents.unattended_approvals import asking_setting
+    from docsgpt.quotas.payer import published_access_payer
+    from docsgpt.storage.db.base_repository import looks_like_uuid
+    from docsgpt.storage.db.repositories.agents import agent_row_to_dict
+    from docsgpt.storage.db.session import db_readonly
+
+    agent_id = str(getattr(agent, "agent_id", None) or "")
+    if not looks_like_uuid(agent_id):
+        return None
+    try:
+        with db_readonly() as conn:
+            row = conn.execute(text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": agent_id}).fetchone()
+        agent_row = dict(agent_row_to_dict(row)) if row is not None else None
+        setting = asking_setting(agent_row)
+        if agent_row is None or setting is None:
+            return None
+        executor = getattr(agent, "tool_executor", None)
+        fixed = run_context(
+            agent_row,
+            trigger="api",
+            endpoint="api",
+            setting=setting,
+            payer=published_access_payer(agent_row),
+            run_kind="published",
+            team_id=team_of_principal(str(agent_row.get("user_id") or "")),
+            query=query,
+            model_id=model_id,
+            conversation_id=conversation_id,
+            external_caller=bool(getattr(executor, "external_caller", True)),
+            public_link_caller=bool(getattr(executor, "public_link_caller", False)),
+        )
+    except Exception:
+        logger.exception("reading agent %s to pause its key turn failed", agent_id)
+        return None
+    return pause_for_approval(fixed, agent=agent, continuation=continuation)

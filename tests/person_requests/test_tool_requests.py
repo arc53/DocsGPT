@@ -376,3 +376,47 @@ def test_the_resume_task_is_registered_on_the_default_queue():
     assert resume_tool_request.name not in task_routes
     assert resume_tool_request.max_retries == 0
     assert importlib.import_module("docsgpt.person_requests.tool_resume")
+
+
+class TestATeamKeysTurn:
+    """A team agent's key: its gated call asks the team's Admins (or the named people), never the key holder."""
+
+    def _agent_obj(self, agent):
+        executor = SimpleNamespace(external_caller=True, public_link_caller=False)
+        return SimpleNamespace(agent_id=str(agent["id"]), tool_executor=executor, **vars(_paused_agent()))
+
+    def test_it_asks_the_admins_and_its_rest_runs_as_the_keys_traffic(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        with routed(pg_conn), patch("docsgpt.quotas.payer.published_access_payer", return_value=ADMIN), patch(
+            "docsgpt.storage.db.session.db_readonly", lambda: _ctx(pg_conn)
+        ):
+            view = tool_pause.pause_key_turn(self._agent_obj(agent), _continuation(), conversation_id=None,
+                                             query="send the digest", model_id="gpt-4o-mini")
+        [request] = _open_tool_requests(pg_conn)
+        assert view["id"] == str(request["id"]) and set(view) == {"id", "status", "title", "deadline"}
+        assert request["trigger"] == "api" and request["starter_id"] is None
+        assert request["asked_user_ids"] == sorted([OWNER, ADMIN])
+        assert "a call through its API key" in request["message"]
+        [pause] = _pauses(pg_conn)
+        assert pause["trigger"] == "api"
+        assert (pause["state"]["payer"], pause["state"]["run_kind"]) == (ADMIN, "published")
+
+        _answer(pg_conn, request["id"], ADMIN)
+        [call] = headless.calls
+        assert call["endpoint"] == "tool_resume" and call["external_caller"] is True
+        assert call["payer"] == ADMIN and call["run_kind"] == "published"
+
+    def test_with_the_setting_off_nothing_is_saved(self, pg_conn):
+        agent = AgentsRepository(pg_conn).create(principal_id(_team(pg_conn)), "Desk", "published")
+        with routed(pg_conn), patch("docsgpt.storage.db.session.db_readonly", lambda: _ctx(pg_conn)):
+            assert tool_pause.pause_key_turn(self._agent_obj(agent), _continuation(), conversation_id=None,
+                                             query="q", model_id=None) is None
+        assert _pauses(pg_conn) == []
+
+
+def _ctx(conn):
+    @contextmanager
+    def _conn():
+        yield conn
+
+    return _conn()

@@ -1655,6 +1655,28 @@ class BaseAnswerResource:
                     }
                 )
 
+            # A team agent's key with its setting on ``ask``: the gated calls are asked about in
+            # Activity (``person_requests.tool_pause``) and the turn ends like any other, waiting.
+            # Nothing is saved under the team's principal, whom nobody can answer for.
+            if paused and getattr(getattr(agent, "tool_executor", None), "asks_for_approval", False) is True:
+                from docsgpt.person_requests.tool_pause import pause_key_turn
+
+                paused = False
+                pending_pause_event = None
+                waiting_request = pause_key_turn(
+                    agent,
+                    getattr(agent, "_pending_continuation", None) or {},
+                    conversation_id=str(conversation_id) if conversation_id else None,
+                    query=question,
+                    model_id=model_id,
+                )
+                if waiting_request is not None:
+                    query_metadata["person_request"] = waiting_request
+                    yield _emit({"type": "person_request", "request": waiting_request})
+                else:
+                    stream_error = "Nobody could be asked to approve this action, so it did not run."
+                    yield _emit({"type": "error", "error": stream_error})
+
             # Record a yielded error before any early return so the pause /
             # stateless-tool-round paths persist it too. No producer currently
             # emits a non-terminal error and then pauses, but leaving the only

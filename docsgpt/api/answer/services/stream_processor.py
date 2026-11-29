@@ -600,6 +600,39 @@ class UnfinishedWorkflowError(Exception):
         super().__init__(self.message)
 
 
+
+def asks_team_for_approval(
+    user: Optional[str],
+    agent_type: Any,
+    config: Any,
+    *,
+    client_tools: Any,
+    offers_questions: bool,
+) -> bool:
+    """Whether a turn's gated calls ask the team in Activity instead of being refused.
+
+    Only a team agent's key (the turn runs as the team's principal, whom
+    nobody can answer for in the chat) of an agent whose
+    ``unattended_approvals`` asks, and only a turn that can pause on nothing
+    else: no client tools and no clarifying questions, which the caller
+    itself answers in a chat pause.
+
+    Args:
+        user: Who the turn runs as.
+        agent_type: The agent's type.
+        config: The agent's ``config``.
+        client_tools: The request's client tools.
+        offers_questions: The turn may ask the caller clarifying questions.
+
+    Returns:
+        bool: True when the turn asks.
+    """
+    from docsgpt.agents.unattended_approvals import asking_setting
+
+    if not is_principal_id(user) or client_tools or offers_questions:
+        return False
+    return asking_setting({"agent_type": agent_type, "config": config}) is not None
+
 class StreamProcessor:
     def __init__(
         self,
@@ -3427,6 +3460,15 @@ class StreamProcessor:
         client_tools = self.data.get("client_tools")
         if client_tools:
             tool_executor.client_tools = client_tools
+        # A team agent's key, nobody to approve in the chat: with the agent's setting on ``ask`` a
+        # gated call asks the team in Activity (the answer route saves it) instead of being refused.
+        tool_executor.asks_for_approval = asks_team_for_approval(
+            user,
+            agent_type,
+            self.agent_config.get("config"),
+            client_tools=client_tools,
+            offers_questions=tool_executor.offers_questions,
+        )
 
         # OpenAI-style image_url content parts are only understood by the
         # OpenAI-family providers; drop multimodal content for others (Google,
