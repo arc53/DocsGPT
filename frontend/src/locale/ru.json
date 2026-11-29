@@ -88,6 +88,21 @@
       "watching": "Наблюдение",
       "when": "Когда"
     },
+    "duration": {
+      "days_few": "{{count}} дня",
+      "days_many": "{{count}} дней",
+      "days_one": "{{count}} день",
+      "days_other": "{{count}} дня",
+      "hours_few": "{{count}} часа",
+      "hours_many": "{{count}} часов",
+      "hours_one": "{{count}} час",
+      "hours_other": "{{count}} часа",
+      "minutes_few": "{{count}} минуты",
+      "minutes_many": "{{count}} минут",
+      "minutes_one": "{{count}} минута",
+      "minutes_other": "{{count}} минуты",
+      "underMinute": "меньше минуты"
+    },
     "history": {
       "answeredBy": "{{answer}} — {{name}}",
       "columns": {

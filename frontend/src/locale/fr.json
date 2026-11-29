@@ -84,6 +84,18 @@
       "watching": "Surveillance",
       "when": "Quand"
     },
+    "duration": {
+      "days_many": "{{count}} jours",
+      "days_one": "{{count}} jour",
+      "days_other": "{{count}} jours",
+      "hours_many": "{{count}} heures",
+      "hours_one": "{{count}} heure",
+      "hours_other": "{{count}} heures",
+      "minutes_many": "{{count}} minutes",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "underMinute": "moins d’une minute"
+    },
     "history": {
       "answeredBy": "{{answer}} par {{name}}",
       "columns": {

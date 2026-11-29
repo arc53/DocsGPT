@@ -80,6 +80,15 @@
       "watching": "Watching",
       "when": "When"
     },
+    "duration": {
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "underMinute": "under a minute"
+    },
     "history": {
       "answeredBy": "{{answer}} by {{name}}",
       "columns": {

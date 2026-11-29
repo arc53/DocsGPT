@@ -84,6 +84,18 @@
       "watching": "Vigilando",
       "when": "Cuándo"
     },
+    "duration": {
+      "days_many": "{{count}} días",
+      "days_one": "{{count}} día",
+      "days_other": "{{count}} días",
+      "hours_many": "{{count}} horas",
+      "hours_one": "{{count}} hora",
+      "hours_other": "{{count}} horas",
+      "minutes_many": "{{count}} minutos",
+      "minutes_one": "{{count}} minuto",
+      "minutes_other": "{{count}} minutos",
+      "underMinute": "menos de un minuto"
+    },
     "history": {
       "answeredBy": "{{answer}} por {{name}}",
       "columns": {

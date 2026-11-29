@@ -80,6 +80,15 @@
       "watching": "监控中",
       "when": "时间"
     },
+    "duration": {
+      "days_one": "{{count}} 天",
+      "days_other": "{{count}} 天",
+      "hours_one": "{{count}} 小时",
+      "hours_other": "{{count}} 小时",
+      "minutes_one": "{{count}} 分钟",
+      "minutes_other": "{{count}} 分钟",
+      "underMinute": "不到 1 分钟"
+    },
     "history": {
       "answeredBy": "{{name}}：{{answer}}",
       "columns": {

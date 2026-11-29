@@ -58,6 +58,7 @@ import {
 } from '../utils/dateTimeUtils';
 import { selectActivityRevision } from './activitySlice';
 import { addDays, dayKey, startOfDay } from './calendar/dates';
+import { formatWait } from './format';
 import type { HistoryKind, HistoryRun, HistoryStatus } from './historyTypes';
 
 const PAGE_SIZE = 50;
@@ -385,14 +386,14 @@ export default function History() {
           : by;
       }
       if (run.status === 'expired') {
-        const time = formatDuration(run.duration_ms, intlLocale(i18n.language));
+        const time = formatWait(t, run.duration_ms);
         return time
           ? t('activity.history.noAnswerIn', { ...NO_ESCAPE, time })
           : null;
       }
       return null;
     }
-    const waited = formatDuration(run.waited_ms, intlLocale(i18n.language));
+    const waited = formatWait(t, run.waited_ms);
     return waited
       ? t('activity.history.waited', { ...NO_ESCAPE, time: waited })
       : null;
