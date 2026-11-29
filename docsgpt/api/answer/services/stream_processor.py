@@ -935,8 +935,61 @@ class StreamProcessor:
         prepare_resent = getattr(agent, "prepare_resent_attachments", None)
         if callable(prepare_resent):
             prepare_resent(tools_dict, prior_messages)
+        self._mark_resent_gated_calls(agent, tools_dict, pending_tool_calls)
 
         return agent, prior_messages, tools_dict, pending_tool_calls, tool_actions, ""
+
+    def _mark_resent_gated_calls(self, agent, tools_dict: Dict, pending_tool_calls: List[Dict]) -> None:
+        """Mark the resent calls the server would not have left to the client as awaiting approval.
+
+        With no saved pause, a client's tool message is taken as a call's
+        result. For a call whose tool or action needs approval (or that the
+        server refuses outright) it is not one: marked ``awaiting_approval``,
+        the resumed turn denies it with the ``/v1`` message
+        (``APPROVAL_NOT_GIVEN_ON_V1``) and records the denial as the key's, as
+        the saved-pause path does. Only a client-side tool's call keeps the
+        client's result. A check that fails marks the call too.
+
+        Args:
+            agent: The rebuilt agent.
+            tools_dict: Its tools.
+            pending_tool_calls: The calls rebuilt from the transcript; changed in place.
+        """
+        from types import SimpleNamespace
+
+        from docsgpt.agents.tool_decisions import ToolDecider
+
+        executor = getattr(agent, "tool_executor", None)
+        if executor is None or not pending_tool_calls:
+            return
+        llm_class = getattr(getattr(agent, "llm", None), "__class__", type(None)).__name__
+        try:
+            executor.prepare_tools_for_llm(tools_dict)
+        except Exception:
+            logger.exception("mapping the resent calls to their tools failed; every call is held for approval")
+        marked = False
+        for call in pending_tool_calls:
+            try:
+                pause = executor.check_pause(
+                    tools_dict,
+                    SimpleNamespace(
+                        id=call["call_id"], name=call["name"], arguments=json.dumps(call.get("arguments") or {}),
+                        thought_signature=None,
+                    ),
+                    llm_class,
+                )
+            except Exception:
+                logger.exception("checking resent call %s failed; it is held for approval", call.get("call_id"))
+                pause = {"pause_type": "awaiting_approval"}
+            if not isinstance(pause, dict) or pause.get("pause_type") == "requires_client_execution":
+                continue
+            call["pause_type"] = "awaiting_approval"
+            for key in ("tool_id", "tool_name", "action_name"):
+                if pause.get(key):
+                    call[key] = pause[key]
+            marked = True
+        if marked and self._is_v1_request():
+            executor.tool_decider = ToolDecider.for_resume(by_api_key=True, user_id=None)
 
     def _retire_unanswered_pause(self) -> None:
         """Finalize the turn the user left waiting on an approval, before this turn reads the history.
