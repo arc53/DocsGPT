@@ -29,6 +29,8 @@ A team agent uses only the team's knowledge, tools and prompts, and those anothe
 
 The name at the top of the sidebar is the workspace switcher. It lists **Personal** ("Only you"), then your **Teams**, each with its member count and your role, then **Manage teams** and **Create team**.
 
+The switcher also shows where something waits for you. Its button has an amber dot while another workspace has something waiting, and each workspace in the list ends with a dot and a count, "2 need you" when you hover over it. It counts the [requests](/Using/activity#requests) you may answer there and your chats paused for an approval or questions. The button's dot is for the other workspaces: what waits in the open one lights the dot on **Activity**.
+
 The workspace you pick is the scope of the app:
 
 - the **Agents**, **Knowledge**, **Tools** and **Prompts** pages, and their folders,
@@ -125,6 +127,10 @@ A team's account pauses when the person who connected it can no longer stand beh
 | They're out of allowance | Scheduled syncs only. **Sync now** still runs, paid by whoever chooses it | The allowance resets or is raised, or another Admin reconnects it |
 
 The account, its sources and the team's [Usage](#usage) tab say why it is paused, for example "Paused: Lena left the team." A tool on a paused account doesn't run, and the agents that use it show it as stopped. Removing someone, or demoting them below Admin, says how many connections will pause, and the team's Owner and Admins get the same notice as for [schedules](#when-someone-leaves-a-team). When a service rejects a team account's sign-in, the account shows **Reconnect needed**, and the team's Owner and Admins are notified.
+
+Until it is reconnected, the account is also a row under **Needs you** in the team's [Activity](/Using/activity#now), for the Owner and Admins only: "Google Drive needs reconnecting", with "Team connection", how many sources it feeds and since when it is broken. It lights the dot on **Activity** in the team. **Reconnect** on the row reconnects it as on **Connectors**. A member's own broken accounts count only in Personal.
+
+A member whose chat uses a tool on the broken account gets a card that asks them to have it reconnected, with **Tell the Admins**. It sends the Owner and Admins the reconnect notice again, and the card then reads "Admins were told at 09:12". The Admins are told at most once in 24 hours per account, whoever asks: a member who opens the card after someone else told them sees when that was.
 
 To bring an account back, an Admin opens it on **Connectors** and chooses **Reconnect**:
 
