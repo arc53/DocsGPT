@@ -10,7 +10,8 @@ Modules:
 
 * ``asked``: who is asked (:func:`~docsgpt.person_requests.asked.resolve_asked`), who may still answer
   (:func:`~docsgpt.person_requests.asked.may_answer`) and who may read one.
-* ``service``: :func:`~docsgpt.person_requests.service.create_request`.
+* ``service``: :func:`~docsgpt.person_requests.service.create_request`, and the answer side:
+  ``answer_request``, ``cancel_request`` and the expiry sweep's ``expire_overdue_requests``.
 * ``notices``: the ``request.*`` events and the "Waiting for you" notification.
 * ``serialize``: the API detail, per viewer.
 * ``state``: what an answer puts in the run's state, and the checks on filled-in values.

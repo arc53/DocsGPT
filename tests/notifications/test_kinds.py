@@ -27,6 +27,9 @@ class TestHeading:
             ("docs_gaps", "Weekly docs-gap summary"),
             ("tool_approval", "Tool approval needed"),
             ("question", "A question for you"),
+            ("request", "Waiting for you"),
+            ("request_answered", "Request answered"),
+            ("request_expired", "Request expired"),
         ],
     )
     def test_known_kinds(self, kind, heading):

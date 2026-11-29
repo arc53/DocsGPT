@@ -7,8 +7,14 @@ the one it is sent to. Only the people asked get a notification
 (``notify_user``: nothing while they watch the chat, a toast in an open tab,
 else a push); a starter who is not asked gets the event only.
 
-``request.created`` is sent here. The answer side adds ``answered``,
-``expired`` and ``cancelled`` next to it with :func:`publish_request_event`.
+Once a request is settled (``answered``, ``expired``, ``cancelled``) the
+event goes to the same people, so everyone else asked drops it from their
+toast and "Needs you". Beyond that event, only the starter may get a
+notification, and only when the run has no chat and they did not settle it
+themselves: an answer someone else gave (``request_answered``) or an expiry
+(``request_expired``). A run started from a chat goes on as a new message in
+that chat, with its own notification, so nothing is sent here for it. A
+cancel is the starter's own act and tells nobody beyond the event.
 """
 
 from __future__ import annotations
@@ -34,6 +40,13 @@ REQUEST_CANCELLED = "request.cancelled"
 
 #: The ``notify_user`` kind of a request (push heading "Waiting for you").
 NOTIFY_KIND = "request"
+
+#: The ``notify_user`` kinds of a settled request, sent to its starter only (see the module's docstring).
+NOTIFY_KIND_ANSWERED = "request_answered"
+NOTIFY_KIND_EXPIRED = "request_expired"
+
+#: The notification body of an expiry.
+EXPIRED_BODY = "No answer in time"
 
 #: The name the Personal workspace goes by in a payload.
 PERSONAL_NAME = "Personal"
@@ -192,3 +205,80 @@ def announce_created(request: dict, payload: Optional[dict] = None) -> None:
             body=body,
             url=f"/c/{conversation_id}" if conversation_id else request_url(request),
         )
+
+
+def _payload(request: dict, payload: Optional[dict]) -> Optional[dict]:
+    """``payload``, or :func:`event_payload` read now; None when it cannot be read."""
+    if payload is not None:
+        return payload
+    try:
+        with db_readonly() as conn:
+            return event_payload(conn, request)
+    except Exception:
+        logger.exception("reading the notice for request %s failed", request.get("id"))
+        return None
+
+
+def _tell_starter(request: dict, *, kind: str, body: str) -> None:
+    """Notify the starter that their request is settled, unless the run has a chat or they settled it."""
+    starter = request.get("starter_id")
+    if not starter or is_principal_id(starter) or starter == request.get("answered_by"):
+        return
+    if request.get("conversation_id"):
+        # The run goes on in that chat as a new message, which notifies on its own.
+        return
+    notify_user(
+        user_id=str(starter),
+        conversation_id=None,
+        kind=kind,
+        title=request.get("title") or "",
+        body=body,
+        url=request_url(request),
+    )
+
+
+def announce_answered(request: dict, payload: Optional[dict] = None) -> None:
+    """Tell everyone a request was answered; the starter of a run without a chat is notified too.
+
+    Call it after the answer is committed. Never raises.
+
+    Args:
+        request: The answered row.
+        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+    """
+    payload = _payload(request, payload)
+    if payload is None:
+        return
+    publish_request_event(REQUEST_ANSWERED, request, payload)
+    answer = (payload.get("answer") or {}).get("label") or request.get("answer") or ""
+    by = (payload.get("answered_by") or {}).get("label") or request.get("answered_by") or ""
+    _tell_starter(request, kind=NOTIFY_KIND_ANSWERED, body=" · ".join(p for p in (answer, by) if p))
+
+
+def announce_expired(request: dict, payload: Optional[dict] = None) -> None:
+    """Tell everyone a request expired; the starter of a run without a chat is notified too.
+
+    Call it after the expiry is committed. Never raises.
+
+    Args:
+        request: The expired row.
+        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+    """
+    payload = _payload(request, payload)
+    if payload is None:
+        return
+    publish_request_event(REQUEST_EXPIRED, request, payload)
+    _tell_starter(request, kind=NOTIFY_KIND_EXPIRED, body=EXPIRED_BODY)
+
+
+def announce_cancelled(request: dict, payload: Optional[dict] = None) -> None:
+    """Tell everyone a request was cancelled (the event only: the starter cancelled it). Never raises.
+
+    Args:
+        request: The cancelled row.
+        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+    """
+    payload = _payload(request, payload)
+    if payload is None:
+        return
+    publish_request_event(REQUEST_CANCELLED, request, payload)

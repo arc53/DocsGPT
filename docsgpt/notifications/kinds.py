@@ -12,7 +12,9 @@ or demoting a member pauses the schedules or outside access that member paid
 for, and a chat turn that paused for the user passes ``tool_approval`` (a
 tool call to approve) or ``question`` (the assistant's questions; see
 :mod:`docsgpt.notifications.paused_turn`), and the people a run asks get
-``request`` (``docsgpt.person_requests.notices``); another caller may pass
+``request`` (``docsgpt.person_requests.notices``), whose starter, when the
+run has no chat, hears ``request_answered`` or ``request_expired`` once it is
+settled; another caller may pass
 its own word. A known kind gets
 a fixed heading: the web app shows its translated heading on the toast
 (``backgroundJobs.notify.title.<kind>``) and Web Push, which the server words
@@ -43,6 +45,8 @@ KIND_HEADINGS: Dict[str, str] = {
     "tool_approval": "Tool approval needed",
     "question": "A question for you",
     "request": "Waiting for you",
+    "request_answered": "Request answered",
+    "request_expired": "Request expired",
 }
 
 #: The push title when there is neither a known kind nor a title.

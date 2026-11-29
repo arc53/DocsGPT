@@ -1,16 +1,85 @@
-"""Making a request: who is asked, until when, the row, and the notices."""
+"""A request's life: making it, answering it, cancelling it and the sweep that expires it.
+
+Every change of a request is one short transaction that settles the row and
+writes its audit event. Only once it has committed are people told (the
+``request.*`` events and a few notifications, ``notices``) and the run that
+waits on it enqueued to go on (:func:`_resume`), so nobody hears of, and no
+run resumes on, an answer that rolled back.
+
+The answer side returns an :class:`Outcome`: the request as the caller now
+sees it (``serialize_request``) and, when nothing changed, a stable error
+code (``NOT_FOUND`` … ``CANCELLED``) the routes turn into a status.
+"""
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from sqlalchemy import Connection
+
 from docsgpt.agents.workflows.schemas import wait_seconds
-from docsgpt.person_requests.asked import resolve_asked
-from docsgpt.person_requests.notices import announce_created, event_payload
+from docsgpt.api.audit import record_event
+from docsgpt.person_requests.asked import may_answer, may_view, resolve_asked
+from docsgpt.person_requests.notices import (
+    REQUEST_ANSWERED,
+    REQUEST_CANCELLED,
+    REQUEST_CREATED,
+    REQUEST_EXPIRED,
+    announce_answered,
+    announce_cancelled,
+    announce_created,
+    announce_expired,
+    event_payload,
+    source_ref,
+)
+from docsgpt.person_requests.serialize import serialize_request
+from docsgpt.person_requests.state import COMMENT_MAX_CHARS, clean_field_values
+from docsgpt.storage.db.repositories.auth_events import SYSTEM_ACTOR_API_KEY
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
-from docsgpt.storage.db.session import db_session
-from docsgpt.workspaces.principal import team_of_principal
+from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.workspaces.principal import is_principal_id, team_of_principal
+
+logger = logging.getLogger(__name__)
+
+#: Error codes of the answer side, stable for the API.
+NOT_FOUND = "not_found"
+NOT_ALLOWED = "not_allowed"
+NOT_STARTER = "not_starter"
+BAD_REQUEST = "bad_request"
+BAD_ANSWER = "bad_answer"
+BAD_FIELD_VALUES = "bad_field_values"
+COMMENT_TOO_LONG = "comment_too_long"
+ALREADY_ANSWERED = "already_answered"
+EXPIRED = "expired"
+CANCELLED = "cancelled"
+
+#: What each error code says.
+ERROR_MESSAGES = {
+    NOT_FOUND: "Request not found.",
+    NOT_ALLOWED: "You are not among the people who may answer this request.",
+    NOT_STARTER: "Only the person who started the run can cancel this request.",
+    BAD_REQUEST: "The request body is not valid.",
+    BAD_ANSWER: "Pick one of the request's answers.",
+    BAD_FIELD_VALUES: "Some of the details are not valid.",
+    COMMENT_TOO_LONG: f"The comment is longer than {COMMENT_MAX_CHARS} characters.",
+    ALREADY_ANSWERED: "Someone answered this request first.",
+    EXPIRED: "This request expired before it was answered.",
+    CANCELLED: "This request was cancelled.",
+}
+
+#: The error a request that is no longer open answers with, by its status.
+_CLOSED_ERRORS = {"answered": ALREADY_ANSWERED, "expired": EXPIRED, "cancelled": CANCELLED}
+
+#: Who the audit names when no person acted: the expiry sweep, and a run nobody started in the app.
+SYSTEM_ACTOR_EXPIRY = "system:expiry"
+SYSTEM_ACTOR_WEBHOOK = "system:webhook"
+SYSTEM_ACTOR = "system"
+
+#: Requests one expiry sweep settles at most; the next sweep takes the rest.
+EXPIRE_BATCH = 100
 
 
 def _answers(answers: Any) -> list[dict]:
@@ -125,5 +194,284 @@ def create_request(
             created_at=moment if now is not None else None,
         )
         payload = event_payload(conn, request)
+        _audit(conn, REQUEST_CREATED, request, actor=_creator(request), source=payload["source"])
     announce_created(request, payload)
     return request
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What an answer or a cancel did.
+
+    Attributes:
+        error: None when the request was settled; else one of the error codes (``NOT_FOUND`` …).
+        request: The request as the caller sees it now (``serialize_request``); None for ``NOT_FOUND``.
+        field_errors: One message per refused field value (``BAD_FIELD_VALUES``).
+    """
+
+    error: Optional[str] = None
+    request: Optional[dict] = None
+    field_errors: list[str] = field(default_factory=list)
+
+    @property
+    def message(self) -> str:
+        """The error's readable message, or an empty string."""
+        return ERROR_MESSAGES.get(self.error or "", "")
+
+
+def _creator(request: dict) -> str:
+    """Who the audit names for a new request: its starter, else what started the run."""
+    starter = request.get("starter_id")
+    if starter and not is_principal_id(starter):
+        return str(starter)
+    trigger = request.get("trigger")
+    if trigger == "webhook":
+        return SYSTEM_ACTOR_WEBHOOK
+    if trigger == "api":
+        return SYSTEM_ACTOR_API_KEY
+    return SYSTEM_ACTOR
+
+
+def _audit(conn: Connection, event: str, request: dict, *, actor: str, source: Optional[dict] = None) -> None:
+    """Write a request's audit event in the caller's transaction (best effort; never the message or comment).
+
+    Args:
+        conn: The transaction that changes the request.
+        event: ``request.created``, ``request.answered``, ``request.expired`` or ``request.cancelled``.
+        request: The row as it now stands.
+        actor: Who did it: a person, or a ``system:…`` actor.
+        source: Its ``source_ref``, when the caller has it; read here otherwise.
+    """
+    try:
+        if source is None:
+            with conn.begin_nested():
+                source = source_ref(conn, request)
+    except Exception:
+        logger.warning("reading the source of request %s for the audit failed", request.get("id"), exc_info=True)
+        source = None
+    record_event(
+        conn,
+        event,
+        actor=actor,
+        request_id=str(request["id"]),
+        kind=request.get("kind"),
+        title=request.get("title"),
+        team_id=str(request["team_id"]) if request.get("team_id") else None,
+        source=source,
+        workflow_run_id=request.get("workflow_run_id"),
+        node_id=request.get("node_id"),
+        conversation_id=request.get("conversation_id"),
+        trigger=request.get("trigger"),
+        starter_id=request.get("starter_id"),
+        asked_user_ids=list(request.get("asked_user_ids") or []),
+        answer=request.get("answer"),
+        status=request.get("status"),
+    )
+
+
+def _resume(request: dict) -> None:
+    """Carry on whatever waited on a settled request; call it after the commit. Never raises.
+
+    The one dispatch point, keyed on the request's kind: a ``step`` request
+    enqueues ``resume_workflow_run`` for its run; a ``tool`` request (a tool
+    call waiting for approval with nobody in the chat) is resumed by the tool
+    side, which is not built yet, so it is only logged here.
+
+    Args:
+        request: The settled row.
+    """
+    kind = request.get("kind")
+    request_id = str(request["id"])
+    try:
+        if kind == "step":
+            run_id = request.get("workflow_run_id")
+            if not run_id:
+                logger.warning("request %s settled with no run to resume", request_id)
+                return
+            from docsgpt.api.user.tasks import resume_workflow_run
+
+            resume_workflow_run.delay(str(run_id), request_id)
+        elif kind == "tool":
+            # The tool side (a paused tool call) resumes here once it is built.
+            logger.info("request %s: tool requests are not resumed yet", request_id)
+    except Exception:
+        logger.exception("enqueuing the resume of request %s failed", request_id)
+
+
+def _deadline_passed(request: dict, moment: datetime) -> bool:
+    deadline = request.get("deadline")
+    if isinstance(deadline, str):
+        deadline = datetime.fromisoformat(deadline)
+    if not isinstance(deadline, datetime):
+        return False
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return deadline <= moment
+
+
+def _closed_error(request: dict, moment: datetime) -> Optional[str]:
+    """The error a request that cannot be settled now answers with: closed, or past its deadline."""
+    status = request.get("status")
+    if status in _CLOSED_ERRORS:
+        return _CLOSED_ERRORS[status]
+    if _deadline_passed(request, moment):
+        return EXPIRED
+    return None
+
+
+def answer_request(
+    request_id: str,
+    user_id: str,
+    *,
+    answer: Any,
+    comment: Any = None,
+    field_values: Any = None,
+    now: Optional[datetime] = None,
+) -> Outcome:
+    """Answer a request, if this is the first answer.
+
+    Checks, in order: the person may read it (else ``NOT_FOUND``, so nobody
+    learns it exists); it is still open and before its deadline (else
+    ``ALREADY_ANSWERED`` / ``CANCELLED`` / ``EXPIRED``: an answer after the
+    deadline is refused even before the sweep has expired it); they may still
+    answer it (``may_answer``: asked, still in the team, still holding the
+    role asked; else ``NOT_ALLOWED``); the answer is one of its handles
+    (``BAD_ANSWER``); the filled-in values (``clean_field_values``,
+    ``BAD_FIELD_VALUES``); the comment (``BAD_REQUEST`` when not text,
+    ``COMMENT_TOO_LONG``). Then one atomic claim: when someone else answered
+    a moment earlier this one loses with ``ALREADY_ANSWERED`` and the detail
+    names who did.
+
+    Once the answer commits (with its ``request.answered`` audit event),
+    everyone asked and the starter get ``request.answered``, and a ``step``
+    request's run is enqueued to go on.
+
+    Args:
+        request_id: The request.
+        user_id: Who answers.
+        answer: The chosen answer's handle (``answers[].sourceHandle``).
+        comment: Their comment, or None.
+        field_values: ``{field key: value}``, or None.
+        now: The answer's time (tests); now otherwise.
+
+    Returns:
+        Outcome: The request as the person now sees it, and the error when nothing was recorded.
+    """
+    moment = now or datetime.now(timezone.utc)
+    with db_session() as conn:
+        repo = PersonRequestsRepository(conn)
+        request = repo.get(request_id)
+        if request is None or not may_view(conn, request, user_id):
+            return Outcome(NOT_FOUND)
+
+        def refuse(error: str, row: dict = request, **extra: Any) -> Outcome:
+            return Outcome(error, serialize_request(conn, row, user_id), **extra)
+
+        closed = _closed_error(request, moment)
+        if closed:
+            return refuse(closed)
+        if not may_answer(conn, request, user_id):
+            return refuse(NOT_ALLOWED)
+        handles = {a.get("sourceHandle") for a in request.get("answers") or [] if isinstance(a, dict)}
+        if not isinstance(answer, str) or answer not in handles:
+            return refuse(BAD_ANSWER)
+        values, errors = clean_field_values(request.get("fields") or [], field_values)
+        if errors:
+            return refuse(BAD_FIELD_VALUES, field_errors=errors)
+        if comment is not None and not isinstance(comment, str):
+            return refuse(BAD_REQUEST)
+        comment = (comment or "").strip() or None
+        if comment and len(comment) > COMMENT_MAX_CHARS:
+            return refuse(COMMENT_TOO_LONG)
+
+        claim = repo.claim_answer(
+            request_id, user_id, answer=answer, comment=comment, field_values=values or None, now=moment
+        )
+        if not claim.won:
+            row = claim.request or request
+            return refuse(_closed_error(row, moment) or NOT_ALLOWED, row)
+        settled = claim.request
+        payload = event_payload(conn, settled)
+        _audit(conn, REQUEST_ANSWERED, settled, actor=user_id, source=payload["source"])
+        detail = serialize_request(conn, settled, user_id)
+    _resume(settled)
+    announce_answered(settled, payload)
+    return Outcome(None, detail)
+
+
+def cancel_request(request_id: str, user_id: str, *, now: Optional[datetime] = None) -> Outcome:
+    """Cancel a request: its starter only, only while it is open and before its deadline.
+
+    Someone who may not read it gets ``NOT_FOUND``; someone asked who did not
+    start it ``NOT_STARTER``; a request already settled, or past its deadline
+    (the sweep expires it), the error of its state. Once the cancel commits
+    (with its ``request.cancelled`` audit event), everyone asked and the
+    starter get ``request.cancelled`` and a ``step`` request's run is
+    enqueued: it ends as cancelled.
+
+    Args:
+        request_id: The request.
+        user_id: Who cancels.
+        now: The time (tests); now otherwise.
+
+    Returns:
+        Outcome: The request as the person now sees it, and the error when nothing changed.
+    """
+    moment = now or datetime.now(timezone.utc)
+    with db_session() as conn:
+        repo = PersonRequestsRepository(conn)
+        request = repo.get(request_id)
+        if request is None or not may_view(conn, request, user_id):
+            return Outcome(NOT_FOUND)
+        if request.get("starter_id") != user_id:
+            return Outcome(NOT_STARTER, serialize_request(conn, request, user_id))
+        closed = _closed_error(request, moment)
+        if closed:
+            return Outcome(closed, serialize_request(conn, request, user_id))
+        settled = repo.cancel(request_id, user_id, now=moment)
+        if settled is None:
+            row = repo.get(request_id) or request
+            return Outcome(_closed_error(row, moment) or NOT_STARTER, serialize_request(conn, row, user_id))
+        payload = event_payload(conn, settled)
+        _audit(conn, REQUEST_CANCELLED, settled, actor=user_id, source=payload["source"])
+        detail = serialize_request(conn, settled, user_id)
+    _resume(settled)
+    announce_cancelled(settled, payload)
+    return Outcome(None, detail)
+
+
+def expire_overdue_requests(*, now: Optional[datetime] = None, limit: int = EXPIRE_BATCH) -> list[dict]:
+    """Expire the open requests past their deadline, then tell people and carry the runs on.
+
+    The expiry and its ``request.expired`` audit events commit together;
+    ``expire_overdue`` skips rows another sweep or an answer holds, so two
+    sweeps racing never expire a request twice. After the commit each one is
+    announced (``request.expired``) and a ``step`` request's run is enqueued
+    to follow ``no_answer`` (or end as expired). At most ``limit`` per call.
+
+    Args:
+        now: The sweep's time (tests); now otherwise.
+        limit: Most requests in one call; the next sweep takes the rest.
+
+    Returns:
+        The rows it expired.
+    """
+    with db_session() as conn:
+        expired = PersonRequestsRepository(conn).expire_overdue(now=now, limit=limit)
+        for request in expired:
+            _audit(conn, REQUEST_EXPIRED, request, actor=SYSTEM_ACTOR_EXPIRY)
+    for request in expired:
+        _resume(request)
+    if expired:
+        payloads: dict[str, Optional[dict]] = {}
+        try:
+            with db_readonly() as conn:
+                for request in expired:
+                    payloads[str(request["id"])] = event_payload(conn, request)
+        except Exception:
+            logger.exception("reading the notices of %d expired requests failed", len(expired))
+        for request in expired:
+            payload = payloads.get(str(request["id"]))
+            if payload is not None:
+                announce_expired(request, payload)
+    return expired

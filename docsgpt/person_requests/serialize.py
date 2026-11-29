@@ -49,6 +49,7 @@ def serialize_request(conn: Connection, request: dict, viewer_id: Optional[str])
     is_starter = bool(viewer_id) and viewer_id == request.get("starter_id")
     is_asked = bool(viewer_id) and viewer_id in asked_ids
     answer = request.get("answer")
+    ask = request.get("ask") if isinstance(request.get("ask"), dict) else {}
     out = {
         "id": str(request["id"]),
         "kind": request.get("kind"),
@@ -65,6 +66,8 @@ def serialize_request(conn: Connection, request: dict, viewer_id: Optional[str])
         "workspace": workspace_ref(conn, request),
         "source": source_ref(conn, request),
         "asked": [person_ref(u, labels) for u in asked_ids],
+        # The rule as applied, for "Waiting for an Admin of {team}"; who it named is ``asked``.
+        "ask": {"mode": ask.get("mode"), "role": ask.get("role")},
         "starter": person_ref(request.get("starter_id"), labels),
         "trigger": request.get("trigger"),
         "deadline": request.get("deadline"),

@@ -60,6 +60,8 @@ _NAMESPACES: dict[str, str] = {
     "tool": "safety",
     # A person (or an agent's API key) approving or denying a tool call.
     "tool_call": "safety",
+    # A request a run makes of a person (Ask a Person): made, answered, expired or cancelled.
+    "request": "safety",
 }
 
 
