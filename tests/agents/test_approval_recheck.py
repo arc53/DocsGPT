@@ -6,14 +6,20 @@ then does not run: the call gets a sentence the model can read, and the
 decision is recorded as an approval of a call that did not run.
 """
 
+import uuid
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
+from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.user_tool_preferences import UserToolPreferencesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+from docsgpt.workspaces.principal import principal_id
 
 AGENT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
@@ -53,6 +59,18 @@ def _tool(conn, user="alice", *, status=True, permission="ask"):
     return {**row, "id": str(row["id"])}
 
 
+def _agent_row(conn, owner, tool_ids):
+    row = AgentsRepository(conn).create(owner, "A", "published", tools=[str(t) for t in tool_ids])
+    return str(row["id"])
+
+
+def _share(conn, tool_id, member, owner="owner"):
+    team = TeamsRepository(conn).create("Acme", f"t-{uuid.uuid4().hex[:8]}", owner)
+    TeamMembersRepository(conn).add_member(str(team["id"]), member)
+    TeamResourceGrantsRepository(conn).grant(str(team["id"]), "tool", str(tool_id), owner, owner)
+    return str(team["id"])
+
+
 @pytest.mark.unit
 class TestApprovedCallRefusal:
     def test_an_unchanged_tool_runs(self, db):
@@ -73,6 +91,7 @@ class TestApprovedCallRefusal:
         from docsgpt.agents.approval_recheck import TOOL_SWITCHED_OFF, approved_call_refusal
 
         tool = _tool(db, user="owner")
+        _share(db, tool["id"], "alice")
         prefs = UserToolPreferencesRepository(db)
         prefs.set_in_chat("alice", tool["id"], True)
         assert approved_call_refusal(_executor(), {"0": tool}, _pending("0")) is None
@@ -85,13 +104,15 @@ class TestApprovedCallRefusal:
         from docsgpt.agents.approval_recheck import approved_call_refusal
 
         tool = _tool(db, status=False)
-        assert approved_call_refusal(_executor(agent_id=AGENT), {tool["id"]: tool}, _pending(tool["id"])) is None
+        agent_id = _agent_row(db, "alice", [tool["id"]])
+        assert approved_call_refusal(_executor(agent_id=agent_id), {tool["id"]: tool}, _pending(tool["id"])) is None
 
-    @pytest.mark.parametrize("agent_id", [None, AGENT])
-    def test_an_action_set_to_off_does_not_run(self, db, agent_id):
+    @pytest.mark.parametrize("with_agent", [False, True])
+    def test_an_action_set_to_off_does_not_run(self, db, with_agent):
         from docsgpt.agents.approval_recheck import ACTION_SWITCHED_OFF, approved_call_refusal
 
         tool = _tool(db)
+        agent_id = _agent_row(db, "alice", [tool["id"]]) if with_agent else None
         UserToolsRepository(db).update(tool["id"], "alice", {"actions": _actions("off")})
 
         assert (
@@ -113,6 +134,53 @@ class TestApprovedCallRefusal:
         UserToolsRepository(db).delete(tool["id"], "alice")
 
         assert approved_call_refusal(_executor(agent_id=AGENT), {"0": tool}, _pending("0")) == TOOL_REMOVED
+
+    def test_a_tool_taken_off_the_agent_does_not_run(self, db):
+        # A team agent's editor removes the tool while a scheduled run's call waits.
+        from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
+
+        team = TeamsRepository(db).create("Ops", f"ops-{uuid.uuid4().hex[:6]}", "alice")
+        principal = principal_id(str(team["id"]))
+        tool = _tool(db, user=principal)
+        agent_id = _agent_row(db, principal, [tool["id"]])
+        executor = _executor(user=principal, agent_id=agent_id)
+        assert approved_call_refusal(executor, {tool["id"]: tool}, _pending(tool["id"])) is None
+
+        AgentsRepository(db).update_by_id(agent_id, {"tools": []})
+        assert approved_call_refusal(executor, {tool["id"]: tool}, _pending(tool["id"])) == TOOL_NOT_ON_AGENT
+
+    def test_a_deleted_agent_runs_nothing(self, db):
+        from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
+
+        tool = _tool(db)
+        assert (
+            approved_call_refusal(_executor(agent_id=AGENT), {tool["id"]: tool}, _pending(tool["id"]))
+            == TOOL_NOT_ON_AGENT
+        )
+
+    def test_an_agents_shared_tool_no_longer_shared_with_its_owner_does_not_run(self, db):
+        from docsgpt.agents.approval_recheck import TOOL_NO_ACCESS, approved_call_refusal
+
+        tool = _tool(db, user="owner")
+        team_id = _share(db, tool["id"], "alice")
+        agent_id = _agent_row(db, "alice", [tool["id"]])
+        executor = _executor(agent_id=agent_id)
+        assert approved_call_refusal(executor, {tool["id"]: tool}, _pending(tool["id"])) is None
+
+        TeamResourceGrantsRepository(db).revoke(team_id, "tool", tool["id"])
+        assert approved_call_refusal(executor, {tool["id"]: tool}, _pending(tool["id"])) == TOOL_NO_ACCESS
+
+    def test_a_shared_tool_whose_share_was_revoked_does_not_run_in_my_chat(self, db):
+        # Bob shares a tool with Alice, a call waits in her chat, Bob revokes the share.
+        from docsgpt.agents.approval_recheck import TOOL_NO_ACCESS, approved_call_refusal
+
+        tool = _tool(db, user="owner")
+        team_id = _share(db, tool["id"], "alice")
+        UserToolPreferencesRepository(db).set_in_chat("alice", tool["id"], True)
+        assert approved_call_refusal(_executor(), {"0": tool}, _pending("0")) is None
+
+        TeamResourceGrantsRepository(db).revoke(team_id, "tool", tool["id"])
+        assert approved_call_refusal(_executor(), {"0": tool}, _pending("0")) == TOOL_NO_ACCESS
 
     def test_a_removed_action_does_not_run(self, db):
         from docsgpt.agents.approval_recheck import ACTION_SWITCHED_OFF, approved_call_refusal

@@ -15,10 +15,11 @@ from __future__ import annotations
 import logging
 from typing import Any, Mapping, Optional
 
-from docsgpt.agents.default_tools import is_synthesized_tool_id
+from docsgpt.agents.default_tools import is_synthesized_tool_id, resolve_tool_by_id
 from docsgpt.connectors.permissions import PERMISSION_OFF, action_permission, tool_actions
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.storage.db.base_repository import looks_like_uuid
+from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.user_tool_preferences import UserToolPreferencesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.session import db_readonly
@@ -34,12 +35,32 @@ TOOL_SWITCHED_OFF = "This tool was switched off before the call was approved."
 #: The action was set to Off, or taken off the tool, while the call waited.
 ACTION_SWITCHED_OFF = "This action was switched off before the call was approved."
 
+#: The agent no longer lists the tool (or is gone) since the call waited.
+TOOL_NOT_ON_AGENT = "This tool was taken off the agent before the call was approved."
+
+#: The tool is no longer shared with whoever the turn runs as.
+TOOL_NO_ACCESS = "This tool is no longer shared for this use, so the call was not run."
+
 #: The tool's current settings could not be read, so the call was not run.
 TOOL_NOT_CHECKED = "This tool's current settings could not be checked, so the call was not run."
 
 
 def _action_names(tool: Mapping[str, Any]) -> set:
     return {a.get("name") for a in tool_actions(dict(tool)) if isinstance(a, dict)}
+
+
+def _agent_refusal(conn: Any, agent_id: str, row_id: str) -> Optional[str]:
+    """Why the agent may no longer run the tool: not listed, or no longer reached. None when it may."""
+    agents = AgentsRepository(conn)
+    agent = agents.get_by_id(agent_id) or agents.get_by_legacy_id(agent_id)
+    if not agent or row_id.lower() not in {str(t).lower() for t in agent.get("tools") or []}:
+        return TOOL_NOT_ON_AGENT
+    # Lazy: docsgpt.api's package import pulls in every route module.
+    from docsgpt.api.user.resource_access import resolve_holder_tool
+
+    holder = {**agent, "user_id": agent.get("user_id") or agent.get("user")}
+    reached, _access = resolve_holder_tool(conn, "agent", holder, row_id, tools_repo=UserToolsRepository(conn))
+    return None if reached is not None else TOOL_NO_ACCESS
 
 
 def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending: Mapping[str, Any]) -> Optional[str]:
@@ -65,13 +86,22 @@ def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending:
     if not looks_like_uuid(row_id) or is_synthesized_tool_id(row_id):
         return None
     user = getattr(executor, "user", None)
-    agentless = not getattr(executor, "agent_id", None) and getattr(executor, "allowed_tool_ids", None) is None
+    agent_id = getattr(executor, "agent_id", None)
+    agentless = not agent_id and getattr(executor, "allowed_tool_ids", None) is None
+    access_refusal = None
     try:
         with db_readonly() as conn:
-            row = UserToolsRepository(conn).get_by_id(row_id)
+            repo = UserToolsRepository(conn)
+            row = repo.get_by_id(row_id)
             in_chat_ids = None
-            if row is not None and agentless and row.get("user_id") != user:
+            if row is not None and agent_id:
+                access_refusal = _agent_refusal(conn, str(agent_id), row_id)
+            elif row is not None and agentless and row.get("user_id") != user:
                 in_chat_ids = {str(i) for i in UserToolPreferencesRepository(conn).list_in_chat_tool_ids(user)}
+                # The in-chat list keeps a switch after its share is revoked:
+                # the access is checked again, as the chat's own tools are.
+                if row_id in in_chat_ids and resolve_tool_by_id(row_id, user, user_tools_repo=repo) is None:
+                    access_refusal = TOOL_NO_ACCESS
     except Exception as exc:
         if is_budget_exhausted(exc):
             raise
@@ -79,6 +109,8 @@ def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending:
         return TOOL_NOT_CHECKED
     if row is None:
         return TOOL_REMOVED
+    if access_refusal:
+        return access_refusal
     if agentless:
         switched_on = bool(row.get("status")) if in_chat_ids is None else row_id in in_chat_ids
         if not switched_on:
