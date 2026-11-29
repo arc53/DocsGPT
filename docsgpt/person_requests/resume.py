@@ -611,7 +611,9 @@ def _agent_config(checkpoint: dict) -> Optional[dict]:
     agent_id = checkpoint.get("agent_id")
     if agent_id:
         with db_readonly() as conn:
-            row = conn.execute(text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(agent_id)}).fetchone()
+            row = conn.execute(
+                text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(agent_id)}
+            ).fetchone()
         if row is None:
             return None
         config = dict(agent_row_to_dict(row))
@@ -702,7 +704,9 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
                 # Deleted while the run waited: a deleted schedule's runs never run (its pending ones are
                 # skipped, its rows go with it), so its setter pays for nothing more.
                 return PAYER_LEFT
-            pause = schedule_pause(conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks)
+            pause = schedule_pause(
+                conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks
+            )
         elif trigger in ("webhook", "api") and agent is not None:
             pause = outside_access_pause(conn, agent, checks=checks)
         elif payer and not is_principal_id(payer):

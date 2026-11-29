@@ -21,7 +21,9 @@ def test_the_expiry_sweep_calls_the_service_and_counts():
 
     with patch(
         "docsgpt.person_requests.service.expire_overdue_requests", return_value=[{"id": "a"}, {"id": "b"}]
-    ), patch("docsgpt.person_requests.tool_resume.reap_pauses", return_value=[]), patch("docsgpt.person_requests.service.reenqueue_missed_resumes", return_value=[]), patch(
+    ), patch("docsgpt.person_requests.tool_resume.reap_pauses", return_value=[]), patch(
+        "docsgpt.person_requests.service.reenqueue_missed_resumes", return_value=[]
+    ), patch(
         "docsgpt.person_requests.resume.end_runs_without_request", return_value=[]
     ):
         assert expire_person_requests.run() == {"expired": 2, "reenqueued": 0}
@@ -35,7 +37,9 @@ def test_the_expiry_sweep_never_crashes_the_beat():
 
     with patch(
         "docsgpt.person_requests.service.expire_overdue_requests", side_effect=RuntimeError("db down")
-    ), patch("docsgpt.person_requests.tool_resume.reap_pauses", return_value=[]), patch("docsgpt.person_requests.service.reenqueue_missed_resumes", return_value=[]), patch(
+    ), patch("docsgpt.person_requests.tool_resume.reap_pauses", return_value=[]), patch(
+        "docsgpt.person_requests.service.reenqueue_missed_resumes", return_value=[]
+    ), patch(
         "docsgpt.person_requests.resume.end_runs_without_request", return_value=[]
     ):
         assert expire_person_requests.run() == {"expired": 0, "reenqueued": 0, "error": True}

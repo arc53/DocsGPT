@@ -414,7 +414,10 @@ class WorkflowAgent(BaseAgent):
         if endpoint in ("schedule", "webhook"):
             return endpoint
         executor = getattr(self, "tool_executor", None)
-        if getattr(executor, "external_caller", False) is True or getattr(executor, "public_link_caller", False) is True:
+        if (
+            getattr(executor, "external_caller", False) is True
+            or getattr(executor, "public_link_caller", False) is True
+        ):
             return "api"
         if getattr(billing, "kind", None) == "published":
             return "api"

@@ -35,7 +35,9 @@ def sent(pg_conn):
         yield pg_conn
 
     with patch.object(service, "db_session", _conn), patch.object(notices, "db_readonly", _conn), patch.object(
-        notices, "publish_user_event", lambda user, kind, payload, scope=None: events.append((user, kind, payload, scope))
+        notices,
+        "publish_user_event",
+        lambda user, kind, payload, scope=None: events.append((user, kind, payload, scope)),
     ), patch.object(notices, "notify_user", lambda **kw: notes.append(kw)):
         yield {"events": events, "notes": notes}
 

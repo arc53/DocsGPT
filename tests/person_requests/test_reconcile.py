@@ -72,7 +72,9 @@ class TestReenqueueMissedResumes:
         assert _reconcile(pg_conn, now + timedelta(minutes=10)) == []
 
         _answer(pg_conn, request, now - timedelta(minutes=10))
-        pg_conn.execute(text("UPDATE workflow_runs SET status = 'running' WHERE id = CAST(:id AS uuid)"), {"id": run_id})
+        pg_conn.execute(
+            text("UPDATE workflow_runs SET status = 'running' WHERE id = CAST(:id AS uuid)"), {"id": run_id}
+        )
         assert _reconcile(pg_conn, now) == []
 
     def test_a_resume_missed_through_a_long_outage_is_still_enqueued(self, pg_conn):

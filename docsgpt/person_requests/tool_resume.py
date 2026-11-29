@@ -338,7 +338,9 @@ def _append_to_conversation(state: dict, outcome: dict) -> None:
                 "sources": outcome.get("sources") or [],
                 "tool_calls": outcome.get("tool_calls") or [],
                 "model_id": outcome.get("model_id"),
-                "status": "failed" if outcome.get("error") and not (outcome.get("answer") or "").strip() else "complete",
+                "status": (
+                    "failed" if outcome.get("error") and not (outcome.get("answer") or "").strip() else "complete"
+                ),
                 "metadata": {"continuation": True, "tool_requests": True},
             },
         )
@@ -396,6 +398,7 @@ def _paused_again(state: dict) -> bool:
 
     with db_readonly() as conn:
         row = conn.execute(
-            text("SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_run_id' = :run LIMIT 1"), {"run": str(run_id)}
+            text("SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_run_id' = :run LIMIT 1"),
+            {"run": str(run_id)},
         ).fetchone()
     return row is not None

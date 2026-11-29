@@ -95,7 +95,9 @@ class TestOpenForPerson:
         team_id = _team(pg_conn)
         _member(pg_conn, team_id, "bob", "team_admin")
         personal = _create(repo)
-        team = _create(repo, **_in_team(team_id, asked_user_ids=["bob", "olga"], ask={"mode": "roles", "role": "admin"}))
+        team = _create(
+            repo, **_in_team(team_id, asked_user_ids=["bob", "olga"], ask={"mode": "roles", "role": "admin"})
+        )
         _create(repo, asked_user_ids=["carol"], owner_id="carol", starter_id="carol")
 
         assert [r["id"] for r in repo.list_open_for_person("alice", None)] == [personal["id"]]
@@ -114,9 +116,13 @@ class TestOpenForPerson:
         team_id = _team(pg_conn)
         _member(pg_conn, team_id, "bob", "team_editor")
         _member(pg_conn, team_id, "dan", "team_viewer")
-        admins = _create(repo, **_in_team(team_id, asked_user_ids=["bob", "gone"], ask={"mode": "roles", "role": "admin"}))
+        admins = _create(
+            repo, **_in_team(team_id, asked_user_ids=["bob", "gone"], ask={"mode": "roles", "role": "admin"})
+        )
         editors = _create(repo, **_in_team(team_id, asked_user_ids=["bob"], ask={"mode": "roles", "role": "editor"}))
-        named = _create(repo, **_in_team(team_id, asked_user_ids=["dan", "gone"], ask={"mode": "people", "people": ["dan"]}))
+        named = _create(
+            repo, **_in_team(team_id, asked_user_ids=["dan", "gone"], ask={"mode": "people", "people": ["dan"]})
+        )
         # bob was an admin when asked and is an editor now.
         assert [r["id"] for r in repo.list_open_for_person("bob", team_id)] == [editors["id"]]
         assert repo.list_open_for_person("gone", team_id) == []

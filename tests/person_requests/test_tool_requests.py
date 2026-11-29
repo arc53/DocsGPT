@@ -63,7 +63,9 @@ def routed(conn, *, resume_now: bool = True):
             patch("docsgpt.person_requests.notices.publish_user_event", lambda *a, **k: sent["events"].append(a))
         )
         stack.enter_context(patch("docsgpt.person_requests.notices.notify_user", lambda **k: sent["notes"].append(k)))
-        stack.enter_context(patch("docsgpt.api.user.tasks.resume_tool_request.apply_async", lambda args, **kw: _resume_now(*args)))
+        stack.enter_context(
+            patch("docsgpt.api.user.tasks.resume_tool_request.apply_async", lambda args, **kw: _resume_now(*args))
+        )
         yield sent
 
 

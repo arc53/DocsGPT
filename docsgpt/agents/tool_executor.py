@@ -1803,7 +1803,9 @@ class ToolExecutor:
                     "arguments": arguments,
                     "pause_type": "headless_denied",
                     "deny_reason": (
-                        TOO_MANY_WAITING if full else "This tool requires approval and is not in the run's tool_allowlist."
+                        TOO_MANY_WAITING
+                        if full
+                        else "This tool requires approval and is not in the run's tool_allowlist."
                     ),
                     "error_type": "tool_not_allowed",
                     "thought_signature": getattr(call, "thought_signature", None),

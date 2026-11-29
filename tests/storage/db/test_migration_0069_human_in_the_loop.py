@@ -111,7 +111,9 @@ def test_alembic_runs_the_validation_outside_its_transaction(pg_engine):
     url = pg_engine.url.render_as_string(hide_password=False)
     for args in (("downgrade", "0068_source_remote_files"), ("upgrade", "head")):
         subprocess.check_call(
-            [sys.executable, "-m", "alembic", "-c", str(ini), *args], timeout=120, env={**os.environ, "POSTGRES_URI": url}
+            [sys.executable, "-m", "alembic", "-c", str(ini), *args],
+            timeout=120,
+            env={**os.environ, "POSTGRES_URI": url},
         )
     with pg_engine.connect() as conn:
         assert _validated(conn, "tool_call_attempts_decision_chk")

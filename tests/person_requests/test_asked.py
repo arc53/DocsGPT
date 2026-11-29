@@ -87,7 +87,9 @@ class TestMayAnswer:
         assert not may_answer(pg_conn, request, None)
 
     def test_a_team_rechecks_membership_and_role(self, pg_conn, team):
-        roles = {"team_id": team["id"], "asked_user_ids": ["ann", "ed", "gone"], "ask": {"mode": "roles", "role": "admin"}}
+        roles = {
+            "team_id": team["id"], "asked_user_ids": ["ann", "ed", "gone"], "ask": {"mode": "roles", "role": "admin"},
+        }
         assert may_answer(pg_conn, roles, "ann")
         assert not may_answer(pg_conn, roles, "gone")
         # ed was an Admin when asked and is an Editor now.

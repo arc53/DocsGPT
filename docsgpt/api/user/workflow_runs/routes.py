@@ -156,7 +156,9 @@ class WorkflowRunList(Resource):
         params={
             "agent_id": "Only runs of this agent",
             "since": "Only runs started at or after this ISO 8601 moment",
-            "status": "Only runs in this status: pending, running, waiting (for a person's answer), completed or failed",
+            "status": (
+                "Only runs in this status: pending, running, waiting (for a person's answer), completed or failed"
+            ),
             "limit": f"Most runs to return, 1 to {_MAX_LIMIT} (default {_DEFAULT_LIMIT})",
         },
     )

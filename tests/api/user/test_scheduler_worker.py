@@ -1602,7 +1602,9 @@ class TestWaitingForAPerson:
         "denied": [],
         "error_type": None,
         "steps_completed": 2,
-        "waiting": {"id": "11111111-1111-1111-1111-111111111111", "status": "open", "title": "Approve", "deadline": None},
+        "waiting": {
+            "id": "11111111-1111-1111-1111-111111111111", "status": "open", "title": "Approve", "deadline": None,
+        },
     }
 
     def _bump(self, pg_engine, schedule_id):
