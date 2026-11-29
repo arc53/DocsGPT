@@ -41,6 +41,11 @@ vi.mock('../conversation/ConversationMessages', () => ({
       callId: string,
       action: { answer: string } | { skipped: true },
     ) => void;
+    onToolAction?: (
+      callId: string,
+      decision: 'approved' | 'denied',
+      comment?: string,
+    ) => void;
     onOpenArtifact?: (request: {
       id: string;
       toolName: string;
@@ -68,6 +73,23 @@ vi.mock('../conversation/ConversationMessages', () => ({
           }
         />
       )}
+      {/* The approval card's Approve and Deny. */}
+      {props.onToolAction && (
+        <>
+          <button
+            type="button"
+            data-testid="approve-call"
+            onClick={() => props.onToolAction?.('call-2', 'approved')}
+          />
+          <button
+            type="button"
+            data-testid="deny-call"
+            onClick={() =>
+              props.onToolAction?.('call-2', 'denied', 'Not this vendor')
+            }
+          />
+        </>
+      )}
       {props.onOpenArtifact && (
         <button
           type="button"
@@ -88,6 +110,7 @@ vi.mock('../components/ArtifactPanel', () => ({
 vi.mock('./SharedAgentCard', () => ({ default: () => null }));
 vi.mock('../conversation/conversationSlice', () => ({
   addQuery: vi.fn(),
+  decideToolCall: vi.fn((args: unknown) => ({ type: 'decideToolCall', args })),
   fetchAnswer: vi.fn(),
   resendQuery: vi.fn(),
   resumeQuestion: vi.fn((args: unknown) => ({ type: 'resumeQuestion', args })),
@@ -113,6 +136,7 @@ vi.mock('../api/services/userService', () => ({
 import SharedAgent from './SharedAgent';
 import {
   addQuery,
+  decideToolCall,
   fetchAnswer,
   resumeQuestion,
   selectQueries,
@@ -133,6 +157,7 @@ describe('SharedAgent', () => {
     vi.mocked(addQuery).mockClear();
     vi.mocked(fetchAnswer).mockClear();
     vi.mocked(resumeQuestion).mockClear();
+    vi.mocked(decideToolCall).mockClear();
     redux.values.set(selectQueries, []);
     redux.values.set(selectAttachments, []);
     // A shared agent opens in Personal (switching there first from a team).
@@ -367,6 +392,49 @@ describe('SharedAgent', () => {
       await act(async () => props.onSubmit('Hello'));
       expect(resumeQuestion).not.toHaveBeenCalled();
       expect(addQuery).toHaveBeenCalledWith({ prompt: 'Hello' });
+    });
+  });
+  // A visitor's own message paused the turn, so their Approve and Deny
+  // resume it, as in the chat (the slice holds each decision until the
+  // turn's other cards are decided, then sends them together).
+  describe('tool approvals', () => {
+    const load = async () => {
+      getSharedAgent.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'a1', name: 'Vendor' }),
+      });
+      await render();
+    };
+    const click = (id: string) => {
+      const button = container.querySelector<HTMLButtonElement>(
+        `[data-testid="${id}"]`,
+      );
+      expect(button).not.toBeNull();
+      return act(async () => button!.click());
+    };
+
+    it('approves a waiting call', async () => {
+      await load();
+      await click('approve-call');
+      expect(decideToolCall).toHaveBeenCalledWith({
+        callId: 'call-2',
+        decision: 'approved',
+        comment: undefined,
+      });
+      expect(redux.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'decideToolCall' }),
+      );
+    });
+
+    it('denies a waiting call with its comment', async () => {
+      await load();
+      await click('deny-call');
+      expect(decideToolCall).toHaveBeenCalledWith({
+        callId: 'call-2',
+        decision: 'denied',
+        comment: 'Not this vendor',
+      });
     });
   });
 });
