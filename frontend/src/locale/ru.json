@@ -89,6 +89,7 @@
       "when": "Когда"
     },
     "history": {
+      "answeredBy": "{{answer}} — {{name}}",
       "columns": {
         "duration": "Длительность",
         "kind": "Тип",
@@ -104,6 +105,7 @@
       "kind": {
         "job": "Фоновая",
         "monitor": "Монитор",
+        "request": "Запрос",
         "schedule": "Расписание",
         "webhook": "Вебхук",
         "workflow": "Рабочий процесс"
@@ -113,6 +115,7 @@
         "all": "Все",
         "job": "Фоновые",
         "monitor": "Срабатывания мониторов",
+        "request": "Запросы",
         "schedule": "Расписания",
         "webhook": "Вебхуки",
         "workflow": "Процессы"
@@ -120,6 +123,7 @@
       "label": "История",
       "loadError": "Не удалось загрузить историю",
       "loadMore": "Загрузить ещё",
+      "noAnswerIn": "Нет ответа за {{time}}",
       "noMatches": "Нет запусков с такими фильтрами",
       "periodFilter": "Период",
       "period_few": "За {{formatted}} дня",
@@ -130,7 +134,9 @@
       "runLoadError": "Не удалось открыть запуск. Попробуйте ещё раз.",
       "search": "Поиск запусков",
       "status": {
+        "answered": "Отвечен",
         "cancelled": "Отменено",
+        "expired": "Истёк",
         "failed": "Сбой",
         "skipped": "Пропущено",
         "success": "Успешно",
@@ -139,7 +145,9 @@
       "statusFilter": "Статус",
       "statusFilters": {
         "all": "Все статусы",
+        "answered": "Отвечен",
         "cancelled": "Отменённые",
+        "expired": "Истёк",
         "failed": "Сбои",
         "skipped": "Пропущенные",
         "success": "Успешные"
@@ -153,9 +161,12 @@
         "monitor": "Найдено изменение",
         "monitor_expired": "Срок монитора истёк",
         "monitor_paused": "Монитор на паузе",
+        "step": "Шаг рабочего процесса",
+        "tool": "Одобрение инструмента",
         "trigger": "Ссылка вебхука",
         "webhook": "Вебхук"
       },
+      "waited": "ожидание ответа: {{time}}",
       "yesterday": "Вчера"
     },
     "kind": {

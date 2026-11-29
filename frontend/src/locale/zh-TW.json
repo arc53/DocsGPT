@@ -81,6 +81,7 @@
       "when": "時間"
     },
     "history": {
+      "answeredBy": "{{name}}：{{answer}}",
       "columns": {
         "duration": "時長",
         "kind": "類型",
@@ -96,6 +97,7 @@
       "kind": {
         "job": "背景",
         "monitor": "監控",
+        "request": "請求",
         "schedule": "排程",
         "webhook": "Webhook",
         "workflow": "工作流程"
@@ -105,6 +107,7 @@
         "all": "全部",
         "job": "背景",
         "monitor": "監控喚醒",
+        "request": "請求",
         "schedule": "排程",
         "webhook": "Webhook",
         "workflow": "工作流程"
@@ -112,6 +115,7 @@
       "label": "歷史",
       "loadError": "無法載入歷史",
       "loadMore": "載入更多",
+      "noAnswerIn": "{{time}}內無人回答",
       "noMatches": "沒有符合這些篩選條件的執行",
       "periodFilter": "時間範圍",
       "period_one": "最近 {{formatted}} 天",
@@ -120,7 +124,9 @@
       "runLoadError": "無法開啟此次執行。請重試。",
       "search": "搜尋執行",
       "status": {
+        "answered": "已回答",
         "cancelled": "已取消",
+        "expired": "已過期",
         "failed": "失敗",
         "skipped": "已略過",
         "success": "成功",
@@ -129,7 +135,9 @@
       "statusFilter": "狀態",
       "statusFilters": {
         "all": "所有狀態",
+        "answered": "已回答",
         "cancelled": "已取消",
+        "expired": "已過期",
         "failed": "失敗",
         "skipped": "已略過",
         "success": "成功"
@@ -143,9 +151,12 @@
         "monitor": "發現變化",
         "monitor_expired": "監控已過期",
         "monitor_paused": "監控已暫停",
+        "step": "工作流程步驟",
+        "tool": "工具核准",
         "trigger": "Webhook 連結",
         "webhook": "Webhook"
       },
+      "waited": "等待回答 {{time}}",
       "yesterday": "昨天"
     },
     "kind": {

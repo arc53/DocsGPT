@@ -81,6 +81,7 @@
       "when": "日時"
     },
     "history": {
+      "answeredBy": "{{name}}: {{answer}}",
       "columns": {
         "duration": "所要時間",
         "kind": "種類",
@@ -96,6 +97,7 @@
       "kind": {
         "job": "バックグラウンド",
         "monitor": "モニター",
+        "request": "依頼",
         "schedule": "スケジュール",
         "webhook": "Webhook",
         "workflow": "ワークフロー"
@@ -105,6 +107,7 @@
         "all": "すべて",
         "job": "バックグラウンド",
         "monitor": "モニター通知",
+        "request": "依頼",
         "schedule": "スケジュール",
         "webhook": "Webhook",
         "workflow": "ワークフロー"
@@ -112,6 +115,7 @@
       "label": "履歴",
       "loadError": "履歴を読み込めませんでした",
       "loadMore": "さらに読み込む",
+      "noAnswerIn": "{{time}} 回答なし",
       "noMatches": "この条件に一致する実行はありません",
       "periodFilter": "期間",
       "period_one": "過去 {{formatted}} 日",
@@ -120,7 +124,9 @@
       "runLoadError": "実行を開けませんでした。もう一度お試しください。",
       "search": "実行を検索",
       "status": {
+        "answered": "回答済み",
         "cancelled": "キャンセル",
+        "expired": "期限切れ",
         "failed": "失敗",
         "skipped": "スキップ",
         "success": "成功",
@@ -129,7 +135,9 @@
       "statusFilter": "ステータス",
       "statusFilters": {
         "all": "すべてのステータス",
+        "answered": "回答済み",
         "cancelled": "キャンセル",
+        "expired": "期限切れ",
         "failed": "失敗",
         "skipped": "スキップ",
         "success": "成功"
@@ -143,9 +151,12 @@
         "monitor": "変更を検出",
         "monitor_expired": "モニター期限切れ",
         "monitor_paused": "モニター一時停止",
+        "step": "ワークフローのステップ",
+        "tool": "ツールの承認",
         "trigger": "Webhook リンク",
         "webhook": "Webhook"
       },
+      "waited": "回答を {{time}} 待機",
       "yesterday": "昨日"
     },
     "kind": {

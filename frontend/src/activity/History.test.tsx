@@ -15,6 +15,15 @@ vi.mock('../settings/traces/TraceSheet', () => ({
     return null;
   },
 }));
+const requests = vi.hoisted(() => ({
+  get: vi.fn(),
+  answer: vi.fn(),
+  cancel: vi.fn(),
+}));
+vi.mock('../api/services/personRequestsService', () => ({
+  default: requests,
+  PersonRequestError: class extends Error {},
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
@@ -371,6 +380,223 @@ describe('History page', () => {
     await act(async () => more.resolve({ runs: named('c'), has_more: false }));
     expect(titles()).toEqual(['x', 'y']);
     expect(container.textContent).toContain('activity.history.loadMore');
+  });
+});
+
+describe('History requests', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const REQUEST = run({
+    kind: 'request',
+    id: 'q1',
+    title: 'Approve refund over €500',
+    agent_name: 'Refund Desk',
+    trigger: 'step',
+    status: 'answered',
+    duration_ms: 1_800_000,
+    tokens: null,
+    schedule_id: null,
+    request: {
+      id: 'q1',
+      kind: 'step',
+      trigger: 'app',
+      answer: { id: 'approve', label: 'Approve', is_first: true },
+      answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+      comment: 'Duplicate confirmed.',
+      source: {
+        kind: 'workflow',
+        name: 'Refund Desk',
+        agent_id: 'a1',
+        workflow_id: 'w1',
+      },
+      starter: { user_id: 'julia', label: 'julia@meridian.test' },
+      deadline: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+      you: { asked: true, is_starter: false },
+    },
+  });
+  const rows = () =>
+    Array.from(
+      container.querySelectorAll<HTMLTableRowElement>('tr[data-kind]'),
+    );
+  const badgeOf = (tr: HTMLElement) =>
+    tr.querySelector<HTMLElement>('[data-slot="badge"]')!;
+
+  beforeEach(() => {
+    requests.get.mockReset();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  const render = async (runs: HistoryRun[]) => {
+    activity.history.mockReset().mockResolvedValue({ runs, has_more: false });
+    const store = configureStore({
+      reducer: {
+        activity: activityReducer,
+        actionToast: actionToastReducer,
+        preference: () => ({ token: 'tok' }),
+      },
+    });
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <TooltipProvider>
+            <MemoryRouter>
+              <History />
+            </MemoryRouter>
+          </TooltipProvider>
+        </Provider>,
+      );
+    });
+  };
+
+  it('lists a request with who answered and the comment, the first answer as success', async () => {
+    await render([
+      REQUEST,
+      run({
+        ...REQUEST,
+        id: 'q2',
+        request: {
+          ...REQUEST.request!,
+          id: 'q2',
+          answer: { id: 'reject', label: 'Reject', is_first: false },
+        },
+      }),
+    ]);
+    const [approved, rejected] = rows();
+    expect(approved.dataset.kind).toBe('request');
+    expect(approved.querySelector('.lucide-user-check')).not.toBeNull();
+    expect(approved.textContent).toContain('activity.history.kind.request');
+    expect(approved.textContent).toContain('activity.history.trigger.step');
+    expect(approved.textContent).toContain('activity.history.answeredBy');
+    expect(approved.textContent).toContain('personRequests.quoted');
+    // Duration is the time to answer.
+    expect(approved.textContent).toContain('30m 0s');
+    expect(badgeOf(approved).textContent).toBe('Approve');
+    expect(badgeOf(approved).dataset.variant).toBe('success');
+    expect(badgeOf(rejected).textContent).toBe('Reject');
+    expect(badgeOf(rejected).dataset.variant).toBe('neutral');
+  });
+
+  it('says a request nobody answered expired, neutral', async () => {
+    await render([
+      run({
+        ...REQUEST,
+        status: 'expired',
+        duration_ms: 3 * 86_400_000,
+        request: {
+          ...REQUEST.request!,
+          answer: null,
+          answered_by: null,
+          comment: null,
+        },
+      }),
+    ]);
+    const [expired] = rows();
+    expect(expired.textContent).toContain('activity.history.noAnswerIn');
+    expect(badgeOf(expired).textContent).toBe(
+      'activity.history.status.expired',
+    );
+    expect(badgeOf(expired).dataset.variant).toBe('neutral');
+  });
+
+  it('says how long a run waited, and that one whose request expired is not a failure', async () => {
+    await render([
+      run({
+        kind: 'workflow',
+        id: 'w1',
+        title: 'Refund Desk',
+        workflow_run_id: 'w1',
+        waited_ms: 1_800_000,
+      }),
+      run({
+        kind: 'workflow',
+        id: 'w2',
+        title: 'Refund Desk',
+        workflow_run_id: 'w2',
+        status: 'failed',
+        error_type: 'request_expired',
+      }),
+      run({
+        kind: 'workflow',
+        id: 'w3',
+        title: 'Refund Desk',
+        workflow_run_id: 'w3',
+        status: 'cancelled',
+        error_type: 'request_cancelled',
+      }),
+    ]);
+    const [waited, expired, cancelled] = rows();
+    expect(waited.textContent).toContain('activity.history.waited');
+    expect(badgeOf(waited).dataset.variant).toBe('success');
+    expect(badgeOf(expired).textContent).toBe(
+      'activity.history.status.expired',
+    );
+    expect(badgeOf(expired).dataset.variant).toBe('neutral');
+    expect(badgeOf(cancelled).textContent).toBe(
+      'activity.history.status.cancelled',
+    );
+    expect(badgeOf(cancelled).dataset.variant).toBe('neutral');
+  });
+
+  it('asks for requests only under their filter', async () => {
+    await render([REQUEST]);
+    await act(async () =>
+      (
+        Array.from(container.querySelectorAll('[role="radio"]')).find(
+          (b) => b.textContent === 'activity.history.kindFilters.request',
+        ) as HTMLElement
+      ).click(),
+    );
+    expect(activity.history.mock.calls.at(-1)?.[0]).toMatchObject({
+      kind: 'request',
+      offset: 0,
+    });
+  });
+
+  it('opens a request in its panel, the row selected', async () => {
+    requests.get.mockResolvedValue({
+      id: 'q1',
+      kind: 'step',
+      status: 'answered',
+      title: 'Approve refund over €500',
+      message: 'Refund €640.00 to Halvorsen Logistics.',
+      answers: [{ label: 'Approve', sourceHandle: 'approve' }],
+      fields: [],
+      details: {},
+      workspace: { id: 't1', name: 'Customer Support' },
+      source: REQUEST.request!.source,
+      asked: [{ user_id: 'dana', label: 'dana@meridian.test' }],
+      starter: REQUEST.request!.starter,
+      trigger: 'app',
+      deadline: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+      closed_at: new Date().toISOString(),
+      answer: { id: 'approve', label: 'Approve', is_first: true },
+      answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+      answered_at: new Date().toISOString(),
+      comment: 'Duplicate confirmed.',
+      field_values: {},
+      you: {
+        asked: true,
+        is_starter: false,
+        can_answer: false,
+        can_cancel: false,
+      },
+    });
+    await render([REQUEST]);
+    await act(async () => rows()[0].click());
+    expect(requests.get).toHaveBeenCalledWith('q1', 'tok');
+    expect(rows()[0].getAttribute('aria-current')).toBe('true');
+    const sheet = document.querySelector('[data-slot="sheet-content"]');
+    expect(sheet?.textContent).toContain('Refund €640.00 to Halvorsen');
+    // Answered: nothing to press.
+    expect(sheet?.querySelector('[data-slot="panel-footer"]')).toBeNull();
   });
 });
 

@@ -81,6 +81,7 @@
       "when": "时间"
     },
     "history": {
+      "answeredBy": "{{name}}：{{answer}}",
       "columns": {
         "duration": "时长",
         "kind": "类型",
@@ -96,6 +97,7 @@
       "kind": {
         "job": "后台",
         "monitor": "监控",
+        "request": "请求",
         "schedule": "计划",
         "webhook": "Webhook",
         "workflow": "工作流"
@@ -105,6 +107,7 @@
         "all": "全部",
         "job": "后台",
         "monitor": "监控唤醒",
+        "request": "请求",
         "schedule": "计划",
         "webhook": "Webhook",
         "workflow": "工作流"
@@ -112,6 +115,7 @@
       "label": "历史",
       "loadError": "无法加载历史",
       "loadMore": "加载更多",
+      "noAnswerIn": "{{time}}内无人回答",
       "noMatches": "没有符合这些筛选条件的运行",
       "periodFilter": "时间段",
       "period_one": "最近 {{formatted}} 天",
@@ -120,7 +124,9 @@
       "runLoadError": "无法打开此次运行。请重试。",
       "search": "搜索运行",
       "status": {
+        "answered": "已回答",
         "cancelled": "已取消",
+        "expired": "已过期",
         "failed": "失败",
         "skipped": "已跳过",
         "success": "成功",
@@ -129,7 +135,9 @@
       "statusFilter": "状态",
       "statusFilters": {
         "all": "所有状态",
+        "answered": "已回答",
         "cancelled": "已取消",
+        "expired": "已过期",
         "failed": "失败",
         "skipped": "已跳过",
         "success": "成功"
@@ -143,9 +151,12 @@
         "monitor": "发现变化",
         "monitor_expired": "监控已过期",
         "monitor_paused": "监控已暂停",
+        "step": "工作流步骤",
+        "tool": "工具批准",
         "trigger": "Webhook 链接",
         "webhook": "Webhook"
       },
+      "waited": "等待回答 {{time}}",
       "yesterday": "昨天"
     },
     "kind": {

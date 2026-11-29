@@ -81,6 +81,7 @@
       "when": "When"
     },
     "history": {
+      "answeredBy": "{{answer}} by {{name}}",
       "columns": {
         "duration": "Duration",
         "kind": "Kind",
@@ -96,6 +97,7 @@
       "kind": {
         "job": "Background",
         "monitor": "Monitor",
+        "request": "Request",
         "schedule": "Schedule",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -105,6 +107,7 @@
         "all": "All",
         "job": "Background",
         "monitor": "Monitor wakes",
+        "request": "Requests",
         "schedule": "Schedules",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -112,6 +115,7 @@
       "label": "History",
       "loadError": "Couldn't load the history",
       "loadMore": "Load more",
+      "noAnswerIn": "No answer in {{time}}",
       "noMatches": "No runs match these filters",
       "periodFilter": "Period",
       "period_one": "Last {{formatted}} day",
@@ -120,7 +124,9 @@
       "runLoadError": "Couldn't open the run. Try again.",
       "search": "Search runs",
       "status": {
+        "answered": "Answered",
         "cancelled": "Cancelled",
+        "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Success",
@@ -129,7 +135,9 @@
       "statusFilter": "Status",
       "statusFilters": {
         "all": "All statuses",
+        "answered": "Answered",
         "cancelled": "Cancelled",
+        "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Succeeded"
@@ -143,9 +151,12 @@
         "monitor": "Change found",
         "monitor_expired": "Monitor expired",
         "monitor_paused": "Monitor paused",
+        "step": "Workflow step",
+        "tool": "Tool approval",
         "trigger": "Webhook link",
         "webhook": "Webhook"
       },
+      "waited": "waited {{time}} for an answer",
       "yesterday": "Yesterday"
     },
     "kind": {

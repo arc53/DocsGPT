@@ -85,6 +85,7 @@
       "when": "Cuándo"
     },
     "history": {
+      "answeredBy": "{{answer}} por {{name}}",
       "columns": {
         "duration": "Duración",
         "kind": "Tipo",
@@ -100,6 +101,7 @@
       "kind": {
         "job": "Segundo plano",
         "monitor": "Monitor",
+        "request": "Solicitud",
         "schedule": "Programación",
         "webhook": "Webhook",
         "workflow": "Flujo de trabajo"
@@ -109,6 +111,7 @@
         "all": "Todo",
         "job": "Segundo plano",
         "monitor": "Avisos de monitores",
+        "request": "Solicitudes",
         "schedule": "Programaciones",
         "webhook": "Webhooks",
         "workflow": "Flujos"
@@ -116,6 +119,7 @@
       "label": "Historial",
       "loadError": "No se pudo cargar el historial",
       "loadMore": "Cargar más",
+      "noAnswerIn": "Sin respuesta en {{time}}",
       "noMatches": "Ninguna ejecución coincide con estos filtros",
       "periodFilter": "Periodo",
       "period_many": "Últimos {{formatted}} días",
@@ -125,7 +129,9 @@
       "runLoadError": "No se pudo abrir la ejecución. Inténtalo de nuevo.",
       "search": "Buscar ejecuciones",
       "status": {
+        "answered": "Respondida",
         "cancelled": "Cancelada",
+        "expired": "Caducada",
         "failed": "Fallida",
         "skipped": "Omitida",
         "success": "Correcta",
@@ -134,7 +140,9 @@
       "statusFilter": "Estado",
       "statusFilters": {
         "all": "Todos los estados",
+        "answered": "Respondida",
         "cancelled": "Canceladas",
+        "expired": "Caducada",
         "failed": "Fallidas",
         "skipped": "Omitidas",
         "success": "Correctas"
@@ -148,9 +156,12 @@
         "monitor": "Cambio detectado",
         "monitor_expired": "Monitor caducado",
         "monitor_paused": "Monitor en pausa",
+        "step": "Paso de flujo de trabajo",
+        "tool": "Aprobación de herramienta",
         "trigger": "Enlace de webhook",
         "webhook": "Webhook"
       },
+      "waited": "esperó {{time}} una respuesta",
       "yesterday": "Ayer"
     },
     "kind": {

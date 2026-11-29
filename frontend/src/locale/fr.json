@@ -85,6 +85,7 @@
       "when": "Quand"
     },
     "history": {
+      "answeredBy": "{{answer}} par {{name}}",
       "columns": {
         "duration": "Durée",
         "kind": "Type",
@@ -100,6 +101,7 @@
       "kind": {
         "job": "Arrière-plan",
         "monitor": "Moniteur",
+        "request": "Demande",
         "schedule": "Planification",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -109,6 +111,7 @@
         "all": "Tout",
         "job": "Arrière-plan",
         "monitor": "Réveils de moniteur",
+        "request": "Demandes",
         "schedule": "Planifications",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -116,6 +119,7 @@
       "label": "Historique",
       "loadError": "Impossible de charger l’historique",
       "loadMore": "Charger plus",
+      "noAnswerIn": "Aucune réponse en {{time}}",
       "noMatches": "Aucune exécution ne correspond à ces filtres",
       "periodFilter": "Période",
       "period_many": "{{formatted}} derniers jours",
@@ -125,7 +129,9 @@
       "runLoadError": "Impossible d’ouvrir l’exécution. Réessayez.",
       "search": "Rechercher des exécutions",
       "status": {
+        "answered": "Répondue",
         "cancelled": "Annulée",
+        "expired": "Expirée",
         "failed": "Échec",
         "skipped": "Ignorée",
         "success": "Réussite",
@@ -134,7 +140,9 @@
       "statusFilter": "Statut",
       "statusFilters": {
         "all": "Tous les statuts",
+        "answered": "Répondue",
         "cancelled": "Annulée",
+        "expired": "Expirée",
         "failed": "Échec",
         "skipped": "Ignorée",
         "success": "Réussie"
@@ -148,9 +156,12 @@
         "monitor": "Changement détecté",
         "monitor_expired": "Moniteur expiré",
         "monitor_paused": "Moniteur en pause",
+        "step": "Étape de workflow",
+        "tool": "Approbation d’outil",
         "trigger": "Lien webhook",
         "webhook": "Webhook"
       },
+      "waited": "a attendu une réponse pendant {{time}}",
       "yesterday": "Hier"
     },
     "kind": {

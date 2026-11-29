@@ -2,6 +2,7 @@ import {
   CalendarClock,
   Radar,
   SquareTerminal,
+  UserCheck,
   Webhook,
   Workflow,
   type LucideIcon,
@@ -41,6 +42,9 @@ import type { ScheduleRun } from '../agents/types/schedule';
 import activityService from '../api/services/activityService';
 import schedulesService from '../api/services/schedulesService';
 import { showActionToast } from '../notifications/actionToastSlice';
+import { isFirstAnswer, NO_ESCAPE } from '../personRequests/format';
+import RequestPanel from '../personRequests/RequestPanel';
+import { useRequestParam } from '../personRequests/useRequestParam';
 import { selectToken } from '../preferences/preferenceSlice';
 import TraceSheet from '../settings/traces/TraceSheet';
 import type { TraceRef } from '../settings/types';
@@ -66,6 +70,7 @@ const KIND_ICON: Record<HistoryKind, LucideIcon> = {
   workflow: Workflow,
   job: SquareTerminal,
   monitor: Radar,
+  request: UserCheck,
 };
 
 const STATUS_BADGE: Record<
@@ -77,6 +82,8 @@ const STATUS_BADGE: Record<
   timeout: 'destructive',
   skipped: 'warning',
   cancelled: 'neutral',
+  answered: 'neutral',
+  expired: 'neutral',
 };
 
 const KIND_FILTERS = [
@@ -84,6 +91,7 @@ const KIND_FILTERS = [
   'schedule',
   'webhook',
   'workflow',
+  'request',
   'job',
   'monitor',
 ] as const;
@@ -93,7 +101,31 @@ const STATUS_FILTERS = [
   'success',
   'skipped',
   'cancelled',
+  'answered',
+  'expired',
 ] as const;
+
+/**
+ * A row's status badge. A request's answer is a free label: the request's
+ * first answer reads as the positive one (success), any other neutral. A run
+ * that ended because its request expired reads Expired, neutral: nobody
+ * answering is not a failure.
+ */
+function statusBadge(run: HistoryRun): {
+  variant: (typeof STATUS_BADGE)[HistoryStatus];
+  label?: string;
+} {
+  if (run.kind === 'request' && run.status === 'answered') {
+    const answer = run.request?.answer;
+    return {
+      variant: isFirstAnswer(answer) ? 'success' : 'neutral',
+      label: answer?.label ?? answer?.id ?? undefined,
+    };
+  }
+  if (run.status === 'failed' && run.error_type === 'request_expired')
+    return { variant: 'neutral', label: undefined };
+  return { variant: STATUS_BADGE[run.status] };
+}
 /** Look-back choices, in days (scheduled runs are kept 90 days by default). */
 const PERIODS = ['7', '30', '90'] as const;
 
@@ -173,6 +205,8 @@ export default function History() {
     ref: TraceRef;
     agentId?: string;
   } | null>(null);
+  // A request row opens its panel, in its answered state (`?request=<id>`).
+  const { requestId, openRequest, closeRequest } = useRequestParam();
 
   useEffect(() => {
     const timer = window.setTimeout(() => setQuery(search), SEARCH_DEBOUNCE_MS);
@@ -281,7 +315,9 @@ export default function History() {
   }, [revision, loaded, load, refreshHead]);
 
   const open = async (run: HistoryRun) => {
-    if (run.kind === 'schedule' && run.schedule_id) {
+    if (run.kind === 'request') {
+      openRequest(run.request?.id ?? run.id);
+    } else if (run.kind === 'schedule' && run.schedule_id) {
       try {
         const { run: detail } = await schedulesService.getRun(
           run.schedule_id,
@@ -312,6 +348,7 @@ export default function History() {
   };
 
   const canOpen = (run: HistoryRun) =>
+    run.kind === 'request' ||
     (run.kind === 'schedule' && Boolean(run.schedule_id)) ||
     (run.kind === 'webhook' && Boolean(run.trace_id)) ||
     (run.kind === 'workflow' && Boolean(run.workflow_run_id)) ||
@@ -328,6 +365,37 @@ export default function History() {
       day: 'numeric',
       month: 'long',
     }).format(day);
+  };
+
+  /**
+   * The muted line under a row's title: who answered a request and their
+   * comment, or that nobody did; how long a run waited for answers.
+   */
+  const subline = (run: HistoryRun): string | null => {
+    const request = run.request;
+    if (run.kind === 'request' && request) {
+      if (run.status === 'answered' && request.answer) {
+        const by = t('activity.history.answeredBy', {
+          ...NO_ESCAPE,
+          answer: request.answer.label ?? request.answer.id,
+          name: request.answered_by?.label ?? '',
+        });
+        return request.comment
+          ? `${by} · ${t('personRequests.quoted', { ...NO_ESCAPE, text: request.comment })}`
+          : by;
+      }
+      if (run.status === 'expired') {
+        const time = formatDuration(run.duration_ms, intlLocale(i18n.language));
+        return time
+          ? t('activity.history.noAnswerIn', { ...NO_ESCAPE, time })
+          : null;
+      }
+      return null;
+    }
+    const waited = formatDuration(run.waited_ms, intlLocale(i18n.language));
+    return waited
+      ? t('activity.history.waited', { ...NO_ESCAPE, time: waited })
+      : null;
   };
 
   const trigger = (run: HistoryRun) =>
@@ -355,8 +423,10 @@ export default function History() {
         </TableRow>,
       );
     }
-    const Icon = KIND_ICON[run.kind];
+    const Icon = KIND_ICON[run.kind] ?? Workflow;
     const clickable = canOpen(run);
+    const badge = statusBadge(run);
+    const below = subline(run);
     const names = [run.agent_name, run.conversation_name]
       .filter(Boolean)
       .join(' · ');
@@ -364,6 +434,7 @@ export default function History() {
       <TableRow
         key={`${run.kind}:${run.id}`}
         data-kind={run.kind}
+        selected={run.kind === 'request' && requestId === run.id}
         onClick={clickable ? () => void open(run) : undefined}
       >
         <TableCell className="text-muted-foreground tabular-nums">
@@ -376,6 +447,14 @@ export default function History() {
                 ? t('activity.kind.job')
                 : t(`activity.history.kind.${run.kind}`))}
           </span>
+          {below && (
+            <span
+              className="text-muted-foreground line-clamp-1 text-xs font-normal"
+              title={below}
+            >
+              {below}
+            </span>
+          )}
         </TableCell>
         <TableCell className="text-muted-foreground">
           <span className="line-clamp-1" title={names || undefined}>
@@ -392,8 +471,21 @@ export default function History() {
           {trigger(run)}
         </TableCell>
         <TableCell>
-          <Badge variant={STATUS_BADGE[run.status]}>
-            {t(`activity.history.status.${run.status}`)}
+          <Badge
+            variant={badge.variant}
+            className="max-w-40"
+            title={badge.label}
+          >
+            <span className="truncate">
+              {badge.label ??
+                t(
+                  `activity.history.status.${
+                    run.error_type === 'request_expired'
+                      ? 'expired'
+                      : run.status
+                  }`,
+                )}
+            </span>
           </Badge>
         </TableCell>
         <TableCell align="right" className="whitespace-nowrap tabular-nums">
@@ -571,6 +663,7 @@ export default function History() {
         agentId={trace?.agentId}
         onClose={() => setTrace(null)}
       />
+      <RequestPanel requestId={requestId} onClose={closeRequest} />
     </>
   );
 }

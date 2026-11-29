@@ -81,6 +81,7 @@
       "when": "Wann"
     },
     "history": {
+      "answeredBy": "{{answer}} von {{name}}",
       "columns": {
         "duration": "Dauer",
         "kind": "Art",
@@ -96,6 +97,7 @@
       "kind": {
         "job": "Hintergrund",
         "monitor": "Monitor",
+        "request": "Anfrage",
         "schedule": "Zeitplan",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -105,6 +107,7 @@
         "all": "Alle",
         "job": "Hintergrund",
         "monitor": "Monitor-Weckrufe",
+        "request": "Anfragen",
         "schedule": "Zeitpläne",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -112,6 +115,7 @@
       "label": "Verlauf",
       "loadError": "Der Verlauf konnte nicht geladen werden",
       "loadMore": "Mehr laden",
+      "noAnswerIn": "Keine Antwort in {{time}}",
       "noMatches": "Keine Ausführungen passen zu diesen Filtern",
       "periodFilter": "Zeitraum",
       "period_one": "Letzter {{formatted}} Tag",
@@ -120,7 +124,9 @@
       "runLoadError": "Der Lauf konnte nicht geöffnet werden. Versuche es erneut.",
       "search": "Ausführungen durchsuchen",
       "status": {
+        "answered": "Beantwortet",
         "cancelled": "Abgebrochen",
+        "expired": "Abgelaufen",
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
         "success": "Erfolg",
@@ -129,7 +135,9 @@
       "statusFilter": "Status",
       "statusFilters": {
         "all": "Alle Status",
+        "answered": "Beantwortet",
         "cancelled": "Abgebrochen",
+        "expired": "Abgelaufen",
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
         "success": "Erfolgreich"
@@ -143,9 +151,12 @@
         "monitor": "Änderung erkannt",
         "monitor_expired": "Monitor abgelaufen",
         "monitor_paused": "Monitor pausiert",
+        "step": "Workflow-Schritt",
+        "tool": "Tool-Freigabe",
         "trigger": "Webhook-Link",
         "webhook": "Webhook"
       },
+      "waited": "hat {{time}} auf eine Antwort gewartet",
       "yesterday": "Gestern"
     },
     "kind": {
