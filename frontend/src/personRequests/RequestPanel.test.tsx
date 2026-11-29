@@ -361,7 +361,7 @@ describe('RequestPanel', () => {
       you: { ...OPEN.you, can_answer: false },
     });
     await render({ requestId: 'r3' });
-    expect(text()).toContain('This request was cancelled.');
+    expect(text()).toContain('This request was cancelled at');
     expect(buttons()).toHaveLength(0);
   });
 
@@ -407,7 +407,7 @@ describe('RequestPanel', () => {
         .click(),
     );
     expect(service.cancel).toHaveBeenCalledWith('r1', TOKEN);
-    expect(text()).toContain('This request was cancelled.');
+    expect(text()).toContain('This request was cancelled at');
     expect(onSettled).toHaveBeenCalled();
   });
 

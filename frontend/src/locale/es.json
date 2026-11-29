@@ -1742,7 +1742,7 @@
       "outside": "Esta ejecución espera la respuesta de una persona.",
       "runEnded": {
         "payer_left": "La persona que paga esta ejecución ya no puede pagarla, así que la ejecución se detuvo tras la respuesta.",
-        "payer_out_of_allowance": "Quien paga la ejecución se quedó sin cuota, así que la ejecución se detuvo tras la respuesta.",
+        "payer_out_of_allowance": "La persona que paga esta ejecución se quedó sin cuota, así que la ejecución se detuvo tras la respuesta.",
         "resume_failed": "La ejecución no pudo continuar tras la respuesta.",
         "stopped": "La ejecución se detuvo en este paso."
       },
@@ -3289,7 +3289,8 @@
     "answeredByYou": "Respondiste «{{answer}}» · {{time}}",
     "asked": "Se ha preguntado a: {{names}}. Cuenta la primera respuesta.",
     "cancel": "Cancelar solicitud",
-    "cancelled": "Esta solicitud se canceló.",
+    "cancelled": "Esta solicitud se canceló · {{time}}.",
+    "cancelledNoTime": "Esta solicitud se canceló.",
     "cannotAnswer": "Ya no puedes responder a esta solicitud.",
     "choose": "Elige una opción",
     "comment": "Comentario (opcional)",
@@ -3314,7 +3315,7 @@
       "not_starter": "Solo quien inició la ejecución puede cancelar esta solicitud.",
       "unauthorized": "Inicia sesión para responder solicitudes."
     },
-    "expired": "Nadie respondió a tiempo y la solicitud caducó.",
+    "expired": "Nadie respondió a tiempo y la solicitud caducó · {{time}}.",
     "fieldInvalid": "Revisa este valor.",
     "loadError": "No se pudo cargar la solicitud",
     "notFound": "Esta solicitud no existe o no puedes verla.",

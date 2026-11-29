@@ -1720,7 +1720,7 @@
       "outside": "This run is waiting for a person’s answer.",
       "runEnded": {
         "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
-        "payer_out_of_allowance": "The run’s payer is out of allowance, so the run stopped after the answer.",
+        "payer_out_of_allowance": "The person who pays for this run is out of allowance, so the run stopped after the answer.",
         "resume_failed": "The run couldn’t go on after the answer.",
         "stopped": "The run stopped at this step."
       },
@@ -3197,7 +3197,8 @@
     "answeredByYou": "You answered “{{answer}}” at {{time}}",
     "asked": "Asked: {{names}}. The first answer counts.",
     "cancel": "Cancel request",
-    "cancelled": "This request was cancelled.",
+    "cancelled": "This request was cancelled at {{time}}.",
+    "cancelledNoTime": "This request was cancelled.",
     "cannotAnswer": "You can no longer answer this request.",
     "choose": "Choose one",
     "comment": "Comment (optional)",
@@ -3222,7 +3223,7 @@
       "not_starter": "Only the person who started the run can cancel this request.",
       "unauthorized": "Sign in to answer requests."
     },
-    "expired": "Nobody answered in time, so the request expired.",
+    "expired": "Nobody answered in time, so the request expired at {{time}}.",
     "fieldInvalid": "Check this value.",
     "loadError": "Couldn’t load the request",
     "notFound": "This request isn’t there, or isn’t yours to see.",

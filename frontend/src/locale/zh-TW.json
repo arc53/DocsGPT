@@ -1692,7 +1692,7 @@
       "outside": "此執行正在等待某人的回答。",
       "runEnded": {
         "payer_left": "為此執行付費的人已無法繼續付費，因此執行在回答後停止。",
-        "payer_out_of_allowance": "此執行的付費人額度已用完，因此執行在回答後停止。",
+        "payer_out_of_allowance": "為此執行付費的人額度已用完，因此執行在回答後停止。",
         "resume_failed": "回答後執行無法繼續。",
         "stopped": "執行在此步驟停止。"
       },
@@ -3146,7 +3146,8 @@
     "answeredByYou": "你於 {{time}} 回答了「{{answer}}」",
     "asked": "已詢問：{{names}}。以第一個回答為準。",
     "cancel": "取消請求",
-    "cancelled": "此請求已取消。",
+    "cancelled": "此請求已於 {{time}} 取消。",
+    "cancelledNoTime": "此請求已取消。",
     "cannotAnswer": "你已無法回答此請求。",
     "choose": "請選擇",
     "comment": "備註（選填）",
@@ -3171,7 +3172,7 @@
       "not_starter": "只有啟動此執行的人才能取消此請求。",
       "unauthorized": "請登入後回答請求。"
     },
-    "expired": "無人及時回答，請求已過期。",
+    "expired": "無人及時回答，請求已於 {{time}} 過期。",
     "fieldInvalid": "請檢查此值。",
     "loadError": "無法載入請求",
     "notFound": "此請求不存在，或你無權查看。",

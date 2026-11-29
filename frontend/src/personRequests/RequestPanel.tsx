@@ -279,13 +279,13 @@ function RequestPanelContent({
       );
     }
     if (status === 'cancelled') {
+      const time = requestTime(request.closed_at, i18n.language);
       return (
         <Alert variant="info" role="status">
           <AlertDescription>
-            {t('personRequests.cancelled', {
-              ...NO_ESCAPE,
-              time: requestTime(request.closed_at, i18n.language),
-            })}
+            {time
+              ? t('personRequests.cancelled', { ...NO_ESCAPE, time })
+              : t('personRequests.cancelledNoTime')}
           </AlertDescription>
         </Alert>
       );

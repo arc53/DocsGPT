@@ -1742,7 +1742,7 @@
       "outside": "Cette exécution attend la réponse d’une personne.",
       "runEnded": {
         "payer_left": "La personne qui paie cette exécution ne peut plus la payer : l’exécution s’est arrêtée après la réponse.",
-        "payer_out_of_allowance": "Le payeur de l’exécution a épuisé son quota : l’exécution s’est arrêtée après la réponse.",
+        "payer_out_of_allowance": "La personne qui paie cette exécution a épuisé son quota : l’exécution s’est arrêtée après la réponse.",
         "resume_failed": "L’exécution n’a pas pu continuer après la réponse.",
         "stopped": "L’exécution s’est arrêtée à cette étape."
       },
@@ -3289,7 +3289,8 @@
     "answeredByYou": "Vous avez répondu « {{answer}} » · {{time}}",
     "asked": "Sollicités : {{names}}. La première réponse compte.",
     "cancel": "Annuler la demande",
-    "cancelled": "Cette demande a été annulée.",
+    "cancelled": "Cette demande a été annulée · {{time}}.",
+    "cancelledNoTime": "Cette demande a été annulée.",
     "cannotAnswer": "Vous ne pouvez plus répondre à cette demande.",
     "choose": "Choisir",
     "comment": "Commentaire (facultatif)",
@@ -3314,7 +3315,7 @@
       "not_starter": "Seule la personne qui a lancé l’exécution peut annuler cette demande.",
       "unauthorized": "Connectez-vous pour répondre aux demandes."
     },
-    "expired": "Personne n’a répondu à temps : la demande a expiré.",
+    "expired": "Personne n’a répondu à temps : la demande a expiré · {{time}}.",
     "fieldInvalid": "Vérifiez cette valeur.",
     "loadError": "Impossible de charger la demande",
     "notFound": "Cette demande n’existe pas, ou vous ne pouvez pas la voir.",

@@ -1692,7 +1692,7 @@
       "outside": "此运行正在等待某人的回答。",
       "runEnded": {
         "payer_left": "为此运行付费的人已无法继续付费，因此运行在回答后停止。",
-        "payer_out_of_allowance": "此运行的付费人额度已用完，因此运行在回答后停止。",
+        "payer_out_of_allowance": "为此运行付费的人额度已用完，因此运行在回答后停止。",
         "resume_failed": "回答后运行无法继续。",
         "stopped": "运行在此步骤停止。"
       },
@@ -3145,7 +3145,8 @@
     "answeredByYou": "你于 {{time}} 回答了“{{answer}}”",
     "asked": "已询问：{{names}}。以第一个回答为准。",
     "cancel": "取消请求",
-    "cancelled": "此请求已取消。",
+    "cancelled": "此请求已于 {{time}} 取消。",
+    "cancelledNoTime": "此请求已取消。",
     "cannotAnswer": "你已无法回答此请求。",
     "choose": "请选择",
     "comment": "备注（可选）",
@@ -3170,7 +3171,7 @@
       "not_starter": "只有启动此运行的人才能取消此请求。",
       "unauthorized": "请登录后回答请求。"
     },
-    "expired": "无人及时回答，请求已过期。",
+    "expired": "无人及时回答，请求已于 {{time}} 过期。",
     "fieldInvalid": "请检查此值。",
     "loadError": "无法加载请求",
     "notFound": "此请求不存在，或你无权查看。",

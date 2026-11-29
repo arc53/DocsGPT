@@ -1699,7 +1699,7 @@
       "outside": "Dieser Lauf wartet auf die Antwort einer Person.",
       "runEnded": {
         "payer_left": "Die Person, die diesen Lauf bezahlt, kann ihn nicht mehr bezahlen, daher endete der Lauf nach der Antwort.",
-        "payer_out_of_allowance": "Das Kontingent der zahlenden Person ist aufgebraucht, daher endete der Lauf nach der Antwort.",
+        "payer_out_of_allowance": "Die Person, die diesen Lauf bezahlt, hat ihr Kontingent aufgebraucht, daher endete der Lauf nach der Antwort.",
         "resume_failed": "Der Lauf konnte nach der Antwort nicht weiterlaufen.",
         "stopped": "Der Lauf endete bei diesem Schritt."
       },
@@ -3176,7 +3176,8 @@
     "answeredByYou": "Du hast „{{answer}}“ geantwortet · {{time}}",
     "asked": "Gefragt: {{names}}. Die erste Antwort zählt.",
     "cancel": "Anfrage abbrechen",
-    "cancelled": "Diese Anfrage wurde abgebrochen.",
+    "cancelled": "Diese Anfrage wurde abgebrochen · {{time}}.",
+    "cancelledNoTime": "Diese Anfrage wurde abgebrochen.",
     "cannotAnswer": "Du kannst diese Anfrage nicht mehr beantworten.",
     "choose": "Auswählen",
     "comment": "Kommentar (optional)",
@@ -3201,7 +3202,7 @@
       "not_starter": "Nur die Person, die die Ausführung gestartet hat, kann diese Anfrage abbrechen.",
       "unauthorized": "Melde dich an, um Anfragen zu beantworten."
     },
-    "expired": "Niemand hat rechtzeitig geantwortet, die Anfrage ist abgelaufen.",
+    "expired": "Niemand hat rechtzeitig geantwortet, die Anfrage ist abgelaufen · {{time}}.",
     "fieldInvalid": "Prüfe diesen Wert.",
     "loadError": "Die Anfrage konnte nicht geladen werden",
     "notFound": "Diese Anfrage gibt es nicht, oder du darfst sie nicht sehen.",

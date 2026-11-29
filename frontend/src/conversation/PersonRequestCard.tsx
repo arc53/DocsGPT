@@ -106,7 +106,7 @@ export function settledText(
     const time = requestTime(view.closed_at, language);
     return time
       ? t('conversation.personRequest.cancelledAt', { ...NO_ESCAPE, time })
-      : t('personRequests.cancelled');
+      : t('personRequests.cancelledNoTime');
   }
   return t('conversation.personRequest.noAnswer');
 }
