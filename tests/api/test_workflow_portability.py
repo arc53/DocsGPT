@@ -645,3 +645,20 @@ def test_import_rejects_invalid_retry_defaults(pg_conn):
 
     with pytest.raises(AgentImportError, match="retry defaults"):
         apply_import(pg_conn, "u_wf_retry_bad_importer", doc, {})
+
+
+def test_export_leaves_out_the_people_an_ask_person_step_names(pg_conn):
+    user = "u_ask_export"
+    wf = WorkflowsRepository(pg_conn).create(user, "Refunds")
+    ask = {"message": "Refund?", "ask": {"mode": "people", "role": "admin", "people": ["lena-sub"]}, "wait": "1d"}
+    WorkflowNodesRepository(pg_conn).bulk_create(
+        str(wf["id"]), 1, [{"node_id": "ask", "node_type": "ask_person", "title": "Ask", "config": {"config": ask}}],
+    )
+    agent = AgentsRepository(pg_conn).create(
+        user, "Refund Desk", "draft", description="d", agent_type="workflow", workflow_id=str(wf["id"]),
+    )
+
+    export = serialize_agent(pg_conn, agent, user)
+    node = export["spec"]["workflow"]["nodes"][0]
+    assert node["config"]["config"]["ask"] == {"mode": "people", "role": "admin", "people": []}
+    assert "lena-sub" not in agent_to_yaml(export)

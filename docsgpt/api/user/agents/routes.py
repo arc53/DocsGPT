@@ -74,6 +74,7 @@ from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 from docsgpt.api.user.workflows.routes import (
+    ask_person_scope_errors,
     custom_model_refusal,
     graph_model_ids,
     parse_workflow_graph,
@@ -1269,7 +1270,10 @@ class CreateAgent(Resource):
         if inline_graph is not None:
             required_fields = [f for f in required_fields if f != "workflow"]
             validate_fields = [f for f in validate_fields if f != "workflow"]
-            graph_errors = workflow_graph_errors(inline_graph, draft=not is_published, user_id=user)
+            # Who an Ask a Person step may ask depends on the workspace, read below.
+            graph_errors = workflow_graph_errors(
+                inline_graph, draft=not is_published, user_id=user, ask_scope=False
+            )
             if graph_errors:
                 return _graph_validation_failed(graph_errors)
         missing_fields = check_required_fields(data, required_fields)
@@ -1292,6 +1296,10 @@ class CreateAgent(Resource):
                 except WorkspaceError as err:
                     return err.response()
                 owner_id, created_by = workspace.owner_for_create(user)
+                if inline_graph is not None and is_published:
+                    scope_errors = ask_person_scope_errors(inline_graph["nodes"], owner_id, conn)
+                    if scope_errors:
+                        return _graph_validation_failed(scope_errors)
                 model_refusal = _custom_model_refusal(conn, owner_id, data, inline_graph, user)
                 if model_refusal is not None:
                     return model_refusal

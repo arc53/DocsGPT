@@ -1,6 +1,7 @@
 """Workflow management routes."""
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -10,10 +11,17 @@ from flask_restx import Namespace, Resource
 from sqlalchemy import text as sql_text
 
 from docsgpt.agents.workflows.schemas import (
+    ASK_FIELD_TYPES,
+    ASK_MODES,
+    ASK_PERSON_MAX_ANSWERS,
+    ASK_PERSON_RESERVED_KEYS,
+    ASK_ROLES,
     LOOP_BODY_NODE_TYPES,
     LOOP_RESERVED_VARIABLES,
+    NO_ANSWER_HANDLE,
     NodeType,
     STREAM_OUTPUT_VALUES,
+    WAIT_SECONDS,
     parent_id_of,
 )
 from docsgpt.agents.workflows.retry import validate_retry_config
@@ -506,7 +514,12 @@ def parse_workflow_graph(raw: Any) -> Tuple[Optional[Dict], Optional[str]]:
 
 
 def workflow_graph_errors(
-    graph: Dict, *, draft: bool, user_id: Optional[str], editor_id: Optional[str] = None
+    graph: Dict,
+    *,
+    draft: bool,
+    user_id: Optional[str],
+    editor_id: Optional[str] = None,
+    ask_scope: bool = True,
 ) -> List[str]:
     """Why a graph can't be saved: shape only for a draft, the full validation to publish.
 
@@ -515,6 +528,8 @@ def workflow_graph_errors(
         draft: True to check the shape only.
         user_id: Whose models the nodes run with (the owner).
         editor_id: A team editor saving the owner's graph, if any.
+        ask_scope: False when ``user_id`` is not yet the owner: the caller then runs
+            :func:`ask_person_scope_errors` once it knows the owner.
 
     Returns:
         list[str]: The errors, empty when the graph may be saved.
@@ -522,7 +537,7 @@ def workflow_graph_errors(
     errors = workflow_graph_shape_errors(graph.get("nodes"), graph.get("edges"))
     if not errors and not draft:
         errors = validate_workflow_structure(
-            graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id
+            graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id, ask_scope=ask_scope
         )
     retry_error = retry_config_error(graph.get("retry_defaults"))
     if retry_error:
@@ -993,7 +1008,12 @@ def _owner_models(owner_id: str) -> List[Dict]:
 
 
 def validate_workflow_structure(
-    nodes: List[Dict], edges: List[Dict], user_id: str | None = None, editor_id: str | None = None
+    nodes: List[Dict],
+    edges: List[Dict],
+    user_id: str | None = None,
+    editor_id: str | None = None,
+    *,
+    ask_scope: bool = True,
 ) -> List[str]:
     """Validate workflow graph structure.
 
@@ -1007,6 +1027,9 @@ def validate_workflow_structure(
         editor_id: A team editor saving the owner's workflow, if any. A node
             set to one of the editor's own custom models is refused: the owner
             has no copy of it, so the node would fail for everyone.
+        ask_scope: Whether to check who Ask a Person steps ask against the
+            owner's workspace (:func:`ask_person_scope_errors`). A caller that
+            doesn't know the owner yet passes False and runs that check itself.
 
     Returns:
         The errors found; empty when the graph is valid.
@@ -1249,6 +1272,10 @@ def validate_workflow_structure(
         if retry_error:
             errors.append(f"Code node '{code_title}' retry {retry_error}")
 
+    errors.extend(_ask_person_errors(nodes, edges, node_map, end_ids))
+    if ask_scope:
+        errors.extend(ask_person_scope_errors(nodes, user_id))
+
     errors.extend(_loop_errors(nodes, edges))
 
     for node in nodes:
@@ -1265,6 +1292,196 @@ def validate_workflow_structure(
                 f"use one of: {', '.join(STREAM_OUTPUT_VALUES)}"
             )
 
+    return errors
+
+
+def _node_settings(node: Dict) -> Dict:
+    """A node's settings as the engine reads them: ``data.config`` when it is an object, else ``data``."""
+    data = node.get("data") or {}
+    if not isinstance(data, dict):
+        return {}
+    nested = data.get("config")
+    return nested if isinstance(nested, dict) else data
+
+
+def _handle(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end_ids: Set) -> List[str]:
+    """Problems with the graph's Ask a Person steps, apart from who they ask (:func:`ask_person_scope_errors`).
+
+    A step needs a message and 1 to 4 answers with a label and a unique handle (``no_answer`` is the reserved
+    way out when nobody answers); its fields need a label, a unique key that is a variable name and not one the
+    answer itself takes, a known type, and options when they are a choice; ``wait`` and ``ask`` take known
+    values. Connections leave the step only from its answers' handles and ``no_answer``, one each; every
+    answer is connected, and every way out reaches an end node.
+
+    Args:
+        nodes: Nodes in builder shape.
+        edges: The graph's edges.
+        node_map: Nodes by id.
+        end_ids: The end nodes' ids.
+
+    Returns:
+        list: One message per problem.
+    """
+    errors: List[str] = []
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != NodeType.ASK_PERSON.value:
+            continue
+        title = node.get("title") or node.get("id") or "unknown"
+        prefix = f"Ask a Person step '{title}'"
+        config = _node_settings(node)
+
+        message = config.get("message")
+        if not isinstance(message, str) or not message.strip():
+            errors.append(f"{prefix} needs a message")
+
+        answers = config.get("answers")
+        answers = answers if isinstance(answers, list) else []
+        if not 1 <= len(answers) <= ASK_PERSON_MAX_ANSWERS:
+            errors.append(f"{prefix} needs 1 to {ASK_PERSON_MAX_ANSWERS} answers")
+        handles: List[str] = []
+        for answer in answers:
+            answer = answer if isinstance(answer, dict) else {}
+            handle = _handle(answer.get("sourceHandle"))
+            if not handle:
+                errors.append(f"{prefix} has an answer without a handle")
+            elif handle == NO_ANSWER_HANDLE:
+                errors.append(f"{prefix} cannot use '{NO_ANSWER_HANDLE}' for an answer: it is reserved for No answer")
+            elif handle in handles:
+                errors.append(f"{prefix} has a duplicate answer '{handle}'")
+            else:
+                handles.append(handle)
+            if not _handle(answer.get("label")):
+                errors.append(f"{prefix} has an answer without a label")
+
+        fields = config.get("fields")
+        keys: Set[str] = set()
+        for field in fields if isinstance(fields, list) else []:
+            field = field if isinstance(field, dict) else {}
+            label = _handle(field.get("label"))
+            key = field.get("key") if isinstance(field.get("key"), str) else ""
+            if not label:
+                errors.append(f"{prefix} has a field without a label")
+            if not _IDENTIFIER_RE.match(key):
+                errors.append(
+                    f"{prefix} cannot use field key '{key}': use letters, digits and underscores, "
+                    "not starting with a digit"
+                )
+            elif key in ASK_PERSON_RESERVED_KEYS:
+                errors.append(f"{prefix} cannot use field key '{key}': the answer itself is saved under it")
+            elif key in keys:
+                errors.append(f"{prefix} has a duplicate field '{key}'")
+            keys.add(key)
+            field_type = field.get("type", "text")
+            if field_type not in ASK_FIELD_TYPES:
+                errors.append(f"{prefix} field '{label or key}' has an unknown type '{field_type}'")
+            elif field_type == "choice":
+                options = field.get("options")
+                if not isinstance(options, list) or not any(_handle(o) for o in options):
+                    errors.append(f"{prefix} field '{label or key}' is a choice and needs options")
+
+        wait = config.get("wait", "3d")
+        if wait not in WAIT_SECONDS:
+            errors.append(f"{prefix} has an unknown wait '{wait}'; use one of {', '.join(WAIT_SECONDS)}")
+        ask = config.get("ask") if isinstance(config.get("ask"), dict) else {}
+        mode = ask.get("mode", "starter")
+        if mode not in ASK_MODES:
+            errors.append(f"{prefix} has an unknown choice of who is asked: '{mode}'")
+        elif mode == "roles" and ask.get("role", "admin") not in ASK_ROLES:
+            errors.append(f"{prefix} asks an unknown role '{ask.get('role')}'; use admin or editor")
+        if "people" in ask and not (
+            isinstance(ask["people"], list) and all(isinstance(p, str) and p for p in ask["people"])
+        ):
+            errors.append(f"{prefix} people must be a list of user ids")
+
+        outgoing: Dict[str, List[Dict]] = {}
+        for edge in edges:
+            if edge.get("source") == node.get("id"):
+                outgoing.setdefault(_handle(edge.get("sourceHandle")), []).append(edge)
+        for handle, handle_edges in outgoing.items():
+            if not handle:
+                errors.append(f"{prefix} has a connection without an answer")
+                continue
+            if handle != NO_ANSWER_HANDLE and handle not in handles:
+                errors.append(f"{prefix} has a connection from unknown answer '{handle}'")
+            if len(handle_edges) > 1:
+                errors.append(f"{prefix} has more than one connection from '{handle}'")
+        for handle in handles:
+            if handle not in outgoing:
+                errors.append(f"{prefix} answer '{handle}' is not connected")
+        for handle, handle_edges in outgoing.items():
+            if not handle:
+                continue
+            for out_edge in handle_edges:
+                target = out_edge.get("target")
+                if target and not _can_reach_end(target, edges, node_map, end_ids):
+                    errors.append(f"Way out '{handle}' of '{title}' must eventually reach an end node")
+    return errors
+
+
+def ask_person_scope_errors(nodes: List[Dict], owner_id: Optional[str], conn=None) -> List[str]:
+    """Whom the graph's Ask a Person steps may ask, given the workflow's owner.
+
+    In Personal a step asks only whoever started the run (there is nobody else). In a team it may ask roles,
+    or named people, who must be in the team (its owner, or a member of any role); that is read from the
+    database, and skipped when the database can't be read. An unknown owner skips the check.
+
+    Args:
+        nodes: Nodes in builder shape.
+        owner_id: The workflow's owner: a person (Personal) or a team's principal.
+        conn: An open connection to read the team with; one is opened when needed and not given.
+
+    Returns:
+        list: One message per problem.
+    """
+    if not owner_id:
+        return []
+    team_id = team_of_principal(owner_id)
+    errors: List[str] = []
+    named: Dict[str, List[str]] = {}
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != NodeType.ASK_PERSON.value:
+            continue
+        title = node.get("title") or node.get("id") or "unknown"
+        ask = _node_settings(node).get("ask")
+        ask = ask if isinstance(ask, dict) else {}
+        mode = ask.get("mode", "starter")
+        if mode not in ("roles", "people"):
+            continue
+        if team_id is None:
+            errors.append(
+                f"Ask a Person step '{title}' can only ask whoever started the run in Personal. "
+                "Move the workflow to a team to ask other people."
+            )
+            continue
+        if mode == "people":
+            people = [p for p in ask.get("people") or [] if isinstance(p, str) and p]
+            if not people:
+                errors.append(f"Ask a Person step '{title}' asks specific people but names nobody")
+            else:
+                named[title] = people
+    if not named:
+        return errors
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+    try:
+        if conn is not None:
+            in_team = set(TeamsRepository(conn).ids_at_least(team_id, "viewer"))
+        else:
+            with db_readonly() as read_conn:
+                in_team = set(TeamsRepository(read_conn).ids_at_least(team_id, "viewer"))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not read team %s to check Ask a Person people", team_id, exc_info=True
+        )
+        return errors
+    for title, people in named.items():
+        outside = sorted({p for p in people if p not in in_team})
+        if outside:
+            errors.append(f"Ask a Person step '{title}' names people who are not in the team: {', '.join(outside)}")
     return errors
 
 

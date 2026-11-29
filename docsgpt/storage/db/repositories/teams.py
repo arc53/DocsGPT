@@ -319,6 +319,40 @@ class TeamsRepository:
         ).fetchall()
         return sorted({str(r[0]) for r in rows if r[0]})
 
+    def ids_at_least(self, team_id: str, minimum: str) -> list[str]:
+        """The team's owner and every member holding ``minimum`` or a stronger role (any grant source), sorted.
+
+        Args:
+            team_id: Team UUID.
+            minimum: ``viewer`` (everyone in the team), ``editor`` or ``admin``.
+
+        Returns:
+            The distinct person ids; empty for an unknown team.
+
+        Raises:
+            ValueError: ``minimum`` is not one of the three.
+        """
+        stored = {
+            "admin": ["team_admin"],
+            "editor": ["team_admin", "team_editor"],
+            "viewer": ["team_admin", "team_editor", "team_viewer", "team_member"],
+        }.get(minimum)
+        if stored is None:
+            raise ValueError(f"not an assignable team role: {minimum!r}")
+        rows = self._conn.execute(
+            text(
+                """
+                SELECT owner_id FROM teams WHERE id = CAST(:id AS uuid)
+                UNION
+                SELECT m.user_id FROM team_members m
+                WHERE m.team_id = CAST(:id AS uuid) AND m.role = ANY(:roles)
+                  AND EXISTS (SELECT 1 FROM teams t WHERE t.id = m.team_id)
+                """
+            ),
+            {"id": str(team_id), "roles": stored},
+        ).fetchall()
+        return sorted({str(r[0]) for r in rows if r[0]})
+
     def workspaces_for(self, user_id: str) -> list[dict]:
         """The teams a person is in (as owner or member), by name, for the workspace switcher.
 

@@ -64,6 +64,10 @@ def retain_node_refs(node_type: str, config: dict, retention: NodeRetention) -> 
     (``node.config.get("config", node.config)``); then flat leftovers of the ref keys, which the engine
     ignores but which would carry raw ids along, are dropped. Kept refs keep their order.
 
+    An Ask a Person step forgets the people it names (``ask.people``): they were people of the old
+    workspace. Its mode stays, so the builder shows an empty list to fill in, and until then the run asks
+    the new workspace's Admins (``docsgpt.person_requests.asked``).
+
     Args:
         node_type: The node's type.
         config: The node config (changed in place).
@@ -72,6 +76,12 @@ def retain_node_refs(node_type: str, config: dict, retention: NodeRetention) -> 
     Returns:
         ``config``.
     """
+    if node_type == "ask_person":
+        nested = config.get("config")
+        ask = (nested if isinstance(nested, dict) else config).get("ask")
+        if isinstance(ask, dict) and ask.get("people"):
+            ask["people"] = []
+        return config
     if node_type != "agent":
         return config
     nested = config.get("config")

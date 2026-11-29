@@ -1,0 +1,187 @@
+"""Saving a graph with an Ask a Person step: the structure rules, and who it may ask in which workspace."""
+
+from __future__ import annotations
+
+import copy
+import uuid
+from contextlib import contextmanager
+from unittest.mock import patch
+
+import pytest
+
+from docsgpt.api.user.workflows.routes import (
+    GRAPH_NODE_TYPES,
+    ask_person_scope_errors,
+    validate_workflow_structure,
+    workflow_graph_shape_errors,
+)
+from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+TEAM_ID = "6f1c2b8e-8a8f-4c55-9d8e-0c5a1f6f2a11"
+TEAM_OWNER = f"__team__{TEAM_ID}"
+
+
+def _config(**overrides) -> dict:
+    config = {
+        "message": "Refund {{ agent.amount }} to {{ agent.customer }}.",
+        "answers": [
+            {"label": "Approve", "sourceHandle": "approve"},
+            {"label": "Reject", "sourceHandle": "reject"},
+        ],
+        "fields": [
+            {"key": "refund_amount", "label": "Refund amount", "type": "number", "default": "{{ agent.amount }}",
+             "options": []},
+        ],
+        "ask": {"mode": "starter", "role": "admin", "people": []},
+        "wait": "3d",
+        "output_variable": "review",
+    }
+    config.update(overrides)
+    return config
+
+
+def _graph(config: dict | None = None, *, nested: bool = True, extra_edges=(), handles=("approve", "reject")):
+    data = {"config": config or _config()} if nested else dict(config or _config())
+    nodes = [
+        {"id": "start", "type": "start"},
+        {"id": "ask", "type": "ask_person", "title": "Approve refund", "data": data},
+        {"id": "yes", "type": "end"},
+        {"id": "no", "type": "end"},
+    ]
+    targets = {"approve": "yes", "reject": "no", "no_answer": "no"}
+    edges = [{"id": "e0", "source": "start", "target": "ask"}]
+    for handle in handles:
+        edges.append({"id": f"e-{handle}", "source": "ask", "target": targets.get(handle, "no"),
+                      "sourceHandle": handle})
+    edges.extend(extra_edges)
+    return nodes, edges
+
+
+def _errors(config=None, *, owner="alice", **kwargs) -> list:
+    nodes, edges = _graph(config, **kwargs)
+    return validate_workflow_structure(nodes, edges, user_id=owner)
+
+
+@pytest.mark.unit
+class TestStructure:
+    def test_the_node_type_is_known_to_the_store(self):
+        assert "ask_person" in GRAPH_NODE_TYPES
+        nodes, edges = _graph()
+        assert workflow_graph_shape_errors(nodes, edges) == []
+
+    def test_a_personal_starter_step_is_valid_nested_or_flat(self):
+        assert _errors() == []
+        assert _errors(nested=False) == []
+
+    def test_no_answer_may_be_connected(self):
+        assert _errors(handles=("approve", "reject", "no_answer")) == []
+
+    def test_one_to_four_answers(self):
+        assert any("1 to 4 answers" in e for e in _errors(_config(answers=[]), handles=()))
+        five = [{"label": f"A{i}", "sourceHandle": f"a{i}"} for i in range(5)]
+        assert any("1 to 4 answers" in e for e in _errors(_config(answers=five), handles=()))
+
+    def test_handles_are_unique_and_no_answer_is_reserved(self):
+        twice = [{"label": "A", "sourceHandle": "approve"}, {"label": "B", "sourceHandle": "approve"}]
+        assert any("duplicate answer 'approve'" in e for e in _errors(_config(answers=twice), handles=("approve",)))
+        reserved = [{"label": "Later", "sourceHandle": "no_answer"}]
+        assert any("reserved" in e for e in _errors(_config(answers=reserved), handles=("no_answer",)))
+        blank = [{"label": "A", "sourceHandle": " "}]
+        assert any("without a handle" in e for e in _errors(_config(answers=blank), handles=()))
+
+    def test_labels_are_not_empty(self):
+        answers = [{"label": " ", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}]
+        assert any("answer without a label" in e for e in _errors(_config(answers=answers)))
+
+    def test_a_message_is_required(self):
+        assert any("message" in e for e in _errors(_config(message="  ")))
+
+    def test_fields(self):
+        def field(**f):
+            return {"key": "note", "label": "Note", "type": "text", "default": "", "options": [], **f}
+
+        cases = {
+            "duplicate field 'note'": [field(), field()],
+            "field without a label": [field(label="")],
+            "field key 'my note'": [field(key="my note")],
+            "field key 'comment'": [field(key="comment")],
+            "needs options": [field(type="choice", options=[])],
+            "unknown type": [field(type="date")],
+        }
+        for expected, fields in cases.items():
+            errors = _errors(_config(fields=fields))
+            assert any(expected in e for e in errors), (expected, errors)
+        assert _errors(_config(fields=[field(type="choice", options=["Card", "Bank"])])) == []
+
+    def test_wait_and_mode_must_be_known(self):
+        assert any("wait" in e for e in _errors(_config(wait="2d")))
+        assert any("who is asked" in e for e in _errors(_config(ask={"mode": "group"})))
+        assert any("role" in e for e in _errors(_config(ask={"mode": "roles", "role": "viewer"}), owner=TEAM_OWNER))
+
+    def test_edges_only_on_declared_handles_once_each_and_every_answer_connected(self):
+        stray = {"id": "x", "source": "ask", "target": "no", "sourceHandle": "maybe"}
+        assert any("unknown answer 'maybe'" in e for e in _errors(extra_edges=[stray]))
+        bare = {"id": "x", "source": "ask", "target": "no"}
+        assert any("without an answer" in e for e in _errors(extra_edges=[bare]))
+        twice = {"id": "x", "source": "ask", "target": "yes", "sourceHandle": "approve"}
+        assert any("more than one connection from 'approve'" in e for e in _errors(extra_edges=[twice]))
+        assert any("answer 'reject' is not connected" in e for e in _errors(handles=("approve",)))
+
+    def test_every_way_out_reaches_an_end(self):
+        nodes, edges = _graph()
+        nodes.append({"id": "dead", "type": "agent", "data": {}})
+        edges = [e for e in edges if e.get("sourceHandle") != "reject"]
+        edges.append({"id": "e-r", "source": "ask", "target": "dead", "sourceHandle": "reject"})
+        errors = validate_workflow_structure(nodes, edges, user_id="alice")
+        assert any("'reject' of 'Approve refund' must eventually reach an end node" in e for e in errors)
+
+    def test_not_allowed_in_a_loop_body(self):
+        nodes, edges = _graph()
+        nodes.append({"id": "loop", "type": "loop", "data": {"items": "rows"}})
+        nodes[1]["data"]["parent_id"] = "loop"
+        errors = validate_workflow_structure(nodes, edges, user_id="alice")
+        assert any("cannot contain ask_person nodes" in e for e in errors)
+
+
+@pytest.mark.unit
+class TestScope:
+    def test_personal_asks_only_the_starter(self):
+        for ask in ({"mode": "roles", "role": "admin"}, {"mode": "people", "people": ["bob"]}):
+            errors = _errors(_config(ask=ask))
+            assert any("Personal" in e for e in errors), ask
+
+    def test_an_unknown_owner_skips_the_workspace_check(self):
+        nodes, edges = _graph(_config(ask={"mode": "roles", "role": "admin"}))
+        assert validate_workflow_structure(nodes, edges) == []
+
+    def test_a_team_may_ask_roles(self):
+        assert _errors(_config(ask={"mode": "roles", "role": "editor"}), owner=TEAM_OWNER) == []
+
+    def test_people_mode_names_someone(self):
+        errors = _errors(_config(ask={"mode": "people", "people": []}), owner=TEAM_OWNER)
+        assert any("names nobody" in e for e in errors)
+
+    def test_the_check_can_be_left_for_later(self):
+        nodes, edges = _graph(_config(ask={"mode": "roles", "role": "admin"}))
+        assert validate_workflow_structure(nodes, edges, user_id="alice", ask_scope=False) == []
+        assert ask_person_scope_errors(nodes, "alice")
+
+
+class TestPeopleAreMembers:
+    def test_named_people_must_be_in_the_team(self, pg_conn):
+        team = TeamsRepository(pg_conn).create(name="Refunds", slug=f"r-{uuid.uuid4().hex[:6]}", owner_id="olga")
+        TeamMembersRepository(pg_conn).add_member(team["id"], "lena", role="team_viewer")
+        owner = f"__team__{team['id']}"
+
+        @contextmanager
+        def _conn():
+            yield pg_conn
+
+        nodes, edges = _graph(_config(ask={"mode": "people", "people": ["lena", "olga"]}))
+        with patch("docsgpt.api.user.workflows.routes.db_readonly", _conn):
+            assert validate_workflow_structure(nodes, edges, user_id=owner) == []
+            bad_nodes = copy.deepcopy(nodes)
+            bad_nodes[1]["data"]["config"]["ask"]["people"] = ["lena", "stranger"]
+            errors = validate_workflow_structure(bad_nodes, edges, user_id=owner)
+        assert any("not in the team" in e for e in errors)

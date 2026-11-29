@@ -664,3 +664,44 @@ class TestWorkflowsInATeam:
                         json=self._body(source=_source(pg_conn, EDITOR)), args=(wf,))
         assert _status(refused) == 400
         assert _json(refused)["code"] == CODE_WORKSPACE_MISMATCH
+
+
+def _ask_admins_graph() -> dict:
+    ask = {
+        "message": "Refund?",
+        "answers": [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}],
+        "fields": [],
+        "ask": {"mode": "roles", "role": "admin", "people": []},
+        "wait": "1d",
+    }
+    return {
+        "nodes": [
+            {"id": "s", "type": "start", "position": {"x": 0, "y": 0}, "data": {}},
+            {"id": "ask", "type": "ask_person", "title": "Approve refund", "position": {"x": 0, "y": 0},
+             "data": {"config": ask}},
+            {"id": "e1", "type": "end", "position": {"x": 0, "y": 0}, "data": {}},
+            {"id": "e2", "type": "end", "position": {"x": 0, "y": 0}, "data": {}},
+        ],
+        "edges": [
+            {"id": "x1", "source": "s", "target": "ask"},
+            {"id": "x2", "source": "ask", "target": "e1", "sourceHandle": "approve"},
+            {"id": "x3", "source": "ask", "target": "e2", "sourceHandle": "reject"},
+        ],
+    }
+
+
+class TestAskPersonScopeOnCreate:
+    """Who an Ask a Person step may ask is checked against the workspace the agent lands in."""
+
+    def test_a_team_agent_may_ask_its_admins(self, app, pg_conn):
+        tid, _ = _team(pg_conn)
+        resp = _create(app, pg_conn, ADMIN, tid, agent_type="workflow", status="published",
+                       workflow_graph=_ask_admins_graph())
+        assert _status(resp) == 201, _json(resp)
+
+    def test_a_personal_agent_may_ask_only_whoever_started_the_run(self, app, pg_conn):
+        resp = _create(app, pg_conn, EDITOR, None, agent_type="workflow", status="published",
+                       workflow_graph=_ask_admins_graph())
+        assert _status(resp) == 400, _json(resp)
+        assert any("Personal" in e for e in _json(resp)["errors"])
+        assert AgentsRepository(pg_conn).list_for_user(EDITOR) == []

@@ -958,6 +958,11 @@ def _serialize_workflow(
             if cfg.get("model_id"):
                 cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]))
             _strip_shadowed_ref_keys(config)
+        elif n.get("node_type") == "ask_person":
+            # The people an Ask a Person step names are this workspace's users: their ids stay here.
+            ask = _effective_node_config(config).get("ask")
+            if isinstance(ask, dict) and ask.get("people"):
+                ask["people"] = []
         nodes_out.append(
             {
                 "id": n["node_id"],
