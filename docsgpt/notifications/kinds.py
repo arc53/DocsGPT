@@ -11,8 +11,9 @@ passes ``docs_gaps``, and a team's admins hear ``payer_left`` when removing
 or demoting a member pauses the schedules or outside access that member paid
 for, and a chat turn that paused for the user passes ``tool_approval`` (a
 tool call to approve) or ``question`` (the assistant's questions; see
-:mod:`docsgpt.notifications.paused_turn`); another caller may pass its own
-word. A known kind gets
+:mod:`docsgpt.notifications.paused_turn`), and the people a run asks get
+``request`` (``docsgpt.person_requests.notices``); another caller may pass
+its own word. A known kind gets
 a fixed heading: the web app shows its translated heading on the toast
 (``backgroundJobs.notify.title.<kind>``) and Web Push, which the server words
 in English, leads with :data:`KIND_HEADINGS`. An unknown kind reads as the
@@ -41,6 +42,7 @@ KIND_HEADINGS: Dict[str, str] = {
     "payer_left": "Paused until someone takes over",
     "tool_approval": "Tool approval needed",
     "question": "A question for you",
+    "request": "Waiting for you",
 }
 
 #: The push title when there is neither a known kind nor a title.

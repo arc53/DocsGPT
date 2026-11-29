@@ -1,0 +1,194 @@
+"""Telling people about a request: the ``request.*`` events and the "Waiting for you" notification.
+
+Events go to people, one by one, through ``publish_user_event``; never to a
+team's principal. Every ``request.*`` event carries the same payload
+(:func:`event_payload`), enough for a toast row, plus ``you_are_asked`` for
+the one it is sent to. Only the people asked get a notification
+(``notify_user``: nothing while they watch the chat, a toast in an open tab,
+else a push); a starter who is not asked gets the event only.
+
+``request.created`` is sent here. The answer side adds ``answered``,
+``expired`` and ``cancelled`` next to it with :func:`publish_request_event`.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Iterable, Optional
+
+from sqlalchemy import Connection, text
+
+from docsgpt.events.publisher import publish_user_event
+from docsgpt.notifications.notify import notify_user
+from docsgpt.storage.db.repositories.teams import TeamsRepository
+from docsgpt.storage.db.repositories.users import UsersRepository
+from docsgpt.storage.db.session import db_readonly
+from docsgpt.workspaces.principal import is_principal_id
+
+logger = logging.getLogger(__name__)
+
+REQUEST_CREATED = "request.created"
+REQUEST_ANSWERED = "request.answered"
+REQUEST_EXPIRED = "request.expired"
+REQUEST_CANCELLED = "request.cancelled"
+
+#: The ``notify_user`` kind of a request (push heading "Waiting for you").
+NOTIFY_KIND = "request"
+
+#: The name the Personal workspace goes by in a payload.
+PERSONAL_NAME = "Personal"
+
+
+def request_url(request: dict) -> str:
+    """Where Review goes: Activity, with the request's panel open (the app switches workspace)."""
+    return f"/activity?request={request['id']}"
+
+
+def workspace_ref(conn: Connection, request: dict) -> dict:
+    """``{id, name}`` of the request's workspace: the team, or ``{None, "Personal"}``."""
+    team_id = request.get("team_id")
+    if not team_id:
+        return {"id": None, "name": PERSONAL_NAME}
+    team = TeamsRepository(conn).get(str(team_id)) or {}
+    return {"id": str(team_id), "name": team.get("name") or ""}
+
+
+def source_ref(conn: Connection, request: dict) -> dict:
+    """``{kind, name, agent_id, workflow_id}``: what the request comes from.
+
+    ``kind`` is ``workflow`` for a step, ``agent`` for a tool call. The name is
+    the agent's when there is one (a workflow runs as an agent), else the
+    workflow's.
+    """
+    agent_id = request.get("agent_id")
+    row = conn.execute(
+        text(
+            """
+            SELECT (SELECT name FROM agents WHERE id = CAST(:agent AS uuid)) AS agent_name,
+                   w.id AS workflow_id, w.name AS workflow_name
+            FROM (SELECT 1) one
+            LEFT JOIN workflow_runs r ON r.id = CAST(:run AS uuid)
+            LEFT JOIN workflows w ON w.id = r.workflow_id
+            """
+        ),
+        {"agent": str(agent_id) if agent_id else None, "run": request.get("workflow_run_id")},
+    ).fetchone()
+    agent_name, workflow_id, workflow_name = (row or (None, None, None))
+    return {
+        "kind": "workflow" if request.get("kind") == "step" else "agent",
+        "name": agent_name or workflow_name or "",
+        "agent_id": str(agent_id) if agent_id else None,
+        "workflow_id": str(workflow_id) if workflow_id else None,
+    }
+
+
+def person_labels(conn: Connection, user_ids: Iterable[Optional[str]]) -> dict[str, str]:
+    """``{user_id: label}``: each person's email when on file, else their id."""
+    ids = [u for u in dict.fromkeys(user_ids) if u]
+    emails = UsersRepository(conn).emails_for(ids) if ids else {}
+    return {u: emails.get(u) or u for u in ids}
+
+
+def person_ref(user_id: Optional[str], labels: dict[str, str]) -> Optional[dict]:
+    """``{user_id, label}``, or None for nobody."""
+    if not user_id:
+        return None
+    return {"user_id": user_id, "label": labels.get(user_id) or user_id}
+
+
+def event_payload(conn: Connection, request: dict) -> dict:
+    """The payload every ``request.*`` event carries.
+
+    Args:
+        conn: Open connection, to read the names.
+        request: The ``person_requests`` row.
+
+    Returns:
+        ``{request_id, kind, title, status, deadline, created_at, closed_at, workspace {id, name},
+        source {kind, name, agent_id, workflow_id}, starter {user_id, label} | None, trigger,
+        answered_by {user_id, label} | None, answer {id, label} | None, url}``.
+    """
+    from docsgpt.person_requests.state import answer_label
+
+    labels = person_labels(conn, [request.get("starter_id"), request.get("answered_by")])
+    answer = request.get("answer")
+    return {
+        "request_id": str(request["id"]),
+        "kind": request.get("kind"),
+        "title": request.get("title"),
+        "status": request.get("status"),
+        "deadline": request.get("deadline"),
+        "created_at": request.get("created_at"),
+        "closed_at": request.get("closed_at"),
+        "workspace": workspace_ref(conn, request),
+        "source": source_ref(conn, request),
+        "starter": person_ref(request.get("starter_id"), labels),
+        "trigger": request.get("trigger"),
+        "answered_by": person_ref(request.get("answered_by"), labels),
+        "answer": {"id": answer, "label": answer_label(request, answer)} if answer else None,
+        "url": request_url(request),
+    }
+
+
+def recipients(request: dict) -> list[str]:
+    """Everyone a request's events go to: the people asked and the starter, never a team's principal."""
+    people = list(request.get("asked_user_ids") or []) + [request.get("starter_id")]
+    return [p for p in dict.fromkeys(people) if p and not is_principal_id(p)]
+
+
+def publish_request_event(event_type: str, request: dict, payload: dict) -> None:
+    """Send a ``request.*`` event to each recipient (:func:`recipients`); never raises.
+
+    The starter's copy also carries ``workflow_run_id`` and ``conversation_id``: run and chat ids go only to
+    the person who started them.
+
+    Args:
+        event_type: ``request.created``, ``request.answered``, ``request.expired`` or ``request.cancelled``.
+        request: The row.
+        payload: :func:`event_payload` of it.
+    """
+    asked = set(request.get("asked_user_ids") or [])
+    scope = {"kind": "person_request", "id": str(request["id"])}
+    for person in recipients(request):
+        body = {**payload, "you_are_asked": person in asked}
+        if person == request.get("starter_id"):
+            body["workflow_run_id"] = request.get("workflow_run_id")
+            body["conversation_id"] = request.get("conversation_id")
+        try:
+            publish_user_event(person, event_type, body, scope=scope)
+        except Exception:
+            logger.exception("publishing %s for request %s to %s failed", event_type, request.get("id"), person)
+
+
+def announce_created(request: dict, payload: Optional[dict] = None) -> None:
+    """Tell everyone about a new request: the event to each recipient, a notification to each person asked.
+
+    Call it after the request is committed. Never raises.
+
+    Args:
+        request: The new row.
+        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+    """
+    try:
+        if payload is None:
+            with db_readonly() as conn:
+                payload = event_payload(conn, request)
+    except Exception:
+        logger.exception("reading the notice for request %s failed", request.get("id"))
+        return
+    publish_request_event(REQUEST_CREATED, request, payload)
+    body = " · ".join(p for p in (payload["workspace"]["name"], payload["source"]["name"]) if p)
+    for person in request.get("asked_user_ids") or []:
+        if is_principal_id(person):
+            continue
+        # The starter's own chat shows the request as a card: nothing while they watch it, else Open goes
+        # there. Anyone else has no chat to open, only Activity.
+        conversation_id = request.get("conversation_id") if person == request.get("starter_id") else None
+        notify_user(
+            user_id=person,
+            conversation_id=str(conversation_id) if conversation_id else None,
+            kind=NOTIFY_KIND,
+            title=request.get("title") or "",
+            body=body,
+            url=f"/c/{conversation_id}" if conversation_id else request_url(request),
+        )
