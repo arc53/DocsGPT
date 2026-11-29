@@ -7,9 +7,9 @@ import { Alert, AlertDescription } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { IconButton } from '../components/ui/icon-button';
-import ConfirmationModal from '../modals/ConfirmationModal';
 import type { ActiveState } from '../models/misc';
 import { askedLabel } from '../agents/workflow/askPersonConfig';
+import CancelRequestConfirm from '../personRequests/CancelRequestConfirm';
 import { RequestFields, useAnswerForm } from '../personRequests/answerForm';
 import type {
   ChatRequestView,
@@ -275,11 +275,10 @@ function ChatRequestCard({
     if (result.code === 'comment_too_long') setDetailsOpen(true);
   };
 
-  const cancel = async () => {
+  // Closed meanwhile (answered, expired): the record says what happened.
+  const cancel = () => {
     setRefusal(null);
-    const result = await chat.cancel();
-    // Closed meanwhile (answered, expired): the record says what happened.
-    if (result && !SAID_BY_STATE.has(result.code)) throw result;
+    return chat.cancel();
   };
 
   const refusalAlert = refusalText && (
@@ -428,23 +427,11 @@ function ChatRequestCard({
           {refusalAlert}
         </div>
       </ToolCallCard>
-      <ConfirmationModal
-        message={t('conversation.personRequest.cancelConfirm', {
-          ...NO_ESCAPE,
-          title: view.title,
-        })}
-        description={t('conversation.personRequest.cancelConsequence')}
+      <CancelRequestConfirm
+        title={view.title}
         modalState={confirmCancel}
         setModalState={setConfirmCancel}
-        submitLabel={t('personRequests.cancel')}
-        cancelLabel={t('conversation.personRequest.keepWaiting')}
-        variant="destructive"
-        handleSubmit={cancel}
-        error={(reason) =>
-          t(
-            `personRequests.errors.${(reason as RequestRefusal | undefined)?.code ?? 'internal_error'}`,
-          )
-        }
+        onConfirm={cancel}
       />
     </>
   );

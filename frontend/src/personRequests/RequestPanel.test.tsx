@@ -395,6 +395,17 @@ describe('RequestPanel', () => {
     expect(text()).not.toContain('Comment (optional)');
     expect(buttons().map((b) => b.textContent)).toEqual(['Cancel request']);
     await act(async () => button('Cancel request').click());
+    // The same confirmation as the chat card's.
+    const dialog = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+    ).find((d) => d.textContent?.includes('Keep waiting'))!;
+    expect(dialog.textContent).toContain('Cancel "Approve refund over €500"?');
+    expect(service.cancel).not.toHaveBeenCalled();
+    await act(async () =>
+      Array.from(dialog.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Cancel request')!
+        .click(),
+    );
     expect(service.cancel).toHaveBeenCalledWith('r1', TOKEN);
     expect(text()).toContain('This request was cancelled.');
     expect(onSettled).toHaveBeenCalled();

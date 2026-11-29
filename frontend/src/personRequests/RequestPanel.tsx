@@ -19,10 +19,12 @@ import {
   SidePanel,
 } from '@/components/ui/side-panel';
 
+import type { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { formatDeadline, intlLocale } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
 import { RequestFields, useAnswerForm } from './answerForm';
+import CancelRequestConfirm from './CancelRequestConfirm';
 import {
   NO_ESCAPE,
   requestStarterLine,
@@ -97,6 +99,7 @@ function RequestPanelContent({
   // Answered in this panel: the success state, even with no token to read
   // the reader's id from.
   const [answeredHere, setAnsweredHere] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState<ActiveState>('INACTIVE');
 
   if (!request) {
     return (
@@ -177,11 +180,12 @@ function RequestPanelContent({
       onSettled?.(null);
   };
 
+  // Asked first, as in the chat; a refusal stays in the confirmation.
   const sendCancel = async () => {
     setRefusal(null);
     const result = await cancel();
-    if (result) setRefusal(result);
     if (!result || SAID_BY_STATE.has(result.code)) onSettled?.(null);
+    return result;
   };
 
   /** What happened to it, as the Alert at the top says. */
@@ -418,12 +422,18 @@ function RequestPanelContent({
             size="lg"
             shape="pill"
             loading={pending === 'cancel'}
-            onClick={() => void sendCancel()}
+            onClick={() => setConfirmCancel('ACTIVE')}
           >
             {t('personRequests.cancel')}
           </Button>
         </PanelFooter>
       )}
+      <CancelRequestConfirm
+        title={request.title}
+        modalState={confirmCancel}
+        setModalState={setConfirmCancel}
+        onConfirm={sendCancel}
+      />
     </>
   );
 }
