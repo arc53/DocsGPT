@@ -881,6 +881,8 @@ def _resume_paused_turn(agent: Any, tool_executor: Any, tool_resume: Dict[str, A
         importer(state["responses_state"])
     tool_executor.tool_deciders = dict(tool_resume.get("deciders") or {})
     tool_executor.denial_texts = dict(tool_resume.get("denials") or {})
+    # The run's workspace, which each decision's audit event is recorded in (``record_tool_decision``).
+    tool_executor.workspace_team_id = state.get("team_id") or getattr(tool_executor, "workspace_team_id", None)
     return agent.gen_continuation(
         list(state.get("messages") or []),
         tools_dict,

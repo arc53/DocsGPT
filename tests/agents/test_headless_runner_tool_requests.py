@@ -29,12 +29,12 @@ PAUSED_TURN = [
 
 
 def _run(pg_conn, monkeypatch, *, config=None, agent_type="classic", endpoint="schedule", events=None,
-         pause_view=None, **extra):
+         pause_view=None, owner="owner-1", **extra):
     from docsgpt.agents import headless_runner as hr
     from docsgpt.storage.db.repositories.agents import AgentsRepository
 
     row = AgentsRepository(pg_conn).create(
-        user_id="owner-1", name="Vendor desk", status="published", tools=[], default_model_id="m",
+        user_id=owner, name="Vendor desk", status="published", tools=[], default_model_id="m",
         agent_type=agent_type, config=ASK if config is None else config,
     )
 
@@ -157,6 +157,44 @@ class TestTheRestOfARun:
         assert built["outcome"]["answer"] == "Sent."
         # A later gated call of the rest asks again, as the run did.
         assert built["tool_executor"].asks_for_approval is True
+
+
+    def test_a_team_agents_decision_is_audited_in_its_team(self, pg_conn, monkeypatch):
+        import uuid
+        from datetime import datetime, timezone
+
+        from sqlalchemy import text
+
+        from docsgpt.agents.tool_decisions import APPROVED, ToolDecider, record_tool_decision
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+        from docsgpt.workspaces.principal import principal_id
+
+        team_id = str(TeamsRepository(pg_conn).create("Ops", f"ops-{uuid.uuid4().hex[:6]}", "adam")["id"])
+        state = {
+            "trigger": "schedule",
+            "team_id": team_id,
+            "messages": [],
+            "tools_dict": {"t1": {"name": "gmail"}},
+            "pending_tool_calls": [PENDING],
+            "caller": {},
+        }
+        decider = ToolDecider.for_resume(by_api_key=False, user_id="adam", at=datetime.now(timezone.utc))
+        resume = {"state": state, "actions": [{"call_id": "call-1", "decision": "approved"}],
+                  "deciders": {"call-1": decider}, "denials": {}}
+
+        @contextmanager
+        def _use_pg_conn():
+            yield pg_conn
+
+        monkeypatch.setattr("docsgpt.agents.tool_decisions.db_session", _use_pg_conn)
+        built = _run(pg_conn, monkeypatch, tool_resume=resume, owner=principal_id(team_id))
+        # What the resumed turn records for its approved call (``BaseAgent`` calls this once it ran).
+        record_tool_decision(built["tool_executor"], PENDING, APPROVED)
+
+        metadata = pg_conn.execute(
+            text("SELECT metadata FROM auth_events WHERE event = 'tool_call.approved'")
+        ).scalar()
+        assert metadata["team_id"] == team_id
 
 
 @pytest.mark.unit
