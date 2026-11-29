@@ -73,6 +73,7 @@ from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from docsgpt.agents.unattended_approvals import forget_named_people
 from docsgpt.agents.unattended_approvals import scope_errors as unattended_scope_errors
 from docsgpt.api.user.workflows.routes import (
     ask_person_scope_errors,
@@ -2973,6 +2974,12 @@ class AdoptAgent(Resource):
                 for col in ("json_schema", "models", "shared_metadata", "config", "starters"):
                     if template.get(col) is not None:
                         create_kwargs[col] = template[col]
+                # The people a template names to approve tool calls are its own workspace's; in Personal the
+                # adopter is asked.
+                if create_kwargs.get("config") is not None:
+                    create_kwargs["config"] = forget_named_people(
+                        create_kwargs["config"], personal=workspace.is_personal
+                    )
                 # The copy runs on its owner's models: a custom model the save
                 # rule refuses (a person's on a team's copy, a team's on a
                 # personal or other team's copy) would fail every run, so it is dropped.

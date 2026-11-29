@@ -17,11 +17,10 @@ from typing import Any, Callable, Optional
 from sqlalchemy import Connection
 
 from docsgpt.agents.default_tools import is_synthesized_tool_id
-from docsgpt.api.user.folder_knowledge import owned_source_folders
-from docsgpt.api.user.team_sharing import can_access
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+from docsgpt.workspaces.principal import team_of_principal
 
 #: The node keys that hold refs. With settings nested under ``config``, flat copies of these are dropped.
 REF_KEYS = ("tools", "sources", "folders", "model_id")
@@ -44,6 +43,8 @@ class NodeRetention:
         keep_model: Whether a model id (after ``resolve``) stays; a dropped one becomes None.
         resolve: Maps a ref before it is checked, as ``resolve(kind, value)`` with ``kind`` ``tool``,
             ``source`` or ``model``: an old id to the item's uuid, or a model to its swap. Keeps it by default.
+        personal: The new owner is a person (Personal), where an Ask a Person step can only ask whoever
+            started the run.
     """
 
     keep_tool: Callable[[str], bool]
@@ -51,6 +52,7 @@ class NodeRetention:
     keep_folders: Callable[[list], list]
     keep_model: Callable[[str], bool]
     resolve: Callable[[str, Any], Any] = _as_is
+    personal: bool = False
 
 
 def _listed(value: Any) -> list:
@@ -65,8 +67,9 @@ def retain_node_refs(node_type: str, config: dict, retention: NodeRetention) -> 
     ignores but which would carry raw ids along, are dropped. Kept refs keep their order.
 
     An Ask a Person step forgets the people it names (``ask.people``): they were people of the old
-    workspace. Its mode stays, so the builder shows an empty list to fill in, and until then the run asks
-    the new workspace's Admins (``docsgpt.person_requests.asked``).
+    workspace. In a team its mode stays, so the builder shows an empty list to fill in, and until then the
+    run asks the new workspace's Admins (``docsgpt.person_requests.asked``). In Personal (``retention.personal``)
+    it asks whoever started the run: roles and people are refused there, and the builder can't change them.
 
     Args:
         node_type: The node's type.
@@ -81,6 +84,8 @@ def retain_node_refs(node_type: str, config: dict, retention: NodeRetention) -> 
         ask = (nested if isinstance(nested, dict) else config).get("ask")
         if isinstance(ask, dict) and ask.get("people"):
             ask["people"] = []
+        if isinstance(ask, dict) and retention.personal and ask.get("mode") in ("roles", "people"):
+            ask["mode"] = "starter"
         return config
     if node_type != "agent":
         return config
@@ -150,6 +155,10 @@ def adoption_retention(conn: Connection, user: Optional[str]) -> NodeRetention:
     Returns:
         The policy.
     """
+    # Imported here: the API package imports this module while it loads.
+    from docsgpt.api.user.folder_knowledge import owned_source_folders
+    from docsgpt.api.user.team_sharing import can_access
+
     def keep_model(model_id: str) -> bool:
         return not looks_like_uuid(model_id) or UserCustomModelsRepository(conn).get(model_id, user) is not None
 
@@ -158,6 +167,7 @@ def adoption_retention(conn: Connection, user: Optional[str]) -> NodeRetention:
         keep_source=lambda source_id: can_access(conn, "source", source_id, user),
         keep_folders=lambda folders: owned_source_folders(conn, folders, user),
         keep_model=keep_model,
+        personal=team_of_principal(str(user or "")) is None,
     )
 
 

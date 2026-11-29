@@ -81,6 +81,16 @@ class TestForgetNamedPeople:
         assert out["unattended_approvals"] == {"mode": "ask", "ask": {"mode": "people", "people": []}, "wait": "7d"}
         assert config["unattended_approvals"]["ask"]["people"] == ["lena"]
 
+    def test_in_personal_the_setting_asks_the_owner(self):
+        for ask in ({"mode": "people", "people": ["lena"]}, {"mode": "roles", "role": "admin"}):
+            config = {"unattended_approvals": {"mode": "ask", "ask": dict(ask), "wait": "7d"}}
+            out = forget_named_people(config, personal=True)
+            assert out["unattended_approvals"]["ask"]["mode"] == "starter"
+            assert out["unattended_approvals"]["ask"].get("people", []) == []
+            assert scope_errors(out, "lena") == []
+        starter = {"unattended_approvals": {"mode": "ask", "ask": {"mode": "starter"}, "wait": "7d"}}
+        assert forget_named_people(starter, personal=True) is starter
+
     def test_a_config_without_the_setting_is_returned_as_is(self):
         assert forget_named_people({"api_write_allowlist": []}) == {"api_write_allowlist": []}
         assert forget_named_people(None) is None

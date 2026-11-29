@@ -1566,7 +1566,7 @@ class _Executor:
                 fields["knowledge_folder_ids"] = folders
             fields.update(self._agent_models(row))
             # The people it names to approve unattended tool calls are users of the workspace it leaves.
-            config = forget_named_people(row.get("config"))
+            config = forget_named_people(row.get("config"), personal=team_of_principal(self.new) is None)
             if config is not row.get("config"):
                 fields["config"] = config
             if fields:
@@ -1683,6 +1683,7 @@ class _Executor:
             keep_folders=adopted.keep_folders,
             keep_model=adopted.keep_model,
             resolve=resolve,
+            personal=adopted.personal,
         )
 
     def _refile(self, in_moving_folder: set) -> None:

@@ -106,27 +106,36 @@ def tool_requests_full(agent_id: Optional[str]) -> bool:
     return waiting >= OPEN_TOOL_REQUESTS_CAP
 
 
-def forget_named_people(config: Any) -> Any:
+def forget_named_people(config: Any, *, personal: bool = False) -> Any:
     """``config`` without the people the setting names: they are this workspace's users.
 
     Used when the agent leaves its workspace (export, a move to another
-    workspace), as an Ask a Person step forgets its ``ask.people``. The mode
-    is kept; until someone names people again the run asks the team's Admins.
+    workspace, a template adopted), as an Ask a Person step forgets its
+    ``ask.people``. In a team the mode is kept; until someone names people
+    again the run asks the team's Admins. In Personal (``personal``) it asks
+    the owner (``starter``): roles and people are refused there.
 
     Args:
         config: A stored ``agents.config`` (or None).
+        personal: The agent lands in Personal.
 
     Returns:
-        A copy with ``ask.people`` emptied, or ``config`` itself when it names nobody.
+        A copy with ``ask.people`` emptied (and the mode ``starter`` in Personal), or ``config`` itself when
+        nothing changes.
     """
     if not isinstance(config, dict):
         return config
     setting = config.get(SETTING_KEY)
     ask = setting.get("ask") if isinstance(setting, dict) else None
-    if not isinstance(ask, dict) or not ask.get("people"):
+    if not isinstance(ask, dict):
+        return config
+    to_starter = personal and ask.get("mode") in ("roles", "people")
+    if not ask.get("people") and not to_starter:
         return config
     out = copy.deepcopy(config)
     out[SETTING_KEY]["ask"]["people"] = []
+    if to_starter:
+        out[SETTING_KEY]["ask"]["mode"] = "starter"
     return out
 
 
