@@ -791,6 +791,9 @@ def _run_agent_headless(
     elif pause_failed:
         error_type = "tool_not_allowed"
         error = pause_failed[:500]
+    elif waiting is not None:
+        # Stopped to wait for an answer: not over, so neither failed nor unable to do its task yet.
+        error_type = None
     # A refused tool is the exact cause of a run that then says it couldn't
     # do its task, so the refusal, which names the tool, is what's recorded.
     elif denied and (not answer_full.strip() or cannot_complete):
@@ -804,7 +807,7 @@ def _run_agent_headless(
         error = stream_error
     else:
         error_type = None
-    if error_type:
+    if error_type or waiting is not None:
         cannot_complete = None
     if stream_error:
         logger.warning(

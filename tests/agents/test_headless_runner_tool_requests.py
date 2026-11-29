@@ -157,3 +157,22 @@ class TestTheRestOfARun:
         assert built["outcome"]["answer"] == "Sent."
         # A later gated call of the rest asks again, as the run did.
         assert built["tool_executor"].asks_for_approval is True
+
+
+@pytest.mark.unit
+def test_a_waiting_run_is_not_failed_by_what_it_said_so_far(pg_conn, monkeypatch):
+    turn = [
+        {"answer": "CANNOT_COMPLETE: I can't send it without approval."},
+        {"type": "tool_call", "data": {**PENDING, "status": "awaiting_approval"}},
+        {"type": "tool_calls_pending", "data": {"pending_tool_calls": [PENDING]}},
+        {"tool_calls": []},
+    ]
+
+    def refused(*_a, **_k):
+        return "I can't send it."
+
+    monkeypatch.setattr("docsgpt.agents.headless_runner.cannot_complete_reason", refused)
+    built = _run(pg_conn, monkeypatch, events=turn, pause_view=VIEW, run_kind="schedule")
+    outcome = built["outcome"]
+    assert outcome["waiting"] == VIEW
+    assert outcome["error_type"] is None and outcome["cannot_complete"] is None
