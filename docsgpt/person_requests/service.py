@@ -455,6 +455,31 @@ def cancel_request(request_id: str, user_id: str, *, now: Optional[datetime] = N
     return Outcome(None, detail)
 
 
+def cancel_by_system(request_id: str, *, now: Optional[datetime] = None) -> Optional[dict]:
+    """Cancel an open request because what waits on it was ended another way; tell everyone asked.
+
+    For a caller that has already ended the run (or dropped the pause) itself:
+    the cancel commits with its ``request.cancelled`` audit event (actor
+    ``system``), then everyone asked and the starter get ``request.cancelled``.
+    Nothing is enqueued to resume.
+
+    Args:
+        request_id: The request.
+        now: The time (tests); now otherwise.
+
+    Returns:
+        The cancelled row, or None when it was no longer open.
+    """
+    with db_session() as conn:
+        settled = PersonRequestsRepository(conn).cancel(str(request_id), None, now=now)
+        if settled is None:
+            return None
+        payload = event_payload(conn, settled)
+        _audit(conn, REQUEST_CANCELLED, settled, actor=SYSTEM_ACTOR, source=payload["source"])
+    announce_cancelled(settled, payload)
+    return settled
+
+
 def reenqueue_missed_resumes(*, now: Optional[datetime] = None, limit: int = RECONCILE_BATCH) -> list[dict]:
     """Enqueue again the resume of runs still waiting behind a request settled a while ago.
 

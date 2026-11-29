@@ -747,6 +747,17 @@ def finish_scheduled_run(
             f"used {used_tokens} tokens exceeds budget "
             f"{schedule['token_budget']}"
         )
+        waiting = outcome.get("waiting")
+        if isinstance(waiting, dict) and waiting.get("id"):
+            # Over its budget, the run may not go on waiting: it ends here, its request is cancelled (those asked
+            # are told) and the failure below is its one record. Left waiting, an answer would resume it to spend
+            # more and record it a second time.
+            try:
+                from docsgpt.person_requests.resume import stop_waiting
+
+                stop_waiting(str(waiting["id"]), "budget_exceeded", error_text)
+            except Exception:
+                logger.exception("scheduler: ending the waiting run over its budget failed run=%s", run_id)
 
     # A workflow that stopped at an Ask a Person step waits for an answer; the
     # run is not over and not failed. It goes on in ``resume_workflow_run``.

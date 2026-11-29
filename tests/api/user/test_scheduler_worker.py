@@ -1663,3 +1663,24 @@ class TestWaitingForAPerson:
         assert row["status"] == "failed"
         assert row["error_type"] == "payer_out_of_allowance"
         assert sched["consecutive_failure_count"] == 0, "a payer's stop is not a failure"
+
+    def test_a_run_over_its_budget_does_not_go_on_waiting_and_counts_once(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 10 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)), patch(
+            "docsgpt.person_requests.resume.stop_waiting"
+        ) as stop:
+            result = execute_scheduled_run_body(str(run["id"]), "celery-w")
+        stop.assert_called_once()
+        assert stop.call_args.args[0] == self._WAITING["waiting"]["id"]
+        assert stop.call_args.args[1] == "budget_exceeded"
+        assert result["status"] == "failed" and result["error_type"] == "budget_exceeded"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["status"] == "failed" and row["error_type"] == "budget_exceeded"
+        assert sched["consecutive_failure_count"] == 1
+

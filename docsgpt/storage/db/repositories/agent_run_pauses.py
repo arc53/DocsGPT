@@ -117,6 +117,19 @@ class AgentRunPausesRepository:
         )
         return result.rowcount > 0
 
+    def drop_waiting(self, pause_id: str, call_id: str) -> bool:
+        """Delete a pause still waiting on ``call_id`` (its run may not go on); False when a resume took it."""
+        if not looks_like_uuid(str(pause_id or "")):
+            return False
+        result = self._conn.execute(
+            text(
+                "DELETE FROM agent_run_pauses WHERE id = CAST(:id AS uuid) AND status = 'waiting' "
+                "AND current_call_id = :call"
+            ),
+            {"id": str(pause_id), "call": str(call_id)},
+        )
+        return result.rowcount > 0
+
     def release(self, pause_id: str) -> bool:
         """Delete a pause this resume claimed, if it still holds it: False when the sweep took it meanwhile.
 

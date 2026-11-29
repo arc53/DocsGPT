@@ -37,6 +37,7 @@ _ROUTED = (
     "docsgpt.person_requests.notices.db_readonly",
     "docsgpt.person_requests.chat.db_readonly",
     "docsgpt.person_requests.resume.db_readonly",
+    "docsgpt.person_requests.resume.db_session",
     "docsgpt.agents.workflow_agent.db_readonly",
 )
 
@@ -370,6 +371,20 @@ class TestTheAnswer:
         assert sent["results"] == [{"resumed": False, "ended": "resume_failed"}]
         assert _pauses(pg_conn) == []
 
+
+
+class TestStopWaiting:
+    def test_a_paused_run_over_its_budget_is_dropped_and_its_request_cancelled(self, pg_conn):
+        from docsgpt.person_requests import resume
+
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        with routed(pg_conn) as sent:
+            assert resume.stop_waiting(str(request["id"]), "budget_exceeded", "over") is True
+        assert _pauses(pg_conn) == []
+        assert _open_tool_requests(pg_conn) == []
+        assert sent["enqueued"] == []
 
 
 class TestHousekeeping:

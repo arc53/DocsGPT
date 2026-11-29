@@ -649,6 +649,31 @@ class TestTimeLimits:
         assert finish.call_args.kwargs["error_type"] == "timeout"
 
 
+class TestStopWaiting:
+    """A run that may not go on waiting (over its budget) is ended and its request cancelled, people told."""
+
+    def test_a_waiting_run_ends_with_the_reason_and_its_request_is_cancelled(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        sent: dict = {}
+        with routed(pg_conn, sent), patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async") as enqueue:
+            assert resume.stop_waiting(str(request["id"]), "budget_exceeded", "used 20 tokens") is True
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed" and row["checkpoint"] is None
+        assert row["result"]["failed_reason"] == "budget_exceeded"
+        assert row["result"]["error"] == "used 20 tokens"
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "cancelled"
+        assert any(kind == "request.cancelled" for _user, kind, _payload in sent["events"])
+        enqueue.assert_not_called()
+        assert headless.calls == []
+
+    def test_a_request_already_settled_is_left_to_its_resume(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        with routed(pg_conn):
+            assert resume.stop_waiting(str(request["id"]), "budget_exceeded", "over") is False
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+
+
 class TestTask:
     def test_the_task_calls_the_resume(self):
         from docsgpt.api.user.tasks import resume_workflow_run

@@ -716,6 +716,60 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
     return PAYER_OUT_OF_ALLOWANCE if pause.reason == OUT else PAYER_LEFT
 
 
+def stop_waiting(request_id: str, reason: str, sentence: str) -> bool:
+    """End what waits on an open request without going on, then cancel the request and tell those asked.
+
+    For a run that may not wait any longer (a scheduled run over its token
+    budget): a ``step`` request's run is claimed and ended ``failed`` with
+    ``reason``; a ``tool`` request's pause is dropped. The caller records the
+    run's end on its trigger (once); nothing here does, and no resume is
+    enqueued.
+
+    Args:
+        request_id: The open request the run waits on.
+        reason: The run's ``failed_reason`` (``budget_exceeded``).
+        sentence: Its ``error``.
+
+    Returns:
+        True when the run was ended and the request cancelled; False when the request was no longer open or a
+        resume already took the run (that resume carries it on).
+    """
+    from docsgpt.agents.workflow_agent import settle_ask_step
+    from docsgpt.person_requests.service import cancel_by_system
+    from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+
+    with db_readonly() as conn:
+        request = PersonRequestsRepository(conn).get(str(request_id))
+    if request is None or request.get("status") != "open":
+        return False
+    with db_session() as conn:
+        if request.get("kind") == "step":
+            repo = WorkflowRunsRepository(conn)
+            claimed = repo.claim_resume(str(request["workflow_run_id"]), str(request["id"]))
+            if claimed is None:
+                return False
+            checkpoint = claimed.get("checkpoint") or {}
+            steps, _index = settle_ask_step(
+                claimed.get("steps") or [], checkpoint.get("node_id"), status="failed", error=sentence
+            )
+            repo.finalize(
+                str(claimed["id"]),
+                str(claimed["user_id"]),
+                "failed",
+                result={**(checkpoint.get("state") or {}), "error": sentence, "failed_reason": reason},
+                steps=steps,
+                ended_at=datetime.now(timezone.utc),
+            )
+        else:
+            details = request.get("details") or {}
+            if not AgentRunPausesRepository(conn).drop_waiting(
+                str(details.get("pause_id") or ""), str(details.get("call_id") or "")
+            ):
+                return False
+    cancel_by_system(str(request["id"]))
+    return True
+
+
 def end_runs_without_request(*, now: Optional[datetime] = None, limit: int = ORPHAN_RUN_BATCH) -> list[str]:
     """End the runs saved ``waiting`` whose request was never made; the minute sweep calls it.
 
