@@ -354,6 +354,24 @@ def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
             orphaned_before=moment - timedelta(seconds=ORPHAN_PAUSE_SECONDS),
         )
     for pause in gone:
+        state = pause.get("state") or {}
         logger.warning("pause %s (%s) was left behind; its run ends here", pause.get("id"), pause.get("status"))
-        _end(pause.get("state") or {}, RESUME_FAILED)
+        if _paused_again(state):
+            # The rest ran and stopped at a later call (a newer pause) before the worker died: it still waits.
+            continue
+        _end(state, RESUME_FAILED)
     return gone
+
+
+def _paused_again(state: dict) -> bool:
+    """Whether another pause carries the same scheduled run on (its rest stopped again at a later call)."""
+    run_id = state.get("schedule_run_id")
+    if not run_id:
+        return False
+    from sqlalchemy import text
+
+    with db_readonly() as conn:
+        row = conn.execute(
+            text("SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_run_id' = :run LIMIT 1"), {"run": str(run_id)}
+        ).fetchone()
+    return row is not None

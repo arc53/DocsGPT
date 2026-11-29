@@ -354,6 +354,23 @@ class TestHousekeeping:
         assert _pauses(pg_conn) == []
         assert str(request["id"])
 
+    def test_a_dead_resume_ends_its_scheduled_row_unless_the_run_paused_again(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        run_id, other_run = str(uuid.uuid4()), str(uuid.uuid4())
+        _pause(pg_conn, agent, request_id=run_id)
+        _pause(pg_conn, agent, request_id=other_run)
+        stuck = list(_pauses(pg_conn))
+        # A newer pause of the first run, waiting on its own request: its rest stopped again at a later call.
+        _pause(pg_conn, agent, request_id=run_id)
+        with routed(pg_conn), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            for pause in stuck:
+                AgentRunPausesRepository(pg_conn).claim(str(pause["id"]), "call-1")
+            gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2))
+        assert sorted(str(g["id"]) for g in gone) == sorted(str(p["id"]) for p in stuck)
+        assert [c.args[0] for c in finish.call_args_list] == [other_run]
+        assert finish.call_args.kwargs["error_type"] == "agent_error"
+        assert len(_pauses(pg_conn)) == 1
+
     def test_a_missed_resume_is_enqueued_again(self, pg_conn):
         agent = _agent(pg_conn, OWNER)
         _pause(pg_conn, agent)
