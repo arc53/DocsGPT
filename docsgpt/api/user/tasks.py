@@ -800,7 +800,7 @@ def reap_stale_workflow_runs(self):
     autoretry_for=(),
     max_retries=0,
 )
-def resume_workflow_run(self, run_id: str, request_id: str):
+def resume_workflow_run(self, run_id: str, request_id: str, attempt: int = 0):
     """Carry a ``waiting`` workflow run on once the request it waits on is settled.
 
     The one seam between the answer side, which enqueues it after an answer,
@@ -813,19 +813,15 @@ def resume_workflow_run(self, run_id: str, request_id: str):
     Args:
         run_id: The waiting run.
         request_id: The settled ``person_requests`` row it waited on.
+        attempt: Times the resume put itself off while the chat turn that
+            showed the request was still saving (it re-enqueues itself).
 
     Returns:
-        dict: What the resume did.
+        dict: What the resume did (``person_requests.resume.resume_run``).
     """
-    # The engine side provides ``resume_run``; until it is built, the task only logs.
-    try:
-        from docsgpt.person_requests.resume import resume_run
-    except ImportError:
-        logging.getLogger(__name__).warning(
-            "resume_workflow_run: no resume yet for run %s (request %s)", run_id, request_id
-        )
-        return {"resumed": False, "reason": "not_built"}
-    return resume_run(run_id, request_id)
+    from docsgpt.person_requests.resume import resume_run
+
+    return resume_run(run_id, request_id, attempt=attempt)
 
 
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)

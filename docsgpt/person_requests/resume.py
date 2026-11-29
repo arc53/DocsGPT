@@ -1,0 +1,655 @@
+"""Carrying a waiting run on once its request is settled: the engine side of ``resume_workflow_run``.
+
+:func:`resume_run` is the body of the Celery task the answer side enqueues
+after an answer, a cancel or an expiry commits. In order:
+
+1. **Check.** The request is a settled step request of this run, and the run
+   waits on exactly it (``checkpoint.node_id`` / ``request_id``). Anything
+   else is a stale or duplicate task and does nothing.
+2. **Claim.** ``WorkflowRunsRepository.claim_resume`` moves the run from
+   ``waiting`` to ``running`` in one conditional update: a request answered
+   twice over (a double enqueue, a redelivered task) resumes the run once.
+   A chat turn still streaming the pause defers the task a few seconds first,
+   so its own finalize can't overwrite the record written here.
+3. **Decide.** ``answered`` follows the answer's handle; ``expired`` follows
+   ``no_answer`` when it is connected and ends the run ``request_expired``
+   when not; ``cancelled`` ends it ``request_cancelled``. A payer who left or
+   is out of allowance ends it too (``payer_left`` / ``payer_out_of_allowance``),
+   keeping the answer, and the starter is told.
+4. **Walk on.** ``run_agent_headless`` rebuilds the workflow agent from the
+   checkpoint (its graph, caller rules, payer, run kind and workspace: billing
+   as the run started) and the engine walks on from the step. A later Ask a
+   Person step stops the run again (the resume is re-entrant).
+5. **Deliver.** A run started from a chat answers there as a new assistant
+   message (``LiveTurn``, then ``notify_user``), and the message that showed
+   the request keeps a record of the answer. A scheduled run finishes its
+   ``schedule_runs`` row as its trigger does. Webhook and outside-access runs
+   end on the run row only: nothing calls the caller back.
+
+Crash safety: the task is ``acks_late`` with no retries, and the claim makes
+it at-most-once. A worker that dies after the claim leaves the run
+``running`` with its checkpoint (``resumed_at`` stamped): a redelivered task
+loses the claim and does nothing, and the hourly stale sweep fails the run
+(``stale_reaper``) an hour after the resume began. The request stays settled;
+nothing runs twice.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from sqlalchemy import text
+
+from docsgpt.agents.workflows.schemas import NO_ANSWER_HANDLE
+from docsgpt.notifications.notify import notify_user
+from docsgpt.person_requests.chat import settled_record
+from docsgpt.person_requests.notices import person_labels, request_url
+from docsgpt.person_requests.state import answer_label, answer_output, no_answer_output
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.workspaces.principal import is_principal_id
+
+logger = logging.getLogger(__name__)
+
+#: Why a run ended at its Ask a Person step without going on (``result.failed_reason``).
+REQUEST_EXPIRED = "request_expired"
+REQUEST_CANCELLED = "request_cancelled"
+PAYER_LEFT = "payer_left"
+PAYER_OUT_OF_ALLOWANCE = "payer_out_of_allowance"
+#: The resume itself broke before the run could go on (the run row says why).
+RESUME_FAILED = "resume_failed"
+
+#: The sentence each ending carries (the run's ``result.error`` and the ask step's ``error``).
+END_SENTENCES = {
+    REQUEST_EXPIRED: "Nobody answered in time, so the run stopped at this step.",
+    REQUEST_CANCELLED: "The request was cancelled, so the run stopped at this step.",
+    PAYER_LEFT: "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
+    PAYER_OUT_OF_ALLOWANCE: "The run's payer is out of allowance, so the run stopped after the answer.",
+    RESUME_FAILED: "The run could not go on after the answer.",
+}
+
+#: The endpoint a resumed run records, by trigger: a schedule and a webhook keep theirs.
+_ENDPOINTS = {"schedule": "schedule", "webhook": "webhook"}
+_RESUME_ENDPOINT = "workflow_resume"
+
+#: How long, and how often, a resume waits for the chat turn that showed the request to finish saving.
+DEFER_SECONDS = 5
+MAX_DEFERRALS = 12
+#: A message heartbeat younger than this means its stream is still writing it.
+_ACTIVE_HEARTBEAT_SECONDS = 120
+
+#: The notification kind a run that stopped for its payer tells the starter with.
+STOPPED_KIND = "workflow_stopped"
+
+
+def _skipped(reason: str, **extra: Any) -> dict:
+    return {"resumed": False, "reason": reason, **extra}
+
+
+def resume_run(run_id: str, request_id: str, *, attempt: int = 0) -> dict:
+    """Carry a ``waiting`` run on, or end it, now that its request is settled.
+
+    Args:
+        run_id: The waiting run.
+        request_id: The settled step request it waited on.
+        attempt: Times the task deferred for a chat turn still saving.
+
+    Returns:
+        ``{resumed: True, run_id, status, waiting?}`` when the run went on
+        (``status`` is the run's status after: ``completed``, ``failed`` or
+        ``waiting`` again), ``{resumed: False, ended: <failed_reason>, run_id}``
+        when it ended at the step, else ``{resumed: False, reason}`` for a task
+        that had nothing to do (``not_found``, ``not_this_run``,
+        ``request_open``, ``not_waiting``, ``waits_on_another_request``,
+        ``already_resumed``, ``deferred``).
+    """
+    if not looks_like_uuid(str(run_id)) or not looks_like_uuid(str(request_id)):
+        return _skipped("not_found")
+    with db_readonly() as conn:
+        request = PersonRequestsRepository(conn).get(str(request_id))
+        run = WorkflowRunsRepository(conn).get(str(run_id))
+    if request is None or run is None:
+        return _skipped("not_found")
+    if request.get("kind") != "step" or str(request.get("workflow_run_id")) != str(run_id):
+        return _skipped("not_this_run")
+    if request.get("status") == "open":
+        return _skipped("request_open")
+    if run.get("status") != "waiting":
+        return _skipped("not_waiting")
+    checkpoint = run.get("checkpoint") or {}
+    if checkpoint.get("node_id") != request.get("node_id") or (
+        checkpoint.get("request_id") and str(checkpoint["request_id"]) != str(request["id"])
+    ):
+        return _skipped("waits_on_another_request")
+    if attempt < MAX_DEFERRALS and _turn_still_streaming(checkpoint):
+        from docsgpt.api.user.tasks import resume_workflow_run
+
+        resume_workflow_run.apply_async(
+            args=(str(run_id), str(request_id)), kwargs={"attempt": attempt + 1}, countdown=DEFER_SECONDS
+        )
+        return _skipped("deferred")
+    with db_session() as conn:
+        claimed = WorkflowRunsRepository(conn).claim_resume(str(run_id))
+    if claimed is None:
+        return _skipped("already_resumed")
+    checkpoint = claimed.get("checkpoint") or {}
+    try:
+        return _go_on(claimed, checkpoint, request)
+    except Exception:
+        logger.exception("Resuming workflow run %s after request %s failed", run_id, request_id)
+        _end_run(claimed, checkpoint, request, RESUME_FAILED, output=None, overwrite_finished=False)
+        return {"resumed": False, "ended": RESUME_FAILED, "run_id": str(run_id)}
+
+
+def _go_on(claimed: dict, checkpoint: dict, request: dict) -> dict:
+    """Decide the way out, check the payer, then walk on or end the run."""
+    status = request.get("status")
+    node_id = checkpoint["node_id"]
+    output: Optional[dict] = None
+    if status == "cancelled":
+        return _end_run(claimed, checkpoint, request, REQUEST_CANCELLED, output=None)
+    if status == "expired":
+        if _edge_target(checkpoint, node_id, NO_ANSWER_HANDLE) is None:
+            return _end_run(claimed, checkpoint, request, REQUEST_EXPIRED, output=None)
+        handle, output = NO_ANSWER_HANDLE, no_answer_output()
+    else:
+        handle = str(request.get("answer") or "")
+        by = request.get("answered_by")
+        with db_readonly() as conn:
+            labels = person_labels(conn, [by])
+        output = answer_output(request, labels.get(by) or by or "")
+    stop = _payer_stop(checkpoint)
+    if stop is not None:
+        return _end_run(claimed, checkpoint, request, stop, output=output)
+    return _carry_on(claimed, checkpoint, request, handle, output)
+
+
+# ---------------------------------------------------------------------------
+# Ending at the step
+# ---------------------------------------------------------------------------
+
+
+def _end_run(
+    claimed: dict,
+    checkpoint: dict,
+    request: dict,
+    reason: str,
+    *,
+    output: Optional[dict],
+    overwrite_finished: bool = True,
+) -> dict:
+    """End a claimed run at its Ask a Person step: ``failed``, with ``failed_reason`` and the sentence.
+
+    The answer, when there was one, is kept in the run's state. The ask
+    step's entry becomes ``failed`` with the same sentence. Then the starter
+    and the run's trigger are told (:func:`_tell_ended`).
+
+    Args:
+        claimed: The run row as claimed.
+        checkpoint: Its checkpoint.
+        request: The settled request.
+        reason: One of the ``failed_reason`` values.
+        output: The answer's state, or None (expired, cancelled).
+        overwrite_finished: False leaves a run the resume already finished alone (a crash after it).
+    """
+    from docsgpt.agents.workflow_agent import serialize_state, settle_ask_step
+
+    sentence = END_SENTENCES[reason]
+    node_id = checkpoint.get("node_id")
+    steps, index = settle_ask_step(claimed.get("steps") or [], node_id, status="failed", error=sentence)
+    state = dict(checkpoint.get("state") or {})
+    if output is not None:
+        added = {f"node_{node_id}_output": output}
+        variable = _output_variable(checkpoint, node_id)
+        if variable:
+            added[variable] = output
+        state.update(added)
+        if index is not None:
+            steps[index]["state_delta"] = serialize_state(added)
+    result = {**state, "error": sentence, "failed_reason": reason}
+    with db_session() as conn:
+        repo = WorkflowRunsRepository(conn)
+        if not overwrite_finished:
+            current = repo.get(str(claimed["id"]))
+            if current is None or current.get("status") != "running":
+                return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
+        repo.finalize(
+            str(claimed["id"]),
+            str(claimed["user_id"]),
+            "failed",
+            result=result,
+            steps=steps,
+            ended_at=datetime.now(timezone.utc),
+        )
+    _tell_ended(checkpoint, request, reason, sentence)
+    return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
+
+
+def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> None:
+    """Tell the run's starter and trigger that it ended at the step; never raises."""
+    trigger = checkpoint.get("trigger")
+    starter = checkpoint.get("starter_id")
+    conversation_id = checkpoint.get("conversation_id")
+    try:
+        if trigger == "app" and checkpoint.get("message_id"):
+            _record_on_message(
+                checkpoint["message_id"], request, {"run_ended": {"failed_reason": reason, "error": sentence}}
+            )
+        if reason in (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED) and starter and not is_principal_id(starter):
+            # Expiry and cancel are told by the request's own events; these only by this.
+            notify_user(
+                user_id=starter,
+                conversation_id=str(conversation_id) if conversation_id else None,
+                kind=STOPPED_KIND,
+                title=request.get("title") or "",
+                body=sentence,
+                url=f"/c/{conversation_id}" if conversation_id else request_url(request),
+            )
+        if trigger == "schedule" and checkpoint.get("schedule_run_id"):
+            from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+            # A payer's stop never counts toward auto-pause (it is a pause reason); the rest do.
+            finish_resumed_scheduled_run(
+                checkpoint["schedule_run_id"],
+                {"answer": "", "tool_calls": [], "sources": [], "thought": "", "steps_completed": 1},
+                error_type=reason if reason in (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE) else "agent_error",
+                error_text=sentence,
+            )
+    except Exception:
+        logger.exception("Telling that run %s ended at its step failed", request.get("workflow_run_id"))
+
+
+# ---------------------------------------------------------------------------
+# Walking on
+# ---------------------------------------------------------------------------
+
+
+def _carry_on(claimed: dict, checkpoint: dict, request: dict, handle: str, output: dict) -> dict:
+    """Rebuild the workflow agent from the checkpoint and walk on from the step, then deliver the rest."""
+    agent_config = _agent_config(checkpoint)
+    if agent_config is None:
+        return _end_run(claimed, checkpoint, request, RESUME_FAILED, output=output)
+    resume = {
+        "run_id": str(claimed["id"]),
+        "run_user_id": str(claimed["user_id"]),
+        "pg_workflow_id": str(claimed["workflow_id"]),
+        "checkpoint": checkpoint,
+        "prior_steps": claimed.get("steps") or [],
+        "handle": handle,
+        "output": output,
+        "output_variable": _output_variable(checkpoint, checkpoint["node_id"]),
+    }
+    trigger = checkpoint.get("trigger")
+    conversation = _conversation(checkpoint) if trigger == "app" else None
+    if conversation is not None:
+        return _deliver_in_chat(claimed, checkpoint, request, agent_config, resume, conversation)
+    outcome = _run(claimed, checkpoint, request, agent_config, resume)
+    if outcome is None:
+        return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
+    if trigger == "schedule" and checkpoint.get("schedule_run_id"):
+        try:
+            from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+            finish_resumed_scheduled_run(checkpoint["schedule_run_id"], outcome)
+        except Exception:
+            logger.exception("Recording the resumed scheduled run %s failed", checkpoint["schedule_run_id"])
+    return _resumed(claimed, outcome)
+
+
+def _run(
+    claimed: dict,
+    checkpoint: dict,
+    request: dict,
+    agent_config: dict,
+    resume: dict,
+    *,
+    message_id: Optional[str] = None,
+    on_event: Any = None,
+    should_stop: Any = None,
+) -> Optional[dict]:
+    """Run the rest through ``run_agent_headless``; None when the payer or the agent refused it (the run then ended)."""
+    from docsgpt.agents.headless_runner import run_agent_headless
+    from docsgpt.quotas.service import NoPayerError, QuotaExceededError
+
+    trigger = checkpoint.get("trigger")
+    caller = checkpoint.get("caller") or {}
+    endpoint = _ENDPOINTS.get(trigger, _RESUME_ENDPOINT)
+    try:
+        return run_agent_headless(
+            agent_config,
+            checkpoint.get("query") or "",
+            tool_allowlist=caller.get("tool_allowlist") or [],
+            model_id_override=checkpoint.get("model_id"),
+            endpoint=endpoint,
+            conversation_id=checkpoint.get("conversation_id"),
+            external_caller=bool(caller.get("external_caller")),
+            public_link_caller=bool(caller.get("public_link_caller")),
+            # Links the trace to what started the run, as the run did.
+            request_id=checkpoint.get("schedule_run_id") or checkpoint.get("webhook_task_id"),
+            trace_user_id=str(claimed["user_id"]),
+            message_id=message_id,
+            on_event=on_event,
+            should_stop=should_stop,
+            payer=checkpoint.get("payer"),
+            run_kind=checkpoint.get("run_kind") or ("published" if trigger in ("webhook", "api") else None),
+            team_id=checkpoint.get("team_id"),
+            workflow_resume=resume,
+        )
+    except NoPayerError:
+        _end_run(claimed, checkpoint, request, PAYER_LEFT, output=resume["output"])
+    except QuotaExceededError as exc:
+        from docsgpt.quotas.agent_limits import AgentLimitExceededError
+
+        reason = RESUME_FAILED if isinstance(exc, AgentLimitExceededError) else PAYER_OUT_OF_ALLOWANCE
+        _end_run(claimed, checkpoint, request, reason, output=resume["output"])
+    return None
+
+
+def _deliver_in_chat(
+    claimed: dict, checkpoint: dict, request: dict, agent_config: dict, resume: dict, conversation: dict
+) -> dict:
+    """Run the rest as a new assistant message in the chat the run started from, then tell the person."""
+    from docsgpt.background.live_turn import LiveTurn
+    from docsgpt.notifications.kinds import plain_preview
+
+    message_id = str(uuid.uuid4())
+    metadata = _turn_metadata(request, claimed)
+    live = LiveTurn.open(conversation, message_id, prompt=_turn_prompt(request), metadata=metadata)
+    try:
+        outcome = _run(
+            claimed,
+            checkpoint,
+            request,
+            agent_config,
+            resume,
+            message_id=message_id,
+            on_event=live.event if live is not None else None,
+            should_stop=live.stopped if live is not None else None,
+        )
+    except Exception:
+        if live is not None:
+            live.discard()
+        raise
+    if outcome is None:
+        if live is not None:
+            live.discard()
+        return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
+    if isinstance(outcome.get("waiting"), dict):
+        # Stopped again at a later step: this message shows that request's card.
+        metadata = {**metadata, "person_request": outcome["waiting"]}
+    failed = bool(outcome.get("error")) and not (outcome.get("answer") or "").strip()
+    if failed:
+        metadata = {**metadata, "error": outcome.get("error")}
+    if live is not None:
+        live.finish(outcome, metadata=metadata, stopped=bool(outcome.get("stopped")))
+    else:
+        _append_message(conversation, message_id, request, outcome, metadata)
+    if failed:
+        with db_session() as conn:
+            from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+            ConversationsRepository(conn).update_message_by_id(message_id, {"status": "failed"})
+    if checkpoint.get("message_id"):
+        _record_on_message(checkpoint["message_id"], request, {"continued_in": message_id})
+    owner = str(conversation["user_id"])
+    if not is_principal_id(owner):
+        notify_user(
+            user_id=owner,
+            conversation_id=str(conversation["id"]),
+            kind="continuation",
+            title=(str(conversation.get("name") or "").strip() or request.get("title") or "")[:200],
+            body=plain_preview(outcome.get("answer") or ""),
+            url=f"/c/{conversation['id']}",
+        )
+    return {**_resumed(claimed, outcome), "message_id": message_id}
+
+
+def _turn_prompt(request: dict) -> str:
+    """The new message's prompt: what happened, as the next turns of the chat replay it to the model."""
+    title = request.get("title") or "Ask a Person"
+    status = request.get("status")
+    if status == "answered":
+        label = answer_label(request, request.get("answer")) or request.get("answer")
+        line = f'"{title}" was answered: {label}.'
+        if request.get("comment"):
+            line += f' Comment: "{request["comment"]}"'
+        return line
+    return f'Nobody answered "{title}" in time.'
+
+
+def _turn_metadata(request: dict, claimed: dict) -> dict:
+    """The new message's metadata: the event that carried the chat on (shown as such) and the run."""
+    record = settled_record(request)
+    detail = ""
+    if record["answer"]:
+        by = (record["answered_by"] or {}).get("label") or ""
+        detail = f"{record['answer']['label']} · {by}" if by else str(record["answer"]["label"])
+    wake = {
+        "source": "person_request",
+        "ref_id": str(request["id"]),
+        "label": request.get("title") or "",
+        "status": request.get("status"),
+    }
+    if detail:
+        wake["detail"] = detail
+    return {
+        "wake": wake,
+        "continuation": True,
+        "workflow_run_id": str(claimed["id"]),
+        "resumed_from": {"request_id": str(request["id"]), **record},
+    }
+
+
+def _append_message(conversation: dict, message_id: str, request: dict, outcome: dict, metadata: dict) -> None:
+    """Append the rest as a finished message (when the live row could not be reserved)."""
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    with db_session() as conn:
+        ConversationsRepository(conn).append_message(
+            str(conversation["id"]),
+            {
+                "id": message_id,
+                "prompt": _turn_prompt(request),
+                "response": outcome.get("answer") or "",
+                "thought": outcome.get("thought") or "",
+                "sources": outcome.get("sources") or [],
+                "tool_calls": outcome.get("tool_calls") or [],
+                "model_id": outcome.get("model_id"),
+                "status": "complete",
+                "metadata": metadata,
+            },
+        )
+
+
+def _record_on_message(message_id: str, request: dict, extra: dict) -> None:
+    """Write the settled request into the chat message that showed its card; never raises."""
+    if not looks_like_uuid(str(message_id)):
+        return
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    try:
+        with db_session() as conn:
+            row = conn.execute(
+                text("SELECT message_metadata FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+                {"id": str(message_id)},
+            ).fetchone()
+            if row is None:
+                return
+            stored = (row[0] or {}).get("person_request")
+            card = dict(stored) if isinstance(stored, dict) else {"id": str(request["id"])}
+            if card.get("id") != str(request["id"]):
+                return
+            card.update(settled_record(request))
+            card.update(extra)
+            # An open chat learns of the answer from ``request.answered`` (the answer side sends it to the
+            # starter); this is what a reload reads.
+            ConversationsRepository(conn).update_message_by_id(str(message_id), {"metadata": {"person_request": card}})
+    except Exception:
+        logger.exception("Recording request %s on message %s failed", request.get("id"), message_id)
+
+
+# ---------------------------------------------------------------------------
+# Reading what the resume needs
+# ---------------------------------------------------------------------------
+
+
+def _edge_target(checkpoint: dict, node_id: str, handle: str) -> Optional[str]:
+    """The node the edge leaving ``node_id`` by ``handle`` leads to, in the checkpoint's graph."""
+    for edge in (checkpoint.get("graph") or {}).get("edges") or []:
+        if edge.get("source") == node_id and edge.get("sourceHandle") == handle:
+            return edge.get("target")
+    return None
+
+
+def _output_variable(checkpoint: dict, node_id: Optional[str]) -> Optional[str]:
+    """The Ask a Person step's ``output_variable``, read from the checkpoint's graph."""
+    for node in (checkpoint.get("graph") or {}).get("nodes") or []:
+        if node.get("id") == node_id:
+            data = node.get("data") or {}
+            config = data.get("config") if isinstance(data.get("config"), dict) else data
+            value = config.get("output_variable") if isinstance(config, dict) else None
+            return str(value) if value else None
+    return None
+
+
+def _agent_config(checkpoint: dict) -> Optional[dict]:
+    """The agent the rest runs as: the run's agent bound to the checkpoint's graph, or an agentless one.
+
+    The run's graph is the checkpoint's, whatever the workflow holds now. A
+    run with no agent (the builder's Preview) runs as the workflow's owner.
+    None when the run's agent was deleted meanwhile.
+    """
+    from docsgpt.core.settings import settings
+    from docsgpt.storage.db.repositories.agents import agent_row_to_dict
+
+    graph = checkpoint.get("graph") or {}
+    agent_id = checkpoint.get("agent_id")
+    if agent_id:
+        with db_readonly() as conn:
+            row = conn.execute(text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(agent_id)}).fetchone()
+        if row is None:
+            return None
+        config = dict(agent_row_to_dict(row))
+    else:
+        config = {
+            "id": None,
+            "user_id": checkpoint.get("workflow_owner_id"),
+            "retriever": "classic",
+            "chunks": 0,
+            "prompt_id": "default",
+            "source_id": None,
+            "default_model_id": checkpoint.get("model_id") or "",
+            "llm_name": settings.LLM_PROVIDER,
+        }
+    config["agent_type"] = "workflow"
+    config["workflow"] = graph
+    config["workflow_id"] = checkpoint.get("workflow_id")
+    # Runs as the workflow's owner, who owns the graph; a shared agent's owner is the same.
+    config["user_id"] = checkpoint.get("workflow_owner_id") or config.get("user_id")
+    return config
+
+
+def _conversation(checkpoint: dict) -> Optional[dict]:
+    """The chat the run started from, while it exists."""
+    conversation_id = checkpoint.get("conversation_id")
+    if not conversation_id or not looks_like_uuid(str(conversation_id)):
+        return None
+    with db_readonly() as conn:
+        row = conn.execute(
+            text("SELECT * FROM conversations WHERE id = CAST(:id AS uuid)"), {"id": str(conversation_id)}
+        ).fetchone()
+    return row_to_dict(row) if row is not None else None
+
+
+def _turn_still_streaming(checkpoint: dict) -> bool:
+    """Whether the chat turn that showed the request is still saving its message."""
+    message_id = checkpoint.get("message_id")
+    if checkpoint.get("trigger") != "app" or not message_id or not looks_like_uuid(str(message_id)):
+        return False
+    with db_readonly() as conn:
+        row = conn.execute(
+            text(
+                "SELECT 1 FROM conversation_messages WHERE id = CAST(:id AS uuid) "
+                "AND status IN ('pending', 'streaming') "
+                "AND COALESCE((message_metadata->>'last_heartbeat_at')::timestamptz, timestamp) "
+                "> now() - make_interval(secs => :fresh)"
+            ),
+            {"id": str(message_id), "fresh": _ACTIVE_HEARTBEAT_SECONDS},
+        ).fetchone()
+    return row is not None
+
+
+def _payer_stop(checkpoint: dict) -> Optional[str]:
+    """Why the run's payer can't pay for the rest (``payer_left`` / ``payer_out_of_allowance``), or None.
+
+    The pause reasons of the run's kind (``quotas.pause``): a schedule's
+    (its setter), outside access's (the published-access payer); a chat's
+    payer must still be an active account, in the chat's team, with allowance
+    left. Waiting costs nothing; only going on bills.
+    """
+    from docsgpt.quotas.pause import (
+        PAYER_OUT_OF_ALLOWANCE as OUT,
+        PayerChecks,
+        outside_access_pause,
+        schedule_pause,
+    )
+    from docsgpt.quotas.service import QuotaService
+    from docsgpt.workspaces.roles import team_role_for
+
+    trigger = checkpoint.get("trigger")
+    payer = checkpoint.get("payer")
+    checks = PayerChecks()
+    with db_readonly() as conn:
+        agent = None
+        if checkpoint.get("agent_id"):
+            row = conn.execute(
+                text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(checkpoint["agent_id"])}
+            ).fetchone()
+            agent = row_to_dict(row) if row is not None else None
+        pause = None
+        if trigger == "schedule":
+            from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+            schedule = (
+                SchedulesRepository(conn).get_internal(str(checkpoint["schedule_id"]))
+                if checkpoint.get("schedule_id")
+                else None
+            )
+            if schedule is not None:
+                pause = schedule_pause(conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks)
+        elif trigger in ("webhook", "api") and agent is not None:
+            pause = outside_access_pause(conn, agent, checks=checks)
+        elif payer and not is_principal_id(payer):
+            if checks.deactivated(conn, payer):
+                return PAYER_LEFT
+            team_id = checkpoint.get("team_id")
+            if team_id and team_role_for(conn, payer, team_id) is None:
+                return PAYER_LEFT
+            bucket = "agent" if checkpoint.get("agent_id") else "direct"
+            if QuotaService.check(payer, bucket) is not None:
+                return PAYER_OUT_OF_ALLOWANCE
+    if pause is None:
+        return None
+    return PAYER_OUT_OF_ALLOWANCE if pause.reason == OUT else PAYER_LEFT
+
+
+def _ended_reason(claimed: dict) -> Optional[str]:
+    """The ``failed_reason`` the run ended with (after a refusal ended it)."""
+    with db_readonly() as conn:
+        row = WorkflowRunsRepository(conn).get(str(claimed["id"]))
+    return ((row or {}).get("result") or {}).get("failed_reason")
+
+
+def _resumed(claimed: dict, outcome: dict) -> dict:
+    """The task's result for a run that went on."""
+    with db_readonly() as conn:
+        row = WorkflowRunsRepository(conn).get(str(claimed["id"]))
+    result = {"resumed": True, "run_id": str(claimed["id"]), "status": (row or {}).get("status")}
+    if isinstance(outcome.get("waiting"), dict):
+        result["waiting"] = outcome["waiting"].get("id")
+    return result

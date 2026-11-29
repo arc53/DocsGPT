@@ -1,0 +1,400 @@
+"""A waiting run carried on once its request is settled: each way out, the endings, re-entry, payer, chat delivery."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import text
+
+from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from docsgpt.person_requests import resume
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+from tests.person_requests.flow import OWNER, graph, make_agent, of_type, routed, run, saved_workflow
+
+
+class FakeHeadless:
+    """Stands in for ``run_agent_headless``: builds the workflow agent from what the resume passes and drives it."""
+
+    def __init__(self):
+        self.calls: list = []
+
+    def __call__(self, agent_config, query, *, workflow_resume=None, on_event=None, message_id=None, **kw):
+        self.calls.append({"agent_config": agent_config, "query": query, "message_id": message_id, **kw})
+        agent = make_agent(
+            agent_config["workflow"],
+            agent_config["workflow_id"],
+            owner=agent_config["user_id"],
+            resume=workflow_resume,
+            endpoint=kw.get("endpoint", "workflow_resume"),
+        )
+        agent.started_by = message_id or kw.get("request_id")
+        outcome = {"answer": "", "waiting": None, "steps_completed": 0, "tool_calls": [], "sources": [],
+                   "thought": "", "error": None, "error_type": None, "prompt_tokens": 0, "generated_tokens": 0}
+        for event in agent.gen(query):
+            if on_event is not None:
+                on_event(event)
+            if "answer" in event:
+                outcome["answer"] += str(event["answer"])
+            elif event.get("type") == "person_request":
+                outcome["waiting"] = event["request"]
+            elif event.get("type") == "error":
+                outcome["error"], outcome["error_type"] = event.get("error"), "stream_error"
+            elif event.get("type") == "workflow_step" and event.get("status") == "completed":
+                outcome["steps_completed"] += 1
+        return outcome
+
+
+@pytest.fixture
+def headless():
+    fake = FakeHeadless()
+    with patch("docsgpt.agents.headless_runner.run_agent_headless", fake):
+        yield fake
+
+
+def _pause(conn, built=None, *, chat: dict | None = None) -> tuple[str, dict]:
+    """Run the workflow up to its Ask a Person step; returns the run id and the request."""
+    workflow_id = saved_workflow(conn)
+    agent = make_agent(built or graph(), workflow_id)
+    if chat:
+        agent.conversation_id = chat["conversation_id"]
+        agent.started_by = chat["message_id"]
+    with routed(conn):
+        run(agent)
+    run_id = agent._engine.workflow_run_id
+    return run_id, PersonRequestsRepository(conn).open_for_run(run_id)
+
+
+def _approve(conn, request, answer="approve", comment="Checked twice."):
+    # The answer endpoint fills each field (its default when left blank) before the claim.
+    claim = PersonRequestsRepository(conn).claim_answer(
+        str(request["id"]), OWNER, answer=answer, comment=comment, field_values={"note": "Amount 640"}
+    )
+    assert claim.won
+    return claim.request
+
+
+def _resume(conn, run_id, request, sent=None):
+    with routed(conn, sent):
+        return resume.resume_run(run_id, str(request["id"]))
+
+
+def _run(conn, run_id) -> dict:
+    return WorkflowRunsRepository(conn).get(run_id)
+
+
+class TestWaysOut:
+    def test_an_answer_walks_on_down_its_way_and_completes(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+
+        result = _resume(pg_conn, run_id, request)
+
+        assert result == {"resumed": True, "run_id": run_id, "status": "completed"}
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "completed"
+        assert row["checkpoint"] is None
+        assert row["result"]["review"]["answer"] == "Approve"
+        assert row["result"]["review"]["comment"] == "Checked twice."
+        assert row["result"]["node_ask_output"]["answer_id"] == "approve"
+        assert row["result"]["review"]["note"] == "Amount 640"
+        assert [s["node_id"] for s in row["steps"]] == ["start", "set", "ask", "ok"]
+        ask = row["steps"][2]
+        assert ask["status"] == "completed"
+        assert ask["duration_ms"] is not None and ask["completed_at"]
+        assert ask["state_delta"]["review"]["answer"] == "Approve"
+
+    def test_reject_goes_its_own_way(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request, answer="reject")
+        _resume(pg_conn, run_id, request)
+        assert [s["node_id"] for s in _run(pg_conn, run_id)["steps"]][-1] == "no"
+
+    def test_the_rest_is_billed_and_run_as_the_run_started(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        _resume(pg_conn, run_id, request)
+        (call,) = headless.calls
+        assert call["query"] == "refund please"
+        assert call["agent_config"]["agent_type"] == "workflow"
+        assert call["agent_config"]["user_id"] == OWNER
+        assert call["endpoint"] == "workflow_resume"
+        assert call["trace_user_id"] == OWNER
+
+    def test_expiry_follows_no_answer_when_it_is_connected(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        PersonRequestsRepository(pg_conn).expire_overdue(now=datetime.now(timezone.utc) + timedelta(days=2))
+        _resume(pg_conn, run_id, request)
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "completed"
+        assert row["steps"][-1]["node_id"] == "late"
+        assert row["result"]["review"] == {"answer": None, "answer_id": "no_answer", "expired": True}
+
+    def test_expiry_ends_the_run_when_no_answer_is_not_connected(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn, graph(no_answer=False))
+        PersonRequestsRepository(pg_conn).expire_overdue(now=datetime.now(timezone.utc) + timedelta(days=2))
+
+        result = _resume(pg_conn, run_id, request)
+
+        assert result == {"resumed": False, "ended": "request_expired", "run_id": run_id}
+        assert headless.calls == []
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert row["ended_at"]
+        assert row["checkpoint"] is None
+        assert row["result"]["failed_reason"] == "request_expired"
+        assert row["result"]["error"] == resume.END_SENTENCES["request_expired"]
+        assert row["result"]["amount"] == 640
+        assert row["steps"][-1]["status"] == "failed"
+        assert row["steps"][-1]["error"] == resume.END_SENTENCES["request_expired"]
+
+    def test_a_cancel_ends_the_run(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        PersonRequestsRepository(pg_conn).cancel(str(request["id"]), OWNER)
+        assert _resume(pg_conn, run_id, request)["ended"] == "request_cancelled"
+        assert _run(pg_conn, run_id)["result"]["failed_reason"] == "request_cancelled"
+        assert headless.calls == []
+
+
+class TestOnce:
+    def test_a_second_enqueue_does_nothing(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        _resume(pg_conn, run_id, request)
+        assert _resume(pg_conn, run_id, request) == {"resumed": False, "reason": "not_waiting"}
+        assert len(headless.calls) == 1
+
+    def test_a_claim_already_taken_does_nothing(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        with patch.object(WorkflowRunsRepository, "claim_resume", return_value=None):
+            assert _resume(pg_conn, run_id, request) == {"resumed": False, "reason": "already_resumed"}
+        assert headless.calls == []
+
+    def test_an_open_request_resumes_nothing(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        assert _resume(pg_conn, run_id, request) == {"resumed": False, "reason": "request_open"}
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+
+    def test_a_request_of_another_run_resumes_nothing(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        other_run, _other = _pause(pg_conn)
+        _approve(pg_conn, request)
+        with routed(pg_conn):
+            assert resume.resume_run(other_run, str(request["id"]))["reason"] == "not_this_run"
+
+
+class TestReentry:
+    def test_a_second_step_stops_the_run_again_and_steps_append(self, pg_conn, headless):
+        run_id, first = _pause(pg_conn, graph(second_ask=True))
+        _approve(pg_conn, first)
+
+        result = _resume(pg_conn, run_id, first)
+
+        second = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        assert result["status"] == "waiting"
+        assert result["waiting"] == str(second["id"])
+        row = _run(pg_conn, run_id)
+        assert row["checkpoint"]["node_id"] == "ask2"
+        assert row["checkpoint"]["request_id"] == str(second["id"])
+        assert row["checkpoint"]["step_count"] == 4
+        assert row["checkpoint"]["state"]["review"]["answer"] == "Approve"
+        assert row["checkpoint"]["trigger"] == "app"
+        assert [(s["node_id"], s["status"]) for s in row["steps"]] == [
+            ("start", "completed"),
+            ("set", "completed"),
+            ("ask", "completed"),
+            ("ask2", "waiting"),
+        ]
+
+        _approve(pg_conn, second)
+        assert _resume(pg_conn, run_id, second)["status"] == "completed"
+        row = _run(pg_conn, run_id)
+        assert [s["node_id"] for s in row["steps"]] == ["start", "set", "ask", "ask2", "ok"]
+        assert row["result"]["second"]["answer"] == "Approve"
+        assert row["result"]["review"]["answer"] == "Approve"
+
+    def test_the_step_limit_counts_across_the_pause(self, pg_conn, headless, monkeypatch):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        # Start, Set and the ask step made three steps; the end node would be the fourth.
+        monkeypatch.setattr(WorkflowEngine, "MAX_EXECUTION_STEPS", 3)
+        _resume(pg_conn, run_id, request)
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert [s["node_id"] for s in row["steps"]] == ["start", "set", "ask"]
+
+    def test_the_step_limit_lets_the_last_allowed_step_run(self, pg_conn, headless, monkeypatch):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        monkeypatch.setattr(WorkflowEngine, "MAX_EXECUTION_STEPS", 4)
+        _resume(pg_conn, run_id, request)
+        assert _run(pg_conn, run_id)["status"] == "completed"
+
+
+class TestPayer:
+    def _with_payer(self, conn, run_id, **values):
+        conn.execute(
+            text("UPDATE workflow_runs SET checkpoint = checkpoint || CAST(:v AS jsonb) WHERE id = CAST(:id AS uuid)"),
+            {"v": __import__("json").dumps(values), "id": run_id},
+        )
+
+    def test_a_payer_out_of_allowance_keeps_the_answer_and_ends_the_run(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        self._with_payer(pg_conn, run_id, payer=OWNER)
+        _approve(pg_conn, request)
+        sent: dict = {}
+        with patch("docsgpt.quotas.service.QuotaService.check", return_value=object()):
+            result = _resume(pg_conn, run_id, request, sent)
+        assert result["ended"] == "payer_out_of_allowance"
+        assert headless.calls == []
+        row = _run(pg_conn, run_id)
+        assert row["result"]["failed_reason"] == "payer_out_of_allowance"
+        assert row["result"]["review"]["answer"] == "Approve"
+        assert row["steps"][-1]["state_delta"]["review"]["answer"] == "Approve"
+        (note,) = [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
+        assert note["user_id"] == OWNER
+
+    def test_a_payer_who_left_the_team_ends_the_run(self, pg_conn, headless):
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+        team = TeamsRepository(pg_conn).create(name="Ops", slug=f"o-{uuid.uuid4().hex[:6]}", owner_id="someone-else")
+        run_id, request = _pause(pg_conn)
+        self._with_payer(pg_conn, run_id, payer=OWNER, team_id=str(team["id"]))
+        _approve(pg_conn, request)
+        assert _resume(pg_conn, run_id, request)["ended"] == "payer_left"
+        assert _run(pg_conn, run_id)["result"]["failed_reason"] == "payer_left"
+
+
+class FakeLiveTurn:
+    """Records what a chat's new message would stream and store."""
+
+    opened: list = []
+
+    def __init__(self, conversation, message_id, prompt, metadata):
+        self.conversation, self.message_id, self.prompt, self.metadata = conversation, message_id, prompt, metadata
+        self.events: list = []
+        self.finished = None
+
+    @classmethod
+    def open(cls, conversation, message_id, *, prompt, metadata):
+        turn = cls(conversation, message_id, prompt, metadata)
+        cls.opened.append(turn)
+        return turn
+
+    def event(self, event):
+        self.events.append(event)
+
+    def stopped(self):
+        return False
+
+    def finish(self, outcome, *, metadata, stopped=False):
+        self.finished = {"outcome": outcome, "metadata": metadata}
+
+    def discard(self):
+        self.finished = "discarded"
+
+
+class TestChat:
+    def _chat(self, conn) -> dict:
+        conversation_id = str(
+            conn.execute(text("INSERT INTO conversations (user_id) VALUES (:u) RETURNING id"), {"u": OWNER}).scalar()
+        )
+        message_id = str(uuid.uuid4())
+        conn.execute(
+            text(
+                "INSERT INTO conversation_messages (id, conversation_id, position, prompt, response, status) "
+                "VALUES (CAST(:id AS uuid), CAST(:c AS uuid), 0, 'refund please', '', 'complete')"
+            ),
+            {"id": message_id, "c": conversation_id},
+        )
+        return {"conversation_id": conversation_id, "message_id": message_id}
+
+    def _store_card(self, conn, chat, run_id):
+        """What the chat stream stores on the message at the pause (``metadata.person_request``)."""
+        request = PersonRequestsRepository(conn).open_for_run(run_id)
+        conn.execute(
+            text(
+                "UPDATE conversation_messages SET message_metadata = jsonb_build_object('person_request', "
+                "jsonb_build_object('id', CAST(:rid AS text), 'status', 'open')) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"rid": str(request["id"]), "id": chat["message_id"]},
+        )
+
+    def test_the_rest_arrives_as_a_new_message_and_the_card_keeps_the_answer(self, pg_conn, headless):
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        assert _run(pg_conn, run_id)["checkpoint"]["message_id"] == chat["message_id"]
+        self._store_card(pg_conn, chat, run_id)
+        _approve(pg_conn, request)
+        FakeLiveTurn.opened = []
+        sent: dict = {}
+        with patch("docsgpt.background.live_turn.LiveTurn", FakeLiveTurn):
+            result = _resume(pg_conn, run_id, request, sent)
+
+        (turn,) = FakeLiveTurn.opened
+        assert result["message_id"] == turn.message_id
+        assert result["status"] == "completed"
+        assert turn.conversation["id"] == chat["conversation_id"]
+        assert '"Approve refund" was answered: Approve.' in turn.prompt
+        assert turn.metadata["continuation"] is True
+        assert turn.metadata["workflow_run_id"] == run_id
+        assert turn.metadata["wake"]["source"] == "person_request"
+        assert "Refunded after Approve" in turn.finished["outcome"]["answer"]
+        assert of_type(turn.events, "workflow_step"), "the new message streams the run's steps"
+        assert headless.calls[0]["message_id"] == turn.message_id
+        assert headless.calls[0]["conversation_id"] == chat["conversation_id"]
+
+        card = pg_conn.execute(
+            text("SELECT message_metadata->'person_request' FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": chat["message_id"]},
+        ).scalar()
+        assert card["status"] == "answered"
+        assert card["answer"] == {"id": "approve", "label": "Approve"}
+        assert card["answered_by"] == {"user_id": OWNER, "label": OWNER}
+        assert card["comment"] == "Checked twice."
+        assert card["continued_in"] == turn.message_id
+        assert any(n["kind"] == "continuation" and n["user_id"] == OWNER for n in sent["notes"])
+
+    def test_without_a_live_row_the_rest_is_appended(self, pg_conn, headless):
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        _approve(pg_conn, request)
+        with patch("docsgpt.background.live_turn.LiveTurn.open", return_value=None):
+            result = _resume(pg_conn, run_id, request)
+        row = pg_conn.execute(
+            text("SELECT response, status, message_metadata FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": result["message_id"]},
+        ).fetchone()
+        assert "Refunded after Approve" in row[0]
+        assert row[1] == "complete"
+        assert row[2]["resumed_from"]["answer"]["label"] == "Approve"
+
+    def test_a_turn_still_saving_defers_the_resume(self, pg_conn, headless):
+        chat = self._chat(pg_conn)
+        pg_conn.execute(
+            text(
+                "UPDATE conversation_messages SET status = 'streaming', message_metadata = "
+                "jsonb_build_object('last_heartbeat_at', now()::text) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": chat["message_id"]},
+        )
+        run_id, request = _pause(pg_conn, chat=chat)
+        _approve(pg_conn, request)
+        with patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async") as later:
+            assert _resume(pg_conn, run_id, request) == {"resumed": False, "reason": "deferred"}
+        later.assert_called_once()
+        assert later.call_args.kwargs["kwargs"] == {"attempt": 1}
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+
+
+class TestTask:
+    def test_the_task_calls_the_resume(self):
+        from docsgpt.api.user.tasks import resume_workflow_run
+
+        with patch("docsgpt.person_requests.resume.resume_run", return_value={"resumed": True}) as body:
+            assert resume_workflow_run.run("r", "q") == {"resumed": True}
+        body.assert_called_once_with("r", "q", attempt=0)
