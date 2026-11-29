@@ -63,6 +63,35 @@ class TestNow:
         assert build.call_args.kwargs["workspace"].is_personal
 
 
+class TestNeedsYouCounts:
+    def test_unauthorized(self, app):
+        from docsgpt.api.user.activity.routes import ActivityNeedsYouCounts
+
+        resp = _call(app, "/api/activity/needs_you_counts", "GET", ActivityNeedsYouCounts().get, user=None)
+        assert resp.status_code == 401
+
+    def test_counts_every_workspace_whatever_the_header(self, app, pg_conn):
+        from docsgpt.api.user.activity.routes import ActivityNeedsYouCounts
+
+        conv = str(ConversationsRepository(pg_conn).create("u1", "chat")["id"])
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "u1", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+            pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "awaiting_approval"}],
+        )
+        with _patch_db(pg_conn), app.test_request_context(
+            "/api/activity/needs_you_counts", headers={"X-DocsGPT-Workspace": "not-a-team"}
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": "u1"}
+            resp = ActivityNeedsYouCounts().get()
+        assert resp.status_code == 200
+        assert resp.get_json() == {
+            "workspaces": {"personal": {"requests": 0, "turns": 1, "total": 1}},
+            "total": 1,
+        }
+
+
 class TestPlanned:
     def test_unauthorized(self, app):
         from docsgpt.api.user.activity.routes import ActivityPlanned

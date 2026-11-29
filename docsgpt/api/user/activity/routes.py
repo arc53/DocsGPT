@@ -1,6 +1,8 @@
 """Activity REST API.
 
-``GET /api/activity/now`` is what the Now page and the sidebar marks read.
+``GET /api/activity/now`` is what the Now page and the sidebar marks read;
+``GET /api/activity/needs_you_counts`` what the workspace switcher marks read
+(every workspace at once).
 Now, planned and history are per workspace: the ``X-DocsGPT-Workspace``
 header (or ``?workspace=``) picks it, Personal without one, and a team the
 caller is not in answers 404 ``workspace_not_found``.
@@ -21,6 +23,7 @@ from docsgpt.activity.flags import request_stop
 from docsgpt.activity.history import KINDS, STATUSES, list_history
 from docsgpt.activity.now import build_now
 from docsgpt.activity.planned import WindowError, build_planned, parse_window, parse_zone
+from docsgpt.activity.waiting import needs_you_counts
 from docsgpt.api import api
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
@@ -47,8 +50,9 @@ class ActivityNow(Resource):
     @api.doc(
         description=(
             "What runs for the caller now (chat answers, background jobs, scheduled, webhook and "
-            "workflow runs, ingests), what waits for them (tool approvals, schedules paused after "
-            "failures), what runs in the next 24 hours, and the 24-hour counts."
+            "workflow runs, ingests; a run waiting for someone's answer says who), what waits for them "
+            "(requests they may answer, tool approvals, questions, schedules paused after failures), what runs "
+            "in the next 24 hours, and the 24-hour counts."
         ),
     )
     def get(self):
@@ -71,6 +75,34 @@ class ActivityNow(Resource):
             logger.exception("activity: building the Now snapshot failed")
             return _err("Failed to load activity", 500)
         return make_response(jsonify(snapshot), 200)
+
+
+@activity_ns.route("/activity/needs_you_counts")
+class ActivityNeedsYouCounts(Resource):
+    @api.doc(
+        description=(
+            "What waits for the caller in each workspace they belong to, for the workspace switcher: open "
+            "requests they may answer and their chat turns paused on a tool approval or on questions. Not "
+            "per workspace: the workspace header is ignored. A workspace with nothing waiting is absent."
+        ),
+    )
+    def get(self):
+        """Return the caller's counts across workspaces.
+
+        Returns:
+            A Flask response with ``workspaces`` (``{"personal" | team id: {requests, turns, total}}``)
+            and ``total``.
+        """
+        user_id = _user_id()
+        if not user_id:
+            return _err("Unauthorized", 401)
+        try:
+            with db_readonly() as conn:
+                counts = needs_you_counts(conn, user_id)
+        except Exception:
+            logger.exception("activity: counting what waits across workspaces failed")
+            return _err("Failed to load activity", 500)
+        return make_response(jsonify(counts), 200)
 
 
 @activity_ns.route("/activity/planned")

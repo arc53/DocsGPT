@@ -1,4 +1,4 @@
-"""Ask a Person requests in Activity: Now's Needs you and Running rows.
+"""Ask a Person requests in Activity: Now's Needs you and Running rows, the counts across workspaces.
 
 The demo team: Dana owns Customer Support, Lena is an Admin, Julia an Editor,
 Vera a Viewer. Julia runs the team's Refund Desk workflow; its step asks Lena.
@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import text
 
 from docsgpt.activity import now as activity_now
+from docsgpt.activity.waiting import needs_you_counts
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
@@ -291,3 +292,65 @@ class TestWaitingRuns:
         assert rows["running"]["waiting_for"] is None
         assert rows["waiting"]["waiting_for"]["request_id"] == desk["request"]["id"]
         assert snap["stats"]["waiting_runs"] == 1
+
+
+class TestCountsAcrossWorkspaces:
+    def test_counts_requests_and_paused_turns_per_workspace(self, pg_conn):
+        _emails(pg_conn)
+        support = _team(pg_conn)
+        ops = _team(pg_conn, "Operations", members=(("lena", "team_viewer"),))
+        left = _team(pg_conn, "Old team", members=(("lena", "team_admin"),))
+        quiet = _team(pg_conn, "Quiet", members=(("lena", "team_editor"),))
+        flows = {tid: _workflow(pg_conn, principal_id(tid))[0] for tid in (support, ops, left, quiet)}
+
+        def run(tid: str) -> str:
+            return _run(pg_conn, flows[tid], "julia")
+
+        # Personal: a request of Lena's own run, and a chat approval.
+        personal_flow, _ = _workflow(pg_conn, "lena", agent=None)
+        _request(pg_conn, team_id=None, run_id=_run(pg_conn, personal_flow, "lena"), starter="lena", asked=("lena",),
+                 ask={"mode": "starter", "configured_mode": "starter"})
+        repo = PendingToolStateRepository(pg_conn)
+        convs = ConversationsRepository(pg_conn)
+        own = str(convs.create("lena", "Own chat")["id"])
+        repo.save_state(own, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "awaiting_approval"}])
+        # Customer Support: two requests and a question in a team chat, plus what does not count.
+        _request(pg_conn, team_id=support, run_id=run(support))
+        _request(pg_conn, team_id=support, run_id=run(support), asked=("dana", "lena"),
+                 ask={"mode": "roles", "role": "admin", "configured_mode": "roles"})
+        _request(pg_conn, team_id=support, run_id=run(support), deadline_in=timedelta(minutes=-5))
+        cancelled = _request(pg_conn, team_id=support, run_id=run(support))
+        PersonRequestsRepository(pg_conn).cancel(cancelled["id"], None)
+        _request(pg_conn, team_id=support, run_id=run(support), asked=("julia",))
+        team_chat = str(convs.create("lena", "Team chat", team_id=support)["id"])
+        repo.save_state(team_chat, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[
+                            {"call_id": "c1", "tool_name": "x", "pause_type": "awaiting_approval"},
+                            {"call_id": "c2", "tool_name": "ask_user", "pause_type": "awaiting_answer"},
+                        ])
+        # A client-tool pause waits for the client, not for Lena.
+        client = str(convs.create("lena", "Client tool", team_id=support)["id"])
+        repo.save_state(client, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "client_tool"}])
+        # Operations: Lena by name counts; a role she does not hold does not.
+        _request(pg_conn, team_id=ops, run_id=run(ops))
+        _request(pg_conn, team_id=ops, run_id=run(ops), asked=("dana", "lena"),
+                 ask={"mode": "roles", "role": "admin", "configured_mode": "roles"})
+        # Old team: she was asked, then left, along with her chat there.
+        _request(pg_conn, team_id=left, run_id=run(left))
+        old_chat = str(convs.create("lena", "Old chat", team_id=left)["id"])
+        repo.save_state(old_chat, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "awaiting_approval"}])
+        _set_role(pg_conn, left, "lena", None)
+
+        counts = needs_you_counts(pg_conn, "lena")
+        assert counts == {
+            "workspaces": {
+                "personal": {"requests": 1, "turns": 1, "total": 2},
+                support: {"requests": 2, "turns": 1, "total": 3},
+                ops: {"requests": 1, "turns": 0, "total": 1},
+            },
+            "total": 6,
+        }
+        assert needs_you_counts(pg_conn, "nobody") == {"workspaces": {}, "total": 0}
