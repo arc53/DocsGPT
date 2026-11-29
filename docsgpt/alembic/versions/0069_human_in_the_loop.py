@@ -38,6 +38,14 @@ downgrade helper, applied in order (and undone in reverse).
 
 Idempotent both ways; downgrade drops what each section added.
 
+The checks on ``tool_call_attempts`` (written by every tool call) and
+``workflow_runs`` are added ``NOT VALID``, which takes the table's lock only
+for a moment and scans nothing, then validated in an autocommit block, which
+scans the table under a lock that lets reads and writes go on (as 0016
+intends, and 0018 does for its index). The block commits what the migration
+did before it; every section is idempotent, so a run that fails after it
+just runs again.
+
 Revision ID: 0069_human_in_the_loop
 Revises: 0068_source_remote_files
 """
@@ -50,10 +58,33 @@ branch_labels = None
 depends_on = None
 
 
-def _add_constraint(table: str, name: str, definition: str) -> None:
-    """Replace ``name`` on ``table`` with ``definition`` (idempotent)."""
+def _add_constraint(table: str, name: str, definition: str, *, not_valid: bool = False) -> None:
+    """Replace ``name`` on ``table`` with ``definition`` (idempotent).
+
+    Args:
+        table: The table.
+        name: The constraint.
+        definition: Its ``CHECK (…)``.
+        not_valid: Add it without checking the rows already there (:func:`_validate` checks them after).
+    """
     op.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
-    op.execute(f"ALTER TABLE {table} ADD CONSTRAINT {name} {definition}")
+    suffix = " NOT VALID" if not_valid else ""
+    op.execute(f"ALTER TABLE {table} ADD CONSTRAINT {name} {definition.rstrip()}{suffix}")
+
+
+def _validate(*constraints: tuple[str, str]) -> None:
+    """Check the rows already in each table against its ``NOT VALID`` constraint, outside the transaction.
+
+    ``VALIDATE CONSTRAINT`` takes a ``SHARE UPDATE EXCLUSIVE`` lock: the table stays readable and writable
+    while it is scanned. In the migration's transaction the ``ACCESS EXCLUSIVE`` lock of the ``ADD`` would be
+    held through the scan, so it runs in an autocommit block.
+
+    Args:
+        constraints: ``(table, constraint)`` pairs.
+    """
+    with op.get_context().autocommit_block():
+        for table, name in constraints:
+            op.execute(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}")
 
 
 # --- Tool call decisions ------------------------------------------------------
@@ -87,6 +118,7 @@ def _upgrade_tool_call_decisions() -> None:
             )
         )
         """,
+        not_valid=True,
     )
 
 
@@ -114,6 +146,7 @@ def _upgrade_waiting_runs() -> None:
         "workflow_runs",
         "workflow_runs_status_chk",
         "CHECK (status IN ('pending', 'running', 'waiting', 'completed', 'failed'))",
+        not_valid=True,
     )
 
 
@@ -130,8 +163,10 @@ def _downgrade_waiting_runs() -> None:
         "workflow_runs",
         "workflow_runs_status_chk",
         "CHECK (status IN ('pending', 'running', 'completed', 'failed'))",
+        not_valid=True,
     )
     op.execute("ALTER TABLE workflow_runs DROP COLUMN IF EXISTS checkpoint")
+    _validate(("workflow_runs", "workflow_runs_status_chk"))
 
 
 # --- Person requests ------------------------------------------------------------
@@ -279,6 +314,10 @@ def upgrade() -> None:
     _upgrade_waiting_runs()
     _upgrade_person_requests()
     _upgrade_agent_run_pauses()
+    _validate(
+        ("tool_call_attempts", "tool_call_attempts_decision_chk"),
+        ("workflow_runs", "workflow_runs_status_chk"),
+    )
 
 
 def downgrade() -> None:

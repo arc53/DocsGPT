@@ -2,6 +2,10 @@
 
 import contextlib
 import importlib
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -18,9 +22,33 @@ _DECISION_COLUMNS = {"decision", "decided_by", "decided_by_kind", "decided_at"}
 
 
 @contextlib.contextmanager
-def _ops(conn):
+def _ops(conn, statements: list | None = None):
+    """The migration's ``op`` on the test's connection, its autocommit blocks run in the test's transaction.
+
+    ``statements``, when given, collects ``(in_autocommit_block, sql)`` for every statement it runs.
+    """
     migration = importlib.import_module(_MIGRATION)
-    with patch.object(migration, "op", Operations(MigrationContext.configure(conn))):
+    ops = Operations(MigrationContext.configure(conn))
+    autocommit = {"on": False}
+
+    @contextlib.contextmanager
+    def _block(self):
+        autocommit["on"] = True
+        try:
+            yield
+        finally:
+            autocommit["on"] = False
+
+    execute = ops.execute
+
+    def _execute(sql, *args, **kwargs):
+        if statements is not None:
+            statements.append((autocommit["on"], " ".join(str(sql).split())))
+        return execute(sql, *args, **kwargs)
+
+    with patch.object(migration, "op", ops), patch.object(MigrationContext, "autocommit_block", _block), patch.object(
+        ops, "execute", _execute
+    ):
         yield migration
 
 
@@ -43,6 +71,51 @@ def _insert_attempt(conn, call_id: str, **decision) -> None:
         text(f"INSERT INTO tool_call_attempts ({', '.join(columns)}) VALUES ({', '.join(values)})"),
         {"call_id": call_id, **decision},
     )
+
+
+def _validated(conn, name: str) -> bool:
+    return conn.execute(text("SELECT convalidated FROM pg_constraint WHERE conname = :n"), {"n": name}).scalar()
+
+
+class TestBigTableChecks:
+    """A check on a table every run or tool call writes is added without a long lock, then validated."""
+
+    @pytest.mark.parametrize(
+        "table, name",
+        [("tool_call_attempts", "tool_call_attempts_decision_chk"), ("workflow_runs", "workflow_runs_status_chk")],
+    )
+    def test_added_not_valid_then_validated_outside_the_transaction(self, pg_conn, table, name):
+        statements: list = []
+        with _ops(pg_conn, statements) as migration:
+            migration.upgrade()
+        added = [sql for _block, sql in statements if f"ADD CONSTRAINT {name}" in sql]
+        assert added and all(sql.endswith("NOT VALID") for sql in added)
+        assert (True, f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}") in statements
+        assert _validated(pg_conn, name)
+
+    def test_the_downgrade_restores_the_status_check_the_same_way(self, pg_conn):
+        statements: list = []
+        with _ops(pg_conn, statements) as migration:
+            migration.upgrade()
+            statements.clear()
+            migration.downgrade()
+        added = [sql for _block, sql in statements if "ADD CONSTRAINT workflow_runs_status_chk" in sql]
+        assert added and all(sql.endswith("NOT VALID") for sql in added)
+        assert (True, "ALTER TABLE workflow_runs VALIDATE CONSTRAINT workflow_runs_status_chk") in statements
+        assert _validated(pg_conn, "workflow_runs_status_chk")
+
+
+def test_alembic_runs_the_validation_outside_its_transaction(pg_engine):
+    """Down to 0068 and back up to head through Alembic itself, autocommit block included."""
+    ini = Path(__file__).resolve().parents[3] / "docsgpt" / "alembic.ini"
+    url = pg_engine.url.render_as_string(hide_password=False)
+    for args in (("downgrade", "0068_source_remote_files"), ("upgrade", "head")):
+        subprocess.check_call(
+            [sys.executable, "-m", "alembic", "-c", str(ini), *args], timeout=120, env={**os.environ, "POSTGRES_URI": url}
+        )
+    with pg_engine.connect() as conn:
+        assert _validated(conn, "tool_call_attempts_decision_chk")
+        assert _validated(conn, "workflow_runs_status_chk")
 
 
 class TestToolCallDecisions:
