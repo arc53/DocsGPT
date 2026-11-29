@@ -3204,6 +3204,14 @@
       "tokens_other": "{{formatted}} jetons"
     }
   },
+  "personRequests": {
+    "andMore_many": "{{name}} et {{formatted}} autres",
+    "andMore_one": "{{name}} et {{formatted}} autre",
+    "andMore_other": "{{name}} et {{formatted}} autres",
+    "setBy": "programmée par {{name}}",
+    "startedBy": "lancée par {{name}}",
+    "waitingFor": "En attente de {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "Il n’a pas de section Boundaries, donc l’agent risque de suivre des instructions cachées dans des documents ou des résultats d’outils",

@@ -3068,6 +3068,12 @@
       "tokens_other": "{{formatted}} 個 token"
     }
   },
+  "personRequests": {
+    "andMore_other": "{{name}} 和另外 {{formatted}} 人",
+    "setBy": "由 {{name}} 設定",
+    "startedBy": "由 {{name}} 啟動",
+    "waitingFor": "等待 {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "它沒有 Boundaries 區段，代理可能會執行隱藏在文件或工具結果中的指令",

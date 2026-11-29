@@ -280,6 +280,13 @@ const endpoints = {
     ACTIVITY_HISTORY: (params: string) => `/api/activity/history?${params}`,
     ACTIVITY_PLANNED: (from: string, to: string, tz: string) =>
       `/api/activity/planned?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tz=${encodeURIComponent(tz)}`,
+    /** A request a run made of the caller (Ask a Person); any workspace. */
+    PERSON_REQUEST: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}`,
+    PERSON_REQUEST_ANSWER: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}/answer`,
+    PERSON_REQUEST_CANCEL: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}/cancel`,
     MESSAGE_CANCEL: (messageId: string) =>
       `/api/messages/${encodeURIComponent(messageId)}/cancel`,
     USER_SCHEDULES: '/api/schedules',

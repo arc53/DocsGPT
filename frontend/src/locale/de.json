@@ -3096,6 +3096,13 @@
       "tokens_other": "{{formatted}} Tokens"
     }
   },
+  "personRequests": {
+    "andMore_one": "{{name}} und {{formatted}} weitere",
+    "andMore_other": "{{name}} und {{formatted}} weitere",
+    "setBy": "eingerichtet von {{name}}",
+    "startedBy": "gestartet von {{name}}",
+    "waitingFor": "Wartet auf {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "Es fehlt der Abschnitt „Boundaries“, daher könnte der Agent Anweisungen befolgen, die in Dokumenten oder Tool-Ergebnissen versteckt sind",

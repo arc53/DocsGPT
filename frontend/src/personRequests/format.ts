@@ -1,0 +1,137 @@
+import type { TFunction } from 'i18next';
+
+import { askedLabel } from '../agents/workflow/askPersonConfig';
+import { formatCount } from '../utils/dateTimeUtils';
+import type {
+  ChosenAnswer,
+  PersonRef,
+  PersonRequestTrigger,
+  RequestAnswerOption,
+  RequestSource,
+  WaitingFor,
+} from './types';
+
+// Names (emails) and times carry slashes: React escapes on render.
+export const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
+
+/** The query parameter that opens a request's panel: `/activity?request=<id>`. */
+export const REQUEST_PARAM = 'request';
+
+/**
+ * Where a request is answered: Activity › Now with its panel open. The
+ * notification url, the toast and the switcher link here.
+ *
+ * Args:
+ *   id: The request id.
+ */
+export function requestPath(id: string): string {
+  return `/activity?${REQUEST_PARAM}=${encodeURIComponent(id)}`;
+}
+
+/**
+ * What the run is, as a meta line starts: "Workflow", "Scheduled run",
+ * "Webhook run", "API"; a run started in the app reads "Workflow" for a
+ * workflow's request and "Chat" for an agent's.
+ *
+ * Args:
+ *   t: The translator.
+ *   request: Its `trigger` and `source`.
+ */
+export function requestOrigin(
+  t: TFunction,
+  request: { trigger?: PersonRequestTrigger | null; source?: RequestSource },
+): string {
+  switch (request.trigger) {
+    case 'schedule':
+      return t('activity.kind.schedule');
+    case 'webhook':
+      return t('activity.kind.webhook');
+    case 'api':
+      return t('activity.kind.api');
+    default:
+      return request.source?.kind === 'agent' && !request.source.workflow_id
+        ? t('activity.kind.chat')
+        : t('activity.kind.workflow');
+  }
+}
+
+/**
+ * Who the run is from: "started by {name}" (the app), "set by {name}" (a
+ * schedule); null for a webhook or API run, which nobody started.
+ *
+ * Args:
+ *   t: The translator.
+ *   trigger: The request's trigger.
+ *   starter: Who started it.
+ */
+export function requestStarterLine(
+  t: TFunction,
+  trigger: PersonRequestTrigger | null | undefined,
+  starter: PersonRef | null | undefined,
+): string | null {
+  if (!starter?.label) return null;
+  if (trigger === 'schedule')
+    return t('personRequests.setBy', { ...NO_ESCAPE, name: starter.label });
+  if (trigger === 'webhook' || trigger === 'api') return null;
+  return t('personRequests.startedBy', { ...NO_ESCAPE, name: starter.label });
+}
+
+/**
+ * Who a waiting run waits for: "Waiting for lena@meridian.test", "Waiting for
+ * Admins", "Waiting for lena@… and 2 more".
+ *
+ * Args:
+ *   t: The translator.
+ *   waiting: The run's `waiting_for`.
+ */
+export function waitingForLabel(
+  t: TFunction,
+  waiting: Pick<WaitingFor, 'mode' | 'role' | 'asked' | 'count'>,
+): string {
+  const first = waiting.asked[0]?.label;
+  let name: string;
+  if (waiting.count === 1 && first) {
+    name = first;
+  } else if (waiting.mode === 'roles') {
+    name = askedLabel(t, {
+      mode: 'roles',
+      role: waiting.role === 'editor' ? 'editor' : 'admin',
+      people: [],
+    });
+  } else if (first) {
+    const more = Math.max(0, waiting.count - 1);
+    name = more
+      ? t('personRequests.andMore', {
+          ...NO_ESCAPE,
+          name: first,
+          count: more,
+          formatted: formatCount(more),
+        })
+      : first;
+  } else {
+    name = askedLabel(t, {
+      mode: 'people',
+      role: 'admin',
+      people: Array.from({ length: waiting.count }, () => ''),
+    });
+  }
+  return t('personRequests.waitingFor', { ...NO_ESCAPE, name });
+}
+
+/**
+ * Whether the chosen answer is the request's first, which the app draws as
+ * the positive one (answers are free labels): the server's `is_first`, else
+ * worked out from the request's answers.
+ *
+ * Args:
+ *   answer: The chosen answer.
+ *   answers: The request's answers, when known.
+ */
+export function isFirstAnswer(
+  answer: ChosenAnswer | null | undefined,
+  answers?: RequestAnswerOption[],
+): boolean {
+  if (!answer) return false;
+  if (typeof answer.is_first === 'boolean') return answer.is_first;
+  return Boolean(answers?.length) && answers?.[0]?.sourceHandle === answer.id;
+}

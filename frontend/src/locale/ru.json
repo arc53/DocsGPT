@@ -3312,6 +3312,15 @@
       "tokens_other": "{{formatted}} токена"
     }
   },
+  "personRequests": {
+    "andMore_few": "{{name}} и ещё {{formatted}}",
+    "andMore_many": "{{name}} и ещё {{formatted}}",
+    "andMore_one": "{{name}} и ещё {{formatted}}",
+    "andMore_other": "{{name}} и ещё {{formatted}}",
+    "setBy": "настроено: {{name}}",
+    "startedBy": "запуск: {{name}}",
+    "waitingFor": "Ждёт ответа: {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "В нём нет раздела Boundaries, поэтому агент может выполнить инструкции, спрятанные в документах или результатах инструментов",

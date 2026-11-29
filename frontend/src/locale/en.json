@@ -3117,6 +3117,13 @@
       "tokens_other": "{{formatted}} tokens"
     }
   },
+  "personRequests": {
+    "andMore_one": "{{name}} and {{formatted}} more",
+    "andMore_other": "{{name}} and {{formatted}} more",
+    "setBy": "set by {{name}}",
+    "startedBy": "started by {{name}}",
+    "waitingFor": "Waiting for {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "It has no Boundaries section, so the agent may follow instructions hidden in documents or tool results",

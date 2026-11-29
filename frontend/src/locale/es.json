@@ -3204,6 +3204,14 @@
       "tokens_other": "{{formatted}} tokens"
     }
   },
+  "personRequests": {
+    "andMore_many": "{{name}} y {{formatted}} más",
+    "andMore_one": "{{name}} y {{formatted}} más",
+    "andMore_other": "{{name}} y {{formatted}} más",
+    "setBy": "programada por {{name}}",
+    "startedBy": "iniciada por {{name}}",
+    "waitingFor": "Esperando a {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "No tiene la sección Boundaries, así que el agente podría seguir instrucciones ocultas en documentos o en resultados de herramientas",

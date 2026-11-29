@@ -3067,6 +3067,12 @@
       "tokens_other": "{{formatted}} 个 token"
     }
   },
+  "personRequests": {
+    "andMore_other": "{{name}} 和另外 {{formatted}} 人",
+    "setBy": "由 {{name}} 设置",
+    "startedBy": "由 {{name}} 启动",
+    "waitingFor": "等待 {{name}}"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "它没有 Boundaries 部分，智能体可能会执行隐藏在文档或工具结果中的指令",

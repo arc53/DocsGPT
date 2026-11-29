@@ -3068,6 +3068,12 @@
       "tokens_other": "{{formatted}} トークン"
     }
   },
+  "personRequests": {
+    "andMore_other": "{{name}} ほか {{formatted}} 人",
+    "setBy": "設定者: {{name}}",
+    "startedBy": "開始者: {{name}}",
+    "waitingFor": "{{name}} の回答待ち"
+  },
   "prompts": {
     "checks": {
       "boundariesMissing": "Boundaries セクションがないため、エージェントがドキュメントやツールの結果に隠れた指示に従うおそれがあります",
