@@ -38,7 +38,9 @@ import ShareToTeamModal from '../../teams/ShareToTeamModal';
 import { can, canOpenShare, canPublish } from '../../utils/accessUtils';
 import {
   selectCurrentOutsidePolicyOrNull,
+  selectWorkspaceId,
   selectWorkspaceRoleOrNull,
+  selectWorkspaces,
 } from '../../workspace/workspaceSlice';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
@@ -90,7 +92,14 @@ import { extractUpstreamVariables } from './components/PromptTextArea';
 import { toDocumentVariableOptions } from './documentConfig';
 import { useUndoRedo, WorkflowSnapshot } from './hooks/useUndoRedo';
 import {
+  askPersonWorkspace,
+  createDefaultAskPersonConfig,
+  normalizeAskPersonConfig,
+} from './askPersonConfig';
+import { AskPersonWorkspaceContext } from './AskPersonWorkspaceContext';
+import {
   AgentNode,
+  AskPersonNode,
   CodeNode,
   ConditionNode,
   EndNode,
@@ -216,7 +225,13 @@ function canReachEnd(
 }
 
 // Types whose saved ``data`` is the node's config rather than its canvas data.
-const CONFIG_DATA_TYPES = new Set(['agent', 'condition', 'state', 'loop']);
+const CONFIG_DATA_TYPES = new Set([
+  'agent',
+  'condition',
+  'state',
+  'loop',
+  'ask_person',
+]);
 
 /**
  * A canvas node as the workflow API stores it: the type's config (or the
@@ -337,6 +352,7 @@ const NODE_TYPES: NodeTypes = {
   condition: ConditionNode,
   code: CodeNode,
   loop: LoopNode,
+  ask_person: AskPersonNode,
 };
 
 function WorkflowBuilderInner() {
@@ -345,6 +361,8 @@ function WorkflowBuilderInner() {
   const token = useSelector(selectToken);
   const workspaceRole = useSelector(selectWorkspaceRoleOrNull);
   const outsidePolicy = useSelector(selectCurrentOutsidePolicyOrNull);
+  const appWorkspaceId = useSelector(selectWorkspaceId);
+  const workspaceRows = useSelector(selectWorkspaces);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const previewStatus = useSelector(selectWorkflowPreviewStatus);
   const { agentId } = useParams<{ agentId?: string }>();
@@ -735,6 +753,13 @@ function WorkflowBuilderInner() {
       } else if (type === 'note') {
         baseNode.data.title = 'Note';
         baseNode.data.label = 'Note';
+      } else if (type === 'ask_person') {
+        baseNode.data.title = t('agents.workflow.nodes.askPerson');
+        baseNode.data.label = baseNode.data.title;
+        baseNode.data.config = createDefaultAskPersonConfig({
+          approve: t('agents.workflow.askPerson.approve'),
+          reject: t('agents.workflow.askPerson.reject'),
+        });
       } else if (type === 'loop') {
         baseNode.data.title = 'Loop';
         baseNode.data.label = 'Loop';
@@ -748,7 +773,7 @@ function WorkflowBuilderInner() {
 
       setNodes((nds) => nds.concat(baseNode));
     },
-    [availableModels, defaultAgentModelId, takeSnapshot],
+    [availableModels, defaultAgentModelId, takeSnapshot, t],
   );
 
   const onDrop = useCallback(
@@ -1460,6 +1485,8 @@ function WorkflowBuilderInner() {
               };
             } else if (n.type === 'state' && n.data) {
               nodeData.config = savedData;
+            } else if (n.type === 'ask_person') {
+              nodeData.config = normalizeAskPersonConfig(savedData);
             } else if (n.type === 'code') {
               nodeData.config = normalizeCodeConfig(savedData);
             } else if (n.data) {
@@ -1865,6 +1892,13 @@ function WorkflowBuilderInner() {
   ]);
 
   const canManageAgent = Boolean(currentAgentId || currentAgent.id);
+  const holderWorkspace = (currentAgent as { workspace?: ItemWorkspace })
+    .workspace;
+  // Where the workflow lives: Ask a Person asks only its starter in Personal.
+  const askWorkspace = useMemo(
+    () => askPersonWorkspace(holderWorkspace, appWorkspaceId, workspaceRows),
+    [holderWorkspace, appWorkspaceId, workspaceRows],
+  );
   const effectiveAgentId = currentAgentId || currentAgent.id || '';
   const currentAgentImage = currentAgent.image || '';
 
@@ -2599,33 +2633,35 @@ function WorkflowBuilderInner() {
               </div>
             ) : (
               <WorkflowModelsContext.Provider value={modelNames}>
-                <ReactFlow
-                  nodes={nodes}
-                  edges={edges}
-                  onNodesChange={onNodesChange}
-                  onEdgesChange={onEdgesChange}
-                  onConnect={onConnect}
-                  onEdgeClick={onEdgeClick}
-                  onDrop={onDrop}
-                  onDragOver={onDragOver}
-                  onNodeClick={handleNodeClick}
-                  onPaneClick={handlePaneClick}
-                  onNodeDragStart={snapshotBeforeCanvasChange}
-                  onSelectionDragStart={snapshotBeforeCanvasChange}
-                  nodeTypes={nodeTypes}
-                  nodeDragThreshold={1}
-                  deleteKeyCode={null}
-                  proOptions={{ hideAttribution: true }}
-                  fitView
-                >
-                  <Background />
-                  <CanvasControls
-                    onUndo={undo}
-                    onRedo={redo}
-                    canUndo={canUndo}
-                    canRedo={canRedo}
-                  />
-                </ReactFlow>
+                <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                  <ReactFlow
+                    nodes={nodes}
+                    edges={edges}
+                    onNodesChange={onNodesChange}
+                    onEdgesChange={onEdgesChange}
+                    onConnect={onConnect}
+                    onEdgeClick={onEdgeClick}
+                    onDrop={onDrop}
+                    onDragOver={onDragOver}
+                    onNodeClick={handleNodeClick}
+                    onPaneClick={handlePaneClick}
+                    onNodeDragStart={snapshotBeforeCanvasChange}
+                    onSelectionDragStart={snapshotBeforeCanvasChange}
+                    nodeTypes={nodeTypes}
+                    nodeDragThreshold={1}
+                    deleteKeyCode={null}
+                    proOptions={{ hideAttribution: true }}
+                    fitView
+                  >
+                    <Background />
+                    <CanvasControls
+                      onUndo={undo}
+                      onRedo={redo}
+                      canUndo={canUndo}
+                      canRedo={canRedo}
+                    />
+                  </ReactFlow>
+                </AskPersonWorkspaceContext.Provider>
               </WorkflowModelsContext.Provider>
             )}
           </div>

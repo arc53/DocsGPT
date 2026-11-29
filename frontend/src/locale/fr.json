@@ -1027,6 +1027,27 @@
         "loadListFailed": "Échec du chargement des artefacts",
         "untitled": "Artefact {{id}}"
       },
+      "askPerson": {
+        "approve": "Approuver",
+        "meta": "{{who}} · jusqu’à {{wait}}",
+        "noAnswer": "Pas de réponse",
+        "reject": "Refuser",
+        "wait": {
+          "1d": "1 jour",
+          "1h": "1 heure",
+          "30d": "30 jours",
+          "3d": "3 jours",
+          "7d": "7 jours"
+        },
+        "who": {
+          "admins": "Administrateurs",
+          "editors": "Éditeurs et administrateurs",
+          "peopleCount_many": "{{count}} personnes",
+          "peopleCount_one": "{{count}} personne",
+          "peopleCount_other": "{{count}} personnes",
+          "starter": "La personne qui a lancé l’exécution"
+        }
+      },
       "builder": {
         "addAssignment": "Ajouter une affectation",
         "addCondition": "Ajouter une condition",
@@ -1035,6 +1056,7 @@
         "agentTypePlaceholder": "Sélectionnez un type d’agent",
         "aiAgent": "Agent IA",
         "approvalToolWarning": "Certaines actions de {{tools}} sont réglées sur « Demander d’abord », et une étape de workflow ne peut pas encore attendre une approbation : l’exécution s’arrête si cette étape en utilise une. Réglez ces actions sur « Autoriser » dans les paramètres de l’outil.",
+        "askPersonHint": "Attendre une approbation ou une réponse",
         "assignValue": "Attribuer une valeur",
         "assignment": "Affectation {{index}}",
         "branchName": "Nom de la branche",
@@ -1167,6 +1189,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Demander à une personne",
         "code": "Code",
         "condition": "Si / Sinon",
         "else": "Sinon",

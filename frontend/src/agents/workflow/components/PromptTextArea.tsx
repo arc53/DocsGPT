@@ -1,5 +1,12 @@
 import { Braces, Plus } from 'lucide-react';
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Edge, Node } from 'reactflow';
 
@@ -210,6 +217,26 @@ export function extractUpstreamVariables(
       }
     }
 
+    if (node.type === 'ask_person') {
+      // The answer is a record: offer it whole, and its `answer`.
+      const outputVariable = String(
+        node.data?.config?.output_variable || '',
+      ).trim();
+      const saved = outputVariable || `node_${node.id}_output`;
+      pushNodeOutput(node, `node_${node.id}_output`, 'Ask a Person', false);
+      if (outputVariable)
+        pushNodeOutput(node, outputVariable, 'Ask a Person', false);
+      const answerPath = `${toAgentTemplatePath(saved)}.answer`;
+      if (!seen.has(answerPath)) {
+        seen.add(answerPath);
+        variables.push({
+          label: answerPath,
+          templatePath: answerPath,
+          section: node.data.title || node.data.label || 'Ask a Person',
+        });
+      }
+    }
+
     if (node.type === 'state') {
       const operations = node.data?.config?.operations;
       if (!Array.isArray(operations)) continue;
@@ -242,6 +269,7 @@ const SECTION_LABEL_KEYS: Record<string, string> = {
   Agent: 'agents.workflow.nodes.agent',
   Code: 'agents.workflow.nodes.code',
   Loop: 'agents.workflow.nodes.loop',
+  'Ask a Person': 'agents.workflow.nodes.askPerson',
   'Set State': 'agents.workflow.nodes.setState',
 };
 
@@ -354,6 +382,8 @@ interface PromptTextAreaProps {
   label?: string;
   /** Surface behind the field, for the floating label's notch. */
   labelSurface?: 'card' | 'background' | 'muted';
+  /** A muted line under the field (needs `label`). */
+  hint?: ReactNode;
 }
 
 export default function PromptTextArea({
@@ -366,6 +396,7 @@ export default function PromptTextArea({
   rows = 4,
   label,
   labelSurface = 'card',
+  hint,
 }: PromptTextAreaProps) {
   const { t } = useTranslation();
   const textareaId = useId();
@@ -553,7 +584,12 @@ export default function PromptTextArea({
       }}
     >
       {label ? (
-        <FormField label={label} id={textareaId} labelSurface={labelSurface}>
+        <FormField
+          label={label}
+          id={textareaId}
+          labelSurface={labelSurface}
+          hint={hint}
+        >
           {field}
         </FormField>
       ) : (

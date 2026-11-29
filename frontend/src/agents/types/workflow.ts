@@ -1,5 +1,13 @@
 export type NodeType =
-  'start' | 'end' | 'agent' | 'note' | 'state' | 'condition' | 'code' | 'loop';
+  | 'start'
+  | 'end'
+  | 'agent'
+  | 'note'
+  | 'state'
+  | 'condition'
+  | 'code'
+  | 'loop'
+  | 'ask_person';
 
 /** Which failures a node retries: upstream errors, or an unusable reply. */
 export type RetryOn = 'transient' | 'invalid_output';
@@ -53,6 +61,50 @@ export interface ConditionCase {
 export interface ConditionNodeConfig {
   mode: 'simple' | 'advanced';
   cases: ConditionCase[];
+}
+
+/** One answer of an Ask a Person step: a button and its own way out. */
+export interface AskPersonAnswer {
+  label: string;
+  /** The answer's id and the handle its edge leaves from; never `no_answer`. */
+  sourceHandle: string;
+}
+
+/** What a field asks for: one line, several lines, one of a list, a number. */
+export type AskPersonFieldType = 'text' | 'long_text' | 'choice' | 'number';
+
+/** A detail the person fills in before answering. */
+export interface AskPersonField {
+  /** The variable name: a slug of the label, unique in the node. */
+  key: string;
+  label: string;
+  type: AskPersonFieldType;
+  /** "Starts as": a template filled from the run's state. */
+  default: string;
+  /** The choices of a `choice` field; empty for every other type. */
+  options: string[];
+}
+
+/** Who is asked: whoever started the run, a team role, or named people. */
+export interface AskPersonAsk {
+  mode: 'starter' | 'roles' | 'people';
+  /** Read only when `mode` is `roles`: Admins, or Editors and Admins. */
+  role: 'admin' | 'editor';
+  /** Read only when `mode` is `people`: user ids. */
+  people: string[];
+}
+
+/** How long the step waits before it follows No answer. */
+export type AskPersonWait = '1h' | '1d' | '3d' | '7d' | '30d';
+
+/** An Ask a Person node: pauses the run until someone answers. */
+export interface AskPersonNodeConfig {
+  message: string;
+  answers: AskPersonAnswer[];
+  fields: AskPersonField[];
+  ask: AskPersonAsk;
+  wait: AskPersonWait;
+  output_variable: string;
 }
 
 export interface StateOperationConfig {

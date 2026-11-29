@@ -998,6 +998,25 @@
         "loadListFailed": "无法加载产物",
         "untitled": "产物 {{id}}"
       },
+      "askPerson": {
+        "approve": "批准",
+        "meta": "{{who}} · 最长 {{wait}}",
+        "noAnswer": "无回答",
+        "reject": "拒绝",
+        "wait": {
+          "1d": "1 天",
+          "1h": "1 小时",
+          "30d": "30 天",
+          "3d": "3 天",
+          "7d": "7 天"
+        },
+        "who": {
+          "admins": "管理员",
+          "editors": "编辑者和管理员",
+          "peopleCount_other": "{{count}} 人",
+          "starter": "发起运行的人"
+        }
+      },
       "builder": {
         "addAssignment": "添加赋值",
         "addCondition": "添加条件",
@@ -1006,6 +1025,7 @@
         "agentTypePlaceholder": "选择智能体类型",
         "aiAgent": "AI 智能体",
         "approvalToolWarning": "{{tools}} 的部分操作设为“先询问”，而工作流步骤目前还无法等待审批：如果此步骤用到这些操作，运行会停止。请在工具设置中将这些操作改为“允许”。",
+        "askPersonHint": "暂停以等待审批或回答",
         "assignValue": "赋值",
         "assignment": "赋值 {{index}}",
         "branchName": "分支名称",
@@ -1138,6 +1158,7 @@
       },
       "nodes": {
         "agent": "智能体",
+        "askPerson": "询问他人",
         "code": "代码",
         "condition": "If / Else",
         "else": "Else",

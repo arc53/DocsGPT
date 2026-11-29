@@ -1027,6 +1027,27 @@
         "loadListFailed": "No se pudieron cargar los artefactos",
         "untitled": "Artefacto {{id}}"
       },
+      "askPerson": {
+        "approve": "Aprobar",
+        "meta": "{{who}} · hasta {{wait}}",
+        "noAnswer": "Sin respuesta",
+        "reject": "Rechazar",
+        "wait": {
+          "1d": "1 día",
+          "1h": "1 hora",
+          "30d": "30 días",
+          "3d": "3 días",
+          "7d": "7 días"
+        },
+        "who": {
+          "admins": "Administradores",
+          "editors": "Editores y administradores",
+          "peopleCount_many": "{{count}} personas",
+          "peopleCount_one": "{{count}} persona",
+          "peopleCount_other": "{{count}} personas",
+          "starter": "Quien inició la ejecución"
+        }
+      },
       "builder": {
         "addAssignment": "Añadir asignación",
         "addCondition": "Añadir condición",
@@ -1035,6 +1056,7 @@
         "agentTypePlaceholder": "Selecciona el tipo de agente",
         "aiAgent": "Agente de IA",
         "approvalToolWarning": "Algunas acciones de {{tools}} están en «Preguntar antes», y un paso del flujo de trabajo aún no puede esperar una aprobación: la ejecución se detiene si este paso usa una. Cambia esas acciones a «Permitir» en los ajustes de la herramienta.",
+        "askPersonHint": "Pausar para una aprobación o una respuesta",
         "assignValue": "Asignar valor",
         "assignment": "Asignación {{index}}",
         "branchName": "Nombre de la rama",
@@ -1167,6 +1189,7 @@
       },
       "nodes": {
         "agent": "Agente",
+        "askPerson": "Preguntar a una persona",
         "code": "Código",
         "condition": "Si / Si no",
         "else": "Si no",

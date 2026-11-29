@@ -998,6 +998,25 @@
         "loadListFailed": "アーティファクトを読み込めませんでした",
         "untitled": "アーティファクト {{id}}"
       },
+      "askPerson": {
+        "approve": "承認",
+        "meta": "{{who}} · 最長 {{wait}}",
+        "noAnswer": "回答なし",
+        "reject": "却下",
+        "wait": {
+          "1d": "1 日",
+          "1h": "1 時間",
+          "30d": "30 日間",
+          "3d": "3 日間",
+          "7d": "7 日間"
+        },
+        "who": {
+          "admins": "管理者",
+          "editors": "編集者と管理者",
+          "peopleCount_other": "{{count}} 人",
+          "starter": "実行を開始した人"
+        }
+      },
       "builder": {
         "addAssignment": "割り当てを追加",
         "addCondition": "条件を追加",
@@ -1006,6 +1025,7 @@
         "agentTypePlaceholder": "エージェントの種類を選択",
         "aiAgent": "AI エージェント",
         "approvalToolWarning": "{{tools}} の一部のアクションが「事前に確認」に設定されていますが、ワークフローのステップはまだ承認を待てません。このステップがそのアクションを使うと実行が止まります。ツールの設定でそれらのアクションを「許可」にしてください。",
+        "askPersonHint": "承認や回答を待つために一時停止",
         "assignValue": "値を割り当て",
         "assignment": "割り当て {{index}}",
         "branchName": "分岐名",
@@ -1138,6 +1158,7 @@
       },
       "nodes": {
         "agent": "エージェント",
+        "askPerson": "人に確認",
         "code": "コード",
         "condition": "If / Else",
         "else": "Else",

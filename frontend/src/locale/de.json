@@ -999,6 +999,26 @@
         "loadListFailed": "Artefakte konnten nicht geladen werden",
         "untitled": "Artefakt {{id}}"
       },
+      "askPerson": {
+        "approve": "Genehmigen",
+        "meta": "{{who}} · höchstens {{wait}}",
+        "noAnswer": "Keine Antwort",
+        "reject": "Ablehnen",
+        "wait": {
+          "1d": "1 Tag",
+          "1h": "1 Stunde",
+          "30d": "30 Tage",
+          "3d": "3 Tage",
+          "7d": "7 Tage"
+        },
+        "who": {
+          "admins": "Admins",
+          "editors": "Bearbeiter und Admins",
+          "peopleCount_one": "{{count}} Person",
+          "peopleCount_other": "{{count}} Personen",
+          "starter": "Wer den Lauf gestartet hat"
+        }
+      },
       "builder": {
         "addAssignment": "Zuweisung hinzufügen",
         "addCondition": "Bedingung hinzufügen",
@@ -1007,6 +1027,7 @@
         "agentTypePlaceholder": "Agententyp auswählen",
         "aiAgent": "KI-Agent",
         "approvalToolWarning": "Einige Aktionen von {{tools}} stehen auf „Vorher fragen“, und ein Workflow-Schritt kann noch nicht auf eine Freigabe warten: Der Lauf bricht ab, wenn dieser Schritt eine davon nutzt. Stelle diese Aktionen in den Einstellungen des Tools auf „Erlauben“.",
+        "askPersonHint": "Für eine Freigabe oder Antwort anhalten",
         "assignValue": "Wert zuweisen",
         "assignment": "Zuweisung {{index}}",
         "branchName": "Name des Zweigs",
@@ -1139,6 +1160,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Person fragen",
         "code": "Code",
         "condition": "Wenn / Sonst",
         "else": "Sonst",

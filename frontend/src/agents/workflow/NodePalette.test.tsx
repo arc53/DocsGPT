@@ -39,7 +39,7 @@ describe('NodePalette', () => {
   it('renders each node type as a draggable button', () => {
     render();
     const buttons = container.querySelectorAll('button');
-    expect(buttons).toHaveLength(7);
+    expect(buttons).toHaveLength(8);
     buttons.forEach((button) => {
       expect(button.getAttribute('type')).toBe('button');
       expect(button.getAttribute('draggable')).toBe('true');
@@ -79,5 +79,24 @@ describe('NodePalette', () => {
     expect(container.textContent).toContain(
       'agents.workflow.builder.paletteHint',
     );
+  });
+
+  it('lists Ask a Person under Logic & Data with its hint and warning tone', () => {
+    const { onAdd } = render();
+    const button = pill('agents.workflow.nodes.askPerson');
+    expect(button.textContent).toContain(
+      'agents.workflow.builder.askPersonHint',
+    );
+    expect(button.querySelector('span')!.className).toContain('bg-warning/10');
+    // After If / Else, in the Logic group.
+    const labels = Array.from(container.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    const ask = labels.findIndex((l) =>
+      l?.includes('agents.workflow.nodes.askPerson'),
+    );
+    expect(labels[ask - 1]).toContain('agents.workflow.nodes.condition');
+    act(() => button.click());
+    expect(onAdd).toHaveBeenCalledWith('ask_person');
   });
 });

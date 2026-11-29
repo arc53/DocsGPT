@@ -1020,6 +1020,26 @@
         "loadListFailed": "Failed to load artifacts",
         "untitled": "Artifact {{id}}"
       },
+      "askPerson": {
+        "approve": "Approve",
+        "meta": "{{who}} · up to {{wait}}",
+        "noAnswer": "No answer",
+        "reject": "Reject",
+        "wait": {
+          "1d": "1 day",
+          "1h": "1 hour",
+          "30d": "30 days",
+          "3d": "3 days",
+          "7d": "7 days"
+        },
+        "who": {
+          "admins": "Admins",
+          "editors": "Editors and Admins",
+          "peopleCount_one": "{{count}} person",
+          "peopleCount_other": "{{count}} people",
+          "starter": "Whoever started the run"
+        }
+      },
       "builder": {
         "addAssignment": "Add assignment",
         "addCondition": "Add condition",
@@ -1028,6 +1048,7 @@
         "agentTypePlaceholder": "Select agent type",
         "aiAgent": "AI Agent",
         "approvalToolWarning": "Some actions of {{tools}} are set to Ask first, and a workflow step can't wait for an approval yet: the run stops if this step uses one. Set those actions to Allow in the tool's settings.",
+        "askPersonHint": "Pause for an approval or an answer",
         "assignValue": "Assign value",
         "assignment": "Assignment {{index}}",
         "branchName": "Branch name",
@@ -1160,6 +1181,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Ask a Person",
         "code": "Code",
         "condition": "If / Else",
         "else": "Else",

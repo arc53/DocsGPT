@@ -998,6 +998,25 @@
         "loadListFailed": "無法載入產出物",
         "untitled": "產出物 {{id}}"
       },
+      "askPerson": {
+        "approve": "核准",
+        "meta": "{{who}} · 最長 {{wait}}",
+        "noAnswer": "無回覆",
+        "reject": "拒絕",
+        "wait": {
+          "1d": "1 天",
+          "1h": "1 小時",
+          "30d": "30 天",
+          "3d": "3 天",
+          "7d": "7 天"
+        },
+        "who": {
+          "admins": "管理員",
+          "editors": "編輯者和管理員",
+          "peopleCount_other": "{{count}} 人",
+          "starter": "啟動執行的人"
+        }
+      },
       "builder": {
         "addAssignment": "新增指定",
         "addCondition": "新增條件",
@@ -1006,6 +1025,7 @@
         "agentTypePlaceholder": "選擇代理類型",
         "aiAgent": "AI 代理",
         "approvalToolWarning": "{{tools}} 的部分操作設為「先詢問」，而工作流程步驟目前還無法等待核准：如果此步驟用到這些操作，執行會停止。請在工具設定中將這些操作改為「允許」。",
+        "askPersonHint": "暫停以等待核准或回覆",
         "assignValue": "指定值",
         "assignment": "指定 {{index}}",
         "branchName": "分支名稱",
@@ -1138,6 +1158,7 @@
       },
       "nodes": {
         "agent": "代理",
+        "askPerson": "詢問他人",
         "code": "程式碼",
         "condition": "If / Else",
         "else": "Else",
