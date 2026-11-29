@@ -367,6 +367,8 @@ Either way the paused turn is saved as complete. Its text so far and the calls t
 
 Write actions on the owner's accounts or credentials never reach this pause for an API-key caller: they are refused outright unless the owner allowed them (see below).
 
+A **team** agent called with its API key runs as the team, and nobody can approve a call for the team in the conversation, so it never pauses there: a call that needs approval is refused, with a reason the model reads. When the agent's `config.unattended_approvals` asks (**Ask in Activity and wait**, see [Agents](/Agents/basics#core-components-of-an-agent)), the call is asked about in the team's Activity instead, and the turn ends waiting: `/stream` sends a `person_request` event whose `request` holds only `id`, `status`, `title` and `deadline`, `/api/answer` returns `"waiting": {"status": "waiting", "request_id", "title", "deadline"}`, and `/v1/chat/completions` returns the same under `docsgpt.waiting` (a `docsgpt` extension chunk of `"type": "waiting"` when streaming). Nothing calls you back: once someone answers, the rest of the turn is added to the conversation as a new message. A turn that sends `client_tools`, or one that may ask clarifying questions, keeps refusing the call.
+
 ## Clarifying questions
 
 When an answer depends on something neither the conversation nor the sources settle, the assistant can ask the user up to three short questions, once per user message. It does so only for a client that says it can show them, with `"capabilities": ["forms"]` on the request (and on the request that resumes the turn). Without it, which is the default, the assistant never asks and answers as usual, so an existing integration sees no change. An agent with no tools and no sources never asks either.
@@ -393,7 +395,7 @@ The owner allows actions in the agent's **Access Details > Changes others can ma
 - Only the owner can change the list. When a team editor updates the agent, the stored list is kept whatever the request sends.
 - An allowed action runs **without an approval prompt** for these callers, even if the tool asks for approval in the owner's chats.
 
-`config` holds `api_write_allowlist` next to the agent's [allowed origins](#restricting-which-websites-can-use-the-key), its [guardrails](/Agents/guardrails), its insights settings, its [`context_window_limit`](/Agents/context-compression#per-agent-context-limit) and its [`history_token_limit`](/Agents/context-compression#per-agent-history-limit), and `PUT /api/update_agent/<agent_id>` replaces the whole `config`. Read it first and send it all back, or you clear the rest:
+`config` holds `api_write_allowlist` next to the agent's [allowed origins](#restricting-which-websites-can-use-the-key), its [guardrails](/Agents/guardrails), its insights settings, its [`context_window_limit`](/Agents/context-compression#per-agent-context-limit), its [`history_token_limit`](/Agents/context-compression#per-agent-history-limit) and its [`unattended_approvals`](/Agents/basics#core-components-of-an-agent), and `PUT /api/update_agent/<agent_id>` replaces the whole `config`. Read it first and send it all back, or you clear the rest:
 
 ```python
 import requests

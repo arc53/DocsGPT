@@ -47,6 +47,7 @@ Nobody is present to approve a tool call during a scheduled run, so:
 
 - Actions that don't need approval run as they would in a chat.
 - An action that needs approval runs only if its tool is ticked under **Tools that need approval** in the schedule's form. Ticking a tool pre-approves all of its approval-gated actions for every run of that schedule, so they run without asking. Nothing is ticked by default.
+- An action that needs approval whose tool is not ticked is refused, unless the agent's **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait**: the run then stops at the call, asks in Activity (by default, you, as the person who set the schedule) and goes on once someone answers, or is denied when nobody does in time. The run's log entry keeps what the agent said before the stop and adds the rest. See [the agent setting](/Agents/basics#core-components-of-an-agent).
 - The form lists a tool when any of its active actions is set to need approval, when it is a remote device (a device decides per command, from its approval mode), when it is a code executor set to require approval, and when it is a tool you can't inspect, such as one the agent's owner didn't share with you.
 - Commands that a remote device's denylist forces to a prompt are refused even when the device is ticked.
 - Tools that run in the browser, and connected tools whose account needs signing in, are refused.
