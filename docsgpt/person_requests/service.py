@@ -135,6 +135,7 @@ def create_request(
     conversation_id: Optional[str] = None,
     agent_id: Optional[str] = None,
     now: Optional[datetime] = None,
+    request_id: Optional[str] = None,
 ) -> dict:
     """Make a request and tell the people it asks.
 
@@ -164,6 +165,7 @@ def create_request(
         conversation_id: The chat the run was started from, if any.
         agent_id: The agent that ran it, if any.
         now: The creation time (tests); now otherwise.
+        request_id: The request's id, decided beforehand (a waiting run's checkpoint names it); fresh otherwise.
 
     Returns:
         dict: The new ``person_requests`` row, as committed.
@@ -199,6 +201,7 @@ def create_request(
             conversation_id=conversation_id,
             agent_id=agent_id,
             created_at=moment if now is not None else None,
+            request_id=request_id,
         )
         payload = event_payload(conn, request)
         _audit(conn, REQUEST_CREATED, request, actor=_creator(request), source=payload["source"])

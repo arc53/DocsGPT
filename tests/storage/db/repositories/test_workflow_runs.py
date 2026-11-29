@@ -255,14 +255,16 @@ class TestWaitingAndResume:
         repo.finalize(run_id, "user-1", "failed")
         assert not repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={})
 
-    def test_the_request_id_is_written_into_the_checkpoint(self, pg_conn):
+    def test_claim_resume_takes_only_the_request_the_checkpoint_names(self, pg_conn):
+        a, b = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
         repo, run_id = self._running(pg_conn)
-        repo.mark_waiting(run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask"})
-        assert repo.set_checkpoint_request(run_id, "11111111-1111-1111-1111-111111111111")
-        assert repo.get(run_id)["checkpoint"] == {
-            "node_id": "ask",
-            "request_id": "11111111-1111-1111-1111-111111111111",
-        }
+        repo.mark_waiting(
+            run_id, "user-1", steps=[], result={}, progress={}, checkpoint={"node_id": "ask2", "request_id": b}
+        )
+        # A late task for the request the run waited on before it stopped again.
+        assert repo.claim_resume(run_id, a) is None
+        assert repo.get(run_id)["status"] == "waiting"
+        assert repo.claim_resume(run_id, b)["status"] == "running"
 
     def test_release_waiting_puts_the_run_back_to_running(self, pg_conn):
         repo, run_id = self._running(pg_conn)

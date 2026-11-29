@@ -74,7 +74,7 @@ class RunCheckpoint(TypedDict, total=False):
     Keys:
         version: The shape's version, ``1``.
         node_id: The Ask a Person node the run stopped at.
-        request_id: The ``person_requests`` row it waits on.
+        request_id: The ``person_requests`` row it waits on, decided before the run is saved waiting.
         state: The run's state at the stop (serialized as the run's ``result`` is).
         step_count: Steps executed so far, so the per-run step cap carries over.
         payer: The person billed, fixed when the run started (``quotas.payer``); None for the owner's default.

@@ -7,8 +7,9 @@ after an answer, a cancel or an expiry commits. In order:
    waits on exactly it (``checkpoint.node_id`` / ``request_id``). Anything
    else is a stale or duplicate task and does nothing.
 2. **Claim.** ``WorkflowRunsRepository.claim_resume`` moves the run from
-   ``waiting`` to ``running`` in one conditional update: a request answered
-   twice over (a double enqueue, a redelivered task) resumes the run once.
+   ``waiting`` to ``running`` in one conditional update, only while it still
+   waits on this request: a request answered twice over (a double enqueue, a
+   redelivered task) resumes the run once.
    A chat turn still streaming the pause defers the task a few seconds first,
    so its own finalize can't overwrite the record written here.
 3. **Decide.** ``answered`` follows the answer's handle; ``expired`` follows
@@ -139,7 +140,7 @@ def resume_run(run_id: str, request_id: str, *, attempt: int = 0) -> dict:
         )
         return _skipped("deferred")
     with db_session() as conn:
-        claimed = WorkflowRunsRepository(conn).claim_resume(str(run_id))
+        claimed = WorkflowRunsRepository(conn).claim_resume(str(run_id), str(request_id))
     if claimed is None:
         return _skipped("already_resumed")
     checkpoint = claimed.get("checkpoint") or {}

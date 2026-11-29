@@ -169,6 +169,7 @@ class PersonRequestsRepository:
         conversation_id: Optional[str] = None,
         agent_id: Optional[str] = None,
         created_at: Optional[datetime] = None,
+        request_id: Optional[str] = None,
     ) -> dict:
         """Insert an open request.
 
@@ -191,6 +192,8 @@ class PersonRequestsRepository:
             conversation_id: The chat it came from, if any.
             agent_id: The agent it came from, if any.
             created_at: Override of the creation time (tests); the database's ``now()`` otherwise.
+            request_id: The new row's id, when the caller decided it beforehand (a waiting run names its
+                request in its checkpoint before the request is made); a fresh one otherwise.
 
         Returns:
             dict: The new row.
@@ -226,6 +229,8 @@ class PersonRequestsRepository:
         }
         if created_at is not None:
             values["created_at"] = created_at
+        if request_id is not None:
+            values["id"] = str(request_id)
         stmt = pg_insert(person_requests_table).values(**values).returning(person_requests_table)
         return row_to_dict(self._conn.execute(stmt).fetchone())
 

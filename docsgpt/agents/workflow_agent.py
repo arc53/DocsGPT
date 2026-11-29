@@ -1,4 +1,5 @@
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
@@ -240,11 +241,14 @@ class WorkflowAgent(BaseAgent):
         """Stop the run at an Ask a Person step: save it ``waiting``, then make the request.
 
         Called by the engine (``WorkflowEngine._stop_to_ask``), outside any
-        open transaction. The run row is saved first (status, steps so far,
-        state, checkpoint), so an answer can only ever reach a waiting run;
-        then ``create_request`` makes the request and tells the people asked.
-        When the request can't be made the run goes back to ``running`` and
-        the step fails.
+        open transaction. The request's id is decided first and the run row
+        saved with it (status, steps so far, state, a checkpoint naming the
+        request), so an answer can only ever reach a waiting run, and nothing
+        writes the row again after the request exists (a late write could
+        point a later stop back at this request); then ``create_request``
+        makes the request under that id and tells the people asked. When the
+        request can't be made the run goes back to ``running`` and the step
+        fails.
 
         Args:
             node: The Ask a Person node.
@@ -269,7 +273,8 @@ class WorkflowAgent(BaseAgent):
             raise WorkflowAskPersonError(
                 f'"{title}" waits for a person, which needs the workflow saved: save it, then run it again.'
             )
-        checkpoint = self._checkpoint(node, step_count, owner_id, run_user_id, resumed)
+        request_id = str(uuid.uuid4())
+        checkpoint = self._checkpoint(node, step_count, owner_id, run_user_id, resumed, request_id)
         progress = self._waiting_progress(node, step_count)
         try:
             with db_session() as conn:
@@ -304,6 +309,7 @@ class WorkflowAgent(BaseAgent):
                 node_id=node.id,
                 conversation_id=checkpoint["conversation_id"],
                 agent_id=checkpoint["agent_id"],
+                request_id=request_id,
             )
         except Exception as exc:
             logger.exception("Making the request of workflow run %s failed", run_id)
@@ -313,12 +319,6 @@ class WorkflowAgent(BaseAgent):
             except Exception:
                 logger.exception("Releasing workflow run %s from waiting failed", run_id)
             raise WorkflowAskPersonError(f'"{title}" could not ask anyone, so the run stopped here.') from exc
-        try:
-            with db_session() as conn:
-                WorkflowRunsRepository(conn).set_checkpoint_request(run_id, str(request["id"]))
-        except Exception:
-            # The resume reads the request from its task arguments; this is a record.
-            logger.exception("Writing the request id into workflow run %s failed", run_id)
         from docsgpt.person_requests.chat import request_event
 
         return request_event(request, trigger=checkpoint["trigger"], starter_id=checkpoint["starter_id"]), request
@@ -330,8 +330,11 @@ class WorkflowAgent(BaseAgent):
         owner_id: str,
         run_user_id: str,
         resumed: Optional[Dict[str, Any]],
+        request_id: str,
     ) -> Dict[str, Any]:
         """The run's ``RunCheckpoint`` at a stop: what a resume rebuilds the run from.
+
+        ``request_id`` is the request this stop makes, decided before it is made.
 
         A resumed run that stops again keeps what was fixed when it started
         (trigger, starter, payer, caller rules, graph); only where it stopped,
@@ -343,7 +346,7 @@ class WorkflowAgent(BaseAgent):
         per_stop: Dict[str, Any] = {
             "version": 1,
             "node_id": node.id,
-            "request_id": None,
+            "request_id": request_id,
             "state": self._serialize_state(engine.snapshot_state()),
             "step_count": int(step_count),
             "paused_at": now,

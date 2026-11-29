@@ -184,7 +184,9 @@ class WorkflowRunsRepository:
         """Save a running run as ``waiting`` at an Ask a Person step; owner-scoped.
 
         Written before the request is made, so an answer can never reach a run
-        that is not yet waiting for it.
+        that is not yet waiting for it. The checkpoint already names that
+        request (``request_id``, decided beforehand): nothing writes the row
+        again until a resume claims it.
 
         Args:
             run_id: The run.
@@ -210,26 +212,6 @@ class WorkflowRunsRepository:
         )
         return self._conn.execute(stmt).rowcount > 0
 
-    def set_checkpoint_request(self, run_id: str, request_id: str) -> bool:
-        """Name, in a waiting run's checkpoint, the request it waits on (``checkpoint.request_id``).
-
-        Args:
-            run_id: The waiting run.
-            request_id: The ``person_requests`` row just made.
-
-        Returns:
-            True when a waiting run was updated.
-        """
-        res = self._conn.execute(
-            text(
-                "UPDATE workflow_runs SET checkpoint = COALESCE(checkpoint, '{}'::jsonb) "
-                "|| jsonb_build_object('request_id', CAST(:request_id AS text)) "
-                "WHERE id = CAST(:id AS uuid) AND status = 'waiting'"
-            ),
-            {"id": str(run_id), "request_id": str(request_id)},
-        )
-        return res.rowcount > 0
-
     def release_waiting(self, run_id: str) -> bool:
         """Put a run saved ``waiting`` back to ``running``: its request could not be made.
 
@@ -248,32 +230,43 @@ class WorkflowRunsRepository:
         )
         return res.rowcount > 0
 
-    def claim_resume(self, run_id: str) -> Optional[dict]:
+    def claim_resume(self, run_id: str, request_id: Optional[str] = None) -> Optional[dict]:
         """Take a waiting run to carry it on: ``waiting`` becomes ``running``, once.
 
         One conditional update, so a request answered twice over (a double
         enqueue, a redelivered task) resumes the run once; the loser gets None.
-        ``checkpoint.resumed_at`` is stamped: the stale sweep times a resumed
-        run from it, not from the run's start.
+        With ``request_id`` it takes only while the run waits on that request
+        (``checkpoint.request_id``): a late task for a request the run already
+        went past claims nothing. ``checkpoint.resumed_at`` is stamped: the
+        stale sweep times a resumed run from it, not from the run's start.
 
         Args:
             run_id: The run.
+            request_id: The settled request the claim is for; None takes the run whatever it waits on.
 
         Returns:
             The run row as claimed (its ``checkpoint`` kept), or None when the run
-            is not waiting (already claimed, finished, gone, or a malformed id).
+            is not waiting on it (already claimed, finished, gone, another request, or a malformed id).
         """
         if not looks_like_uuid(str(run_id)):
             return None
+        on_request = ""
+        params = {"id": str(run_id)}
+        if request_id is not None:
+            # A checkpoint saved before it named its request (none does now) is taken as before.
+            on_request = (
+                " AND (checkpoint ->> 'request_id' IS NULL OR checkpoint ->> 'request_id' = CAST(:request_id AS text))"
+            )
+            params["request_id"] = str(request_id)
         row = self._conn.execute(
             text(
                 "UPDATE workflow_runs SET status = 'running', "
                 "checkpoint = COALESCE(checkpoint, '{}'::jsonb) "
                 "|| jsonb_build_object('resumed_at', to_char(now() AT TIME ZONE 'UTC', "
                 "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')) "
-                "WHERE id = CAST(:id AS uuid) AND status = 'waiting' RETURNING *"
+                f"WHERE id = CAST(:id AS uuid) AND status = 'waiting'{on_request} RETURNING *"
             ),
-            {"id": str(run_id)},
+            params,
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 

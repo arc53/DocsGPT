@@ -235,6 +235,51 @@ class TestReentry:
         assert _run(pg_conn, run_id)["status"] == "completed"
 
 
+class TestOnePausePerRequest:
+    def test_an_answer_that_lands_while_the_pause_is_still_returning_never_points_the_next_pause_back(
+        self, pg_conn, headless
+    ):
+        """The first pause's request is answered, and the run resumed and stopped again, before the pause returns."""
+        from docsgpt.person_requests import service
+
+        real = service.create_request
+        made: list = []
+
+        def create_then_answer_at_once(**kwargs):
+            request = real(**kwargs)
+            made.append(request)
+            if len(made) == 1:
+                _approve(pg_conn, request)
+                with routed(pg_conn):
+                    assert resume.resume_run(str(request["workflow_run_id"]), str(request["id"]))["status"] == "waiting"
+            return request
+
+        with patch.object(service, "create_request", create_then_answer_at_once):
+            run_id, second = _pause(pg_conn, graph(second_ask=True))
+
+        first = made[0]
+        assert second is not None and str(second["id"]) != str(first["id"])
+        row = _run(pg_conn, run_id)
+        assert (row["status"], row["checkpoint"]["node_id"]) == ("waiting", "ask2")
+        assert row["checkpoint"]["request_id"] == str(second["id"])
+        _approve(pg_conn, second)
+        assert _resume(pg_conn, run_id, second)["status"] == "completed"
+
+    def test_the_checkpoint_names_its_request_from_the_moment_the_run_waits(self, pg_conn, headless):
+        from docsgpt.person_requests import service
+
+        real = service.create_request
+        seen: list = []
+
+        def create(**kwargs):
+            seen.append(_run(pg_conn, kwargs["workflow_run_id"])["checkpoint"]["request_id"])
+            return real(**kwargs)
+
+        with patch.object(service, "create_request", create):
+            run_id, request = _pause(pg_conn)
+        assert seen == [str(request["id"])]
+
+
 class TestPayer:
     def _with_payer(self, conn, run_id, **values):
         conn.execute(
