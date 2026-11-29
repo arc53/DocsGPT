@@ -1136,4 +1136,101 @@ describe('WorkflowBuilder canvas', () => {
       ).toBe(true);
     });
   });
+
+  describe('an Ask a Person step', () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === label,
+      );
+    const ASK_CONFIG = {
+      message: 'Refund {{ agent.amount }}?',
+      answers: [
+        { label: 'Approve', sourceHandle: 'approve' },
+        { label: 'Reject', sourceHandle: 'reject' },
+      ],
+      fields: [
+        {
+          key: 'refund_amount',
+          label: 'Refund amount',
+          type: 'number',
+          default: '{{ agent.amount }}',
+          options: [],
+        },
+      ],
+      ask: { mode: 'roles', role: 'admin', people: [] },
+      wait: '3d',
+      output_variable: 'review',
+    };
+    const withAsk = (edges: Record<string, unknown>[]) => ({
+      workflow: { name: 'Refunds', description: '' },
+      nodes: [
+        {
+          id: 'start',
+          type: 'start',
+          title: 'Start',
+          position: { x: 0, y: 0 },
+        },
+        {
+          id: 'agent',
+          type: 'agent',
+          title: 'Agent',
+          position: { x: 0, y: 100 },
+          data: { model_id: 'm1', llm_name: 'openai', prompt_template: 'Hi' },
+        },
+        {
+          id: 'ask',
+          type: 'ask_person',
+          title: 'Approve refund',
+          position: { x: 0, y: 200 },
+          data: ASK_CONFIG,
+        },
+        { id: 'end', type: 'end', title: 'End', position: { x: 0, y: 300 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'agent' },
+        { id: 'e2', source: 'agent', target: 'ask' },
+        ...edges,
+      ],
+    });
+
+    it('saves its config as the node data, as it was loaded', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+        { id: 'e4', source: 'ask', target: 'end', sourceHandle: 'reject' },
+      ]);
+      api.updateAgent.mockImplementation(async () =>
+        json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      await render();
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; type: string; data: unknown }[];
+      };
+      const ask = graph.nodes.find((n) => n.id === 'ask')!;
+      expect(ask.type).toBe('ask_person');
+      expect(ask.data).toEqual(ASK_CONFIG);
+    });
+
+    it('refuses to publish while an answer leads nowhere', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+      ]);
+      await render();
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      expect(api.updateAgent).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')!.textContent).toContain(
+        'agents.workflow.validation.askPerson.answerNoConnection',
+      );
+    });
+  });
 });

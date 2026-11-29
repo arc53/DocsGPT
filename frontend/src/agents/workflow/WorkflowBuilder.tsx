@@ -92,8 +92,10 @@ import { extractUpstreamVariables } from './components/PromptTextArea';
 import { toDocumentVariableOptions } from './documentConfig';
 import { useUndoRedo, WorkflowSnapshot } from './hooks/useUndoRedo';
 import {
+  askPersonProblems,
   askPersonWorkspace,
   createDefaultAskPersonConfig,
+  NO_ANSWER_HANDLE,
   normalizeAskPersonConfig,
 } from './askPersonConfig';
 import { AskPersonWorkspaceContext } from './AskPersonWorkspaceContext';
@@ -1854,6 +1856,34 @@ function WorkflowBuilderInner() {
         );
       }
     });
+
+    nodes
+      .filter((n) => n.type === 'ask_person')
+      .forEach((node) => {
+        const name = node.data?.title || node.id;
+        askPersonProblems(node, edges).forEach(({ key, values }) =>
+          errors.push(t(key, { ...NO_ESCAPE, ...values, name })),
+        );
+        // Each way out, No answer included, must lead to an End.
+        const answers = normalizeAskPersonConfig(node.data?.config).answers;
+        edges
+          .filter((edge) => edge.source === node.id)
+          .forEach((edge) => {
+            if (canReachEnd(edge.target, edges, nodeIds, endNodeIds)) return;
+            const answer =
+              edge.sourceHandle === NO_ANSWER_HANDLE
+                ? t('agents.workflow.askPerson.noAnswer')
+                : answers.find((a) => a.sourceHandle === edge.sourceHandle)
+                    ?.label || edge.sourceHandle;
+            errors.push(
+              t('agents.workflow.validation.askPerson.reachEnd', {
+                ...NO_ESCAPE,
+                name,
+                answer,
+              }),
+            );
+          });
+      });
 
     if (!isValidRetryConfig(retryDefaults)) {
       errors.push(t('agents.workflow.validation.retryDefaults'));
