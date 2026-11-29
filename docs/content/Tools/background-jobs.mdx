@@ -218,6 +218,19 @@ The toast and the push lead with the kind of event:
 | `schedule` | Scheduled task finished |
 | `schedule_paused` | Scheduled task paused |
 | `schedule_failed` | Scheduled task failed |
+| `tool_approval` | Tool approval needed |
+| `question` | A question for you |
+| `request` | Waiting for you |
+| `request_answered` | Request answered |
+| `request_expired` | Request expired |
+| `workflow_stopped` | Workflow stopped |
+
+`tool_approval`, `question` and `request` are something that waits for the user: a chat turn paused on a tool
+approval or on clarifying questions, or a [request](/Using/activity#requests) a run made of them. They draw no
+toast of their own, since the one **Waiting for you** toast lists everything that waits, from every workspace;
+the push still leads with its heading. `request_answered` and `request_expired` go to the person who started a
+run that has no chat, once someone else answered its request or nobody did in time, and open the request.
+`workflow_stopped` tells them a workflow run couldn't go on after the answer.
 
 A recurring schedule that [pauses itself](/Agents/schedules#auto-pause) notifies with `schedule_paused` (and
 `schedule_failed`, when the operator turns that on); its **Open** goes to the schedule, and its body is the
