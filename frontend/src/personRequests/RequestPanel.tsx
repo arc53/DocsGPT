@@ -1,5 +1,11 @@
 import { Clock, Users } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -68,12 +74,23 @@ export default function RequestPanel({
   onClose,
   onSettled,
 }: RequestPanelProps) {
+  // Opened from a row that has gone since (the waiting card's, or a request
+  // answered here and dropped from Now): focus goes to the request's row
+  // when the page lists it, else to the page's own link in the navigation.
+  const focusFallback = useCallback(() => {
+    const row = `[data-request-id="${CSS.escape(requestId ?? '')}"]`;
+    return (
+      document.querySelector<HTMLElement>(`${row}[tabindex], ${row} button`) ??
+      document.querySelector<HTMLElement>('a[aria-current="page"]')
+    );
+  }, [requestId]);
   if (!requestId) return null;
   return (
     <SidePanel
       open
       onOpenChange={(open) => !open && onClose()}
       aria-describedby={undefined}
+      focusFallback={focusFallback}
     >
       <RequestPanelContent
         key={requestId}
@@ -100,10 +117,19 @@ function RequestPanelContent({
   // Answered in this panel: the success state, even with no token to read
   // the reader's id from.
   const [answeredHere, setAnsweredHere] = useState(false);
+  // Answered or cancelled here: the button that had focus has gone, so the
+  // outcome takes it once the confirmation (if any) has closed.
+  const [settledHere, setSettledHere] = useState(false);
+  const outcomeRef = useRef<HTMLDivElement>(null);
   const [confirmCancel, setConfirmCancel] = useState<ActiveState>('INACTIVE');
   // Read again when the deadline passes: the buttons give way to "Nobody
   // answered in time" without a click.
   const now = useDeadlineClock([request?.deadline]);
+  const settledStatus = request?.status;
+  useEffect(() => {
+    if (settledHere && confirmCancel === 'INACTIVE')
+      outcomeRef.current?.focus();
+  }, [settledHere, confirmCancel, settledStatus]);
 
   if (!request) {
     return (
@@ -174,6 +200,7 @@ function RequestPanelContent({
     const result = await answer(handle, form.comment, form.values);
     if (!result) {
       setAnsweredHere(true);
+      setSettledHere(true);
       onSettled?.(null);
       return;
     }
@@ -188,7 +215,10 @@ function RequestPanelContent({
   const sendCancel = async () => {
     setRefusal(null);
     const result = await cancel();
-    if (!result || SAID_BY_STATE.has(result.code)) onSettled?.(null);
+    if (!result || SAID_BY_STATE.has(result.code)) {
+      setSettledHere(true);
+      onSettled?.(null);
+    }
     return result;
   };
 
@@ -205,7 +235,7 @@ function RequestPanelContent({
         : null;
       if (byYou) {
         return (
-          <Alert variant="success">
+          <Alert variant="success" role="status">
             <AlertTitle>{t('personRequests.answeredByYou', values)}</AlertTitle>
             {quote && (
               <AlertDescription>
@@ -291,6 +321,7 @@ function RequestPanelContent({
       ? t(`personRequests.errors.${refusal.code}`)
       : null;
 
+  const shownOutcome = outcome();
   const answers = request.answers ?? [];
   // The first answer is the primary one, placed last, as Save is.
   const ordered = [...answers.slice(1).reverse(), ...answers.slice(0, 1)];
@@ -299,7 +330,11 @@ function RequestPanelContent({
     <>
       {header}
       <PanelBody>
-        {outcome()}
+        {shownOutcome && (
+          <div ref={outcomeRef} tabIndex={-1} className="outline-none">
+            {shownOutcome}
+          </div>
+        )}
         {refusalText && (
           <Alert variant="destructive">
             <AlertDescription>{refusalText}</AlertDescription>

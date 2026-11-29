@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { ChevronDown, Hourglass, UserCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
@@ -225,6 +225,8 @@ function ChatRequestCard({
         view={view}
         status={status}
         byYou={byYou}
+        // The answer button that had focus has gone: the record takes it.
+        takeFocus={answeredHere}
         // Someone else's answer landed first: say so under who it was.
         note={
           refusal?.code === 'already_answered'
@@ -444,14 +446,21 @@ function RequestRecord({
   byYou,
   note,
   language,
+  takeFocus = false,
 }: {
   view: ChatRequestView;
   status: PersonRequestStatus;
   byYou: boolean;
   note: string | null;
   language: string;
+  /** Focus the record as it appears (answered from the card). */
+  takeFocus?: boolean;
 }) {
   const { t } = useTranslation();
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (takeFocus) ref.current?.focus();
+  }, [takeFocus]);
   const reason =
     view.run_ended?.failed_reason ??
     (status === 'cancelled' ? 'request_cancelled' : null);
@@ -466,7 +475,9 @@ function RequestRecord({
         : 'resume_failed';
   return (
     <div
-      className="my-2 mr-5 ml-6 flex min-w-0 items-start gap-2 text-sm"
+      ref={ref}
+      tabIndex={takeFocus ? -1 : undefined}
+      className="my-2 mr-5 ml-6 flex min-w-0 items-start gap-2 text-sm outline-none"
       data-testid="person-request-record"
     >
       <UserCheck
@@ -474,7 +485,8 @@ function RequestRecord({
         className="text-muted-foreground mt-0.5 size-4 shrink-0"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="min-w-0 wrap-break-word">
+        {/* Says what happened when the card turns into the record. */}
+        <p role="status" className="min-w-0 wrap-break-word">
           <span className="text-foreground">{view.title}</span>{' '}
           <span className="text-muted-foreground">
             · {settledText(t, view, status, byYou, language)}

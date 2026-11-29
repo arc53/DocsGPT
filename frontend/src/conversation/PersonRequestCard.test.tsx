@@ -214,6 +214,22 @@ describe('the request card: the person chatting is asked', () => {
     expect(button('Details').getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('the record takes focus and says what happened once answered here', async () => {
+    service.get.mockResolvedValue(OPEN);
+    service.answer.mockResolvedValue({
+      ...ANSWERED_BY_LENA,
+      answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+    });
+    await render();
+    const approve = button('Approve');
+    approve.focus();
+    await act(async () => approve.click());
+    expect(document.activeElement).toBe(record());
+    expect(record()!.querySelector('[role="status"]')!.textContent).toContain(
+      'You answered',
+    );
+  });
+
   it('folds into "Nobody answered in time" when the deadline passes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -471,7 +487,9 @@ describe('the request card: settled, from the stored record', () => {
       },
     });
     expect(record()!.textContent).toContain('You answered “Approve”');
-    expect(record()!.querySelector('[role="status"]')?.textContent).toBe(
+    const failure = record()!.querySelector('[data-slot="alert"]')!;
+    expect(failure.getAttribute('role')).toBe('status');
+    expect(failure.textContent).toBe(
       'The person who pays for this run can no longer pay for it, so the run stopped after the answer.',
     );
   });

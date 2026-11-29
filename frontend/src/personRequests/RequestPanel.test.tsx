@@ -411,6 +411,47 @@ describe('RequestPanel', () => {
     expect(onSettled).toHaveBeenCalled();
   });
 
+  it('moves focus to the outcome once answered, and announces it', async () => {
+    service.get.mockResolvedValue(OPEN);
+    service.answer.mockResolvedValue({
+      ...ANSWERED_BY_LENA,
+      answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+    });
+    await render();
+    const approve = button('Approve');
+    approve.focus();
+    await act(async () => approve.click());
+    const success = panel().querySelector('[data-variant="success"]')!;
+    expect(success.getAttribute('role')).toBe('status');
+    expect(document.activeElement).toBe(success.parentElement);
+  });
+
+  it('gives focus to the request’s row on close when its opener has gone', async () => {
+    service.get.mockResolvedValue(OPEN);
+    const row = document.createElement('div');
+    row.dataset.requestId = 'r1';
+    row.innerHTML = '<button type="button">Review</button>';
+    document.body.appendChild(row);
+    const onClose = vi.fn();
+    try {
+      await render({ onClose });
+      // Closed by the page (the toast row that opened it is gone).
+      await act(async () =>
+        root.render(
+          <Provider store={store}>
+            <TooltipProvider>
+              <RequestPanel requestId={null} onClose={onClose} />
+            </TooltipProvider>
+          </Provider>,
+        ),
+      );
+      await act(async () => new Promise((r) => setTimeout(r, 0)));
+      expect(document.activeElement).toBe(row.querySelector('button'));
+    } finally {
+      row.remove();
+    }
+  });
+
   it('turns to expired when the deadline passes, without a click', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {

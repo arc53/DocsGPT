@@ -536,6 +536,7 @@ export default function Now() {
   const requestRow = (item: RequestItem) => (
     <ListRow
       key={item.id}
+      data-request-id={item.request_id}
       selected={requestId === item.request_id}
       leading={<KindIcon icon={UserCheck} tone="warning" />}
       title={item.title || t('personRequests.request')}

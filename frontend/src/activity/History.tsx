@@ -435,6 +435,7 @@ export default function History() {
       <TableRow
         key={`${run.kind}:${run.id}`}
         data-kind={run.kind}
+        data-request-id={run.kind === 'request' ? run.id : undefined}
         selected={run.kind === 'request' && requestId === run.id}
         onClick={clickable ? () => void open(run) : undefined}
       >
