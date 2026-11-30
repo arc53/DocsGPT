@@ -62,22 +62,55 @@ def request_url(request: dict) -> str:
     return f"/activity?request={request['id']}"
 
 
-def workspace_ref(conn: Connection, request: dict) -> dict:
-    """``{id, name}`` of the request's workspace: the team, or ``{None, "Personal"}``."""
-    team_id = request.get("team_id")
+def workspace_of(team_id: Optional[object], team_name: Optional[str]) -> dict:
+    """``{id, name}`` of a workspace: the team, or ``{None, "Personal"}`` without one.
+
+    Args:
+        team_id: The team's id, or None for Personal.
+        team_name: The team's name, read with it.
+
+    Returns:
+        The workspace.
+    """
     if not team_id:
         return {"id": None, "name": PERSONAL_NAME}
+    return {"id": str(team_id), "name": team_name or ""}
+
+
+def workspace_ref(conn: Connection, request: dict) -> dict:
+    """``{id, name}`` of the request's workspace (:func:`workspace_of`), reading the team's name."""
+    team_id = request.get("team_id")
+    if not team_id:
+        return workspace_of(None, None)
     team = TeamsRepository(conn).get(str(team_id)) or {}
-    return {"id": str(team_id), "name": team.get("name") or ""}
+    return workspace_of(team_id, team.get("name"))
 
 
-def source_ref(conn: Connection, request: dict) -> dict:
-    """``{kind, name, agent_id, workflow_id}``: what the request comes from.
+def request_source(row: dict) -> dict:
+    """``{kind, name, agent_id, workflow_id}``: what a request comes from, given its agent's and workflow's names.
 
     ``kind`` is ``workflow`` for a step, ``agent`` for a tool call. The name is
     the agent's when there is one (a workflow runs as an agent), else the
-    workflow's.
+    workflow's. Lists read the names with their rows; :func:`source_ref`
+    reads them for one request.
+
+    Args:
+        row: A request row with ``kind``, ``agent_id``, ``agent_name``, ``workflow_id`` and ``workflow_name``.
+
+    Returns:
+        The source.
     """
+    agent_id, workflow_id = row.get("agent_id"), row.get("workflow_id")
+    return {
+        "kind": "workflow" if row.get("kind") == "step" else "agent",
+        "name": row.get("agent_name") or row.get("workflow_name") or "",
+        "agent_id": str(agent_id) if agent_id else None,
+        "workflow_id": str(workflow_id) if workflow_id else None,
+    }
+
+
+def source_ref(conn: Connection, request: dict) -> dict:
+    """:func:`request_source` of one request, reading its agent's and workflow's names."""
     agent_id = request.get("agent_id")
     row = conn.execute(
         text(
@@ -92,12 +125,15 @@ def source_ref(conn: Connection, request: dict) -> dict:
         {"agent": str(agent_id) if agent_id else None, "run": request.get("workflow_run_id")},
     ).fetchone()
     agent_name, workflow_id, workflow_name = (row or (None, None, None))
-    return {
-        "kind": "workflow" if request.get("kind") == "step" else "agent",
-        "name": agent_name or workflow_name or "",
-        "agent_id": str(agent_id) if agent_id else None,
-        "workflow_id": str(workflow_id) if workflow_id else None,
-    }
+    return request_source(
+        {
+            "kind": request.get("kind"),
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "workflow_id": workflow_id,
+            "workflow_name": workflow_name,
+        }
+    )
 
 
 def person_labels(conn: Connection, user_ids: Iterable[Optional[str]]) -> dict[str, str]:

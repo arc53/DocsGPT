@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from docsgpt.person_requests.notices import request_source
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.workspaces.principal import PRINCIPAL_PREFIX
 
@@ -141,27 +142,6 @@ def approval_tools(calls: Any) -> List[str]:
     return tools
 
 
-def request_source(row: Dict[str, Any]) -> Dict[str, Any]:
-    """``{kind, name, agent_id, workflow_id}`` of a request row read with its agent's and workflow's names.
-
-    The same shape as ``person_requests.notices.source_ref``, without a query per row: ``kind`` is
-    ``workflow`` for a step, ``agent`` for a tool call; the name is the agent's, else the workflow's.
-
-    Args:
-        row: A row with ``kind``, ``agent_id``, ``agent_name``, ``workflow_id`` and ``workflow_name``.
-
-    Returns:
-        The source.
-    """
-    agent_id, workflow_id = row.get("agent_id"), row.get("workflow_id")
-    return {
-        "kind": "workflow" if row.get("kind") == "step" else "agent",
-        "name": row.get("agent_name") or row.get("workflow_name") or "",
-        "agent_id": str(agent_id) if agent_id else None,
-        "workflow_id": str(workflow_id) if workflow_id else None,
-    }
-
-
 def starter_conversation_sql(request: str = "pr", user_param: str = ":user_id") -> str:
     """SQL for a request's chat, read only by its starter: someone only asked never gets the run or the chat.
 
@@ -180,7 +160,7 @@ def request_item(row: Dict[str, Any]) -> Dict[str, Any]:
 
     Args:
         row: A request row with ``id``, ``kind``, ``title``, ``trigger``, ``conversation_id``
-            (:func:`starter_conversation_sql`), ``created_at``, ``deadline`` and what :func:`request_source` reads.
+            (:func:`starter_conversation_sql`), ``created_at``, ``deadline`` and what ``notices.request_source`` reads.
 
     Returns:
         ``{kind "request", id ("request:<id>"), request_id, request_kind, title, trigger, source,

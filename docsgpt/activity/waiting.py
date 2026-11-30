@@ -31,7 +31,7 @@ from docsgpt.activity.common import (
     request_item,
     starter_conversation_sql,
 )
-from docsgpt.person_requests.notices import PERSONAL_NAME
+from docsgpt.person_requests.notices import workspace_of
 from docsgpt.storage.db.repositories.person_requests import answerable_sql, team_member_sql
 from docsgpt.workspaces.context import PERSONAL
 
@@ -128,11 +128,8 @@ def _iso(value: Any) -> Optional[str]:
 
 
 def _workspace(row: Dict[str, Any]) -> Dict[str, Any]:
-    """``{id, name}`` of a row's workspace, as the ``request.*`` events name it: ``{None, "Personal"}`` for Personal."""
-    team_id = row.get("team_id")
-    if not team_id:
-        return {"id": None, "name": PERSONAL_NAME}
-    return {"id": str(team_id), "name": row.get("team_name") or ""}
+    """``{id, name}`` of a row's workspace, as the ``request.*`` events name it (``notices.workspace_of``)."""
+    return workspace_of(row.get("team_id"), row.get("team_name"))
 
 
 def _turn(row: Dict[str, Any]) -> Dict[str, Any]:

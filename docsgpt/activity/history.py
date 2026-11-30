@@ -40,13 +40,12 @@ from sqlalchemy.engine import Connection
 from docsgpt.activity.common import (
     WS_PARAM,
     owner_team_sql,
-    request_source,
     schedule_team_sql,
     workflow_run_team_sql,
     workspace_params,
 )
 from docsgpt.activity.labels import tool_labels
-from docsgpt.person_requests.notices import person_labels, person_ref
+from docsgpt.person_requests.notices import person_labels, person_ref, request_source
 from docsgpt.person_requests.state import answer_ref
 from docsgpt.storage.db.base_repository import like_escape, row_to_dict
 from docsgpt.storage.db.repositories.person_requests import team_member_sql
