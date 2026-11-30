@@ -72,6 +72,7 @@ from docsgpt.connectors.resolve import carry_removed_connection
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import validate_model_id
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
 from docsgpt.storage.db import agent_defaults
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -961,9 +962,8 @@ def _serialize_workflow(
             _strip_shadowed_ref_keys(config)
         elif n.get("node_type") == "ask_person":
             # The people an Ask a Person step names are this workspace's users: their ids stay here.
-            ask = _effective_node_config(config).get("ask")
-            if isinstance(ask, dict) and ask.get("people"):
-                ask["people"] = []
+            # The mode stays (``personal=False``): where the file lands is not known yet.
+            forget_ask_people(_effective_node_config(config).get("ask"))
         nodes_out.append(
             {
                 "id": n["node_id"],

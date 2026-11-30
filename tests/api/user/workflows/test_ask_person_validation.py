@@ -179,7 +179,7 @@ class TestPeopleAreMembers:
             yield pg_conn
 
         nodes, edges = _graph(_config(ask={"mode": "people", "people": ["lena", "olga"]}))
-        with patch("docsgpt.api.user.workflows.routes.db_readonly", _conn):
+        with patch("docsgpt.person_requests.asked.db_readonly", _conn):
             assert validate_workflow_structure(nodes, edges, user_id=owner) == []
             bad_nodes = copy.deepcopy(nodes)
             bad_nodes[1]["data"]["config"]["ask"]["people"] = ["lena", "stranger"]
@@ -226,6 +226,6 @@ class TestPeopleAreMembers:
         def _conn():
             yield pg_conn
 
-        with patch("docsgpt.api.user.workflows.routes.db_readonly", _conn):
+        with patch("docsgpt.person_requests.asked.db_readonly", _conn):
             assert validate_workflow_structure(stored, edges, user_id=owner, stored_nodes=stored) == []
             assert validate_workflow_structure(stored, edges, user_id=owner)

@@ -1,7 +1,6 @@
 """Workflow management routes."""
 
 import json
-import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -1506,21 +1505,13 @@ def ask_person_scope_errors(
                 named.setdefault(title, []).extend(new)
     if not named:
         return errors
-    from docsgpt.storage.db.repositories.teams import TeamsRepository
+    from docsgpt.person_requests.asked import people_outside_team
 
-    try:
-        if conn is not None:
-            in_team = set(TeamsRepository(conn).ids_at_least(team_id, "viewer"))
-        else:
-            with db_readonly() as read_conn:
-                in_team = set(TeamsRepository(read_conn).ids_at_least(team_id, "viewer"))
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "Could not read team %s to check Ask a Person people", team_id, exc_info=True
-        )
+    strangers = people_outside_team(team_id, [p for people in named.values() for p in people], conn)
+    if strangers is None:
         return errors
     for title, people in named.items():
-        outside = sorted({p for p in people if p not in in_team})
+        outside = sorted({p for p in people if p in strangers})
         if outside:
             errors.append(f"Ask a Person step '{title}' names people who are not in the team: {', '.join(outside)}")
     return errors

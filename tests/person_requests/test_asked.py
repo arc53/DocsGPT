@@ -8,7 +8,13 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from docsgpt.person_requests.asked import may_answer, may_view, resolve_asked
+from docsgpt.person_requests.asked import (
+    forget_ask_people,
+    may_answer,
+    may_view,
+    people_outside_team,
+    resolve_asked,
+)
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.person_requests import may_answer_sql
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
@@ -188,3 +194,46 @@ class TestSharedPersonalAgent:
         assert self._both(pg_conn, outside, "alice") == (True, True)
         # The agent was deleted (``agent_id`` set to NULL): the resume ends the run, as for anyone.
         assert self._both(pg_conn, self._request(None), "bob") == (True, True)
+
+
+class TestPeopleOutsideTeam:
+    """The people a save names who are not in the team, read once for both validators."""
+
+    def test_lists_the_outsiders_sorted_and_once(self, pg_conn, team):
+        assert people_outside_team(team["id"], ["zed", "vic", "olga", "abe", "zed"], pg_conn) == ["abe", "zed"]
+        assert people_outside_team(team["id"], ["vic", "ann"], pg_conn) == []
+
+    def test_opens_a_read_connection_when_none_is_given(self, pg_conn, team, monkeypatch):
+        from contextlib import nullcontext
+
+        monkeypatch.setattr("docsgpt.person_requests.asked.db_readonly", lambda: nullcontext(pg_conn))
+        assert people_outside_team(team["id"], ["stan"]) == ["stan"]
+
+    def test_a_team_that_cannot_be_read_is_none(self, monkeypatch):
+        def _broken():
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr("docsgpt.person_requests.asked.db_readonly", _broken)
+        assert people_outside_team("11111111-1111-1111-1111-111111111111", ["stan"]) is None
+
+
+class TestForgetAskPeople:
+    """An ask forgets the people it names when it leaves their workspace, in place."""
+
+    def test_empties_the_people_and_keeps_the_mode_in_a_team(self):
+        ask = {"mode": "people", "role": "admin", "people": ["lena"]}
+        assert forget_ask_people(ask) is True
+        assert ask == {"mode": "people", "role": "admin", "people": []}
+
+    def test_asks_the_starter_in_personal(self):
+        for mode in ("roles", "people"):
+            ask = {"mode": mode, "role": "admin", "people": []}
+            assert forget_ask_people(ask, personal=True) is True
+            assert ask["mode"] == "starter"
+
+    def test_reports_no_change(self):
+        ask = {"mode": "starter", "people": []}
+        assert forget_ask_people(ask, personal=True) is False
+        assert forget_ask_people({"mode": "roles"}) is False
+        assert forget_ask_people(None) is False
+        assert forget_ask_people("people") is False

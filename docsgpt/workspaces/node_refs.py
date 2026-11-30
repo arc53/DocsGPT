@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 from sqlalchemy import Connection
 
 from docsgpt.agents.default_tools import is_synthesized_tool_id
+from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
@@ -81,11 +82,7 @@ def retain_node_refs(node_type: str, config: dict, retention: NodeRetention) -> 
     """
     if node_type == "ask_person":
         nested = config.get("config")
-        ask = (nested if isinstance(nested, dict) else config).get("ask")
-        if isinstance(ask, dict) and ask.get("people"):
-            ask["people"] = []
-        if isinstance(ask, dict) and retention.personal and ask.get("mode") in ("roles", "people"):
-            ask["mode"] = "starter"
+        forget_ask_people((nested if isinstance(nested, dict) else config).get("ask"), personal=retention.personal)
         return config
     if node_type != "agent":
         return config

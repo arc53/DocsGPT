@@ -24,12 +24,14 @@ starter the agent was shared with must still be able to use it.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from sqlalchemy import Connection
 
 from docsgpt.storage.db.repositories.teams import TeamsRepository
+from docsgpt.storage.db.session import db_readonly
 from docsgpt.workspaces.principal import is_principal_id
 from docsgpt.workspaces.roles import role_at_least, team_role_for
 
@@ -107,6 +109,60 @@ def resolve_asked(
     elif starter and team_role_for(conn, starter, team_id) is not None:
         return Asked([starter], {"mode": "starter", "configured_mode": configured})
     return Asked(teams.admin_ids(str(team_id)), {"mode": "roles", "role": "admin", "configured_mode": configured})
+
+
+def people_outside_team(team_id: str, people: Iterable[str], conn: Optional[Connection] = None) -> Optional[list[str]]:
+    """Which of ``people`` are not in the team (its owner, or a member of any role).
+
+    The check both Ask a Person steps (``ask_person_scope_errors``) and tool approvals
+    (``unattended_approvals.scope_errors``) run on save; each words its own refusal.
+
+    Args:
+        team_id: The team.
+        people: The person ids to check.
+        conn: An open connection to read the team with; a read-only one is opened when not given.
+
+    Returns:
+        The ids outside the team, sorted and once each; None when the team could not be read (the caller then
+        skips the check).
+    """
+    try:
+        if conn is not None:
+            in_team = set(TeamsRepository(conn).ids_at_least(str(team_id), "viewer"))
+        else:
+            with db_readonly() as read_conn:
+                in_team = set(TeamsRepository(read_conn).ids_at_least(str(team_id), "viewer"))
+    except Exception:
+        logging.getLogger(__name__).warning("Could not read team %s to check the people named", team_id, exc_info=True)
+        return None
+    return sorted({p for p in people if p not in in_team})
+
+
+def forget_ask_people(ask: Any, personal: bool = False) -> bool:
+    """Make an ``ask`` forget the people it names, in place: they are users of the workspace it leaves.
+
+    Used when a workflow's Ask a Person step or an agent's tool approvals setting changes hands (export, a
+    move, a template adopted). In a team the mode stays, so the builder shows an empty list to fill in and
+    until then the run asks the team's Admins. In Personal (``personal``) ``roles`` and ``people`` become
+    ``starter``: nobody else is there to ask, and the builder can't change them.
+
+    Args:
+        ask: The ``ask`` mapping (anything else is left alone).
+        personal: It lands in Personal.
+
+    Returns:
+        Whether anything changed.
+    """
+    if not isinstance(ask, dict):
+        return False
+    changed = False
+    if ask.get("people"):
+        ask["people"] = []
+        changed = True
+    if personal and ask.get("mode") in ("roles", "people"):
+        ask["mode"] = "starter"
+        changed = True
+    return changed
 
 
 def may_answer(conn: Connection, request: dict, user_id: Optional[str]) -> bool:

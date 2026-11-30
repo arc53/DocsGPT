@@ -127,20 +127,13 @@ def forget_named_people(config: Any, *, personal: bool = False) -> Any:
         A copy with ``ask.people`` emptied (and the mode ``starter`` in Personal), or ``config`` itself when
         nothing changes.
     """
-    if not isinstance(config, dict):
-        return config
-    setting = config.get(SETTING_KEY)
-    ask = setting.get("ask") if isinstance(setting, dict) else None
-    if not isinstance(ask, dict):
-        return config
-    to_starter = personal and ask.get("mode") in ("roles", "people")
-    if not ask.get("people") and not to_starter:
+    from docsgpt.person_requests.asked import forget_ask_people
+
+    setting = config.get(SETTING_KEY) if isinstance(config, dict) else None
+    if not isinstance(setting, dict) or not isinstance(setting.get("ask"), dict):
         return config
     out = copy.deepcopy(config)
-    out[SETTING_KEY]["ask"]["people"] = []
-    if to_starter:
-        out[SETTING_KEY]["ask"]["mode"] = "starter"
-    return out
+    return out if forget_ask_people(out[SETTING_KEY]["ask"], personal=personal) else config
 
 
 def _people(setting: Any) -> List[str]:
@@ -195,20 +188,9 @@ def scope_errors(
     new = [p for p in people if p not in known]
     if not new:
         return []
-    from docsgpt.storage.db.repositories.teams import TeamsRepository
+    from docsgpt.person_requests.asked import people_outside_team
 
-    try:
-        if conn is not None:
-            in_team = set(TeamsRepository(conn).ids_at_least(team_id, "viewer"))
-        else:
-            from docsgpt.storage.db.session import db_readonly
-
-            with db_readonly() as read_conn:
-                in_team = set(TeamsRepository(read_conn).ids_at_least(team_id, "viewer"))
-    except Exception:
-        logger.warning("Could not read team %s to check who approves tool calls", team_id, exc_info=True)
-        return []
-    outside = sorted(p for p in new if p not in in_team)
+    outside = people_outside_team(team_id, new, conn)
     if outside:
         return [f"Tool approvals name people who are not in the team: {', '.join(outside)}"]
     return []

@@ -37,6 +37,7 @@ _DB_MODULES = (
     "docsgpt.api.user.workflows.routes",
     "docsgpt.api.user.folder_knowledge",
     "docsgpt.api.user.base",
+    "docsgpt.person_requests.asked",
 )
 
 
