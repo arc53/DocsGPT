@@ -562,11 +562,16 @@ def expire_overdue_requests(*, now: Optional[datetime] = None, limit: int = EXPI
 
 
 def purge_closed_requests(*, now: Optional[datetime] = None, limit: int = PURGE_BATCH) -> int:
-    """Delete requests closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago, and the pauses still on them.
+    """Delete the request rows closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago.
 
-    An answer, its comment and field values, and a tool call's arguments are
-    kept no longer than that. Open requests are never deleted. At most
-    ``limit`` per call, oldest first; the next sweep takes the rest.
+    Only the ``person_requests`` rows go, with the answer, comment, field
+    values and tool call arguments they hold. Copies made when a request
+    settled follow their own retention: the answer in a workflow run's state,
+    the comment in a resumed chat's continuation, a denial's comment in the
+    resumed agent turn. Open requests are never deleted, nor a closed one a
+    waiting run or paused agent run still needs (see
+    :meth:`PersonRequestsRepository.purge_closed_before`). At most ``limit``
+    per call, oldest first; the next sweep takes the rest.
 
     Args:
         now: The sweep's time (tests); now otherwise.
@@ -578,7 +583,4 @@ def purge_closed_requests(*, now: Optional[datetime] = None, limit: int = PURGE_
     moment = now or datetime.now(timezone.utc)
     cutoff = moment - timedelta(days=int(settings.PERSON_REQUESTS_RETENTION_DAYS))
     with db_session() as conn:
-        requests, pauses = PersonRequestsRepository(conn).purge_closed_before(cutoff, limit=limit)
-    if pauses:
-        logger.info("purged %d closed requests and %d pauses left on them", requests, pauses)
-    return requests
+        return PersonRequestsRepository(conn).purge_closed_before(cutoff, limit=limit)

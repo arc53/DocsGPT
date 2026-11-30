@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -115,15 +116,19 @@ def test_a_failing_reconcile_never_crashes_the_beat():
 
 
 class TestRetention:
-    """Closed requests, and the pauses still pointing at them, go once ``PERSON_REQUESTS_RETENTION_DAYS`` old."""
+    """Closed requests go once ``PERSON_REQUESTS_RETENTION_DAYS`` old, unless a waiting run still needs them."""
 
-    def _closed(self, conn, days_ago: float) -> dict:
-        _run_id, request = _waiting_run(conn)
+    def _closed(self, conn, days_ago: float, *, run_waits: bool = False) -> dict:
+        run_id, request = _waiting_run(conn)
         PersonRequestsRepository(conn).cancel(str(request["id"]), OWNER)
         conn.execute(
             text("UPDATE person_requests SET closed_at = now() - make_interval(secs => :s) WHERE id = CAST(:id AS uuid)"),
             {"s": days_ago * 86400, "id": str(request["id"])},
         )
+        if not run_waits:
+            conn.execute(
+                text("UPDATE workflow_runs SET status = 'failed' WHERE id = CAST(:id AS uuid)"), {"id": run_id}
+            )
         return request
 
     def _pause_on(self, conn, request: dict) -> str:
@@ -141,22 +146,55 @@ class TestRetention:
         with patch(f"{_SERVICE}.db_session", _ctx(conn)):
             return service.purge_closed_requests(**kw)
 
-    def test_closed_requests_past_the_window_go_with_their_pauses(self, pg_conn):
-        old = self._closed(pg_conn, 91)
+    def test_closed_requests_past_the_window_go(self, pg_conn):
+        self._closed(pg_conn, 91)
         recent = self._closed(pg_conn, 89)
         _run_id, still_open = _waiting_run(pg_conn)
         pg_conn.execute(
             text("UPDATE person_requests SET created_at = now() - interval '200 days' WHERE id = CAST(:id AS uuid)"),
             {"id": str(still_open["id"])},
         )
-        old_pause = self._pause_on(pg_conn, old)
-        recent_pause = self._pause_on(pg_conn, recent)
 
         assert self._purge(pg_conn) == 1
 
         assert self._ids(pg_conn, "person_requests") == {str(recent["id"]), str(still_open["id"])}
-        pauses = self._ids(pg_conn, "agent_run_pauses")
-        assert old_pause not in pauses and recent_pause in pauses
+
+    def test_a_request_the_waiting_run_still_names_is_kept(self, pg_conn):
+        """A resume missed through an outage longer than the window still finds its request."""
+        kept = self._closed(pg_conn, 91, run_waits=True)
+
+        assert self._purge(pg_conn) == 0
+        assert str(kept["id"]) in self._ids(pg_conn, "person_requests")
+
+    @pytest.mark.parametrize("status", ["waiting", "resuming"])
+    def test_a_request_a_paused_run_still_holds_is_kept_with_its_pause(self, pg_conn, status):
+        kept = self._closed(pg_conn, 91)
+        pause_id = self._pause_on(pg_conn, kept)
+        pg_conn.execute(
+            text("UPDATE agent_run_pauses SET status = :s WHERE id = CAST(:id AS uuid)"), {"s": status, "id": pause_id}
+        )
+
+        assert self._purge(pg_conn) == 0
+        assert str(kept["id"]) in self._ids(pg_conn, "person_requests")
+        assert pause_id in self._ids(pg_conn, "agent_run_pauses")
+
+    def test_a_tool_request_its_pause_waits_on_is_kept_though_the_pause_never_recorded_it(self, pg_conn):
+        """Recording ``request_id`` on the pause may have failed; the request's ``pause_id`` and call still tie them."""
+        from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+
+        kept = self._closed(pg_conn, 91)
+        pauses = AgentRunPausesRepository(pg_conn)
+        pause = pauses.create(trigger="schedule", current_call_id="call-1", state={})
+        pg_conn.execute(
+            text("UPDATE person_requests SET kind = 'tool', details = CAST(:d AS jsonb) WHERE id = CAST(:id AS uuid)"),
+            {"d": json.dumps({"pause_id": str(pause["id"]), "call_id": "call-1"}), "id": str(kept["id"])},
+        )
+
+        assert self._purge(pg_conn) == 0
+        assert str(kept["id"]) in self._ids(pg_conn, "person_requests")
+
+        pauses.delete(str(pause["id"]))
+        assert self._purge(pg_conn) == 1
 
     def test_the_window_is_the_setting(self, pg_conn):
         request = self._closed(pg_conn, 31)

@@ -904,8 +904,8 @@ def expire_person_requests(self):
     pause left behind are deleted (``tool_resume.reap_pauses``), and workflow
     runs saved waiting whose request was never made are ended
     (``resume.end_runs_without_request``). Last, the retention purge: requests
-    closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago are deleted with
-    the pauses still on them, ``PURGE_BATCH`` a tick
+    closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago that no waiting
+    run still needs are deleted, ``PURGE_BATCH`` a tick
     (``service.purge_closed_requests``). Each part fails on its own.
     """
     from docsgpt.person_requests import service

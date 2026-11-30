@@ -342,39 +342,58 @@ class PersonRequestsRepository:
         ).fetchall()
         return [str(r[0]) for r in rows]
 
-    def purge_closed_before(self, cutoff: datetime, *, limit: int) -> tuple[int, int]:
-        """Delete up to ``limit`` requests closed before ``cutoff``, oldest first, and the pauses still on them.
+    def purge_closed_before(self, cutoff: datetime, *, limit: int) -> int:
+        """Delete up to ``limit`` requests closed before ``cutoff``, oldest first, that no run still needs.
 
-        Children first: the ``agent_run_pauses`` rows whose ``request_id`` is
-        one of them, then the requests. Open requests (no ``closed_at``) are
-        never touched. Two sweeps racing delete each row once.
+        A request stays while a waiting run still needs it, however old: a
+        ``step`` request its ``waiting`` run's checkpoint names (the step, and
+        the request when the checkpoint records one), and a ``tool`` request
+        an ``agent_run_pauses`` row still holds (by ``request_id``, or waiting
+        on its ``pause_id`` and call), the same ties
+        :attr:`SETTLED_BEHIND_WAITING_SQL` resumes from. Once the run ends or
+        the pause goes, the next sweep takes it. Open requests (no
+        ``closed_at``) are never touched. Two sweeps racing delete each row once.
 
         Args:
             cutoff: Requests closed before this go.
             limit: Most requests in one call; the next sweep takes the rest.
 
         Returns:
-            ``(requests, pauses)`` deleted.
+            How many requests were deleted.
         """
         ids = [
             str(r[0])
             for r in self._conn.execute(
                 text(
-                    "SELECT id FROM person_requests WHERE closed_at < :cutoff "
-                    "ORDER BY closed_at LIMIT :limit FOR UPDATE SKIP LOCKED"
+                    """
+                    SELECT pr.id FROM person_requests pr
+                    WHERE pr.closed_at < :cutoff
+                      AND NOT EXISTS (
+                          SELECT 1 FROM workflow_runs r
+                          WHERE r.id = pr.workflow_run_id AND r.status = 'waiting'
+                            AND pr.node_id = r.checkpoint ->> 'node_id'
+                            AND (r.checkpoint ->> 'request_id' IS NULL
+                                 OR r.checkpoint ->> 'request_id' = CAST(pr.id AS text))
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_run_pauses p
+                          WHERE p.status IN ('waiting', 'resuming')
+                            AND (p.request_id = pr.id
+                                 OR (pr.kind = 'tool' AND pr.details ->> 'pause_id' = CAST(p.id AS text)
+                                     AND pr.details ->> 'call_id' = p.current_call_id))
+                      )
+                    ORDER BY pr.closed_at LIMIT :limit FOR UPDATE OF pr SKIP LOCKED
+                    """
                 ),
                 {"cutoff": cutoff, "limit": max(int(limit), 0)},
             ).fetchall()
         ]
         if not ids:
-            return 0, 0
-        pauses = self._conn.execute(
-            text("DELETE FROM agent_run_pauses WHERE request_id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids}
-        ).rowcount
-        requests = self._conn.execute(
+            return 0
+        deleted = self._conn.execute(
             text("DELETE FROM person_requests WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids}
         ).rowcount
-        return int(requests or 0), int(pauses or 0)
+        return int(deleted or 0)
 
     def lock_tool_requests_of(self, agent_id: str) -> None:
         """Hold the agent's tool-request lock until this transaction ends.
