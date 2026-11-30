@@ -153,6 +153,7 @@ import ContextLimitRows from './components/ContextLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
 import {
   offersUnattendedApprovals,
+  unattendedApprovalsConfigToSave,
   unattendedApprovalsProblem,
 } from './unattendedApprovals';
 import { askPersonWorkspace } from './workflow/askPersonConfig';
@@ -1871,7 +1872,15 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     formData.append('prompt_id', agent.prompt_id);
     formData.append('agent_type', agent.agent_type);
     formData.append('status', status);
-    formData.append('config', JSON.stringify(configToSave(agent.config)));
+    formData.append(
+      'config',
+      JSON.stringify(
+        unattendedApprovalsConfigToSave(
+          configToSave(agent.config),
+          approvalsWorkspace.personal,
+        ),
+      ),
+    );
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {

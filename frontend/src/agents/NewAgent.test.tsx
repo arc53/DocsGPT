@@ -1712,6 +1712,29 @@ describe('NewAgent form', () => {
     return { models: ['m1'], default_model_id: 'm1' };
   };
 
+  // An agent imported or moved from a team may still ask its Admins, which
+  // Personal hides and the server refuses there: the save asks its owner.
+  it('saves a Personal agent’s tool approvals as asking its owner', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      workspace: { kind: 'personal' },
+      config: {
+        unattended_approvals: {
+          mode: 'ask',
+          ask: { mode: 'roles', role: 'admin', people: [] },
+          wait: '1d',
+        },
+      },
+    });
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    expect(sentConfig().unattended_approvals).toEqual({
+      mode: 'ask',
+      ask: { mode: 'starter', role: 'admin', people: [] },
+      wait: '1d',
+    });
+  });
+
   it("switches the context limit on and saves it in the agent's config", async () => {
     await renderEdit({
       allowed_actions: ['edit', 'view', 'edit_policy'],

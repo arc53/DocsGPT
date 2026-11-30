@@ -100,3 +100,33 @@ export function normalizeUnattendedApprovals(
       : DEFAULT_WAIT,
   };
 }
+
+/**
+ * The agent config a save sends: in Personal the setting asks the agent's
+ * owner, the only choice the backend takes there (`scope_errors`). A setting
+ * left asking roles or people (an agent imported or moved from a team) would
+ * otherwise refuse every save, with its choice hidden in Personal. The node's
+ * twin is `askPersonConfigToSave`.
+ *
+ * Args:
+ *   config: The agent config as the form holds it.
+ *   personal: The agent lives in Personal.
+ *
+ * Returns:
+ *   The config, its `unattended_approvals.ask.mode` `starter` in Personal.
+ */
+export function unattendedApprovalsConfigToSave<
+  T extends { unattended_approvals?: UnattendedApprovals | null },
+>(config: T, personal: boolean): T {
+  const setting = config.unattended_approvals;
+  if (!personal || !setting?.ask || setting.ask.mode === 'starter') {
+    return config;
+  }
+  return {
+    ...config,
+    unattended_approvals: {
+      ...setting,
+      ask: { ...setting.ask, mode: 'starter' },
+    },
+  };
+}

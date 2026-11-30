@@ -1034,7 +1034,7 @@ def _valid_parts(raw: dict) -> dict:
     return parts
 
 
-def _import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
+def _import_config(spec: dict, current: Optional[dict], warnings: list, *, personal: bool = False) -> dict:
     """Validate a spec's ``config`` through the same gate as the API.
 
     A YAML is hand-editable, so it must not be a way to install a control the
@@ -1046,11 +1046,21 @@ def _import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
     config, can't open the agent's key to any origin. A setting the file
     states, ``restrict_origins: false`` included, is applied.
 
+    The people the tool approvals setting names are forgotten, as on export
+    (a hand-edited file could name anyone), and in Personal it asks the owner
+    (``forget_named_people``): the save would refuse roles or people there.
+
     Args:
         spec: The file's ``spec``.
         current: The matched agent's stored config on an update, None on create.
         warnings: Gets a note when the config is not imported as written.
+        personal: The agent lands in Personal.
     """
+    return forget_named_people(_validated_import_config(spec, current, warnings), personal=personal)
+
+
+def _validated_import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
+    """The spec's ``config`` through the API's gate, as :func:`_import_config` describes; arguments the same."""
     from docsgpt.api.user.agents.routes import normalize_agent_config
 
     raw = spec.get("config")
@@ -2600,6 +2610,7 @@ def apply_import(
         "allow_system_prompt_override": bool(spec.get("allow_system_prompt_override")),
         "config": _import_config(
             spec, (agents_repo.get(exclude_id, owner) or {}).get("config") if is_update else None, warnings,
+            personal=not ws.is_team,
         ),
         "slug": slug,
     }
@@ -2708,7 +2719,9 @@ def apply_import(
     file_config = spec.get("config")
     if not _config_valid(file_config):
         file_config = authoritative["config"]
-    created_config = _import_config({"config": agent_defaults.seed(conn, file_config)}, None, [])
+    created_config = _import_config(
+        {"config": agent_defaults.seed(conn, file_config)}, None, [], personal=not ws.is_team
+    )
     # A team's agent names who added it: the trigger fills that in for a person only.
     row = agents_repo.create(
         owner, spec.get("name"), "draft",

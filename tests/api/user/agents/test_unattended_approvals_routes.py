@@ -80,3 +80,42 @@ class TestUpdate:
         refused = _update(app, pg_conn, EDITOR, agent_id, config={"unattended_approvals": ASK_ADMINS})
         assert _status(refused) == 400
         assert _row(pg_conn, agent_id)["config"]["unattended_approvals"]["wait"] == "7d"
+
+
+class TestImport:
+    """A file's setting lands as its workspace allows: Personal asks the owner, nobody named is carried over."""
+
+    @staticmethod
+    def _doc(setting: dict, **metadata) -> dict:
+        from docsgpt.api.user.agents.portability import API_VERSION
+
+        return {"apiVersion": API_VERSION, "kind": "Agent", "metadata": metadata,
+                "spec": {"name": "Imported", "config": {"unattended_approvals": setting}}}
+
+    def test_a_team_agent_imported_into_personal_asks_its_owner_and_still_saves(self, app, pg_conn):
+        from docsgpt.api.user.agents.portability import apply_import
+
+        result = apply_import(pg_conn, EDITOR, self._doc(ASK_ADMINS))
+        stored = _row(pg_conn, result["agent_id"])["config"]["unattended_approvals"]
+        assert stored["mode"] == "ask" and stored["ask"]["mode"] == "starter" and stored["wait"] == "1d"
+        resp = _update(app, pg_conn, EDITOR, result["agent_id"], config={"unattended_approvals": stored})
+        assert _status(resp) == 200, _json(resp)
+
+    def test_an_update_in_personal_asks_its_owner(self, pg_conn):
+        from docsgpt.api.user.agents.portability import apply_import
+
+        agent_id = _agent(pg_conn, EDITOR)
+        result = apply_import(pg_conn, EDITOR, self._doc(ASK_ADMINS, id=agent_id))
+        assert result["action"] == "updated"
+        assert _row(pg_conn, agent_id)["config"]["unattended_approvals"]["ask"]["mode"] == "starter"
+
+    def test_a_team_keeps_the_mode_and_forgets_the_people(self, pg_conn):
+        from docsgpt.api.user.agents.portability import apply_import
+        from docsgpt.workspaces.context import Workspace
+
+        tid, principal = _team(pg_conn)
+        ws = Workspace(kind="team", team_id=tid, owner_id=principal, role="editor", outside_policy="admins")
+        setting = {"mode": "ask", "ask": {"mode": "people", "people": [STRANGER]}, "wait": "1d"}
+        result = apply_import(pg_conn, EDITOR, self._doc(setting), workspace=ws)
+        stored = _row(pg_conn, result["agent_id"])["config"]["unattended_approvals"]
+        assert stored["ask"]["mode"] == "people" and stored["ask"]["people"] == []
