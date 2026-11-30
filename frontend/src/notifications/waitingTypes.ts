@@ -9,10 +9,10 @@ import type {
   PersonRequestKind,
   PersonRequestTrigger,
   RequestSource,
+  WaitingWorkspace,
 } from '../personRequests/types';
 
-/** Where a row lives: a team, or Personal (`id` null, `name` "Personal"). */
-export type WaitingWorkspace = { id: string | null; name: string };
+export type { WaitingWorkspace } from '../personRequests/types';
 
 /** A request the person may answer (Ask a Person, or a tool call to approve). */
 export type WaitingRequest = {

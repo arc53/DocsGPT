@@ -6,6 +6,12 @@
  * "request".
  */
 
+import type {
+  AskMode,
+  AskPersonFieldType,
+  AskRole,
+} from '../agents/types/workflow';
+
 /** `step`: an Ask a Person step of a workflow; `tool`: a tool call to approve. */
 export type PersonRequestKind = 'step' | 'tool';
 
@@ -25,6 +31,12 @@ export type RequestSource = {
   workflow_id: string | null;
 };
 
+/**
+ * Where a request or a waiting row lives: a team, or Personal (`id` null,
+ * `name` "Personal").
+ */
+export type WaitingWorkspace = { id: string | null; name: string };
+
 /** One answer the request offers: a button, and the run's way out. */
 export type RequestAnswerOption = { label: string; sourceHandle: string };
 
@@ -38,7 +50,7 @@ export type ChosenAnswer = {
   is_first?: boolean;
 };
 
-export type RequestFieldType = 'text' | 'long_text' | 'choice' | 'number';
+export type RequestFieldType = AskPersonFieldType;
 
 /** A detail the person fills in; `default` is already rendered text. */
 export type RequestField = {
@@ -59,8 +71,8 @@ export type RequestDetails = {
 
 /** The rule as applied: who was asked (`asked` names them). */
 export type RequestAsk = {
-  mode: 'starter' | 'roles' | 'people' | null;
-  role?: 'admin' | 'editor' | null;
+  mode: AskMode | null;
+  role?: AskRole | null;
 };
 
 /** One request as the caller sees it (`GET /api/person_requests/<id>`). */
@@ -73,7 +85,7 @@ export type PersonRequest = {
   answers: RequestAnswerOption[];
   fields: RequestField[];
   details: RequestDetails;
-  workspace: { id: string | null; name: string };
+  workspace: WaitingWorkspace;
   source: RequestSource;
   asked: PersonRef[];
   ask?: RequestAsk;
@@ -103,8 +115,8 @@ export type WaitingFor = {
   request_id: string;
   request_kind: PersonRequestKind;
   title: string | null;
-  mode: 'starter' | 'roles' | 'people' | null;
-  role: 'admin' | 'editor' | null;
+  mode: AskMode | null;
+  role: AskRole | null;
   /** The first five asked, by id. */
   asked: PersonRef[];
   /** Everyone asked. */
@@ -138,7 +150,7 @@ export type RequestEventPayload = {
   deadline: string;
   created_at: string;
   closed_at: string | null;
-  workspace: { id: string | null; name: string };
+  workspace: WaitingWorkspace;
   source: RequestSource;
   starter: PersonRef | null;
   trigger: PersonRequestTrigger;

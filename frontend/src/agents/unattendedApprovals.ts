@@ -1,4 +1,4 @@
-import type { AskPersonWait } from './types/workflow';
+import type { AskMode, AskPersonWait } from './types/workflow';
 import {
   ASK_MODES,
   type AskPersonWorkspace,
@@ -16,7 +16,7 @@ export type UnattendedApprovalsProblem = 'noPeople' | 'tooManyPeople';
  * Who a run with nobody in the chat asks to approve a tool call: whoever set
  * the schedule (else the team's Admins), the team's Admins, or named people.
  */
-export type UnattendedAskMode = 'starter' | 'roles' | 'people';
+export type UnattendedAskMode = AskMode;
 
 /**
  * `config.unattended_approvals`: what a scheduled, webhook or API run does at

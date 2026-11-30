@@ -6,6 +6,7 @@
  * title and deadline; a run started in the app adds what the card draws.
  * Plain helpers with no React, so the conversation slice can use them.
  */
+import type { AskMode, AskRole } from '../agents/types/workflow';
 import type {
   ChosenAnswer,
   PersonRef,
@@ -13,6 +14,7 @@ import type {
   PersonRequestStatus,
   RequestAnswerOption,
   RequestField,
+  WaitingWorkspace,
 } from './types';
 
 /** Why a run ended at its Ask a Person step instead of going on (§11.7). */
@@ -25,8 +27,8 @@ export type RunEndedReason =
 
 /** Who the step asks, as configured and as applied (`ask` of the view). */
 export type ChatRequestAsk = {
-  mode?: 'starter' | 'roles' | 'people' | null;
-  role?: 'admin' | 'editor' | null;
+  mode?: AskMode | null;
+  role?: AskRole | null;
   people?: string[];
   configured_mode?: string | null;
 };
@@ -47,7 +49,7 @@ export type ChatRequestView = {
   workflow_run_id?: string | null;
   ask?: ChatRequestAsk;
   asked?: PersonRef[];
-  workspace?: { id: string | null; name: string };
+  workspace?: WaitingWorkspace;
   /** The person chatting is among those asked: the card has the answers. */
   you_are_asked?: boolean;
   /** Written once it is settled (`resume_run`). */

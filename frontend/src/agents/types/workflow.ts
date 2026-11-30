@@ -85,11 +85,17 @@ export interface AskPersonField {
   options: string[];
 }
 
+/** How the people asked are picked: the run's starter, a team role, or by name. */
+export type AskMode = 'starter' | 'roles' | 'people';
+
+/** The team role asked: Admins, or Editors and Admins. */
+export type AskRole = 'admin' | 'editor';
+
 /** Who is asked: whoever started the run, a team role, or named people. */
 export interface AskPersonAsk {
-  mode: 'starter' | 'roles' | 'people';
+  mode: AskMode;
   /** Read only when `mode` is `roles`: Admins, or Editors and Admins. */
-  role: 'admin' | 'editor';
+  role: AskRole;
   /** Read only when `mode` is `people`: user ids. */
   people: string[];
 }
