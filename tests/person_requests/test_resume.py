@@ -460,6 +460,32 @@ class TestStoppedNoticeReachesOnlyTheTeam:
         assert [n["user_id"] for n in self._tell(pg_conn, team, "member")] == ["member"]
         assert [n["user_id"] for n in self._tell(pg_conn, team, "olga")] == ["olga"]
 
+    def test_a_starter_who_left_the_team_gets_no_settled_card_and_the_message_still_records_it(self, pg_conn):
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+        team = str(TeamsRepository(pg_conn).create("Ops", f"o-{uuid.uuid4().hex[:6]}", "olga")["id"])
+        TeamMembersRepository(pg_conn).add_member(team, "member", role="team_editor")
+        request = {"id": str(uuid.uuid4()), "team_id": team, "title": "Approve refund", "workflow_run_id": "r"}
+
+        def ended(starter: str) -> tuple[list, list]:
+            sent: dict = {}
+            checkpoint = {
+                "trigger": "app", "starter_id": starter, "workflow_owner_id": f"__team__{team}",
+                "conversation_id": str(uuid.uuid4()), "message_id": str(uuid.uuid4()),
+            }
+            with routed(pg_conn, sent), patch.object(
+                resume, "_record_on_message", return_value={"id": request["id"]}
+            ) as record:
+                resume._tell_ended(checkpoint, request, resume.PAYER_LEFT, resume.END_SENTENCES[resume.PAYER_LEFT])
+            events = [e for e in sent["events"] if e[1] == resume.REQUEST_ENDED_EVENT]
+            return events, record.call_args_list
+
+        events, recorded = ended("gone")
+        assert events == [] and len(recorded) == 1
+        events, recorded = ended("member")
+        assert [e[0] for e in events] == ["member"] and len(recorded) == 1
+
 
 class TestRunWithoutAChatThatFailsLater:
     """A run with no chat (deleted, or the builder's Preview) that fails after the answer tells its starter."""

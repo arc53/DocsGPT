@@ -324,12 +324,22 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
     trigger = checkpoint.get("trigger")
     starter = checkpoint.get("starter_id")
     conversation_id = checkpoint.get("conversation_id")
+    told = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED, REQUEST_MISSING, TIMED_OUT)
+    on_message = trigger == "app" and bool(checkpoint.get("message_id")) and reason != REQUEST_MISSING
+    # What the starter is sent (the settled card, the notice) carries the answer and who gave it: only while
+    # they are still in the request's team. The message's record and the trigger's end don't depend on it.
+    starter_told = False
+    if starter and not is_principal_id(starter) and (on_message or reason in told):
+        try:
+            starter_told = _still_in_team(checkpoint, request, starter)
+        except Exception:
+            logger.exception("Reading whether run %s's starter is in its team failed", request.get("workflow_run_id"))
     try:
-        if trigger == "app" and checkpoint.get("message_id") and reason != REQUEST_MISSING:
+        if on_message:
             card = _record_on_message(
                 checkpoint["message_id"], request, {"run_ended": {"failed_reason": reason, "error": sentence}}
             )
-            if card is not None and conversation_id and starter and not is_principal_id(starter):
+            if card is not None and conversation_id and starter_told:
                 publish_user_event(
                     starter,
                     REQUEST_ENDED_EVENT,
@@ -340,8 +350,7 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
                     },
                     scope={"kind": "conversation", "id": str(conversation_id)},
                 )
-        told = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, RESUME_FAILED, REQUEST_MISSING, TIMED_OUT)
-        if reason in told and starter and not is_principal_id(starter) and _still_in_team(checkpoint, request, starter):
+        if reason in told and starter_told:
             # Expiry and cancel are told by the request's own events; these only by this.
             chat = _conversation(checkpoint) if conversation_id else None
             if chat is not None:
