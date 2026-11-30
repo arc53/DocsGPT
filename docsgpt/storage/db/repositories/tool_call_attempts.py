@@ -355,6 +355,36 @@ class ToolCallAttemptsRepository:
         )
         return result.rowcount or 0
 
+    def move_to_message(self, call_ids: list[str], from_message_id: str, to_message_id: str) -> int:
+        """Re-key a turn's journal rows from the message they were written under to the one that replaced it.
+
+        A resumed run's live message whose save failed is taken out and its
+        answer appended under a new id; its calls, already run, are moved to
+        that message (``<to>:<call_id>``, ``message_id`` = ``to``), not run again.
+
+        Args:
+            call_ids: The calls' ids as the chat knows them (not the journal keys).
+            from_message_id: The message they were journaled under.
+            to_message_id: The message that now holds the turn (written).
+
+        Returns:
+            Rows moved.
+        """
+        if not call_ids:
+            return 0
+        result = self._conn.execute(
+            text(
+                "UPDATE tool_call_attempts SET call_id = :to_mid || ':' || substr(call_id, length(:from_mid) + 2), "
+                "message_id = CAST(:to_mid AS uuid), updated_at = now() WHERE call_id = ANY(:keys)"
+            ),
+            {
+                "to_mid": to_message_id,
+                "from_mid": from_message_id,
+                "keys": [f"{from_message_id}:{call_id}" for call_id in call_ids],
+            },
+        )
+        return result.rowcount or 0
+
     def mark_failed(
         self, call_id: str, error: str, *, user_id: Optional[str] = None
     ) -> bool:

@@ -886,6 +886,48 @@ class TestChat:
         assert card["continued_in"] == result["message_id"]
         assert any(n["kind"] == "continuation" for n in sent["notes"])
 
+    def test_a_failed_save_moves_the_rests_journal_to_the_appended_message(self, pg_conn, headless):
+        # The live row's calls were journaled under its id; the appended message finds their results under its own.
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        _approve(pg_conn, request)
+        FakeLiveTurn.opened = []
+        drive = FakeHeadless.__call__
+        calls = 0
+
+        def _with_a_call(agent_config, query, *, message_id=None, **kw):
+            nonlocal calls
+            calls += 1
+            # The discarded live row took its journal's message link with it (ON DELETE SET NULL).
+            pg_conn.execute(
+                text(
+                    "INSERT INTO tool_call_attempts (call_id, tool_name, action_name, arguments, status, result) "
+                    "VALUES (:cid, 'github', 'create_issue', '{}'::jsonb, 'executed', "
+                    "'{\"app_result\": {\"content\": []}}'::jsonb)"
+                ),
+                {"cid": f"{message_id}:c1"},
+            )
+            outcome = drive(headless, agent_config, query, message_id=message_id, **kw)
+            return {**outcome, "tool_calls": [{"call_id": "c1", "tool_name": "github", "status": "success"}]}
+
+        with (
+            patch("docsgpt.agents.headless_runner.run_agent_headless", _with_a_call),
+            patch("docsgpt.background.live_turn.LiveTurn", FakeLiveTurn),
+            patch.object(FakeLiveTurn, "finish_result", MessageUpdateOutcome.INVALID),
+        ):
+            result = _resume(pg_conn, run_id, request)
+
+        (turn,) = FakeLiveTurn.opened
+        assert calls == 1, "the calls are not run again"
+        rows = pg_conn.execute(text("SELECT call_id, message_id, status FROM tool_call_attempts")).fetchall()
+        assert [(r[0], str(r[1]), r[2]) for r in rows] == [
+            (f"{result['message_id']}:c1", result["message_id"], "confirmed")
+        ]
+        assert turn.message_id != result["message_id"]
+        from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
+
+        assert ToolCallAttemptsRepository(pg_conn).get_app_result(result["message_id"], "c1") == {"content": []}
+
     def test_a_deleted_chat_keeps_the_request_and_the_rest_runs_without_it(self, pg_conn, headless):
         chat = self._chat(pg_conn)
         run_id, request = _pause(pg_conn, chat=chat)

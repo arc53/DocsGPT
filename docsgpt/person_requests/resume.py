@@ -557,8 +557,10 @@ def _deliver_in_chat(
                 # Take the half-written row out (the reconciler fails it if this can't) and append the rest
                 # under an id of its own, so the answer is not lost.
                 live.discard()
-                message_id = str(uuid.uuid4())
+                journaled_under, message_id = message_id, str(uuid.uuid4())
                 _append_message(conversation, message_id, prompt, outcome, metadata)
+                # Its calls ran under the discarded row's id: they move with the answer, and run no more.
+                _link_journal(message_id, outcome, journaled_under=journaled_under)
         else:
             _append_message(conversation, message_id, prompt, outcome, metadata)
             _link_journal(message_id, outcome)
@@ -659,19 +661,30 @@ def _append_message(conversation: dict, message_id: str, prompt: str, outcome: d
         )
 
 
-def _link_journal(message_id: str, outcome: dict) -> None:
-    """Link the calls journaled before the appended message existed to it, and confirm them; never raises."""
+def _link_journal(message_id: str, outcome: dict, *, journaled_under: Optional[str] = None) -> None:
+    """Link the calls journaled before the appended message existed to it, and confirm them; never raises.
+
+    Args:
+        message_id: The appended message.
+        outcome: The rest's outcome (its ``tool_calls``).
+        journaled_under: The live message the calls were journaled under, when the appended one replaced it
+            (its save failed): the rows are moved to ``message_id``.
+    """
     from docsgpt.storage.db.repositories.conversations import ConversationsRepository
     from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
 
-    keys = [
-        f"{message_id}:{call['call_id']}"
+    call_ids = [
+        str(call["call_id"])
         for call in outcome.get("tool_calls") or []
         if isinstance(call, dict) and call.get("call_id")
     ]
     try:
         with db_session() as conn:
-            ToolCallAttemptsRepository(conn).attach_message(keys, message_id)
+            journal = ToolCallAttemptsRepository(conn)
+            if journaled_under:
+                journal.move_to_message(call_ids, journaled_under, message_id)
+            else:
+                journal.attach_message([f"{message_id}:{call_id}" for call_id in call_ids], message_id)
             ConversationsRepository(conn).confirm_executed_tool_calls(message_id)
     except Exception:
         logger.exception("Linking the tool calls of resumed message %s failed", message_id)
