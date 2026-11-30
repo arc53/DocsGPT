@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.person_requests import resume
+from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from tests.person_requests.flow import OWNER, graph, make_agent, of_type, routed, run, saved_workflow
@@ -917,6 +918,81 @@ class TestStopWaiting:
         with routed(pg_conn):
             assert resume.stop_waiting(str(request["id"]), "budget_exceeded", "over") is False
         assert _run(pg_conn, run_id)["status"] == "waiting"
+
+
+class TestAWorkflowAgentDeleted:
+    """Deleting a workflow agent takes its runs with its workflow: first they end cancelled, those asked told."""
+
+    def _waiting(self, conn, chat: dict) -> tuple[dict, str, dict]:
+        workflow_id = saved_workflow(conn)
+        row = AgentsRepository(conn).create(OWNER, "Refunds", "published", agent_type="workflow",
+                                            workflow_id=workflow_id)
+        agent = make_agent(graph(), workflow_id)
+        agent.agent_id = str(row["id"])
+        agent.conversation_id = chat["conversation_id"]
+        agent.started_by = chat["message_id"]
+        with routed(conn):
+            run(agent)
+        run_id = agent._engine.workflow_run_id
+        TestChat()._store_card(conn, chat, run_id)
+        return row, run_id, PersonRequestsRepository(conn).open_for_run(run_id)
+
+    def _delete(self, conn, agent: dict, sent: dict):
+        from contextlib import contextmanager
+
+        from flask import Flask
+
+        from docsgpt.api.user.agents.routes import DeleteAgent
+
+        @contextmanager
+        def _conn():
+            yield conn
+
+        with routed(conn, sent), patch("docsgpt.api.user.agents.routes.db_session", _conn), patch(
+            "docsgpt.api.user.agents.routes.db_readonly", _conn
+        ), patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async") as enqueue, Flask(
+            __name__
+        ).test_request_context(f"/api/delete_agent?id={agent['id']}", method="DELETE"):
+            from flask import request
+
+            request.decoded_token = {"sub": OWNER}
+            response = DeleteAgent().delete()
+        assert response.status_code == 200
+        enqueue.assert_not_called()
+
+    def test_its_waiting_runs_end_cancelled_and_their_requests_are_cancelled(self, pg_conn, headless):
+        chat = TestChat()._chat(pg_conn)
+        agent, run_id, request = self._waiting(pg_conn, chat)
+        sent: dict = {}
+
+        self._delete(pg_conn, agent, sent)
+
+        # Those asked hear of it before the run and its request go with the workflow.
+        assert any(kind == "request.cancelled" for _user, kind, _payload in sent["events"])
+        assert _run(pg_conn, run_id) is None
+        assert AgentsRepository(pg_conn).get_by_id(str(agent["id"])) is None
+        # The chat that showed the request reads the run as ended there, cancelled.
+        card = pg_conn.execute(
+            text("SELECT message_metadata->'person_request' FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": chat["message_id"]},
+        ).scalar()
+        assert card["id"] == str(request["id"])
+        assert card["status"] == "cancelled"
+        assert card["run_ended"]["failed_reason"] == "request_cancelled"
+        assert card["run_ended"]["error"] == resume.AGENT_DELETED
+        assert headless.calls == []
+
+    def test_a_run_of_its_workflow_with_no_agent_recorded_is_cancelled_too(self, pg_conn, headless):
+        # The builder's Preview runs the workflow with no agent id on the request; the delete takes it all the same.
+        chat = TestChat()._chat(pg_conn)
+        agent, run_id, request = self._waiting(pg_conn, chat)
+        pg_conn.execute(text("UPDATE person_requests SET agent_id = NULL WHERE id = CAST(:id AS uuid)"),
+                        {"id": str(request["id"])})
+        sent: dict = {}
+
+        self._delete(pg_conn, agent, sent)
+
+        assert any(kind == "request.cancelled" for _user, kind, _payload in sent["events"])
 
 
 class TestTask:

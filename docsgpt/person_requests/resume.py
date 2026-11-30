@@ -92,6 +92,9 @@ END_SENTENCES = {
     TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
+#: Why a run whose agent was deleted while it waited ends (:func:`stop_for_agent`).
+AGENT_DELETED = "The agent was deleted while this run waited for an answer, so its request was cancelled."
+
 #: A run waiting with no request is ended this long after it stopped (its request is made within moments).
 ORPHAN_RUN_SECONDS = 3600
 #: Such runs one sweep ends at most.
@@ -783,19 +786,21 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
     return PAYER_OUT_OF_ALLOWANCE if pause.reason == OUT else PAYER_LEFT
 
 
-def stop_waiting(request_id: str, reason: str, sentence: str) -> bool:
+def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = False) -> bool:
     """End what waits on an open request without going on, then cancel the request and tell those asked.
 
     For a run that may not wait any longer (a scheduled run over its token
-    budget): a ``step`` request's run is claimed and ended ``failed`` with
-    ``reason``; a ``tool`` request's pause is dropped. The caller records the
-    run's end on its trigger (once); nothing here does, and no resume is
-    enqueued.
+    budget, a deleted agent's): a ``step`` request's run is claimed and ended
+    ``failed`` with ``reason``; a ``tool`` request's pause is dropped. No
+    resume is enqueued. Unless ``tell``, the caller records the run's end on
+    its trigger (once); with it, a ``step`` run's chat card and scheduled row
+    are told here as a resume that ended it would (:func:`_tell_ended`).
 
     Args:
         request_id: The open request the run waits on.
-        reason: The run's ``failed_reason`` (``budget_exceeded``).
+        reason: The run's ``failed_reason`` (``budget_exceeded``, ``request_cancelled``).
         sentence: Its ``error``.
+        tell: Tell the run's trigger too.
 
     Returns:
         True when the run was ended and the request cancelled; False when the request was no longer open or a
@@ -809,6 +814,7 @@ def stop_waiting(request_id: str, reason: str, sentence: str) -> bool:
         request = PersonRequestsRepository(conn).get(str(request_id))
     if request is None or request.get("status") != "open":
         return False
+    checkpoint: dict = {}
     with db_session() as conn:
         if request.get("kind") == "step":
             repo = WorkflowRunsRepository(conn)
@@ -833,8 +839,35 @@ def stop_waiting(request_id: str, reason: str, sentence: str) -> bool:
                 str(details.get("pause_id") or ""), str(details.get("call_id") or "")
             ):
                 return False
-    cancel_by_system(str(request["id"]))
+    settled = cancel_by_system(str(request["id"]))
+    if tell and request.get("kind") == "step":
+        _tell_ended(checkpoint, settled or request, reason, sentence)
     return True
+
+
+def stop_for_agent(request_ids: list[str], sentence: str = AGENT_DELETED) -> int:
+    """End the runs an agent left waiting when it was deleted, and cancel their requests.
+
+    Each run goes through :func:`stop_waiting`, so it leaves Needs you and
+    everyone asked hears ``request.cancelled``; nothing resumes. A workflow
+    run ends ``request_cancelled`` at its step, its chat card and scheduled
+    row told so; a tool request's pause is dropped. A run a resume already
+    took ends on its own. Best-effort: one failure is logged and the rest go on.
+
+    Args:
+        request_ids: The agent's open requests (``open_ids_for_agents``).
+        sentence: Why, the run's ``error``.
+
+    Returns:
+        How many were stopped.
+    """
+    stopped = 0
+    for request_id in request_ids:
+        try:
+            stopped += bool(stop_waiting(str(request_id), REQUEST_CANCELLED, sentence, tell=True))
+        except Exception:
+            logger.exception("ending the run behind request %s of an agent that is gone failed", request_id)
+    return stopped
 
 
 def end_runs_without_request(*, now: Optional[datetime] = None, limit: int = ORPHAN_RUN_BATCH) -> list[str]:

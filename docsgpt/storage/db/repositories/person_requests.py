@@ -341,23 +341,37 @@ class PersonRequestsRepository:
             or 0
         )
 
-    def open_tool_ids_for_agent(self, agent_id: str) -> list[str]:
-        """The ids of an agent's open ``tool`` requests (read before the agent is deleted: its id is then nulled).
+    def open_ids_for_agents(
+        self, agent_ids: Iterable[str], *, workflow_ids: Iterable[str] = (), kind: Optional[str] = None
+    ) -> list[str]:
+        """The ids of the open requests of these agents, and of the runs of these workflows.
+
+        Read before an agent is deleted (its id is then nulled, and its
+        workflow's runs go with the workflow) or moved. A step request of a
+        run with no agent recorded (the builder's Preview) is found through its
+        run's workflow.
 
         Args:
-            agent_id: The agent; a malformed id has none.
+            agent_ids: The agents; malformed ids have none.
+            workflow_ids: Their workflows, whose runs' ``step`` requests count too.
+            kind: Only ``step`` or only ``tool`` requests; both when None.
 
         Returns:
             The request ids, oldest first.
         """
-        if not looks_like_uuid(agent_id):
+        agents = [str(a) for a in agent_ids if looks_like_uuid(str(a))]
+        workflows = [str(w) for w in workflow_ids if looks_like_uuid(str(w))]
+        if not agents and not workflows:
             return []
         rows = self._conn.execute(
             text(
-                "SELECT id FROM person_requests WHERE agent_id = CAST(:agent_id AS uuid) "
-                "AND status = 'open' AND kind = 'tool' ORDER BY created_at"
+                "SELECT id FROM person_requests WHERE status = 'open' "
+                "AND (CAST(:kind AS text) IS NULL OR kind = :kind) "
+                "AND (agent_id = ANY(CAST(:agents AS uuid[])) OR (kind = 'step' AND workflow_run_id IN "
+                "(SELECT id FROM workflow_runs WHERE workflow_id = ANY(CAST(:workflows AS uuid[]))))) "
+                "ORDER BY created_at"
             ),
-            {"agent_id": str(agent_id)},
+            {"agents": agents, "workflows": workflows, "kind": kind},
         ).fetchall()
         return [str(r[0]) for r in rows]
 

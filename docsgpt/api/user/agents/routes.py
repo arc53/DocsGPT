@@ -2596,6 +2596,7 @@ class DeleteAgent(Resource):
                     )
                 pg_agent_id = str(agent["id"])
                 workflow_id = agent.get("workflow_id")
+                requests_repo = PersonRequestsRepository(conn)
                 # For workflow-type agents, delete the owned workflow in the
                 # same transaction. workflow_nodes/workflow_edges cascade
                 # via ON DELETE CASCADE so the single owner-scoped delete
@@ -2604,6 +2605,14 @@ class DeleteAgent(Resource):
                 # whose ``workflow_id`` pointed at another user's workflow gut
                 # that user's graph.
                 if agent.get("agent_type") == "workflow" and workflow_id:
+                    asking = requests_repo.open_ids_for_agents(
+                        [pg_agent_id], workflow_ids=[str(workflow_id)], kind="step"
+                    )
+                    if asking:
+                        # Before the delete takes its runs with the workflow: they end cancelled, those asked told.
+                        from docsgpt.person_requests.resume import stop_for_agent
+
+                        stop_for_agent(asking)
                     try:
                         WorkflowsRepository(conn).delete(str(workflow_id), owner_id)
                     except Exception as wf_err:
@@ -2611,7 +2620,7 @@ class DeleteAgent(Resource):
                             f"Workflow cleanup failed for agent {pg_agent_id}: {wf_err}"
                         )
                 # Read before the delete nulls their ``agent_id``; settled once it commits.
-                waiting_requests = PersonRequestsRepository(conn).open_tool_ids_for_agent(pg_agent_id)
+                waiting_requests = requests_repo.open_ids_for_agents([pg_agent_id], kind="tool")
                 # Team grants go with the row (AFTER DELETE trigger, 0021);
                 # the switches table has no FK, so drop it explicitly.
                 agents_repo.delete(pg_agent_id, owner_id)
@@ -2634,9 +2643,9 @@ class DeleteAgent(Resource):
             return make_response(jsonify({"success": False}), 400)
         if waiting_requests:
             # Runs waiting on an approval can't go on without their agent: end them, cancel the requests.
-            from docsgpt.person_requests.tool_resume import stop_for_deleted_agent
+            from docsgpt.person_requests.resume import stop_for_agent
 
-            stop_for_deleted_agent(waiting_requests)
+            stop_for_agent(waiting_requests)
         return make_response(jsonify({"id": pg_agent_id}), 200)
 
 

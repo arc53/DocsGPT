@@ -75,9 +75,6 @@ _SENTENCE = {
     TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
-#: Why a run whose agent was deleted while it waited ends (``stop_for_deleted_agent``).
-AGENT_DELETED = "The agent was deleted while this run waited for an approval."
-
 #: A pause a resume claimed and never finished, and one whose request was never made, are deleted after these.
 #: The first is a floor: a resume may run as long as its trigger's time limit (:func:`stuck_resume_seconds`).
 STUCK_RESUME_SECONDS = 3600
@@ -394,35 +391,6 @@ def _release(pause_id: str) -> bool:
     except Exception:
         logger.exception("deleting pause %s failed (the sweep takes it)", pause_id)
         return True
-
-
-def stop_for_deleted_agent(request_ids: list[str]) -> int:
-    """End the runs a deleted agent left waiting on tool requests, and cancel those requests.
-
-    Called once the agent's delete committed, with the ids read before it
-    (the delete nulls ``agent_id``). Each pause is dropped and its request
-    cancelled by the system (``resume.stop_waiting``), so it leaves Needs you
-    and everyone asked hears ``request.cancelled``; nothing resumes. A
-    scheduled run's row went with the agent's schedules, so there is no
-    trigger to tell. A pause a resume already took ends on its own: the
-    resume finds no agent. Best-effort: one failure is logged and the rest
-    go on.
-
-    Args:
-        request_ids: The agent's open ``tool`` requests.
-
-    Returns:
-        How many were stopped.
-    """
-    from docsgpt.person_requests import resume
-
-    stopped = 0
-    for request_id in request_ids:
-        try:
-            stopped += bool(resume.stop_waiting(str(request_id), RESUME_FAILED, AGENT_DELETED))
-        except Exception:
-            logger.exception("ending the run behind request %s of a deleted agent failed", request_id)
-    return stopped
 
 
 def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
