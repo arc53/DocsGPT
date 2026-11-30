@@ -2280,6 +2280,7 @@ def _apply_workflow(
     warnings: list,
     folder_ids_by_name: Optional[dict] = None,
     created_by: Optional[str] = None,
+    personal: bool = False,
 ):
     """Write the imported graph for ``user`` (the workspace's owner); returns the workflow id, None, or the sentinel.
 
@@ -2295,6 +2296,13 @@ def _apply_workflow(
     otherwise a new workflow is created, naming ``created_by``. A node that
     would still name an item from outside the workspace refuses the whole
     import (:class:`ImportWorkspaceMismatch`) before anything is written.
+
+    An Ask a Person step forgets the people it names, as on export (a
+    hand-edited file could name anyone), before the graph is checked: in a
+    team specific people become Admins, and in Personal (``personal``) every
+    step asks whoever started the run, as the save would refuse roles or
+    people there (``forget_ask_people``, the rule the tool approvals setting
+    follows in :func:`_import_config`).
     """
     if "workflow" not in spec:
         return _WORKFLOW_UNCHANGED
@@ -2330,6 +2338,8 @@ def _apply_workflow(
                 folder_ids_by_name,
             )
             _strip_shadowed_ref_keys(config)
+        elif node.get("type") == "ask_person":
+            forget_ask_people(_effective_node_config(config).get("ask"), personal=personal)
         position = node.get("position")
         nodes_data.append(
             {
@@ -2646,6 +2656,7 @@ def apply_import(
             warnings,
             folder_ids_by_name,
             created_by=created_by,
+            personal=not ws.is_team,
         )
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it
