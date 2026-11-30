@@ -47,6 +47,17 @@ PERMANENT = "permanent"
 #: Why a listed file was left out on purpose (a :class:`SkippedFile`): reading
 #: it would take the source over its token limit.
 OVER_LIMIT = "over_limit"
+#: ... or it needs remote OCR, which may not run: its payer's allowance is
+#: used up, or nobody can be billed for it. The file is indexed from the text
+#: it has without OCR, if any, and read again once OCR may run.
+OCR_BUDGET = "ocr_budget"
+NO_PAYER = "no_payer"
+OCR_REASONS = (OCR_BUDGET, NO_PAYER)
+
+
+def ocr_skip_reason(refusal: str) -> str:
+    """The skip reason a manifest records for an OCR refusal (``ocr_usage.REFUSED_REASONS``)."""
+    return NO_PAYER if refusal == NO_PAYER else OCR_BUDGET
 
 
 def _config_object(config: Any) -> Any:
@@ -572,6 +583,35 @@ class ConnectorPlan:
         return [*self.added, *(entry for _, entry in self.changed)]
 
 
+def _retry_due(
+    listing: SelectionListing, skipped: Dict[str, "SkippedFile"], retry_reasons: Iterable[str],
+) -> Set[str]:
+    """The files skipped for a reason other than the token limit that a sync should now read again.
+
+    One is due when its version moved on (a connector that lists no versions
+    cannot say it did not), or when the caller says its reason no longer
+    holds: ``retry_reasons`` names the reasons to try again, as a sync does
+    for the files waiting for OCR once OCR may run for it.
+
+    Args:
+        listing: The selection now.
+        skipped: The skipped files recorded so far.
+        retry_reasons: The reasons that no longer hold.
+
+    Returns:
+        The ids to read again.
+    """
+    retry = set(retry_reasons or ())
+    due: Set[str] = set()
+    for entry in listing.entries:
+        skip = skipped.get(entry.id)
+        if skip is None or skip.reason == OVER_LIMIT:
+            continue
+        if skip.reason in retry or entry.version is None or skip.version != entry.version:
+            due.add(entry.id)
+    return due
+
+
 def _over_limit_due(
     manifest: Dict[str, Dict[str, Any]],
     listing: SelectionListing,
@@ -649,6 +689,7 @@ def plan_connector_sync(
     retry_failed: bool = False,
     skipped: Optional[Dict[str, "SkippedFile"]] = None,
     token_limit: int = 0,
+    retry_reasons: Iterable[str] = (),
 ) -> ConnectorPlan:
     """Diff the manifest of the indexed files against the selection as listed now.
 
@@ -675,8 +716,12 @@ def plan_connector_sync(
             One whose reason still holds is neither downloaded nor read: it
             stays as the index has it (absent, or at its last indexed version)
             and is carried in ``plan.skipped``. One that is due again
-            (:func:`_over_limit_due`) is planned like any other file.
+            (:func:`_over_limit_due`, :func:`_retry_due`) is planned like any
+            other file, and read again even when the index holds this very
+            version of it (indexed without its scanned pages).
         token_limit: The source's token limit now, for the files skipped as over it.
+        retry_reasons: The skip reasons that no longer hold (``OCR_REASONS``
+            once OCR may run for this sync): every file skipped for one is due.
 
     Returns:
         The plan.
@@ -685,7 +730,8 @@ def plan_connector_sync(
     removable = listing.complete
     listed = listing.by_id()
     skipped = skipped or {}
-    due_again = _over_limit_due(manifest, listing, skipped, int(token_limit or 0))
+    reread = _retry_due(listing, skipped, retry_reasons)
+    due_again = _over_limit_due(manifest, listing, skipped, int(token_limit or 0)) | reread
     if not removable:
         # A file the listing couldn't see may still be there: its skip is kept.
         plan.skipped.update({file_id: skip for file_id, skip in skipped.items() if file_id not in listed})
@@ -761,10 +807,11 @@ def plan_connector_sync(
             if failure is not None:
                 plan.retrying.add(entry.id)
             continue
-        if due:
+        if due or entry.id in reread:
             # Indexed, but not whole (a page OCR left out): read again.
             plan.changed.append((record, entry))
-            plan.retrying.add(entry.id)
+            if due:
+                plan.retrying.add(entry.id)
         elif record.get("path") != entry.path:
             plan.moved.append((record, entry))
         else:

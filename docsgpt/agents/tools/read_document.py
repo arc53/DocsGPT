@@ -256,6 +256,11 @@ class ReadDocumentTool(Tool):
         # the base timeout at import, the worker would otherwise self-terminate a large
         # parse long before this await gives up.
         queue = settings.DOCUMENT_PARSE_QUEUE
+        from docsgpt.quotas.payer import with_billing
+
+        # The parse may OCR: it bills the run that reads the document, not
+        # whoever the tool runs as.
+        options = with_billing(options)
         try:
             async_result = parse_document.apply_async(
                 args=[artifact_id, parent, self.user_id, options],

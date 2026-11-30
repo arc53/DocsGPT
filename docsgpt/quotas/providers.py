@@ -1,14 +1,18 @@
 """Extension point for limits that do not come from ``quota_policies``.
 
 A deployment can register a provider that supplies per-user default policies
-(for example from a subscription plan) and adjusts the quota error payload.
+(for example from a subscription plan), adjusts the quota error payload, and
+holds a run to a budget of its own (:meth:`QuotaDefaultsProvider.run_budget_exceeded`).
 Defaults sit below every stored layer: a stored instance, team or user row
 with an opinion always wins.
 """
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping, Optional
+
+if TYPE_CHECKING:
+    from docsgpt.quotas.service import QuotaExceeded
 
 
 class QuotaDefaultsProvider:
@@ -26,6 +30,25 @@ class QuotaDefaultsProvider:
     def error_payload(self, payload: dict, user_id: str) -> dict:
         """Return the payload sent to a client whose quota is exhausted."""
         return payload
+
+    def run_budget_exceeded(self, payer: str, kind: Optional[str]) -> Optional["QuotaExceeded"]:
+        """Say whether a budget this deployment keeps outside ``quota_policies`` is used up.
+
+        Asked by a run in progress before its paid calls (model calls, and
+        remote OCR requests), after the stored limits let the call through
+        (``RunLimits.check_call``), at most once every
+        ``run_limits.PROVIDER_CHECK_SECONDS`` per run. Returning a
+        :class:`~docsgpt.quotas.service.QuotaExceeded` stops the run as a
+        stored limit would. An error raised here is logged and allows the call.
+
+        Args:
+            payer: The person the run bills.
+            kind: What the run is (``docsgpt.quotas.payer.RUN_KINDS``), or None when unknown.
+
+        Returns:
+            The budget that is used up, or None. The base provider has none.
+        """
+        return None
 
 
 _provider: QuotaDefaultsProvider = QuotaDefaultsProvider()

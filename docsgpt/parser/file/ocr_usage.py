@@ -17,6 +17,11 @@ happens, and a worker that is killed has already recorded what it spent.
 Outside any run with a payer (a CLI parse, a test) nothing is written, as
 for a model call nobody pays for. A parse reused from the parse cache sends
 no request, so it records nothing.
+
+Before each request an engine asks whether it may be sent
+(:func:`check_ocr_allowed`): a run whose payer is out of allowance, or that
+nobody pays for, sends none. The refusal is a parse outcome of its own
+(``OcrRefusedError``), never a failed file.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, Mapping, Optional
 
 from docsgpt import tracing
+from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.quotas.payer import current_run_billing
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.storage.db.session import db_session
@@ -39,6 +45,115 @@ logger = logging.getLogger(__name__)
 
 #: ``token_usage.source`` of an OCR request's row.
 OCR_USAGE_SOURCE = "ocr"
+
+#: Why a run may not send an OCR request: its payer's allowance (or the
+#: deployment's own budget) is used up, or nobody can be billed for it.
+REFUSED_BUDGET = "budget"
+REFUSED_NO_PAYER = "no_payer"
+REFUSED_REASONS = (REFUSED_BUDGET, REFUSED_NO_PAYER)
+
+
+@dataclass(frozen=True)
+class OcrRefusal:
+    """Why the run in progress may not send a billed OCR request.
+
+    Attributes:
+        reason: One of :data:`REFUSED_REASONS`.
+        message: What whoever asked for the parse is told.
+    """
+
+    reason: str
+    message: str
+
+    def error(self) -> OcrRefusedError:
+        """The refusal as the error a parser raises."""
+        return OcrRefusedError(self.reason, self.message)
+
+
+def _budget_refusal(stop: BaseException) -> OcrRefusal:
+    return OcrRefusal(REFUSED_BUDGET, f"OCR was not run: {getattr(stop, 'message', None) or stop}")
+
+
+def _no_payer_refusal(run: Any) -> Optional[OcrRefusal]:
+    """The refusal for a run nobody pays for, unless OCR runs on the operator's own hardware."""
+    if run.payer:
+        return None
+    from docsgpt.core.ocr_models import ocr_runs_on_own_hardware
+
+    try:
+        if ocr_runs_on_own_hardware():
+            return None
+    except Exception:  # noqa: BLE001 - an engine that cannot be resolved is not known to be free
+        logger.warning("Could not tell where OCR runs; treating it as billed", exc_info=True)
+    return OcrRefusal(REFUSED_NO_PAYER, "OCR was not run: nobody can be billed for it here.")
+
+
+def standing_refusal() -> Optional[OcrRefusal]:
+    """The refusal the run in progress already has, found without any query.
+
+    Lets a parser skip the work that only leads to a request (rendering a
+    page) once the run was refused.
+
+    Returns:
+        The refusal, or None while nothing was refused (the next request is
+        still checked by :func:`ocr_refusal`).
+    """
+    run = current_run_billing()
+    if run is None:
+        return None
+    refusal = _no_payer_refusal(run)
+    if refusal is not None:
+        return refusal
+    reached = getattr(run.limits, "reached", None) if run.limits is not None else None
+    return _budget_refusal(reached) if reached is not None else None
+
+
+def ocr_refusal() -> Optional[OcrRefusal]:
+    """Whether the run in progress may send one more billed OCR request.
+
+    The same check a model call of the run makes (``RunLimits.check_call``):
+    the payer's stored limits, then the deployment's own budget. Once it
+    refuses, the run's limits stay stopped, so every later request is refused
+    without another query.
+
+    A parse outside any run (the CLI, a test) is never refused. A run that
+    has billing but no payer (a team's source nobody can pay for) is refused
+    unless OCR runs on the operator's own hardware; a team's principal is
+    never billed instead. A check that fails lets the request through, as it
+    does for a model call.
+
+    Returns:
+        The refusal, or None when the request may be sent.
+    """
+    run = current_run_billing()
+    if run is None:
+        return None
+    refusal = _no_payer_refusal(run)
+    if refusal is not None:
+        return refusal
+    limits = run.limits
+    if limits is None:
+        return None
+    from docsgpt.quotas.run_limits import RunLimitReached
+
+    try:
+        limits.check_call()
+    except RunLimitReached as stop:
+        return _budget_refusal(stop)
+    except Exception:  # noqa: BLE001 - a quota outage must not stop OCR
+        logger.exception("OCR limit check failed; allowing the request")
+    return None
+
+
+def check_ocr_allowed() -> None:
+    """Refuse a billed OCR request the run in progress may not send; every engine calls it before each one.
+
+    Raises:
+        OcrRefusedError: See :func:`ocr_refusal`.
+    """
+    refusal = ocr_refusal()
+    if refusal is not None:
+        raise refusal.error()
 
 
 @dataclass
@@ -52,6 +167,9 @@ class OcrTally:
         prompt_tokens: Prompt tokens the engine reported.
         generated_tokens: Generated tokens the engine reported.
         cost_usd: What they cost, at the OCR model's rates.
+        refused_files: Files read without the OCR they need because it was
+            refused for the run: left out, or indexed from their text layer alone.
+        refused_reason: Why (one of :data:`REFUSED_REASONS`); None when none was.
     """
 
     source_id: Optional[str] = None
@@ -60,6 +178,8 @@ class OcrTally:
     prompt_tokens: int = 0
     generated_tokens: int = 0
     cost_usd: float = 0.0
+    refused_files: int = 0
+    refused_reason: Optional[str] = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def add(self, *, pages: int, prompt_tokens: int, generated_tokens: int, cost_usd: float) -> None:
@@ -70,6 +190,21 @@ class OcrTally:
             self.prompt_tokens += prompt_tokens
             self.generated_tokens += generated_tokens
             self.cost_usd += cost_usd
+
+    def note_refused(self, reason: str) -> None:
+        """Count one file read without the OCR it needs."""
+        with self._lock:
+            self.refused_files += 1
+            # An allowance used up says more than "nobody pays" when a run met both.
+            if self.refused_reason != REFUSED_BUDGET:
+                self.refused_reason = reason
+
+    def refused(self) -> Optional[Dict[str, Any]]:
+        """``{reason, files}`` when OCR was refused for files of the run, else None."""
+        with self._lock:
+            if not self.refused_files:
+                return None
+            return {"reason": self.refused_reason or REFUSED_BUDGET, "files": self.refused_files}
 
     def snapshot(self) -> Dict[str, Any]:
         """The totals so far: ``{requests, pages, prompt_tokens, generated_tokens, cost_usd}``."""
@@ -108,6 +243,17 @@ def tallied(source_id: Optional[str] = None) -> Iterator[OcrTally]:
         yield tally
     finally:
         _tally.reset(token)
+
+
+def note_refused_file(reason: Optional[str]) -> None:
+    """Count, on the run's tally, a file read without the OCR it needs (the reader calls it).
+
+    Args:
+        reason: The refusal's reason; nothing is counted without one.
+    """
+    tally = _tally.get()
+    if tally is not None and reason:
+        tally.note_refused(str(reason))
 
 
 def record_ocr_request(

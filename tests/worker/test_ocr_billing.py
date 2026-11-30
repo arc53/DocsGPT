@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import MagicMock
 
@@ -14,7 +15,7 @@ from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, ModelProvider
 from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.schema.base import Document
-from docsgpt.quotas.payer import billed_to, current_run_billing
+from docsgpt.quotas.payer import billed_to, billing_to_carry, carried_billing, current_run_billing
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.workspaces.principal import principal_id
 
@@ -219,6 +220,173 @@ class TestUploadIngest:
         assert (ocr["pages"], ocr["cost_usd"]) == (2, 0.008)
 
 
+    def test_a_file_whose_ocr_was_refused_is_marked_and_read_again_by_a_reingest(
+        self, pg_conn, patch_worker_db, task_self, reader, monkeypatch,
+    ):
+        """An uploader out of allowance: the scan is left out, the mixed file keeps its text layer, both wait."""
+        docs = [Document(
+            text="its text layer", doc_id="d1",
+            extra_info={"source": "mixed.pdf", "file_path": "mixed.pdf", "ocr_refused": "budget", "ocr_pages_refused": 2},
+        )]
+        stored = {}
+
+        def _load(*args, **kwargs):
+            # As the reader does for each file it reads without the OCR it needs.
+            ocr_usage.note_refused_file("budget")
+            ocr_usage.note_refused_file("budget")
+            return docs
+
+        reader.load_data.side_effect = _load
+        reader.failed_files = []
+        # What the read left out and what it kept (``_ocr_refused_files`` has its own tests).
+        monkeypatch.setattr(
+            worker, "_ocr_refused_files",
+            lambda reader, docs, base_dir: ({"scan.pdf": "budget"}, {"mixed.pdf": "budget"}),
+        )
+        reader.directory_structure = {
+            "scan.pdf": {"type": "application/pdf", "size_bytes": 9, "sha256": "aa"},
+            "mixed.pdf": {"type": "application/pdf", "size_bytes": 9, "sha256": "bb"},
+            "plain.pdf": {"type": "application/pdf", "size_bytes": 9, "sha256": "cc"},
+        }
+
+        def _create(full_path, file_data):
+            import json
+
+            stored["structure"] = json.loads(file_data["directory_structure"])
+            SourcesRepository(pg_conn).create(file_data["name"], source_id=file_data["id"], user_id="bob")
+
+        monkeypatch.setattr(worker, "upload_index", _create)
+        source_id = "44444444-4444-4444-8444-444444444445"
+
+        worker.ingest_worker(
+            task_self, "inputs", [".pdf"], "job", "inputs/bob/job/a.pdf", "a.pdf", "bob", source_id=source_id,
+        )
+
+        # Stored without a hash, a reingest counts them as edited and reads them again.
+        assert "sha256" not in stored["structure"]["scan.pdf"] and "sha256" not in stored["structure"]["mixed.pdf"]
+        assert stored["structure"]["plain.pdf"]["sha256"] == "cc"
+        skipped = SourcesRepository(pg_conn).get(source_id, "bob")["metadata"]["ocr_skipped"]
+        assert (skipped["reason"], skipped["files"]) == ("budget", 2) and skipped["since"]
+
+
+@pytest.mark.unit
+class TestOcrSkippedOnTheSource:
+    def _skips(self, **reasons):
+        from docsgpt.parser import incremental
+
+        return {
+            file_id: incremental.SkippedFile(id=file_id, path=f"{file_id}.pdf", version="v1", reason=reason)
+            for file_id, reason in reasons.items()
+        }
+
+    def test_the_state_counts_the_files_waiting_for_ocr(self):
+        skips = self._skips(a="ocr_budget", b="no_payer", c="over_limit")
+        assert worker._ocr_skipped_state(skips) == {"reason": "budget", "files": 2}
+        assert worker._ocr_skipped_state(self._skips(b="no_payer")) == {"reason": "no_payer", "files": 1}
+        assert worker._ocr_skipped_state(self._skips(c="over_limit")) is None
+        assert worker._ocr_skipped_fields({"reason": "budget", "files": 2, "since": "x"}) == {
+            "ocr_skipped": {"reason": "budget", "files": 2},
+        }
+        assert worker._ocr_skipped_fields(None) == {}
+
+    def test_it_is_written_kept_since_and_cleared(self, pg_conn, patch_worker_db):
+        src = SourcesRepository(pg_conn).create("scans", user_id="alice", metadata={"estimate": {"tokens": 5}})
+        source_id = str(src["id"])
+
+        worker._save_ocr_skipped(source_id, "alice", {"reason": "budget", "files": 3})
+        first = SourcesRepository(pg_conn).get(source_id, "alice")["metadata"]["ocr_skipped"]
+        assert (first["reason"], first["files"]) == ("budget", 3) and first["since"]
+
+        # It goes on, with fewer files: since when it started is kept.
+        worker._save_ocr_skipped(source_id, "alice", {"reason": "budget", "files": 1})
+        second = SourcesRepository(pg_conn).get(source_id, "alice")["metadata"]["ocr_skipped"]
+        assert second["files"] == 1 and second["since"] == first["since"]
+
+        # Another reason is another state.
+        pg_conn.execute(text(
+            "UPDATE sources SET metadata = jsonb_set(metadata, '{ocr_skipped,since}', '\"2020-01-01\"') "
+            "WHERE id = CAST(:id AS uuid)"
+        ), {"id": source_id})
+        worker._save_ocr_skipped(source_id, "alice", {"reason": "no_payer", "files": 1})
+        third = SourcesRepository(pg_conn).get(source_id, "alice")["metadata"]["ocr_skipped"]
+        assert third["reason"] == "no_payer" and third["since"] != "2020-01-01"
+
+        worker._save_ocr_skipped(source_id, "alice", None)
+        metadata = SourcesRepository(pg_conn).get(source_id, "alice")["metadata"]
+        assert "ocr_skipped" not in metadata and metadata["estimate"] == {"tokens": 5}
+
+    def test_another_owners_source_and_a_missing_one_are_left_alone(self, pg_conn, patch_worker_db):
+        src = SourcesRepository(pg_conn).create("scans", user_id="alice")
+        worker._save_ocr_skipped(str(src["id"]), "mallory", {"reason": "budget", "files": 3})
+        worker._save_ocr_skipped("33333333-3333-4333-8333-333333333333", "alice", {"reason": "budget", "files": 3})
+        assert "ocr_skipped" not in SourcesRepository(pg_conn).get(str(src["id"]), "alice")["metadata"]
+
+    def test_the_files_a_read_handled_without_ocr(self, tmp_path):
+        reader = SimpleNamespace(ocr_refused={str((tmp_path / "Docs" / "scan.pdf").resolve()): "budget"})
+        docs = [
+            Document(text="t", extra_info={"source": "Docs/mixed.pdf", "ocr_refused": "no_payer"}),
+            Document(text="t", extra_info={"source": "Docs/whole.pdf"}),
+        ]
+        left_out, kept = worker._ocr_refused_files(reader, docs, str(tmp_path))
+        assert left_out == {"Docs/scan.pdf": "budget"} and kept == {"Docs/mixed.pdf": "no_payer"}
+        assert worker._ocr_refused_files(None, [], str(tmp_path)) == ({}, {})
+        assert worker._ocr_refused_files(MagicMock(), [], str(tmp_path)) == ({}, {})
+
+    def test_a_tally_counts_the_files_and_prefers_the_allowance_as_the_reason(self):
+        with ocr_usage.tallied("source-1") as tally:
+            assert tally.refused() is None
+            ocr_usage.note_refused_file("no_payer")
+            ocr_usage.note_refused_file("budget")
+            ocr_usage.note_refused_file("no_payer")
+            ocr_usage.note_refused_file(None)
+        assert tally.refused() == {"reason": "budget", "files": 3}
+        # Nothing to count outside a run.
+        ocr_usage.note_refused_file("budget")
+
+
+@pytest.mark.unit
+class TestOcrRun:
+    def test_an_ingests_ocr_is_held_to_its_payers_limits(self, monkeypatch):
+        started = []
+        limits = object()
+
+        def _start(payer, **kwargs):
+            started.append((payer, kwargs))
+            return limits
+
+        monkeypatch.setattr(worker.RunLimits, "start", staticmethod(_start))
+
+        with worker._ocr_billed(principal_id(TEAM), "bob", "source-1"):
+            run = current_run_billing()
+
+        assert started == [("bob", {"bucket": "direct", "kind": "knowledge"})]
+        assert run.limits is limits and run.payer == "bob"
+
+    def test_limits_resolved_already_are_not_resolved_again(self, monkeypatch):
+        monkeypatch.setattr(
+            worker.RunLimits, "start", staticmethod(lambda *a, **k: pytest.fail("resolved a second time")),
+        )
+        resolved = worker._OcrRun(payer="bob", limits="the limits")
+
+        with worker._ocr_billed("alice", None, "source-1", run=resolved):
+            run = current_run_billing()
+
+        assert (run.payer, run.limits, run.kind) == ("bob", "the limits", "knowledge")
+
+    def test_a_source_nobody_pays_for_has_billing_without_a_payer(self, monkeypatch):
+        monkeypatch.setattr(worker, "_ingest_payer", lambda *args, **kwargs: None)
+        with worker._ocr_billed(principal_id(TEAM), None, "source-1"):
+            run = current_run_billing()
+        # Billing with no payer, not no billing: a hosted OCR engine is refused for it.
+        assert run is not None and run.payer is None and run.limits is None
+
+    def test_asking_whether_ocr_may_run_sends_nothing(self, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        assert worker._ocr_refused_now("alice", worker._OcrRun(payer="alice", limits=None)) is None
+        refusal = worker._ocr_refused_now(principal_id(TEAM), worker._OcrRun(payer=None, limits=None))
+        assert refusal.reason == "no_payer"
+
+
 @pytest.mark.unit
 class TestRemoteIngest:
     def test_a_loader_that_parses_files_is_billed_to_the_owner(
@@ -300,6 +468,182 @@ class TestAttachment:
         assert current_run_billing() is None
 
 
+@pytest.fixture
+def chat_limits(monkeypatch):
+    """Records the limits each chat-side parse resolves; ``spent`` makes them refuse."""
+    seen: List[Any] = []
+
+    class _Limits:
+        reached = None
+
+        def __init__(self, payer, kwargs) -> None:
+            self.payer, self.kwargs = payer, kwargs
+
+        def check_call(self) -> None:
+            if seen_state["spent"]:
+                from docsgpt.quotas.run_limits import RunLimitReached
+
+                self.reached = self.reached or RunLimitReached(MagicMock(message="Usage quota reached."))
+                raise self.reached
+
+    seen_state = {"spent": False}
+
+    def _start(payer, **kwargs):
+        seen.append((payer, kwargs))
+        return _Limits(payer, kwargs) if payer else None
+
+    monkeypatch.setattr(worker.RunLimits, "start", staticmethod(_start))
+    return SimpleNamespace(started=seen, state=seen_state)
+
+
+@pytest.mark.unit
+class TestAttachmentAllowance:
+    def _worker(self, monkeypatch, parse) -> MagicMock:
+        storage = MagicMock(name="storage")
+        storage.process_file.side_effect = parse
+        monkeypatch.setattr(worker.StorageCreator, "get_storage", lambda: storage)
+        monkeypatch.setattr(
+            worker, "get_default_file_extractor", lambda ocr_enabled=False, pdf_text_fast_path=False: {},
+        )
+        return storage
+
+    def _run(self, task_self, **file_info):
+        return worker.attachment_worker(
+            task_self,
+            {"filename": "scan.pdf", "attachment_id": "507f1f77bcf86cd799439011", "path": "uploads/u/scan.pdf",
+             **file_info},
+            "user1",
+        )
+
+    def test_the_parse_is_held_to_the_uploaders_limits(self, pg_conn, patch_worker_db, task_self, monkeypatch,
+                                                       chat_limits):
+        seen: List[Any] = []
+
+        def _parse(*args, **kwargs):
+            seen.append(current_run_billing())
+            return Document(text="text", extra_info={})
+
+        self._worker(monkeypatch, _parse)
+
+        self._run(task_self)
+
+        assert chat_limits.started == [("user1", {"bucket": "direct", "outside": False, "kind": "chat"})]
+        (run,) = seen
+        assert (run.payer, run.kind) == ("user1", "chat") and run.limits is not None
+
+    def test_a_scan_whose_ocr_is_refused_is_kept_for_native_reading(self, pg_conn, patch_worker_db, task_self,
+                                                                    monkeypatch, chat_limits):
+        chat_limits.state["spent"] = True
+
+        def _parse(*args, **kwargs):
+            ocr_usage.check_ocr_allowed()
+            raise AssertionError("OCR ran for a payer at the limit")
+
+        self._worker(monkeypatch, _parse)
+        stored = {}
+        monkeypatch.setattr(worker, "_upsert_attachment_row", lambda *args, **kwargs: stored.update(kwargs))
+
+        self._run(task_self)
+
+        assert stored["content"] == "" and stored["metadata"]["ocr_refused"] == "budget"
+        extraction = stored["metadata"]["extraction"]
+        assert extraction["status"] == "no_text" and "OCR was not run" in extraction["reason"]
+
+    def test_a_file_that_kept_its_text_layer_is_stored_and_marked(self, pg_conn, patch_worker_db, task_self,
+                                                                  monkeypatch, chat_limits):
+        document = Document(text="the text layer", extra_info={"ocr_refused": "budget", "ocr_pages_refused": 3})
+        self._worker(monkeypatch, lambda *args, **kwargs: document)
+        stored = {}
+        monkeypatch.setattr(worker, "_upsert_attachment_row", lambda *args, **kwargs: stored.update(kwargs))
+
+        self._run(task_self)
+
+        assert stored["content"] == "the text layer"
+        assert (stored["metadata"]["ocr_refused"], stored["metadata"]["ocr_pages_refused"]) == ("budget", 3)
+
+    def test_an_attachment_sent_through_an_agent_bills_the_agents_payer(self, pg_conn, patch_worker_db, task_self,
+                                                                        monkeypatch, chat_limits):
+        seen: List[Any] = []
+        asked = []
+
+        def _payer_for(identity, agent_id=None):
+            asked.append((identity, agent_id))
+            return "publisher"
+
+        monkeypatch.setattr(worker, "payer_for", _payer_for)
+        self._worker(monkeypatch, lambda *a, **k: seen.append(current_run_billing()) or Document(text="t"))
+
+        self._run(task_self, agent_id="agent-7")
+
+        assert asked == [("user1", "agent-7")]
+        assert (seen[0].payer, seen[0].kind) == ("publisher", "published")
+        assert chat_limits.started == [("publisher", {"bucket": "direct", "outside": True, "kind": "published"})]
+
+    def test_an_agent_with_nobody_to_pay_gets_no_hosted_ocr(self, pg_conn, patch_worker_db, task_self, monkeypatch,
+                                                            chat_limits):
+        monkeypatch.setattr(worker, "payer_for", lambda identity, agent_id=None: None)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        refusals = []
+
+        def _parse(*args, **kwargs):
+            refusals.append(ocr_usage.ocr_refusal())
+            raise refusals[-1].error()
+
+        self._worker(monkeypatch, _parse)
+        stored = {}
+        monkeypatch.setattr(worker, "_upsert_attachment_row", lambda *args, **kwargs: stored.update(kwargs))
+
+        self._run(task_self, agent_id="agent-7")
+
+        assert refusals[0].reason == "no_payer" and stored["metadata"]["ocr_refused"] == "no_payer"
+
+    def test_an_earlier_parse_made_without_ocr_is_not_reused(self, monkeypatch):
+        class _Repo:
+            def __init__(self, conn) -> None:
+                pass
+
+            def find_by_hash(self, user, content_hash, **kwargs):
+                return {"id": "row-1", "content": "text layer", "metadata": {"ocr_refused": "budget"}}
+
+        @contextmanager
+        def _conn():
+            yield object()
+
+        monkeypatch.setattr(worker, "db_readonly", _conn)
+        monkeypatch.setattr(worker, "AttachmentsRepository", _Repo)
+
+        assert worker._find_reusable_parse("user1", "abc", "att-2") is None
+
+
+@pytest.mark.unit
+class TestCarriedBilling:
+    def test_a_runs_billing_round_trips_as_plain_values(self):
+        with billed_to("alice", "req-1", kind="schedule", team_id=TEAM, limits=object()):
+            carried = billing_to_carry()
+        assert carried == {"payer": "alice", "kind": "schedule", "team_id": TEAM, "request_id": "req-1"}
+        restored = carried_billing(carried)
+        assert (restored.payer, restored.kind, restored.team_id, restored.request_id) == (
+            "alice", "schedule", TEAM, "req-1",
+        )
+        assert restored.limits is None
+
+    def test_outside_a_run_nothing_is_carried(self):
+        assert billing_to_carry() is None and carried_billing(None) is None and carried_billing({}) is None
+
+    def test_a_run_nobody_pays_for_stays_one(self):
+        with billed_to(None, kind="published"):
+            carried = billing_to_carry()
+        restored = carried_billing(carried)
+        assert restored is not None and restored.payer is None and restored.kind == "published"
+
+    def test_a_principal_is_never_restored_as_a_payer(self):
+        restored = carried_billing({"payer": principal_id(TEAM), "kind": "chat", "request_id": "r"})
+        assert restored.payer is None
+
+    def test_an_unknown_kind_is_dropped(self):
+        assert carried_billing({"payer": "alice", "kind": "made-up"}).kind is None
+
+
 @pytest.mark.unit
 class TestParseDocument:
     @pytest.fixture
@@ -347,6 +691,83 @@ class TestParseDocument:
         (run,) = seen
         assert (run.payer, run.kind) == ("user1", "chat")
         assert [(row["user_id"], row["run_kind"]) for row in usage_rows()] == [("user1", "chat")]
+
+    def test_on_the_parsing_queue_it_bills_the_run_that_queued_it(
+        self, artifact, monkeypatch, per_page_model, usage_rows, chat_limits,
+    ):
+        seen: List[Any] = []
+        self._parse(monkeypatch, seen)
+        carried = {"payer": "payer-of-the-run", "kind": "published", "team_id": TEAM, "request_id": "req-9"}
+
+        out = worker.run_parse_document(
+            artifact, {"conversation_id": "c-1"}, principal_id(TEAM), {"persist": False, "billing": carried},
+        )
+
+        assert out["status"] == "ok"
+        (run,) = seen
+        assert (run.payer, run.kind, run.team_id, run.request_id) == ("payer-of-the-run", "published", TEAM, "req-9")
+        assert run.limits is not None
+        assert chat_limits.started == [
+            ("payer-of-the-run", {"bucket": "direct", "outside": True, "kind": "published"}),
+        ]
+        (row,) = usage_rows()
+        assert (row["user_id"], row["run_kind"], row["team_id"]) == ("payer-of-the-run", "published", TEAM)
+
+    def test_a_queued_parse_of_a_run_nobody_pays_for_bills_nobody(
+        self, artifact, monkeypatch, per_page_model, usage_rows, chat_limits,
+    ):
+        """Never the user the tool runs as (a team's principal), and never a hosted OCR request."""
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        import docsgpt.parser.document_reader as reader
+
+        refusals = []
+
+        def _parse(*args, **kwargs):
+            refusals.append(ocr_usage.ocr_refusal())
+            return {"output": "markdown", "content": "", "truncated": False}
+
+        monkeypatch.setattr(reader, "parse_document_bytes", _parse)
+        carried = {"payer": None, "kind": "published", "team_id": TEAM, "request_id": "req-9"}
+
+        worker.run_parse_document(
+            artifact, {"conversation_id": "c-1"}, principal_id(TEAM), {"persist": False, "billing": carried},
+        )
+
+        assert refusals[0].reason == "no_payer" and usage_rows() == []
+
+    def test_a_queued_parse_is_held_to_the_payers_limits(self, artifact, monkeypatch, chat_limits):
+        import docsgpt.parser.document_reader as reader
+
+        chat_limits.state["spent"] = True
+        refusals = []
+        monkeypatch.setattr(
+            reader, "parse_document_bytes",
+            lambda *a, **k: refusals.append(ocr_usage.ocr_refusal()) or {"error": "x", "code": "ocr_budget"},
+        )
+
+        out = worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "user1", {"persist": False})
+
+        assert refusals[0].reason == "budget"
+        assert out == {"status": "error", "error": "x", "code": "ocr_budget"}
+
+    def test_a_workflows_numbered_lines_are_billed_to_the_run_too(self, artifact, monkeypatch, chat_limits):
+        from docsgpt.parser import document_lines
+
+        seen: List[Any] = []
+
+        def _lines(data, name, mime_type=None):
+            seen.append(current_run_billing())
+            return {"lines": ["1: text"], "tables": []}
+
+        monkeypatch.setattr(document_lines, "extract_document_lines", _lines)
+        carried = {"payer": "payer-of-the-run", "kind": "schedule", "team_id": TEAM, "request_id": "req-9"}
+
+        out = worker.run_parse_document(
+            artifact, {"workflow_run_id": "run-1"}, principal_id(TEAM), {"output": "lines", "billing": carried},
+        )
+
+        assert out == {"status": "ok", "lines": ["1: text"], "tables": []}
+        assert (seen[0].payer, seen[0].kind, seen[0].limits is not None) == ("payer-of-the-run", "schedule", True)
 
     def test_inline_off_the_main_thread_it_still_bills_the_run_that_called_it(
         self, artifact, monkeypatch, per_page_model, usage_rows,

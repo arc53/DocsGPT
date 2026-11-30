@@ -85,7 +85,7 @@ def _post(pg_conn, body, processor, helper, ingest=None, pending=False, consume=
         created["data"] = data
         return processor
 
-    def _start(files, user):
+    def _start(files, user, agent_id=None):
         started.append(_FakeIngest(files, user, ingest or _default_ingest, pending=pending))
         return started[-1]
 
@@ -109,9 +109,11 @@ class TestFilePartsBecomeAttachments:
         response, _, data, ingested = _post(pg_conn, BODY, processor, helper)
 
         assert response.status_code == 200
-        files, user = ingested.call_args.args
+        files, user, agent_id = ingested.call_args.args
         assert [f.filename for f in files] == ["PRILOGA_1.pdf"]
         assert user == "u-test"
+        # The agent the request runs: OCR of its files bills that agent's payer.
+        assert agent_id
         assert data["attachments"] == ["att-0"]
         assert "multimodal_content" not in data
         assert "inline_files" not in data
@@ -195,7 +197,7 @@ class TestParsesWaitInsideTheStream:
             assert release.wait(5), "the parse was awaited before the stream started"
             return _default_ingest(files, user, **kwargs)
 
-        def _start(files, user):
+        def _start(files, user, agent_id=None):
             started.append(_FakeIngest(files, user, _slow_ingest, pending=True))
             return started[-1]
 

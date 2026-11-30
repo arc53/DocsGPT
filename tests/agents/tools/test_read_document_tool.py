@@ -701,3 +701,44 @@ def test_inline_timeout_is_not_swallowed_by_the_parser_catch_all(monkeypatch, ca
     assert out == {"status": "error", "error": f"{_TIMED_OUT} {int(0.2)}s."}
     assert seen["cleaned_up"] is True
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+@pytest.mark.unit
+def test_a_queued_parse_carries_the_billing_of_the_run_that_reads(monkeypatch):
+    """The parse may OCR on another process: it must bill the run's payer, not whoever the tool runs as."""
+    from docsgpt.quotas.payer import billed_to
+
+    _stub_repo(monkeypatch, found=True, conv="conv-1", run=None)
+    captured = _patch_task(monkeypatch, payload={"status": "ok", "content": "x", "truncated": False})
+    team = "66666666-6666-4666-8666-666666666666"
+
+    with billed_to("run-payer", "req-1", kind="published", team_id=team, limits=object()):
+        _tool().execute_action("read_document", input=_ART_ID, persist=False)
+
+    assert captured["args"][3]["billing"] == {
+        "payer": "run-payer", "kind": "published", "team_id": team, "request_id": "req-1",
+    }
+
+
+@pytest.mark.unit
+def test_a_queued_parse_outside_any_run_carries_no_billing(monkeypatch):
+    _stub_repo(monkeypatch, found=True, conv="conv-1", run=None)
+    captured = _patch_task(monkeypatch, payload={"status": "ok", "content": "x", "truncated": False})
+
+    _tool().execute_action("read_document", input=_ART_ID, persist=False)
+
+    assert "billing" not in captured["args"][3]
+
+
+@pytest.mark.unit
+def test_a_refused_ocr_reaches_the_model_as_the_tools_error(monkeypatch):
+    _stub_repo(monkeypatch, found=True, conv="conv-1", run=None)
+    refused = {
+        "status": "error", "code": "ocr_budget",
+        "error": "OCR was not run: Usage quota reached. This document has no text that can be read without OCR.",
+    }
+    _patch_task(monkeypatch, payload=refused)
+
+    out = _tool().execute_action("read_document", input=_ART_ID, persist=False)
+
+    assert out == refused

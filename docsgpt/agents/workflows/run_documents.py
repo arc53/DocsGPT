@@ -288,9 +288,12 @@ class RunDocuments:
         if not user_id:
             raise WorkflowDocumentError("Reading documents needs a signed-in user.")
         timeout = parse_timeout_for_size(version.get("size"))
+        from docsgpt.quotas.payer import with_billing
+
         try:
             async_result = parse_document.apply_async(
-                args=[artifact_id, self._parent(), user_id, {"output": "lines"}],
+                # The parse may OCR a scan: it bills the run that reads the document.
+                args=[artifact_id, self._parent(), user_id, with_billing({"output": "lines"})],
                 queue=settings.DOCUMENT_PARSE_QUEUE,
                 **parse_task_time_limits(timeout),
             )

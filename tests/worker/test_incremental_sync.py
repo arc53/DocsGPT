@@ -190,9 +190,15 @@ class FlakyParser(BaseParser):
         self.parsed: List[str] = []
         #: Files that are scans: reading one bills this many pages of remote OCR.
         self.ocr_pages: Dict[str, int] = {}
+        #: Scans that also have a text layer: readable, in part, without OCR.
+        self.text_layers: set = set()
+        self._refused: Dict[str, str] = {}
 
     def get_file_metadata(self, file):
-        return {"ocr_pages_failed": 1} if Path(file).name in self.partial else {}
+        name = Path(file).name
+        if name in self._refused:
+            return {"ocr_refused": self._refused[name], "ocr_pages_refused": self.ocr_pages[name]}
+        return {"ocr_pages_failed": 1} if name in self.partial else {}
 
     def _init_parser(self):
         return {}
@@ -200,7 +206,15 @@ class FlakyParser(BaseParser):
     def parse_file(self, file, errors="ignore"):
         name = Path(file).name
         self.parsed.append(name)
+        self._refused.pop(name, None)
         if name in self.ocr_pages:
+            # As an OCR engine does: ask before the request, and send none when refused.
+            refusal = ocr_usage.ocr_refusal()
+            if refusal is not None:
+                if name not in self.text_layers:
+                    raise refusal.error()
+                self._refused[name] = refusal.reason
+                return f"the text layer of {name} " * 10
             ocr_usage.record_ocr_request("per-page", pages=self.ocr_pages[name])
         if name in self.broken:
             error = TransientParseError if self.broken[name] == "transient" else DocumentParseError
@@ -499,6 +513,256 @@ class TestConnectorListingPreflight:
         assert result["status"] == "complete"
         stored = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["estimate"]
         assert (stored["files"], stored["bytes"], stored["tokens"]) == (5, 2000, 500)
+
+
+# ---------------------------------------------------------------------------
+# No balance, no OCR: the files that need it wait, the rest are indexed
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def allowance(harness, billed, monkeypatch):
+    """Dave's spending limit, checked for real: scans cost $0.004 a page and usage rows land in the test's database."""
+    from contextlib import contextmanager
+
+    from sqlalchemy import text
+
+    from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesRepository
+
+    reads: List[str] = []
+
+    @contextmanager
+    def _readonly():
+        reads.append("read")
+        yield harness.pg
+
+    monkeypatch.setattr("docsgpt.quotas.run_limits.db_readonly", _readonly)
+    monkeypatch.setattr("docsgpt.quotas.run_limits.settings.QUOTA_PERIOD", "month")
+
+    class Allowance:
+        rows = staticmethod(billed)
+        limit_reads = reads
+
+        def set(self, usd: float) -> None:
+            QuotaPoliciesRepository(harness.pg).upsert(scope="user", subject_id="dave", bucket="all", cost_limit_usd=usd)
+
+        def spend(self, usd: float) -> None:
+            from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
+
+            TokenUsageRepository(harness.pg).insert(user_id="dave", prompt_tokens=1, cost=usd)
+
+        def reset(self) -> None:
+            """A new period: nothing spent yet."""
+            harness.pg.execute(text("DELETE FROM token_usage WHERE user_id = 'dave'"))
+
+    return Allowance()
+
+
+def _scans(h) -> None:
+    """Two of the five files are scans: ``doc1`` is image-only, ``doc3`` also has a text layer."""
+    h.parser.ocr_pages = {"doc1.md": 3, "doc3.md": 2}
+    h.parser.text_layers = {"doc3.md"}
+
+
+@pytest.fixture
+def out_of_allowance(harness, allowance):
+    """A first sync by an owner whose allowance is already used up."""
+    _scans(harness)
+    harness.sync()
+    harness.reset()
+    allowance.set(0.05)
+    allowance.spend(0.05)
+    # The scans change, so the sync has them to read.
+    harness.loader.files["id1"].update(version="v2")
+    harness.loader.files["id3"].update(version="v2")
+    allowance.limit_reads.clear()
+    harness.before = len(allowance.rows())
+    harness.result = harness.sync()
+    return harness
+
+
+@pytest.mark.unit
+class TestOcrAllowance:
+
+    def test_a_payer_at_the_limit_gets_no_ocr_request(self, out_of_allowance, allowance):
+        h = out_of_allowance
+        assert len(allowance.rows()) == h.before
+        assert h.parser.parsed == ["doc1.md", "doc3.md"]
+        # Resolved once, checked once: the second file was refused without another query.
+        assert allowance.limit_reads == ["read", "read"]
+
+    def test_the_sync_is_not_failed_and_says_what_waits(self, out_of_allowance):
+        h = out_of_allowance
+        assert h.result["status"] == "complete" and h.result["files_failed"] == 0
+        assert h.result["ocr_skipped"] == {"reason": "budget", "files": 2}
+        kind, payload = h.events[-1]
+        assert kind == "source.ingest.completed" and payload["ocr_skipped"] == {"reason": "budget", "files": 2}
+        stored = h.row()["metadata"]["ocr_skipped"]
+        assert (stored["reason"], stored["files"]) == ("budget", 2) and stored["since"]
+
+    def test_a_file_with_a_text_layer_is_indexed_from_it(self, out_of_allowance):
+        h = out_of_allowance
+        path = os.path.join("Docs", "doc3.md")
+        texts = [h.store.chunks[cid]["text"] for cid in h.store.by_source()[path]]
+        assert all("the text layer of doc3.md" in text for text in texts)
+        assert h.row()["remote_files"]["files"]["id3"]["version"] == "v2"
+        assert h.result["files_changed"] == 1
+
+    def test_an_image_only_file_keeps_what_the_index_had(self, out_of_allowance):
+        h = out_of_allowance
+        # Its new version could not be read: the old one stays, and stays recorded.
+        assert h.row()["remote_files"]["files"]["id1"]["version"] == "v1"
+        assert os.path.join("Docs", "doc1.md") in h.store.by_source()
+
+    def test_both_are_marked_pending_in_the_manifest(self, out_of_allowance):
+        h = out_of_allowance
+        skipped = _skipped(h)
+        assert {fid: record["reason"] for fid, record in skipped.items()} == {"id1": "ocr_budget", "id3": "ocr_budget"}
+        assert all(record["version"] == "v2" for record in skipped.values())
+        row = h.row()
+        assert "failed" not in row["remote_files"] and "failed_files" not in row["remote_data"]
+        assert "sync_fingerprint" not in row["remote_data"] and "ingest_limit" not in row["metadata"]
+
+    def test_while_the_allowance_is_out_they_are_not_downloaded_again(self, out_of_allowance, allowance):
+        h = out_of_allowance
+        since = h.row()["metadata"]["ocr_skipped"]["since"]
+        h.reset()
+        allowance.limit_reads.clear()
+
+        for _ in range(2):
+            assert h.sync()["status"] == "unchanged"
+
+        assert h.loader.single_downloads == [] and h.parser.parsed == []
+        # One resolution and one check per sync, and no request.
+        assert allowance.limit_reads == ["read"] * 4 and len(allowance.rows()) == h.before
+        assert h.row()["metadata"]["ocr_skipped"]["since"] == since
+
+    def test_a_reset_allowance_ocrs_them_on_the_next_sync_without_a_rebuild(self, out_of_allowance, allowance):
+        h = out_of_allowance
+        h.reset()
+        allowance.reset()
+
+        result = h.sync()
+
+        assert result["incremental"] is True and result["status"] == "complete" and "ocr_skipped" not in result
+        assert h.loader.full_downloads == 0 and h.loader.single_downloads == [["id1", "id3"]]
+        # Only the two that waited are read, and only their pages are billed.
+        assert sorted(h.parser.parsed) == ["doc1.md", "doc3.md"]
+        assert sorted(row["billed_pages"] for row in allowance.rows()) == [2, 3]
+        row = h.row()
+        assert "skipped" not in row["remote_files"] and "ocr_skipped" not in row["metadata"]
+        assert row["remote_files"]["files"]["id1"]["version"] == "v2"
+        texts = [h.store.chunks[cid]["text"] for cid in h.store.by_source()[os.path.join("Docs", "doc3.md")]]
+        assert not any("the text layer of" in text for text in texts)
+        assert row["remote_data"]["sync_fingerprint"]
+        h.reset()
+        assert h.sync()["status"] == "unchanged" and h.parser.parsed == []
+
+    def test_a_payer_under_the_limit_is_unaffected(self, harness, allowance):
+        _scans(harness)
+        allowance.set(100.0)
+
+        result = harness.sync()
+
+        assert result["status"] == "complete" and "ocr_skipped" not in result
+        assert sorted(row["billed_pages"] for row in allowance.rows()) == [2, 3]
+        row = harness.row()
+        assert "skipped" not in row["remote_files"] and "ocr_skipped" not in row["metadata"]
+
+    def test_the_request_that_crosses_the_limit_is_the_last(self, harness, allowance):
+        _scans(harness)
+        allowance.set(0.01)
+
+        result = harness.sync()
+
+        # ``doc1`` (3 pages, $0.012) crosses the $0.01 limit; ``doc3`` gets no OCR.
+        assert [row["billed_pages"] for row in allowance.rows()] == [3]
+        assert result["ocr_skipped"] == {"reason": "budget", "files": 1}
+        assert _skipped(harness)["id3"]["reason"] == "ocr_budget" and "id1" not in _skipped(harness)
+        assert "id3" in harness.row()["remote_files"]["files"]
+
+    def test_the_limits_are_resolved_once_per_ingest(self, harness, allowance, monkeypatch):
+        _scans(harness)
+        allowance.set(100.0)
+        started = []
+        real = worker.RunLimits.start
+
+        def _start(*args, **kwargs):
+            started.append(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(worker.RunLimits, "start", staticmethod(_start))
+
+        harness.sync()
+
+        assert started == [{"bucket": "direct", "kind": "knowledge"}]
+
+    def test_a_first_ingest_of_nothing_but_scans_fails_with_the_reason(self, harness, allowance):
+        from docsgpt.parser.file.base_parser import OcrRefusedError
+
+        harness.parser.ocr_pages = {f"doc{i}.md": 2 for i in range(5)}
+        allowance.set(0.01)
+        allowance.spend(0.01)
+
+        with pytest.raises(OcrRefusedError, match="Usage quota reached"):
+            harness.sync()
+
+        assert harness.store.embedded == [] and allowance.rows()[1:] == []
+        assert "OCR was not run" in harness.events[-1][1]["error"]
+
+    def test_a_full_rebuild_leaves_them_out_and_records_them(self, harness, allowance):
+        _scans(harness)
+        allowance.set(0.01)
+        allowance.spend(0.01)
+
+        result = harness.sync()
+
+        assert result["status"] == "complete" and result["ocr_skipped"] == {"reason": "budget", "files": 2}
+        row = harness.row()
+        assert sorted(row["remote_files"]["files"]) == ["id0", "id2", "id3", "id4"]
+        assert {fid: r["reason"] for fid, r in _skipped(harness).items()} == {"id1": "ocr_budget", "id3": "ocr_budget"}
+        assert os.path.join("Docs", "doc1.md") not in incremental.structure_files(row["directory_structure"])
+        assert "files_failed" not in result and "sync_fingerprint" not in row["remote_data"]
+        assert row["metadata"]["ocr_skipped"]["files"] == 2
+
+
+@pytest.mark.unit
+class TestOcrWithNobodyToPay:
+
+    @pytest.fixture
+    def unpaid(self, harness, billed, monkeypatch):
+        """A source whose OCR nobody can be billed for (a team's, with no payer left)."""
+        _scans(harness)
+        monkeypatch.setattr(worker, "_ingest_payer", lambda *args, **kwargs: None)
+        return harness
+
+    def test_a_hosted_engine_is_not_used(self, unpaid, billed, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+
+        result = unpaid.sync()
+
+        assert billed() == [] and result["ocr_skipped"] == {"reason": "no_payer", "files": 2}
+        assert {r["reason"] for r in _skipped(unpaid).values()} == {"no_payer"}
+        assert unpaid.row()["metadata"]["ocr_skipped"]["reason"] == "no_payer"
+
+    def test_the_operators_own_hardware_still_ocrs(self, unpaid, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: True)
+
+        result = unpaid.sync()
+
+        assert "ocr_skipped" not in result and "skipped" not in unpaid.row()["remote_files"]
+
+    def test_a_payer_turning_up_ocrs_what_waited(self, unpaid, billed, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        unpaid.sync()
+        unpaid.reset()
+        monkeypatch.setattr(worker, "_ingest_payer", lambda *args, **kwargs: "dave")
+
+        result = unpaid.sync()
+
+        assert result["incremental"] is True and "ocr_skipped" not in result
+        assert sorted(unpaid.parser.parsed) == ["doc1.md", "doc3.md"]
+        assert sorted(row["billed_pages"] for row in billed()) == [2, 3]
 
 
 # ---------------------------------------------------------------------------

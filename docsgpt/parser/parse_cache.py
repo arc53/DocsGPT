@@ -11,7 +11,8 @@ bytes and :func:`parser_key`, and stores what it parsed.
 Rules:
 
 * Only a complete parse is stored: never one the parser raised on, and never
-  one whose metadata says pages were left out (``ocr_pages_failed``).
+  one whose metadata says pages were left out (``ocr_pages_failed``, or
+  ``ocr_pages_refused`` when OCR was refused for the run).
 * Rows belong to one user and are never read for another: reusing across
   users would tell one user that someone else holds the same file.
 * Metadata that depends on where the file came from (``source``, ``url``,
@@ -285,7 +286,7 @@ class ParseCache:
             return None
 
     def store(self, content_sha256: str, parser: Any, content: Any, metadata: Optional[Dict[str, Any]]) -> bool:
-        """Keep a complete parse; a partly OCR'd one (``ocr_pages_failed``) is refused.
+        """Keep a complete parse; a partly OCR'd one (``ocr_pages_failed``, ``ocr_pages_refused``) is refused.
 
         Args:
             content_sha256: SHA-256 of the file's bytes.
@@ -297,7 +298,7 @@ class ParseCache:
             Whether the parse was stored.
         """
         metadata = dict(metadata or {})
-        if self._broken or metadata.get("ocr_pages_failed"):
+        if self._broken or metadata.get("ocr_pages_failed") or metadata.get("ocr_pages_refused"):
             return False
         if isinstance(content, list):
             content = [str(part) for part in content]

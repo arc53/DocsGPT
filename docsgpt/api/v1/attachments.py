@@ -110,8 +110,14 @@ def _parse_timeout(size: int) -> float:
     return float(parse_timeout_for_size(size))
 
 
-def _store_original(inline: InlineFile, user: str) -> Dict[str, Any]:
+def _store_original(inline: InlineFile, user: str, agent_id: Optional[str] = None) -> Dict[str, Any]:
     """Save the bytes where an upload would go; return the task's file info.
+
+    Args:
+        inline: The file.
+        user: The owner of the row.
+        agent_id: The published agent the request came through, carried to
+            the parse task: OCR of the file bills that agent's payer.
 
     Raises:
         UnsupportedUploadTypeError: A binary file no parser reads.
@@ -136,6 +142,7 @@ def _store_original(inline: InlineFile, user: str) -> Dict[str, Any]:
         "attachment_id": attachment_id,
         "path": relative_path,
         "metadata": metadata,
+        **({"agent_id": str(agent_id)} if agent_id else {}),
     }
 
 
@@ -239,12 +246,15 @@ class InlineIngest:
         return finished
 
 
-def start_inline_files(files: List[InlineFile], user: str) -> InlineIngest:
+def start_inline_files(files: List[InlineFile], user: str, agent_id: Optional[str] = None) -> InlineIngest:
     """Reuse, store and queue a request's inline files, without waiting on a parse.
 
     Args:
         files: Distinct inline files, in request order.
         user: The owner of the rows (the agent's owner on ``/v1``).
+        agent_id: The agent the request runs. A team agent's owner is its
+            principal, which never pays: with the agent's id the parse task
+            bills the agent's published-access payer for any OCR.
 
     Returns:
         The ingest; ``wait`` it for the parses.
@@ -261,11 +271,12 @@ def start_inline_files(files: List[InlineFile], user: str) -> InlineIngest:
         except Exception as exc:
             logger.warning("Could not look up an earlier parse of %s: %s", inline.filename, bounded_error_text(exc))
             row = None
-        if row and row.get("id"):
+        if row and row.get("id") and not (row.get("metadata") or {}).get("ocr_refused"):
+            # (A row read without the OCR it needs is parsed again: OCR may run by now.)
             ingest.converted[inline.content_hash] = str(row["id"])
             continue
         try:
-            file_info = _store_original(inline, user)
+            file_info = _store_original(inline, user, agent_id)
             timeout = _parse_timeout(len(inline.data))
             ingest.pending.append((inline, file_info["attachment_id"], _dispatch_parse(file_info, user), timeout))
         except UnsupportedUploadTypeError as exc:
@@ -278,7 +289,7 @@ def start_inline_files(files: List[InlineFile], user: str) -> InlineIngest:
 
 
 def ingest_inline_files(
-    files: List[InlineFile], user: str, skipped: Optional[Dict[str, str]] = None
+    files: List[InlineFile], user: str, skipped: Optional[Dict[str, str]] = None, agent_id: Optional[str] = None,
 ) -> Dict[str, str]:
     """Turn a request's inline files into attachment ids, waiting for their parses.
 
@@ -293,7 +304,7 @@ def ingest_inline_files(
         ``content_hash`` to attachment id, in request order, for every file
         that is now a parsed attachment.
     """
-    ingest = start_inline_files(files, user)
+    ingest = start_inline_files(files, user, agent_id)
     converted = ingest.wait()
     if skipped is not None:
         skipped.update(ingest.skipped)

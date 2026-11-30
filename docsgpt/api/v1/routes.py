@@ -142,7 +142,9 @@ def _context_length_response(error: BaseException) -> Response:
     return make_response(jsonify(_context_length_error(message)), 400)
 
 
-def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[InlineIngest]:
+def _start_inline_files(
+    internal_data: Dict[str, Any], user: str, agent_id: Optional[str] = None,
+) -> Optional[InlineIngest]:
     """Reuse, store and queue the request's inline files as ``user``'s attachments.
 
     The quick part only: parses run on the worker and are awaited by
@@ -151,6 +153,7 @@ def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[In
     Args:
         internal_data: The translated request; its ``inline_files`` are taken.
         user: The owner of the rows.
+        agent_id: The agent the request runs, whose payer any OCR of the files bills.
 
     Returns:
         The ingest, or None when the request sent no inline files.
@@ -159,7 +162,7 @@ def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[In
     if not files:
         return None
     try:
-        return start_inline_files(files, user)
+        return start_inline_files(files, user, agent_id)
     except Exception as exc:
         logger.warning("Could not store the request's inline files: %s", bounded_error_text(exc))
         return InlineIngest(files=list(files), skipped={f.content_hash: NOT_STORED for f in files})
@@ -507,7 +510,7 @@ def chat_completions():
     # Files and images sent inline become the owner's attachment rows, so the
     # attachment planner, manifest and attachments tool handle them. A
     # streamed request waits for the parses inside its stream.
-    ingest = _start_inline_files(internal_data, decoded_token["sub"])
+    ingest = _start_inline_files(internal_data, decoded_token["sub"], agent_id_value or None)
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
         _finish_inline_files(internal_data, ingest)

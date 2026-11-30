@@ -557,6 +557,10 @@ class SimpleDirectoryReader(BaseReader):
         # Files left unread, or read and left out, because the budget was reached.
         self.over_budget: List[Path] = []
         self.over_budget_tokens: Dict[str, int] = {}
+        # Files left out because OCR was refused for the run and they have
+        # no text without it: resolved path -> the reason. Not failures.
+        self.ocr_refused: Dict[str, str] = {}
+        first_refusal: Optional[DocumentParseError] = None
         # Files whose OCR ran out of its rate-limit budget: parsed again,
         # one at a time, after every other file and a cool-down.
         deferred: List[Path] = []
@@ -581,7 +585,16 @@ class SimpleDirectoryReader(BaseReader):
                 self.transient_failures.add(input_file)
             first_error = first_error or error
 
-        from docsgpt.parser.file.ocr_parser import OcrRateLimitedError, OcrUnavailableError
+        from docsgpt.parser.file.ocr_parser import OcrRateLimitedError, OcrRefusedError, OcrUnavailableError
+
+        def record_refusal(input_file: Path, error: OcrRefusedError) -> None:
+            nonlocal first_refusal
+            logging.info(f"Leaving out {input_file.name}: {error}")
+            self.ocr_refused[str(input_file.resolve())] = error.reason
+            first_refusal = first_refusal or error
+            from docsgpt.parser.file.ocr_usage import note_refused_file
+
+            note_refused_file(error.reason)
 
         def add(input_file: Path, data: Union[str, List[str]], parser_metadata: Dict[str, Any]) -> None:
             """Keep a parsed file when its text fits the budget; one that does not is noted and left out."""
@@ -590,6 +603,11 @@ class SimpleDirectoryReader(BaseReader):
                 self.over_budget.append(input_file)
                 self.over_budget_tokens[str(input_file.resolve())] = tokens
                 return
+            if (parser_metadata or {}).get("ocr_refused"):
+                # Kept, from the text it has without OCR: counted for the run's source.
+                from docsgpt.parser.file.ocr_usage import note_refused_file
+
+                note_refused_file(parser_metadata.get("ocr_refused"))
             self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list, tokens)
 
         def left_out(input_file: Path) -> bool:
@@ -608,6 +626,8 @@ class SimpleDirectoryReader(BaseReader):
             except OcrRateLimitedError as e:
                 logging.info(f"OCR of {input_file.name} is rate limited; parsing it again after the other files: {e}")
                 deferred.append(input_file)
+            except OcrRefusedError as e:
+                record_refusal(input_file, e)
             except DocumentParseError as e:
                 record_failure(input_file, e)
             else:
@@ -628,6 +648,8 @@ class SimpleDirectoryReader(BaseReader):
                     continue
                 try:
                     data, parser_metadata = self._read_file(input_file)
+                except OcrRefusedError as e:
+                    record_refusal(input_file, e)
                 except DocumentParseError as e:
                     record_failure(input_file, e)
                 else:
@@ -649,6 +671,12 @@ class SimpleDirectoryReader(BaseReader):
                 f"{names}{'…' if len(self.failed_files) > 5 else ''} "
                 f"({self.failed_files[0][1]})"
             )
+        if first_refusal is not None and not data_list and not self.over_budget:
+            # Nothing to ingest, and not for any file's fault: OCR may not
+            # run for this run, and no file has text without it. The refusal
+            # says why, in the words its caller shows (an attachment's
+            # message, an ingest's error).
+            raise first_refusal
 
         # Build directory structure if input_dir is provided
         if hasattr(self, 'input_dir'):

@@ -36,6 +36,24 @@ class TransientParseError(DocumentParseError):
     """
 
 
+class OcrRefusedError(DocumentParseError):
+    """Remote OCR was not run for a file: the run it would be billed to may not spend on it.
+
+    The file is fine and so is the engine. Its payer's allowance is used up,
+    or nobody can be billed (``docsgpt.parser.file.ocr_usage.ocr_refusal``).
+    Not a failure of the file: an ingest leaves the file out (or keeps the
+    text it has without OCR) and marks it, so it is read again once OCR may
+    run, and a chat is told why its attachment has no text.
+
+    Attributes:
+        reason: ``budget`` or ``no_payer`` (``ocr_usage.REFUSED_REASONS``).
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 class NoTextLayerError(DocumentParseError):
     """A readable document with no text to extract, such as a scanned PDF.
 

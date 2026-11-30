@@ -523,11 +523,11 @@ class TestPlanWithSkippedFiles:
 
     MANIFEST = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=30)}
 
-    def _plan(self, entries, skipped, limit=100, manifest=None, complete=True, failed=None):
+    def _plan(self, entries, skipped, limit=100, manifest=None, complete=True, failed=None, retry_reasons=()):
         listing = SelectionListing(entries=entries, complete=complete)
         return incremental.plan_connector_sync(
             self.MANIFEST if manifest is None else manifest, listing, failed or {},
-            skipped=skipped, token_limit=limit,
+            skipped=skipped, token_limit=limit, retry_reasons=retry_reasons,
         )
 
     def _entries(self, *extra):
@@ -668,6 +668,46 @@ class TestPlanWithSkippedFiles:
         other = incremental.SkippedFile(id="o", path="o.pdf", version="v1", reason="ocr_budget")
         held = self._plan(self._entries(_sized("o", "o.pdf")), {"o": other}, limit=0)
         assert held.empty and held.skipped == {"o": other}
+
+    def test_a_file_waiting_for_ocr_is_read_once_ocr_may_run_again(self):
+        waiting = {
+            "scan": incremental.SkippedFile(id="scan", path="scan.pdf", version="v1", reason=incremental.OCR_BUDGET),
+            "team": incremental.SkippedFile(id="team", path="team.pdf", version="v1", reason=incremental.NO_PAYER),
+        }
+        entries = self._entries(_sized("scan", "scan.pdf"), _sized("team", "team.pdf"))
+
+        held = self._plan(entries, waiting, limit=0)
+        assert held.empty and held.skipped == waiting
+
+        plan = self._plan(entries, waiting, limit=0, retry_reasons=incremental.OCR_REASONS)
+        assert sorted(e.id for e in plan.added) == ["scan", "team"] and plan.skipped == {}
+
+        only_budget = self._plan(entries, waiting, limit=0, retry_reasons=[incremental.OCR_BUDGET])
+        assert [e.id for e in only_budget.added] == ["scan"] and set(only_budget.skipped) == {"team"}
+
+    def test_a_file_indexed_without_its_scanned_pages_is_read_again_in_place(self):
+        # ``a`` is indexed from its text layer; its scanned pages wait for OCR.
+        waiting = {"a": incremental.SkippedFile(id="a", path="a.txt", version="v1", reason=incremental.OCR_BUDGET)}
+
+        held = self._plan(self._entries(), waiting)
+        assert held.empty and held.unchanged == 2
+
+        plan = self._plan(self._entries(), waiting, retry_reasons=incremental.OCR_REASONS)
+        assert [e.id for _, e in plan.changed] == ["a"] and plan.added == [] and plan.skipped == {}
+
+    def test_a_new_version_of_a_file_waiting_for_ocr_is_read_whatever_the_balance(self):
+        waiting = {"scan": incremental.SkippedFile(id="scan", path="scan.pdf", version="v1", reason="ocr_budget")}
+        plan = self._plan(self._entries(_sized("scan", "scan.pdf", version="v2")), waiting)
+        assert [e.id for e in plan.added] == ["scan"]
+
+    def test_the_manifest_reasons_of_a_refusal(self):
+        assert incremental.ocr_skip_reason("budget") == incremental.OCR_BUDGET == "ocr_budget"
+        assert incremental.ocr_skip_reason("no_payer") == incremental.NO_PAYER == "no_payer"
+        assert incremental.OCR_REASONS == ("ocr_budget", "no_payer")
+        waiting = {"s": incremental.SkippedFile(id="s", path="s.pdf", version="v1", reason="ocr_budget")}
+        assert incremental.build_manifest("connector", "k", {}, skipped=waiting)["skipped"] == [
+            {"id": "s", "path": "s.pdf", "version": "v1", "reason": "ocr_budget"},
+        ]
 
     def test_without_skips_the_plan_is_as_before(self):
         entries = self._entries(_sized("new", "new.txt"))

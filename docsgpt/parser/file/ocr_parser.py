@@ -43,6 +43,7 @@ from typing import Any, Dict, Hashable, Iterable, List, Optional, Protocol, Tupl
 from docsgpt.parser.file.base_parser import (
     BaseParser,
     DocumentParseError,
+    OcrRefusedError,
     TransientParseError,
     delegate_parse,
     module_available,
@@ -847,11 +848,18 @@ class DeepseekOcrEngine:
         Raises:
             OcrUnavailableError: The endpoint is misconfigured, rejected the
                 key or does not serve the model.
+            OcrRefusedError: The run this request would be billed to may not
+                send it (its payer is out of allowance, or it has none);
+                nothing is sent.
             DocumentParseError: The request failed, timed out, or the
                 response was not a chat completion.
         """
         if self._problem:
             raise OcrUnavailableError(self._problem)
+        from docsgpt.parser.file.ocr_usage import check_ocr_allowed
+
+        # Before the request, and before waiting for a slot to send it in.
+        check_ocr_allowed()
         response = self._post(self.payload(image))
         try:
             body = response.json()
@@ -907,9 +915,11 @@ def ocr_images(
             raising (mixed documents, where the text pages are already safe).
         failures: When given, a failed page's error is stored here under its
             key instead of being raised, so the caller keeps every page that
-            did come back. Once a page fails with ``OcrRateLimitedError`` or
-            ``OcrUnavailableError`` no further pages are sent: each would
-            fail the same way. The pages not sent are simply absent.
+            did come back. Once a page fails with ``OcrRateLimitedError``,
+            ``OcrUnavailableError`` or ``OcrRefusedError`` no further pages
+            are sent: each would fail the same way. The pages not sent are
+            simply absent. So when a run's allowance runs out, what is spent
+            past it is at most the requests already under way.
 
     Returns:
         Key -> stripped text, in the order ``items`` produced them.
@@ -930,7 +940,7 @@ def ocr_images(
     def _failed(key: K, exc: Exception) -> None:
         if failures is not None:
             failures[key] = exc
-            if isinstance(exc, (OcrRateLimitedError, OcrUnavailableError)):
+            if isinstance(exc, (OcrRateLimitedError, OcrUnavailableError, OcrRefusedError)):
                 stop["now"] = True
             return
         if not skip_failed:
@@ -992,6 +1002,20 @@ def ocr_images(
         raise
     pool.shutdown(wait=True)
     return {key: results[key] for key in order if key in results}
+
+
+def _standing_refusal(engine: OcrEngine) -> Optional[OcrRefusedError]:
+    """The refusal a billed engine's run already has, so a parser renders nothing it could not send.
+
+    Only for an engine that bills what it sends (one that records usage): a
+    local engine is never refused.
+    """
+    if not callable(getattr(engine, "usage", None)):
+        return None
+    from docsgpt.parser.file.ocr_usage import standing_refusal
+
+    refusal = standing_refusal()
+    return refusal.error() if refusal is not None else None
 
 
 def _reset_usage(engine: OcrEngine) -> None:
@@ -1286,6 +1310,9 @@ class NativeOcrPdfParser(BaseParser):
         self.last_ocr_usage: Dict[str, int] = {}
         #: Pages ``ocr_pages(skip_failed=True)`` left out of its most recent result.
         self.last_ocr_failed_pages = 0
+        #: ``(reason, pages)`` when the most recent ``ocr_pages`` call left
+        #: pages out because OCR was refused for the run, else None.
+        self.last_ocr_refused: Optional[Tuple[str, int]] = None
         self._last_metadata: Dict = {}
         # Pages recognised before a parse failed, so a retry of the same file
         # (same bytes, engine and resolution) sends only the missing ones.
@@ -1366,7 +1393,9 @@ class NativeOcrPdfParser(BaseParser):
             indices: 0-based pages to OCR; out-of-range ones are ignored.
             skip_failed: Leave out a page whose OCR failed instead of raising;
                 ``last_ocr_failed_pages`` then says how many were left out. A
-                rate limit still raises, so the file can be tried again.
+                rate limit still raises, so the file can be tried again. Pages
+                left out because OCR was refused for the run (no allowance, no
+                payer) are counted apart, in ``last_ocr_refused``.
 
         Returns:
             Page index -> recognised text, in the order requested.
@@ -1387,6 +1416,7 @@ class NativeOcrPdfParser(BaseParser):
             raise DocumentParseError(f"Failed to open {path.name} with pypdfium2: {exc}") from exc
         _reset_usage(engine)
         self.last_ocr_failed_pages = 0
+        self.last_ocr_refused = None
         failures: Dict[int, BaseException] = {}
         try:
             dpi = render_dpi()
@@ -1405,7 +1435,10 @@ class NativeOcrPdfParser(BaseParser):
                         page.close()
                     yield index, image
 
-            kept.update(ocr_images(engine, _pages(), failures=failures))
+            refused = _standing_refusal(engine)
+            if refused is None or all(index in kept for index in requested):
+                kept.update(ocr_images(engine, _pages(), failures=failures))
+                refused = next((e for e in failures.values() if isinstance(e, OcrRefusedError)), None)
         except DocumentParseError:
             raise
         except Exception as exc:
@@ -1416,6 +1449,15 @@ class NativeOcrPdfParser(BaseParser):
         self.last_ocr_usage = usage_metadata(engine)
         _log_usage(path.name, engine, self.last_ocr_usage)
         missing = [index for index in requested if index not in kept]
+        if missing and refused is not None:
+            # OCR may not run for this run. The pages recognised are kept for
+            # a later parse; a caller that skips failed pages gets those and
+            # is told the rest were refused, not that they failed.
+            self._keep(key, kept)
+            if not skip_failed:
+                raise refused
+            self.last_ocr_refused = (refused.reason, len(missing))
+            return {index: kept[index] for index in requested if index in kept}
         rate_limited = any(isinstance(error, OcrRateLimitedError) for error in failures.values())
         if missing and (rate_limited or not skip_failed):
             # Kept for the retry: only the missing pages are sent again.
@@ -1476,7 +1518,17 @@ class NativeOcrPdfParser(BaseParser):
         file again (unchanged, same engine and resolution) sends only the
         pages still missing. The text comes back only once every page has.
 
+        The exception is OCR refused for the run (its payer is out of
+        allowance, or it has none): the file is not at fault and waiting will
+        not help this run, so what there is comes back: the pages with a text
+        layer and the pages recognised before the refusal, with
+        ``ocr_refused`` (the reason) and ``ocr_pages_refused`` (the pages left
+        out) in the file's metadata. A file with nothing to give is refused
+        whole. Once a run was refused, its later files render and send nothing.
+
         Raises:
+            OcrRefusedError: OCR was refused for the run and the file has no
+                text without it.
             OcrRateLimitedError: Pages were still rate limited when their
                 budget ran out; the file can be parsed again later.
             DocumentParseError: The file cannot be opened, the engine failed,
@@ -1493,6 +1545,8 @@ class NativeOcrPdfParser(BaseParser):
 
         pages_text: List[str] = []
         ocr_pages = 0
+        refused: Optional[OcrRefusedError] = None
+        refused_pages = 0
         try:
             page_count = len(pdf)
             if page_count == 0:
@@ -1531,9 +1585,36 @@ class NativeOcrPdfParser(BaseParser):
 
             _reset_usage(engine)
             failures: Dict[int, BaseException] = {}
-            kept.update(ocr_images(engine, _scanned_pages(), failures=failures))
+            refused = _standing_refusal(engine)
+            if refused is None or all(index in kept for index in scanned):
+                kept.update(ocr_images(engine, _scanned_pages(), failures=failures))
+                refused = next((e for e in failures.values() if isinstance(e, OcrRefusedError)), None)
             missing = [index for index in scanned if index not in kept]
-            if missing:
+            if missing and refused is not None:
+                # OCR may not run for this run: keep what the file gives
+                # without it. The read above stops at the refusal, so the
+                # text pages it did not get to are read here.
+                self._keep(key, kept)
+                for index in range(page_count):
+                    if counts[index] >= self.min_text_chars and not pages_text[index]:
+                        page = pdf[index]
+                        try:
+                            textpage = page.get_textpage()
+                            try:
+                                pages_text[index] = (textpage.get_text_bounded() or "").strip()
+                            finally:
+                                textpage.close()
+                        finally:
+                            page.close()
+                for index in scanned:
+                    pages_text[index] = kept.get(index, "")
+                refused_pages = len(missing)
+                ocr_pages = len(scanned) - refused_pages
+                self.last_ocr_usage = usage_metadata(engine)
+                _log_usage(path.name, engine, self.last_ocr_usage)
+                if not any(text.strip() for text in pages_text):
+                    raise refused
+            elif missing:
                 # A page that failed fails only itself: the rest are kept, and
                 # a retry of this file sends only what is missing. Never a
                 # partial text: the file is either whole or an error.
@@ -1541,10 +1622,11 @@ class NativeOcrPdfParser(BaseParser):
                 self.last_ocr_usage = usage_metadata(engine)
                 _log_usage(path.name, engine, self.last_ocr_usage)
                 raise _missing_pages_error(path, engine.name, failures, len(missing), len(scanned))
-            self._keep(key, {})
-            for index in scanned:
-                pages_text[index] = kept[index]
-            ocr_pages = len(scanned)
+            else:
+                self._keep(key, {})
+                for index in scanned:
+                    pages_text[index] = kept[index]
+                ocr_pages = len(scanned)
         except DocumentParseError:
             raise
         except Exception as exc:
@@ -1553,6 +1635,21 @@ class NativeOcrPdfParser(BaseParser):
             if pdf is not None:
                 pdf.close()
 
+        if refused_pages:
+            content = "\n\n".join(text for text in pages_text if text.strip())
+            self.last_engine = engine.name
+            self._last_metadata = {
+                "parse_engine": engine.name,
+                "pdf_pages": page_count,
+                "ocr_pages": ocr_pages,
+                "ocr_refused": refused.reason,
+                "ocr_pages_refused": refused_pages,
+                **self.last_ocr_usage,
+            }
+            logger.info(
+                "Parsed %s without OCR for %d of its page(s): %s", path.name, refused_pages, refused,
+            )
+            return content
         content = "\n\n".join(pages_text)
         _check_near_empty(path.name, engine.name, content, page_count, ocr_pages)
         self.last_engine = engine.name
