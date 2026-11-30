@@ -92,8 +92,11 @@ END_SENTENCES = {
     TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
-#: Why a run whose agent was deleted while it waited ends (:func:`stop_for_agent`).
+#: Why a run whose agent was deleted, or moved to another workspace, while it waited ends (:func:`stop_for_agent`).
 AGENT_DELETED = "The agent was deleted while this run waited for an answer, so its request was cancelled."
+AGENT_MOVED = (
+    "The agent was moved to another workspace while this run waited for an answer, so its request was cancelled."
+)
 
 #: A run waiting with no request is ended this long after it stopped (its request is made within moments).
 ORPHAN_RUN_SECONDS = 3600
@@ -794,7 +797,8 @@ def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = Fa
     ``failed`` with ``reason``; a ``tool`` request's pause is dropped. No
     resume is enqueued. Unless ``tell``, the caller records the run's end on
     its trigger (once); with it, a ``step`` run's chat card and scheduled row
-    are told here as a resume that ended it would (:func:`_tell_ended`).
+    are told here as a resume that ended it would (:func:`_tell_ended`), and
+    a paused tool run's scheduled row ends with ``reason`` and ``sentence``.
 
     Args:
         request_id: The open request the run waits on.
@@ -815,6 +819,7 @@ def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = Fa
     if request is None or request.get("status") != "open":
         return False
     checkpoint: dict = {}
+    pause: Optional[dict] = None
     with db_session() as conn:
         if request.get("kind") == "step":
             repo = WorkflowRunsRepository(conn)
@@ -835,23 +840,29 @@ def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = Fa
             )
         else:
             details = request.get("details") or {}
-            if not AgentRunPausesRepository(conn).drop_waiting(
-                str(details.get("pause_id") or ""), str(details.get("call_id") or "")
-            ):
+            pauses = AgentRunPausesRepository(conn)
+            pause = pauses.get(str(details.get("pause_id") or "")) if tell else None
+            if not pauses.drop_waiting(str(details.get("pause_id") or ""), str(details.get("call_id") or "")):
                 return False
     settled = cancel_by_system(str(request["id"]))
     if tell and request.get("kind") == "step":
         _tell_ended(checkpoint, settled or request, reason, sentence)
+    elif tell and pause is not None:
+        from docsgpt.person_requests.tool_resume import _end
+
+        _end(pause.get("state") or {}, reason, sentence=sentence)
     return True
 
 
 def stop_for_agent(request_ids: list[str], sentence: str = AGENT_DELETED) -> int:
-    """End the runs an agent left waiting when it was deleted, and cancel their requests.
+    """End the runs an agent left waiting when it was deleted or moved, and cancel their requests.
 
     Each run goes through :func:`stop_waiting`, so it leaves Needs you and
     everyone asked hears ``request.cancelled``; nothing resumes. A workflow
     run ends ``request_cancelled`` at its step, its chat card and scheduled
-    row told so; a tool request's pause is dropped. A run a resume already
+    row told so; a tool request's pause is dropped, its scheduled row ended
+    the same way. A moved agent's runs would otherwise go on in the old
+    workspace, asking its people and paid as it was. A run a resume already
     took ends on its own. Best-effort: one failure is logged and the rest go on.
 
     Args:

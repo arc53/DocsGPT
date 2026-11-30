@@ -923,11 +923,12 @@ class TestStopWaiting:
 class TestAWorkflowAgentDeleted:
     """Deleting a workflow agent takes its runs with its workflow: first they end cancelled, those asked told."""
 
-    def _waiting(self, conn, chat: dict) -> tuple[dict, str, dict]:
-        workflow_id = saved_workflow(conn)
-        row = AgentsRepository(conn).create(OWNER, "Refunds", "published", agent_type="workflow",
+    @staticmethod
+    def _waiting(conn, chat: dict, owner: str = OWNER) -> tuple[dict, str, dict]:
+        workflow_id = saved_workflow(conn, owner)
+        row = AgentsRepository(conn).create(owner, "Refunds", "published", agent_type="workflow",
                                             workflow_id=workflow_id)
-        agent = make_agent(graph(), workflow_id)
+        agent = make_agent(graph(), workflow_id, owner=owner)
         agent.agent_id = str(row["id"])
         agent.conversation_id = chat["conversation_id"]
         agent.started_by = chat["message_id"]
@@ -993,6 +994,36 @@ class TestAWorkflowAgentDeleted:
         self._delete(pg_conn, agent, sent)
 
         assert any(kind == "request.cancelled" for _user, kind, _payload in sent["events"])
+
+
+class TestAWorkflowAgentMoved:
+    def test_its_waiting_runs_end_cancelled_and_their_requests_are_cancelled(self, pg_conn, headless):
+        from tests.person_requests.test_tool_requests import move_agent
+        from tests.workspaces.move_support import team
+
+        team_id, principal = team(pg_conn)
+        chat = TestChat()._chat(pg_conn)
+        agent, run_id, request = TestAWorkflowAgentDeleted._waiting(pg_conn, chat, owner="eddie")
+        sent: dict = {}
+
+        with routed(pg_conn, sent), patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async") as enqueue:
+            status, _out = move_agent(pg_conn, "eddie", team_id, str(agent["id"]))
+
+        assert status == 200
+        assert AgentsRepository(pg_conn).get_by_id(str(agent["id"]))["user_id"] == principal
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "cancelled"
+        assert any(kind == "request.cancelled" for _user, kind, _payload in sent["events"])
+        enqueue.assert_not_called()
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed" and row["checkpoint"] is None
+        assert row["result"]["failed_reason"] == "request_cancelled"
+        assert row["result"]["error"] == resume.AGENT_MOVED
+        card = pg_conn.execute(
+            text("SELECT message_metadata->'person_request' FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": chat["message_id"]},
+        ).scalar()
+        assert card["run_ended"] == {"failed_reason": "request_cancelled", "error": resume.AGENT_MOVED}
+        assert headless.calls == []
 
 
 class TestTask:

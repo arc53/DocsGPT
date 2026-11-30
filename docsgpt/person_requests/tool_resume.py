@@ -75,6 +75,9 @@ _SENTENCE = {
     TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
+#: The endings a scheduled run's row records under their own name; the rest are ``agent_error``.
+_NAMED_ENDINGS = ("payer_left", "payer_out_of_allowance", TIMED_OUT, "request_cancelled")
+
 #: A pause a resume claimed and never finished, and one whose request was never made, are deleted after these.
 #: The first is a floor: a resume may run as long as its trigger's time limit (:func:`stuck_resume_seconds`).
 STUCK_RESUME_SECONDS = 3600
@@ -314,9 +317,11 @@ def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
     """Tell the run's trigger that the rest did not go on; never raises.
 
     Args:
-        state: The pause's state.
-        reason: Why (``payer_left``, ``payer_out_of_allowance``, ``resume_failed``, ``timeout``).
-        sentence: Why, in place of the reason's own sentence: a ``resume_failed`` that knows its cause.
+        state: The pause's saved state.
+        reason: Why (``payer_left``, ``payer_out_of_allowance``, ``resume_failed``, ``timeout``,
+            ``request_cancelled``).
+        sentence: Why, in place of the reason's own sentence: a ``resume_failed`` that knows its cause, or the
+            cancel's own sentence.
     """
     try:
         if state.get("trigger") == "schedule" and state.get("schedule_run_id"):
@@ -325,8 +330,9 @@ def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
             finish_resumed_scheduled_run(
                 state["schedule_run_id"],
                 {"answer": "", "tool_calls": [], "sources": [], "thought": ""},
-                # A payer's stop is a pause reason and never counts toward auto-pause; the rest do.
-                error_type=reason if reason in ("payer_left", "payer_out_of_allowance", TIMED_OUT) else "agent_error",
+                # A payer's stop is a pause reason and never counts toward auto-pause; the rest do. A cancel
+                # (the agent deleted or moved while the run waited) names itself, as a workflow run's does.
+                error_type=reason if reason in _NAMED_ENDINGS else "agent_error",
                 error_text=sentence or _SENTENCE.get(reason, _SENTENCE[RESUME_FAILED]),
                 timed_out=reason == TIMED_OUT,
             )

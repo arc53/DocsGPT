@@ -17,6 +17,7 @@ from flask_restx import Namespace, Resource, fields
 
 from docsgpt.api import api
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -143,10 +144,15 @@ class WorkspaceMoves(Resource):
         if not user:
             return _unauthorized()
         plan = None
+        waiting: list[str] = []
         try:
             move = move_service.parse_move_request(request.get_json(silent=True))
             with db_session() as conn:
                 plan = move_service.apply_move(conn, user, move)
+                # Read in the move's transaction: a request made after it belongs to a run in the new workspace.
+                waiting = PersonRequestsRepository(conn).open_ids_for_agents(
+                    plan.ids("agent"), workflow_ids=list(plan.workflows)
+                )
         except move_service.MoveError as err:
             return err.response()
         except Exception as err:
@@ -158,4 +164,9 @@ class WorkspaceMoves(Resource):
                 jsonify({"success": False, "error": "move_failed", "message": "The move failed; nothing changed"}),
                 500,
             )
+        if waiting:
+            # A run left waiting would go on in the old workspace: end it, cancel its request (as a delete does).
+            from docsgpt.person_requests.resume import AGENT_MOVED, stop_for_agent
+
+            stop_for_agent(waiting, AGENT_MOVED)
         return make_response(jsonify({"success": True, "moved": plan.body}), 200)

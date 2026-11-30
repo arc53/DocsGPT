@@ -237,6 +237,7 @@ If something changed while the dialog was open, the plan reloads with "Something
 - **Chats through the agent's API key, widget or webhook** go with it too, so callers can carry on with them.
 - **Items another team shares with the target team** stay on a moving agent: in the team, it uses them through that share. The plan lists them under **Kept through another team's share**.
 - Per-item shares and access settings on a moved item are removed, and saved secrets are sealed again for the team.
+- Runs of a moving agent that wait for an answer end: their [requests](/Using/activity#requests) are cancelled, so they leave **Needs you** in the old workspace, and a scheduled run's log says the agent was moved.
 
 ### What can't move
 

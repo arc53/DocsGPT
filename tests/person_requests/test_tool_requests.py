@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import text
 
-from docsgpt.person_requests import service, tool_pause, tool_resume
+from docsgpt.person_requests import resume, service, tool_pause, tool_resume
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
@@ -489,6 +489,76 @@ class TestADeletedAgent:
         with patch("docsgpt.person_requests.resume.stop_waiting", side_effect=RuntimeError("down")):
             self._delete(pg_conn, agent, OWNER)
         assert AgentsRepository(pg_conn).get_by_id(str(agent["id"])) is None
+
+
+def move_agent(conn, mover: str, team_id: str, agent_id: str) -> tuple[int, dict]:
+    """Plan and apply a move of one agent into a team through the Move routes, as ``mover``."""
+    from flask import Flask
+
+    from docsgpt.api.user.workspaces.routes import WorkspaceMovePlan, WorkspaceMoves
+    from tests.workspaces.move_support import body
+
+    @contextmanager
+    def _conn():
+        yield conn
+
+    def _post(resource, payload):
+        with patch("docsgpt.api.user.workspaces.routes.db_session", _conn), patch(
+            "docsgpt.api.user.workspaces.routes.db_readonly", _conn
+        ), patch("docsgpt.workspaces.context.db_readonly", _conn), Flask(__name__).test_request_context(
+            "/api/x", method="POST", json=payload
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": mover}
+            response = resource().post()
+        return response.status_code, response.get_json()
+
+    _status, planned = _post(WorkspaceMovePlan, body(team_id, [("agent", agent_id)]))
+    return _post(WorkspaceMoves, body(team_id, [("agent", agent_id)], fingerprint=planned["plan"]["fingerprint"]))
+
+
+class TestAMovedAgent:
+    def test_its_waiting_runs_are_dropped_and_their_requests_cancelled(self, pg_conn):
+        from tests.workspaces.move_support import team
+
+        team_id, principal = team(pg_conn)
+        agent = _agent(pg_conn, "eddie")
+        other = _agent(pg_conn, "eddie")
+        schedule_run_id = str(uuid.uuid4())
+        _pause(pg_conn, agent, payer="eddie", request_id=schedule_run_id)
+        _pause(pg_conn, other, payer="eddie")
+        [request, _other_request] = sorted(
+            _open_tool_requests(pg_conn), key=lambda r: str(r["agent_id"]) != str(agent["id"])
+        )
+
+        with routed(pg_conn) as sent, patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            status, _out = move_agent(pg_conn, "eddie", team_id, str(agent["id"]))
+
+        assert status == 200
+        assert AgentsRepository(pg_conn).get_by_id(str(agent["id"]))["user_id"] == principal
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "cancelled"
+        assert [str(r["agent_id"]) for r in _open_tool_requests(pg_conn)] == [str(other["id"])]
+        assert len(_pauses(pg_conn)) == 1
+        assert any(e[1] == "request.cancelled" for e in sent["events"])
+        assert sent["enqueued"] == []
+        # The scheduled run's row ends as cancelled, saying why.
+        assert finish.call_args.args[0] == schedule_run_id
+        assert finish.call_args.kwargs["error_type"] == "request_cancelled"
+        assert finish.call_args.kwargs["error_text"] == resume.AGENT_MOVED
+
+    def test_a_move_that_fails_leaves_its_requests_open(self, pg_conn):
+        from tests.workspaces.move_support import team
+
+        team_id, _principal = team(pg_conn)
+        agent = _agent(pg_conn, "eddie")
+        _pause(pg_conn, agent, payer="eddie")
+        with routed(pg_conn), patch("docsgpt.workspaces.move._Executor.run", side_effect=RuntimeError("down")):
+            status, _out = move_agent(pg_conn, "eddie", team_id, str(agent["id"]))
+        assert status == 500
+        assert len(_open_tool_requests(pg_conn)) == 1
 
 
 class TestHousekeeping:
