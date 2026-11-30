@@ -21,7 +21,17 @@ vi.mock('./message-input/attachmentUpload', async (importOriginal) => ({
   >()),
   uploadAttachmentFile: () => new Promise(() => {}),
 }));
+// The file check can be held open, to change the chat while it runs.
+vi.mock('../constants/fileUpload', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../constants/fileUpload')>();
+  return {
+    ...actual,
+    partitionAttachmentFiles: vi.fn(actual.partitionAttachmentFiles),
+  };
+});
 
+import { partitionAttachmentFiles } from '../constants/fileUpload';
 import connectorsReducer from '../connectors/connectorsSlice';
 import chatToolsReducer from '../conversation/chatToolsSlice';
 import notificationsReducer, {
@@ -176,6 +186,19 @@ describe('MessageInput draft', () => {
           },
         }),
       );
+    });
+  };
+
+  const dropChipOn = async (targetName: string, sourceId: string) => {
+    const chip = Array.from(
+      container.querySelectorAll<HTMLElement>('[draggable="true"]'),
+    ).find((el) => el.textContent?.includes(targetName))!;
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { getData: () => sourceId, types: ['text/plain'], files: [] },
+    });
+    await act(async () => {
+      chip.dispatchEvent(drop);
     });
   };
 
@@ -369,5 +392,105 @@ describe('MessageInput draft', () => {
     expect(
       loadComposerDraft(chatA)?.attachments.map((a) => a.fileName),
     ).toEqual(['big.pdf']);
+  });
+
+  it('reorders this chat files when another chat upload sits before them', async () => {
+    const chatB = draftKey(ana, 'chat-b');
+    await render(chatB, 'b');
+    store.dispatch(
+      addAttachment(
+        att({
+          id: 'other',
+          fileName: 'other.pdf',
+          status: 'uploading',
+          draftKey: draftKey(ana, 'chat-a'),
+        }),
+      ),
+    );
+    store.dispatch(
+      addAttachment(att({ id: 'b-1', fileName: 'first.pdf', draftKey: chatB })),
+    );
+    store.dispatch(
+      addAttachment(
+        att({ id: 'b-2', fileName: 'second.pdf', draftKey: chatB }),
+      ),
+    );
+    await render(chatB, 'b');
+    expect(shownFileNames()).toEqual(['first.pdf', 'second.pdf']);
+
+    await dropChipOn('first.pdf', 'b-2');
+
+    expect(shownFileNames()).toEqual(['second.pdf', 'first.pdf']);
+  });
+
+  it('does not send a queued message into the draft opened in its place', async () => {
+    const anaChat = draftKey(ana, 'chat-a');
+    const benChat = draftKey(tokenFor('ben'), 'chat-a');
+    await render(anaChat, 'same');
+    await attachFile('big.pdf');
+    await type('Queued for ana');
+    await pressEnter();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Another reader signs in while the send waits for the upload.
+    await render(benChat, 'same');
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('');
+    expect(loadComposerDraft(anaChat)?.text).toBe('Queued for ana');
+  });
+
+  it('keeps a queued message when a new chat gets its id', async () => {
+    const newChat = draftKey(ana, null);
+    const assigned = draftKey(ana, 'chat-new');
+    await render(newChat, 'same');
+    await attachFile('big.pdf');
+    await type('Second question');
+    await pressEnter();
+
+    await render(assigned, 'same');
+    expect(onSubmit).not.toHaveBeenCalled();
+    await completeUpload('big.pdf');
+
+    expect(onSubmit).toHaveBeenCalledWith('Second question');
+  });
+
+  it('gives a file checked while the new chat got its id to that chat', async () => {
+    const newChat = draftKey(ana, null);
+    const assigned = draftKey(ana, 'chat-new');
+    let finishCheck: (() => void) | undefined;
+    vi.mocked(partitionAttachmentFiles).mockImplementationOnce(
+      (files) =>
+        new Promise((resolve) => {
+          finishCheck = () => resolve({ supported: files, unsupported: [] });
+        }),
+    );
+    await render(newChat, 'same');
+    const input = container.querySelector<HTMLInputElement>(
+      'label input[type="file"]',
+    )!;
+    Object.defineProperty(input, 'files', {
+      value: [new File(['%PDF-1.4'], 'late.pdf', { type: 'application/pdf' })],
+      configurable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(finishCheck).toBeDefined());
+    });
+
+    // The server assigns the id while the file is being checked.
+    await render(assigned, 'same');
+    await act(async () => finishCheck!());
+    await act(async () => {
+      await vi.waitFor(() => expect(fileNames()).toContain('late.pdf'));
+    });
+
+    expect(shownFileNames()).toEqual(['late.pdf']);
+    await completeUpload('late.pdf');
+    expect(
+      loadComposerDraft(assigned)?.attachments.map((a) => a.fileName),
+    ).toEqual(['late.pdf']);
   });
 });

@@ -82,12 +82,17 @@ export function canMoveComposerDraft(from: string, to: string): boolean {
  * Args:
  *   attachments: The composer's attachments, of every chat.
  *   key: A key from ``composerDraftKey``.
+ *   moved: New-chat keys whose draft moved to a server-assigned id, mapped
+ *     to that id's key; their files belong to it.
  */
 export function attachmentsForDraft(
   attachments: Attachment[],
   key: string,
+  moved: Readonly<Record<string, string>> = {},
 ): Attachment[] {
-  return attachments.filter((a) => !a.draftKey || a.draftKey === key);
+  return attachments.filter(
+    (a) => !a.draftKey || a.draftKey === key || moved[a.draftKey] === key,
+  );
 }
 
 /** The attachments worth keeping: uploaded and known to the server. */

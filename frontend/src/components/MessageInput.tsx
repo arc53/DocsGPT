@@ -443,13 +443,35 @@ export default function MessageInput({
   const selectedFolders = useSelector(selectSelectedFolders);
   const sourceDocs = useSelector(selectSourceDocs);
   const token = useSelector(selectToken);
+  // New-chat keys whose draft moved to the id the server assigned, while
+  // this composer stayed mounted. Decided here, during render, so the
+  // render that sees the new key already counts the moved chat's files.
+  const [shownDraftKey, setShownDraftKey] = useState(draftKey);
+  const [movedDraftKeys, setMovedDraftKeys] = useState<Record<string, string>>(
+    {},
+  );
+  if (draftKey !== shownDraftKey) {
+    setShownDraftKey(draftKey);
+    if (
+      shownDraftKey &&
+      draftKey &&
+      canMoveComposerDraft(shownDraftKey, draftKey)
+    )
+      setMovedDraftKeys((moved) => ({ ...moved, [shownDraftKey]: draftKey }));
+  }
+  // For callbacks that finish after a later render: an upload whose file
+  // check outlived a move, an armed send.
+  const movedDraftKeysRef = useRef(movedDraftKeys);
+  movedDraftKeysRef.current = movedDraftKeys;
   const allAttachments = useSelector(selectAttachments);
   // A file another chat is still uploading stays in the store, out of this
   // chat's composer.
   const attachments = useMemo(
     () =>
-      draftKey ? attachmentsForDraft(allAttachments, draftKey) : allAttachments,
-    [allAttachments, draftKey],
+      draftKey
+        ? attachmentsForDraft(allAttachments, draftKey, movedDraftKeys)
+        : allAttachments,
+    [allAttachments, draftKey, movedDraftKeys],
   );
   const selectedModel = useSelector(selectSelectedModel);
   const sttAvailable = useSelector(selectSttAvailable);
@@ -491,9 +513,9 @@ export default function MessageInput({
   // saved, so that chat's files are never stored under this one.
   const [draftRestored, setDraftRestored] = useState(!draftKey);
   const savedDraftKeyRef = useRef(draftKey);
-  // The new-chat key whose draft just moved to the server-assigned id: its
-  // files still carry it until they are given the new key.
-  const movedDraftKeyRef = useRef<string | undefined>(undefined);
+  // The draft a send was armed in: a send armed in one draft never posts
+  // into another one opened in its place.
+  const armedDraftKeyRef = useRef(draftKey);
   useEffect(() => {
     if (!draftKey || draftRestored) return;
     pruneComposerDrafts();
@@ -509,10 +531,9 @@ export default function MessageInput({
     const previousKey = savedDraftKeyRef.current;
     savedDraftKeyRef.current = draftKey;
     if (previousKey && previousKey !== draftKey) {
-      if (!canMoveComposerDraft(previousKey, draftKey)) {
+      if (movedDraftKeys[previousKey] !== draftKey) {
         // Another chat or another reader in the same composer: it shows
         // that key's draft, and the last one stays where it was saved.
-        movedDraftKeyRef.current = undefined;
         const draft = loadComposerDraft(draftKey);
         setValue(draft?.text ?? '');
         dispatch(
@@ -524,7 +545,6 @@ export default function MessageInput({
       }
       // A new chat keeps its composer when the server assigns its id, so
       // the draft and its files move to the chat's own key.
-      movedDraftKeyRef.current = previousKey;
       removeComposerDraft(previousKey);
       allAttachments
         .filter((a) => a.draftKey === previousKey)
@@ -533,24 +553,27 @@ export default function MessageInput({
         );
     }
     saveComposerDraft(draftKey, value, attachments);
-  }, [draftKey, draftRestored, value, attachments, allAttachments, dispatch]);
+  }, [
+    draftKey,
+    draftRestored,
+    value,
+    attachments,
+    allAttachments,
+    movedDraftKeys,
+    dispatch,
+  ]);
   useEffect(() => {
     if (!draftKey) return;
     // A file attached in another chat that finishes uploading while this
     // one is open goes to that chat's draft.
-    allAttachments
-      .filter(
-        (a) =>
-          a.draftKey &&
-          a.draftKey !== draftKey &&
-          a.draftKey !== movedDraftKeyRef.current &&
-          a.status === 'completed',
-      )
-      .forEach((a) => {
-        addToComposerDraft(a.draftKey!, a);
-        dispatch(removeAttachment(a.id));
-      });
-  }, [allAttachments, draftKey, dispatch]);
+    allAttachments.forEach((a) => {
+      if (!a.draftKey || a.status !== 'completed') return;
+      const owner = movedDraftKeys[a.draftKey] ?? a.draftKey;
+      if (owner === draftKey) return;
+      addToComposerDraft(owner, a);
+      dispatch(removeAttachment(a.id));
+    });
+  }, [allAttachments, draftKey, movedDraftKeys, dispatch]);
   const store = useStore<RootState>();
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -855,7 +878,8 @@ export default function MessageInput({
       if (!incomingFiles || incomingFiles.length === 0) return;
       // The chat the files are attached to keeps them, even if the user
       // switches chats before they finish uploading.
-      const owner = draftKey ? { draftKey } : {};
+      const ownerKey = draftKey;
+      const owner = ownerKey ? { draftKey: ownerKey } : {};
 
       // The size limit applies the same way to picked, dropped and pasted
       // files, and a refused file shows as a failed chip that says why.
@@ -884,6 +908,11 @@ export default function MessageInput({
       // failed chip so the user sees why instead of a silent drop.
       const { supported, unsupported } =
         await partitionAttachmentFiles(withinLimit);
+      // A new chat that got its id while the files were checked: they
+      // belong to that id now.
+      const checkedOwner = ownerKey
+        ? { draftKey: movedDraftKeysRef.current[ownerKey] ?? ownerKey }
+        : {};
       unsupported.forEach((file) => {
         dispatch(
           addAttachment({
@@ -892,7 +921,7 @@ export default function MessageInput({
             progress: 0,
             status: 'failed' as const,
             taskId: '',
-            ...owner,
+            ...checkedOwner,
             errorMessage: t('conversation.attachments.unsupportedType', {
               extension: getFileExtension(file.name) || '?',
             }),
@@ -917,7 +946,7 @@ export default function MessageInput({
             progress: 0,
             status: 'uploading' as const,
             taskId: '',
-            ...owner,
+            ...checkedOwner,
           }),
         );
 
@@ -1686,7 +1715,15 @@ export default function MessageInput({
     cancel: cancelArmedSend,
   } = useArmedSend({
     attachments,
-    onFlush: submitNow,
+    onFlush: () => {
+      const armedIn = armedDraftKeyRef.current;
+      const armedFor =
+        armedIn && (movedDraftKeysRef.current[armedIn] ?? armedIn);
+      // The draft changed under the armed send (another chat or reader in
+      // the same composer): its text stays in its own draft, unsent.
+      if (armedFor !== draftKey) return;
+      submitNow();
+    },
     // A queued send that settles while another answer streams would be
     // refused by the consumer after the composer was already cleared; hold
     // it until the composer can take a submit again.
@@ -1699,6 +1736,7 @@ export default function MessageInput({
   useEffect(() => {
     if (queuedQuestion == null || queuedQuestion === '') return;
     setValue(queuedQuestion);
+    armedDraftKeyRef.current = draftKey;
     armSend();
     onQueuedQuestionConsumed?.();
   }, [queuedQuestion]);
@@ -1710,6 +1748,7 @@ export default function MessageInput({
     // attachment resolves, then flush automatically. Failed ones don't hold
     // it; submitNow drops them.
     if (sendReadiness.state !== 'ready') {
+      armedDraftKeyRef.current = draftKey;
       armSend();
       return;
     }
@@ -1732,8 +1771,10 @@ export default function MessageInput({
     if (accepted) completed.forEach((a) => dispatch(removeAttachment(a.id)));
   };
 
+  // Indices in the whole store, which the reorder applies to: another
+  // chat's upload can sit between this chat's files.
   const findIndexById = (id: string) =>
-    attachments.findIndex((a) => a.id === id);
+    allAttachments.findIndex((a) => a.id === id);
 
   const handleDragStart = (e: React.DragEvent, id: string) => {
     setDraggingId(id);
