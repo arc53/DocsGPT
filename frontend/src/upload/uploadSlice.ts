@@ -89,14 +89,10 @@ export interface UploadTask {
    */
   stage?: 'parsing' | 'embedding';
   /**
-   * Flipped when ``source.ingest.completed`` carries
-   * ``payload.limited === true`` (the worker hit a token cap during
-   * ingest). The slice routes such events to a failed status and
-   * sets this flag so ``UploadToast`` can surface a translated
-   * token-limit message instead of a generic error. Forward-looking:
-   * no worker code path sets ``limited: true`` today.
+   * Files and folders a connector ingest could not download and left out,
+   * from a ``partial`` ``source.ingest.completed``; unset when none were.
    */
-  tokenLimitReached?: boolean;
+  itemsNotDownloaded?: number;
 }
 
 /** ``attachment.*`` events held for a row that has not learned its id yet. */
@@ -198,6 +194,11 @@ const CAPPED_INGEST_MESSAGES: Record<string, string> = {
   too_many_tokens: 'modals.uploadDoc.progress.tooManyTokens',
 };
 
+/** Failures worded by their ``reason`` alone: the connected account was rejected. */
+const REASON_INGEST_MESSAGES: Record<string, string> = {
+  reconnect: 'settings.connectors.detail.expired',
+};
+
 /**
  * The message a ``source.ingest.failed`` event shows on its upload row.
  *
@@ -205,8 +206,9 @@ const CAPPED_INGEST_MESSAGES: Record<string, string> = {
  *   payload: The event's payload.
  *
  * Returns:
- *   The translated cap message for a source over a size cap, else the
- *   worker's ``error``, else a generic failure.
+ *   The translated cap message for a source over a size cap, the reconnect
+ *   message when the account was rejected, else the worker's ``error``,
+ *   else a generic failure.
  */
 export function ingestFailureMessage(payload: Record<string, unknown>): string {
   const key =
@@ -216,9 +218,31 @@ export function ingestFailureMessage(payload: Record<string, unknown>): string {
   if (key && typeof payload.limit === 'number') {
     return i18n.t(key, { limit: payload.limit.toLocaleString() });
   }
+  const reasonKey =
+    typeof payload.reason === 'string'
+      ? REASON_INGEST_MESSAGES[payload.reason]
+      : undefined;
+  if (reasonKey) return i18n.t(reasonKey);
   return typeof payload.error === 'string'
     ? payload.error
     : i18n.t('modals.uploadDoc.progress.ingestionFailed');
+}
+
+/**
+ * How many files (and, for a partial download, folders) a connector ingest
+ * or sync left out, from its ``source.ingest.completed`` payload: files that
+ * failed to download or to parse (``files_failed``), which the next sync
+ * retries. 0 when none were.
+ */
+export function itemsNotDownloaded(payload: Record<string, unknown>): number {
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+      ? value
+      : 0;
+  const files = count(payload.files_failed);
+  return payload.partial === true
+    ? files + count(payload.folders_failed)
+    : files;
 }
 
 /**
@@ -457,7 +481,8 @@ export const uploadSlice = createSlice({
             if (dup.status === 'completed' || dup.status === 'failed') {
               row.status = dup.status;
               row.errorMessage = dup.errorMessage;
-              row.tokenLimitReached = dup.tokenLimitReached;
+              // Its unreadable files too; undefined clears an older count.
+              row.itemsNotDownloaded = dup.itemsNotDownloaded;
               if (!sourceWasDismissed) row.dismissed = false;
             }
             state.tasks.splice(dupIndex, 1);
@@ -583,25 +608,14 @@ export const uploadSlice = createSlice({
           break;
         }
         case 'source.ingest.completed':
-          if (payload.limited === true) {
-            // Token-cap reached during ingest — surface as a failure
-            // so the toast shows the translated limit message rather
-            // than a misleading success state.
-            task.status = 'failed';
-            task.progress = 100;
-            task.tokenLimitReached = true;
-            task.errorMessage = undefined;
-            // Only un-dismiss on the initial terminal transition;
-            // duplicate envelopes (StrictMode remount, reconnect
-            // overlap) must not re-pop a user-dismissed toast.
-            if (!wasTerminal && !sourceWasDismissed) task.dismissed = false;
-          } else {
-            task.status = 'completed';
-            task.progress = 100;
-            task.errorMessage = undefined;
-            task.tokenLimitReached = false;
-            if (!wasTerminal && !sourceWasDismissed) task.dismissed = false;
-          }
+          task.status = 'completed';
+          task.progress = 100;
+          task.errorMessage = undefined;
+          task.itemsNotDownloaded = itemsNotDownloaded(payload) || undefined;
+          // Only un-dismiss on the initial terminal transition; duplicate
+          // envelopes (StrictMode remount, reconnect overlap) must not
+          // re-pop a user-dismissed toast.
+          if (!wasTerminal && !sourceWasDismissed) task.dismissed = false;
           break;
         case 'source.ingest.failed':
           task.status = 'failed';

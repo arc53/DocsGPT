@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from unittest.mock import Mock, call, patch
 
 import pytest
+from docsgpt.agents.agentic_agent import AgenticAgent
 from docsgpt.agents.classic_agent import ClassicAgent
 from docsgpt.llm.anthropic import AnthropicLLM
 from docsgpt.llm.docsgpt_provider import DocsGPTAPILLM
@@ -233,6 +234,84 @@ class TestBaseAgentBuildMessages:
         assert "firing now" in system
         # The task itself is left as the user's message, untouched.
         assert messages[-1]["content"] == "Remind me: call Anil at 5pm"
+
+    @pytest.mark.parametrize("agent_class", [ClassicAgent, AgenticAgent])
+    def test_a_scheduled_run_with_tools_reports_a_task_it_cannot_do_with_a_call(
+        self, agent_class, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        # Without a report the worker can't tell "no tool for this" from a
+        # result, so a schedule that can never work runs forever as a success.
+        # An agent with no tools of its own gets the call too.
+        agent_base_params["endpoint"] = "schedule"
+        agent = agent_class(**agent_base_params)
+        tools_dict = {}
+
+        agent._prepare_tools(tools_dict)
+        system = agent._build_messages("System prompt", "open the site and email me")[0]["content"]
+
+        assert "report_cannot_complete" in tools_dict
+        assert [t["function"]["name"] for t in agent.tools] == ["report_cannot_complete"]
+        assert "call report_cannot_complete" in system
+        assert "CANNOT_COMPLETE:" not in system
+
+    def test_a_model_without_tool_calling_opens_its_answer_with_the_marker(
+        self, agent_base_params, mock_llm, mock_llm_creator, mock_llm_handler_creator
+    ):
+        agent_base_params["endpoint"] = "schedule"
+        agent = ClassicAgent(**agent_base_params)
+        agent.llm._supports_tools = False
+        tools_dict = {}
+
+        agent._prepare_tools(tools_dict)
+        system = agent._build_messages("System prompt", "open the site")[0]["content"]
+
+        assert tools_dict == {}
+        assert "begin your answer with CANNOT_COMPLETE:" in system
+
+    def test_a_json_answer_with_no_other_tools_gets_neither(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        # Some providers refuse tools beside a response schema, and a JSON
+        # answer can't open with a marker.
+        agent_base_params["endpoint"] = "schedule"
+        agent_base_params["json_schema"] = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+        agent = ClassicAgent(**agent_base_params)
+        tools_dict = {}
+
+        agent._prepare_tools(tools_dict)
+        system = agent._build_messages("System prompt", "check the site")[0]["content"]
+
+        assert tools_dict == {}
+        assert "report_cannot_complete" not in system
+        assert "CANNOT_COMPLETE:" not in system
+        assert "This turn is a scheduled run" in system
+
+    def test_a_json_answer_beside_other_tools_gets_the_call(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        agent_base_params["endpoint"] = "schedule"
+        agent_base_params["json_schema"] = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+        agent = ClassicAgent(**agent_base_params)
+        tools_dict = {
+            "1": {
+                "name": "custom_tool",
+                "actions": [{"name": "fetch", "description": "Fetch", "active": True, "parameters": {"properties": {}}}],
+            }
+        }
+
+        agent._prepare_tools(tools_dict)
+
+        assert "report_cannot_complete" in tools_dict
+
+    def test_only_a_scheduled_run_gets_the_call(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        for endpoint in ("stream", "webhook", "headless", "continuation"):
+            agent_base_params["endpoint"] = endpoint
+            agent = ClassicAgent(**agent_base_params)
+            tools_dict = {}
+            agent._prepare_tools(tools_dict)
+            assert tools_dict == {}
 
     def test_scheduled_run_note_needs_no_system_prompt(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
@@ -1222,6 +1301,44 @@ class TestLLMGenAdvanced:
         assert mock_llm.gen_stream.call_args[1]["previous_response_id"] == "resp_1"
         assert mock_llm._chain_system_hash == "sys-h"
         assert mock_llm._chain_tools_hash == "tools-h"
+
+    @pytest.mark.parametrize(
+        ("state", "known", "call_ids"),
+        [
+            # A finished answer waits on no call: known, and empty.
+            ({"call_ids": []}, True, set()),
+            ({"call_ids": ["call_a"]}, True, {"call_a"}),
+            # Rows from before ``call_ids`` was stored: left unknown.
+            ({}, False, {"untouched"}),
+        ],
+    )
+    def test_llm_gen_seeds_the_call_ids_the_chained_response_waits_on(
+        self,
+        agent_base_params,
+        mock_llm,
+        mock_llm_creator,
+        mock_llm_handler_creator,
+        monkeypatch,
+        state,
+        known,
+        call_ids,
+    ):
+        from docsgpt.agents import base as base_mod
+
+        monkeypatch.setattr(base_mod.settings, "OPENAI_RESPONSES_STORE", True)
+        mock_llm._uses_responses_api = Mock(return_value=True)
+        mock_llm._chain_system_hash = None
+        mock_llm._chain_tools_hash = None
+        mock_llm._chain_call_ids_known = False
+        mock_llm._last_response_call_ids = {"untouched"}
+        agent = ClassicAgent(**agent_base_params)
+        monkeypatch.setattr(agent, "_previous_response_choice", lambda: ("resp_1", None))
+        monkeypatch.setattr(agent, "_previous_responses_state", lambda: state)
+
+        agent._llm_gen([{"role": "user", "content": "test"}])
+
+        assert mock_llm._chain_call_ids_known is known
+        assert mock_llm._last_response_call_ids == call_ids
 
 
     def test_llm_gen_with_attachments(

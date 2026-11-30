@@ -25,11 +25,14 @@ from docsgpt.agents.tool_pins import (
     resolve_arguments,
     sent_arguments,
 )
+from docsgpt.agents.questions import QuestionsInvalid, normalize_questions
+from docsgpt.agents.tools import ask_user
+from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.agents.tools.tool_manager import ToolManager
 from docsgpt.guardrails.types import Stage as GuardrailStage, resolve_tool_result
 from docsgpt.monitors import secret_refs
-from docsgpt.security.encryption import decrypt_credentials
+from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.tool_call_attempts import (
@@ -38,6 +41,7 @@ from docsgpt.storage.db.repositories.tool_call_attempts import (
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +53,21 @@ _RESULT_WITHHELD = "[Output withheld: the time limit stopped its guardrail check
 #: tool owner's id. The plaintext ``value`` of those entries is kept empty.
 API_TOOL_SECRETS_KEY = "encrypted_action_secrets"
 API_TOOL_SECRET_SECTIONS = ("headers", "query_params")
+# ``error_type`` of a call refused because it would use a team's connection
+# outside the team (an API key, widget, webhook or public link caller, or
+# someone the tool reached through another team), and of one whose team
+# connection is paused.
+TEAM_CONNECTION_OUTSIDE = "team_connection_outside"
+CONNECTION_PAUSED = "connection_paused"
+
+
+def _connection_backed(tool_data: Dict) -> bool:
+    """Whether a tool runs on a connection: it names one, or it runs on each caller's own (member mode)."""
+    if tool_data.get("client_side"):
+        return False
+    return bool(tool_data.get("connection_id")) or tool_data.get("credential_mode") == "member"
+
+
 # Tools that label their hits ``[n]`` from the answer's citation registry.
 CITING_TOOLS = frozenset({"internal_search", "graph_search"})
 # The actions whose result is made of hits the agent's ``retrieval_screen``
@@ -78,7 +97,7 @@ def api_tool_action_with_secrets(tool_data: Dict, action_name: str, fallback_own
     owner = tool_data.get("user_id") or fallback_owner
     if not blob or not owner:
         return action
-    secrets = decrypt_credentials(blob, owner).get(action_name) or {}
+    secrets = decrypt_tool_credentials(blob, owner).get(action_name) or {}
     for section in API_TOOL_SECRET_SECTIONS:
         block = action.get(section)
         props = block.get("properties") if isinstance(block, dict) else None
@@ -114,6 +133,7 @@ _TOOL_SPAN_STATUS = {
     "skipped": tracing.STATUS_SKIPPED,
     "awaiting_approval": tracing.STATUS_PENDING,
     "requires_client_execution": tracing.STATUS_PENDING,
+    "awaiting_answer": tracing.STATUS_PENDING,
 }
 
 
@@ -738,6 +758,11 @@ class ToolExecutor:
         # The workflow row a node's tools belong to: its sponsors are checked
         # live, and a dropped tool is logged with why it doesn't run.
         self.tool_holder: Optional[Dict] = None
+        # The team workspace an agentless chat runs in (a chat uses only its own workspace's items), set by
+        # the chat after constructing the executor; None is Personal. It picks
+        # the chat's stored tools: the team's own in a team, never a team's in
+        # Personal. Agent-bound runs ignore it (the agent's tools apply).
+        self.workspace_team_id: Optional[str] = None
         self.conversation_id: Optional[str] = None
         # Set by the workflow engine for agent nodes so run-scoped tools
         # (artifact_generator / code_executor) address artifacts by the
@@ -765,6 +790,12 @@ class ToolExecutor:
         # ("Could not be searched"); the tool-result stage skips its item-level
         # controls for those tools, so nothing else would score them.
         self.source_name_screen: Optional[Callable[[Dict[str, str]], Dict[str, str]]] = None
+        # The agent's output screen for question cards (``BaseAgent._screen_questions``):
+        # ``(message, questions)`` in, ``(message, questions, block event)`` out.
+        self.question_screen: Optional[Callable[..., Tuple[Optional[str], List[Dict], Optional[Dict]]]] = None
+        # The event that ends the turn when that screen blocked the cards; the
+        # LLM handler takes it and emits it instead of the pause.
+        self.questions_blocked: Optional[Dict] = None
         # Images the last tool call returned for the model to see (references,
         # see ``docsgpt.llm.tool_images``). The LLM handler moves them onto
         # that call's tool message; ``images_shown`` counts them per turn.
@@ -789,11 +820,16 @@ class ToolExecutor:
         self._tool_to_name: Dict[Tuple[str, str], str] = {}
         # Filled by the LLMHandler.handle_tool_calls headless loop.
         self.headless_denials: List[Dict] = []
+        # The reason a scheduled run's ``report_cannot_complete`` call gave, if it made one.
+        self.cannot_complete: Optional[str] = None
         # Per-turn connection resolution for connection-backed tools, keyed
         # by tool row id, so check_pause and execute share one lookup.
         self._connections: Dict[str, Any] = {}
         # Tool parameters those connections set (Telegram's default chat).
         self._connection_params: Dict[str, Dict] = {}
+        # Whether the run's reader is in a team, by team id, for the team
+        # connections this turn's tools run on.
+        self._team_readers: Dict[str, bool] = {}
         # Calls the user approved on an approval card (set by the resume
         # path), and the call running now: ``monitor`` binds an approval only
         # when the call that creates it was really approved.
@@ -807,6 +843,19 @@ class ToolExecutor:
         # Secrets the owner chose to show the assistant (``{secret: reference}``),
         # looked up once per turn: a raw one in a call is taken as its reference.
         self._exposed_secrets: Optional[Dict[str, str]] = None
+        # Whether this turn may ask the model's clarifying questions
+        # (``ask_user``), pausing for the client to draw them as cards. Off
+        # for headless runs, workflow nodes, research steps and every client
+        # that doesn't draw forms.
+        self.offers_questions = False
+        # A question round was asked in this user message (survives a resume
+        # through the paused state): a second one is refused.
+        self.questions_asked = False
+        # Questions the model sent that could not be shown, this turn.
+        self._invalid_questions = 0
+        # Tool calls in the round being run (set by the LLM handler): ask_user
+        # is honoured only alone.
+        self.calls_this_round = 1
 
     def exposed_secrets(self) -> Dict[str, str]:
         """``{secret: reference}`` for the secrets this user chose to show the assistant (cached per turn)."""
@@ -840,9 +889,77 @@ class ToolExecutor:
             tools = self._get_tools_by_agent_id(self.agent_id)
         else:
             tools = self._get_user_tools(self.user or "local")
+        tools = {key: tool for key, tool in tools.items() if not self._held_in_team(tool)}
         if self.client_tools:
             self.merge_client_tools(tools, self.client_tools)
         return tools
+
+    def _held_in_team(self, tool: Any) -> bool:
+        """Whether a tool on a team's connection is left out because this caller is outside the team.
+
+        Logged, like any team item a run's reader can't use; nothing is
+        deleted, and the call-time checks refuse it again should it come
+        back (a paused turn's saved tools).
+        """
+        if not isinstance(tool, dict) or not tool.get("connection_id") or not is_principal_id(tool.get("user_id")):
+            return False
+        if not self._team_connection_refused(self._resolve_connection(tool)):
+            return False
+        logger.info(
+            "team_connection_tool_held_back",
+            extra={"tool_id": str(tool.get("id") or ""), "tool_owner": tool.get("user_id"),
+                   "invoker": self.user, "agent_id": self.agent_id},
+        )
+        return True
+
+    def _team_connection_refused(self, resolved) -> bool:
+        """Whether a call would run a team's connection for someone outside that team.
+
+        A tool on a team's own account (owner mode) runs only for the team's
+        members, in the app: never for an API-key, widget, webhook or public
+        link caller, nor for a reader who reached it through another team or
+        has left. The team itself (a scheduled run of its agent) reads as its
+        reader, whoever set the schedule. A member-mode tool runs on each
+        caller's own account, so it is never refused here.
+
+        Args:
+            resolved: What :func:`resolve_connection` picked, or None.
+
+        Returns:
+            True when the call must not run.
+        """
+        from docsgpt.connectors.resolve import MODE_MEMBER
+
+        row = resolved.row if resolved is not None else None
+        if row is None or resolved.mode == MODE_MEMBER or not is_principal_id(row.get("user_id")):
+            return False
+        if self.external_caller or self.public_link_caller:
+            return True
+        # Lazy: docsgpt.api's package import pulls in every route module.
+        from docsgpt.api.user.resource_access import current_run_reader
+
+        reader = current_run_reader()
+        if reader is None:
+            reader = self.user
+        if not reader:
+            return True
+        team_owner = row.get("user_id")
+        if reader == team_owner:
+            return False
+        team_id = team_of_principal(team_owner)
+        key = f"{team_id}:{reader}"
+        if key not in self._team_readers:
+            from docsgpt.workspaces.roles import team_role_for
+
+            try:
+                with db_readonly() as conn:
+                    self._team_readers[key] = team_role_for(conn, reader, team_id) is not None
+            except Exception as exc:
+                if is_budget_exhausted(exc):
+                    raise
+                logger.exception("team membership lookup failed for a team connection")
+                self._team_readers[key] = False
+        return not self._team_readers[key]
 
     def get_enabled_tool_names(self) -> set:
         """Return the set of tool names enabled for this context.
@@ -908,10 +1025,38 @@ class ToolExecutor:
         )
 
     def _get_user_tools(self, user: str = "local") -> Dict[str, Dict]:
-        """Resolve an agentless chat's toolset: explicit user tools plus defaults."""
+        """Resolve an agentless chat's toolset: the workspace's stored tools plus defaults.
+
+        In Personal (``workspace_team_id`` None): the user's own switched-on
+        tools and the shared ones they switched into their chats, never a
+        team's. In a team: only that team's tools, and another team's shared
+        with it, that the user switched on for their chats
+        (``user_tool_preferences``; a team tool's ``status`` is nobody's
+        switch) and may still use, membership and the share checked again on
+        every call; none of the user's personal tools.
+        """
         with db_readonly() as conn:
-            user_tools = UserToolsRepository(conn).list_active_for_user(user)
-            user_tools.extend(self._shared_in_chat_tools(conn, user))
+            switched_on = self._shared_in_chat_tools(conn, user)
+            if self.workspace_team_id:
+                # Lazy: docsgpt.api's package import pulls in every route module.
+                from docsgpt.api.user.resource_access import team_item_reach
+
+                team_id = canonical_team_id(self.workspace_team_id)
+                team_owner = principal_id(team_id) if team_id else None
+                # The team's own tools, and another team's shared with it while the share is live.
+                user_tools = [
+                    t for t in switched_on
+                    if team_owner and (
+                        t.get("user_id") == team_owner
+                        or (is_principal_id(t.get("user_id"))
+                            and team_item_reach(conn, team_owner, "tool", str(t.get("id"))) is not None)
+                    )
+                ]
+            else:
+                user_tools = UserToolsRepository(conn).list_active_for_user(user)
+                user_tools.extend(switched_on)
+                # A team's tool is never in a Personal chat (also when ``user`` is a principal).
+                user_tools = [t for t in user_tools if not is_principal_id(t.get("user_id"))]
             user_doc = UsersRepository(conn).get(user) if self.agent_id is None else None
         # Headless agentless runs (e.g. scheduled fire) drop chat-only
         # tools (``scheduler``) from explicit user_tools too.
@@ -1162,7 +1307,7 @@ class ToolExecutor:
 
     def _connection_names(self, tool_data: Dict) -> Optional[Tuple[str, str]]:
         """``(service, account)`` a connection tool runs with, e.g. ``("Telegram", "Alerts bot")``."""
-        if not tool_data.get("connection_id") or tool_data.get("client_side"):
+        if not _connection_backed(tool_data):
             return None
         resolved = self._resolve_connection(tool_data)
         if resolved is None or resolved.row is None:
@@ -1243,7 +1388,7 @@ class ToolExecutor:
 
     def _resolve_connection(self, tool_data: Dict):
         """The connection a connection-backed tool runs with this turn, or None."""
-        if not tool_data.get("connection_id") or tool_data.get("client_side"):
+        if not _connection_backed(tool_data):
             return None
         key = str(tool_data.get("id") or tool_data.get("connection_id"))
         if key not in self._connections:
@@ -1265,7 +1410,7 @@ class ToolExecutor:
         connection (and so their own chat) applies. Only connectors with
         such fields are looked up.
         """
-        if not tool_data.get("connection_id") or tool_data.get("client_side"):
+        if not _connection_backed(tool_data):
             return {}
         from docsgpt.connectors import catalog
 
@@ -1320,18 +1465,21 @@ class ToolExecutor:
         """How the chat names a connection's owner ("Ask lena@… to reconnect it").
 
         The email on record, which is what sharing already shows members;
+        a team's principal is named by its team ("Team Ops"), never by its id.
         None without one, and the card uses generic owner copy.
 
         Args:
             user_id: The connection owner's auth ``sub``.
 
         Returns:
-            The owner's email, or None.
+            The owner's email or team label, or None.
         """
         if not user_id:
             return None
         try:
             with db_readonly() as conn:
+                if is_principal_id(user_id):
+                    return UsersRepository(conn).principal_labels([user_id]).get(user_id)
                 return UsersRepository(conn).emails_for([user_id]).get(user_id)
         except Exception as exc:
             if is_budget_exhausted(exc):
@@ -1357,6 +1505,9 @@ class ToolExecutor:
 
         tool_data = tools_dict[tool_id]
         arguments = call_args if isinstance(call_args, dict) else {}
+
+        if self._is_ask_user(tool_data):
+            return self._ask_user_pause(call, call_id, llm_name, tool_id, tool_data, action_name, arguments)
 
         # Client-side tools
         if tool_data.get("client_side"):
@@ -1386,10 +1537,29 @@ class ToolExecutor:
                 "thought_signature": getattr(call, "thought_signature", None),
             }
 
+        # A tool on a team's own account never runs outside the team, and
+        # not while that account is paused; nobody in this chat can change
+        # either, so the call is refused rather than paused on a card.
+        resolved = self._resolve_connection(tool_data)
+        refusal = self._team_connection_denial(resolved)
+        if refusal is not None:
+            error_type, reason = refusal
+            return {
+                "call_id": call_id,
+                "name": llm_name,
+                "tool_name": tool_data.get("name", "unknown"),
+                "tool_id": tool_id,
+                "action_name": action_name,
+                "llm_name": llm_name,
+                "arguments": arguments,
+                "pause_type": "headless_denied",
+                "deny_reason": reason,
+                "error_type": error_type,
+                "thought_signature": getattr(call, "thought_signature", None),
+            }
         # A tool whose connection needs signing in pauses on a Connect card
         # (the approval card's connection variant) instead of failing; the
         # user connects, then continues, and the pending call resumes.
-        resolved = self._resolve_connection(tool_data)
         if resolved is not None and not resolved.available:
             if self.headless or self.external_caller:
                 return {
@@ -1617,6 +1787,187 @@ class ToolExecutor:
 
         return None
 
+    @staticmethod
+    def _is_ask_user(tool_data: Dict) -> bool:
+        """Whether ``tool_data`` is the server-attached ``ask_user`` tool (a client tool of that name is not)."""
+        return tool_data.get("name") == ask_user.ASK_USER and not tool_data.get("client_side")
+
+    def _ask_user_check(self, arguments: Dict) -> Tuple[Optional[str], Optional[str], Optional[str], List[Dict]]:
+        """Whether an ``ask_user`` call may ask, and its questions normalized.
+
+        Questions that can't be shown count towards the one corrected try the
+        model gets.
+
+        Args:
+            arguments: The call's arguments.
+
+        Returns:
+            ``(model text, reason, message, questions)``: the first two are set
+            when the call is refused (what the model is told, and the short
+            reason kept on the message); otherwise the normalized questions.
+        """
+        if self.offers_questions is not True:
+            return ask_user.UNAVAILABLE_TEXT, "questions can't be shown here", None, []
+        if self.questions_asked is True:
+            return ask_user.ONE_ROUND_TEXT, "already asked in this turn", None, []
+        if isinstance(self.calls_this_round, int) and self.calls_this_round > 1:
+            return ask_user.NOT_ALONE_TEXT, "called beside other tools", None, []
+        try:
+            message, questions = normalize_questions(arguments)
+        except QuestionsInvalid as exc:
+            last_try = self._invalid_questions >= 1
+            self._invalid_questions += 1
+            if last_try:
+                # No third try: the model answers without asking.
+                self.questions_asked = True
+            return ask_user.invalid_text(exc.problems, last_try), "the questions were invalid", None, []
+        return None, None, message, questions
+
+    def _ask_user_pause(
+        self,
+        call: Any,
+        call_id: str,
+        llm_name: str,
+        tool_id: str,
+        tool_data: Dict,
+        action_name: str,
+        arguments: Dict,
+    ) -> Optional[Dict]:
+        """What ``check_pause`` returns for an ``ask_user`` call.
+
+        A call that may not ask is refused (the ``headless_denied`` shape the
+        LLM handler answers with ``model_text``); otherwise the turn pauses on
+        ``awaiting_answer``, carrying the normalized questions as its
+        arguments.
+
+        Args:
+            call: The model's tool call.
+            call_id: Its id.
+            llm_name: The name the model called it by.
+            tool_id: The tool's key in the turn's tools.
+            tool_data: The tool.
+            action_name: The action's name.
+            arguments: The call's arguments.
+
+        Returns:
+            The pause or the refusal.
+        """
+        base = {
+            "call_id": call_id,
+            "name": llm_name,
+            "tool_name": tool_data.get("name", ask_user.ASK_USER),
+            "tool_id": tool_id,
+            "action_name": action_name,
+            "llm_name": llm_name,
+            "arguments": arguments,
+            "thought_signature": getattr(call, "thought_signature", None),
+        }
+        model_text, reason, message, questions = self._ask_user_check(arguments)
+        if model_text is not None:
+            # A refused round shows nothing, so none of the model's text goes
+            # to the client, the journal or the kept record; the model's own
+            # call reaches it from the call itself.
+            return {
+                **base,
+                "arguments": {},
+                "pause_type": "headless_denied",
+                "deny_reason": f"Questions not asked: {reason}.",
+                "model_text": model_text,
+                "error_type": "questions_not_asked",
+            }
+        self.questions_asked = True
+        screened = self._screened_questions(message, questions)
+        if screened is None:
+            return {**base, "arguments": {}, "pause_type": ask_user.QUESTIONS_BLOCKED}
+        message, questions = screened
+        # The model's own wording must not reach the client or the paused
+        # state: the arguments are the screened cards, so whatever the cards
+        # leave out (a fourth question, an extra key, text past a cap) and the
+        # screen therefore never saw stays out too. They are held once, as the
+        # arguments; clients get them beside the call too
+        # (``ask_user.question_payload`` / ``client_pending_call``).
+        return {
+            **base,
+            "arguments": {"message": message, "questions": questions},
+            "pause_type": ask_user.AWAITING_ANSWER,
+        }
+
+    def _screened_questions(
+        self, message: Optional[str], questions: List[Dict]
+    ) -> Optional[Tuple[Optional[str], List[Dict]]]:
+        """The normalized questions after the turn's output controls, or None when a control blocked them.
+
+        A block is left in :attr:`questions_blocked`, which ends the turn as a
+        blocked answer does.
+
+        Args:
+            message: The cards' lead-in line.
+            questions: The normalized questions.
+
+        Returns:
+            ``(message, questions)`` as they may be shown, or None.
+        """
+        if self.question_screen is None:
+            return message, questions
+        screened_message, screened, block = self.question_screen(message, questions)
+        if block is not None:
+            self.questions_blocked = block
+            return None
+        return screened_message, screened
+
+    def _ask_user_unavailable(self, call_id: str, llm_name: str):
+        """Refuse an ``ask_user`` call that reached execution: questions are only ever asked by pausing.
+
+        ``check_pause`` pauses or refuses every ``ask_user`` call, so this runs
+        only for a caller that skipped it. Nothing of the call is kept.
+
+        Args:
+            call_id: The call's id.
+            llm_name: The name the model called it by.
+
+        Yields:
+            The call's ``tool_call`` event.
+
+        Returns:
+            ``(tool result, call id)``.
+        """
+        record: Dict[str, Any] = {
+            "tool_name": ask_user.ASK_USER,
+            "call_id": call_id,
+            "action_name": llm_name,
+            "arguments": {},
+            "result": ask_user.UNAVAILABLE_TEXT,
+            "error": "Questions not asked: questions can't be shown here.",
+            "error_type": "questions_not_asked",
+            "status": "error",
+        }
+        yield {"type": "tool_call", "data": dict(record)}
+        self.tool_calls.append(record)
+        return record["result"], call_id
+
+    def _team_connection_denial(self, resolved) -> Optional[Tuple[str, str]]:
+        """``(error_type, reason)`` when a team connection keeps this call from running, else None.
+
+        Args:
+            resolved: What :func:`resolve_connection` picked, or None.
+
+        Returns:
+            :data:`TEAM_CONNECTION_OUTSIDE` for a caller outside the team,
+            :data:`CONNECTION_PAUSED` while the account is paused, or None.
+        """
+        if resolved is None:
+            return None
+        service_name = resolved.connector_name or "this service"
+        if self._team_connection_refused(resolved):
+            return TEAM_CONNECTION_OUTSIDE, (
+                f"This tool uses a team's {service_name} account, which only that team's members can use in the app."
+            )
+        if resolved.paused_for is not None:
+            return CONNECTION_PAUSED, (
+                f"The team's {service_name} account is paused. A team Admin can reconnect it in Connectors."
+            )
+        return None
+
     def _on_owner_credentials(self, tool_data: Dict, resolved, action_name: Optional[str] = None) -> bool:
         """Whether a call would act with credentials the caller doesn't hold.
 
@@ -1797,7 +2148,20 @@ class ToolExecutor:
             raise
         data = self.tool_calls[-1] if len(self.tool_calls) > recorded else {}
         finish_tool_span(span, data)
+        self._note_cannot_complete(data)
         return outcome
+
+    def _note_cannot_complete(self, data: Dict) -> None:
+        """Keep the reason of the first ``report_cannot_complete`` call that ran."""
+        if data.get("tool_name") != REPORT_CANNOT_COMPLETE or data.get("status") == "error":
+            return
+        # Read with a default: some callers build an executor without ``__init__``.
+        if getattr(self, "cannot_complete", None):
+            return
+        arguments = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+        reason = " ".join(str(arguments.get("reason") or "").split())
+        if reason:
+            self.cannot_complete = reason[:500]
 
     def _execute(self, tools_dict: Dict, call, llm_class_name: str):
         parser = ToolActionParser(llm_class_name, name_mapping=self._name_to_tool)
@@ -1967,6 +2331,8 @@ class ToolExecutor:
             "arguments": call_args,
         }
         tool_data = tools_dict[tool_id]
+        if self._is_ask_user(tool_data):
+            return (yield from self._ask_user_unavailable(call_id, llm_name))
         if self._app_only(tool_data, action_name):
             refused = f"'{llm_name}' is called only by its app's view in the chat, not by the model. Nothing ran."
             tool_call_data["result"] = refused
@@ -2456,13 +2822,25 @@ class ToolExecutor:
             # agentless path where the tool row carries no user_id.
             tool_owner = tool_data.get("user_id") or self.user
             resolved = self._resolve_connection(tool_data)
+            member = tool_data.get("credential_mode") == "member"
+            if resolved is None and member:
+                # A tool on each caller's own account whose account could not
+                # be looked up never falls back to its owner's (a team's).
+                from docsgpt.connectors.service import ConnectionUnavailable
+
+                raise ConnectionUnavailable(f"{tool_data.get('name') or 'This service'} needs to be connected")
             if tool_data["name"] == "mcp_tool":
                 # MCP OAuth tokens are read as the account the call runs on:
                 # the resolved connection's owner (a member's own in member
-                # mode), else the tool owner, so a shared server without a
-                # connection runs on the owner's sign-in like every other
-                # credential.
-                load_user = ((resolved.row or {}).get("user_id") if resolved else None) or tool_owner
+                # mode, else nobody: never the tool owner), else the tool
+                # owner, so a shared server without a connection runs on the
+                # owner's sign-in like every other credential.
+                from docsgpt.connectors.resolve import MODE_MEMBER
+
+                if resolved is not None and resolved.mode == MODE_MEMBER:
+                    load_user = (resolved.row or {}).get("user_id") or self.user
+                else:
+                    load_user = ((resolved.row or {}).get("user_id") if resolved else None) or tool_owner
             if resolved is not None:
                 self._apply_connection(tool_data, tool_id, tool_config, resolved)
             elif tool_config.get("encrypted_credentials") and tool_owner:
@@ -2480,7 +2858,7 @@ class ToolExecutor:
                             "agent_id": self.agent_id,
                         },
                     )
-                decrypted = decrypt_credentials(tool_config["encrypted_credentials"], tool_owner)
+                decrypted = decrypt_tool_credentials(tool_config["encrypted_credentials"], tool_owner)
                 tool_config.update(decrypted)
                 tool_config["auth_credentials"] = decrypted
                 tool_config.pop("encrypted_credentials", None)
@@ -2520,6 +2898,8 @@ class ToolExecutor:
                 # falls back to ``origin_conversation_id`` as the schedule's
                 # conversation home.
                 tool_config["agent_id"] = str(self.agent_id) if self.agent_id else None
+                # The chat's team: an agentless team chat makes no schedules.
+                tool_config["team_id"] = self.workspace_team_id
                 if self.external_caller:
                     # Its runs act as the owner for an API-key caller.
                     tool_config["created_via"] = "api"
@@ -2574,6 +2954,16 @@ class ToolExecutor:
             f"{resolved.connector_name or 'This service'} needs to be connected",
             connection_id=resolved.connection_id,
         )
+        denial = self._team_connection_denial(resolved)
+        if denial is not None:
+            logger.warning(
+                "team connection refused for tool %s: %s", tool_data.get("id") or tool_id, denial[0],
+            )
+            raise service.ConnectionUnavailable(
+                denial[1], connection_id=resolved.connection_id,
+                status=service.STATUS_PAUSED if denial[0] == CONNECTION_PAUSED else service.STATUS_RECONNECT,
+                paused_for=resolved.paused_for if denial[0] == CONNECTION_PAUSED else None,
+            )
         if not resolved.available or resolved.row is None:
             raise unavailable
         tool_name = tool_data.get("name")

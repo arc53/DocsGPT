@@ -240,6 +240,49 @@ class TestGetValidTokenInfo:
         assert results == ["new-at-1", "new-at-1"]
 
 
+def _share_point_auth(refresh_result):
+    """A real SharePointAuth whose MSAL app answers a refresh with ``refresh_result``."""
+    settings = MagicMock(
+        MICROSOFT_CLIENT_ID="ms-client-id", MICROSOFT_CLIENT_SECRET="secret",
+        MICROSOFT_TENANT_ID="common", MICROSOFT_AUTHORITY=None,
+    )
+    with patch("docsgpt.parser.connectors.share_point.auth.settings", settings), patch(
+        "docsgpt.parser.connectors.share_point.auth.ConfidentialClientApplication"
+    ) as msal:
+        msal.return_value.acquire_token_by_refresh_token.return_value = refresh_result
+        from docsgpt.parser.connectors.share_point.auth import SharePointAuth
+
+        return SharePointAuth()
+
+
+class TestSharePointStoredExpiryHeals:
+    """A connection saved with the id_token's ``exp`` as its expiry gets the access token's on its next refresh."""
+
+    @pytest.mark.parametrize("with_id_token", [True, False])
+    def test_rejected_token_refresh_rewrites_expiry(self, pg_conn, with_id_token):
+        now = int(time.time())
+        stale = {
+            "access_token": "old-at", "refresh_token": "rt-0", "token_uri": "https://issuer",
+            "expiry": now + 1800, "allows_shared_content": True,
+        }
+        cid = _connection(pg_conn, provider="share_point", secrets={"token_info": stale})
+        refresh = {
+            "token_type": "Bearer", "expires_in": 3600, "ext_expires_in": 3600,
+            "access_token": "new-at", "refresh_token": "rt-1",
+        }
+        if with_id_token:
+            refresh["id_token_claims"] = {"iss": "https://issuer", "exp": now + 600, "tid": "work-tenant"}
+
+        with _patch_service_db(pg_conn), _auth(_share_point_auth(refresh)):
+            info = service.get_valid_token_info(cid, rejected_access_token="old-at")
+
+        stored = service.read_secrets(_row(pg_conn, cid))["token_info"]
+        assert info["access_token"] == stored["access_token"] == "new-at"
+        assert now + 3600 <= stored["expiry"] <= int(time.time()) + 3600
+        assert stored["allows_shared_content"] is True
+        assert stored["token_uri"] == "https://issuer"
+
+
 class TestApiKeyConnections:
     def test_create_and_reuse(self, pg_conn):
         from docsgpt.connectors import catalog
@@ -450,7 +493,7 @@ class TestReencrypt:
 
 
 class TestReencryptSavedSecrets:
-    """Secrets saved on tools and custom models, outside connections (v1 blobs)."""
+    """Secrets saved on tools and custom models, outside connections."""
 
     def _tool(self, conn, config, user="alice") -> str:
         return str(conn.execute(
@@ -477,7 +520,7 @@ class TestReencryptSavedSecrets:
 
     def test_rewrites_tool_and_custom_model_secrets_so_the_previous_key_can_go(self, pg_conn, monkeypatch):
         from docsgpt.core.settings import settings
-        from docsgpt.security.encryption import decrypt_credentials, encrypt_credentials
+        from docsgpt.security.encryption import decrypt_tool_credentials, encrypt_credentials
 
         monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "old-key")
         tool = self._tool(pg_conn, {
@@ -496,12 +539,56 @@ class TestReencryptSavedSecrets:
         monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", None)
         config = self._config(pg_conn, tool)
         assert config["server_url"] == "https://mcp.example.com"
-        assert decrypt_credentials(config["encrypted_credentials"], "alice") == {"api_key": "t"}
-        assert decrypt_credentials(config["encrypted_action_secrets"], "alice") == {"get": {"headers": {"X": "s"}}}
+        assert config["encrypted_credentials"].startswith("v2:")
+        assert decrypt_tool_credentials(config["encrypted_credentials"], "alice") == {"api_key": "t"}
+        assert decrypt_tool_credentials(config["encrypted_action_secrets"], "alice") == {"get": {"headers": {"X": "s"}}}
         blob = pg_conn.execute(
             text("SELECT api_key_encrypted FROM user_custom_models WHERE id = CAST(:i AS uuid)"), {"i": model}
         ).scalar()
-        assert decrypt_credentials(blob, "alice") == {"api_key": "m"}
+        assert blob.startswith("v2:")
+        assert decrypt_tool_credentials(blob, "alice") == {"api_key": "m"}
+
+    def test_v2_rows_on_the_previous_key_rotate_and_survive_key_removal(self, pg_conn, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.security.encryption import (
+            decrypt_tool_credentials,
+            encrypt_tool_credentials,
+        )
+
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "old-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", None)
+        tool = self._tool(pg_conn, {
+            "server_url": "https://mcp.example.com",
+            "encrypted_credentials": encrypt_tool_credentials({"api_key": "t"}, "alice"),
+            "encrypted_action_secrets": encrypt_tool_credentials(
+                {"get": {"headers": {"X": "s"}}}, "alice"
+            ),
+        })
+        model = self._model(pg_conn, encrypt_tool_credentials({"api_key": "m"}, "alice"))
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "new-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", "old-key")
+
+        with _patch_service_db(pg_conn):
+            counts = service.reencrypt_saved_secrets()
+
+        assert counts == {"rewritten": 3, "current": 0, "failed": 0}
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", None)
+        config = self._config(pg_conn, tool)
+        assert config["encrypted_credentials"].startswith("v2:")
+        assert decrypt_tool_credentials(config["encrypted_credentials"], "alice") == {"api_key": "t"}
+        assert decrypt_tool_credentials(
+            config["encrypted_action_secrets"], "alice"
+        ) == {"get": {"headers": {"X": "s"}}}
+        blob = pg_conn.execute(
+            text("SELECT api_key_encrypted FROM user_custom_models WHERE id = CAST(:i AS uuid)"), {"i": model}
+        ).scalar()
+        assert decrypt_tool_credentials(blob, "alice") == {"api_key": "m"}
+
+        after_first = self._config(pg_conn, tool)
+        with _patch_service_db(pg_conn):
+            second = service.reencrypt_saved_secrets()
+        assert second == {"rewritten": 0, "current": 3, "failed": 0}
+        assert self._config(pg_conn, tool) == after_first
 
     def test_a_second_run_changes_nothing(self, pg_conn, monkeypatch):
         from docsgpt.core.settings import settings
@@ -610,6 +697,71 @@ class TestRevoke:
 
         with patch("requests.post", side_effect=requests.exceptions.Timeout()):
             assert not service.revoke_at_provider({"provider": "google_drive"}, {"token_info": {"access_token": "a"}})
+
+
+def _team_principal(conn) -> str:
+    """A team's principal, which owns the team's connections."""
+    import uuid
+
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+    from docsgpt.workspaces.principal import principal_id
+
+    return principal_id(TeamsRepository(conn).create("Ops", f"ops-{uuid.uuid4().hex[:6]}", "alice")["id"])
+
+
+class TestSharedGoogleGrant:
+    """Google revokes a person's whole grant to the app, so one of their connections never signs out another."""
+
+    _SECRETS = {"token_info": {"access_token": "at", "refresh_token": "rt"}}
+
+    def _pair(self, conn):
+        personal = _connection(conn, user="adam", account_label="adam@example.com", secrets=self._SECRETS)
+        team = _connection(conn, user=_team_principal(conn), connected_by="adam",
+                           account_label="adam@example.com", secrets=self._SECRETS)
+        return personal, team
+
+    def test_disconnecting_one_keeps_the_grant_the_other_holds(self, pg_conn):
+        personal, team = self._pair(pg_conn)
+        with patch("docsgpt.connectors.service.revoke_at_provider") as revoke:
+            service.disconnect(pg_conn, _row(pg_conn, team))
+        revoke.assert_not_called()
+        assert _row(pg_conn, team)["encrypted_credentials"] is None
+        assert _row(pg_conn, personal)["encrypted_credentials"] is not None
+
+    def test_removing_one_keeps_the_grant_the_other_holds(self, pg_conn):
+        personal, _team = self._pair(pg_conn)
+        with patch("docsgpt.connectors.service.revoke_at_provider") as revoke:
+            service.remove_connection(pg_conn, _row(pg_conn, personal))
+        revoke.assert_not_called()
+        assert _row(pg_conn, personal) is None
+
+    def test_the_last_connection_holding_it_revokes(self, pg_conn):
+        personal, team = self._pair(pg_conn)
+        with patch("docsgpt.connectors.service.revoke_at_provider") as revoke:
+            service.disconnect(pg_conn, _row(pg_conn, team))
+            revoke.assert_not_called()
+            service.disconnect(pg_conn, _row(pg_conn, personal))
+        revoke.assert_called_once()
+
+    def test_another_account_or_service_does_not_count(self, pg_conn):
+        team = _connection(pg_conn, user=_team_principal(pg_conn), connected_by="adam",
+                           account_label="adam@example.com", secrets=self._SECRETS)
+        _connection(pg_conn, user="adam", account_label="ana@example.com", secrets=self._SECRETS)
+        _connection(pg_conn, user="adam", provider="share_point", account_label="adam@example.com",
+                    secrets=self._SECRETS)
+        with patch("docsgpt.connectors.service.revoke_at_provider") as revoke:
+            service.disconnect(pg_conn, _row(pg_conn, team))
+        revoke.assert_called_once()
+
+    def test_another_admins_reconnect_keeps_the_grant_the_old_account_still_uses(self, pg_conn):
+        personal, team = self._pair(pg_conn)
+        with patch("docsgpt.connectors.service.revoke_at_provider") as revoke:
+            service._replace_account(
+                pg_conn, _row(pg_conn, team), "google_drive", {"access_token": "new"}, "ana@example.com", "ana",
+            )
+        revoke.assert_not_called()
+        assert _row(pg_conn, team)["account_label"] == "ana@example.com"
+        assert _row(pg_conn, personal)["encrypted_credentials"] is not None
 
 
 class TestMcpConnectionScope:

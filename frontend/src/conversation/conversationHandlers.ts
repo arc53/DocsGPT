@@ -1,11 +1,30 @@
 import i18n from 'i18next';
 
 import { baseURL } from '../api/client';
+import {
+  reportWorkspaceRefusal,
+  requestWorkspace,
+} from '../workspace/requestWorkspace';
 import conversationService from '../api/services/conversationService';
 import { Doc } from '../models/misc';
-import { Answer, FEEDBACK, RetrievalPayload } from './conversationModels';
-import { isQuotaError, quotaErrorMessage } from './quotaError';
+import {
+  Answer,
+  ClientCapability,
+  FEEDBACK,
+  RetrievalPayload,
+} from './conversationModels';
+import { noteQuotaError, noteTurnFinished } from '../payer/usageSlice';
+import {
+  agentLimitErrorMessage,
+  isAgentLimitError,
+  isQuotaError,
+  PAYER_STOP_CODES,
+  QUOTA_EXCEEDED,
+  quotaErrorMessage,
+  quotaErrorParams,
+} from './quotaError';
 import { ToolCallsType } from './types';
+import { CONNECTION_LOST } from './curatedError';
 
 /**
  * Mirrors the backend's ``_SEQUENCE_NO_RE`` (application/api/answer/
@@ -15,6 +34,22 @@ import { ToolCallsType } from './types';
  * happily coerce.
  */
 const _SEQUENCE_NO_RE = /^\d+$/;
+
+/** Chat refusals about the workspace, which the chat words and can fix. */
+const WORKSPACE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'workspace_mismatch',
+  'workspace_not_found',
+]);
+
+/**
+ * Tells the usage slice a turn ended, from its terminal stream frame: a stop
+ * for the person's allowance reads the quota at once, any other end after a
+ * pause (the turn's spend may have moved the meter).
+ */
+function _noteUsage(frame: { type?: unknown; code?: unknown }): void {
+  if (frame.type === 'error' && frame.code === QUOTA_EXCEEDED) noteQuotaError();
+  else if (frame.type === 'end' || frame.type === 'error') noteTurnFinished();
+}
 
 /**
  * Drain an SSE response body, forwarding each ``data:`` line to
@@ -46,6 +81,8 @@ async function _handlePreStreamHttpError(
   ).toLowerCase();
   if (contentType.includes('text/event-stream')) return false;
   let message: string | null = null;
+  let code: string | null = null;
+  let params: Record<string, unknown> | null = null;
   try {
     const text = await response.text();
     if (text) {
@@ -53,7 +90,35 @@ async function _handlePreStreamHttpError(
         const parsed = JSON.parse(text);
         if (isQuotaError(parsed)) {
           message = quotaErrorMessage(parsed, i18n.t.bind(i18n), i18n.language);
+          // With its code and values the chat words it as the in-run stop is.
+          code = QUOTA_EXCEEDED;
+          params = quotaErrorParams(parsed);
+        } else if (
+          parsed &&
+          typeof parsed === 'object' &&
+          PAYER_STOP_CODES.has(parsed.error_code)
+        ) {
+          // The agent is paused or has nobody to pay for it: no numbers.
+          code = parsed.error_code;
+          message =
+            (typeof parsed.message === 'string' && parsed.message) || code;
+        } else if (isAgentLimitError(parsed)) {
+          // The agent's own limit, worded for the user: a code makes the
+          // chat show it as prose rather than a raw server error.
+          message = agentLimitErrorMessage(
+            parsed,
+            i18n.t.bind(i18n),
+            i18n.language,
+          );
+          code = 'agent-limit-exceeded';
         } else if (parsed && typeof parsed === 'object') {
+          // A workspace refusal keeps its code, so the chat can word it and
+          // offer the fix.
+          if (
+            typeof parsed.error === 'string' &&
+            WORKSPACE_ERROR_CODES.has(parsed.error)
+          )
+            code = parsed.error;
           message =
             (typeof parsed.message === 'string' && parsed.message) ||
             (typeof parsed.error === 'string' && parsed.error) ||
@@ -71,8 +136,38 @@ async function _handlePreStreamHttpError(
   if (!message) {
     message = `HTTP ${response.status} ${response.statusText}`.trim();
   }
-  dispatch(JSON.stringify({ type: 'error', error: message }));
+  dispatch(
+    JSON.stringify(
+      code
+        ? { type: 'error', error: message, code, ...(params && { params }) }
+        : { type: 'error', error: message },
+    ),
+  );
   return true;
+}
+
+/**
+ * Passes a refused stream's ``error`` code to the workspace checks, as the
+ * API client does for a JSON refusal (a 404 ``workspace_not_found`` reloads
+ * the caller's workspaces).
+ *
+ * Args:
+ *   status: The response's HTTP status.
+ *   data: One ``data:`` payload of the stream.
+ *   workspace: The workspace the request was sent for.
+ */
+function _reportStreamRefusal(
+  status: number,
+  data: string,
+  workspace: string,
+): void {
+  try {
+    const parsed = JSON.parse(data);
+    if (parsed?.type === 'error' && typeof parsed.code === 'string')
+      reportWorkspaceRefusal(status, parsed.code, workspace);
+  } catch {
+    // Not JSON: nothing to report.
+  }
 }
 
 async function _drainSseBody(
@@ -81,6 +176,7 @@ async function _drainSseBody(
   onData: (data: string) => void,
   onId: (id: number) => void,
   shouldStop?: () => boolean,
+  onActivity?: () => void,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -95,6 +191,9 @@ async function _drainSseBody(
       }
       const { done, value } = await reader.read();
       if (done) break;
+      // Any bytes count, keepalive comments included: the idle watchdog
+      // only has to tell a live stream from a dead socket.
+      onActivity?.();
       buffer += decoder.decode(value, { stream: true });
       // Normalise mixed line terminators so a stray CR can't smuggle
       // a record boundary inside a JSON payload.
@@ -155,6 +254,215 @@ async function _drainSseBody(
   }
 }
 
+/** Delays before each attempt to resume a dropped chat stream; the first is immediate. */
+const RESUME_BACKOFF_MS = [0, 1_000, 2_000, 4_000, 8_000, 15_000];
+/** Attempts in a row that deliver nothing before the client stops resuming. */
+const RESUME_MAX_ATTEMPTS = 8;
+/** How long one attempt waits for the browser to come back online. */
+const RESUME_OFFLINE_WAIT_MS = 60_000;
+/**
+ * Silence after which a chat stream counts as dead. The server writes a
+ * keepalive every 15 s (``SSE_KEEPALIVE_SECONDS``), so this is three missed
+ * ones. A socket that died without a FIN or RST (a phone that changed
+ * network, a laptop that slept) never errors on its own.
+ */
+export const STREAM_IDLE_TIMEOUT_MS = 45_000;
+
+function _withJitter(delayMs: number): number {
+  return delayMs + Math.random() * delayMs * 0.2;
+}
+
+/**
+ * An abort signal that follows ``parent`` and also fires after ``idleMs``
+ * without ``heard()``. The timer starts at the first ``heard()`` unless
+ * ``armed`` is set, so a request still waiting for its response headers is
+ * not cut.
+ */
+function _idleWatchdog(
+  parent: AbortSignal,
+  idleMs: number,
+  armed = false,
+): { signal: AbortSignal; heard: () => void; stop: () => void } {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (parent.aborted) controller.abort();
+  else parent.addEventListener('abort', abort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = setTimeout(abort, idleMs);
+  };
+  if (armed) heard();
+  return {
+    signal: controller.signal,
+    heard,
+    stop: () => {
+      clearTimeout(timer);
+      parent.removeEventListener('abort', abort);
+    },
+  };
+}
+
+/**
+ * Resolves after ``ms``, or once ``signal`` aborts, or when the browser comes
+ * back online (no point waiting out a backoff once the network is back).
+ */
+function _pause(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', done);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    window.addEventListener('online', done);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** Resolves once the browser is online, after ``maxMs`` at most, or when ``signal`` aborts. */
+function _waitUntilOnline(signal: AbortSignal, maxMs: number): Promise<void> {
+  if (signal.aborted || typeof navigator === 'undefined' || navigator.onLine)
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', done);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, maxMs);
+    window.addEventListener('online', done);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
+ * Follow a chat answer whose stream dropped, through the journal replay at
+ * ``GET /api/messages/<id>/events``, until a terminal frame arrives.
+ *
+ * The answer keeps running on the server when the client's connection drops,
+ * so the stream is retried with backoff, waiting for the browser to come back
+ * online, and with an idle watchdog on each attempt. An attempt that delivered
+ * events resets the backoff; ``429`` (the per-user connection cap, held by
+ * connections that died with the network) and ``5xx`` are retried.
+ *
+ * Args:
+ *   opts.messageId: The answer's message id (from the ``message_id`` frame).
+ *   opts.token: Bearer token, or null without auth.
+ *   opts.signal: The caller's abort signal (Stop, navigation).
+ *   opts.dispatch: Receives each ``data`` payload, as the live stream's did.
+ *   opts.lastEventId: The cursor of the last event received.
+ *   opts.onId: Receives each new cursor.
+ *   opts.isDone: True once a terminal frame was dispatched.
+ *
+ * Returns:
+ *   ``ended`` when a terminal frame arrived (or the caller aborted),
+ *   ``gone`` when the server no longer has the message for this caller
+ *   (401, 403, 404), and ``gave_up`` after ``RESUME_MAX_ATTEMPTS`` attempts
+ *   in a row delivered nothing.
+ */
+async function _resumeMessageStream(opts: {
+  messageId: string;
+  token: string | null;
+  signal: AbortSignal;
+  dispatch: (data: string) => void;
+  lastEventId: () => number | null;
+  onId: (id: number) => void;
+  isDone: () => boolean;
+}): Promise<'ended' | 'gone' | 'gave_up'> {
+  const { signal } = opts;
+  let failures = 0;
+  while (failures < RESUME_MAX_ATTEMPTS) {
+    const backoff =
+      RESUME_BACKOFF_MS[Math.min(failures, RESUME_BACKOFF_MS.length - 1)];
+    await _pause(_withJitter(backoff), signal);
+    await _waitUntilOnline(signal, RESUME_OFFLINE_WAIT_MS);
+    if (signal.aborted || opts.isDone()) return 'ended';
+
+    const url = new URL(`${baseURL}/api/messages/${opts.messageId}/events`);
+    const cursor = opts.lastEventId();
+    if (cursor !== null) url.searchParams.set('last_event_id', String(cursor));
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+
+    // Armed at once: the reconnect endpoint answers right away, and a
+    // request sent into a dead network may otherwise hang for minutes.
+    const watchdog = _idleWatchdog(signal, STREAM_IDLE_TIMEOUT_MS, true);
+    let progressed = false;
+    try {
+      const response = await fetch(url.toString(), {
+        method: 'GET',
+        headers,
+        signal: watchdog.signal,
+        cache: 'no-store',
+      });
+      watchdog.heard();
+      if ([401, 403, 404].includes(response.status)) return 'gone';
+      if (response.ok && response.body) {
+        await _drainSseBody(
+          response.body,
+          watchdog.signal,
+          (data) => {
+            progressed = true;
+            opts.dispatch(data);
+          },
+          opts.onId,
+          opts.isDone,
+          watchdog.heard,
+        );
+      } else {
+        console.warn(
+          `Stream resume: HTTP ${response.status} ${response.statusText}`,
+        );
+      }
+    } catch (err) {
+      console.warn('Stream resume attempt failed:', err);
+    } finally {
+      watchdog.stop();
+    }
+    if (signal.aborted || opts.isDone()) return 'ended';
+    failures = progressed ? 0 : failures + 1;
+  }
+  return 'gave_up';
+}
+
+/**
+ * Puts the composer's knowledge on a request: the picked sources as
+ * ``active_docs`` (one id, or a list for several) with the first one's
+ * retriever, and whole folders as ``active_folders``, which the server reads
+ * live (an agent chat ignores them, as it does the sources).
+ *
+ * Args:
+ *   payload: The request, changed in place.
+ *   selectedDocs: The picked sources.
+ *   activeFolders: The picked folder ids.
+ */
+export function applySelectedKnowledge(
+  payload: RetrievalPayload,
+  selectedDocs: Doc[],
+  activeFolders: string[] = [],
+): void {
+  if (selectedDocs.length > 1) {
+    payload.active_docs = selectedDocs.map((doc) => doc.id!);
+    payload.retriever = selectedDocs[0]?.retriever as string;
+  } else if (selectedDocs.length === 1 && 'id' in selectedDocs[0]) {
+    // One source goes as a plain id (backward compatibility).
+    payload.active_docs = selectedDocs[0].id as string;
+    payload.retriever = selectedDocs[0].retriever as string;
+  }
+  if (activeFolders.length > 0) payload.active_folders = activeFolders;
+}
+
+/**
+ * What the web app can render, sent with every ``/stream`` request. ``forms``:
+ * it draws clarifying questions as cards and resumes the turn with the
+ * answer; without it the server never offers the model questions.
+ */
+export const CLIENT_CAPABILITIES: ClientCapability[] = ['forms'];
+
 export function handleFetchAnswer(
   question: string,
   signal: AbortSignal,
@@ -162,12 +470,12 @@ export function handleFetchAnswer(
   selectedDocs: Doc[],
   conversationId: string | null,
   promptId: string | null,
-  chunks: string,
   agentId?: string,
   attachments?: string[],
   save_conversation = true,
   modelId?: string,
   idempotencyKey?: string,
+  activeFolders: string[] = [],
 ): Promise<
   | {
       result: any;
@@ -193,8 +501,7 @@ export function handleFetchAnswer(
     question: question,
     conversation_id: conversationId,
     prompt_id: promptId,
-    chunks: chunks,
-    isNoneDoc: selectedDocs.length === 0,
+    isNoneDoc: selectedDocs.length === 0 && activeFolders.length === 0,
     agent_id: agentId,
     save_conversation: save_conversation,
     // The backend persists every conversation hidden unless the request
@@ -212,17 +519,7 @@ export function handleFetchAnswer(
     payload.attachments = attachments;
   }
 
-  if (selectedDocs.length > 0) {
-    if (selectedDocs.length > 1) {
-      // Handle multiple documents
-      payload.active_docs = selectedDocs.map((doc) => doc.id!);
-      payload.retriever = selectedDocs[0]?.retriever as string;
-    } else if (selectedDocs.length === 1 && 'id' in selectedDocs[0]) {
-      // Handle single document (backward compatibility)
-      payload.active_docs = selectedDocs[0].id as string;
-      payload.retriever = selectedDocs[0].retriever as string;
-    }
-  }
+  applySelectedKnowledge(payload, selectedDocs, activeFolders);
   const headers: Record<string, string> = {};
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   return conversationService
@@ -256,7 +553,6 @@ export function handleFetchAnswerSteaming(
   selectedDocs: Doc[],
   conversationId: string | null,
   promptId: string | null,
-  chunks: string,
   onEvent: (event: MessageEvent) => void,
   indx?: number,
   agentId?: string,
@@ -264,13 +560,13 @@ export function handleFetchAnswerSteaming(
   save_conversation = true,
   modelId?: string,
   idempotencyKey?: string,
+  activeFolders: string[] = [],
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
     conversation_id: conversationId,
     prompt_id: promptId,
-    chunks: chunks,
-    isNoneDoc: selectedDocs.length === 0,
+    isNoneDoc: selectedDocs.length === 0 && activeFolders.length === 0,
     index: indx,
     agent_id: agentId,
     save_conversation: save_conversation,
@@ -278,6 +574,7 @@ export function handleFetchAnswerSteaming(
     // explicitly opts into the sidebar; save_conversation alone no longer
     // lists it.
     visibility: save_conversation ? 'listed' : 'hidden',
+    capabilities: CLIENT_CAPABILITIES,
   };
 
   if (modelId) {
@@ -289,17 +586,7 @@ export function handleFetchAnswerSteaming(
     payload.attachments = attachments;
   }
 
-  if (selectedDocs.length > 0) {
-    if (selectedDocs.length > 1) {
-      // Handle multiple documents
-      payload.active_docs = selectedDocs.map((doc) => doc.id!);
-      payload.retriever = selectedDocs[0]?.retriever as string;
-    } else if (selectedDocs.length === 1 && 'id' in selectedDocs[0]) {
-      // Handle single document (backward compatibility)
-      payload.active_docs = selectedDocs[0].id as string;
-      payload.retriever = selectedDocs[0].retriever as string;
-    }
-  }
+  applySelectedKnowledge(payload, selectedDocs, activeFolders);
 
   const headers: Record<string, string> = {};
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
@@ -319,6 +606,7 @@ export function handleFetchAnswerSteaming(
         if (parsed.type === 'message_id' && parsed.message_id) {
           messageId = parsed.message_id;
         } else if (parsed.type === 'end' || parsed.type === 'error') {
+          if (!endReceived) _noteUsage(parsed);
           endReceived = true;
         }
       }
@@ -329,67 +617,65 @@ export function handleFetchAnswerSteaming(
   };
 
   const runInitialPost = async (): Promise<void> => {
+    // The workspace a new chat is started in, as the request names it.
+    const workspace = requestWorkspace();
+    // Cuts a stream gone silent (a dead socket never errors), so the
+    // resume below can take over. Armed once the response arrives.
+    const watchdog = _idleWatchdog(signal, STREAM_IDLE_TIMEOUT_MS);
+    try {
+      await runInitialPostWith(workspace, watchdog);
+    } finally {
+      watchdog.stop();
+    }
+  };
+
+  const runInitialPostWith = async (
+    workspace: string,
+    watchdog: ReturnType<typeof _idleWatchdog>,
+  ): Promise<void> => {
     const response = await conversationService.answerStream(
       payload,
       token,
-      signal,
+      watchdog.signal,
       headers,
     );
+    watchdog.heard();
     // Pre-stream HTTP failures with non-SSE bodies (e.g. ``check_usage``
     // returning a JSON 429) drain as zero events and would otherwise
     // be masked by the generic "Connection lost" synthetic. Convert
     // them into a typed ``error`` frame so the real message surfaces.
     if (await _handlePreStreamHttpError(response, dispatch)) return;
     if (!response.body) throw new Error('No response body');
-    await _drainSseBody(response.body, signal, dispatch, (id) => {
-      lastEventId = id;
-    });
-  };
-
-  // Reconnect's stop predicate: as soon as ``dispatch`` flips
-  // ``endReceived`` (typed ``end`` or ``error`` event seen — both
-  // are terminal per the backend's contract). Without this the
-  // live-tail endpoint would emit keepalives indefinitely and the
-  // await would never return.
-  const reconnectShouldStop = () => endReceived;
-
-  const runReconnect = async (): Promise<void> => {
-    if (!messageId) {
-      throw new Error('reconnect: no message_id captured');
-    }
-    const url = new URL(`${baseURL}/api/messages/${messageId}/events`);
-    if (lastEventId !== null) {
-      url.searchParams.set('last_event_id', String(lastEventId));
-    }
-    const reconnectHeaders: Record<string, string> = {
-      Accept: 'text/event-stream',
-    };
-    if (token) reconnectHeaders.Authorization = `Bearer ${token}`;
-    // NB: there is no slice consumer for a synthetic ``reconnecting``
-    // event yet — surface only the underlying network reality. The
-    // user-visible ``Reconnecting…`` affordance is a follow-up that
-    // needs ``conversationSlice`` to gain a status case.
-    const response = await fetch(url.toString(), {
-      method: 'GET',
-      headers: reconnectHeaders,
-      signal,
-      cache: 'no-store',
-    });
-    if (!response.ok || !response.body) {
-      throw new Error(
-        `reconnect: HTTP ${response.status} ${response.statusText}`,
-      );
-    }
+    // A refusal sent as an event stream: the API client checks only JSON
+    // bodies for a team the caller is no longer in, so it is told here.
+    const refusal = response.ok ? null : response.status;
     await _drainSseBody(
       response.body,
-      signal,
-      dispatch,
+      watchdog.signal,
+      (data) => {
+        if (refusal !== null) _reportStreamRefusal(refusal, data, workspace);
+        dispatch(data);
+      },
       (id) => {
         lastEventId = id;
       },
-      reconnectShouldStop,
+      undefined,
+      watchdog.heard,
     );
   };
+
+  const resume = (): Promise<'ended' | 'gone' | 'gave_up'> =>
+    _resumeMessageStream({
+      messageId: messageId as string,
+      token,
+      signal,
+      dispatch,
+      lastEventId: () => lastEventId,
+      onId: (id) => {
+        lastEventId = id;
+      },
+      isDone: () => endReceived,
+    });
 
   return new Promise<Answer>((resolve, reject) => {
     (async () => {
@@ -411,29 +697,25 @@ export function handleFetchAnswerSteaming(
           );
         }
         // The backend ends the stream cleanly with a typed ``end``
-        // event. Anything else (network drop, gunicorn worker recycle,
-        // load-balancer timeout) is a "premature close" — try one
-        // reconnect via the GET /api/messages/<id>/events endpoint.
+        // event. Anything else (network drop, worker recycle, a socket
+        // gone silent) is a premature close: the answer is still running
+        // on the server, so follow it through the journal replay.
         if (!endReceived && !signal.aborted && messageId) {
-          try {
-            await runReconnect();
-          } catch (reconnectErr) {
-            console.warn('Stream reconnect failed:', reconnectErr);
-          }
+          await resume();
         }
-        // If we never observed a terminal frame (reconnect 4xx/5xx,
-        // network drop during reconnect, or live tail still silent),
-        // synthesize one through the same ``dispatch`` path the wire
-        // events use. Without this the caller's slice never transitions
-        // out of ``streaming`` and the UI stays in a loading spinner
-        // forever — the conversationSlice handles ``data.type === 'error'``
-        // by setting status=failed.
+        // No terminal frame: synthesize one through the same ``dispatch``
+        // path the wire events use, or the slice never leaves
+        // ``streaming``. The code and message id let the slice keep
+        // following the answer (the server may still finish it) instead of
+        // failing the turn.
         if (!endReceived && !signal.aborted) {
           dispatch(
             JSON.stringify({
               type: 'error',
               error:
                 'Connection lost. The response could not be resumed; please try again.',
+              code: CONNECTION_LOST,
+              ...(messageId ? { message_id: messageId } : {}),
             }),
           );
         }
@@ -453,14 +735,22 @@ export function handleFetchAnswerSteaming(
   });
 }
 
+/**
+ * One action on a paused call: an approval's decision, a client tool's
+ * result, or a clarifying question's answer (or ``skipped``).
+ */
+export type ToolAction = {
+  call_id: string;
+  decision?: 'approved' | 'denied';
+  comment?: string;
+  result?: Record<string, any>;
+  answer?: string;
+  skipped?: true;
+};
+
 export function handleSubmitToolActions(
   conversationId: string,
-  toolActions: {
-    call_id: string;
-    decision?: 'approved' | 'denied';
-    comment?: string;
-    result?: Record<string, any>;
-  }[],
+  toolActions: ToolAction[],
   token: string | null,
   signal: AbortSignal,
   onEvent: (event: MessageEvent) => void,
@@ -469,6 +759,7 @@ export function handleSubmitToolActions(
   const payload = {
     conversation_id: conversationId,
     tool_actions: toolActions,
+    capabilities: CLIENT_CAPABILITIES,
   };
 
   const headers: Record<string, string> = {};
@@ -502,6 +793,7 @@ export function handleSubmitToolActions(
           // ``end``, so treating only ``end`` as terminal would
           // trigger a reconnect against an already-finished stream
           // and hang on keepalives.
+          if (!endReceived) _noteUsage(parsed);
           endReceived = true;
         }
       }
@@ -512,62 +804,48 @@ export function handleSubmitToolActions(
   };
 
   const runInitial = async (): Promise<void> => {
-    const response = await conversationService.answerStream(
-      payload,
+    // Same idle watchdog as ``handleFetchAnswerSteaming``.
+    const watchdog = _idleWatchdog(signal, STREAM_IDLE_TIMEOUT_MS);
+    try {
+      const response = await conversationService.answerStream(
+        payload,
+        token,
+        watchdog.signal,
+        headers,
+      );
+      watchdog.heard();
+      // See ``handleFetchAnswerSteaming`` for the rationale: non-SSE
+      // HTTP failures (e.g. ``check_usage`` 429 JSON) need to be lifted
+      // into a typed ``error`` frame before they reach the drainer.
+      if (await _handlePreStreamHttpError(response, dispatch)) return;
+      if (!response.body) throw new Error('No response body');
+      await _drainSseBody(
+        response.body,
+        watchdog.signal,
+        dispatch,
+        (id) => {
+          lastEventId = id;
+        },
+        undefined,
+        watchdog.heard,
+      );
+    } finally {
+      watchdog.stop();
+    }
+  };
+
+  const resume = (): Promise<'ended' | 'gone' | 'gave_up'> =>
+    _resumeMessageStream({
+      messageId: messageId as string,
       token,
       signal,
-      headers,
-    );
-    // See ``handleFetchAnswerSteaming`` for the rationale: non-SSE
-    // HTTP failures (e.g. ``check_usage`` 429 JSON) need to be lifted
-    // into a typed ``error`` frame before they reach the drainer.
-    if (await _handlePreStreamHttpError(response, dispatch)) return;
-    if (!response.body) throw new Error('No response body');
-    await _drainSseBody(response.body, signal, dispatch, (id) => {
-      lastEventId = id;
-    });
-  };
-
-  // Reconnect's stop predicate: as soon as ``dispatch`` flips
-  // ``endReceived`` (typed ``end`` or ``error`` event seen — both
-  // are terminal per the backend's contract). Without this the
-  // live-tail endpoint would emit keepalives indefinitely and the
-  // await would never return.
-  const reconnectShouldStop = () => endReceived;
-
-  const runReconnect = async (): Promise<void> => {
-    if (!messageId) {
-      throw new Error('reconnect: no message_id captured');
-    }
-    const url = new URL(`${baseURL}/api/messages/${messageId}/events`);
-    if (lastEventId !== null) {
-      url.searchParams.set('last_event_id', String(lastEventId));
-    }
-    const reconnectHeaders: Record<string, string> = {
-      Accept: 'text/event-stream',
-    };
-    if (token) reconnectHeaders.Authorization = `Bearer ${token}`;
-    const response = await fetch(url.toString(), {
-      method: 'GET',
-      headers: reconnectHeaders,
-      signal,
-      cache: 'no-store',
-    });
-    if (!response.ok || !response.body) {
-      throw new Error(
-        `reconnect: HTTP ${response.status} ${response.statusText}`,
-      );
-    }
-    await _drainSseBody(
-      response.body,
-      signal,
       dispatch,
-      (id) => {
+      lastEventId: () => lastEventId,
+      onId: (id) => {
         lastEventId = id;
       },
-      reconnectShouldStop,
-    );
-  };
+      isDone: () => endReceived,
+    });
 
   return new Promise<Answer>((resolve, reject) => {
     (async () => {
@@ -587,11 +865,7 @@ export function handleSubmitToolActions(
           );
         }
         if (!endReceived && !signal.aborted && messageId) {
-          try {
-            await runReconnect();
-          } catch (reconnectErr) {
-            console.warn('Tool-actions reconnect failed:', reconnectErr);
-          }
+          await resume();
         }
         // Synthesize a terminal error if reconnect couldn't deliver one
         // (4xx/5xx, network drop, silent live tail). Same reasoning as
@@ -603,6 +877,8 @@ export function handleSubmitToolActions(
               type: 'error',
               error:
                 'Connection lost. The tool response could not be resumed; please try again.',
+              code: CONNECTION_LOST,
+              ...(messageId ? { message_id: messageId } : {}),
             }),
           );
         }
@@ -809,67 +1085,6 @@ function translateV1ChunkToInternalEvents(
   }
 
   return events;
-}
-
-export function handleSearch(
-  question: string,
-  token: string | null,
-  selectedDocs: Doc[],
-  conversation_id: string | null,
-  chunks: string,
-) {
-  const payload: RetrievalPayload = {
-    question: question,
-    conversation_id: conversation_id,
-    chunks: chunks,
-    isNoneDoc: selectedDocs.length === 0,
-  };
-  if (selectedDocs.length > 0) {
-    if (selectedDocs.length > 1) {
-      // Handle multiple documents
-      payload.active_docs = selectedDocs.map((doc) => doc.id!);
-      payload.retriever = selectedDocs[0]?.retriever as string;
-    } else if (selectedDocs.length === 1 && 'id' in selectedDocs[0]) {
-      // Handle single document (backward compatibility)
-      payload.active_docs = selectedDocs[0].id as string;
-      payload.retriever = selectedDocs[0].retriever as string;
-    }
-  }
-  return conversationService
-    .search(payload, token)
-    .then((response) => response.json())
-    .then((data) => {
-      return data;
-    })
-    .catch((err) => console.log(err));
-}
-
-export function handleSearchViaApiKey(
-  question: string,
-  api_key: string,
-  history: Array<any> = [],
-) {
-  history = history.map((item) => {
-    return {
-      prompt: item.prompt,
-      response: item.response,
-      tool_calls: item.tool_calls,
-    };
-  });
-  return conversationService
-    .search(
-      {
-        question: question,
-        history: JSON.stringify(history),
-        api_key: api_key,
-      },
-      null,
-    )
-    .then((response) => response.json())
-    .then((data) => {
-      return data;
-    })
-    .catch((err) => console.log(err));
 }
 
 export function handleSendFeedback(

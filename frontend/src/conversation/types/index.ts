@@ -13,6 +13,22 @@ export type ToolCallsType = {
   /** Set on a refused call (``tool_not_allowed``, ``connection_required``). */
   error_type?: string;
   /**
+   * Client only: the user's decision on an approval, held until every other
+   * approval in the same turn is decided, since one resume settles them all.
+   */
+  local_decision?: {
+    decision: 'approved' | 'denied';
+    comment?: string;
+    /** Sent with the turn's other decisions; the request is still open. */
+    sent?: boolean;
+    /**
+     * Approve, don't ask again: the device learns the command once the
+     * server has taken the approval, not on the click, so an undone or
+     * refused one leaves nothing behind.
+     */
+    sticky?: boolean;
+  };
+  /**
    * A call its turn waited on that never ran: the user started a new message
    * instead of answering it, or the request expired. Its status is ``denied``.
    */
@@ -20,10 +36,19 @@ export type ToolCallsType = {
   status?:
     | 'pending'
     | 'completed'
+    | 'success'
     | 'error'
     | 'awaiting_approval'
+    | 'awaiting_answer'
+    | 'skipped'
     | 'denied'
     | 'requires_client_execution';
+  /**
+   * An `ask_user` call paused on `awaiting_answer`: the model's lead-in line
+   * and its questions, normalized. Once answered they are its `arguments`.
+   */
+  message?: string | null;
+  questions?: unknown;
   artifact_id?: string;
   // Every artifact this call produced, with display names. A single call can
   // write several files (``run_code``), and ``artifact_id`` names only the

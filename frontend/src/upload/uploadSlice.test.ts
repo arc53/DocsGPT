@@ -330,21 +330,38 @@ describe('source.ingest.completed', () => {
     expect(state.tasks[0].status).toBe('completed');
     expect(state.tasks[0].progress).toBe(100);
     expect(state.tasks[0].dismissed).toBe(false);
-    expect(state.tasks[0].tokenLimitReached).toBe(false);
   });
 
-  it('with limited=true transitions training -> failed and flags tokenLimitReached', () => {
-    let state = stateWithTask(
-      makeTask({ status: 'training', dismissed: true }),
-    );
+  it('keeps how many items a partial download lost', () => {
+    let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(
       state,
-      ingest('source.ingest.completed', { limited: true }),
+      ingest('source.ingest.completed', {
+        partial: true,
+        files_failed: 2,
+        folders_failed: 1,
+      }),
     );
-    expect(state.tasks[0].status).toBe('failed');
-    expect(state.tasks[0].progress).toBe(100);
-    expect(state.tasks[0].tokenLimitReached).toBe(true);
-    expect(state.tasks[0].dismissed).toBe(false);
+    expect(state.tasks[0].status).toBe('completed');
+    expect(state.tasks[0].itemsNotDownloaded).toBe(3);
+
+    state = reducer(state, ingest('source.ingest.completed', { tokens: 4 }));
+    expect(state.tasks[0].itemsNotDownloaded).toBeUndefined();
+  });
+
+  it('keeps how many files a sync could not read, partial or not', () => {
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', {
+        incremental: true,
+        files_failed: 2,
+        folders_failed: 5,
+      }),
+    );
+    expect(state.tasks[0].status).toBe('completed');
+    // Folders count only for a partial download.
+    expect(state.tasks[0].itemsNotDownloaded).toBe(2);
   });
 
   it('does not re-un-dismiss when a duplicate terminal event arrives', () => {
@@ -396,6 +413,21 @@ describe('source.ingest.failed', () => {
     );
     expect(state.tasks[0].errorMessage).toContain('files');
     expect(state.tasks[0].errorMessage).not.toContain('{{limit}}');
+  });
+
+  it('asks to reconnect when the connected account was rejected', () => {
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.failed', {
+        error: "The connected account's sign-in was rejected...",
+        reason: 'reconnect',
+      }),
+    );
+    expect(state.tasks[0].status).toBe('failed');
+    expect(state.tasks[0].errorMessage).toBe(
+      i18n.t('settings.connectors.detail.expired'),
+    );
   });
 
   it('does not re-un-dismiss when a duplicate failed event arrives', () => {
@@ -597,6 +629,29 @@ describe('upload race — SSE auto-created duplicate absorbed on sourceId bind',
     expect(task.id).toBe('client-1');
     expect(task.status).toBe('completed');
     expect(task.progress).toBe(100);
+  });
+
+  it('keeps how many files the orphan could not read', () => {
+    let state = stateWithTask(
+      makeTask({ id: 'client-1', sourceId: undefined, status: 'uploading' }),
+    );
+    state = reducer(
+      state,
+      ingest('source.ingest.queued', { filename: 'doc.pdf' }),
+    );
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { files_failed: 2 }),
+    );
+    state = reducer(
+      state,
+      updateUploadTask({
+        id: 'client-1',
+        updates: { sourceId: SOURCE_ID, status: 'training', progress: 0 },
+      }),
+    );
+    expect(state.tasks).toHaveLength(1);
+    expect(state.tasks[0].itemsNotDownloaded).toBe(2);
   });
 });
 
