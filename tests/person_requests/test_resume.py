@@ -1149,6 +1149,42 @@ class TestAWorkflowAgentMoved:
         assert card["run_ended"] == {"failed_reason": "request_cancelled", "error": resume.AGENT_MOVED}
         assert headless.calls == []
 
+    def test_a_run_that_stops_to_ask_after_the_move_asks_nobody_and_ends(self, pg_conn, headless):
+        from tests.workspaces.move_support import team
+
+        _team_id, principal = team(pg_conn)
+        chat = TestChat()._chat(pg_conn, owner="eddie")
+        workflow_id = saved_workflow(pg_conn, "eddie")
+        row = AgentsRepository(pg_conn).create("eddie", "Refunds", "published", agent_type="workflow",
+                                               workflow_id=workflow_id)
+        agent = make_agent(graph(), workflow_id, owner="eddie")
+        agent.agent_id = str(row["id"])
+        agent.conversation_id = chat["conversation_id"]
+        agent.started_by = chat["message_id"]
+        mark_waiting = WorkflowRunsRepository.mark_waiting
+
+        def moved_meanwhile(repo, *args, **kwargs):
+            # The move commits between the run saving itself waiting and making its request.
+            saved = mark_waiting(repo, *args, **kwargs)
+            for table, row_id in (("agents", str(row["id"])), ("workflows", workflow_id)):
+                pg_conn.execute(text(f"UPDATE {table} SET user_id = :p WHERE id = CAST(:id AS uuid)"),
+                                {"p": principal, "id": row_id})
+            return saved
+
+        sent: dict = {}
+        with routed(pg_conn, sent), patch.object(WorkflowRunsRepository, "mark_waiting", moved_meanwhile):
+            events = run(agent)
+
+        run_id = agent._engine.workflow_run_id
+        assert PersonRequestsRepository(pg_conn).open_for_run(run_id) is None
+        assert not any(kind == "request.created" for _user, kind, _payload in sent["events"])
+        assert of_type(events, "person_request") == []
+        ended = _run(pg_conn, run_id)
+        assert ended["status"] == "failed" and ended["checkpoint"] is None
+        assert ended["result"]["failed_reason"] == "request_cancelled"
+        assert ended["result"]["error"] == resume.AGENT_MOVED_BEFORE_ASKING
+        assert any(resume.AGENT_MOVED_BEFORE_ASKING in str(e.get("error")) for e in of_type(events, "error"))
+
 
 class TestTask:
     def test_the_task_calls_the_resume(self):

@@ -55,6 +55,8 @@ def _run(pg_conn, monkeypatch, *, config=None, agent_type="classic", endpoint="s
 
     def _pause(fixed, *, agent, continuation):
         built["pauses"].append(fixed)
+        if isinstance(pause_view, Exception):
+            raise pause_view
         return pause_view
 
     monkeypatch.setattr("docsgpt.agents.tool_executor.db_readonly", _use_pg_conn)
@@ -104,6 +106,15 @@ class TestTheRunStopsToAsk:
         assert outcome["waiting"] is None
         assert outcome["error_type"] == "tool_not_allowed"
         assert "send_message" in outcome["error"]
+
+    def test_a_run_whose_agent_moved_meanwhile_ends_as_a_move_ends_a_waiting_run(self, pg_conn, monkeypatch):
+        from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING
+        from docsgpt.person_requests.service import RequestOwnerMoved
+
+        outcome = _run(pg_conn, monkeypatch, pause_view=RequestOwnerMoved("a1"))["outcome"]
+        assert outcome["waiting"] is None
+        assert outcome["error_type"] == "request_cancelled"
+        assert outcome["error"] == AGENT_MOVED_BEFORE_ASKING
 
     def test_a_run_that_lost_the_last_place_says_too_many_are_waiting(self, pg_conn, monkeypatch):
         # Another run took the last of the agent's places between the call and the request.

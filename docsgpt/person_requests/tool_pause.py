@@ -213,6 +213,10 @@ def pause_for_approval(fixed: Mapping[str, Any], *, agent: Any, continuation: Ma
     Returns:
         The ``person_request`` event's ``request`` (the minimal view outside callers get), or None when
         the run could not be paused: nothing was saved and the run should end.
+
+    Raises:
+        RequestOwnerMoved: The agent moved to another workspace since the run started; nothing was saved,
+            and the run ends as a move ends a waiting run.
     """
     from docsgpt.person_requests.chat import request_view
 
@@ -230,11 +234,15 @@ def pause_for_approval(fixed: Mapping[str, Any], *, agent: Any, continuation: Ma
         logger.exception("saving the paused run of agent %s failed", fixed.get("agent_id"))
         return None
     from docsgpt.agents.unattended_approvals import OPEN_TOOL_REQUESTS_CAP
-    from docsgpt.person_requests.service import ToolRequestsFull
+    from docsgpt.person_requests.service import RequestOwnerMoved, ToolRequestsFull
 
     try:
         # The executor read the cap at the call; it is read again where the request is made.
         request = ask_about_call(state, str(pause["id"]), pending[0], cap=OPEN_TOOL_REQUESTS_CAP)
+    except RequestOwnerMoved:
+        logger.info("agent %s moved workspace while its run went on; the run asks nobody", fixed.get("agent_id"))
+        _forget(str(pause["id"]))
+        raise
     except ToolRequestsFull:
         logger.info("agent %s has too many tool requests waiting; the run does not wait", fixed.get("agent_id"))
         _forget(str(pause["id"]))
@@ -461,4 +469,9 @@ def pause_key_turn(
     except Exception:
         logger.exception("reading agent %s to pause its key turn failed", agent_id)
         return None
-    return pause_for_approval(fixed, agent=agent, continuation=continuation)
+    from docsgpt.person_requests.service import RequestOwnerMoved
+
+    try:
+        return pause_for_approval(fixed, agent=agent, continuation=continuation)
+    except RequestOwnerMoved:
+        return None

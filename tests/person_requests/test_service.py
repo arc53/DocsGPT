@@ -202,6 +202,44 @@ class TestCreateRequest:
         assert sent["events"][0][2]["source"]["kind"] == "agent"
 
 
+class TestOwnerMovedMeanwhile:
+    """A run started before its agent moved workspace makes no request after the move: it asks nobody."""
+
+    @staticmethod
+    def _move(conn, table: str, row_id: str, owner: str) -> None:
+        conn.execute(text(f"UPDATE {table} SET user_id = :o WHERE id = CAST(:id AS uuid)"), {"o": owner, "id": row_id})
+
+    def test_a_step_request_of_a_moved_agent_or_workflow_is_refused(self, pg_conn, team, sent):
+        run_id, agent_id, conversation_id = _team_run(pg_conn, team)
+        self._move(pg_conn, "agents", agent_id, "julia")
+        with pytest.raises(service.RequestOwnerMoved):
+            _step(team, run_id, agent_id, conversation_id)
+        # The builder's Preview names no agent: the run's workflow tells.
+        workflow_id = pg_conn.execute(
+            text("SELECT workflow_id FROM workflow_runs WHERE id = CAST(:id AS uuid)"), {"id": run_id}
+        ).scalar()
+        self._move(pg_conn, "workflows", str(workflow_id), "julia")
+        with pytest.raises(service.RequestOwnerMoved):
+            _step(team, run_id, None, conversation_id)
+        assert PersonRequestsRepository(pg_conn).open_for_run(run_id) is None
+        assert sent["events"] == [] and sent["notes"] == []
+
+    def test_a_tool_request_of_a_moved_agent_is_refused(self, pg_conn, team, sent):
+        agent = AgentsRepository(pg_conn).create("alice", "Mailer", "published")
+        self._move(pg_conn, "agents", str(agent["id"]), team["owner"])
+        with pytest.raises(service.RequestOwnerMoved):
+            service.create_request(
+                kind="tool", owner_id="alice", title="Send email", message="", answers=ANSWERS,
+                ask={"mode": "starter"}, wait=None, trigger="schedule", starter_id="alice",
+                details={"tool": "gmail", "action": "send", "call_id": "c1"}, agent_id=str(agent["id"]),
+            )
+        assert sent["events"] == []
+
+    def test_an_unmoved_owner_is_asked(self, pg_conn, team, sent):
+        run_id, agent_id, conversation_id = _team_run(pg_conn, team)
+        assert _step(team, run_id, agent_id, conversation_id)["status"] == "open"
+
+
 class TestSerialize:
     def test_what_someone_asked_sees_and_what_only_the_starter_sees(self, pg_conn, team, sent):
         run_id, agent_id, conversation_id = _team_run(pg_conn, team)

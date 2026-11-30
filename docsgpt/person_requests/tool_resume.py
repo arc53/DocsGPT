@@ -47,6 +47,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.person_requests import tool_pause
 from docsgpt.person_requests.resume import (
+    AGENT_MOVED_BEFORE_ASKING,
     END_SENTENCES,
     PAYER_LEFT,
     PAYER_OUT_OF_ALLOWANCE,
@@ -205,8 +206,19 @@ def _go_on(claimed: dict, request: dict) -> dict:
         following = rest[0]
         with db_session() as conn:
             AgentRunPausesRepository(conn).rearm(pause_id, current_call_id=str(following["call_id"]), state=state)
+        from docsgpt.person_requests.service import RequestOwnerMoved
+
         try:
             asked = tool_pause.ask_about_call(state, pause_id, following)
+        except RequestOwnerMoved:
+            # The agent moved since the answer: the run ends as a move ends a waiting run, nobody asked.
+            with db_session() as conn:
+                reclaimed = AgentRunPausesRepository(conn).claim(pause_id, str(following["call_id"]))
+            if reclaimed is None:
+                return _skipped("already_resumed")
+            if _release(pause_id):
+                _end(state, REQUEST_CANCELLED, sentence=AGENT_MOVED_BEFORE_ASKING)
+            return {"resumed": False, "ended": REQUEST_CANCELLED}
         except Exception:
             logger.exception("asking about the next call of pause %s failed; its calls are denied", pause_id)
             with db_session() as conn:

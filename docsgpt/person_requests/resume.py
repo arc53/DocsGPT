@@ -98,6 +98,10 @@ AGENT_DELETED = "The agent was deleted while this run waited for an answer, so i
 AGENT_MOVED = (
     "The agent was moved to another workspace while this run waited for an answer, so its request was cancelled."
 )
+#: Why a run that stops to ask a person after its agent moved ends there, nobody asked (``RequestOwnerMoved``).
+AGENT_MOVED_BEFORE_ASKING = (
+    "The agent was moved to another workspace while this run went on, so nobody was asked and the run ended here."
+)
 
 #: A run waiting with no request is ended this long after it stopped (its request is made within moments).
 ORPHAN_RUN_SECONDS = 3600

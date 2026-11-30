@@ -194,8 +194,11 @@ class TestTheCap:
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
         _pause(pg_conn, agent)
 
+        # The agent's own lock; the owner's items lock (held against a workspace move) is another.
         held = pg_conn.execute(
-            text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
+            text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() "
+                 "AND objid::bigint = (hashtext(:key)::bigint & 4294967295)"),
+            {"key": f"person_requests:tool:{str(agent['id']).lower()}"},
         ).scalar()
         assert held == 1
 
@@ -251,6 +254,16 @@ class TestThePause:
         agent = _agent(pg_conn, OWNER)
         with patch("docsgpt.person_requests.service.create_request", side_effect=RuntimeError("down")):
             assert _pause(pg_conn, agent) is None
+        assert _pauses(pg_conn) == [] and _open_tool_requests(pg_conn) == []
+
+    def test_a_run_whose_agent_moved_meanwhile_saves_nothing_and_asks_nobody(self, pg_conn):
+        team_id = _team(pg_conn)
+        agent = _agent(pg_conn, OWNER)
+        # The move commits after the run started: the run still holds the old owner.
+        pg_conn.execute(text("UPDATE agents SET user_id = :p WHERE id = CAST(:id AS uuid)"),
+                        {"p": principal_id(team_id), "id": str(agent["id"])})
+        with pytest.raises(service.RequestOwnerMoved):
+            _pause(pg_conn, agent)
         assert _pauses(pg_conn) == [] and _open_tool_requests(pg_conn) == []
 
     def test_a_pause_that_is_not_an_approval_is_not_saved(self, pg_conn):
@@ -328,6 +341,24 @@ class TestTheAnswer:
         assert resumed["actions"] == [
             {"call_id": "call-1", "decision": "approved"}, {"call_id": "call-2", "decision": "denied"},
         ]
+
+    def test_a_next_call_after_the_agent_moved_asks_nobody_and_ends_the_run(self, pg_conn, headless):
+        from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING
+
+        team_id = _team(pg_conn)
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, _call("call-1"), _call("call-2", action="delete_message"), request_id=str(uuid.uuid4()))
+        [first] = _open_tool_requests(pg_conn)
+        # Answered as the move commits: the move finds no open request, and the next call must not ask.
+        pg_conn.execute(text("UPDATE agents SET user_id = :p WHERE id = CAST(:id AS uuid)"),
+                        {"p": principal_id(team_id), "id": str(agent["id"])})
+        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            sent = _answer(pg_conn, first["id"], OWNER)
+        assert sent["results"] == [{"resumed": False, "ended": "request_cancelled"}]
+        assert _open_tool_requests(pg_conn) == [] and _pauses(pg_conn) == []
+        assert headless.calls == []
+        assert finish.call_args.kwargs["error_type"] == "request_cancelled"
+        assert finish.call_args.kwargs["error_text"] == AGENT_MOVED_BEFORE_ASKING
 
     def test_a_double_enqueue_resumes_once(self, pg_conn, headless):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))

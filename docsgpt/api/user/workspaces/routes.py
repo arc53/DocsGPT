@@ -149,7 +149,9 @@ class WorkspaceMoves(Resource):
             move = move_service.parse_move_request(request.get_json(silent=True))
             with db_session() as conn:
                 plan = move_service.apply_move(conn, user, move)
-                # Read in the move's transaction: a request made after it belongs to a run in the new workspace.
+                # Read in the move's transaction, under the owners' items lock it holds until commit:
+                # ``create_request`` takes that lock too, so a request made first is read here, and a run
+                # that asks after the commit finds its agent moved and ends without asking.
                 waiting = PersonRequestsRepository(conn).open_ids_for_agents(
                     plan.ids("agent"), workflow_ids=list(plan.workflows)
                 )

@@ -623,8 +623,9 @@ def _run_agent_headless(
     stopped = False
     # The turn stopped at calls waiting for approval (an asking run only).
     paused_for_approval = False
-    # Nobody could be asked about such a call: the run ends there.
+    # Nobody could be asked about such a call: the run ends there, with this error type.
     pause_failed: Optional[str] = None
+    pause_failed_type = "tool_not_allowed"
     if resumed_state is not None:
         events = _resume_paused_turn(agent, tool_executor, tool_resume)
     else:
@@ -760,7 +761,15 @@ def _run_agent_headless(
                     public_link_caller=public_link_caller,
                     tool_allowlist=tool_allowlist,
                 )
-            request_view = pause_for_approval(fixed, agent=agent, continuation=continuation)
+            from docsgpt.person_requests.service import RequestOwnerMoved
+
+            try:
+                request_view = pause_for_approval(fixed, agent=agent, continuation=continuation)
+            except RequestOwnerMoved:
+                # Moved to another workspace since the run started: it ends as a move ends a waiting run.
+                from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING, REQUEST_CANCELLED
+
+                pause_failed, pause_failed_type = AGENT_MOVED_BEFORE_ASKING, REQUEST_CANCELLED
         if request_view is not None:
             waiting = request_view
             if on_event is not None:
@@ -768,6 +777,8 @@ def _run_agent_headless(
                     on_event({"type": "person_request", "request": request_view})
                 except Exception:
                     logger.exception("Headless run for agent %s: its event observer failed", agent_id)
+        elif pause_failed:
+            pass  # The agent moved: said above.
         elif approval_setting is not None and unattended_approvals.tool_requests_full(agent_id):
             # Other runs took the agent's last places between the call and the request.
             pause_failed = unattended_approvals.TOO_MANY_WAITING
@@ -796,7 +807,7 @@ def _run_agent_headless(
         error_type = "TimeLimit"
         error = stream_error
     elif pause_failed:
-        error_type = "tool_not_allowed"
+        error_type = pause_failed_type
         error = pause_failed[:500]
     elif waiting is not None:
         # Stopped to wait for an answer: not over, so neither failed nor unable to do its task yet.

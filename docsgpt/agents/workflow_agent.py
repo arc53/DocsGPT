@@ -84,6 +84,9 @@ class WorkflowAgent(BaseAgent):
         self._bridge_error: Optional[str] = None
         # Set by the engine when an agent node of a scheduled run reports it cannot do its step.
         self.cannot_complete: Optional[str] = None
+        # Why the run ended, kept on its result (``failed_reason``, ``error``): set when its agent moved
+        # workspace before an Ask a Person step could ask anyone, as a move ends a waiting run.
+        self._ended_reason: Optional[Dict[str, str]] = None
 
     @property
     def token_usage(self) -> Dict[str, int]:
@@ -327,7 +330,7 @@ class WorkflowAgent(BaseAgent):
             raise WorkflowAskPersonError(f'"{title}" could not stop the run to wait for an answer.') from exc
         if not saved:
             raise WorkflowAskPersonError(f'"{title}" could not stop the run: the run is no longer running.')
-        from docsgpt.person_requests.service import create_request
+        from docsgpt.person_requests.service import RequestOwnerMoved, create_request
 
         try:
             request = create_request(
@@ -348,12 +351,21 @@ class WorkflowAgent(BaseAgent):
                 request_id=request_id,
             )
         except Exception as exc:
-            logger.exception("Making the request of workflow run %s failed", run_id)
+            moved = isinstance(exc, RequestOwnerMoved)
+            if moved:
+                logger.info("The agent of workflow run %s moved workspace; the run ends at its step", run_id)
+            else:
+                logger.exception("Making the request of workflow run %s failed", run_id)
             try:
                 with db_session() as conn:
                     WorkflowRunsRepository(conn).release_waiting(run_id)
             except Exception:
                 logger.exception("Releasing workflow run %s from waiting failed", run_id)
+            if moved:
+                from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING, REQUEST_CANCELLED
+
+                self._ended_reason = {"failed_reason": REQUEST_CANCELLED, "error": AGENT_MOVED_BEFORE_ASKING}
+                raise WorkflowAskPersonError(AGENT_MOVED_BEFORE_ASKING) from exc
             raise WorkflowAskPersonError(f'"{title}" could not ask anyone, so the run stopped here.') from exc
         from docsgpt.person_requests.chat import request_event
 
@@ -978,7 +990,10 @@ class WorkflowAgent(BaseAgent):
                 user=run_user_id,
                 status=status,
                 inputs=self._run_inputs(query),
-                outputs=self._serialize_state(self._engine.snapshot_state()),
+                outputs={
+                    **self._serialize_state(self._engine.snapshot_state()),
+                    **(getattr(self, "_ended_reason", None) or {}),
+                },
                 steps=self._engine.get_execution_summary(),
                 created_at=datetime.now(timezone.utc),
                 completed_at=datetime.now(timezone.utc),

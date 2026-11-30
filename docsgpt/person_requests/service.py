@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from docsgpt.agents.workflows.schemas import wait_seconds
 from docsgpt.api.audit import record_event
@@ -38,9 +38,11 @@ from docsgpt.person_requests.notices import (
 )
 from docsgpt.person_requests.serialize import serialize_request
 from docsgpt.person_requests.state import COMMENT_MAX_CHARS, clean_field_values, deadline_passed
+from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.auth_events import SYSTEM_ACTOR_API_KEY
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.workspaces.locks import lock_owner_items
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,50 @@ PURGE_BATCH = 500
 
 class ToolRequestsFull(Exception):
     """The agent already has as many ``tool`` requests open as ``open_tool_cap`` allows; nothing was made."""
+
+
+class RequestOwnerMoved(Exception):
+    """The run's agent or workflow moved to another workspace after the run started; nothing was made.
+
+    The run would ask its old workspace's people, paid as it was: it ends instead, as a run left waiting by
+    the move does (``resume.AGENT_MOVED``).
+    """
+
+
+def _owner_moved(
+    conn: Connection, owner_id: str, *, agent_id: Optional[str], workflow_run_id: Optional[str]
+) -> bool:
+    """Whether the agent, or the run's workflow, is no longer owned by ``owner_id``.
+
+    A row that is gone counts as unmoved: a delete stops the runs it leaves itself.
+
+    Args:
+        conn: Open connection holding ``owner_id``'s items lock.
+        owner_id: The owner the run started under.
+        agent_id: The run's agent, if any.
+        workflow_run_id: The waiting workflow run, for a ``step`` request.
+
+    Returns:
+        True when either now has another owner.
+    """
+    owners = []
+    if agent_id and looks_like_uuid(str(agent_id)):
+        owners.append(
+            conn.execute(
+                text("SELECT user_id FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(agent_id)}
+            ).scalar()
+        )
+    if workflow_run_id and looks_like_uuid(str(workflow_run_id)):
+        owners.append(
+            conn.execute(
+                text(
+                    "SELECT w.user_id FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id "
+                    "WHERE r.id = CAST(:id AS uuid)"
+                ),
+                {"id": str(workflow_run_id)},
+            ).scalar()
+        )
+    return any(owner is not None and str(owner) != str(owner_id) for owner in owners)
 
 
 def _answers(answers: Any) -> list[dict]:
@@ -186,12 +232,18 @@ def create_request(
         ValueError: An unknown ``wait``, kind or trigger, or nobody to ask (a Personal owner that is not a
             person).
         ToolRequestsFull: ``open_tool_cap`` is reached.
+        RequestOwnerMoved: The agent or the run's workflow moved to another workspace since the run started.
         sqlalchemy.exc.IntegrityError: The run already waits on an open request.
     """
     moment = now or datetime.now(timezone.utc)
     deadline = moment + timedelta(seconds=wait_seconds(wait))
     team_id = team_of_principal(owner_id)
     with db_session() as conn:
+        # A move holds this lock until it commits, and reads the requests it stops after taking it: a request
+        # made first is among them, and one made after sees the new owner and is not made.
+        lock_owner_items(conn, owner_id)
+        if _owner_moved(conn, owner_id, agent_id=agent_id, workflow_run_id=workflow_run_id):
+            raise RequestOwnerMoved(str(agent_id or workflow_run_id))
         repo = PersonRequestsRepository(conn)
         if open_tool_cap is not None and agent_id:
             repo.lock_tool_requests_of(str(agent_id))
