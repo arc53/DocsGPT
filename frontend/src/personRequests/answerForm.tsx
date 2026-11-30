@@ -21,6 +21,32 @@ const LONG_TEXT_MAX_CHARS = 10000;
 /** Longest comment kept with an answer. */
 const COMMENT_MAX_CHARS = 4000;
 
+/** A typed number: digits with one decimal comma or point; no exponent, hex, Infinity or NaN. */
+const DECIMAL_RE = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
+/** One comma before exactly three digits reads as a thousands separator as readily as a decimal comma. */
+const COMMA_GROUP_RE = /^[+-]?[1-9]\d{0,2},\d{3}$/;
+/** Digits in groups of three, with an optional decimal part: thousands separators. */
+const GROUPED_RE = /^[+-]?[1-9]\d{0,2}(?:[.,]\d{3})+(?:[.,]\d+)?$/;
+
+/**
+ * Why a typed number can't go, by the rule the server parses it with
+ * (`_number` in `person_requests/state.py`): a decimal comma or point is
+ * fine, a thousands separator is refused rather than read as a smaller number.
+ *
+ * Args:
+ *   value: What was typed.
+ *
+ * Returns:
+ *   `null` when it is a number, `separator` when it has (or may have) a
+ *   thousands separator, `invalid` otherwise.
+ */
+export function numberProblem(value: string): 'separator' | 'invalid' | null {
+  const text = value.trim();
+  if (!DECIMAL_RE.test(text))
+    return GROUPED_RE.test(text) ? 'separator' : 'invalid';
+  return COMMA_GROUP_RE.test(text) ? 'separator' : null;
+}
+
 const fieldDefault = (field: RequestField) =>
   field.default === null || field.default === undefined
     ? ''
@@ -69,8 +95,13 @@ export function useAnswerForm(fields: RequestField[]) {
       const problems: Record<string, string> = {};
       for (const field of fields) {
         const value = (values[field.key] ?? '').trim();
-        if (field.type === 'number' && value && Number.isNaN(Number(value)))
-          problems[field.key] = t('personRequests.numberInvalid');
+        const problem =
+          field.type === 'number' && value ? numberProblem(value) : null;
+        if (problem)
+          problems[field.key] =
+            problem === 'separator'
+              ? t('personRequests.numberSeparator')
+              : t('personRequests.numberInvalid');
       }
       setInvalid(problems);
       return Object.keys(problems).length === 0;

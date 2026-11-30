@@ -3210,6 +3210,7 @@
     "notFound": "Diese Anfrage gibt es nicht, oder du darfst sie nicht sehen.",
     "nothingLeft": "Für dich ist nichts mehr zu tun.",
     "numberInvalid": "Gib eine Zahl ein.",
+    "numberSeparator": "Gib die Zahl ohne Tausendertrennzeichen ein, z. B. 1000.",
     "quoted": "„{{text}}“",
     "request": "Anfrage",
     "setBy": "eingerichtet von {{name}}",

@@ -79,3 +79,28 @@ class TestCleanFieldValues:
         assert errors
         assert clean_field_values(FIELDS, ["not", "an", "object"])[1] == ["field_values must be an object"]
 
+    @pytest.mark.parametrize(
+        ("typed", "number"),
+        [("1,5", 1.5), ("-2,25", -2.25), (",5", 0.5), ("0,125", 0.125), ("1.5", 1.5), ("2.375", 2.375),
+         ("1000", 1000), (" +7 ", 7), ("12,0", 12), (550, 550), (2.5, 2.5)],
+    )
+    def test_a_number_takes_a_decimal_comma_or_point(self, typed, number):
+        values, errors = clean_field_values(FIELDS, {"amount": typed})
+        assert errors == []
+        assert values["amount"] == number
+
+    @pytest.mark.parametrize("typed", ["1,000", "12,500", "-1,000", "1,000,000", "1.000,50", "1,000.50"])
+    def test_a_thousands_separator_is_refused_not_read_as_a_decimal(self, typed):
+        _, errors = clean_field_values(FIELDS, {"amount": typed})
+        assert errors == ["Refund amount must be a number without thousands separators"]
+
+    @pytest.mark.parametrize("typed", ["0x10", "Infinity", "-inf", "NaN", "1e3", "1_000", "1.2.3", "1,", "."])
+    def test_anything_else_is_not_a_number(self, typed):
+        _, errors = clean_field_values(FIELDS, {"amount": typed})
+        assert errors == ["Refund amount must be a number"]
+
+    def test_a_rendered_default_follows_the_same_rule(self):
+        fields = [{**FIELDS[0], "default": "1,000"}]
+        _, errors = clean_field_values(fields, {})
+        assert errors == ["Refund amount must be a number without thousands separators"]
+

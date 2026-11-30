@@ -3180,6 +3180,7 @@
     "notFound": "此請求不存在，或你無權查看。",
     "nothingLeft": "你無須再做任何操作。",
     "numberInvalid": "請輸入數字。",
+    "numberSeparator": "請輸入不含千分位符號的數字，例如 1000。",
     "quoted": "「{{text}}」",
     "request": "請求",
     "setBy": "由 {{name}} 設定",

@@ -3179,6 +3179,7 @@
     "notFound": "此请求不存在，或你无权查看。",
     "nothingLeft": "你无需再做任何操作。",
     "numberInvalid": "请输入数字。",
+    "numberSeparator": "请输入不带千位分隔符的数字，例如 1000。",
     "quoted": "“{{text}}”",
     "request": "请求",
     "setBy": "由 {{name}} 设置",

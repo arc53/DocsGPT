@@ -3231,6 +3231,7 @@
     "notFound": "This request isn’t there, or isn’t yours to see.",
     "nothingLeft": "Nothing is left for you to do.",
     "numberInvalid": "Enter a number.",
+    "numberSeparator": "Enter the number without thousands separators, like 1000.",
     "quoted": "“{{text}}”",
     "request": "Request",
     "setBy": "set by {{name}}",

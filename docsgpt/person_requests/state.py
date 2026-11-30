@@ -13,6 +13,7 @@ A field key never collides with those names: the builder's save refuses it
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Optional
 
 from docsgpt.agents.workflows.schemas import NO_ANSWER_HANDLE
@@ -88,16 +89,41 @@ def no_answer_output() -> dict:
     return {"answer": None, "answer_id": NO_ANSWER_HANDLE, "expired": True}
 
 
+#: A typed number: digits, with one decimal comma or point (``frontend/src/personRequests/answerForm.tsx`` has
+#: the same rule). No exponent, hex, ``inf`` or ``nan``.
+_DECIMAL_RE = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$")
+#: One comma before exactly three digits reads as a thousands separator as readily as a decimal comma.
+_COMMA_GROUP_RE = re.compile(r"^[+-]?[1-9]\d{0,2},\d{3}$")
+#: Digits in groups of three, with an optional decimal part: thousands separators.
+_GROUPED_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:[.,]\d{3})+(?:[.,]\d+)?$")
+
+
+class _ThousandsSeparator(ValueError):
+    """A typed number that has, or may have, a thousands separator."""
+
+
 def _number(value: Any) -> Optional[float | int]:
+    """A filled-in number, or None when it isn't one.
+
+    A string takes a decimal comma or point. One that has a thousands separator ("1,000", "1.000,50") raises
+    rather than being read as a smaller number.
+
+    Raises:
+        _ThousandsSeparator: The string has, or may have, a thousands separator.
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         number = value
     else:
-        try:
-            number = float(str(value).strip().replace(",", "."))
-        except ValueError:
+        text = str(value).strip()
+        if not _DECIMAL_RE.match(text):
+            if _GROUPED_RE.match(text):
+                raise _ThousandsSeparator(text)
             return None
+        if _COMMA_GROUP_RE.match(text):
+            raise _ThousandsSeparator(text)
+        number = float(text.replace(",", "."))
     if isinstance(number, float):
         if not math.isfinite(number):
             return None
@@ -140,9 +166,14 @@ def clean_field_values(fields: list, raw: Any) -> tuple[dict, list[str]]:
         if value is None or (isinstance(value, str) and not value.strip()):
             values[key] = None
         elif kind == "number":
-            number = _number(value)
-            if number is None:
-                errors.append(f"{label} must be a number")
+            try:
+                number = _number(value)
+            except _ThousandsSeparator:
+                number = None
+                errors.append(f"{label} must be a number without thousands separators")
+            else:
+                if number is None:
+                    errors.append(f"{label} must be a number")
             values[key] = number
         elif kind == "choice":
             options = [o for o in spec.get("options") or [] if isinstance(o, str)]
