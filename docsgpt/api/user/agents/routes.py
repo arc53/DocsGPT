@@ -66,6 +66,7 @@ from docsgpt.storage.db.repositories.agents import (
     is_agent_prompt_ref,
 )
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.shared_conversations import (
     SharedConversationsRepository,
 )
@@ -2608,6 +2609,8 @@ class DeleteAgent(Resource):
                         current_app.logger.warning(
                             f"Workflow cleanup failed for agent {pg_agent_id}: {wf_err}"
                         )
+                # Read before the delete nulls their ``agent_id``; settled once it commits.
+                waiting_requests = PersonRequestsRepository(conn).open_tool_ids_for_agent(pg_agent_id)
                 # Team grants go with the row (AFTER DELETE trigger, 0021);
                 # the switches table has no FK, so drop it explicitly.
                 agents_repo.delete(pg_agent_id, owner_id)
@@ -2628,6 +2631,11 @@ class DeleteAgent(Resource):
         except Exception as err:
             current_app.logger.error(f"Error deleting agent: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
+        if waiting_requests:
+            # Runs waiting on an approval can't go on without their agent: end them, cancel the requests.
+            from docsgpt.person_requests.tool_resume import stop_for_deleted_agent
+
+            stop_for_deleted_agent(waiting_requests)
         return make_response(jsonify({"id": pg_agent_id}), 200)
 
 

@@ -427,6 +427,53 @@ class TestStopWaiting:
         assert sent["enqueued"] == []
 
 
+class TestADeletedAgent:
+    def _delete(self, conn, agent, user):
+        from flask import Flask
+
+        from docsgpt.api.user.agents.routes import DeleteAgent
+
+        @contextmanager
+        def _conn():
+            yield conn
+
+        with routed(conn) as sent, patch("docsgpt.api.user.agents.routes.db_session", _conn), patch(
+            "docsgpt.api.user.agents.routes.db_readonly", _conn
+        ), Flask(__name__).test_request_context(f"/api/delete_agent?id={agent['id']}", method="DELETE"):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            response = DeleteAgent().delete()
+        assert response.status_code == 200
+        return sent
+
+    def test_its_waiting_runs_are_dropped_and_their_requests_cancelled(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        other = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        _pause(pg_conn, other)
+        [request, _other_request] = sorted(
+            _open_tool_requests(pg_conn), key=lambda r: str(r["agent_id"]) != str(agent["id"])
+        )
+
+        sent = self._delete(pg_conn, agent, OWNER)
+
+        row = PersonRequestsRepository(pg_conn).get(str(request["id"]))
+        assert row["status"] == "cancelled"
+        assert [str(r["agent_id"]) for r in _open_tool_requests(pg_conn)] == [str(other["id"])]
+        assert len(_pauses(pg_conn)) == 1
+        # Those asked hear of it; nothing resumes a run whose agent is gone.
+        assert any(e[1] == "request.cancelled" for e in sent["events"])
+        assert sent["enqueued"] == []
+
+    def test_a_failure_to_settle_them_does_not_fail_the_delete(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        with patch("docsgpt.person_requests.resume.stop_waiting", side_effect=RuntimeError("down")):
+            self._delete(pg_conn, agent, OWNER)
+        assert AgentsRepository(pg_conn).get_by_id(str(agent["id"])) is None
+
+
 class TestHousekeeping:
     def test_a_resume_that_died_leaves_a_pause_the_sweep_deletes(self, pg_conn):
         agent = _agent(pg_conn, OWNER)

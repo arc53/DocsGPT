@@ -303,6 +303,26 @@ class PersonRequestsRepository:
             or 0
         )
 
+    def open_tool_ids_for_agent(self, agent_id: str) -> list[str]:
+        """The ids of an agent's open ``tool`` requests (read before the agent is deleted: its id is then nulled).
+
+        Args:
+            agent_id: The agent; a malformed id has none.
+
+        Returns:
+            The request ids, oldest first.
+        """
+        if not looks_like_uuid(agent_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM person_requests WHERE agent_id = CAST(:agent_id AS uuid) "
+                "AND status = 'open' AND kind = 'tool' ORDER BY created_at"
+            ),
+            {"agent_id": str(agent_id)},
+        ).fetchall()
+        return [str(r[0]) for r in rows]
+
     def lock_tool_requests_of(self, agent_id: str) -> None:
         """Hold the agent's tool-request lock until this transaction ends.
 
