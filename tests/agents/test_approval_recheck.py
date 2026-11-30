@@ -290,12 +290,13 @@ class TestApprovingASwitchedOffTool:
         messages = [{"role": "system", "content": "s"}]
         with (
             patch("docsgpt.agents.base.approved_call_refusal", return_value=TOOL_SWITCHED_OFF),
-            patch("docsgpt.agents.base.journal_refused_call") as journaled,
+            patch("docsgpt.agents.tool_executor.journal_refused_call") as journaled,
             patch("docsgpt.agents.base.record_tool_decision") as recorded,
         ):
+            pending = {**_pending("0"), "connector_key": "github", "connector_name": "GitHub", "access": "write"}
             events = list(
                 agent.gen_continuation(
-                    messages, {"0": {"name": "github"}}, [_pending("0")], [{"call_id": "c1", "decision": "approved"}]
+                    messages, {"0": {"name": "github"}}, [pending], [{"call_id": "c1", "decision": "approved"}]
                 )
             )
 
@@ -305,6 +306,9 @@ class TestApprovingASwitchedOffTool:
         assert [(c["call_id"], c["status"], c["error"], c["error_type"]) for c in calls] == [
             ("c1", "error", TOOL_SWITCHED_OFF, "tool_not_allowed")
         ]
+        # The service logo, name and access label survive the refusal.
+        assert [(c["connector_key"], c["connector_name"], c["access"]) for c in calls] == [("github", "GitHub", "write")]
+        assert [(c["call_id"], c["connector_key"]) for c in agent.tool_calls] == [("c1", "github")]
         assert journaled.call_args.args[2] == f"denied: {TOOL_SWITCHED_OFF}"
         assert [(c.args[1]["call_id"], c.args[2], c.kwargs) for c in recorded.call_args_list] == [
             ("c1", "approved", {"not_run": TOOL_SWITCHED_OFF})

@@ -29,7 +29,7 @@ from docsgpt.agents.approval_recheck import approved_call_refusal
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
-    journal_refused_call,
+    record_refused_call,
     refusal_texts,
     trace_unexecuted_tool_call,
     result_status,
@@ -1070,23 +1070,17 @@ class BaseAgent(ABC):
             The call's ``tool_call`` event.
         """
         model_text, journal_error = refusal_texts(self.tool_executor, reason)
-        pause_info = {**pending, "error_type": "tool_not_allowed"}
-        journal_refused_call(self.tool_executor, pause_info, journal_error)
+        entry = record_refused_call(
+            self.tool_executor,
+            {**pending, "error_type": "tool_not_allowed"},
+            reason=reason,
+            model_text=model_text,
+            journal_error=journal_error,
+        )
         tc = ToolCall(id=pending["call_id"], name=pending["name"], arguments=pending["arguments"])
         messages.append(self.llm_handler.create_tool_message(tc, model_text))
-        entry = {
-            "tool_name": pending.get("tool_name") or "unknown",
-            "call_id": pending["call_id"],
-            "action_name": pending.get("llm_name", pending["name"]),
-            "arguments": pending.get("arguments") or {},
-            "result": model_text,
-            "error": reason,
-            "error_type": "tool_not_allowed",
-            "status": "error",
-        }
         trace_unexecuted_tool_call(tc, {**entry, "status": "denied"})
         record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
-        self.tool_calls.append(entry)
         yield {"type": "tool_call", "data": dict(entry)}
 
     def _screen_question_answers(
