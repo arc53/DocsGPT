@@ -16,8 +16,8 @@ makes a ``tool`` request in Activity instead and the run waits
 API run, or a setter who left); ``roles`` the team's Admins; ``people`` the
 named people still in the team. In Personal the owner is always asked.
 
-Only an agent whose turn can stop and carry on later asks (classic and
-agentic). A research agent's steps and a workflow's agent steps keep
+Only an agent whose turn can stop and carry on later asks (classic, which a
+legacy ``react`` agent runs as, and agentic). A research agent's steps and a workflow's agent steps keep
 denying (see ``ASKING_AGENT_TYPES``).
 
 At most :data:`OPEN_TOOL_REQUESTS_CAP` of an agent's ``tool`` requests wait at
@@ -41,8 +41,8 @@ logger = logging.getLogger(__name__)
 SETTING_KEY = "unattended_approvals"
 
 #: Agent types whose turn can pause at a tool call and carry on from a saved state (``BaseAgent.gen_continuation``).
-#: An unset type is classic.
-ASKING_AGENT_TYPES = frozenset({"classic", "agentic"})
+#: An unset type is classic, and so is ``react``: ``AgentCreator`` runs it as a classic agent.
+ASKING_AGENT_TYPES = frozenset({"classic", "react", "agentic"})
 
 #: The most ``tool`` requests of one agent open at a time; the docs' agent page says so too.
 OPEN_TOOL_REQUESTS_CAP = 10

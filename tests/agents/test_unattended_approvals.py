@@ -64,7 +64,8 @@ class TestAskingSetting:
         assert asking_setting({"agent_type": "classic", "config": {"unattended_approvals": {"mode": "deny"}}}) is None
 
     def test_on_for_an_agent_whose_turn_can_pause(self):
-        for agent_type in ("classic", "agentic", None, ""):
+        # A react agent runs as classic (`AgentCreator`), so it pauses and asks too.
+        for agent_type in ("classic", "react", "agentic", None, ""):
             setting = asking_setting({"agent_type": agent_type, "config": {"unattended_approvals": ASK_ADMINS}})
             assert setting is not None and setting.wait == "1d"
 
