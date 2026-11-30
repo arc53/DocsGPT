@@ -310,6 +310,30 @@ class TestSeeding:
             # Without a config nothing is read here: the source is seeded when it is created.
             assert _parse_source_config(None) == (None, None)
 
+    def test_an_upload_remote_or_connector_config_can_turn_ocr_off(self, db):
+        """All three create routes read their ``config`` through this: ``parsing.ocr`` is settable on create."""
+        from docsgpt.api.user.sources.upload import _parse_source_config
+
+        app = Flask(__name__)
+        with app.app_context():
+            config, error = _parse_source_config(json.dumps({"parsing": {"ocr": "off"}}))
+            assert error is None and config["parsing"] == {"ocr": "off"}
+            # The connector setup route hands it over as an object, not a string.
+            config, error = _parse_source_config({"parsing": {"ocr": "off"}, "chunking": {"max_tokens": 800}})
+            assert error is None and config["parsing"] == {"ocr": "off"} and config["chunking"]["max_tokens"] == 800
+            # A config that leaves it out reads scans and images, as before.
+            config, error = _parse_source_config(json.dumps({"retrieval": {"chunks": 2}}))
+            assert error is None and config["parsing"] == {"ocr": "auto"}
+
+    @pytest.mark.parametrize("parsing", [{"ocr": "on"}, {"ocr": True}, {"ocr": "off", "engine": "tesseract"}, "off"])
+    def test_an_unknown_ocr_value_on_create_is_refused(self, db, parsing):
+        from docsgpt.api.user.sources.upload import _parse_source_config
+
+        app = Flask(__name__)
+        with app.app_context():
+            config, error = _parse_source_config(json.dumps({"parsing": parsing}))
+        assert config is None and error.status_code == 400
+
     def test_an_upload_config_with_both_says_why(self, db):
         from docsgpt.api.user.sources.upload import _parse_source_config
 

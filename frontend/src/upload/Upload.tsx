@@ -222,8 +222,13 @@ function Upload({
     setValue: setRetrievalOptions,
     reset: resetRetrievalOptions,
   } = useNewSourceOptions(token);
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token);
   // The Website form: its draft, schedule and link setting. The schedule
   // follows the mode (never for pages, weekly for a site) until picked, and
   // "Stay under" follows the address until typed in.
@@ -1316,6 +1321,10 @@ function Upload({
                     availableModels={availableModels}
                     decision={decision}
                     variant="create"
+                    // Uploaded files may be scans; a website or a repo is not.
+                    sourceOcr={
+                      ingestor.type === 'local_file' ? sourceOcr : 'off'
+                    }
                   />
                 )}
               </div>

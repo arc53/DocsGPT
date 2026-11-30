@@ -47,6 +47,7 @@ import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
   sourceHasFileLinks,
+  sourceReadsFiles,
 } from '../settings/components/RetrievalOptions';
 import useNewSourceOptions from '../settings/components/useNewSourceOptions';
 import useRetrievalAvailability from '../settings/components/useRetrievalAvailability';
@@ -314,8 +315,13 @@ export default function ConnectWizard({
   const syncing = canSync && (mode === 'sync' || syncOn);
   const { value: retrievalOptions, setValue: setRetrievalOptions } =
     useNewSourceOptions(token, step === 'setup' && syncing);
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token, step === 'setup' && syncing);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token, step === 'setup' && syncing);
   // Tools the user opts into while choosing what to sync, not on sign-in.
   const offerTools =
     connector.setup.tools === 'ask' &&
@@ -1290,6 +1296,11 @@ export default function ConnectWizard({
         availableModels={availableModels}
         decision={decision}
         linksAvailable={sourceHasFileLinks(connector.key)}
+        // A drive or a bucket holds files that may be scans; a repo's code
+        // or a feed's posts do not.
+        sourceOcr={
+          sourceReadsFiles(connector.sync_ingestor) ? sourceOcr : 'off'
+        }
       />
     </>
   );

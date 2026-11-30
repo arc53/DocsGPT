@@ -409,8 +409,8 @@ def _ocr_skipped(row: dict) -> Optional[dict]:
         row: A ``sources`` row.
 
     Returns:
-        ``{reason: "budget" | "no_payer", files, since}`` while OCR was not
-        run for some of its files; None otherwise.
+        ``{reason: "budget" | "no_payer" | "off", files, since}`` while OCR
+        was not run for some of its files; None otherwise.
     """
     stored = _metadata(row).get("ocr_skipped")
     if not isinstance(stored, dict) or not stored.get("files"):
@@ -680,8 +680,8 @@ class PaginatedSources(Resource):
             "{period_start, period_pages, period_cost_usd} for the current quota window; null when none "
             "was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, "
             "indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) "
-            "and ``ocr_skipped`` ({reason: budget | no_payer, files, since} while files wait for OCR that may "
-            "not run; else null). ``kind_counts`` "
+            "and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that "
+            "may not run, or that the source has turned off; else null). ``kind_counts`` "
             "counts every "
             "kind with the "
             "search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search "
@@ -1589,6 +1589,10 @@ class SourceConfigResource(Resource):
             "kind": fields.String(description="Behavior selector (e.g. classic)"),
             "chunking": fields.Raw(description="Ingest-time chunking config"),
             "retrieval": fields.Raw(description="Query-time retrieval config"),
+            "parsing": fields.Raw(
+                description="How the source's files are read: {ocr: auto | off}. off leaves scanned pages and "
+                "images out; back to auto reads only those again, on the next sync or reingest"
+            ),
         },
     )
 
@@ -1597,8 +1601,13 @@ class SourceConfigResource(Resource):
         description="Edit a source's behavior config. Retrieval-time fields "
         "take effect live; chunking changes require an explicit re-ingest "
         "(surfaced as requires_reingest). A section the body leaves out "
-        "(chunking, retrieval, graph) keeps its saved value, so a body with "
-        "only `retrieval` saves just that."
+        "(chunking, retrieval, graph, parsing) keeps its saved value, so a body with "
+        "only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no "
+        "re-ingest: off keeps the text already extracted, and auto reads the "
+        "files that were left out on the source's next sync or reingest. An "
+        "upload has no sync, so the answer's `reingest_for_ocr` is true when "
+        "turning it back to auto left files that only a reingest "
+        "(POST /api/sources/reingest) will read."
     )
     def patch(self, source_id):
         decoded_token = request.decoded_token
@@ -1651,12 +1660,20 @@ class SourceConfigResource(Resource):
                 new_config.kind = current_config.kind
                 # A section the body leaves out keeps its saved value (the
                 # retrieval test saves only ``retrieval``).
-                for section in ("chunking", "retrieval", "graph"):
+                for section in ("chunking", "retrieval", "graph", "parsing"):
                     if section not in body:
                         setattr(new_config, section, getattr(current_config, section))
                 requires_reingest = (
                     new_config.chunking.model_dump()
                     != current_config.chunking.model_dump()
+                )
+                # OCR turned back on for an upload whose scans were left out
+                # while it was off: nothing syncs an upload, so only a reingest
+                # reads them (them alone: they are stored without a hash).
+                waiting = _ocr_skipped(doc)
+                reingest_for_ocr = bool(
+                    current_config.parsing.ocr_off and not new_config.parsing.ocr_off
+                    and doc.get("file_path") and waiting and waiting.get("reason") == "off"
                 )
                 repo.update(
                     str(doc["id"]), owner, {"config": new_config.model_dump()}
@@ -1679,6 +1696,7 @@ class SourceConfigResource(Resource):
                     "success": True,
                     "config": new_config.model_dump(),
                     "requires_reingest": requires_reingest,
+                    "reingest_for_ocr": reingest_for_ocr,
                     "warnings": _unsupported_retrieval_warnings(new_config),
                 }
             ),

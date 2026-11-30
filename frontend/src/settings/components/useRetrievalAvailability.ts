@@ -6,14 +6,17 @@ import type { Model } from '../../models/types';
 import {
   type DecisionFeatures,
   NO_DECISION_FEATURES,
+  type SourceOcrMode,
   decisionFeatures,
+  sourceOcrMode,
 } from './RetrievalOptions';
 
 /**
  * What RetrievalOptions may offer on this instance: the hybrid and graphrag
- * retrievers and the decision-model controls (from /api/config) and, when
- * graphrag is on, the models for its extraction-model picker. Nothing is
- * fetched until `enabled`.
+ * retrievers, the decision-model controls and what OCR is (`sourceOcr`, for
+ * the "Read scanned pages and images" switch), all from /api/config, and,
+ * when graphrag is on, the models for its extraction-model picker. Nothing
+ * is fetched until `enabled`.
  */
 export default function useRetrievalAvailability(
   token: string | null,
@@ -23,6 +26,7 @@ export default function useRetrievalAvailability(
   const [hybridAvailable, setHybridAvailable] = useState(false);
   const [decision, setDecision] =
     useState<DecisionFeatures>(NO_DECISION_FEATURES);
+  const [sourceOcr, setSourceOcr] = useState<SourceOcrMode>('off');
   const [availableModels, setAvailableModels] = useState<Model[]>([]);
 
   useEffect(() => {
@@ -36,6 +40,7 @@ export default function useRetrievalAvailability(
           setGraphRAGAvailable(!!config?.graphrag_available);
           setHybridAvailable(!!config?.hybrid_available);
           setDecision(decisionFeatures(config));
+          setSourceOcr(sourceOcrMode(config));
         }
       })
       .catch(() => undefined);
@@ -62,5 +67,11 @@ export default function useRetrievalAvailability(
     };
   }, [enabled, graphRAGAvailable, token]);
 
-  return { graphRAGAvailable, hybridAvailable, availableModels, decision };
+  return {
+    graphRAGAvailable,
+    hybridAvailable,
+    availableModels,
+    decision,
+    sourceOcr,
+  };
 }

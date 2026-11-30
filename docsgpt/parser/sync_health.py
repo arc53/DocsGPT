@@ -549,6 +549,11 @@ def pause_text(pause: Mapping[str, Any]) -> str:
             f"Split it into smaller sources, {again}."
         )
     if reason == OCR_REFUSED:
+        if pause.get("ocr") == "off":
+            return (
+                "Sync paused: its files need OCR, which is turned off for this source. Turn on reading scanned "
+                "pages and images in its settings, or pick files that have text."
+            )
         if pause.get("ocr") == "no_payer":
             return "Sync paused: its files need OCR, and nobody can be billed for it."
         return (

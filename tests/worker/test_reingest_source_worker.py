@@ -426,6 +426,31 @@ class TestReingestDetectsEditedFiles:
         assert (run.payer, run.kind, run.team_id) == ("erin", "knowledge", None)
         assert tally.source_id == str(src["id"])
 
+    @pytest.mark.parametrize("config, off", [({"parsing": {"ocr": "off"}}, True), ({}, False)])
+    def test_the_files_are_re_read_with_or_without_ocr_as_the_source_says(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch, config, off,
+    ):
+        """A file left out while OCR was off has no hash: the reingest after it is turned on reads it, with OCR."""
+        from docsgpt.parser.file import ocr_usage
+
+        stored_files.update({"a.md": b"alpha", "b.md": b"beta"})
+        src = _hashed_source(
+            pg_conn, {"b.md": b"beta"}, **{"a.md": {"type": "text/markdown", "size_bytes": 5, "token_count": 1}},
+        )
+        SourcesRepository(pg_conn).update(str(src["id"]), "alice", {"config": config})
+        seen = []
+        real_load = worker.SimpleDirectoryReader.load_data
+
+        def _load(reader, *args, **kwargs):
+            seen.append((ocr_usage.ocr_is_off(), [path.name for path in reader.input_files]))
+            return real_load(reader, *args, **kwargs)
+
+        monkeypatch.setattr(worker.SimpleDirectoryReader, "load_data", _load)
+
+        worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert seen == [(off, ["a.md"])]
+
     def test_a_file_stored_without_a_hash_counts_as_edited_once(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
     ):

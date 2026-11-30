@@ -17,9 +17,11 @@ from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.schema.base import Document
 from docsgpt.quotas.payer import billed_to, billing_to_carry, carried_billing, current_run_billing
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.workspaces.principal import principal_id
 
 TEAM = "22222222-2222-4222-8222-222222222222"
+OCR_OFF = {"parsing": {"ocr": "off"}}
 
 
 @pytest.fixture
@@ -121,6 +123,25 @@ class TestOcrBilled:
         with worker._ocr_billed("alice", None, "source-1"):
             run = current_run_billing()
             assert (run.payer, run.kind, run.team_id) == ("alice", "knowledge", None)
+
+    @pytest.mark.parametrize("config", [OCR_OFF, SourceConfig.model_validate(OCR_OFF)])
+    def test_a_source_with_ocr_off_is_read_without_it(self, config):
+        with worker._ocr_billed("alice", None, "source-1", config=config) as tally:
+            assert ocr_usage.ocr_is_off() is True
+            # Still a billed block with its tally: the files left out are counted on it.
+            assert current_run_billing().payer == "alice" and ocr_usage.current_tally() is tally
+        assert ocr_usage.ocr_is_off() is False
+
+    @pytest.mark.parametrize("config", [None, {}, {"parsing": {"ocr": "auto"}}, SourceConfig(), "off"])
+    def test_any_other_source_is_read_with_it(self, config):
+        with worker._ocr_billed("alice", None, "source-1", config=config):
+            assert ocr_usage.ocr_is_off() is False
+
+    def test_off_holds_for_a_stored_config_whose_other_sections_no_longer_validate(self):
+        """Reading such a row falls back to the defaults; the owner's "no OCR" must not fall back to OCR."""
+        stale = {**OCR_OFF, "retrieval": {"a_field_since_removed": 1}}
+        assert SourceConfig.parse(stale).parsing.ocr == "auto"
+        assert worker._ocr_off(stale) is True
 
 
 @pytest.mark.unit
@@ -268,6 +289,53 @@ class TestUploadIngest:
         skipped = SourcesRepository(pg_conn).get(source_id, "bob")["metadata"]["ocr_skipped"]
         assert (skipped["reason"], skipped["files"]) == ("budget", 2) and skipped["since"]
 
+    def test_an_upload_with_ocr_off_is_read_without_it_and_its_scans_wait_for_it(
+        self, pg_conn, patch_worker_db, task_self, reader, monkeypatch,
+    ):
+        """The upload form's switch: no OCR, the scans counted on the source, nobody notified of their own choice."""
+        from docsgpt.parser import sync_health
+
+        notices: List[Any] = []
+        monkeypatch.setattr(sync_health, "send_notice", notices.append)
+        seen: List[bool] = []
+        stored = {}
+
+        def _load(*args, **kwargs):
+            seen.append(ocr_usage.ocr_is_off())
+            # As the reader does for an image it leaves out with OCR off.
+            ocr_usage.note_refused_file("off")
+            return [Document(text="typed text", extra_info={"source": "plain.pdf"}, doc_id="d1")]
+
+        reader.load_data.side_effect = _load
+        reader.failed_files = []
+        monkeypatch.setattr(worker, "_ocr_refused_files", lambda reader, docs, base_dir: ({"scan.png": "off"}, {}))
+        reader.directory_structure = {
+            "scan.png": {"type": "image/png", "size_bytes": 9, "sha256": "aa"},
+            "plain.pdf": {"type": "application/pdf", "size_bytes": 9, "sha256": "cc"},
+        }
+
+        def _create(full_path, file_data):
+            import json
+
+            stored["structure"] = json.loads(file_data["directory_structure"])
+            stored["config"] = json.loads(file_data["config"])
+            SourcesRepository(pg_conn).create(file_data["name"], source_id=file_data["id"], user_id="bob")
+
+        monkeypatch.setattr(worker, "upload_index", _create)
+        source_id = "44444444-4444-4444-8444-444444444446"
+
+        worker.ingest_worker(
+            task_self, "inputs", [".pdf"], "job", "inputs/bob/job/a.pdf", "a.pdf", "bob", source_id=source_id,
+            config=OCR_OFF,
+        )
+
+        assert seen == [True] and stored["config"] == OCR_OFF
+        # Without a hash, the reingest that follows turning OCR back on reads it, and only it.
+        assert "sha256" not in stored["structure"]["scan.png"] and stored["structure"]["plain.pdf"]["sha256"] == "cc"
+        skipped = SourcesRepository(pg_conn).get(source_id, "bob")["metadata"]["ocr_skipped"]
+        assert (skipped["reason"], skipped["files"]) == ("off", 1)
+        assert notices == []
+
 
 @pytest.mark.unit
 class TestOcrSkippedOnTheSource:
@@ -405,6 +473,26 @@ class TestRemoteIngest:
         assert (run.payer, run.kind) == ("bob", "knowledge")
         assert [(row["user_id"], row["billed_pages"]) for row in usage_rows()] == [("bob", 2)]
 
+    @pytest.mark.parametrize("config, off", [(OCR_OFF, True), (None, False)])
+    def test_a_loader_that_parses_files_reads_them_as_the_source_says(
+        self, tmp_path, task_self, remote_pipeline, config, off,
+    ):
+        seen: List[bool] = []
+        docs = remote_pipeline.loader.load_data.return_value
+
+        def _load(*args, **kwargs):
+            seen.append(ocr_usage.ocr_is_off())
+            return docs
+
+        remote_pipeline.loader.load_data.side_effect = _load
+
+        worker.remote_worker(
+            task_self, {"bucket": "scans"}, "bucket", "bob", "s3",
+            directory=str(tmp_path / "temp"), operation_mode="upload", config=config,
+        )
+
+        assert seen == [off]
+
     def test_a_sync_adds_to_the_sources_totals(
         self, pg_conn, patch_worker_db, tmp_path, task_self, remote_pipeline, per_page_model, usage_rows,
     ):
@@ -466,6 +554,11 @@ class TestAttachment:
         (row,) = usage_rows()
         assert (row["user_id"], row["run_kind"], row["billed_pages"]) == ("user1", "chat", 2)
         assert current_run_billing() is None
+
+    def test_a_sources_ocr_switch_is_not_an_attachments(self):
+        """An attachment (and ``read_document``) belongs to a chat, not a source: nothing turns its OCR off."""
+        with worker._chat_ocr_billed("user1"):
+            assert ocr_usage.ocr_is_off() is False and ocr_usage.ocr_refusal() is None
 
 
 @pytest.fixture

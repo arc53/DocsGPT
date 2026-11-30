@@ -63,11 +63,15 @@ function failurePauseText(t: TFunction, paused: SourceSyncPaused): string {
             ...noEscape,
           })
         : t(`${PAUSED}.nothingFits`, { limit: abbreviateCount(limit) });
-    case 'ocr_refused':
-      return t(
-        `${PAUSED}.${detail.ocr === 'no_payer' ? 'ocrNoPayer' : 'ocrBudget'}`,
-        {},
-      );
+    case 'ocr_refused': {
+      const key =
+        detail.ocr === 'no_payer'
+          ? 'ocrNoPayer'
+          : detail.ocr === 'off'
+            ? 'ocrOff'
+            : 'ocrBudget';
+      return t(`${PAUSED}.${key}`, {});
+    }
     case 'repeated_failures':
       return t(`${PAUSED}.repeatedFailures`, { count: detail.count ?? 0 });
     default:

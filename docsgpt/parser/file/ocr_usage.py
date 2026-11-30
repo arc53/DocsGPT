@@ -22,6 +22,11 @@ Before each request an engine asks whether it may be sent
 (:func:`check_ocr_allowed`): a run whose payer is out of allowance, or that
 nobody pays for, sends none. The refusal is a parse outcome of its own
 (``OcrRefusedError``), never a failed file.
+
+A source can also have OCR turned off (``SourceConfig.parsing.ocr``). Its
+parses run inside :func:`ocr_turned_off`: the reader then reads text layers
+only and leaves scans and images out, and an engine reached anyway is
+refused (reason ``off``), whoever pays and whatever OCR costs.
 """
 
 from __future__ import annotations
@@ -50,7 +55,40 @@ OCR_USAGE_SOURCE = "ocr"
 #: deployment's own budget) is used up, or nobody can be billed for it.
 REFUSED_BUDGET = "budget"
 REFUSED_NO_PAYER = "no_payer"
-REFUSED_REASONS = (REFUSED_BUDGET, REFUSED_NO_PAYER)
+#: ... or OCR is turned off for the source being read (its owner's choice).
+REFUSED_OFF = "off"
+#: Worst first: when a run met several, the first of these it met is the one it reports.
+REFUSED_REASONS = (REFUSED_BUDGET, REFUSED_NO_PAYER, REFUSED_OFF)
+
+#: What a file left out for it is said to be.
+OCR_OFF_MESSAGE = "OCR is turned off for this source, so scanned pages and images are not read."
+
+# Carried into the threads a parse sends its page requests on (``tracing.wrap``).
+_ocr_off: ContextVar[bool] = tracing.carry(ContextVar("docsgpt_ocr_off", default=False))
+
+
+def ocr_is_off() -> bool:
+    """Whether the parse in progress is of a source with OCR turned off (:func:`ocr_turned_off`)."""
+    return bool(_ocr_off.get())
+
+
+@contextmanager
+def ocr_turned_off(off: bool = True) -> Iterator[None]:
+    """Read the files parsed inside the block without OCR.
+
+    ``SimpleDirectoryReader`` then reads text layers only: a file with none
+    (a scan, an image) is left out, a document with some scanned pages keeps
+    its text pages, and both are marked (``ocr_refused: "off"``), so they can
+    be read again once OCR is turned back on. No OCR engine is built.
+
+    Args:
+        off: False restores OCR inside an outer block that turned it off.
+    """
+    token = _ocr_off.set(bool(off))
+    try:
+        yield
+    finally:
+        _ocr_off.reset(token)
 
 
 @dataclass(frozen=True)
@@ -68,6 +106,11 @@ class OcrRefusal:
     def error(self) -> OcrRefusedError:
         """The refusal as the error a parser raises."""
         return OcrRefusedError(self.reason, self.message)
+
+
+def _off_refusal() -> Optional[OcrRefusal]:
+    """The refusal for a parse of a source with OCR turned off."""
+    return OcrRefusal(REFUSED_OFF, OCR_OFF_MESSAGE) if ocr_is_off() else None
 
 
 def _budget_refusal(stop: BaseException) -> OcrRefusal:
@@ -108,6 +151,9 @@ def standing_refusal() -> Optional[OcrRefusal]:
         The refusal, or None while nothing was refused (the next request is
         still checked by :func:`ocr_refusal`).
     """
+    off = _off_refusal()
+    if off is not None:
+        return off
     run = current_run_billing()
     if run is None:
         return None
@@ -137,9 +183,15 @@ def ocr_refusal() -> Optional[OcrRefusal]:
     never being billed instead, and so is a payer out of allowance. A check
     that fails lets the request through, as it does for a model call.
 
+    A parse of a source with OCR turned off (:func:`ocr_turned_off`) is
+    refused before any of that, for every engine.
+
     Returns:
         The refusal, or None when the request may be sent.
     """
+    off = _off_refusal()
+    if off is not None:
+        return off
     run = current_run_billing()
     if run is None:
         return None
@@ -210,8 +262,10 @@ class OcrTally:
         """Count one file read without the OCR it needs."""
         with self._lock:
             self.refused_files += 1
-            # An allowance used up says more than "nobody pays" when a run met both.
-            if self.refused_reason != REFUSED_BUDGET:
+            # The worst a run met is what it reports: an allowance used up
+            # before "nobody pays", either before the owner's own "off".
+            ranks = {name: rank for rank, name in enumerate(REFUSED_REASONS)}
+            if self.refused_reason is None or ranks.get(reason, 99) < ranks.get(self.refused_reason, 99):
                 self.refused_reason = reason
 
     def refused(self) -> Optional[Dict[str, Any]]:

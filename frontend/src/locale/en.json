@@ -4339,6 +4339,7 @@
           "saveFailed": "Failed to save config. Please try again."
         },
         "prescreenInvalidHint": "Check the LLM screening values: candidates to fetch must be at least the number of chunks, and chunks to keep must not exceed candidates to fetch.",
+        "reingestForOcr": "Your changes were saved. The scanned pages and images that were left out are read by a re-ingest. Re-ingest now?",
         "reingestLater": "Later",
         "reingestRequired": "Your changes were saved. The chunking settings you changed only take effect after a re-ingest. Re-ingest now?",
         "save": "Save",
@@ -4565,6 +4566,14 @@
           "tag": "no re-ingest",
           "title": "Graph retrieval"
         },
+        "parsing": {
+          "ocrFree": "Read scanned pages and images",
+          "ocrFreeHint": "Scanned pages and images are read with OCR, which takes longer. Off: only the text already in your files is read, and scans and images are left out.",
+          "ocrPaid": "Read scanned pages and images (uses your balance)",
+          "ocrPaidHint": "Scanned pages and images are read with OCR, which is billed per page to your usage. Off: only the text already in your files is read, and scans and images are left out.",
+          "tag": "applies on the next sync or re-ingest",
+          "title": "Scans and images"
+        },
         "prescreen": {
           "batchSize": "Batch size",
           "candidateK": "Candidates to fetch",
@@ -4641,6 +4650,9 @@
         "ocrSkippedNoPayerHint": "The rest is indexed. These files are read once someone can be billed for OCR.",
         "ocrSkippedNoPayer_one": "OCR skipped on {{files}} file: nobody can be billed for it.",
         "ocrSkippedNoPayer_other": "OCR skipped on {{files}} files: nobody can be billed for it.",
+        "ocrSkippedOffHint": "Turn on “Read scanned pages and images” in the source's settings to read them.",
+        "ocrSkippedOff_one": "OCR is off: {{files}} file with scanned pages was not read in full.",
+        "ocrSkippedOff_other": "OCR is off: {{files}} files with scanned pages were not read in full.",
         "partial": "Partial: {{indexed}} of {{total}} files indexed, limit {{limit}} tokens.",
         "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest."
       },
@@ -4663,6 +4675,7 @@
         "nothingFitsFile": "Sync paused: every file has more than {{limit}} tokens of text on its own, the most one source can hold. The first is \"{{file}}\". Split the files or pick others.",
         "ocrBudget": "Sync paused: these files need OCR, and your usage quota is used up. It resumes once the quota resets or is raised.",
         "ocrNoPayer": "Sync paused: these files need OCR, and nobody can be billed for it.",
+        "ocrOff": "Sync paused: these files need OCR, which is turned off for this source. Turn on “Read scanned pages and images” in its settings, or pick files that have text.",
         "other": "Scheduled sync paused.",
         "otherSince": "Scheduled sync paused since {{date}}.",
         "repeatedFailures": "Sync paused: it failed {{count}} times in a row. It is tried again automatically, less often each time; press Sync now to try sooner.",

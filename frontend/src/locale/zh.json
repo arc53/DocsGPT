@@ -4282,6 +4282,7 @@
           "saveFailed": "保存配置失败，请重试。"
         },
         "prescreenInvalidHint": "请检查 LLM 筛选参数：获取的候选数量至少应等于文本块数量，且保留的文本块数不得超过获取的候选数量。",
+        "reingestForOcr": "您的更改已保存。之前略过的扫描页面和图片需重新索引后才会读取。立即重新索引？",
         "reingestLater": "稍后",
         "reingestRequired": "您的更改已保存。修改的分块设置需重新索引后才会生效。立即重新索引？",
         "save": "保存",
@@ -4508,6 +4509,14 @@
           "tag": "无需重新导入",
           "title": "图谱检索"
         },
+        "parsing": {
+          "ocrFree": "读取扫描页面和图片",
+          "ocrFreeHint": "扫描页面和图片通过 OCR 读取，耗时更长。关闭后：只读取文件中已有的文本，扫描件和图片将被略过。",
+          "ocrPaid": "读取扫描页面和图片（消耗您的余额）",
+          "ocrPaidHint": "扫描页面和图片通过 OCR 读取，按页计入您的用量。关闭后：只读取文件中已有的文本，扫描件和图片将被略过。",
+          "tag": "下次同步或重新索引时生效",
+          "title": "扫描件和图片"
+        },
         "prescreen": {
           "batchSize": "批处理大小",
           "candidateK": "获取的候选数量",
@@ -4584,6 +4593,9 @@
         "ocrSkippedNoPayerHint": "其余部分已索引。有人可以为 OCR 付费后会读取这些文件。",
         "ocrSkippedNoPayer_one": "已跳过 {{files}} 个文件的 OCR：没有可以为其付费的人。",
         "ocrSkippedNoPayer_other": "已跳过 {{files}} 个文件的 OCR：没有可以为其付费的人。",
+        "ocrSkippedOffHint": "在来源设置中开启“读取扫描页面和图片”即可读取它们。",
+        "ocrSkippedOff_one": "OCR 已关闭：{{files}} 个含扫描页面的文件未完整读取。",
+        "ocrSkippedOff_other": "OCR 已关闭：{{files}} 个含扫描页面的文件未完整读取。",
         "partial": "部分索引：已索引 {{total}} 个文件中的 {{indexed}} 个，上限 {{limit}} 个令牌。",
         "partialHint": "将文件夹拆分为更小的来源、选择子文件夹或删除重复文件，以索引其余部分。"
       },
@@ -4606,6 +4618,7 @@
         "nothingFitsFile": "同步已暂停：每个文件的文本都单独超过 {{limit}} 个令牌的上限。第一个是“{{file}}”。请拆分这些文件或选择其他文件。",
         "ocrBudget": "同步已暂停：这些文件需要 OCR，而您的使用配额已用完。配额重置或提高后将恢复。",
         "ocrNoPayer": "同步已暂停：这些文件需要 OCR，但没有可以为其付费的人。",
+        "ocrOff": "同步已暂停：这些文件需要 OCR，但此来源已关闭 OCR。请在来源设置中开启“读取扫描页面和图片”，或选择包含文本的文件。",
         "other": "定时同步已暂停。",
         "otherSince": "定时同步自 {{date}} 起暂停。",
         "repeatedFailures": "同步已暂停：已连续失败 {{count}} 次。系统会自动重试，间隔逐次拉长；点击“立即同步”可提前重试。",

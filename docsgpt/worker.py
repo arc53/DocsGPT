@@ -1153,7 +1153,7 @@ def ingest_worker(
             check_file_count(len(getattr(reader, "input_files", None) or []))
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
             # Remote OCR is billed, as it is sent, to whoever added the files.
-            with _ocr_billed(user, actor_id, str(source_uuid)) as ocr_tally:
+            with _ocr_billed(user, actor_id, str(source_uuid), config=config) as ocr_tally:
                 raw_docs = reader.load_data(
                     progress_callback=_make_parse_progress_callback(
                         self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
@@ -1651,7 +1651,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 parse_cache_user=user,
                             )
                             try:
-                                with _ocr_billed(user, actor_id, str(source_id)) as ocr_tally:
+                                with _ocr_billed(user, actor_id, str(source_id), config=cfg) as ocr_tally:
                                     try:
                                         raw_docs_new = reader_new.load_data()
                                     finally:
@@ -2207,6 +2207,7 @@ def _ocr_billed(
     source_id: Optional[str] = None,
     connection_id: Optional[str] = None,
     run: Optional[_OcrRun] = None,
+    config: Any = None,
 ) -> Iterator["ocr_usage.OcrTally"]:
     """Bill the OCR requests a source's parse makes, hold them to the payer's limits, and total them.
 
@@ -2223,14 +2224,32 @@ def _ocr_billed(
         source_id: The source being read into.
         connection_id: The connection a new connector source reads through.
         run: The payer and limits when the ingest resolved them already.
+        config: The source's config (``SourceConfig``, or as stored). With
+            ``parsing.ocr`` off the block's files are read without OCR
+            (``ocr_usage.ocr_turned_off``): text layers only, scans and
+            images left out, no engine built and nothing to bill.
 
     Yields:
         The block's OCR tally, for :func:`_save_source_ocr`.
     """
     run = run or _ocr_run(owner, actor_id, source_id, connection_id)
     with billed_to(run.payer, kind="knowledge", team_id=team_of_principal(owner), limits=run.limits):
-        with ocr_usage.tallied(source_id) as tally:
+        with ocr_usage.tallied(source_id) as tally, ocr_usage.ocr_turned_off(_ocr_off(config)):
             yield tally
+
+
+def _ocr_off(config: Any) -> bool:
+    """Whether a source's config turns OCR off (``parsing.ocr: "off"``); False for none.
+
+    A stored config is read for this one field, not through
+    ``SourceConfig.parse``: that falls back to the defaults when any other
+    section no longer validates, and the default here is OCR on, which the
+    owner turned off and would be billed for.
+    """
+    if isinstance(config, SourceConfig):
+        return config.parsing.ocr_off
+    parsing = config.get("parsing") if isinstance(config, dict) else None
+    return isinstance(parsing, dict) and parsing.get("ocr") == "off"
 
 
 def _ocr_refused_now(owner: str, run: _OcrRun) -> Optional["ocr_usage.OcrRefusal"]:
@@ -2301,15 +2320,22 @@ def _ocr_skips(
 def _ocr_skipped_state(
     skipped: Dict[str, "incremental.SkippedFile"],
 ) -> Optional[Dict[str, Any]]:
-    """``{reason, files}`` for the files a manifest records as waiting for OCR, else None."""
+    """``{reason, files}`` for the files a manifest records as waiting for OCR, else None.
+
+    The reason is the worst among them: an allowance used up (``budget``),
+    else nobody to bill (``no_payer``), else OCR turned off for the source (``off``).
+    """
     waiting = [skip for skip in skipped.values() if skip.reason in incremental.OCR_REASONS]
     if not waiting:
         return None
-    budget = any(skip.reason == incremental.OCR_BUDGET for skip in waiting)
-    return {
-        "reason": ocr_usage.REFUSED_BUDGET if budget else ocr_usage.REFUSED_NO_PAYER,
-        "files": len(waiting),
-    }
+    reasons = {skip.reason for skip in waiting}
+    if incremental.OCR_BUDGET in reasons:
+        reason = ocr_usage.REFUSED_BUDGET
+    elif incremental.NO_PAYER in reasons:
+        reason = ocr_usage.REFUSED_NO_PAYER
+    else:
+        reason = ocr_usage.REFUSED_OFF
+    return {"reason": reason, "files": len(waiting)}
 
 
 def _save_ocr_skipped(
@@ -2317,15 +2343,15 @@ def _save_ocr_skipped(
 ) -> None:
     """Write (or, for ``None``, clear) a source's ``metadata.ocr_skipped``; best effort.
 
-    ``{reason, files, since, period_start}``: why OCR was not run (``budget``
-    or ``no_payer``), for how many of the source's files, since when, and
+    ``{reason, files, since, period_start}``: why OCR was not run (``budget``,
+    ``no_payer`` or ``off``), for how many of the source's files, since when, and
     the quota period its owner was last told in. The ``since`` of a state
     that goes on for the same reason is kept.
 
     The owner is told the first time OCR is skipped for a reason in a quota
     period (``sync_health.NOTICE_OCR_SKIPPED``): not on every sync that finds
     the same files still waiting, and again once a new period has begun and
-    they still are.
+    they still are. Not for ``off``: turning OCR off was their own choice.
 
     Args:
         source_id: The source.
@@ -2355,7 +2381,8 @@ def _save_ocr_skipped(
                 "period_start": period,
             }
             repo.set_metadata_key(str(row["id"]), owner, "ocr_skipped", new_state)
-            if not same or stored.get("period_start") != period:
+            # OCR turned off is the owner's own choice: shown on the source, not announced.
+            if state["reason"] != ocr_usage.REFUSED_OFF and (not same or stored.get("period_start") != period):
                 notice = sync_health.SourceNotice(
                     kind=sync_health.NOTICE_OCR_SKIPPED, source_id=str(row["id"]), owner=owner,
                     name=str(row.get("name") or ""), body=sync_health.ocr_skipped_text(new_state),
@@ -2534,7 +2561,7 @@ def remote_worker(
 
         def _load(loader_input: Any, connection: Optional[str] = None) -> Tuple[Any, "ocr_usage.OcrTally"]:
             """Load the remote's documents, billing the OCR a loader that parses files (S3) makes."""
-            with _ocr_billed(user, actor_id, source_id_for_events, connection) as tally:
+            with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
                 try:
                     return remote_loader.load_data(loader_input), tally
                 finally:
@@ -3149,8 +3176,10 @@ def _ignore_redelivered_sync(doc_id: str, task_id: str, why: str) -> None:
     raise Ignore()
 
 
-def _sync_ocr_allowed(owner: str, source_id: str) -> bool:
-    """Whether OCR may run for a source's sync now: one limit check, no request."""
+def _sync_ocr_allowed(owner: str, source_id: str, config: Any = None) -> bool:
+    """Whether OCR may run for a source's sync now: not turned off for it, and one limit check passes (no request)."""
+    if _ocr_off(config):
+        return False
     return _ocr_refused_now(owner, _ocr_run(owner, None, source_id)) is None
 
 
@@ -3180,7 +3209,7 @@ def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
             remote_data=row.get("remote_data"),
             token_limit=int(token_limit_for(owner) or 0),
             file_limit=int(settings.INGEST_MAX_FILES or 0),
-            ocr_allowed=lambda: _sync_ocr_allowed(owner, source_id),
+            ocr_allowed=lambda: _sync_ocr_allowed(owner, source_id, row.get("config")),
         )
         if lifted:
             with db_session() as conn:
@@ -6360,6 +6389,7 @@ def _connector_failed_files(
     base_dir: str,
     previous: Dict[str, "incremental.FailedFile"],
     left_out: Iterable[str] = (),
+    config: Any = None,
 ) -> Dict[str, "incremental.FailedFile"]:
     """The files a full connector ingest left out: not downloaded, or not parsed.
 
@@ -6375,6 +6405,7 @@ def _connector_failed_files(
         previous: The failed files recorded before (a sync's), for attempt counts.
         left_out: Ids left out on purpose (over the token limit): they may
             never have been downloaded, and are not failures.
+        config: The source's config, for the parse settings the failures are recorded under.
 
     Returns:
         ``{id: FailedFile}``.
@@ -6409,15 +6440,21 @@ def _connector_failed_files(
     for file_id in left_out:
         failures.pop(file_id, None)
     # A full ingest tried every listed file.
-    return incremental.record_failures(previous, entries, failures, listing, parse_key=_parse_settings_key())
+    return incremental.record_failures(
+        previous, entries, failures, listing, parse_key=_parse_settings_key(config),
+    )
 
 
-def _parse_settings_key() -> Optional[str]:
-    """The parse settings now (``parse_cache.settings_key``), recorded on failed files; ``None`` if unreadable."""
+def _parse_settings_key(config: Any = None) -> Optional[str]:
+    """The parse settings now (``parse_cache.settings_key``), recorded on failed files; ``None`` if unreadable.
+
+    Args:
+        config: The source's config: with OCR turned off for it the key is another.
+    """
     try:
         from docsgpt.parser.parse_cache import settings_key
 
-        return settings_key()
+        return settings_key(ocr="off" if _ocr_off(config) else None)
     except Exception:  # noqa: BLE001 - a failure then waits for its file to change, as before
         logging.warning("Could not read the parse settings", exc_info=True)
         return None
@@ -6865,18 +6902,21 @@ def _sync_connector_changes(
         }
         manifest = incremental.manifest_from_listing(listing, tokens, left_out=failed)
         record_manifest = True
-    parse_key = _parse_settings_key()
+    parse_key = _parse_settings_key(config)
     # Files an earlier sync left out as over the token limit are not read
     # again until they change, files are removed, or the limit goes up.
     skipped = incremental.stored_skipped_files(stored_manifest)
     token_limit = token_limit_for(user)
-    # Files waiting for OCR (the payer was out of allowance, or there was
-    # none) are read again only once OCR may run: one limit check, made here
-    # with the limits the whole sync is then held to, and nothing downloaded
-    # while it still refuses.
+    # Files waiting for OCR (the payer was out of allowance, there was none,
+    # or OCR was turned off for the source) are read again only once OCR may
+    # run: never while it is off for the source, and otherwise after one
+    # limit check, made here with the limits the whole sync is then held to.
+    # Nothing is downloaded while it still refuses. So turning OCR back on
+    # reads exactly the files that were left out or read from their text
+    # layer alone, and turning it off reads nothing again.
     ocr_run: Optional[_OcrRun] = None
     retry_reasons: Tuple[str, ...] = ()
-    if any(skip.reason in incremental.OCR_REASONS for skip in skipped.values()):
+    if not _ocr_off(config) and any(skip.reason in incremental.OCR_REASONS for skip in skipped.values()):
         ocr_run = _ocr_run(user, actor_id, source_id)
         if _ocr_refused_now(user, ocr_run) is None:
             retry_reasons = incremental.OCR_REASONS
@@ -7042,7 +7082,7 @@ def _apply_connector_plan(
             # or OCR'd. That includes a changed file further on whose new
             # version is smaller than its old one: it keeps its old chunks,
             # and is read once there is more room.
-            with _ocr_billed(user, actor_id, source_id, run=ocr_run) as ocr_tally:
+            with _ocr_billed(user, actor_id, source_id, run=ocr_run, config=config) as ocr_tally:
                 try:
                     reading = _read_within_budget(
                         task, loader=loader, entries=to_read, base_dir=temp_dir, user=user,
@@ -7724,7 +7764,7 @@ def _ingest_connector(
                         token_limit, len(listing.entries),
                         next(entry.path for entry in listing.entries if entry.id in by_estimate),
                     )
-                with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
+                with _ocr_billed(user, actor_id, source_id_for_events, connection_id, config=config) as ocr_tally:
                     try:
                         reading = _read_within_budget(
                             self, loader=remote_loader, entries=to_read,
@@ -7837,7 +7877,7 @@ def _ingest_connector(
                 check_file_count(len(getattr(reader, "input_files", None) or []))
                 # Parsing/OCR fills 40-60% of the bar; embedding takes 60-100%.
                 # Remote OCR is billed, as it is sent, to whoever pays for the source.
-                with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
+                with _ocr_billed(user, actor_id, source_id_for_events, connection_id, config=config) as ocr_tally:
                     try:
                         raw_docs = reader.load_data(
                             progress_callback=_make_parse_progress_callback(
@@ -7946,7 +7986,7 @@ def _ingest_connector(
             not_indexed = set(over_limit) | set(ocr_left_out)
             failed_files = _connector_failed_files(
                 listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
-                previous_failed, left_out=not_indexed,
+                previous_failed, left_out=not_indexed, config=config,
             )
             indexed_anyway = {listing.by_path()[p].id for p in partly if p in listing.by_path()} if listing else set()
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]

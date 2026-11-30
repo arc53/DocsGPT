@@ -4318,6 +4318,7 @@
           "saveFailed": "Konfiguration konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
         "prescreenInvalidHint": "Prüfe die Werte der LLM-Vorfilterung: Die abzurufenden Kandidaten müssen mindestens der Chunk-Anzahl entsprechen, und die zu behaltenden Chunks dürfen die Kandidatenzahl nicht überschreiten.",
+        "reingestForOcr": "Deine Änderungen wurden gespeichert. Die ausgelassenen gescannten Seiten und Bilder werden erst bei einem erneuten Indexieren gelesen. Jetzt erneut indexieren?",
         "reingestLater": "Später",
         "reingestRequired": "Deine Änderungen wurden gespeichert. Die geänderten Chunking-Einstellungen wirken erst nach einem erneuten Indexieren. Jetzt erneut indexieren?",
         "save": "Speichern",
@@ -4544,6 +4545,14 @@
           "tag": "ohne Neuimport",
           "title": "Graph-Abruf"
         },
+        "parsing": {
+          "ocrFree": "Gescannte Seiten und Bilder lesen",
+          "ocrFreeHint": "Gescannte Seiten und Bilder werden per OCR gelesen, was länger dauert. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
+          "ocrPaid": "Gescannte Seiten und Bilder lesen (verbraucht dein Guthaben)",
+          "ocrPaidHint": "Gescannte Seiten und Bilder werden per OCR gelesen, das pro Seite auf deine Nutzung angerechnet wird. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
+          "tag": "gilt ab der nächsten Synchronisierung oder Neuindexierung",
+          "title": "Scans und Bilder"
+        },
         "prescreen": {
           "batchSize": "Batch-Größe",
           "candidateK": "Abzurufende Kandidaten",
@@ -4620,6 +4629,9 @@
         "ocrSkippedNoPayerHint": "Der Rest ist indexiert. Diese Dateien werden gelesen, sobald jemand für OCR belastet werden kann.",
         "ocrSkippedNoPayer_one": "OCR für {{files}} Datei übersprungen: Niemand kann dafür belastet werden.",
         "ocrSkippedNoPayer_other": "OCR für {{files}} Dateien übersprungen: Niemand kann dafür belastet werden.",
+        "ocrSkippedOffHint": "Schalte in den Einstellungen der Quelle „Gescannte Seiten und Bilder lesen“ ein, um sie zu lesen.",
+        "ocrSkippedOff_one": "OCR ist aus: {{files}} Datei mit gescannten Seiten wurde nicht vollständig gelesen.",
+        "ocrSkippedOff_other": "OCR ist aus: {{files}} Dateien mit gescannten Seiten wurden nicht vollständig gelesen.",
         "partial": "Teilweise: {{indexed}} von {{total}} Dateien indexiert, Limit {{limit}} Tokens.",
         "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren."
       },
@@ -4642,6 +4654,7 @@
         "nothingFitsFile": "Synchronisierung pausiert: Jede Datei hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Die erste ist „{{file}}“. Teile die Dateien auf oder wähle andere.",
         "ocrBudget": "Synchronisierung pausiert: Diese Dateien brauchen OCR, und dein Nutzungskontingent ist aufgebraucht. Sie wird fortgesetzt, sobald das Kontingent zurückgesetzt oder erhöht wird.",
         "ocrNoPayer": "Synchronisierung pausiert: Diese Dateien brauchen OCR, und niemand kann dafür belastet werden.",
+        "ocrOff": "Synchronisierung pausiert: Diese Dateien brauchen OCR, das für diese Quelle ausgeschaltet ist. Schalte in den Einstellungen der Quelle „Gescannte Seiten und Bilder lesen“ ein oder wähle Dateien mit Text.",
         "other": "Geplante Synchronisierung pausiert.",
         "otherSince": "Geplante Synchronisierung seit {{date}} pausiert.",
         "repeatedFailures": "Synchronisierung pausiert: Sie ist {{count}}-mal in Folge fehlgeschlagen. Sie wird automatisch erneut versucht, jedes Mal seltener; klicke auf „Jetzt synchronisieren“, um es früher zu versuchen.",

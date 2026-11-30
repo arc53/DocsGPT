@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from docsgpt.parser.file.base import BaseReader
-from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, TransientParseError, module_available
+from docsgpt.parser.file.base_parser import (
+    BaseParser,
+    DocumentParseError,
+    NoTextLayerError,
+    TransientParseError,
+    module_available,
+)
 from docsgpt.parser.file.docs_parser import DocxParser, PDFParser
 from docsgpt.parser.file.epub_parser import EpubParser
 from docsgpt.parser.file.html_parser import HTMLParser
@@ -363,6 +369,28 @@ def get_default_file_extractor(
 # For backwards compatibility
 DEFAULT_FILE_EXTRACTOR: Dict[str, BaseParser] = get_default_file_extractor()
 
+#: The default parsers with OCR off, built the first time a source with OCR
+#: turned off is read (``ocr_usage.ocr_turned_off``).
+_text_only_extractor: Optional[Dict[str, BaseParser]] = None
+
+
+def _extractor_without_ocr() -> Dict[str, BaseParser]:
+    """The default parser map with no OCR in it: text layers only, and no OCR engine to build."""
+    global _text_only_extractor
+    if _text_only_extractor is None:
+        _text_only_extractor = get_default_file_extractor(ocr_enabled=False)
+    return _text_only_extractor
+
+
+def _scanned_pages(path: Path) -> int:
+    """How many pages of a PDF have no text layer to read (``ocr_parser.scanned_page_indices``); 0 if unknown."""
+    try:
+        from docsgpt.parser.file.ocr_parser import scanned_page_indices
+
+        return len(scanned_page_indices(path))
+    except Exception:  # noqa: BLE001 - a probe: without it the file is taken as read whole
+        return 0
+
 
 class SimpleDirectoryReader(BaseReader):
     """Simple directory reader.
@@ -528,6 +556,14 @@ class SimpleDirectoryReader(BaseReader):
                 fetched; the caller knows why). Never called once the budget
                 is reached.
 
+        A source with OCR turned off (the load runs inside
+        ``ocr_usage.ocr_turned_off``) is read without OCR: the default
+        parsers are swapped for the ones with no OCR in them, so no engine is
+        built; an image or a PDF with no text layer is left out
+        (``ocr_refused``, reason ``off``) rather than failed; and a PDF with
+        some scanned pages keeps its text pages and says how many were not
+        read (``ocr_refused`` and ``ocr_pages_refused`` in its metadata).
+
         A file whose OCR ran out of its rate-limit budget
         (``OcrRateLimitedError``) is not given up on: after every other file,
         and ``OCR_RATE_LIMIT_COOLDOWN`` seconds, it is parsed again, one file
@@ -585,7 +621,24 @@ class SimpleDirectoryReader(BaseReader):
                 self.transient_failures.add(input_file)
             first_error = first_error or error
 
-        from docsgpt.parser.file.ocr_parser import OcrRateLimitedError, OcrRefusedError, OcrUnavailableError
+        from docsgpt.parser.file.ocr_parser import (
+            IMAGE_SUFFIXES,
+            OcrRateLimitedError,
+            OcrRefusedError,
+            OcrUnavailableError,
+        )
+        from docsgpt.parser.file.ocr_usage import OCR_OFF_MESSAGE, REFUSED_OFF, ocr_is_off
+
+        # OCR turned off for the source: text layers only, through parsers
+        # that have no OCR in them (a reader given its own parsers keeps them).
+        ocr_off = ocr_is_off()
+        self._extractor_in_use = (
+            _extractor_without_ocr() if ocr_off and self.file_extractor is DEFAULT_FILE_EXTRACTOR
+            else self.file_extractor
+        )
+
+        def off_refusal() -> OcrRefusedError:
+            return OcrRefusedError(REFUSED_OFF, OCR_OFF_MESSAGE)
 
         def record_refusal(input_file: Path, error: OcrRefusedError) -> None:
             nonlocal first_refusal
@@ -598,6 +651,18 @@ class SimpleDirectoryReader(BaseReader):
 
         def add(input_file: Path, data: Union[str, List[str]], parser_metadata: Dict[str, Any]) -> None:
             """Keep a parsed file when its text fits the budget; one that does not is noted and left out."""
+            if ocr_off and input_file.suffix.lower() == ".pdf" and not (parser_metadata or {}).get("ocr_refused"):
+                # Read from its text layer alone. The pages that have none
+                # are counted, so the file is read again once OCR is back on.
+                unread = _scanned_pages(input_file)
+                if unread:
+                    text = "".join(str(part) for part in data) if isinstance(data, list) else str(data or "")
+                    if not text.strip():
+                        record_refusal(input_file, off_refusal())
+                        return
+                    parser_metadata = {
+                        **(parser_metadata or {}), "ocr_refused": REFUSED_OFF, "ocr_pages_refused": unread,
+                    }
             tokens = self._count_tokens(data)
             if budget is not None and not budget.admit(tokens):
                 self.over_budget.append(input_file)
@@ -621,6 +686,11 @@ class SimpleDirectoryReader(BaseReader):
             if left_out(input_file):
                 report_progress(file_index + 1)
                 continue
+            if ocr_off and input_file.suffix.lower() in IMAGE_SUFFIXES:
+                # An image has nothing to read but what OCR would: not opened.
+                record_refusal(input_file, off_refusal())
+                report_progress(file_index + 1)
+                continue
             try:
                 data, parser_metadata = self._read_file(input_file)
             except OcrRateLimitedError as e:
@@ -628,6 +698,12 @@ class SimpleDirectoryReader(BaseReader):
                 deferred.append(input_file)
             except OcrRefusedError as e:
                 record_refusal(input_file, e)
+            except NoTextLayerError as e:
+                if ocr_off:
+                    # A scan: it has no text without OCR, which is off. Not the file's fault.
+                    record_refusal(input_file, off_refusal())
+                else:
+                    record_failure(input_file, e)
             except DocumentParseError as e:
                 record_failure(input_file, e)
             else:
@@ -702,8 +778,10 @@ class SimpleDirectoryReader(BaseReader):
             DocumentParseError: The file could not be parsed.
         """
         suffix_lower = input_file.suffix.lower()
-        if suffix_lower in self.file_extractor:
-            return self._parse_one(self.file_extractor[suffix_lower], input_file)
+        # The parsers of the load in progress: without OCR for a source that has it off.
+        extractor = getattr(self, "_extractor_in_use", None) or self.file_extractor
+        if suffix_lower in extractor:
+            return self._parse_one(extractor[suffix_lower], input_file)
         from docsgpt.parser.file.anydoc_parser import ANYDOC_GAINED_SUFFIXES
 
         if suffix_lower in ANYDOC_GAINED_SUFFIXES:

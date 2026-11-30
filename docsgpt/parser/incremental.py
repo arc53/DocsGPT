@@ -47,17 +47,19 @@ PERMANENT = "permanent"
 #: Why a listed file was left out on purpose (a :class:`SkippedFile`): reading
 #: it would take the source over its token limit.
 OVER_LIMIT = "over_limit"
-#: ... or it needs remote OCR, which may not run: its payer's allowance is
-#: used up, or nobody can be billed for it. The file is indexed from the text
-#: it has without OCR, if any, and read again once OCR may run.
+#: ... or it needs OCR, which may not run: its payer's allowance is used up,
+#: nobody can be billed for it, or OCR is turned off for the source
+#: (``SourceConfig.parsing.ocr``). The file is indexed from the text it has
+#: without OCR, if any, and read again once OCR may run.
 OCR_BUDGET = "ocr_budget"
 NO_PAYER = "no_payer"
-OCR_REASONS = (OCR_BUDGET, NO_PAYER)
+OCR_OFF = "ocr_off"
+OCR_REASONS = (OCR_BUDGET, NO_PAYER, OCR_OFF)
 
 
 def ocr_skip_reason(refusal: str) -> str:
     """The skip reason a manifest records for an OCR refusal (``ocr_usage.REFUSED_REASONS``)."""
-    return NO_PAYER if refusal == NO_PAYER else OCR_BUDGET
+    return {NO_PAYER: NO_PAYER, "off": OCR_OFF}.get(refusal, OCR_BUDGET)
 
 
 def _config_object(config: Any) -> Any:

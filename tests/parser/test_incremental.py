@@ -703,7 +703,8 @@ class TestPlanWithSkippedFiles:
     def test_the_manifest_reasons_of_a_refusal(self):
         assert incremental.ocr_skip_reason("budget") == incremental.OCR_BUDGET == "ocr_budget"
         assert incremental.ocr_skip_reason("no_payer") == incremental.NO_PAYER == "no_payer"
-        assert incremental.OCR_REASONS == ("ocr_budget", "no_payer")
+        assert incremental.ocr_skip_reason("off") == incremental.OCR_OFF == "ocr_off"
+        assert incremental.OCR_REASONS == ("ocr_budget", "no_payer", "ocr_off")
         waiting = {"s": incremental.SkippedFile(id="s", path="s.pdf", version="v1", reason="ocr_budget")}
         assert incremental.build_manifest("connector", "k", {}, skipped=waiting)["skipped"] == [
             {"id": "s", "path": "s.pdf", "version": "v1", "reason": "ocr_budget"},

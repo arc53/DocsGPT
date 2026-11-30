@@ -76,11 +76,21 @@ export type SourceGraphConfig = {
   gleanings?: number; // extra extraction passes per chunk, default 0
 };
 
+/**
+ * How a source's files are read. `ocr: 'off'` leaves scanned pages and
+ * images out (text layers only); `auto` reads them when the deployment has
+ * OCR on.
+ */
+export type SourceParsingConfig = {
+  ocr?: 'auto' | 'off';
+};
+
 export type SourceConfig = {
   kind?: string; // default 'classic'
   chunking?: SourceChunkingConfig;
   retrieval?: SourceRetrievalConfig;
   graph?: SourceGraphConfig;
+  parsing?: SourceParsingConfig;
 };
 
 export type Doc = {

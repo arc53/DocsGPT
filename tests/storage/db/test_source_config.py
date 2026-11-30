@@ -336,3 +336,34 @@ class TestGraphConfig:
         assert out["retrieval"]["chunks"] == 7
         assert out["retrieval"]["exposure"] == "agentic_tool"
         assert out["retrieval"]["retriever"] == "graphrag"
+
+
+class TestParsingConfig:
+    """``parsing.ocr``: whether a source's scanned pages and images are read (``auto``) or left out (``off``)."""
+
+    def test_ocr_follows_the_deployment_by_default(self):
+        assert SourceConfig().parsing.ocr == "auto"
+        assert SourceConfig.parse({}).parsing.ocr == "auto"
+        assert SourceConfig().model_dump()["parsing"] == {"ocr": "auto"}
+
+    def test_off_round_trips(self):
+        config = SourceConfig.model_validate({"parsing": {"ocr": "off"}})
+        assert config.parsing.ocr == "off"
+        assert SourceConfig.parse(config.model_dump()).parsing.ocr == "off"
+
+    @pytest.mark.parametrize("bad", [{"ocr": "on"}, {"ocr": "OFF"}, {"ocr": True}, {"ocr": None}, {"engine": "x"}])
+    def test_unknown_values_are_refused_on_write(self, bad):
+        with pytest.raises(ValidationError):
+            SourceConfig.model_validate({"parsing": bad})
+
+    def test_a_row_it_cannot_read_reads_as_the_defaults(self):
+        assert SourceConfig.parse({"parsing": {"ocr": "sometimes"}}).parsing.ocr == "auto"
+
+    def test_a_row_from_before_the_setting_keeps_its_other_sections(self):
+        config = SourceConfig.parse({"chunking": {"max_tokens": 800}})
+        assert config.chunking.max_tokens == 800 and config.parsing.ocr == "auto"
+
+    def test_the_wiki_and_graph_flips_keep_it(self):
+        config = SourceConfig.model_validate({"parsing": {"ocr": "off"}})
+        assert config.wiki_enabled()["parsing"] == {"ocr": "off"}
+        assert config.graph_enabled()["parsing"] == {"ocr": "off"}

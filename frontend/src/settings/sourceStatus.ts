@@ -21,11 +21,12 @@ export type SourceIngestLimit = {
 
 /**
  * Files of a source waiting for OCR (sources API, `ocr_skipped`): OCR was
- * not run for them because the usage quota is used up (`budget`) or nobody
- * can be billed for it (`no_payer`). The rest of the source is indexed.
+ * not run for them because the usage quota is used up (`budget`), nobody
+ * can be billed for it (`no_payer`), or OCR is turned off for the source
+ * (`off`). The rest of the source is indexed.
  */
 export type SourceOcrSkipped = {
-  reason: 'budget' | 'no_payer' | string;
+  reason: 'budget' | 'no_payer' | 'off' | string;
   files: number;
   since?: string | null;
 };
@@ -72,7 +73,11 @@ export function sourceStatusLine(
   const skipped = doc?.ocr_skipped;
   if (skipped && skipped.files > 0) {
     const key =
-      skipped.reason === 'no_payer' ? 'ocrSkippedNoPayer' : 'ocrSkippedBudget';
+      skipped.reason === 'no_payer'
+        ? 'ocrSkippedNoPayer'
+        : skipped.reason === 'off'
+          ? 'ocrSkippedOff'
+          : 'ocrSkippedBudget';
     return {
       kind: 'ocrSkipped',
       text: t(`${STATUS}.${key}`, {

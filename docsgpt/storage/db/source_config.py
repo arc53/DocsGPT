@@ -200,6 +200,29 @@ class ChunkingConfig(BaseModel):
         return value
 
 
+class ParsingConfig(BaseModel):
+    """How a source's files are read (ingest-time).
+
+    Attributes:
+        ocr: ``auto`` reads scanned pages and images with OCR when the
+            deployment has it on (``OCR_ENABLED``). ``off`` never does: files
+            are read from their text layer alone, and an image, a scan, or a
+            scanned page of a mixed document is left out and counted
+            (``ocr_off``). Turning it back to ``auto`` reads only those files
+            again, on the source's next sync or reingest; turning it ``off``
+            parses nothing again and keeps the text already extracted.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ocr: Literal["auto", "off"] = "auto"
+
+    @property
+    def ocr_off(self) -> bool:
+        """Whether OCR is turned off for the source."""
+        return self.ocr == "off"
+
+
 class GraphRetrievalConfig(BaseModel):
     """How the graph retriever walks a graphrag source (live; no re-ingest).
 
@@ -301,6 +324,7 @@ class SourceConfig(BaseModel):
     chunking: ChunkingConfig = ChunkingConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
     graph: GraphConfig = GraphConfig()
+    parsing: ParsingConfig = ParsingConfig()
 
     def wiki_enabled(self) -> dict:
         """Return a config dict flipped to wiki mode + browse-as-you-go exposure.

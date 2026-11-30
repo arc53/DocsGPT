@@ -146,12 +146,18 @@ def _resolved_ocr() -> Dict[str, Any]:
     return resolved
 
 
-def settings_key() -> str:
+def settings_key(ocr: Optional[str] = None) -> str:
     """Hash the parse settings every parser shares: the OCR stack, the parser engine, speech-to-text.
 
     A sync records it on each file it could not parse, and tries such a file
-    again once it changes (an OCR engine configured, a parser installed)
-    instead of waiting for the file to be edited.
+    again once it changes (an OCR engine configured, a parser installed, OCR
+    turned on or off for the source) instead of waiting for the file to be
+    edited.
+
+    Args:
+        ocr: The source's own OCR choice (``SourceConfig.parsing.ocr``).
+            ``off`` gives a key of its own; ``auto`` and ``None`` the
+            deployment's.
 
     Returns:
         A hex SHA-256.
@@ -161,6 +167,8 @@ def settings_key() -> str:
         "settings": {name: getattr(settings, name, None) for name in _KEY_SETTINGS},
         "ocr": _resolved_ocr(),
     }
+    if ocr == "off":
+        payload["source_ocr"] = "off"
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 

@@ -1755,6 +1755,100 @@ class TestSourceConfigResource:
         assert got["chunking"]["max_tokens"] == 800 and got["graph"]["gleanings"] == 1
         assert got["retrieval"]["reranker"] == reranker
 
+    def _patch(self, app, pg_conn, src, user, body):
+        from docsgpt.api.user.sources.routes import SourceConfigResource
+
+        with _patch_db(pg_conn), app.test_request_context(
+            f"/api/sources/{src['id']}/config", method="PATCH", json=body
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return SourceConfigResource().patch(str(src["id"]))
+
+    def test_ocr_can_be_turned_off_and_on_for_a_source(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-ocr"
+        src = _seed_source(pg_conn, user, name="cfg-ocr", type="file")
+
+        off = self._patch(app, pg_conn, src, user, {"parsing": {"ocr": "off"}})
+
+        assert off.status_code == 200 and off.json["config"]["parsing"] == {"ocr": "off"}
+        # Text already extracted is kept: nothing is parsed again for it.
+        assert off.json["requires_reingest"] is False
+        assert SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]["parsing"] == {"ocr": "off"}
+
+        on = self._patch(app, pg_conn, src, user, {"parsing": {"ocr": "auto"}})
+        assert on.status_code == 200 and on.json["config"]["parsing"] == {"ocr": "auto"}
+        assert on.json["requires_reingest"] is False
+
+    @pytest.mark.parametrize("bad", [{"ocr": "on"}, {"ocr": 1}, {"ocr": "off", "engine": "tesseract"}])
+    def test_an_unknown_ocr_value_is_rejected(self, app, pg_conn, bad):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-ocr-bad"
+        src = _seed_source(pg_conn, user, name="cfg-ocr-bad", type="file")
+
+        response = self._patch(app, pg_conn, src, user, {"parsing": bad})
+
+        assert response.status_code == 400
+        assert "parsing" not in (SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"] or {})
+
+    def test_another_sections_edit_keeps_ocr_off(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-ocr-keep"
+        src = _seed_source(pg_conn, user, name="cfg-ocr-keep", type="file")
+        SourcesRepository(pg_conn).update(str(src["id"]), user, {"config": {"parsing": {"ocr": "off"}}})
+
+        response = self._patch(app, pg_conn, src, user, {"retrieval": {"chunks": 5}})
+
+        assert response.status_code == 200
+        got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]
+        assert got["parsing"] == {"ocr": "off"} and got["retrieval"]["chunks"] == 5
+
+    def _waiting(self, pg_conn, user, **fields):
+        """An upload read with OCR off, two of whose files were left out for it."""
+        fields = {
+            "type": "local", "file_path": f"inputs/{user}/scans", "config": {"parsing": {"ocr": "off"}},
+            "metadata": {"ocr_skipped": {"reason": "off", "files": 2, "since": "2026-11-30T00:00:00+00:00"}},
+            **fields,
+        }
+        return _seed_source(pg_conn, user, name="scans", **fields)
+
+    def test_turning_ocr_back_on_for_an_upload_offers_the_reingest_that_reads_its_scans(self, app, pg_conn):
+        """An upload has no sync to read them on: the answer says a reingest will (``reingest_for_ocr``)."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-ocr-upload"
+        src = self._waiting(pg_conn, user)
+
+        response = self._patch(app, pg_conn, src, user, {"parsing": {"ocr": "auto"}})
+
+        assert response.status_code == 200 and response.json["reingest_for_ocr"] is True
+        # Not a chunking change: that reingest reads the files left out, and re-chunks none of the others.
+        assert response.json["requires_reingest"] is False
+        assert "rechunk_pending" not in SourcesRepository(pg_conn).get_any(str(src["id"]), user)["metadata"]
+
+    @pytest.mark.parametrize("fields, body", [
+        # No file was left out for it.
+        ({"metadata": {}}, {"parsing": {"ocr": "auto"}}),
+        # Its files wait for an allowance, not for the switch.
+        ({"metadata": {"ocr_skipped": {"reason": "budget", "files": 2}}}, {"parsing": {"ocr": "auto"}}),
+        # A synced source reads them on its next sync.
+        ({"type": "connector:file", "file_path": None}, {"parsing": {"ocr": "auto"}}),
+        # It stays off, or the edit is of another section.
+        ({}, {"parsing": {"ocr": "off"}}),
+        ({}, {"retrieval": {"chunks": 5}}),
+    ])
+    def test_no_reingest_is_offered_where_none_would_read_anything(self, app, pg_conn, fields, body):
+        user = "u-cfg-ocr-none"
+        src = self._waiting(pg_conn, user, **fields)
+
+        response = self._patch(app, pg_conn, src, user, body)
+
+        assert response.status_code == 200 and response.json["reingest_for_ocr"] is False
+
     def test_chunking_change_requires_reingest(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceConfigResource
 

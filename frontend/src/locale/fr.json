@@ -4471,6 +4471,7 @@
           "saveFailed": "Échec de l’enregistrement de la configuration. Veuillez réessayer."
         },
         "prescreenInvalidHint": "Vérifiez les valeurs de la présélection par LLM : le nombre de candidats à récupérer doit être au moins égal au nombre de fragments, et le nombre de fragments à conserver ne doit pas dépasser celui des candidats.",
+        "reingestForOcr": "Vos modifications ont été enregistrées. Les pages numérisées et les images ignorées ne sont lues qu’après une réindexation. Réindexer maintenant ?",
         "reingestLater": "Plus tard",
         "reingestRequired": "Vos modifications ont été enregistrées. Les paramètres de découpage modifiés ne prennent effet qu’après une réindexation. Réindexer maintenant ?",
         "save": "Enregistrer",
@@ -4711,6 +4712,14 @@
           "tag": "sans réindexation",
           "title": "Récupération par graphe"
         },
+        "parsing": {
+          "ocrFree": "Lire les pages numérisées et les images",
+          "ocrFreeHint": "Les pages numérisées et les images sont lues par OCR, ce qui prend plus de temps. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
+          "ocrPaid": "Lire les pages numérisées et les images (utilise votre solde)",
+          "ocrPaidHint": "Les pages numérisées et les images sont lues par OCR, facturé à la page sur votre utilisation. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
+          "tag": "s’applique à la prochaine synchronisation ou réindexation",
+          "title": "Numérisations et images"
+        },
         "prescreen": {
           "batchSize": "Taille de lot",
           "candidateK": "Candidats à récupérer",
@@ -4789,6 +4798,10 @@
         "ocrSkippedNoPayer_many": "OCR ignoré sur {{files}} fichiers : personne ne peut être facturé.",
         "ocrSkippedNoPayer_one": "OCR ignoré sur {{files}} fichier : personne ne peut être facturé.",
         "ocrSkippedNoPayer_other": "OCR ignoré sur {{files}} fichiers : personne ne peut être facturé.",
+        "ocrSkippedOffHint": "Activez « Lire les pages numérisées et les images » dans les paramètres de la source pour les lire.",
+        "ocrSkippedOff_many": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
+        "ocrSkippedOff_one": "OCR désactivé : {{files}} fichier contenant des pages numérisées n’a pas été lu en entier.",
+        "ocrSkippedOff_other": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
         "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
         "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste."
       },
@@ -4811,6 +4824,7 @@
         "nothingFitsFile": "Synchronisation en pause : chaque fichier contient à lui seul plus de {{limit}} jetons de texte, le maximum pour une source. Le premier est « {{file}} ». Divisez les fichiers ou choisissez-en d’autres.",
         "ocrBudget": "Synchronisation en pause : ces fichiers nécessitent l’OCR et votre quota d’utilisation est épuisé. Elle reprendra quand le quota sera réinitialisé ou augmenté.",
         "ocrNoPayer": "Synchronisation en pause : ces fichiers nécessitent l’OCR et personne ne peut être facturé.",
+        "ocrOff": "Synchronisation en pause : ces fichiers nécessitent l’OCR, désactivé pour cette source. Activez « Lire les pages numérisées et les images » dans ses paramètres, ou choisissez des fichiers contenant du texte.",
         "other": "Synchronisation planifiée en pause.",
         "otherSince": "Synchronisation planifiée en pause depuis le {{date}}.",
         "repeatedFailures": "Synchronisation en pause : elle a échoué {{count}} fois de suite. Elle est retentée automatiquement, de moins en moins souvent ; cliquez sur Synchroniser maintenant pour réessayer plus tôt.",

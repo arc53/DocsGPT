@@ -59,6 +59,7 @@ describe('a sync paused after failures', () => {
     ['nothing_fits', 'nothingFits', { limit: 1_000_000 }, '"limit":"1M"'],
     ['ocr_refused', 'ocrBudget', { ocr: 'budget' }, '{}'],
     ['ocr_refused', 'ocrNoPayer', { ocr: 'no_payer' }, '{}'],
+    ['ocr_refused', 'ocrOff', { ocr: 'off' }, '{}'],
     [
       'repeated_failures',
       'repeatedFailures',
@@ -106,6 +107,16 @@ describe('sourceStatusLine', () => {
       doc({ ocr_skipped: { ...SKIPPED, reason: 'no_payer', files: 1 } }),
     );
     expect(unpaid?.text).toContain('settings.sources.status.ocrSkippedNoPayer');
+  });
+
+  it('says OCR is off for the source, not that a quota ran out', () => {
+    const status = sourceStatusLine(
+      t,
+      doc({ ocr_skipped: { ...SKIPPED, reason: 'off', files: 12 } }),
+    );
+    expect(status?.kind).toBe('ocrSkipped');
+    expect(status?.text).toContain('settings.sources.status.ocrSkippedOff');
+    expect(status?.hint).toContain('settings.sources.status.ocrSkippedOffHint');
   });
 
   it('shows the worst state only: partial before skipped OCR', () => {

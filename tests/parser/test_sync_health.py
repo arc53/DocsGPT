@@ -212,6 +212,9 @@ class TestViewAndWords:
     def test_an_ocr_pause_says_whose_quota(self):
         assert "usage quota is used up" in sync_health.pause_text(_pause(OcrRefusedError("budget", "q")))
         assert "nobody can be billed" in sync_health.pause_text(_pause(OcrRefusedError("no_payer", "q")))
+        # Turned off for the source: nothing to wait for, a switch to turn back on.
+        off = sync_health.pause_text(_pause(OcrRefusedError("off", "q")))
+        assert "turned off for this source" in off and "quota" not in off
 
     def test_repeated_failures_quote_the_last_error(self):
         text = sync_health.pause_text({"reason": "repeated_failures", "count": 3, "error": "503 from the provider"})

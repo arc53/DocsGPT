@@ -1460,6 +1460,137 @@ class TestOcrWithNobodyToPay:
 
 
 # ---------------------------------------------------------------------------
+# OCR turned off for a source: text layers only, and only those files are read again when it is turned back on
+# ---------------------------------------------------------------------------
+
+OCR_OFF = {"parsing": {"ocr": "off"}}
+
+
+@pytest.fixture
+def ocr_off(harness, billed):
+    """A source with two scans (``doc1`` image-only, ``doc3`` with a text layer) and OCR turned off, synced once."""
+    _scans(harness)
+    _set_config(harness, OCR_OFF)
+    harness.result = harness.sync(config=OCR_OFF)
+    harness.rows = billed
+    return harness
+
+
+@pytest.mark.unit
+class TestSourceWithOcrOff:
+
+    def test_no_ocr_is_sent_or_billed(self, ocr_off):
+        assert ocr_off.rows() == []
+        assert "ocr" not in _metadata(ocr_off)
+
+    def test_text_layers_are_indexed_and_scans_left_out(self, ocr_off):
+        h = ocr_off
+        assert h.result["status"] == "complete" and "files_failed" not in h.result
+        row = h.row()
+        assert sorted(row["remote_files"]["files"]) == ["id0", "id2", "id3", "id4"]
+        texts = [h.store.chunks[cid]["text"] for cid in h.store.by_source()[os.path.join("Docs", "doc3.md")]]
+        assert all("the text layer of doc3.md" in text for text in texts)
+        assert os.path.join("Docs", "doc1.md") not in h.store.by_source()
+
+    def test_the_files_are_counted_as_ocr_off(self, ocr_off):
+        h = ocr_off
+        assert {fid: record["reason"] for fid, record in _skipped(h).items()} == {"id1": "ocr_off", "id3": "ocr_off"}
+        assert h.result["ocr_skipped"] == {"reason": "off", "files": 2}
+        stored = _metadata(h)["ocr_skipped"]
+        assert (stored["reason"], stored["files"]) == ("off", 2)
+
+    def test_nobody_is_notified_of_their_own_choice(self, harness, billed, notices):
+        _scans(harness)
+        _set_config(harness, OCR_OFF)
+        harness.sync(config=OCR_OFF, scheduled=True)
+        assert notices == [] and _metadata(harness)["ocr_skipped"]["reason"] == "off"
+
+    def test_later_syncs_read_nothing_again(self, ocr_off):
+        h = ocr_off
+        h.reset()
+        for _ in range(2):
+            assert h.sync(config=OCR_OFF)["status"] == "unchanged"
+        assert h.loader.single_downloads == [] and h.parser.parsed == [] and h.rows() == []
+
+    def test_turning_it_back_on_reads_only_those_files(self, ocr_off):
+        h = ocr_off
+        h.reset()
+        _set_config(h, {})
+
+        result = h.sync()
+
+        assert result["incremental"] is True and "ocr_skipped" not in result
+        # Not the three files that needed no OCR: only the scan and the mixed file.
+        assert h.loader.single_downloads == [["id1", "id3"]] and h.loader.full_downloads == 0
+        assert sorted(h.parser.parsed) == ["doc1.md", "doc3.md"]
+        assert sorted(row["billed_pages"] for row in h.rows()) == [2, 3]
+        row = h.row()
+        assert "skipped" not in row["remote_files"] and "ocr_skipped" not in row["metadata"]
+        assert sorted(row["remote_files"]["files"]) == [f"id{i}" for i in range(5)]
+        texts = [h.store.chunks[cid]["text"] for cid in h.store.by_source()[os.path.join("Docs", "doc3.md")]]
+        assert not any("the text layer of" in text for text in texts)
+
+    def test_turning_it_off_reads_nothing_again_and_keeps_the_text(self, harness, billed):
+        _scans(harness)
+        harness.sync()
+        before = {path: list(ids) for path, ids in harness.store.by_source().items()}
+        harness.reset()
+        _set_config(harness, OCR_OFF)
+
+        result = harness.sync(config=OCR_OFF)
+
+        # The OCR'd text stays in the index; nothing is downloaded or parsed for the switch.
+        assert result["status"] == "unchanged"
+        assert harness.loader.single_downloads == [] and harness.parser.parsed == []
+        assert harness.store.by_source() == before and len(billed()) == 2
+        assert "skipped" not in harness.row()["remote_files"]
+
+    def test_files_waiting_for_a_balance_are_not_retried_while_it_is_off(self, out_of_allowance, allowance):
+        h = out_of_allowance
+        h.reset()
+        allowance.reset()
+        _set_config(h, OCR_OFF)
+
+        assert h.sync(config=OCR_OFF)["status"] == "unchanged"
+        assert h.loader.single_downloads == [] and set(_skipped(h)) == {"id1", "id3"}
+
+    def test_a_changed_scan_is_read_from_its_text_layer_while_it_is_off(self, ocr_off):
+        h = ocr_off
+        h.reset()
+        h.loader.files["id3"].update(version="v2")
+
+        result = h.sync(config=OCR_OFF)
+
+        assert result["files_changed"] == 1 and h.parser.parsed == ["doc3.md"] and h.rows() == []
+        assert _skipped(h)["id3"]["version"] == "v2" and _skipped(h)["id3"]["reason"] == "ocr_off"
+
+    def test_a_rebuild_of_nothing_but_scans_pauses_until_it_is_turned_on(self, harness, billed, notices):
+        from docsgpt.parser.file.base_parser import OcrRefusedError
+
+        harness.parser.ocr_pages = {f"doc{i}.md": 2 for i in range(5)}
+        _set_config(harness, OCR_OFF)
+
+        with pytest.raises(OcrRefusedError, match="turned off for this source"):
+            harness.sync(config=OCR_OFF, scheduled=True)
+
+        pause = _metadata(harness)["sync_paused"]
+        assert (pause["reason"], pause["ocr"]) == ("ocr_refused", "off")
+        assert "turned off for this source" in notices[0].body
+        # A balance does not lift it: only turning OCR back on does.
+        row = _paused_row(harness)
+        assert worker._sync_pause_holds(row, row["metadata"]) is True
+        _set_config(harness, {})
+        row = _paused_row(harness)
+        assert worker._sync_pause_holds(row, row["metadata"]) is False
+
+    def test_the_parse_settings_recorded_on_failed_files_follow_the_choice(self):
+        assert worker._parse_settings_key(OCR_OFF) != worker._parse_settings_key(None)
+        assert worker._parse_settings_key({}) == worker._parse_settings_key(None)
+        assert worker._ocr_off(OCR_OFF) is True
+        assert worker._ocr_off(None) is False and worker._ocr_off({"parsing": {"ocr": "bogus"}}) is False
+
+
+# ---------------------------------------------------------------------------
 # The token limit: files are read until it is reached, and what fits is indexed
 # ---------------------------------------------------------------------------
 
@@ -2509,7 +2640,7 @@ class TestIncrementalSafety:
         harness.sync()
         assert harness.loader.single_downloads == []
 
-        monkeypatch.setattr(worker, "_parse_settings_key", lambda: "ocr-now-configured")
+        monkeypatch.setattr(worker, "_parse_settings_key", lambda config=None: "ocr-now-configured")
         harness.sync()
         assert harness.loader.single_downloads == [["id3"]]
         assert os.path.join("Docs", "doc3.md") in harness.store.by_source()
