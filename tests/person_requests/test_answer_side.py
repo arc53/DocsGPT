@@ -39,7 +39,7 @@ def world(pg_conn):
     ``open`` counts the write transactions in progress, so a test can tell whether something happened
     before or after the commit.
     """
-    state: dict = {"events": [], "notes": [], "enqueued": [], "open": 0}
+    state: dict = {"events": [], "notes": [], "enqueued": [], "tool_resumed": [], "open": 0}
 
     @contextmanager
     def _session():
@@ -62,10 +62,14 @@ def world(pg_conn):
     def _delay(run_id, request_id):
         state["enqueued"].append({"run_id": run_id, "request_id": request_id, "open": state["open"]})
 
+    def _tool_delay(request_id):
+        state["tool_resumed"].append({"request_id": request_id, "open": state["open"]})
+
     with patch.object(service, "db_session", _session), patch.object(service, "db_readonly", _readonly), \
             patch.object(notices, "db_readonly", _readonly), patch.object(notices, "publish_user_event", _event), \
             patch.object(notices, "notify_user", _note), \
-            patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: _delay(*args)):
+            patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: _delay(*args)), \
+            patch("docsgpt.api.user.tasks.resume_tool_request.apply_async", lambda args, **kw: _tool_delay(*args)):
         yield state
 
 
@@ -138,6 +142,7 @@ def _fresh(world, request):
     world["events"].clear()
     world["notes"].clear()
     world["enqueued"].clear()
+    world["tool_resumed"].clear()
     return request
 
 
@@ -297,7 +302,7 @@ class TestAnswer:
         assert outcome.error == "comment_too_long"
         assert service.answer_request(request["id"], "ann", answer="approve", comment=5).error == "bad_request"
 
-    def test_a_tool_request_is_not_resumed_here(self, pg_conn, world):
+    def test_a_tool_request_resumes_its_paused_run_not_a_workflow_run(self, pg_conn, world):
         request = _fresh(world, service.create_request(
             kind="tool", owner_id="alice", title="Send email", message="", answers=ANSWERS,
             ask={"mode": "starter"}, wait=None, trigger="schedule", starter_id="alice",
@@ -306,6 +311,7 @@ class TestAnswer:
         outcome = service.answer_request(request["id"], "alice", answer="approve")
         assert outcome.error is None
         assert world["enqueued"] == []
+        assert world["tool_resumed"] == [{"request_id": request["id"], "open": 0}]
         assert [e["kind"] for e in world["events"]] == ["request.answered"]
 
 
@@ -442,27 +448,54 @@ class TestExpire:
 # --- Races, on real transactions --------------------------------------------------------------------------
 
 
+#: The app engine's statement timeout in the race tests: shorter than ``_race``'s join, so a statement stuck on a
+#: lock fails the test with an error instead of leaving its thread running past it.
+_RACE_STATEMENT_TIMEOUT_MS = 10_000
+_RACE_JOIN_SECONDS = 30
+
+
 @pytest.fixture
 def committed(pg_engine):
-    """Real transactions (``db_session`` commits), with events, notifications and enqueues recorded."""
-    from docsgpt.storage.db.engine import get_engine
+    """Real transactions (``db_session`` commits), with events, notifications and enqueues recorded.
 
-    get_engine()  # bind the app engine before any thread does
-    state: dict = {"events": [], "notes": [], "enqueued": []}
+    Each enqueue reads the request on a connection of its own: a resume enqueued before the settling
+    transaction committed would find it still open. Those are failed at teardown (``_resume`` swallows
+    anything raised inside the enqueue).
+    """
+    from docsgpt.storage.db import engine as engine_module
+
+    state: dict = {"events": [], "notes": [], "enqueued": [], "tool_resumed": [], "unsettled_at_enqueue": []}
     lock = threading.Lock()
 
     def _event(user, kind, payload, scope=None):
         with lock:
             state["events"].append((user, kind))
 
+    def _settled(request_id):
+        with pg_engine.connect() as conn:
+            status = PersonRequestsRepository(conn).get(request_id)["status"]
+        if status == "open":
+            with lock:
+                state["unsettled_at_enqueue"].append(request_id)
+
     def _delay(run_id, request_id):
+        _settled(request_id)
         with lock:
             state["enqueued"].append((run_id, request_id))
 
-    with patch.object(notices, "publish_user_event", _event), \
+    def _tool_delay(request_id):
+        _settled(request_id)
+        with lock:
+            state["tool_resumed"].append(request_id)
+
+    with patch.object(engine_module, "STATEMENT_TIMEOUT_MS", _RACE_STATEMENT_TIMEOUT_MS), \
+            patch.object(notices, "publish_user_event", _event), \
             patch.object(notices, "notify_user", lambda **kw: state["notes"].append(kw)), \
-            patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: _delay(*args)):
+            patch("docsgpt.api.user.tasks.resume_workflow_run.apply_async", lambda args, **kw: _delay(*args)), \
+            patch("docsgpt.api.user.tasks.resume_tool_request.apply_async", lambda args, **kw: _tool_delay(*args)):
+        engine_module.get_engine()  # bind the app engine before any thread does
         yield state
+    assert state["unsettled_at_enqueue"] == [], "a resume was enqueued before its request was settled"
 
 
 def _race(*calls):
@@ -482,7 +515,8 @@ def _race(*calls):
     for t in threads:
         t.start()
     for t in threads:
-        t.join(timeout=30)
+        t.join(timeout=_RACE_JOIN_SECONDS)
+    assert not any(t.is_alive() for t in threads), "a racing call is still running"
     assert not errors, errors
     return results
 
