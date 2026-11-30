@@ -131,8 +131,9 @@ function statusBadge(run: HistoryRun): {
 const PERIODS = ['7', '30', '90'] as const;
 
 /**
- * "8.2s", "2m 10s", "1h 4m" in English, with the units in the reader's
- * language; empty when unknown (a skipped run has none).
+ * "8.2s", "2m 10s", "1h 4m", "3d 0h" in English, with the units in the
+ * reader's language; empty when unknown (a skipped run has none). Days, so a
+ * request that waited three days does not read "72h 0m".
  */
 export function formatDuration(
   ms: number | null | undefined,
@@ -154,7 +155,10 @@ export function formatDuration(
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60)
     return `${unit(minutes, 'minute')} ${unit(seconds % 60, 'second')}`;
-  return `${unit(Math.floor(minutes / 60), 'hour')} ${unit(minutes % 60, 'minute')}`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24)
+    return `${unit(hours, 'hour')} ${unit(minutes % 60, 'minute')}`;
+  return `${unit(Math.floor(hours / 24), 'day')} ${unit(hours % 24, 'hour')}`;
 }
 
 /**

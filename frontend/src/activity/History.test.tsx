@@ -499,6 +499,9 @@ describe('History requests', () => {
     ]);
     const [expired] = rows();
     expect(expired.textContent).toContain('activity.history.noAnswerIn');
+    // The Duration reads in days, as "No answer in 3 days" does.
+    const cells = expired.querySelectorAll('td');
+    expect(cells[6].textContent).toBe('3d 0h');
     expect(badgeOf(expired).textContent).toBe(
       'activity.history.status.expired',
     );
@@ -628,6 +631,12 @@ describe('formatDuration', () => {
     expect(formatDuration(130_000, 'en')).toBe('2m 10s');
     expect(formatDuration(3_840_000, 'en')).toBe('1h 4m');
     expect(formatDuration(null, 'en')).toBe('');
+  });
+
+  it('reads in days once a run took a day or more (a request waits days)', () => {
+    expect(formatDuration(3 * 86_400_000, 'en')).toBe('3d 0h');
+    expect(formatDuration(86_400_000 + 5 * 3_600_000, 'en')).toBe('1d 5h');
+    expect(formatDuration(23 * 3_600_000 + 59 * 60_000, 'en')).toBe('23h 59m');
   });
 
   it('rounds to whole seconds before splitting minutes', () => {
