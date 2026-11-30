@@ -1105,6 +1105,20 @@ class TestAWorkflowAgentDeleted:
 
         assert any(kind == "request.cancelled" for _user, kind, _payload in sent["events"])
 
+    def test_the_runs_of_a_workflow_someone_else_owns_are_left_alone(self, pg_conn, headless):
+        # An agent row may point at another owner's workflow: deleting it neither deletes nor stops that one.
+        chat = TestChat()._chat(pg_conn, owner="eddie")
+        eddies, run_id, request = self._waiting(pg_conn, chat, owner="eddie")
+        mine = AgentsRepository(pg_conn).create(OWNER, "Copy", "draft", agent_type="workflow",
+                                                 workflow_id=str(eddies["workflow_id"]))
+        sent: dict = {}
+
+        self._delete(pg_conn, mine, sent)
+
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "open"
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+        assert not any(kind == "request.cancelled" for _user, kind, _payload in sent.get("events", []))
+
 
 class TestAWorkflowAgentMoved:
     def test_its_waiting_runs_end_cancelled_and_their_requests_are_cancelled(self, pg_conn, headless):

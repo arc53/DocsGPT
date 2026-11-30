@@ -2608,8 +2608,11 @@ class DeleteAgent(Resource):
                 # whose ``workflow_id`` pointed at another user's workflow gut
                 # that user's graph.
                 if agent.get("agent_type") == "workflow" and workflow_id:
+                    # Only the runs of a workflow the owner owns, which the delete below takes: a row
+                    # pointing at someone else's workflow must not stop that one's runs.
+                    owned = WorkflowsRepository(conn).get(str(workflow_id), owner_id) is not None
                     asking = requests_repo.open_ids_for_agents(
-                        [pg_agent_id], workflow_ids=[str(workflow_id)], kind="step"
+                        [pg_agent_id], workflow_ids=[str(workflow_id)] if owned else [], kind="step"
                     )
                     if asking:
                         # Before the delete takes its runs with the workflow: they end cancelled, those asked told.
