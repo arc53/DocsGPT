@@ -84,15 +84,17 @@ class ActivityWaitingForYou(Resource):
             "What waits for the caller in every workspace they belong to, for the \"Waiting for you\" toast: open "
             "requests they may answer and their chat turns paused on a tool approval or on questions, each with "
             "its workspace, and how many wait in each workspace, for the workspace switcher (exact, where the "
-            "rows stop at 50 of each kind). Not per workspace: the workspace header is ignored."
+            "rows stop at 50 of each kind), with `more`, how many the rows leave out. Not per workspace: the "
+            "workspace header is ignored."
         ),
     )
     def get(self):
         """Return what waits for the caller across workspaces.
 
         Returns:
-            A Flask response with ``items`` (``request``, ``approval`` and ``question`` rows) and ``counts``
-            (``{workspaces: {"personal" | team id: {requests, turns, total}}, total}``).
+            A Flask response with ``items`` (``request``, ``approval`` and ``question`` rows), ``counts``
+            (``{workspaces: {"personal" | team id: {requests, turns, total}}, total}``) and ``more`` (how many
+            wait past the rows).
         """
         user_id = _user_id()
         if not user_id:

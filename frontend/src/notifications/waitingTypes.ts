@@ -50,7 +50,12 @@ export type WaitingTurn = {
 export type WaitingItem = WaitingRequest | WaitingTurn;
 
 /** `GET /api/activity/waiting_for_you`. */
-export type WaitingList = { items: WaitingItem[]; counts: NeedsYouCounts };
+export type WaitingList = {
+  items: WaitingItem[];
+  counts: NeedsYouCounts;
+  /** How many wait past the rows listed (they stop at 50 of each kind). */
+  more?: number;
+};
 
 /** One workspace's count: requests, paused chat turns, and both. */
 export type WorkspaceWaitingCount = {

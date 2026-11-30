@@ -2,13 +2,14 @@ import { X } from 'lucide-react';
 import { useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { Button } from '../components/ui/button';
 import {
   Toast,
   ToastActions,
   ToastContent,
+  ToastFooter,
   ToastHeader,
   ToastItem,
   ToastStatus,
@@ -38,6 +39,7 @@ import {
   dismissWaiting,
   selectDismissedWaiting,
   selectWaitingItems,
+  selectWaitingMore,
 } from './waitingSlice';
 import type { WaitingItem } from './waitingTypes';
 
@@ -71,6 +73,7 @@ export default function WaitingToast() {
   const location = useLocation();
   const attended = usePageAttended();
   const items = useSelector(selectWaitingItems);
+  const more = useSelector(selectWaitingMore);
   const dismissed = useSelector(selectDismissedWaiting);
   const currentWorkspace = useSelector(selectWorkspaceId);
   const workspaces = useSelector(selectWorkspaces);
@@ -225,6 +228,16 @@ export default function WaitingToast() {
           );
         })}
       </ToastContent>
+      {more > 0 && (
+        // The rows stop at the newest 50 of each kind; Activity lists the rest.
+        <ToastFooter>
+          <Button variant="link" size="text" asChild>
+            <Link to={ACTIVITY_ROOT}>
+              {t('notifications.waitingMore', { count: more })}
+            </Link>
+          </Button>
+        </ToastFooter>
+      )}
     </Toast>
   );
 }

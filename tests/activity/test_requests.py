@@ -450,6 +450,9 @@ class TestCountsAcrossWorkspaces:
         waiting = waiting_for_you(pg_conn, "lena", limit=1)
         assert len(waiting["items"]) == 1
         assert waiting["counts"] == {"workspaces": {support: {"requests": 3, "turns": 0, "total": 3}}, "total": 3}
+        # The toast says how many more wait than it lists.
+        assert waiting["more"] == 2
+        assert waiting_for_you(pg_conn, "lena")["more"] == 0
 
 
 class TestWaitingForYou:
@@ -542,7 +545,7 @@ class TestWaitingForYou:
             per_workspace[ws] = per_workspace.get(ws, 0) + 1
         counts = waiting_for_you(pg_conn, "lena")["counts"]
         assert per_workspace == {ws: entry["total"] for ws, entry in counts["workspaces"].items()}
-        assert waiting_for_you(pg_conn, "nobody") == {"items": [], "counts": {"workspaces": {}, "total": 0}}
+        assert waiting_for_you(pg_conn, "nobody") == {"items": [], "counts": {"workspaces": {}, "total": 0}, "more": 0}
 
 
     def test_a_visitors_question_waits_for_the_visitor_not_the_owner(self, pg_conn):

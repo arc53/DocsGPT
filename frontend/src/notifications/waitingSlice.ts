@@ -59,6 +59,8 @@ export type WaitingState = {
   loaded: boolean;
   /** Per workspace, from the same answer; exact past the rows listed. */
   counts: NeedsYouCounts | null;
+  /** How many wait past the rows listed, from the same answer. */
+  more: number;
   seq: number;
   /** Requests an event added, by row id, with the change they came at. */
   added: Record<string, { item: WaitingRequest; at: number }>;
@@ -74,6 +76,7 @@ const initialState = (): WaitingState => ({
   items: [],
   loaded: false,
   counts: null,
+  more: 0,
   seq: 0,
   added: {},
   settled: {},
@@ -165,6 +168,7 @@ const waitingSlice = createSlice({
         }
         state.items = items;
         state.counts = action.payload.counts ?? null;
+        state.more = action.payload.more ?? 0;
         state.loaded = true;
         state.listRequest = null;
         // What the list already reflects needs no remembering.
@@ -312,6 +316,10 @@ const NO_ITEMS: WaitingItem[] = [];
 
 export const selectWaitingItems = (state: WithWaiting): WaitingItem[] =>
   state.waiting?.items ?? NO_ITEMS;
+
+/** How many wait past the rows listed: Activity lists them. */
+export const selectWaitingMore = (state: WithWaiting): number =>
+  state.waiting?.more ?? 0;
 
 export const selectNeedsYouCounts = (
   state: WithWaiting,

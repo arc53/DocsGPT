@@ -12,12 +12,19 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'en' },
     t: (key: string, options?: Record<string, unknown>) => {
-      const value = key
-        .split('.')
-        .reduce<unknown>(
-          (node, part) => (node as Record<string, unknown>)?.[part],
-          en,
-        );
+      const lookup = (path: string) =>
+        path
+          .split('.')
+          .reduce<unknown>(
+            (node, part) => (node as Record<string, unknown>)?.[part],
+            en,
+          );
+      const count = options?.count;
+      const value =
+        lookup(key) ??
+        (typeof count === 'number'
+          ? lookup(`${key}_${count === 1 ? 'one' : 'other'}`)
+          : undefined);
       if (typeof value !== 'string') return key;
       return value.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
         String(options?.[name] ?? ''),
@@ -111,10 +118,14 @@ const makeStore = (current = 'personal') => {
   return store;
 };
 
-const fill = (store: ReturnType<typeof makeStore>, items: WaitingItem[]) =>
+const fill = (
+  store: ReturnType<typeof makeStore>,
+  items: WaitingItem[],
+  more?: number,
+) =>
   store.dispatch({
     type: loadWaiting.fulfilled.type,
-    payload: { items },
+    payload: { items, more },
     meta: { requestId: 'list' },
   });
 
@@ -169,12 +180,12 @@ describe('WaitingToast', () => {
     });
   };
 
-  const load = (items: WaitingItem[]) => {
+  const load = (items: WaitingItem[], more?: number) => {
     store.dispatch({
       type: loadWaiting.pending.type,
       meta: { requestId: 'list' },
     });
-    fill(store, items);
+    fill(store, items, more);
   };
 
   const rows = () =>
@@ -243,6 +254,24 @@ describe('WaitingToast', () => {
       expect(described?.textContent).toBeTruthy();
       expect(row.textContent).toContain(described?.textContent ?? '');
     }
+  });
+
+  it('says how many more wait than it lists, and links to Activity', async () => {
+    load([refund, question], 3);
+    await renderAt('/');
+    const more = container.querySelector(
+      '[data-slot="toast-footer"] a',
+    ) as HTMLAnchorElement;
+    expect(more.textContent).toBe('+3 more in Activity');
+    expect(more.getAttribute('href')).toBe('/activity');
+    await act(async () => more.click());
+    expect(location()).toBe('/activity');
+  });
+
+  it('has no more line when it lists everything', async () => {
+    load([refund, question], 0);
+    await renderAt('/');
+    expect(container.querySelector('[data-slot="toast-footer"]')).toBeNull();
   });
 
   it('draws nothing while nothing waits', async () => {

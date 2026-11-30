@@ -3068,7 +3068,10 @@
     "sharedBody": "Se compartió con tu equipo: {{type}} «{{name}}» ({{access}})",
     "sharedBodyNoName": "Se compartió con tu equipo: {{type}} ({{access}})",
     "sharedTitle": "Compartido contigo",
-    "waitingMeta": "{{workspace}} · {{source}}"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_many": "+{{count}} más en Actividad",
+    "waitingMore_one": "+{{count}} más en Actividad",
+    "waitingMore_other": "+{{count}} más en Actividad"
   },
   "pageNotFound": {
     "goHome": "Ir al inicio",

@@ -3171,7 +3171,11 @@
     "sharedBody": "С вашей командой поделились: {{type}} «{{name}}» ({{access}})",
     "sharedBodyNoName": "С вашей командой поделились: {{type}} ({{access}})",
     "sharedTitle": "Поделились с вами",
-    "waitingMeta": "{{workspace}} · {{source}}"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_few": "Ещё {{count}} в разделе «Активность»",
+    "waitingMore_many": "Ещё {{count}} в разделе «Активность»",
+    "waitingMore_one": "Ещё {{count}} в разделе «Активность»",
+    "waitingMore_other": "Ещё {{count}} в разделе «Активность»"
   },
   "pageNotFound": {
     "goHome": "На главную",

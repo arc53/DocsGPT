@@ -2936,7 +2936,8 @@
     "sharedBody": "チームに{{type}}が共有されました: {{name}}（{{access}}）",
     "sharedBodyNoName": "チームに{{type}}が共有されました（{{access}}）",
     "sharedTitle": "あなたに共有されました",
-    "waitingMeta": "{{workspace}} · {{source}}"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_other": "アクティビティに他{{count}}件"
   },
   "pageNotFound": {
     "goHome": "ホームに戻る",
