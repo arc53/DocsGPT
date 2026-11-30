@@ -1692,6 +1692,44 @@ class TestWaitingForAPerson:
         sched = self._end_at_the_step(pg_engine, "request_cancelled")
         assert sched["consecutive_failure_count"] == 1
 
+    def _answered_before_the_wait_was_recorded(self, pg_engine, run_id, **ending):
+        """The fake first segment: its request is answered and the rest finished before it returns."""
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+
+        def first_segment(*args, **kwargs):
+            finish_resumed_scheduled_run(run_id, rest, **ending)
+            return dict(self._WAITING)
+
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", side_effect=first_segment):
+            result = execute_scheduled_run_body(run_id, "celery-w")
+        with pg_engine.connect() as conn:
+            return result, ScheduleRunsRepository(conn).get_internal(run_id)
+
+    def test_a_rest_that_finished_first_keeps_its_end_and_gains_the_first_segment(
+        self, pg_engine, patched_engine, stub_events
+    ):
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        result, row = self._answered_before_the_wait_was_recorded(pg_engine, str(run["id"]))
+        assert result["status"] == "waiting"
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice.\n\nRefund issued."
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+        completed = [e for e in stub_events if e[0] == "schedule.run.completed"]
+        assert len(completed) == 1, "the run's end is announced once, by the rest"
+
+    def test_a_rest_that_failed_first_is_not_turned_into_a_success(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        _result, row = self._answered_before_the_wait_was_recorded(
+            pg_engine, str(run["id"]), error_type="request_cancelled", error_text="cancelled"
+        )
+        assert row["status"] == "failed" and row["error_type"] == "request_cancelled"
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+        assert row["output"].startswith("Checked the invoice.")
+
     def test_a_run_over_its_budget_does_not_go_on_waiting_and_counts_once(self, pg_engine, patched_engine, stub_events):
         with pg_engine.begin() as conn:
             schedule, run, _ = _make_pending_run(conn)

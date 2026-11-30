@@ -704,6 +704,7 @@ def finish_scheduled_run(
     error_type: Optional[str] = None,
     error_text: Optional[str] = None,
     timed_out: bool = False,
+    resumed: bool = False,
 ) -> Dict[str, Any]:
     """Record what a scheduled run did: its row, the failure count, a one-time task's chat turn, the events.
 
@@ -722,6 +723,7 @@ def finish_scheduled_run(
         error_type: Why it failed, when the run raised.
         error_text: The failure's sentence.
         timed_out: It hit the soft time limit.
+        resumed: This is the rest of a run that went on after an answer (:func:`finish_resumed_scheduled_run`).
 
     Returns:
         The task's result: ``status``, ``run_id``, ``error_type``.
@@ -773,7 +775,7 @@ def finish_scheduled_run(
     # A workflow that stopped at an Ask a Person step waits for an answer; the
     # run is not over and not failed. It goes on in ``resume_workflow_run``.
     if error_type is None and not timed_out and isinstance(outcome.get("waiting"), dict):
-        return _record_waiting(run_id, run, schedule, outcome, started=started, finished=finished)
+        return _record_waiting(run_id, run, schedule, outcome, started=started, finished=finished, resumed=resumed)
 
     # Backstop for silent failures that raise nothing and emit no error event:
     # a run that produced no answer, did no work and burned no completion
@@ -904,6 +906,7 @@ def _record_waiting(
     *,
     started: datetime,
     finished: datetime,
+    resumed: bool = False,
 ) -> Dict[str, Any]:
     """Record a scheduled run whose workflow stopped at an Ask a Person step to wait for an answer.
 
@@ -912,12 +915,30 @@ def _record_waiting(
     done with its cron run as usual. When the answer comes, the resume
     records the rest on the same row (:func:`finish_resumed_scheduled_run`).
 
+    The request can be answered before the first segment's write lands, and
+    the rest can finish the row first. So that write lands only on a row
+    still ``running``; on one the rest already finished it adds what the
+    segment said and spent (``add_earlier_segment``), keeping the rest's
+    status and end, and announces nothing (the rest did).
+
+    Args:
+        run_id: The ``schedule_runs`` row.
+        run: That row.
+        schedule: Its schedule.
+        outcome: The segment's outcome.
+        started: When the run started.
+        finished: When the segment ended.
+        resumed: A resumed rest that stopped again (its row is no longer ``running``).
+
     Returns:
         ``{status: "waiting", run_id, request_id}``.
     """
     answer = outcome.get("answer") or ""
+    prompt_tokens = int(outcome.get("prompt_tokens", 0) or 0)
+    generated_tokens = int(outcome.get("generated_tokens", 0) or 0)
     with get_engine().begin() as conn:
-        updated = ScheduleRunsRepository(conn).update(
+        runs = ScheduleRunsRepository(conn)
+        updated = runs.update(
             run_id,
             {
                 "status": "success",
@@ -925,17 +946,28 @@ def _record_waiting(
                 "finished_at": finished,
                 "output": answer[:_OUTPUT_CAP_CHARS] or None,
                 "output_truncated": len(answer) > _OUTPUT_CAP_CHARS,
-                "prompt_tokens": int(outcome.get("prompt_tokens", 0) or 0),
-                "generated_tokens": int(outcome.get("generated_tokens", 0) or 0),
+                "prompt_tokens": prompt_tokens,
+                "generated_tokens": generated_tokens,
             },
+            only_status=None if resumed else "running",
         )
+        overtaken = updated is None and not resumed
+        if overtaken:
+            runs.add_earlier_segment(
+                run_id,
+                output=answer,
+                prompt_tokens=prompt_tokens,
+                generated_tokens=generated_tokens,
+                cap=_OUTPUT_CAP_CHARS,
+            )
         if (
             schedule.get("trigger_type") == "once"
             and run.get("trigger_source") != "manual"
             and schedule.get("status") == "active"
         ):
             SchedulesRepository(conn).update_internal(str(schedule["id"]), {"status": "completed", "next_run_at": None})
-    _publish_run_event("schedule.run.completed", updated or run, schedule)
+    if not overtaken:
+        _publish_run_event("schedule.run.completed", updated or run, schedule)
     waiting = outcome.get("waiting") or {}
     return {"status": "waiting", "run_id": run_id, "request_id": waiting.get("id")}
 
@@ -992,4 +1024,5 @@ def finish_resumed_scheduled_run(
         error_type=error_type,
         error_text=error_text,
         timed_out=timed_out,
+        resumed=True,
     )

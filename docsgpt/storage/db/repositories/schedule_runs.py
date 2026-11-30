@@ -340,8 +340,17 @@ class ScheduleRunsRepository:
             "latest_failure": latest_failure,
         }
 
-    def update(self, run_id: str, fields: dict) -> Optional[dict]:
-        """Apply a whitelisted partial update to a run row."""
+    def update(self, run_id: str, fields: dict, *, only_status: Optional[str] = None) -> Optional[dict]:
+        """Apply a whitelisted partial update to a run row.
+
+        Args:
+            run_id: The run.
+            fields: The columns to set (others are ignored).
+            only_status: Write only while the row has this status; None when it has another.
+
+        Returns:
+            The updated row, or None when there is none to update.
+        """
         filtered = {k: v for k, v in fields.items() if k in _ALLOWED_UPDATES}
         if not filtered:
             return self.get_internal(run_id)
@@ -354,11 +363,59 @@ class ScheduleRunsRepository:
             else:
                 set_parts.append(f"{key} = :{key}")
                 params[key] = val
-        sql = (
-            "UPDATE schedule_runs SET " + ", ".join(set_parts) +
-            " WHERE id = CAST(:id AS uuid) RETURNING *"
-        )
+        where = "id = CAST(:id AS uuid)"
+        if only_status is not None:
+            where += " AND status = :only_status"
+            params["only_status"] = only_status
+        sql = "UPDATE schedule_runs SET " + ", ".join(set_parts) + " WHERE " + where + " RETURNING *"
         row = self._conn.execute(text(sql), params).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def add_earlier_segment(
+        self, run_id: str, *, output: str, prompt_tokens: int, generated_tokens: int, cap: int
+    ) -> Optional[dict]:
+        """Put a run's first segment in front of a row its resumed rest already finished.
+
+        The rest of a run that stopped to wait can finish before the first
+        segment's own write lands: the rest then merged nothing from before.
+        This adds that segment's tokens and puts what it said first, keeping
+        the row's status, error and end.
+
+        Args:
+            run_id: The run.
+            output: What the first segment said (may be empty).
+            prompt_tokens: Its prompt tokens.
+            generated_tokens: Its generated tokens.
+            cap: The longest output kept, in characters.
+
+        Returns:
+            The updated row, or None when the row is gone or still unfinished.
+        """
+        row = self._conn.execute(
+            text(
+                """
+                UPDATE schedule_runs SET
+                    prompt_tokens = COALESCE(prompt_tokens, 0) + :prompt,
+                    generated_tokens = COALESCE(generated_tokens, 0) + :generated,
+                    output = CASE
+                        WHEN :output = '' THEN output
+                        WHEN COALESCE(output, '') = '' THEN left(:output, :cap)
+                        ELSE left(:output || E'\\n\\n' || output, :cap)
+                    END,
+                    output_truncated = COALESCE(output_truncated, false)
+                        OR length(:output || E'\\n\\n' || COALESCE(output, '')) > :cap
+                WHERE id = CAST(:id AS uuid) AND status NOT IN ('pending', 'running')
+                RETURNING *
+                """
+            ),
+            {
+                "id": str(run_id),
+                "output": output or "",
+                "prompt": int(prompt_tokens),
+                "generated": int(generated_tokens),
+                "cap": int(cap),
+            },
+        ).fetchone()
         return row_to_dict(row) if row is not None else None
 
     def mark_running(self, run_id: str, celery_task_id: Optional[str]) -> bool:
