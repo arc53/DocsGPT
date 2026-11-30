@@ -3156,6 +3156,7 @@ class TestDocsGPTOAuthExtended:
 
     def test_callback_handler_without_redis_raises(self):
         oauth = self._oauth(redis_client=None)
+        oauth.extracted_state = "s1"
         with pytest.raises(Exception, match="Redis client or state not configured"):
             asyncio.run(oauth.callback_handler())
 
@@ -3222,8 +3223,12 @@ class TestDBTokenStorageExtended:
 
         from docsgpt.agents.tools.mcp_tool import DBTokenStorage
         from docsgpt.connectors.service import read_mcp_secrets
+        from docsgpt.storage.db.repositories.connector_sessions import (
+            ConnectorSessionsRepository,
+        )
 
         _patch_pg_sessions(monkeypatch, pg_conn)
+        repo = ConnectorSessionsRepository(pg_conn)
         base_url = "https://mcp.mismatch.example.com"
         storage = DBTokenStorage(
             server_url=f"{base_url}/mcp", user_id="user-mismatch"
@@ -3239,6 +3244,8 @@ class TestDBTokenStorageExtended:
         asyncio.run(
             storage.set_tokens(OAuthToken(access_token="at", token_type="Bearer"))
         )
+        row = repo.get_by_user_and_server_url("user-mismatch", base_url)
+        assert row is not None
 
         reader = DBTokenStorage(
             server_url=f"{base_url}/mcp",
@@ -3249,6 +3256,8 @@ class TestDBTokenStorageExtended:
         secrets = read_mcp_secrets("user-mismatch", base_url)
         assert not secrets.get("tokens")
         assert not secrets.get("client_info")
+        kept = repo.get_by_user_and_server_url("user-mismatch", base_url)
+        assert kept is not None and kept["id"] == row["id"]
 
     def test_get_client_info_with_invalid_data_returns_none(self, monkeypatch):
         from docsgpt.agents.tools.mcp_tool import DBTokenStorage
@@ -3278,6 +3287,12 @@ class TestDBTokenStorageExtended:
         )
         asyncio.run(
             storage.set_tokens(OAuthToken(access_token="at", token_type="Bearer"))
+        )
+        assert (
+            repo.get_by_user_and_server_url(
+                "user-clear-all", "https://mcp.clear-all.example.com"
+            )
+            is not None
         )
         repo.create(
             "user-keep",
