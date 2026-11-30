@@ -239,6 +239,17 @@ class TestReentry:
             _resume(pg_conn, run_id, request)
         assert seen == [True]
 
+    def test_progress_counts_the_ask_step_once(self, pg_conn, headless):
+        from docsgpt.agents.workflow_agent import WorkflowAgent
+
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        recorded: list = []
+        with patch.object(WorkflowAgent, "_record_progress", lambda self, user, progress: recorded.append(progress)):
+            _resume(pg_conn, run_id, request)
+        # Set amount and the ask step are done when the end step starts (Start is not a step).
+        assert [(p["current"]["node_id"], p["done"]) for p in recorded] == [("ok", 2)]
+
     def test_the_step_limit_counts_across_the_pause(self, pg_conn, headless, monkeypatch):
         run_id, request = _pause(pg_conn)
         _approve(pg_conn, request)

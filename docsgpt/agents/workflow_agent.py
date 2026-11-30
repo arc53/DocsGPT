@@ -483,11 +483,14 @@ class WorkflowAgent(BaseAgent):
         """
         record = self._run_persisted and bool(run_user_id) and self._engine is not None
         # A resumed run counts on from the steps it made before its pause; its total depends on the answer.
+        # The ask step it waited at is counted when the engine reports it completed, not here.
         total = self._engine.graph.linear_step_count() if record and not self._prior_steps else None
         done = sum(
             1
-            for step in self._prior_steps
-            if step.get("status") == ExecutionStatus.COMPLETED.value and step.get("node_type") not in _NOT_STEPS
+            for index, step in enumerate(self._prior_steps)
+            if index != self._ask_index
+            and step.get("status") == ExecutionStatus.COMPLETED.value
+            and step.get("node_type") not in _NOT_STEPS
         )
         try:
             for event in events:
