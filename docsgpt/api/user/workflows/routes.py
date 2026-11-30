@@ -1385,6 +1385,8 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
                 errors.append(f"{prefix} has an answer without a label")
 
         fields = config.get("fields")
+        if "fields" in config and not isinstance(fields, list):
+            errors.append(f"{prefix} fields must be a list")
         keys: Set[str] = set()
         for field in fields if isinstance(fields, list) else []:
             field = field if isinstance(field, dict) else {}
@@ -1413,6 +1415,8 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
         wait = config.get("wait", DEFAULT_WAIT)
         if wait not in WAIT_SECONDS:
             errors.append(f"{prefix} has an unknown wait '{wait}'; use one of {', '.join(WAIT_SECONDS)}")
+        if "ask" in config and not isinstance(config["ask"], dict):
+            errors.append(f"{prefix} ask must be an object")
         ask = config.get("ask") if isinstance(config.get("ask"), dict) else {}
         mode = ask.get("mode", "starter")
         if mode not in ASK_MODES:

@@ -114,6 +114,17 @@ class TestStructure:
             assert any(expected in e for e in errors), (expected, errors)
         assert _errors(_config(fields=[field(type="choice", options=["Card", "Bank"])])) == []
 
+    def test_fields_and_ask_take_the_shape_the_engine_parses(self):
+        from docsgpt.agents.workflows.schemas import AskPersonNodeConfig
+
+        for bad in ({"fields": {}}, {"fields": "x"}, {"fields": None}, {"ask": "people"}, {"ask": None}):
+            errors = _errors(_config(**bad))
+            assert any("must be a list" in e or "must be an object" in e for e in errors), (bad, errors)
+        config = _config()
+        del config["fields"], config["ask"]
+        assert _errors(config) == []
+        AskPersonNodeConfig(**config)
+
     def test_wait_and_mode_must_be_known(self):
         assert any("wait" in e for e in _errors(_config(wait="2d")))
         assert any("who is asked" in e for e in _errors(_config(ask={"mode": "group"})))
