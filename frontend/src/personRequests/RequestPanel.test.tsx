@@ -9,6 +9,10 @@ const service = vi.hoisted(() => ({
   answer: vi.fn(),
   cancel: vi.fn(),
 }));
+const activity = vi.hoisted(() => ({
+  waitingForYou: vi.fn(),
+}));
+vi.mock('../api/services/activityService', () => ({ default: activity }));
 vi.mock('../api/services/personRequestsService', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -25,6 +29,9 @@ import { PersonRequestError } from '../api/services/personRequestsService';
 import notificationsReducer, {
   sseEventReceived,
 } from '../notifications/notificationsSlice';
+import waitingReducer, {
+  waitingRequestAdded,
+} from '../notifications/waitingSlice';
 import RequestPanel from './RequestPanel';
 import type { PersonRequest } from './types';
 
@@ -104,6 +111,7 @@ const makeStore = (token: string | null = TOKEN) =>
     reducer: {
       preference: () => ({ token }),
       notifications: notificationsReducer,
+      waiting: waitingReducer,
     },
   });
 
@@ -113,6 +121,7 @@ let store: ReturnType<typeof makeStore>;
 
 beforeEach(() => {
   for (const fn of Object.values(service)) fn.mockReset();
+  activity.waitingForYou.mockReset().mockResolvedValue({ items: [] });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -217,6 +226,61 @@ describe('RequestPanel', () => {
     );
     expect(buttons()).toHaveLength(0);
     expect(onSettled).toHaveBeenCalled();
+  });
+
+  it('clears its "Waiting for you" row once answered or found closed, and refetches the list', async () => {
+    const row = {
+      kind: 'request' as const,
+      id: 'request:r1',
+      request_id: 'r1',
+      request_kind: 'step' as const,
+      title: OPEN.title,
+      workspace: { id: 't1', name: 'Customer Support' },
+    };
+    const waitingIds = () => store.getState().waiting.items.map((i) => i.id);
+
+    // Answered here.
+    store.dispatch(waitingRequestAdded(row));
+    service.get.mockResolvedValue(OPEN);
+    service.answer.mockResolvedValue({
+      ...ANSWERED_BY_LENA,
+      answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+    });
+    await render();
+    await act(async () => button('Approve').click());
+    expect(waitingIds()).toEqual([]);
+    expect(activity.waitingForYou).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+
+    // Someone answered first: the 409 says it is closed.
+    root = createRoot(container);
+    store = makeStore();
+    store.dispatch(waitingRequestAdded(row));
+    service.answer.mockRejectedValue(
+      new PersonRequestError(409, 'first', 'already_answered', {
+        request: ANSWERED_BY_LENA,
+      }),
+    );
+    await render();
+    await act(async () => button('Reject').click());
+    expect(waitingIds()).toEqual([]);
+    expect(activity.waitingForYou).toHaveBeenCalledTimes(2);
+    await act(async () => root.unmount());
+
+    // A refusal that leaves it open keeps the row.
+    root = createRoot(container);
+    store = makeStore();
+    store.dispatch(waitingRequestAdded(row));
+    service.answer.mockRejectedValue(
+      new PersonRequestError(400, 'bad', 'bad_field_values', {
+        request: OPEN,
+        errors: ['Refund amount must be a number'],
+      }),
+    );
+    await render();
+    await act(async () => button('Approve').click());
+    expect(waitingIds()).toEqual(['request:r1']);
+    expect(activity.waitingForYou).toHaveBeenCalledTimes(2);
   });
 
   it('moves to who answered first when the answer comes too late (409)', async () => {
@@ -441,6 +505,8 @@ describe('RequestPanel', () => {
     expect(service.cancel).toHaveBeenCalledWith('r1', TOKEN);
     expect(text()).toContain('This request was cancelled at');
     expect(onSettled).toHaveBeenCalled();
+    // Lists showing it refetch, as after an answer.
+    expect(activity.waitingForYou).toHaveBeenCalledTimes(1);
   });
 
   it('moves focus to the outcome once answered, and announces it', async () => {

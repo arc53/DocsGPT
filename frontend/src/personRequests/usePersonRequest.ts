@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSelector } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 
 import personRequestsService, {
   PersonRequestError,
 } from '../api/services/personRequestsService';
 import type { SSEEvent } from '../notifications/notificationsSlice';
+import { loadWaiting, waitingSettled } from '../notifications/waitingSlice';
 import { selectToken } from '../preferences/preferenceSlice';
-import type { RootState } from '../store';
+import type { AppDispatch, RootState } from '../store';
+import { SAID_BY_STATE } from './format';
 import {
   REQUEST_EVENTS,
   type PersonRequest,
@@ -58,12 +60,15 @@ const refusalOf = (error: unknown): RequestRefusal =>
  * `request.*` event about it arrives (someone answered, it expired, it was
  * cancelled). `answer` and `cancel` return null when they went through, else
  * why not; a refusal that carries the request (a late answer: who answered
- * first) moves it to that state.
+ * first) moves it to that state. Once it is closed (settled here, or a
+ * refusal says it already was) its "Waiting for you" row goes and the list
+ * refetches.
  *
  * Args:
  *   id: The request id; null loads nothing.
  */
 export function usePersonRequest(id: string | null) {
+  const dispatch = useDispatch<AppDispatch>();
   const token = useSelector(selectToken);
   const [state, setState] = useState<{
     id: string | null;
@@ -135,13 +140,23 @@ export function usePersonRequest(id: string | null) {
       setPending(action);
       // A load still out would put back the state before this.
       const gen = ++generation.current;
+      // It no longer waits: its "Waiting for you" row goes now, not when the
+      // event arrives (it may not, with the stream down), and the list
+      // refetches. The `settled` mark keeps a fetch in flight from bringing
+      // the row back.
+      const closed = () => {
+        dispatch(waitingSettled([`request:${id}`]));
+        void dispatch(loadWaiting());
+      };
       try {
         const request = await work();
         if (gen === generation.current)
           setState({ id, request, load: 'ready' });
+        closed();
         return null;
       } catch (error) {
         const refusal = refusalOf(error);
+        if (SAID_BY_STATE.has(refusal.code)) closed();
         if (
           error instanceof PersonRequestError &&
           error.request &&
@@ -154,7 +169,7 @@ export function usePersonRequest(id: string | null) {
         setPending(null);
       }
     },
-    [id],
+    [dispatch, id],
   );
 
   const answer = useCallback(

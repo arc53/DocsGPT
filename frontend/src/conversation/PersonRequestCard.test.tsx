@@ -16,6 +16,10 @@ vi.mock('../api/services/personRequestsService', async (importOriginal) => {
     >();
   return { ...actual, default: service };
 });
+// Settling a request refetches the "Waiting for you" list.
+vi.mock('../api/services/activityService', () => ({
+  default: { waitingForYou: vi.fn().mockResolvedValue({ items: [] }) },
+}));
 vi.mock('./useRunArtifacts', () => ({
   useRunArtifacts: () => ({ items: [], failed: false, retry: () => {} }),
 }));
