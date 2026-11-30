@@ -1,4 +1,4 @@
-"""``token_usage.billed_pages`` survives an idempotent migration round trip."""
+"""Migration 0069 survives an idempotent round trip: ``token_usage.billed_pages`` and the indexes on ``sources``."""
 
 import importlib
 from unittest.mock import patch
@@ -15,6 +15,12 @@ def _has_column(conn) -> bool:
         "SELECT 1 FROM information_schema.columns "
         "WHERE table_schema = current_schema() AND table_name = 'token_usage' AND column_name = 'billed_pages'"
     )).scalar())
+
+
+def _indexes(conn) -> set:
+    return {row[0] for row in conn.execute(text(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'sources'"
+    ))}
 
 
 def _pages(conn) -> list:
@@ -39,3 +45,21 @@ def test_round_trip_adds_then_drops_the_column(pg_conn):
         migration.upgrade()
         assert _has_column(pg_conn)
         assert _pages(pg_conn) == [None, None]
+
+
+def test_round_trip_adds_then_drops_the_index_the_sync_scheduler_reads_through(pg_conn):
+    """Every five minutes the scheduler reads the sources that have a schedule: most have none."""
+    migration = importlib.import_module("docsgpt.alembic.versions.0069_ocr_usage")
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+        assert "sources_scheduled_sync_idx" in _indexes(pg_conn)
+        definition = pg_conn.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'sources_scheduled_sync_idx'"
+        )).scalar()
+        assert "(sync_frequency)" in definition and "<> 'never'" in definition
+
+        migration.downgrade()
+        migration.downgrade()
+        assert "sources_scheduled_sync_idx" not in _indexes(pg_conn)
+        migration.upgrade()

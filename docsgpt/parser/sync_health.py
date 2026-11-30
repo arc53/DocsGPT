@@ -31,7 +31,10 @@ that succeeds.
 A pause for repeated failures also lifts itself, since what failed may have
 passed (an outage): after a day one sync is tried. If that fails too the
 source pauses again for twice as long (2, 4, then 7 days, :data:`BACKOFF_DAYS`
-at most), with no new notice; a sync that runs through ends it.
+at most), with no new notice; a sync that runs through ends it. The try is
+the source's first scheduled sync after the wait (:func:`retry_at`), since
+the scheduler looks at a paused source only at its own slots: a weekly
+source waits for its day of the week.
 
 A source's owner is told once per state change, never per sync: when its
 sync pauses, when it first becomes partly indexed (the token limit), and
@@ -49,6 +52,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from docsgpt.parser import sync_schedule
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.ingest_limits import (
     NOTHING_FITS,
@@ -328,26 +332,54 @@ def pause_lifted(
     return False
 
 
+def retry_at(pause: Any, source_id: Any, frequency: Any) -> Optional[datetime]:
+    """When a source paused for repeated failures is tried again by its schedule.
+
+    Its first slot (``sync_schedule``) at or after the end of the wait
+    (``retry_after``): the scheduler looks at a paused source at its slots
+    only, and lifts the pause at the first one the wait is over by.
+
+    Args:
+        pause: The stored ``sync_paused``.
+        source_id: The source.
+        frequency: Its ``sync_frequency`` now.
+
+    Returns:
+        The time; None for any other pause, one with no wait, or a source
+        with no schedule (only a person's Sync now tries it again).
+    """
+    if not is_failure_pause(pause) or pause.get("reason") != REPEATED_FAILURES:
+        return None
+    after = sync_schedule.parse_time(pause.get("retry_after"))
+    if after is None or sync_schedule.period_of(frequency) is None:
+        return None
+    return sync_schedule.slot_at_or_after(source_id, frequency, after)
+
+
 #: What of a failure pause leaves the server.
 _VIEW_KEYS = ("limit", "count", "tokens", "files", "bytes", "file", "ocr", "error")
 
 
-def pause_view(pause: Any) -> Optional[Dict[str, Any]]:
+def pause_view(pause: Any, *, source_id: Any = None, frequency: Any = None) -> Optional[Dict[str, Any]]:
     """A failure pause as the sources API returns it.
 
     Args:
         pause: The stored ``sync_paused``.
+        source_id: The source, for when its schedule tries it again.
+        frequency: Its ``sync_frequency``.
 
     Returns:
-        ``{reason, since, detail}``, or None for anything but a failure pause.
+        ``{reason, since, detail}``, or None for anything but a failure
+        pause. ``detail.retry_at`` is when a pause for repeated failures is
+        tried again (:func:`retry_at`), for a source with a schedule.
     """
     if not is_failure_pause(pause):
         return None
-    return {
-        "reason": pause.get("reason"),
-        "since": pause.get("since"),
-        "detail": {key: pause[key] for key in _VIEW_KEYS if pause.get(key) is not None},
-    }
+    detail = {key: pause[key] for key in _VIEW_KEYS if pause.get(key) is not None}
+    again = retry_at(pause, source_id, frequency) if source_id is not None else None
+    if again is not None:
+        detail["retry_at"] = again.isoformat()
+    return {"reason": pause.get("reason"), "since": pause.get("since"), "detail": detail}
 
 
 def lift_for_retry(conn: Any, source_id: str, owner: str) -> bool:
@@ -518,11 +550,13 @@ def _int(value: Any) -> int:
         return 0
 
 
-def pause_text(pause: Mapping[str, Any]) -> str:
+def pause_text(pause: Mapping[str, Any], *, retry_at: Optional[datetime] = None) -> str:
     """Why a source's sync is paused and what to do, in one or two sentences (English: a notice's body).
 
     Args:
         pause: The stored ``sync_paused`` (a failure pause).
+        retry_at: When its schedule tries a source paused for repeated
+            failures again (:func:`retry_at`); None when nothing will.
     """
     reason = pause.get("reason")
     limit = _int(pause.get("limit"))
@@ -563,10 +597,14 @@ def pause_text(pause: Mapping[str, Any]) -> str:
     count = _int(pause.get("count"))
     error = str(pause.get("error") or "").strip()
     last = f" Last error: {error}" if error else ""
-    wait = _int(pause.get("wait_days"))
-    retry = f" It is tried again in {wait} day{'s' if wait != 1 else ''}; to try sooner, press Sync now." if wait else (
-        f" Fix the cause, {again}."
-    )
+    if retry_at is not None:
+        # Not "in N days": the try is the first scheduled sync after the wait, which can be days later.
+        retry = (
+            f" It is tried again at its next scheduled sync, on {retry_at.astimezone(timezone.utc):%Y-%m-%d %H:%M} "
+            "UTC; to try sooner, press Sync now."
+        )
+    else:
+        retry = f" Fix the cause, {again}."
     return f"Sync paused after {count} failed syncs in a row.{last}{retry}"
 
 

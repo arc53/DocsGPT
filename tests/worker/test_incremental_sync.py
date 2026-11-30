@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from docsgpt import worker
-from docsgpt.parser import incremental
+from docsgpt.parser import incremental, sync_health
 from docsgpt.parser.connectors.base import BaseConnectorLoader, FileEntry, SelectionListing
 from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, TransientParseError
@@ -628,6 +628,10 @@ class TestSyncPausesItself:
         assert (pause["reason"], pause["count"]) == ("repeated_failures", 3)
         assert "503" in pause["error"] and len(notices) == 1
         assert "3 failed syncs in a row" in notices[0].body
+        # When it is tried again: its first daily slot once the day's wait is over, not "in 1 day".
+        again = sync_health.retry_at(pause, harness.source_id, "daily")
+        assert f"at its next scheduled sync, on {again:%Y-%m-%d %H:%M} UTC" in notices[0].body
+        assert again >= datetime.datetime.fromisoformat(pause["retry_after"])
 
     def test_the_setting_moves_the_threshold_and_zero_turns_it_off(self, harness, notices, monkeypatch):
         from docsgpt.core.settings import settings

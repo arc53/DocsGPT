@@ -350,8 +350,9 @@ def _sync_paused(row: dict) -> Optional[dict]:
     leave the server. A sync that failed in a way that would repeat (or too
     often) sets it too (``docsgpt/parser/sync_health.py``): that pause also
     carries ``detail``, the numbers that say why (``limit``, ``tokens``,
-    ``files``, ``file``, ``ocr``, ``count``, ``error``). A flag of an
-    unexpected shape still reads as paused.
+    ``files``, ``file``, ``ocr``, ``count``, ``error``), and for a pause
+    after repeated failures ``retry_at``, when the source's schedule tries
+    it again. A flag of an unexpected shape still reads as paused.
 
     Args:
         row: A ``sources`` row.
@@ -367,7 +368,8 @@ def _sync_paused(row: dict) -> Optional[dict]:
         return None
     flag = metadata["sync_paused"]
     flag = flag if isinstance(flag, dict) else {}
-    return pause_view(flag) or {"reason": flag.get("reason"), "since": flag.get("since")}
+    view = pause_view(flag, source_id=row.get("id"), frequency=row.get("sync_frequency"))
+    return view or {"reason": flag.get("reason"), "since": flag.get("since")}
 
 
 def _metadata(row: dict) -> dict:
@@ -673,7 +675,8 @@ class PaginatedSources(Resource):
             "source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} "
             "while the team connection it reads through is paused; {reason, since, detail} while its sync is "
             "paused after failing in a way that would repeat (too_many_files, too_many_tokens, "
-            "too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures), until Sync now, a "
+            "too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures, with detail.retry_at: "
+            "when its schedule tries it again, at its first scheduled sync after the wait), until Sync now, a "
             "changed selection or a raised limit resumes it; else null), ``filesFailed`` (how many "
             "files a connector source's last sync could not read; its next sync retries them), ``ocr`` "
             "(what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, "

@@ -206,6 +206,10 @@ class TestTheCapPerTick:
 class TestSourcesPassedOver:
     def test_a_source_that_does_not_sync_is_never_looked_at(self, pg_conn, patch_worker_db, task_self, queued):
         never = _seed(pg_conn, "static", "never", synced=START - 90 * DAY)
+        # Nor one with a frequency this release does not know, or with none.
+        _seed(pg_conn, "odd", "hourly", synced=START - 90 * DAY)
+        unset = _seed(pg_conn, "unset", "never", synced=START - 90 * DAY)
+        pg_conn.execute(text("UPDATE sources SET sync_frequency = NULL WHERE id = CAST(:id AS uuid)"), {"id": unset})
         counts = worker.sync_worker(task_self, now=START)
         assert counts["total_sync_count"] == 0 and queued.call_count == 0
         assert _scheduled(pg_conn, never) is None

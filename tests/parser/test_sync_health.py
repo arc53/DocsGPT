@@ -216,6 +216,40 @@ class TestViewAndWords:
         off = sync_health.pause_text(_pause(OcrRefusedError("off", "q")))
         assert "turned off for this source" in off and "quota" not in off
 
+    def test_a_retry_comes_at_the_first_scheduled_sync_after_the_wait(self):
+        """A paused source is looked at again at its own slots: a weekly one can wait a week for a one-day backoff."""
+        from docsgpt.parser import sync_schedule
+
+        source_id = "0b1f6c0e-3a56-4f0e-9a43-0f6c8f1d2e11"
+        pause = _pause(RuntimeError("503"))
+        after = NOW + timedelta(days=1)
+        for frequency, period in (("daily", timedelta(days=1)), ("weekly", timedelta(weeks=1))):
+            at = sync_health.retry_at(pause, source_id, frequency)
+            assert after <= at < after + period
+            assert at == sync_schedule.slot_at_or_after(source_id, frequency, after)
+            # The wait is over by then, which is what the scheduler asks when it gets to the source.
+            assert not sync_health.pause_lifted(pause, remote_data=SELECTION, now=after - timedelta(seconds=1))
+            assert sync_health.pause_lifted(pause, remote_data=SELECTION, now=at)
+        # Nothing retries a source with no schedule, or a pause that is not a backoff.
+        assert sync_health.retry_at(pause, source_id, "never") is None
+        assert sync_health.retry_at(_pause(_too_big()), source_id, "daily") is None
+        assert sync_health.retry_at({"reason": "repeated_failures", "count": 3}, source_id, "daily") is None
+
+    def test_the_view_and_the_words_give_that_time_not_the_wait(self):
+        source_id = "0b1f6c0e-3a56-4f0e-9a43-0f6c8f1d2e11"
+        pause = _pause(RuntimeError("503"))
+        at = sync_health.retry_at(pause, source_id, "weekly")
+
+        view = sync_health.pause_view(pause, source_id=source_id, frequency="weekly")
+        assert view["detail"]["retry_at"] == at.isoformat() and view["detail"]["count"] == 1
+        assert "retry_at" not in sync_health.pause_view(pause)["detail"]
+        assert "retry_at" not in sync_health.pause_view(pause, source_id=source_id, frequency="never")["detail"]
+
+        text = sync_health.pause_text(pause, retry_at=at)
+        assert f"at its next scheduled sync, on {at:%Y-%m-%d %H:%M} UTC" in text and "in 1 day" not in text
+        # Without a schedule there is no next try to promise.
+        assert "press Sync now" in sync_health.pause_text(pause) and "tried again" not in sync_health.pause_text(pause)
+
     def test_repeated_failures_quote_the_last_error(self):
         text = sync_health.pause_text({"reason": "repeated_failures", "count": 3, "error": "503 from the provider"})
         assert "3 failed syncs in a row" in text and "503 from the provider" in text

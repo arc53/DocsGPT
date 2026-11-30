@@ -30,12 +30,17 @@ const PAUSED = 'settings.sources.syncPaused';
  * Why a sync paused itself after failing (`sync_paused.reason` with its
  * `detail`): over a size cap, nothing but scans that OCR may not read, or
  * too many failures in a row. Sync now, a changed selection or a raised
- * limit resumes it.
+ * limit resumes it; after too many failures the source's schedule also
+ * tries it again, on the date the line gives.
  *
  * @returns The line, or an empty string for another kind of pause, or one
  *   that lacks the numbers its wording needs.
  */
-function failurePauseText(t: TFunction, paused: SourceSyncPaused): string {
+function failurePauseText(
+  t: TFunction,
+  paused: SourceSyncPaused,
+  language?: string,
+): string {
   const detail = paused.detail ?? {};
   const limit = typeof detail.limit === 'number' ? detail.limit : null;
   switch (paused.reason) {
@@ -72,8 +77,17 @@ function failurePauseText(t: TFunction, paused: SourceSyncPaused): string {
             : 'ocrBudget';
       return t(`${PAUSED}.${key}`, {});
     }
-    case 'repeated_failures':
-      return t(`${PAUSED}.repeatedFailures`, { count: detail.count ?? 0 });
+    case 'repeated_failures': {
+      // Its schedule tries it again at its first sync after the wait, which
+      // can be days after the wait is over: the date says when.
+      const date = formatPayerDate(detail.retry_at, language);
+      return date
+        ? t(`${PAUSED}.repeatedFailuresUntil`, {
+            count: detail.count ?? 0,
+            date,
+          })
+        : t(`${PAUSED}.repeatedFailures`, { count: detail.count ?? 0 });
+    }
     default:
       return '';
   }
@@ -116,7 +130,7 @@ export function sourceSyncPausedText(
   } = {},
 ): string {
   if (!paused) return '';
-  const failed = failurePauseText(t, paused);
+  const failed = failurePauseText(t, paused, language);
   if (failed) return failed;
   if (PAUSE_REASONS.includes(paused.reason as PauseReason)) {
     const person = connection?.connected_by;

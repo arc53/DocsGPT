@@ -98,6 +98,11 @@ export type SourceSyncPaused = {
     file?: string;
     ocr?: string;
     error?: string;
+    /**
+     * ISO; for `repeated_failures` on a scheduled source, when its schedule
+     * tries it again: its first scheduled sync after the wait.
+     */
+    retry_at?: string;
   } | null;
   /** ISO; for `payer_out_of_allowance`, the allowance's reset. */
   until?: string | null;

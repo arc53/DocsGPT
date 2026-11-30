@@ -72,6 +72,23 @@ describe('a sync paused after failures', () => {
     expect(line).toContain(shown);
   });
 
+  it('says when a source paused for repeated failures is tried again', () => {
+    // Its first scheduled sync after the wait: for a weekly source, days
+    // after a one-day wait is over.
+    const line = sourceSyncPausedText(
+      t,
+      {
+        reason: 'repeated_failures',
+        since: '2026-11-30T13:02:00+00:00',
+        detail: { count: 3, retry_at: '2026-12-05T09:30:00+00:00' },
+      },
+      { language: 'en' },
+    );
+    expect(line).toContain('settings.sources.syncPaused.repeatedFailuresUntil');
+    expect(line).toContain('"count":3');
+    expect(line).toMatch(/"date":"(5 Dec|Dec 5)[^"]*"/);
+  });
+
   it('still reads a pause it has no numbers for', () => {
     expect(
       sourceSyncPausedText(t, { reason: 'too_big_estimated', since: null }),

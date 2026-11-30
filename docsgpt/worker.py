@@ -3287,7 +3287,10 @@ def _record_sync_failure(
             if not pause.get("renewed"):
                 notice = sync_health.SourceNotice(
                     kind=sync_health.NOTICE_PAUSED, source_id=source_id, owner=owner,
-                    name=str(current.get("name") or ""), body=sync_health.pause_text(pause), detail=dict(pause),
+                    name=str(current.get("name") or ""), detail=dict(pause),
+                    body=sync_health.pause_text(
+                        pause, retry_at=sync_health.retry_at(pause, source_id, current.get("sync_frequency")),
+                    ),
                     actor_id=actor_id,
                 )
         logging.warning("Paused the sync of source %s: %s", source_id, pause["reason"])
@@ -3674,10 +3677,12 @@ def _due_syncs(now: datetime.datetime) -> List[_DueSync]:
     with db_readonly() as conn:
         rows = conn.execute(
             sql_text(
+                # Written as the predicate of ``sources_scheduled_sync_idx`` (migration 0069) is, so
+                # the planner can use it; a frequency this release does not know is passed over below.
                 "SELECT id, sync_frequency, date, metadata->>CAST(:key AS text) AS scheduled FROM sources "
-                "WHERE sync_frequency = ANY(:frequencies)"
+                "WHERE sync_frequency <> 'never'"
             ),
-            {"key": sync_schedule.SCHEDULED_KEY, "frequencies": list(sync_schedule.PERIODS)},
+            {"key": sync_schedule.SCHEDULED_KEY},
         ).fetchall()
     due: List[_DueSync] = []
     for row in rows:
