@@ -590,10 +590,13 @@ export const workflowPreviewSlice = createSlice({
       if (query && view) query.personRequest = view;
     },
     // A retry reruns a query in place: its earlier run's steps (and a
-    // loop's item counts) start over.
+    // loop's item counts) start over, and the request it stopped at goes.
     clearQueryRun(state, action: PayloadAction<{ index: number }>) {
       const query = state.queries[action.payload.index];
-      if (query) query.executionSteps = [];
+      if (query) {
+        query.executionSteps = [];
+        delete query.personRequest;
+      }
       state.executionSteps = [];
       state.activeNodeId = null;
     },

@@ -275,4 +275,18 @@ describe('setPersonRequest', () => {
     );
     expect(state.queries[0].executionSteps?.[0].status).toBe('waiting');
   });
+
+  it('forgets the request when the turn is run again', () => {
+    let state = seedState();
+    state = reducer(state, addQuery({ prompt: 'refund it' }));
+    state = reducer(
+      state,
+      setPersonRequest({
+        index: 0,
+        request: { id: 'r1', status: 'open', title: 'Approve', deadline: null },
+      }),
+    );
+    state = reducer(state, clearQueryRun({ index: 0 }));
+    expect(state.queries[0].personRequest).toBeUndefined();
+  });
 });

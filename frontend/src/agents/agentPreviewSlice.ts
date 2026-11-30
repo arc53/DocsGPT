@@ -326,6 +326,7 @@ export const agentPreviewSlice = createSlice({
       delete state.queries[index].structured;
       delete state.queries[index].schema;
       delete state.queries[index].feedback;
+      delete state.queries[index].personRequest;
     },
     updateStreamingQuery(
       state,
