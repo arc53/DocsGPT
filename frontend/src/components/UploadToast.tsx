@@ -5,6 +5,7 @@ import { useDispatch, useSelector } from 'react-redux';
 
 import { cn } from '@/lib/utils';
 
+import DuplicateSourceActions from '../upload/DuplicateSourceActions';
 import {
   dismissUploadTask,
   selectUploadTasks,
@@ -131,6 +132,7 @@ function UploadRow({
   task: UploadTask;
   t: ReturnType<typeof useTranslation>['t'];
 }) {
+  const dispatch = useDispatch();
   const showProgress = IN_PROGRESS_STATUSES.has(task.status);
   const rawProgress = Math.min(Math.max(task.progress ?? 0, 0), 100);
   const formattedProgress = Math.round(rawProgress);
@@ -212,6 +214,16 @@ function UploadRow({
 
       {task.status === 'failed' && task.errorMessage && (
         <ToastMessage variant="destructive">{task.errorMessage}</ToastMessage>
+      )}
+
+      {task.status === 'failed' && task.duplicateOf && (
+        // The source it already is: open or sync that one instead.
+        <div className="border-border/50 border-b px-5 pb-3 last:border-b-0">
+          <DuplicateSourceActions
+            source={task.duplicateOf}
+            onDone={() => dispatch(dismissUploadTask(task.id))}
+          />
+        </div>
       )}
     </>
   );

@@ -33,6 +33,17 @@ is stored under :func:`pages_key`, which no parser's key equals. It is read
 and written inside the reader's parse of that one file (``_parse_one``), so
 whatever serialises two parses of the same file serialises it too.
 
+A parse is only here once it has finished, so two parses of the same bytes
+that run at the same time (two sources sharing files, a sync running into a
+reingest) would both miss and both pay for the OCR. :class:`ParseLock`
+lets one of them parse: a lock in Redis on the user and the content hash,
+held and renewed for as long as the parse runs. The reader that finds it
+held reads its other files first, then waits for the stored parse
+(``SimpleDirectoryReader._parse_one``), up to ``PARSE_CACHE_LOCK_WAIT``.
+The lock is not per parser: the pages kept from an unfinished OCR parse are
+one record for every parser of the file, and the lock is what serialises it.
+Without Redis there is no lock, and both parse, as before.
+
 The table is ``parsed_files`` (migration 0067). Rows unused for
 ``PARSE_CACHE_TTL_DAYS`` are deleted by the ``cleanup_parsed_files`` beat task.
 """
@@ -43,12 +54,14 @@ import hashlib
 import io
 import json
 import logging
+import threading
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from docsgpt.cache import LOCK_RELEASE_LUA, LOCK_RENEW_LUA, get_redis_instance
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.session import db_session
 from docsgpt.utils import strip_null_bytes
@@ -533,6 +546,91 @@ def keeping_pages(cache: "ParseCache", content_sha256: str) -> Iterator[KeptPage
         yield kept
     finally:
         _kept_pages.reset(token)
+
+
+#: A parse lock's expiry, pushed forward every ``LOCK_RENEW_SECONDS`` while
+#: its parse runs: a worker that dies frees the file within this long.
+LOCK_TTL_SECONDS = 120
+LOCK_RENEW_SECONDS = 30
+#: How often a parse waiting for another looks for its result.
+LOCK_POLL_SECONDS = 2.0
+
+
+class ParseInProgress(Exception):
+    """Another parse of the same file, for the same user, is running: its result is worth waiting for."""
+
+
+def lock_key(user_id: str, content_sha256: str) -> str:
+    """The Redis key of the lock on one user's parse of one file's bytes (the user's id hashed into it)."""
+    user = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:32]
+    return f"docsgpt:parse_lock:{user}:{content_sha256}"
+
+
+class ParseLock:
+    """The one parse at a time of a user's file, by its content.
+
+    Not per parser: every parser of the file reads and writes the same record
+    of its recognised pages (:func:`pages_key`), so they take turns.
+
+    Attributes:
+        key: The lock's Redis key.
+    """
+
+    def __init__(self, user_id: str, content_sha256: str) -> None:
+        self.key = lock_key(user_id, content_sha256)
+        self._token = uuid.uuid4().hex
+        self._redis: Any = None
+        self._stop: Optional[threading.Event] = None
+        self._renewer: Optional[threading.Thread] = None
+
+    def acquire(self) -> Optional[bool]:
+        """Take the lock if it is free; never waits.
+
+        Returns:
+            True when held (and renewed from now on); False when another
+            parse holds it; None when there is no lock to take (no Redis, a
+            Redis that fails, or ``PARSE_CACHE_LOCK_WAIT`` at 0): the caller
+            then parses as if there were none.
+        """
+        if float(getattr(settings, "PARSE_CACHE_LOCK_WAIT", 0) or 0) <= 0:
+            return None
+        redis = get_redis_instance()
+        if redis is None:
+            return None
+        try:
+            if not redis.set(self.key, self._token, nx=True, ex=LOCK_TTL_SECONDS):
+                return False
+        except Exception as exc:  # noqa: BLE001 - parse unlocked rather than fail the file
+            logger.warning("Parse lock %s unavailable; parsing without it: %s", self.key, exc)
+            return None
+        self._redis = redis
+        self._stop = threading.Event()
+        self._renewer = threading.Thread(target=self._renew, args=(self._stop, redis), daemon=True)
+        self._renewer.start()
+        return True
+
+    def _renew(self, stop: threading.Event, redis: Any) -> None:
+        while not stop.wait(LOCK_RENEW_SECONDS):
+            try:
+                if not redis.eval(LOCK_RENEW_LUA, 1, self.key, self._token, int(LOCK_TTL_SECONDS)):
+                    logger.warning("Lost the parse lock %s", self.key)
+                    return
+            except Exception as exc:  # noqa: BLE001 - the expiry still frees it
+                logger.warning("Could not renew the parse lock %s: %s", self.key, exc)
+
+    def release(self) -> None:
+        """Let go of the lock if this parse holds it; another parse's lock is left alone. Never raises."""
+        redis, self._redis = self._redis, None
+        if redis is None:
+            return
+        if self._stop is not None:
+            self._stop.set()
+        if self._renewer is not None:
+            self._renewer.join(timeout=5)
+        try:
+            redis.eval(LOCK_RELEASE_LUA, 1, self.key, self._token)
+        except Exception as exc:  # noqa: BLE001 - the expiry frees it
+            logger.warning("Could not release the parse lock %s: %s", self.key, exc)
 
 
 def remove_stored_files(paths: List[Optional[str]]) -> None:

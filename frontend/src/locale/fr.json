@@ -4494,6 +4494,10 @@
       "deleteWarning": "Supprimer « {{name}} » ?",
       "deleting": "Suppression…",
       "deletingTitle": "Suppression…",
+      "duplicate": {
+        "message": "C’est déjà une source : « {{name}} ». Ouvrez-la ou synchronisez-la au lieu de l’ajouter à nouveau.",
+        "open": "Ouvrir l’existante"
+      },
       "editChunk": "Modifier le fragment",
       "editChunkDescription": "{{file}} · fragment {{n}} · {{tokens}} jetons",
       "editChunkDescriptionUnplaced": "{{file}} · fragment modifié · {{tokens}} jetons",

@@ -4361,6 +4361,10 @@
       "deleteWarning": "Delete \"{{name}}\"?",
       "deleting": "Deleting…",
       "deletingTitle": "Deleting...",
+      "duplicate": {
+        "message": "This is already a source: “{{name}}”. Open it or sync it instead of adding it again.",
+        "open": "Open existing"
+      },
       "editChunk": "Edit chunk",
       "editChunkDescription": "{{file}} · chunk {{n}} · {{tokens}} tokens",
       "editChunkDescriptionUnplaced": "{{file}} · edited chunk · {{tokens}} tokens",

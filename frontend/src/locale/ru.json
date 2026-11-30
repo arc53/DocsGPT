@@ -4648,6 +4648,10 @@
       "deleteWarning": "Удалить «{{name}}»?",
       "deleting": "Удаление…",
       "deletingTitle": "Удаление...",
+      "duplicate": {
+        "message": "Это уже добавлено как источник «{{name}}». Откройте или синхронизируйте его вместо повторного добавления.",
+        "open": "Открыть существующий"
+      },
       "editChunk": "Редактировать фрагмент",
       "editChunkDescription": "{{file}} · фрагмент {{n}} · токенов: {{tokens}}",
       "editChunkDescriptionUnplaced": "{{file}} · изменённый фрагмент · токенов: {{tokens}}",

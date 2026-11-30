@@ -4306,6 +4306,10 @@
       "deleteWarning": "要刪除「{{name}}」嗎？",
       "deleting": "正在刪除…",
       "deletingTitle": "正在刪除...",
+      "duplicate": {
+        "message": "這已經是一個來源：「{{name}}」。請開啟或同步它，而不是再次新增。",
+        "open": "開啟現有來源"
+      },
       "editChunk": "編輯文本塊",
       "editChunkDescription": "{{file}} · 第 {{n}} 個文本塊 · {{tokens}} Token",
       "editChunkDescriptionUnplaced": "{{file}} · 已編輯的文本塊 · {{tokens}} Token",

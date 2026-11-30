@@ -4494,6 +4494,10 @@
       "deleteWarning": "¿Eliminar \"{{name}}\"?",
       "deleting": "Eliminando…",
       "deletingTitle": "Eliminando...",
+      "duplicate": {
+        "message": "Esto ya es una fuente: «{{name}}». Ábrela o sincronízala en lugar de añadirla de nuevo.",
+        "open": "Abrir la existente"
+      },
       "editChunk": "Editar fragmento",
       "editChunkDescription": "{{file}} · fragmento {{n}} · {{tokens}} tokens",
       "editChunkDescriptionUnplaced": "{{file}} · fragmento editado · {{tokens}} tokens",

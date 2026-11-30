@@ -4340,6 +4340,10 @@
       "deleteWarning": "\"{{name}}\" löschen?",
       "deleting": "Wird gelöscht…",
       "deletingTitle": "Wird gelöscht...",
+      "duplicate": {
+        "message": "Das ist bereits eine Quelle: „{{name}}“. Öffne oder synchronisiere sie, statt sie erneut hinzuzufügen.",
+        "open": "Vorhandene öffnen"
+      },
       "editChunk": "Chunk bearbeiten",
       "editChunkDescription": "{{file}} · Chunk {{n}} · {{tokens}} Tokens",
       "editChunkDescriptionUnplaced": "{{file}} · bearbeiteter Chunk · {{tokens}} Tokens",

@@ -815,6 +815,70 @@ class TestParseDocument:
         result = {"output": "markdown", "content": "# Scan", "truncated": False}
         monkeypatch.setattr(reader, "parse_document_bytes", _billing_seen(seen, result))
 
+    def test_its_ocr_resumes_from_the_pages_kept_for_the_file_and_keeps_its_own(self, artifact, monkeypatch):
+        """``read_document`` on a scan whose OCR an ingest or an earlier call left unfinished pays for the rest only."""
+        import hashlib
+
+        import docsgpt.parser.document_reader as reader
+        from docsgpt.parser import parse_cache
+
+        monkeypatch.setattr(parse_cache, "cache_enabled", lambda: True)
+        seen: List[Any] = []
+
+        def _parse(*args, **kwargs):
+            seen.append(parse_cache.current_kept_pages())
+            return {"output": "markdown", "content": "# Scan", "truncated": False}
+
+        monkeypatch.setattr(reader, "parse_document_bytes", _parse)
+
+        out = worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "user1", {"persist": False})
+
+        assert out["status"] == "ok"
+        (kept,) = seen
+        # The same record an ingest of these bytes by this user reads and writes.
+        assert kept.cache.user_id == "user1" and kept.content_sha256 == hashlib.sha256(b"%PDF").hexdigest()
+        assert parse_cache.current_kept_pages() is None
+
+    def test_without_a_parse_cache_it_parses_as_before(self, artifact, monkeypatch):
+        import docsgpt.parser.document_reader as reader
+        from docsgpt.core.settings import settings
+        from docsgpt.parser import parse_cache
+
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", False)
+        seen: List[Any] = []
+        monkeypatch.setattr(
+            reader, "parse_document_bytes",
+            lambda *a, **k: seen.append(parse_cache.current_kept_pages()) or {"output": "markdown", "content": "x"},
+        )
+        assert worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "user1", {})["status"] == "ok"
+        assert seen == [None]
+
+    def test_it_parses_holding_the_files_lock_but_never_waits_for_it(self, artifact, monkeypatch):
+        """A chat's tool call does not queue behind an ingest of the same file: it takes the lock only if it is free."""
+        import hashlib
+
+        import docsgpt.parser.document_reader as reader
+        from docsgpt.parser import parse_cache
+        from tests.vectorstore.test_index_lock import LockRedis
+
+        monkeypatch.setattr(parse_cache, "cache_enabled", lambda: True)
+        redis = LockRedis()
+        monkeypatch.setattr(parse_cache, "get_redis_instance", lambda: redis)
+        key = parse_cache.lock_key("user1", hashlib.sha256(b"%PDF").hexdigest())
+        held: List[Any] = []
+        monkeypatch.setattr(
+            reader, "parse_document_bytes",
+            lambda *a, **k: held.append(redis.get(key)) or {"output": "markdown", "content": "x"},
+        )
+
+        assert worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "user1", {})["status"] == "ok"
+        assert held[0] is not None and redis.get(key) is None
+
+        # An ingest is on the file: the call goes ahead at once, and leaves the ingest's lock alone.
+        redis.set(key, "an ingest", nx=True, ex=120)
+        assert worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "user1", {})["status"] == "ok"
+        assert held[1] == b"an ingest" and redis.get(key) == b"an ingest"
+
     def test_on_the_parsing_queue_it_bills_the_user_it_runs_for(
         self, artifact, monkeypatch, per_page_model, usage_rows,
     ):

@@ -5654,6 +5654,36 @@ def parse_document_worker(self, artifact_id, parent, user_id, options):
     return run_parse_document(artifact_id, parent, user_id, options)
 
 
+@contextmanager
+def _resuming_ocr(user_id: Optional[str], data: bytes) -> Iterator[None]:
+    """Let a document's OCR resume from, and add to, the pages kept for these bytes (``parse_cache.keeping_pages``).
+
+    For ``read_document``: the record is the one an ingest of the same bytes
+    by the same user reads and writes, so a scan whose OCR either of them
+    left unfinished (no allowance, a rate limit) is finished by the other
+    without paying for a page twice. The parse holds the file's lock
+    (``ParseLock``) when it is free, as an ingest's does; when another parse
+    holds it this one goes ahead at once: a chat does not wait for an ingest.
+
+    Args:
+        user_id: Whose parse cache; none, or the cache off, changes nothing.
+        data: The document's bytes.
+    """
+    from docsgpt.parser import parse_cache
+
+    if not user_id or not parse_cache.cache_enabled():
+        yield
+        return
+    content_sha256 = hashlib.sha256(data).hexdigest()
+    lock = parse_cache.ParseLock(str(user_id), content_sha256)
+    lock.acquire()
+    try:
+        with parse_cache.keeping_pages(parse_cache.ParseCache(str(user_id)), content_sha256):
+            yield
+    finally:
+        lock.release()
+
+
 def run_parse_document(artifact_id, parent, user_id, options):
     """Parse an input artifact's bytes to a shaped result; runnable inline OR on the parsing queue.
 
@@ -5727,13 +5757,13 @@ def run_parse_document(artifact_id, parent, user_id, options):
         # bounded by the parse byte cap. Never persisted as an artifact.
         from docsgpt.parser import document_lines
 
-        with billing:
+        with billing, _resuming_ocr(user_id, data):
             lines = document_lines.extract_document_lines(data, display_name, mime_type=version.get("mime_type"))
         if lines.get("error"):
             return {"status": "error", "error": lines["error"]}
         return {"status": "ok", "lines": lines["lines"], "tables": lines["tables"]}
 
-    with billing:
+    with billing, _resuming_ocr(user_id, data):
         result = parse_document_bytes(
             data,
             filename,

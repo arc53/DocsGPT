@@ -30,8 +30,13 @@ from docsgpt.core.settings import settings
 from docsgpt.core.optional_deps import install_hint
 
 
+#: The clock a wait is measured on; replaced in tests.
+_monotonic = time.monotonic
+
+
 def _sleep(seconds: float) -> None:
-    """The cool-down before rate-limited files are parsed again; a module attribute so tests can skip it."""
+    """A wait: the cool-down before rate-limited files are parsed again, and between two looks for a parse another
+    job is running. A module attribute so tests can skip it."""
     time.sleep(seconds)
 
 
@@ -682,17 +687,19 @@ class SimpleDirectoryReader(BaseReader):
                 return True
             return before_file is not None and not before_file(input_file)
 
-        for file_index, input_file in enumerate(self.input_files):
-            if left_out(input_file):
-                report_progress(file_index + 1)
-                continue
-            if ocr_off and input_file.suffix.lower() in IMAGE_SUFFIXES:
-                # An image has nothing to read but what OCR would: not opened.
-                record_refusal(input_file, off_refusal())
-                report_progress(file_index + 1)
-                continue
+        from docsgpt.parser.parse_cache import ParseInProgress
+
+        # Files another parse of the same bytes (the same user's) is reading
+        # now: read after the others, by when its result is likely stored.
+        in_progress: List[Path] = []
+
+        def read(input_file: Path, wait: bool) -> None:
+            """Read one file into the lists, or note why it is not there."""
             try:
-                data, parser_metadata = self._read_file(input_file)
+                data, parser_metadata = self._read_file(input_file, wait=wait)
+            except ParseInProgress:
+                logging.info(f"{input_file.name} is being parsed by another job; coming back to it after the others")
+                in_progress.append(input_file)
             except OcrRateLimitedError as e:
                 logging.info(f"OCR of {input_file.name} is rate limited; parsing it again after the other files: {e}")
                 deferred.append(input_file)
@@ -708,7 +715,26 @@ class SimpleDirectoryReader(BaseReader):
                 record_failure(input_file, e)
             else:
                 add(input_file, data, parser_metadata)
+
+        for file_index, input_file in enumerate(self.input_files):
+            if left_out(input_file):
+                report_progress(file_index + 1)
+                continue
+            if ocr_off and input_file.suffix.lower() in IMAGE_SUFFIXES:
+                # An image has nothing to read but what OCR would: not opened.
+                record_refusal(input_file, off_refusal())
+                report_progress(file_index + 1)
+                continue
+            read(input_file, wait=False)
             report_progress(file_index + 1)
+
+        # The files another job was parsing: its result if it is stored by
+        # now, else a wait for it (``_parse_one``).
+        for input_file in list(in_progress):
+            if budget is not None and budget.reached:
+                self.over_budget.append(input_file)
+                continue
+            read(input_file, wait=True)
 
         if deferred:
             from docsgpt.core.settings import settings
@@ -768,20 +794,26 @@ class SimpleDirectoryReader(BaseReader):
         else:
             return [Document(d) for d in data_list]
 
-    def _read_file(self, input_file: Path) -> Tuple[Union[str, List[str]], Dict[str, Any]]:
+    def _read_file(self, input_file: Path, wait: bool = True) -> Tuple[Union[str, List[str]], Dict[str, Any]]:
         """Parse one file with the parser for its suffix, or read it as text.
+
+        Args:
+            input_file: The file.
+            wait: Whether to wait for another parse of the same bytes that is
+                running (``_parse_one``), rather than raise.
 
         Returns:
             ``(data, parser_metadata)``: the text (or rows) and the parser's metadata for the file.
 
         Raises:
             DocumentParseError: The file could not be parsed.
+            ParseInProgress: Another parse of it is running, and ``wait`` is off.
         """
         suffix_lower = input_file.suffix.lower()
         # The parsers of the load in progress: without OCR for a source that has it off.
         extractor = getattr(self, "_extractor_in_use", None) or self.file_extractor
         if suffix_lower in extractor:
-            return self._parse_one(extractor[suffix_lower], input_file)
+            return self._parse_one(extractor[suffix_lower], input_file, wait=wait)
         from docsgpt.parser.file.anydoc_parser import ANYDOC_GAINED_SUFFIXES
 
         if suffix_lower in ANYDOC_GAINED_SUFFIXES:
@@ -858,19 +890,34 @@ class SimpleDirectoryReader(BaseReader):
             digest = hashes[key] = _file_sha256(Path(path))
         return digest
 
-    def _parse_one(self, parser: BaseParser, input_file: Path) -> Tuple[Union[str, List[str]], Dict]:
+    def _parse_one(
+        self, parser: BaseParser, input_file: Path, wait: bool = True,
+    ) -> Tuple[Union[str, List[str]], Dict]:
         """Parse one file, or reuse the user's stored parse of the same bytes.
 
         A hit skips the parser entirely (no init, no OCR). A miss parses and
         stores the result when it is complete; a parser that raises stores
         nothing, and the error propagates as before.
 
+        A miss is parsed holding the user's lock on the file's content
+        (``parse_cache.ParseLock``), so another parse of the same bytes that
+        runs at the same time does not pay for the same OCR: it waits for
+        this one's stored result, up to ``PARSE_CACHE_LOCK_WAIT`` seconds,
+        and parses the file itself only if none comes (the first parse
+        failed or stopped part way, its worker died, or the wait ran out).
+
         Args:
             parser: The parser for the file's suffix.
             input_file: The file.
+            wait: Whether to wait when another parse holds the lock. Off,
+                ``ParseInProgress`` is raised instead, so the caller can read
+                its other files first.
 
         Returns:
             ``(parser output, parser metadata)``.
+
+        Raises:
+            ParseInProgress: Another parse of these bytes is running, and ``wait`` is off.
         """
         cache = getattr(self, "_parse_cache", None)
         content_sha256 = None
@@ -882,32 +929,98 @@ class SimpleDirectoryReader(BaseReader):
                     content_sha256 = self._file_hash(input_file)
                 except OSError:
                     content_sha256 = None
-        if content_sha256 is not None:
-            hit = cache.lookup(content_sha256, parser)
-            if hit is not None:
-                self.cache_hits = getattr(self, "cache_hits", 0) + 1
-                logging.info(f"Reusing the stored parse of {input_file.name}")
-                from docsgpt.parser.file.ocr_usage import log_cached_parse
+        if content_sha256 is None:
+            if not parser.parser_config_set:
+                parser.init_parser()
+            data = parser.parse_file(input_file, errors=self.errors)
+            return data, parser.get_file_metadata(input_file)
 
-                # No OCR request is sent, so none is billed: say so where a billed parse says what it cost.
-                log_cached_parse(input_file.name, hit[1])
-                return hit
-        if not parser.parser_config_set:
-            parser.init_parser()
-        if content_sha256 is not None:
-            from docsgpt.parser.parse_cache import keeping_pages
+        from docsgpt.parser.parse_cache import ParseInProgress, ParseLock, keeping_pages
 
+        hit = self._stored_parse(cache, content_sha256, parser, input_file)
+        if hit is not None:
+            return hit
+        lock = ParseLock(cache.user_id, content_sha256)
+        held = lock.acquire()
+        try:
+            if held is False:
+                if not wait:
+                    raise ParseInProgress(input_file.name)
+                hit = self._wait_for_parse(lock, cache, content_sha256, parser, input_file)
+                if hit is not None:
+                    return hit
+            elif held:
+                # Stored since the lookup above, by a parse that has just let go of the lock.
+                hit = self._stored_parse(cache, content_sha256, parser, input_file)
+                if hit is not None:
+                    return hit
+            if not parser.parser_config_set:
+                parser.init_parser()
             # An OCR parser resumes from the pages an earlier, unfinished parse
             # of these bytes recognised, and keeps what it recognises if it
             # stops part way too: no page is paid for twice.
             with keeping_pages(cache, content_sha256):
                 data = parser.parse_file(input_file, errors=self.errors)
-        else:
-            data = parser.parse_file(input_file, errors=self.errors)
-        parser_metadata = parser.get_file_metadata(input_file)
-        if content_sha256 is not None:
+            parser_metadata = parser.get_file_metadata(input_file)
             cache.store(content_sha256, parser, data, parser_metadata)
-        return data, parser_metadata
+            return data, parser_metadata
+        finally:
+            lock.release()
+
+    def _stored_parse(
+        self, cache: Any, content_sha256: str, parser: BaseParser, input_file: Path,
+    ) -> Optional[Tuple[Union[str, List[str]], Dict]]:
+        """The user's stored parse of these bytes by this parser, counted as a hit; None when there is none."""
+        hit = cache.lookup(content_sha256, parser)
+        if hit is None:
+            return None
+        self.cache_hits = getattr(self, "cache_hits", 0) + 1
+        logging.info(f"Reusing the stored parse of {input_file.name}")
+        from docsgpt.parser.file.ocr_usage import log_cached_parse
+
+        # No OCR request is sent, so none is billed: say so where a billed parse says what it cost.
+        log_cached_parse(input_file.name, hit[1])
+        return hit
+
+    def _wait_for_parse(
+        self, lock: Any, cache: Any, content_sha256: str, parser: BaseParser, input_file: Path,
+    ) -> Optional[Tuple[Union[str, List[str]], Dict]]:
+        """Wait for the parse of these bytes that another job is running.
+
+        Every ``LOCK_POLL_SECONDS``, for at most ``PARSE_CACHE_LOCK_WAIT``
+        seconds: the stored parse if it is there; else the lock, if the other
+        job let go of it without storing one (it failed, stopped part way, or
+        its worker died and the lock lapsed).
+
+        Args:
+            lock: This parse's ``ParseLock``, not held.
+            cache: The user's parse cache.
+            content_sha256: SHA-256 of the file's bytes.
+            parser: The parser that would read it.
+            input_file: The file.
+
+        Returns:
+            The stored parse; or None when this parse is to read the file
+            itself: holding ``lock`` now, or without it once the wait ran out
+            or the lock could not be asked for.
+        """
+        from docsgpt.parser.parse_cache import LOCK_POLL_SECONDS
+
+        limit = max(0.0, float(settings.PARSE_CACHE_LOCK_WAIT or 0))
+        deadline = _monotonic() + limit
+        logging.info(f"Waiting for the parse of {input_file.name} that another job is running")
+        while _monotonic() < deadline:
+            _sleep(LOCK_POLL_SECONDS)
+            hit = self._stored_parse(cache, content_sha256, parser, input_file)
+            if hit is not None:
+                return hit
+            if lock.acquire() is not False:
+                # Held now (the other parse stored nothing this one can use), or there is no lock to ask for.
+                return None
+        logging.warning(
+            f"Another job has been parsing {input_file.name} for more than {limit:.0f}s; parsing it here too"
+        )
+        return None
 
     def scan_directory(self) -> dict:
         """Build ``directory_structure`` (each file's type, size and SHA-256) without parsing any file.

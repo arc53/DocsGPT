@@ -197,6 +197,18 @@ class OCRSettings(SettingsGroup):
             "kept, and never across users. Cheap text formats (Markdown, JSON, CSV, HTML...) are not cached."
         ),
     )
+    PARSE_CACHE_LOCK_WAIT: float = Field(
+        default=900,
+        ge=0,
+        description=(
+            "Seconds one parse of a file waits for another parse of the same bytes, by the same user, that is "
+            "already running (two sources that share files, a sync running into a reingest), so the file is "
+            "OCR'd once and the second reads the stored result. A reader that finds a file being parsed reads its "
+            "other files first, and waits only for what is left. After the wait, or if the first parse stores "
+            "nothing, it parses the file itself. Needs Redis and PARSE_CACHE_ENABLED; 0 turns the waiting off, and "
+            "both parse."
+        ),
+    )
     PARSE_CACHE_TTL_DAYS: int = Field(
         default=90,
         ge=1,

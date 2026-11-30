@@ -9,6 +9,7 @@ import {
 } from '../notifications/dismissedPersistence';
 import { sseEventReceived } from '../notifications/notificationsSlice';
 import { RootState } from '../store';
+import type { DuplicateSource } from './duplicateSource';
 import { ingestLimitMessage } from './ingestLimits';
 
 const DISMISSED_SOURCE_IDS_STORAGE_KEY = 'docsgpt:dismissedUploadSourceIds';
@@ -89,6 +90,12 @@ export interface UploadTask {
    */
   sourceId?: string;
   errorMessage?: string;
+  /**
+   * For a failed add of a remote source the workspace already has (409
+   * ``duplicate_source``): that source, so the card can offer to open or
+   * sync it instead.
+   */
+  duplicateOf?: DuplicateSource;
   dismissed?: boolean;
   /**
    * Ingest phase from the latest ``source.ingest.progress`` event:

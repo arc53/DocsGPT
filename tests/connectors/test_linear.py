@@ -30,7 +30,8 @@ def _db(conn):
         yield conn
 
     with patch.multiple("docsgpt.api.connector.connections", db_session=_yield, db_readonly=_yield), \
-            patch.multiple("docsgpt.connectors.service", db_session=_yield, db_readonly=_yield):
+            patch.multiple("docsgpt.connectors.service", db_session=_yield, db_readonly=_yield), \
+            patch.multiple("docsgpt.api.user.sources.upload", db_session=_yield, db_readonly=_yield):
         yield
 
 

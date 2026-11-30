@@ -1055,6 +1055,35 @@ describe('ConnectWizard', () => {
     );
   });
 
+  it('offers the source a selection already is, instead of adding a copy', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'duplicate_source',
+      error: 'English words from the server',
+      source: { id: 'src-9', name: 'Handbook', type: 'connector:file' },
+    });
+    const onClose = vi.fn();
+    await render(drive, onClose);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    const notice = document.body.querySelector(
+      '[data-slot="alert"][data-duplicate-source="src-9"]',
+    );
+    expect(notice?.textContent).toContain('settings.sources.duplicate.message');
+    expect(document.body.textContent).not.toContain(
+      'English words from the server',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+    expect(button('settings.sources.syncNow')).toBeDefined();
+    // Open existing leaves the wizard for that source in Knowledge.
+    await click('settings.sources.duplicate.open');
+    expect(onClose).toHaveBeenCalled();
+    expect(document.body.textContent).toContain('KNOWLEDGE?source=src-9');
+  });
+
   describe('done footer', () => {
     it('opens the new source in Knowledge once content is synced', async () => {
       setupOk([{ id: 'src-1', name: 'Handbook' }]);

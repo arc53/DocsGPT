@@ -4306,6 +4306,10 @@
       "deleteWarning": "「{{name}}」を削除しますか？",
       "deleting": "削除中…",
       "deletingTitle": "削除中...",
+      "duplicate": {
+        "message": "これはすでにソース「{{name}}」として追加されています。もう一度追加する代わりに、開くか同期してください。",
+        "open": "既存のソースを開く"
+      },
       "editChunk": "チャンクを編集",
       "editChunkDescription": "{{file}} · チャンク {{n}} · {{tokens}} トークン",
       "editChunkDescriptionUnplaced": "{{file}} · 編集済みチャンク · {{tokens}} トークン",

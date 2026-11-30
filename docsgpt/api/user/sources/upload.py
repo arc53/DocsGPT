@@ -23,6 +23,7 @@ from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.user.folders.service import FolderError, ingest_folder
 from docsgpt.api.user.idempotency import _synthesize_guard_key
+from docsgpt.api.user.sources import duplicates
 from docsgpt.api.user.tasks import ingest, ingest_connector_task, ingest_remote
 from docsgpt.api.user.resource_access import AccessDenied, workspace_mismatch_refusal, workspace_mismatches
 from docsgpt.api.user.task_owners import TaskOwnersUnavailable, get_task_owner
@@ -465,7 +466,11 @@ def _remote_in_flight_key(user: str, loader: str, source_data, connection_id: Op
     Returns:
         ``{user}:ingest-in-flight:{digest}``, or ``None``.
     """
-    identity = _remote_source_identity(loader, source_data, connection_id)
+    return _in_flight_key(user, _remote_source_identity(loader, source_data, connection_id))
+
+
+def _in_flight_key(user: str, identity: Optional[str]) -> Optional[str]:
+    """The marker key of ``user``'s ingest of the source ``identity`` names; ``None`` without an identity."""
     if identity is None:
         return None
     secret = settings.JWT_SECRET_KEY
@@ -474,6 +479,76 @@ def _remote_in_flight_key(user: str, loader: str, source_data, connection_id: Op
     else:
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return f"{user}:ingest-in-flight:{digest}"
+
+
+def join_in_flight_selection(
+    owner: str,
+    identity: Optional[str],
+    task_name: str,
+    claimed_key: Optional[str],
+    task_id: Optional[str],
+    source_id: str,
+) -> tuple[Optional[str], Optional[str], Optional[dict]]:
+    """Make this the one ingest in flight of a selection, or find the one that already is.
+
+    A new source's row exists only when its first ingest ends, hours later
+    for a big folder: until then a second request for the same selection
+    would start a second ingest of it. The first is found through its
+    ``task_dedup`` row instead (``_join_in_flight_ingest``).
+
+    Args:
+        owner: The new source's owner.
+        identity: ``duplicates.selection_identity`` of what it reads; ``None`` joins nothing.
+        task_name: The ingest task, for the guard key of a request without an idempotency key.
+        claimed_key: The ``task_dedup`` key the request holds a claim on, if it sent a key.
+        task_id: The Celery task id that claim was made with.
+        source_id: The id the new source was given.
+
+    Returns:
+        ``(claimed_key, task_id, joined)``: the key and task id the ingest
+        must be queued under (made here for a request without a key), and
+        ``{"task_id", "source_id"}`` of the ingest already in flight, when
+        there is one: the caller then releases its claim and queues nothing.
+    """
+    marker = _in_flight_key(owner, identity)
+    if marker is None:
+        return claimed_key, task_id, None
+    joined = None
+    try:
+        if claimed_key is None:
+            # Keyless: claim the guard key the worker makes from source_id, so
+            # the ingest counts as in flight while it is queued.
+            claimed_key = _synthesize_guard_key(task_name, {"source_id": source_id})
+            task_id = str(uuid.uuid4())
+            with db_session() as conn:
+                IdempotencyRepository(conn).claim_task(key=claimed_key, task_name=task_name, task_id=task_id)
+        joined = _join_in_flight_ingest(marker, claimed_key, task_id, source_id)
+    except Exception:  # noqa: BLE001 - a guard: without it the ingest is queued as it always was
+        current_app.logger.warning("Could not look for an ingest of the same selection in flight", exc_info=True)
+    return claimed_key, task_id, joined
+
+
+def source_copy(owner: str, source_type: str, selection: Any, connection_id: Any = None) -> Optional[Response]:
+    """The 409 for a selection the owner already has a source of.
+
+    Args:
+        owner: The new source's owner: a person, or a team's principal.
+        source_type: The loader the request names.
+        selection: What the new source would read.
+        connection_id: The connection it would read through, if any.
+
+    Returns:
+        The refusal naming the existing source (``duplicates.duplicate_response``);
+        ``None`` for a selection that is new, and when the owner's sources
+        could not be read: the check never fails a request itself.
+    """
+    try:
+        with db_readonly() as conn:
+            existing = duplicates.find_duplicate(conn, owner, source_type, selection, connection_id)
+    except Exception:  # noqa: BLE001 - not this check's to report
+        current_app.logger.warning("Could not look for a copy of the selection", exc_info=True)
+        return None
+    return duplicates.duplicate_response(existing) if existing else None
 
 
 def _join_in_flight_ingest(marker_key: str, task_key: str, task_id: str, source_id: str) -> Optional[dict]:
@@ -1496,6 +1571,44 @@ def _oversized_connector_selection(user: str, owner: str, workspace: Any, data: 
     return None
 
 
+def _connector_selection(config: dict, source: str) -> dict:
+    """A connector request's selection, as ``duplicates.selection_identity`` reads it."""
+    return {
+        "provider": source,
+        "file_ids": _selection_ids(config.get("file_ids", [])),
+        "folder_ids": _selection_ids(config.get("folder_ids", [])),
+        "recursive": config.get("recursive", False),
+    }
+
+
+def _duplicate_connector_selection(user: str, owner: str, workspace: Any, data: Any) -> Optional[Response]:
+    """The 409 for a connector selection the owner already has a source of, before anything is listed or claimed.
+
+    As for the size check, only a request the route would otherwise accept
+    is looked at: whatever else is wrong with it, the route says so itself.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner.
+        workspace: The workspace the request creates in.
+        data: The request's form.
+
+    Returns:
+        The 409 naming the existing source, else ``None``.
+    """
+    try:
+        config = json.loads(data["data"])
+        if not isinstance(config, dict) or not (config.get("connection_id") or config.get("session_token")):
+            return None
+        connection, _ = _new_source_connection(user, owner, workspace, data["source"], config)
+        if connection is None:
+            return None
+        selection = _connector_selection(config, data["source"])
+    except Exception:  # noqa: BLE001 - not this check's to report
+        return None
+    return source_copy(owner, data["source"], selection, str(connection["id"]))
+
+
 def ingest_too_large_response(error: IngestTooLarge) -> Response:
     """The 413 a request gets when the selection it asks to ingest is over a size cap.
 
@@ -1536,6 +1649,12 @@ class UploadRemote(Resource):
                 "folder_id": fields.String(
                     description="One of the caller's source folders to file the new source in",
                 ),
+                "allow_duplicate": fields.Boolean(
+                    description=(
+                        "Add the source although the owner already has one of the same selection (409 "
+                        "duplicate_source otherwise): two chunking configs of one folder, say"
+                    ),
+                ),
             },
         )
     )
@@ -1546,7 +1665,12 @@ class UploadRemote(Resource):
             "within 24h returns the original cached response without re-enqueuing. "
             "A connector selection (Google Drive, SharePoint...) is listed first: one with more files "
             "than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is "
-            "refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate."
+            "refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. "
+            "A selection the owner (the caller, or the team it creates in) already has a source of is "
+            "refused with 409, code duplicate_source and source: {id, name, type} of that source: the same "
+            "connector account, files, folders and subfolder setting; the same repository; the same bucket "
+            "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
+            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true."
         ),
     )
     def post(self):
@@ -1583,11 +1707,19 @@ class UploadRemote(Resource):
             if data.get("source") in ConnectorCreator.get_supported_connectors()
             else "ingest_remote"
         )
+        # ``allow_duplicate`` adds a selection the owner already has a source
+        # of (the same folder under another chunking config, say).
+        allow_copy = duplicates.allows_duplicate(data.get("allow_duplicate"))
         # A connector selection is sized from its listing before anything is
         # queued, and before the key is claimed: one over a cap is refused
         # here, with the numbers, instead of failing hours into its download.
         # A repeat of a request already taken is answered from its key below.
         if task_name_for_dedup == "ingest_connector_task" and not task_claimed(scoped_key):
+            if not allow_copy:
+                # Before the listing: a copy is refused without reading the folder again.
+                copy = _duplicate_connector_selection(user, owner, workspace, data)
+                if copy is not None:
+                    return copy
             too_large = _oversized_connector_selection(user, owner, workspace, data)
             if too_large is not None:
                 return too_large
@@ -1667,6 +1799,19 @@ class UploadRemote(Resource):
                 folder_ids = _selection_ids(config.get("folder_ids", []))
                 config["file_ids"] = file_ids
                 config["folder_ids"] = folder_ids
+                if not allow_copy:
+                    # The same selection still in its first ingest has no
+                    # source row to be found by: it is joined, not started again.
+                    claimed_key, predetermined_task_id, joined = join_in_flight_selection(
+                        owner,
+                        duplicates.selection_identity(
+                            data["source"], _connector_selection(config, data["source"]), str(connector_session["id"]),
+                        ),
+                        "ingest_connector_task", claimed_key, predetermined_task_id, str(source_uuid),
+                    )
+                    if joined is not None:
+                        _release_claim(claimed_key)
+                        return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
 
                 connector_kwargs = {
                     "kwargs": {
@@ -1712,7 +1857,16 @@ class UploadRemote(Resource):
             # The same user submitting a source already being ingested (a
             # double click, a second tab) joins that ingest instead of
             # starting another.
-            in_flight_key = _remote_in_flight_key(owner, data["source"], source_data, connection_id)
+            if not allow_copy:
+                # A repository, a bucket or a site the owner already has a source of.
+                copy = source_copy(owner, data["source"], source_data, connection_id)
+                if copy is not None:
+                    if claimed_key:
+                        _release_claim(claimed_key)
+                    return copy
+            in_flight_key = (
+                None if allow_copy else _remote_in_flight_key(owner, data["source"], source_data, connection_id)
+            )
             if in_flight_key:
                 if claimed_key is None:
                     # Keyless: claim the guard key the worker makes from

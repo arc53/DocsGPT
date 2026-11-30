@@ -12,6 +12,8 @@ Responses never include tokens or secrets.
 
 from __future__ import annotations
 
+from typing import Any, Optional
+
 from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
@@ -371,14 +373,17 @@ class ConnectionSetup(Resource):
     @api.doc(
         description=(
             "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, "
-            "sync?: {items, frequency, name?, config?, folder_id?}}. allow_writes points GitHub's tool at its "
-            "write endpoint. config is the synced source's retrieval settings, validated like an upload's; "
+            "sync?: {items, frequency, name?, config?, folder_id?, allow_duplicate?}}. allow_writes points GitHub's "
+            "tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; "
             "folder_id files the new source in one of the owner's source folders (404 folder_not_found). "
             "Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only "
             "by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while "
             "the account is paused. The source and tools are the team's. A file or folder selection is listed "
             "before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, "
-            "is refused with 413 and code too_many_files or too_big_estimated (with the estimate)."
+            "is refused with 413 and code too_many_files or too_big_estimated (with the estimate). A selection "
+            "the owner already has a source of is refused with 409, code duplicate_source and source: "
+            "{id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first "
+            "ingest answers with that ingest's source."
         )
     )
     def post(self, connection_id: str):
@@ -467,23 +472,31 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
     Args:
         user_id: The connection's owner, and so the new source's: the person, or a team's principal.
         row: The connection row.
-        sync: ``{items, frequency, name?, config?, folder_id?}``. ``config`` is the source's
-            retrieval settings (a ``SourceConfig``), applied as an upload's are; ``folder_id`` one of
-            the owner's source folders to file the new source in.
+        sync: ``{items, frequency, name?, config?, folder_id?, allow_duplicate?}``. ``config`` is the
+            source's retrieval settings (a ``SourceConfig``), applied as an upload's are; ``folder_id``
+            one of the owner's source folders to file the new source in; ``allow_duplicate`` adds a
+            selection the owner already has a source of.
         actor: The person asking, when not the owner (a team's Admin): the source records them as
             who added it, they pay for it and hear its events.
 
     Returns:
-        The source summary, ``(message, status)`` on a bad request, or the 413
-        response for a connector selection over a size cap (nothing is queued).
+        The source summary (of the ingest already in flight, when the same
+        selection is still in its first one), ``(message, status)`` on a bad
+        request, the 409 response naming the source the owner already has of
+        this selection, or the 413 response for a connector selection over a
+        size cap. Nothing is queued for either refusal.
     """
+    from docsgpt.api.user.sources import duplicates
     from docsgpt.api.user.sources.upload import (
         _claim_task_or_get_cached,
         _derive_source_id,
         _parse_source_config,
         _read_idempotency_key,
+        _release_claim,
         _scoped_idempotency_key,
         ingest_too_large_response,
+        join_in_flight_selection,
+        source_copy,
         task_claimed,
     )
     from docsgpt.parser.connectors.preflight import preflight_selection
@@ -531,6 +544,16 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
     name = name or definition.name
     idempotency_key, _ = _read_idempotency_key()
     scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
+    allow_copy = duplicates.allows_duplicate(sync.get("allow_duplicate"))
+    # A repeat of a request already taken is answered from its key below.
+    repeat = task_claimed(scoped_key)
+
+    def _copy_of(selection: Any) -> Optional[Response]:
+        """The 409 for a selection the owner already has a source of; None for a new one or a copy asked for."""
+        if allow_copy or repeat:
+            return None
+        return source_copy(user_id, definition.sync_ingestor, selection, str(row["id"]))
+
     # Validate before claiming the idempotency key: a rejected request must
     # leave the key free for the corrected retry.
     if definition.auth_kind == "oauth":
@@ -538,10 +561,18 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         folder_ids = [str(i) for i in items.get("folder_ids") or [] if i]
         if not file_ids and not folder_ids:
             return ("Pick at least one file or folder", 400)
+        selection: Any = {
+            "provider": definition.sync_ingestor, "file_ids": file_ids, "folder_ids": folder_ids,
+            "recursive": bool(items.get("recursive", True)),
+        }
+        # Before the listing: a copy is refused without reading the folder again.
+        copy = _copy_of(selection)
+        if copy is not None:
+            return copy
         # Sized from the listing before the idempotency key is claimed or
         # anything queued: a selection over a cap is refused with the numbers.
         # A repeat of a request already taken is answered from its key below.
-        if not task_claimed(scoped_key):
+        if not repeat:
             try:
                 preflight_selection(
                     definition.sync_ingestor, str(row["id"]),
@@ -572,6 +603,10 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             missing = [f.label for f in definition.setup_fields if f.required and f.key not in source_data]
             if missing:
                 return (f"Missing: {', '.join(missing)}", 400)
+        selection = source_data
+        copy = _copy_of(selection)
+        if copy is not None:
+            return copy
         task_fn = ingest_remote
         kwargs = {
             "source_data": source_data,
@@ -590,6 +625,20 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         if cached is not None:
             return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": name}
     source_id = str(_derive_source_id(scoped_key)) if scoped_key else str(uuid.uuid4())
+    claimed_key = scoped_key
+    if not allow_copy:
+        # The same selection still in its first ingest has no source row to
+        # be found by: that ingest is joined, not started again.
+        claimed_key, task_id, joined = join_in_flight_selection(
+            user_id, duplicates.selection_identity(definition.sync_ingestor, selection, str(row["id"])),
+            "ingest_connector_task" if task_fn is ingest_connector_task else "ingest_remote",
+            claimed_key, task_id, source_id,
+        )
+        if joined is not None:
+            _release_claim(claimed_key)
+            return {
+                "id": joined["source_id"], "task_id": joined["task_id"], "name": name, "sync_frequency": frequency,
+            }
     options = {"task_id": task_id} if task_id else {}
     if folder_id:
         kwargs["folder_id"] = folder_id

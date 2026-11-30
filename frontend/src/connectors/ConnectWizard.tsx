@@ -52,6 +52,11 @@ import RetrievalOptions, {
 import useNewSourceOptions from '../settings/components/useNewSourceOptions';
 import useRetrievalAvailability from '../settings/components/useRetrievalAvailability';
 import { knowledgeLink } from '../settings/knowledgeLink';
+import DuplicateSourceActions from '../upload/DuplicateSourceActions';
+import {
+  type DuplicateSource,
+  duplicateSourceOf,
+} from '../upload/duplicateSource';
 import type { AppDispatch } from '../store';
 import { ingestLimitMessage } from '../upload/ingestLimits';
 import { formatClock, formatCount } from '../utils/dateTimeUtils';
@@ -250,6 +255,9 @@ export default function ConnectWizard({
   const [setupValues, setSetupValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  // The source a refused sync's selection already is (409 duplicate_source):
+  // the wizard offers to open or sync that one instead of adding a copy.
+  const [duplicate, setDuplicate] = useState<DuplicateSource | null>(null);
   const [tools, setTools] = useState<ConnectionTool[]>([]);
   const [sources, setSources] = useState<CreatedSource[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
@@ -737,6 +745,7 @@ export default function ConnectWizard({
     }
     setPending(true);
     setError('');
+    setDuplicate(null);
     try {
       const data = await connectorsService.setup(
         activeConnectionId,
@@ -757,6 +766,11 @@ export default function ConnectWizard({
         idempotencyKey,
       );
       if (!data?.success) {
+        const copy = duplicateSourceOf(data);
+        if (copy) {
+          setDuplicate(copy);
+          return;
+        }
         // A selection over a size cap says so with its numbers.
         setError(ingestLimitMessage(t, data) ?? setupRefusal(data?.code));
         return;
@@ -1066,6 +1080,27 @@ export default function ConnectWizard({
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {duplicate && (
+        <Alert variant="warning" data-duplicate-source={duplicate.id}>
+          <AlertDescription>
+            <p>
+              {t('settings.sources.duplicate.message', {
+                name: duplicate.name,
+                interpolation: { escapeValue: false },
+              })}
+            </p>
+            <DuplicateSourceActions
+              source={duplicate}
+              onDone={finish}
+              onOpen={(source) => {
+                onFinished?.();
+                close();
+                navigate(knowledgeLink({ sourceId: source.id }));
+              }}
+            />
+          </AlertDescription>
         </Alert>
       )}
       {chooseAccount && (
