@@ -1482,7 +1482,8 @@ person_requests_table = Table(
     Column("status", Text, nullable=False, server_default="open"),
     Column("workflow_run_id", UUID(as_uuid=True), ForeignKey("workflow_runs.id", ondelete="CASCADE")),
     Column("node_id", Text),
-    Column("conversation_id", UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE")),
+    # Deleting the chat leaves the request: the run still waits on it.
+    Column("conversation_id", UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")),
     Column("agent_id", UUID(as_uuid=True), ForeignKey("agents.id", ondelete="SET NULL")),
     # The person who started the run (a schedule's: who set it); NULL for outside access.
     Column("starter_id", Text),
@@ -1552,6 +1553,12 @@ Index(
     "person_requests_agent_idx",
     person_requests_table.c.agent_id,
     postgresql_where=person_requests_table.c.agent_id.isnot(None),
+)
+# The tool requests about a paused run (the reconcile and the pause sweep start from the pause).
+Index(
+    "person_requests_pause_idx",
+    person_requests_table.c.details["pause_id"].astext,
+    postgresql_where=person_requests_table.c.kind == "tool",
 )
 
 

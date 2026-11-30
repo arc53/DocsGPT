@@ -11,8 +11,10 @@ from unittest.mock import patch
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
+
+from docsgpt.storage.db.models import metadata
 
 _MIGRATION = "docsgpt.alembic.versions.0069_human_in_the_loop"
 
@@ -397,6 +399,21 @@ class TestAgentRunPauses:
                 with pytest.raises(IntegrityError):
                     with pg_conn.begin_nested():
                         _insert_pause(pg_conn, **overrides)
+
+
+@pytest.mark.parametrize("table", ["person_requests", "agent_run_pauses"])
+def test_the_models_match_the_migrated_tables(pg_conn, table):
+    """``models.py`` says what the migration made: each foreign key's delete rule and every index."""
+    model = metadata.tables[table]
+    db = inspect(pg_conn)
+    migrated_fks = {
+        (fk["constrained_columns"][0], fk["referred_table"], (fk.get("options") or {}).get("ondelete"))
+        for fk in db.get_foreign_keys(table)
+    }
+    model_fks = {(fk.parent.name, fk.column.table.name, fk.ondelete) for fk in model.foreign_keys}
+    assert model_fks == migrated_fks
+    migrated_indexes = {index["name"] for index in db.get_indexes(table)}
+    assert {index.name for index in model.indexes} == migrated_indexes
 
     def test_one_pause_per_request_and_it_goes_with_its_request(self, pg_conn):
         with _ops(pg_conn) as migration:
