@@ -773,16 +773,19 @@ def reap_stale_workflow_runs(self):
     A run row is pre-created as ``running`` and finalized when its generator
     finishes; a client disconnect or worker crash can leave it ``running``
     forever. This closes those rows out so the UI/API stop showing a run that
-    will never complete.
+    will never complete. The deadline is ``WORKFLOW_RUN_STALE_SECONDS``, or the
+    longest run time limit plus a margin when that is longer, so a run its
+    time limit still lets run is never failed.
     """
     from datetime import datetime, timezone
 
     from docsgpt.core.settings import settings
+    from docsgpt.person_requests.tool_resume import longest_run_seconds
     from docsgpt.storage.db.engine import get_engine
     from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 
     try:
-        stale_seconds = max(60, int(settings.WORKFLOW_RUN_STALE_SECONDS))
+        stale_seconds = max(60, int(settings.WORKFLOW_RUN_STALE_SECONDS), longest_run_seconds())
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_seconds)
         engine = get_engine()
         with engine.begin() as conn:

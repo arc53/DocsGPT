@@ -82,19 +82,19 @@ _NAMED_ENDINGS = ("payer_left", "payer_out_of_allowance", TIMED_OUT, "request_ca
 #: The first is a floor: a resume may run as long as its trigger's time limit (:func:`stuck_resume_seconds`).
 STUCK_RESUME_SECONDS = 3600
 ORPHAN_PAUSE_SECONDS = 3600
-#: How long past the longest hard time limit a resume runs under its pause is left before it counts as stuck.
+#: How long past the longest hard time limit a run or resume is left before a sweep counts it as stuck.
 STUCK_RESUME_MARGIN_SECONDS = 600
 #: The triggers a resume's time limit is chosen by (``tasks.resume_time_limits``).
 _TRIGGERS = ("app", "schedule", "webhook", "api")
 
 
-def stuck_resume_seconds() -> int:
-    """How long a ``resuming`` pause is left untouched before its resume counts as dead.
+def longest_run_seconds() -> int:
+    """The longest hard time limit a run is held to, plus :data:`STUCK_RESUME_MARGIN_SECONDS`.
 
-    A resume runs under its trigger's time limit (``tasks.resume_time_limits``),
-    which the settings can raise past an hour. A pause is only taken for dead
-    once the longest of them, hard limit included, has passed with a margin;
-    never sooner than :data:`STUCK_RESUME_SECONDS`.
+    A run, first or resumed, runs under its trigger's time limit
+    (``tasks.resume_time_limits``), which the settings can raise past an hour.
+    A sweep that takes a run (or a resume's pause) for dead waits at least this
+    long, so it never ends one that is still running.
 
     Returns:
         Seconds.
@@ -102,7 +102,20 @@ def stuck_resume_seconds() -> int:
     from docsgpt.api.user.tasks import resume_time_limits
 
     longest = max(resume_time_limits(trigger)["time_limit"] for trigger in _TRIGGERS)
-    return max(STUCK_RESUME_SECONDS, longest + STUCK_RESUME_MARGIN_SECONDS)
+    return longest + STUCK_RESUME_MARGIN_SECONDS
+
+
+def stuck_resume_seconds() -> int:
+    """How long a ``resuming`` pause is left untouched before its resume counts as dead.
+
+    A pause is only taken for dead once the longest run time limit has passed
+    with a margin (:func:`longest_run_seconds`); never sooner than
+    :data:`STUCK_RESUME_SECONDS`.
+
+    Returns:
+        Seconds.
+    """
+    return max(STUCK_RESUME_SECONDS, longest_run_seconds())
 
 
 def _skipped(reason: str, **extra: Any) -> dict:

@@ -161,7 +161,8 @@ class AgentSettings(SettingsGroup):
         default=3600,
         description=(
             "A run row is pre-created as running; a disconnect or crash can strand it there. The beat reaper "
-            "fails runs still running past this. Generous so a long run is never cut off."
+            "fails runs still running past this, or past the longest run time limit plus a margin when that is "
+            "longer. Generous so a long run is never cut off."
         ),
     )
 
