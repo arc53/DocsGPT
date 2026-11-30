@@ -1134,6 +1134,39 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
+  // The server refuses Specific people naming nobody, so the form does too,
+  // but only while it shows the setting: a type it doesn't apply to saves.
+  it.each([
+    ['classic', true],
+    ['research', false],
+  ])(
+    'unattended approvals naming nobody on a %s agent keeps Publish off: %s',
+    async (agentType, blocked) => {
+      mocks.getAgent.mockImplementationOnce(() =>
+        jsonResponse({
+          id: 'agent-1',
+          name: 'Team bot',
+          description: 'd',
+          status: 'draft',
+          agent_type: agentType,
+          prompt_id: 'default',
+          workspace: { kind: 'team', team_id: 'team-1' },
+          config: {
+            unattended_approvals: {
+              mode: 'ask',
+              ask: { mode: 'people', people: [] },
+              wait: '3d',
+            },
+          },
+        }),
+      );
+      await mountForm(root, 'draft');
+      expect(buttonByText('agents.form.buttons.publish').disabled).toBe(
+        blocked,
+      );
+    },
+  );
+
   // Add tool's ways out (Browse all, the API tool editor, Try it in chat)
   // come back through the builder.
   it("asks before Add tool's Browse all leaves unsaved changes", async () => {

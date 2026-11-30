@@ -151,7 +151,10 @@ import GuardrailsSection, {
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
-import { offersUnattendedApprovals } from './unattendedApprovals';
+import {
+  offersUnattendedApprovals,
+  unattendedApprovalsProblem,
+} from './unattendedApprovals';
 import { askPersonWorkspace } from './workflow/askPersonConfig';
 import { analyticsOf, configToSave } from './analyticsConfig';
 import {
@@ -262,6 +265,7 @@ type PublishBlocker =
   | 'jsonSchema'
   | 'contextLimit'
   | 'origins'
+  | 'unattendedApprovals'
   | 'guardrails';
 /** Each blocker's field label, for "Go to Name". */
 const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
@@ -272,6 +276,7 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
   origins: 'agents.form.advanced.origins.label',
+  unattendedApprovals: 'agents.form.advanced.unattended.title',
   guardrails: 'agents.form.sections.guardrails',
 };
 /**
@@ -283,6 +288,7 @@ const DRAFT_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
   'origins',
+  'unattendedApprovals',
   'guardrails',
 ];
 /** Blockers inside the Advanced section, which opens to show them. */
@@ -290,6 +296,7 @@ const ADVANCED_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
   'origins',
+  'unattendedApprovals',
 ];
 /** A phone sheet's slide out (300ms), after which it hands focus back. */
 const SHEET_CLOSE_MS = 350;
@@ -593,6 +600,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
       ['origins', originsIncomplete(agent.config)],
+      [
+        'unattendedApprovals',
+        unattendedApprovalsProblem(
+          agent.config?.unattended_approvals,
+          agent.agent_type,
+          approvalsWorkspace,
+        ) !== null,
+      ],
       ['guardrails', guardrailsIncomplete(agent.config?.guardrails)],
     ] as const
   )

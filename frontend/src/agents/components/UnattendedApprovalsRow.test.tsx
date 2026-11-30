@@ -14,8 +14,10 @@ vi.mock('../../api/services/teamsService', () => ({
 }));
 
 import {
+  MAX_UNATTENDED_PEOPLE,
   normalizeUnattendedApprovals,
   offersUnattendedApprovals,
+  unattendedApprovalsProblem,
 } from '../unattendedApprovals';
 import type { AskPersonWorkspace } from '../workflow/askPersonConfig';
 import UnattendedApprovalsRow from './UnattendedApprovalsRow';
@@ -59,10 +61,53 @@ describe('normalizeUnattendedApprovals', () => {
 
   it('applies to agents whose run can stop and go on', () => {
     expect(offersUnattendedApprovals('classic')).toBe(true);
+    expect(offersUnattendedApprovals('react')).toBe(true);
     expect(offersUnattendedApprovals('agentic')).toBe(true);
     expect(offersUnattendedApprovals('')).toBe(true);
     expect(offersUnattendedApprovals('research')).toBe(false);
     expect(offersUnattendedApprovals('workflow')).toBe(false);
+  });
+});
+
+describe('unattendedApprovalsProblem', () => {
+  const people = (count: number) => ({
+    mode: 'ask',
+    ask: {
+      mode: 'people',
+      people: Array.from({ length: count }, (_, i) => `u${i}`),
+    },
+  });
+
+  it('Specific people must name someone, and at most 50', () => {
+    expect(unattendedApprovalsProblem(people(0), 'classic', TEAM)).toBe(
+      'noPeople',
+    );
+    expect(unattendedApprovalsProblem(people(1), 'classic', TEAM)).toBeNull();
+    expect(
+      unattendedApprovalsProblem(people(MAX_UNATTENDED_PEOPLE), '', TEAM),
+    ).toBeNull();
+    expect(
+      unattendedApprovalsProblem(
+        people(MAX_UNATTENDED_PEOPLE + 1),
+        'classic',
+        TEAM,
+      ),
+    ).toBe('tooManyPeople');
+  });
+
+  it('a setting the form does not show never blocks a save', () => {
+    expect(unattendedApprovalsProblem(people(0), 'research', TEAM)).toBeNull();
+    expect(unattendedApprovalsProblem(people(0), 'workflow', TEAM)).toBeNull();
+    expect(
+      unattendedApprovalsProblem(
+        { ...people(0), mode: 'deny' },
+        'classic',
+        TEAM,
+      ),
+    ).toBeNull();
+    expect(
+      unattendedApprovalsProblem(people(0), 'classic', PERSONAL),
+    ).toBeNull();
   });
 });
 
@@ -144,6 +189,35 @@ describe('UnattendedApprovalsRow', () => {
     await act(async () => {});
     expect(listMembers).toHaveBeenCalledWith('team_1', null);
     expect(container.textContent).toContain('lena@example.com');
+  });
+
+  it('Specific people with nobody named says so under the picker', async () => {
+    render({ mode: 'ask', ask: { mode: 'people', people: [] } });
+    await act(async () => {});
+    const error = container.querySelector('[role="alert"]');
+    expect(error?.textContent).toBe(`${KEY}.errors.noPeople`);
+    const picker = container.querySelector(
+      '[data-slot="multi-select-trigger"]',
+    );
+    expect(picker?.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('more people than the cap says so under the picker', async () => {
+    const people = Array.from(
+      { length: MAX_UNATTENDED_PEOPLE + 1 },
+      (_, i) => `u${i}`,
+    );
+    render({ mode: 'ask', ask: { mode: 'people', people } });
+    await act(async () => {});
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      `${KEY}.errors.tooManyPeople`,
+    );
+  });
+
+  it('named people show no error', async () => {
+    render({ mode: 'ask', ask: { mode: 'people', people: ['u2'] } });
+    await act(async () => {});
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('a read-only viewer cannot change who is named', async () => {

@@ -128,6 +128,15 @@ class TestScopeErrors:
         stranger = {"mode": "ask", "ask": {"mode": "people", "people": ["lena", "stan"]}}
         assert "stan" in scope_errors({"unattended_approvals": stranger}, owner, pg_conn)[0]
 
+    def test_an_agent_type_the_setting_does_not_apply_to_is_not_checked(self, pg_conn):
+        # The builder hides the row for these types: a setting left behind can't block the save.
+        _tid, owner = _team(pg_conn)
+        nobody = {"unattended_approvals": {"mode": "ask", "ask": {"mode": "people", "people": []}}}
+        for agent_type in ("research", "workflow"):
+            assert scope_errors(nobody, owner, pg_conn, agent_type=agent_type) == []
+        for agent_type in ("classic", "react", "agentic", "", None):
+            assert scope_errors(nobody, owner, pg_conn, agent_type=agent_type)
+
     def test_someone_named_before_who_left_does_not_block_another_save(self, pg_conn):
         _tid, owner = _team(pg_conn)
         named = {"unattended_approvals": {"mode": "ask", "ask": {"mode": "people", "people": ["lena", "gone"]}}}

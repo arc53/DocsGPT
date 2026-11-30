@@ -409,6 +409,10 @@
           "askHint": "L’exécution est mise en pause jusqu’à ce que quelqu’un approuve ou refuse l’action.",
           "deny": "Refuser l’action",
           "denyHint": "L’agent apprend qu’il ne peut pas et continue sans elle.",
+          "errors": {
+            "noPeople": "Choisissez au moins une personne",
+            "tooManyPeople": "Vous pouvez choisir au maximum {{max}} personnes"
+          },
           "hint": "S’applique aux exécutions planifiées, par webhook et par API.",
           "title": "Quand un outil a besoin d’une approbation et que personne n’est dans le chat",
           "wait": "Attendre jusqu’à",
@@ -417,6 +421,7 @@
             "admins": "Administrateurs",
             "label": "Qui est sollicité",
             "people": "Personnes précises",
+            "peopleLabel": "Personnes sollicitées",
             "personal": "C’est à vous que la question est posée, en tant que propriétaire de l’agent.",
             "starter": "La personne qui a planifié la tâche, sinon les administrateurs"
           }
@@ -2031,7 +2036,8 @@
           "jsonSchema": "de schéma de réponse JSON valide",
           "name": "de nom",
           "origins": "ses origines autorisées",
-          "prompt": "de prompt"
+          "prompt": "de prompt",
+          "unattendedApprovals": "de personne choisie pour approuver ses appels d’outils"
         },
         "next": "Suivant : {{step}}",
         "nextShort": "Suivant",

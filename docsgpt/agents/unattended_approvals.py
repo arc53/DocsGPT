@@ -149,26 +149,32 @@ def _people(setting: Any) -> List[str]:
     return [p for p in people or [] if isinstance(p, str) and p]
 
 
-def scope_errors(config: Any, owner_id: Optional[str], conn: Any = None, *, stored: Any = None) -> List[str]:
+def scope_errors(
+    config: Any, owner_id: Optional[str], conn: Any = None, *, stored: Any = None, agent_type: Optional[str] = None
+) -> List[str]:
     """Whom the setting may ask, given the agent's owner (the rule an Ask a Person step follows).
 
     In Personal only the owner is asked, so ``roles`` and ``people`` are
     refused. In a team, ``people`` must name someone, and everyone newly named
     must be in the team (its owner or a member of any role); someone named
     before who has since left does not block an unrelated save (the run then
-    skips them). A ``deny`` setting is never checked.
+    skips them). A ``deny`` setting is never checked, nor one on an agent type
+    it does not apply to (the builder hides it there, and such a run denies).
 
     Args:
         config: The normalized ``agents.config`` being saved.
         owner_id: The agent's owner: a person (Personal) or a team's principal.
         conn: An open connection to read the team with; one is opened when needed and not given.
         stored: The agent's stored config on an update (its named people are not checked again).
+        agent_type: The agent's type as saved; empty or None is classic.
 
     Returns:
         One message per problem.
     """
     setting = config.get(SETTING_KEY) if isinstance(config, dict) else None
     if not isinstance(setting, dict) or setting.get("mode") != "ask" or not owner_id:
+        return []
+    if _agent_type({"agent_type": agent_type}) not in ASKING_AGENT_TYPES:
         return []
     ask = setting.get("ask") if isinstance(setting.get("ask"), dict) else {}
     mode = ask.get("mode") or "starter"

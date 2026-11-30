@@ -16,10 +16,12 @@ import { SettingRow } from '@/components/ui/setting-row';
 
 import type { AskPersonWait } from '../types/workflow';
 import {
+  MAX_UNATTENDED_PEOPLE,
   normalizeUnattendedApprovals,
   type UnattendedApprovals,
   type UnattendedAskMode,
   UNATTENDED_ASK_MODES,
+  unattendedApprovalsProblem,
 } from '../unattendedApprovals';
 import {
   type AskPersonWorkspace,
@@ -61,6 +63,8 @@ export default function UnattendedApprovalsRow({
   const id = useId();
   const setting = normalizeUnattendedApprovals(value);
   const asking = setting.mode === 'ask';
+  // The row shows only for an agent type the setting applies to: checked as classic.
+  const problem = unattendedApprovalsProblem(value, 'classic', workspace);
   const teamId = workspace.personal ? null : workspace.teamId;
   const peopleOptions = useTeamPeopleOptions(
     teamId,
@@ -142,19 +146,31 @@ export default function UnattendedApprovalsRow({
                   </FormField>
                 )}
                 {!workspace.personal && setting.ask.mode === 'people' && (
-                  <MultiSelect
-                    options={peopleOptions}
-                    selected={setting.ask.people}
-                    onChange={(people) => updateAsk({ people })}
-                    placeholder={t(
-                      'agents.workflow.askPerson.who.peoplePlaceholder',
-                    )}
-                    searchPlaceholder={t(
-                      'agents.workflow.askPerson.who.peopleSearch',
-                    )}
-                    emptyText={t('agents.workflow.askPerson.who.peopleEmpty')}
-                    disabled={disabled}
-                  />
+                  <FormField
+                    label={t(`${KEY}.who.peopleLabel`)}
+                    labelSurface="background"
+                    error={
+                      problem
+                        ? t(`${KEY}.errors.${problem}`, {
+                            max: MAX_UNATTENDED_PEOPLE,
+                          })
+                        : undefined
+                    }
+                  >
+                    <MultiSelect
+                      options={peopleOptions}
+                      selected={setting.ask.people}
+                      onChange={(people) => updateAsk({ people })}
+                      placeholder={t(
+                        'agents.workflow.askPerson.who.peoplePlaceholder',
+                      )}
+                      searchPlaceholder={t(
+                        'agents.workflow.askPerson.who.peopleSearch',
+                      )}
+                      emptyText={t('agents.workflow.askPerson.who.peopleEmpty')}
+                      disabled={disabled}
+                    />
+                  </FormField>
                 )}
                 <FormField
                   label={t(`${KEY}.wait`)}

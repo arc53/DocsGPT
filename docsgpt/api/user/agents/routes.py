@@ -1304,7 +1304,7 @@ class CreateAgent(Resource):
                     scope_errors = ask_person_scope_errors(inline_graph["nodes"], owner_id, conn)
                     if scope_errors:
                         return _graph_validation_failed(scope_errors)
-                approval_errors = unattended_scope_errors(data.get("config"), owner_id, conn)
+                approval_errors = unattended_scope_errors(data.get("config"), owner_id, conn, agent_type=agent_type)
                 if approval_errors:
                     return _reject(approval_errors[0], user, "config")
                 model_refusal = _custom_model_refusal(conn, owner_id, data, inline_graph, user)
@@ -1836,6 +1836,7 @@ class UpdateAgent(Resource):
                             existing_agent.get("user_id"),
                             conn,
                             stored=existing_agent.get("config") or {},
+                            agent_type=data.get("agent_type") or existing_agent.get("agent_type"),
                         )
                         if approval_errors:
                             return _reject(approval_errors[0], user, field)

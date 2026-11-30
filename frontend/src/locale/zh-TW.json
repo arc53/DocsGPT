@@ -390,6 +390,10 @@
           "askHint": "執行會暫停，直到有人核准或拒絕。",
           "deny": "拒絕該動作",
           "denyHint": "告知代理無法執行，它會在沒有該動作的情況下繼續。",
+          "errors": {
+            "noPeople": "請至少選擇一個人",
+            "tooManyPeople": "最多可選擇 {{max}} 個人"
+          },
           "hint": "適用於排程、Webhook 和 API 執行。",
           "title": "當工具需要核准而聊天中無人時",
           "wait": "最長等待",
@@ -398,6 +402,7 @@
             "admins": "管理員",
             "label": "詢問誰",
             "people": "指定人員",
+            "peopleLabel": "詢問的人員",
             "personal": "會詢問你（代理的擁有者）。",
             "starter": "設定排程的人，否則為管理員"
           }
@@ -1969,7 +1974,8 @@
           "jsonSchema": "有效的JSON回應架構",
           "name": "名稱",
           "origins": "允許的來源",
-          "prompt": "提示詞"
+          "prompt": "提示詞",
+          "unattendedApprovals": "指定的工具核准人"
         },
         "next": "下一步：{{step}}",
         "nextShort": "下一步",

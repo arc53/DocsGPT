@@ -390,6 +390,10 @@
           "askHint": "运行会暂停，直到有人批准或拒绝。",
           "deny": "拒绝该操作",
           "denyHint": "告知智能体无法执行，它会在没有该操作的情况下继续。",
+          "errors": {
+            "noPeople": "请至少选择一个人",
+            "tooManyPeople": "最多可选择 {{max}} 个人"
+          },
           "hint": "适用于计划、Webhook 和 API 运行。",
           "title": "当工具需要批准而聊天中无人时",
           "wait": "最长等待",
@@ -398,6 +402,7 @@
             "admins": "管理员",
             "label": "询问谁",
             "people": "指定人员",
+            "peopleLabel": "询问的人员",
             "personal": "会询问你（智能体的所有者）。",
             "starter": "设置计划的人，否则为管理员"
           }
@@ -1969,7 +1974,8 @@
           "jsonSchema": "有效的JSON响应架构",
           "name": "名称",
           "origins": "允许的来源",
-          "prompt": "提示词"
+          "prompt": "提示词",
+          "unattendedApprovals": "指定的工具批准人"
         },
         "next": "下一步：{{step}}",
         "nextShort": "下一步",

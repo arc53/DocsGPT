@@ -391,6 +391,10 @@
           "askHint": "Der Lauf pausiert, bis jemand die Aktion freigibt oder ablehnt.",
           "deny": "Aktion ablehnen",
           "denyHint": "Der Agent erfährt, dass er sie nicht ausführen darf, und macht ohne sie weiter.",
+          "errors": {
+            "noPeople": "Wähle mindestens eine Person aus",
+            "tooManyPeople": "Du kannst höchstens {{max}} Personen auswählen"
+          },
           "hint": "Gilt für geplante, Webhook- und API-Läufe.",
           "title": "Wenn ein Tool eine Freigabe braucht und niemand im Chat ist",
           "wait": "Höchstens warten",
@@ -399,6 +403,7 @@
             "admins": "Admins",
             "label": "Wer gefragt wird",
             "people": "Bestimmte Personen",
+            "peopleLabel": "Gefragte Personen",
             "personal": "Du wirst gefragt, als Inhaber des Agenten.",
             "starter": "Wer den Zeitplan angelegt hat, sonst die Admins"
           }
@@ -1981,7 +1986,8 @@
           "jsonSchema": "ein gültiges JSON-Antwortschema",
           "name": "einen Namen",
           "origins": "seine erlaubten Ursprünge",
-          "prompt": "einen Prompt"
+          "prompt": "einen Prompt",
+          "unattendedApprovals": "eine benannte Person für Tool-Freigaben"
         },
         "next": "Weiter: {{step}}",
         "nextShort": "Weiter",
