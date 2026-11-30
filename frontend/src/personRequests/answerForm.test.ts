@@ -29,6 +29,9 @@ describe('numberProblem', () => {
     '12.500',
     '-1.000',
     '2.375',
+    '١,٠٠٠',
+    '１,０００',
+    '١٢,٥٠٠,٠٠٠',
   ])('refuses the thousands separator in %s', (typed) =>
     expect(numberProblem(typed)).toBe('separator'),
   );
@@ -66,6 +69,8 @@ describe('readNumber', () => {
     ['+7', 7],
     ['١٢', 12],
     ['１２', 12],
+    ['٠,١٢٥', 0.125],
+    ['１,５', 1.5],
     [' 1,5 ', 1.5],
     ['\x1c5\x1f', 5],
   ])('reads %j as %d, as the server does', (typed, number) =>

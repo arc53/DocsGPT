@@ -72,13 +72,12 @@ export type NumberReading =
  *   too large to hold).
  */
 export function readNumber(typed: string): NumberReading {
-  const text = pyStrip(typed);
+  // Any script's digits as ASCII first, so "١,٠٠٠" is a thousands separator too.
+  const text = pyStrip(typed).replace(ANY_DIGIT_RE, asciiDigit);
   if (!DECIMAL_RE.test(text))
     return { problem: GROUPED_RE.test(text) ? 'separator' : 'invalid' };
   if (ONE_GROUP_RE.test(text)) return { problem: 'separator' };
-  const value = Number(
-    text.replace(ANY_DIGIT_RE, asciiDigit).replace(',', '.'),
-  );
+  const value = Number(text.replace(',', '.'));
   if (!Number.isFinite(value)) return { problem: 'invalid' };
   return { value: value === 0 ? 0 : value };
 }

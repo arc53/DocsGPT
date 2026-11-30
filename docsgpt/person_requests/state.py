@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -127,11 +128,16 @@ class _ThousandsSeparator(ValueError):
     """A typed number that has, or may have, a thousands separator."""
 
 
+def _ascii_digits(text: str) -> str:
+    """``text`` with every Unicode decimal digit ("١", "１") as its ASCII digit, so the rules above see it as one."""
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() and not c.isascii() else c for c in text)
+
+
 def _number(value: Any) -> Optional[float | int]:
     """A filled-in number, or None when it isn't one.
 
     A string takes a decimal comma or point. One that has a thousands separator ("1,000", "1.000", "1.000,50") raises
-    rather than being read as a smaller number.
+    rather than being read as a smaller number, in any script's digits ("١,٠٠٠" too).
 
     Raises:
         _ThousandsSeparator: The string has, or may have, a thousands separator.
@@ -141,7 +147,7 @@ def _number(value: Any) -> Optional[float | int]:
     if isinstance(value, (int, float)):
         number = value
     else:
-        text = str(value).strip()
+        text = _ascii_digits(str(value).strip())
         if not _DECIMAL_RE.match(text):
             if _GROUPED_RE.match(text):
                 raise _ThousandsSeparator(text)

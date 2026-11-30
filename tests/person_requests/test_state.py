@@ -91,7 +91,8 @@ class TestCleanFieldValues:
 
     @pytest.mark.parametrize(
         "typed",
-        ["1,000", "12,500", "-1,000", "1,000,000", "1.000,50", "1,000.50", "1.000", "12.500", "-1.000", "2.375"],
+        ["1,000", "12,500", "-1,000", "1,000,000", "1.000,50", "1,000.50", "1.000", "12.500", "-1.000", "2.375",
+         "١,٠٠٠", "１,０００", "١٢,٥٠٠,٠٠٠"],
     )
     def test_a_thousands_separator_is_refused_not_read_as_a_decimal(self, typed):
         _, errors = clean_field_values(FIELDS, {"amount": typed})
@@ -106,7 +107,7 @@ class TestCleanFieldValues:
     @pytest.mark.parametrize(
         ("typed", "number"),
         [("1.0000", 1), ("1.10", 1.1), ("007", 7), ("-0", 0), (".5", 0.5), ("+7", 7),
-         ("١٢", 12), ("１２", 12), (" 1,5 ", 1.5), ("\x1c5\x1f", 5),
+         ("١٢", 12), ("１２", 12), ("٠,١٢٥", 0.125), ("１,５", 1.5), (" 1,5 ", 1.5), ("\x1c5\x1f", 5),
          ("1" * 30, 111111111111111105501764517888)],
     )
     def test_what_a_number_is_read_as(self, typed, number):
