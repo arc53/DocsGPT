@@ -172,6 +172,30 @@ function unseen(listed: HistoryRun[], page: HistoryRun[]): HistoryRun[] {
 }
 
 /**
+ * `listed` with a refreshed first page merged in: a run listed already takes
+ * its refreshed copy (a webhook delivery keeps its id when it resumes, with
+ * a new status, last trace and end), new runs go on top, and a run whose end
+ * moved goes before the first one that ended before it (newest first, as
+ * the server lists them); the rest keep their places.
+ */
+function mergeHead(listed: HistoryRun[], page: HistoryRun[]): HistoryRun[] {
+  const refreshed = new Map(page.map((run) => [`${run.kind}:${run.id}`, run]));
+  const moved: HistoryRun[] = [];
+  const next = unseen(listed, page);
+  for (const run of listed) {
+    const copy = refreshed.get(`${run.kind}:${run.id}`);
+    if (copy && copy.at !== run.at) moved.push(copy);
+    else next.push(copy ?? run);
+  }
+  for (const run of moved) {
+    const at = Date.parse(run.at);
+    const before = next.findIndex((other) => Date.parse(other.at) < at);
+    next.splice(before === -1 ? next.length : before, 0, run);
+  }
+  return next;
+}
+
+/**
  * Activity › History: finished runs of every kind, newest first, grouped by
  * day. A scheduled run opens its details, a webhook or workflow run its
  * trace, and a background job or monitor wake its chat. Settings › Logs
@@ -265,8 +289,8 @@ export default function History() {
   );
 
   /**
-   * Puts runs that finished since the last look on top, keeping the pages
-   * already loaded. Quiet: no spinner, and a failure waits for the next one.
+   * Puts runs that finished since the last look on top, and updates the
+   * listed ones it brings again, keeping the pages already loaded. Quiet: no spinner, and a failure waits for the next one.
    */
   const listRef = useRef(list);
   listRef.current = list;
@@ -295,9 +319,7 @@ export default function History() {
       // Merged against the latest list: a page may have landed meanwhile.
       setList((latest) => {
         if (latest === null || latest.key !== filterKey) return latest;
-        const fresh = unseen(latest.runs, page.runs);
-        if (fresh.length === 0) return latest;
-        return { ...latest, runs: [...fresh, ...latest.runs] };
+        return { ...latest, runs: mergeHead(latest.runs, page.runs) };
       });
     } catch {
       // The next change in activity tries again.

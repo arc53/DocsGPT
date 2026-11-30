@@ -275,6 +275,54 @@ describe('History page', () => {
     expect(container.textContent).not.toContain('activity.history.loadMore');
   });
 
+  it('updates a listed run the refresh brings again, moved to when it ended', async () => {
+    const earlier = new Date(Date.now() - 3_600_000).toISOString();
+    const delivery = run({
+      kind: 'webhook',
+      id: 't1',
+      title: 'Refund Desk',
+      trigger: 'webhook',
+      schedule_id: null,
+      trace_id: 't1',
+      status: 'waiting',
+      at: earlier,
+    });
+    const digest = run({
+      id: 'r1',
+      title: 'digest',
+      at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    activity.history
+      .mockReset()
+      .mockResolvedValueOnce({ runs: [digest, delivery], has_more: false })
+      // The delivery resumed: same id, its last trace and end are new.
+      .mockResolvedValueOnce({
+        runs: [
+          run({ id: 'n', title: 'n', at: new Date().toISOString() }),
+          {
+            ...delivery,
+            status: 'success',
+            trace_id: 't9',
+            at: new Date(Date.now() - 30_000).toISOString(),
+          },
+          digest,
+        ],
+        has_more: false,
+      });
+    const store = await render();
+    expect(titles()).toEqual(['digest', 'Refund Desk']);
+
+    await newSnapshot(store);
+    expect(titles()).toEqual(['n', 'Refund Desk', 'digest']);
+    const resumed = row('webhook');
+    expect(resumed.textContent).toContain('activity.history.status.success');
+    expect(resumed.textContent).not.toContain(
+      'activity.history.status.waiting',
+    );
+    await act(async () => resumed.click());
+    expect(traces.last).toEqual({ field: 'id', value: 't9' });
+  });
+
   it("shows loading, not the last filter's runs, while a new filter loads", async () => {
     await render();
     activity.history.mockReturnValueOnce(deferred().promise);
