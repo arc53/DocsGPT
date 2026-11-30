@@ -21,12 +21,16 @@ order:
    the agent and carries the turn on through ``gen_continuation`` with the
    decisions (``tool_resume``), billing as the run started. A later gated
    call asks again (a new pause).
-6. **Deliver.** A scheduled run finishes its ``schedule_runs`` row
+6. **Deliver.** The rest's outcome is saved on the pause first
+   (``state.outcome``). A scheduled run finishes its ``schedule_runs`` row
    (``finish_resumed_scheduled_run``: output before and after, tokens added,
    the failure count and events as for any run). A team agent's key run gets
    the rest as a new message in its conversation. A webhook run's rest is
    its execution trace (source ``webhook``, the task id as request id):
-   nothing calls the caller back. Then the pause is deleted.
+   nothing calls the caller back. Then the pause is deleted. A delivery that
+   fails leaves the pause with its outcome: the minute sweep delivers it
+   again (:data:`DELIVERY_RETRY_SECONDS` apart, for up to
+   :data:`DELIVERY_GIVE_UP_SECONDS`), never running the rest again.
 
 Crash safety: the task is ``acks_late`` with no retries and the claim makes it
 at most once. A worker that dies after the claim leaves the pause
@@ -34,7 +38,9 @@ at most once. A worker that dies after the claim leaves the pause
 the pause an hour later, or once the longest time limit a resume runs under has
 passed (``reap_pauses``, ``stuck_resume_seconds``), ending a scheduled run's row as
 failed. An approved tool may or may not have run by then; its
-``tool_call_attempts`` row says which. Nothing runs twice.
+``tool_call_attempts`` row says which. Nothing runs twice. A pause whose
+run's end was recorded but whose delete failed is flagged ``done``: the sweep
+only deletes it.
 """
 
 from __future__ import annotations
@@ -91,6 +97,9 @@ STUCK_RESUME_SECONDS = 3600
 ORPHAN_PAUSE_SECONDS = 3600
 #: How long past the longest hard time limit a run or resume is left before a sweep counts it as stuck.
 STUCK_RESUME_MARGIN_SECONDS = 600
+#: How long an outcome a delivery failed to record waits before the sweep tries again, and when it gives up.
+DELIVERY_RETRY_SECONDS = 600
+DELIVERY_GIVE_UP_SECONDS = 86400
 #: The triggers a resume's time limit is chosen by (``tasks.resume_time_limits``).
 _TRIGGERS = ("app", "schedule", "webhook", "api")
 
@@ -243,15 +252,39 @@ def _carry_on(pause_id: str, state: dict) -> dict:
     outcome = _run(state, pause_id)
     if outcome is None:
         return {"resumed": False, "ended": state.get("_ended") or RESUME_FAILED}
-    if _release(pause_id):
-        _deliver(state, outcome)
-    else:
+    if not _keep_outcome(pause_id, state, outcome):
         # The sweep took the pause while the rest was still going, and ended the run then: not recorded twice.
         logger.warning("pause %s was reaped while its resume ran; the rest is not recorded again", pause_id)
+    elif _deliver(state, outcome):
+        _release(pause_id)
+    # Otherwise the outcome stays on the pause, and the sweep delivers it again (``_deliver_again``).
     result: Dict[str, Any] = {"resumed": True, "status": _status(outcome)}
     if isinstance(outcome.get("waiting"), dict):
         result["waiting"] = outcome["waiting"].get("id")
     return result
+
+
+def _keep_outcome(pause_id: str, state: dict, outcome: dict) -> bool:
+    """Save the rest's outcome on the pause before it is delivered, so a failed delivery can be tried again.
+
+    Args:
+        pause_id: The pause this resume claimed.
+        state: Its state (without the outcome).
+        outcome: ``run_agent_headless``'s outcome.
+
+    Returns:
+        False only when the sweep took the pause meanwhile (it ended the run). A failed write counts as held:
+        the outcome is still delivered, just not kept for another try.
+    """
+    from docsgpt.storage.db.serialization import coerce_pg_native
+
+    kept = {**state, "outcome": coerce_pg_native(outcome), "outcome_at": datetime.now(timezone.utc).isoformat()}
+    try:
+        with db_session() as conn:
+            return AgentRunPausesRepository(conn).keep_outcome(pause_id, kept)
+    except Exception:
+        logger.exception("saving the outcome of pause %s failed; it is delivered once, without a retry", pause_id)
+        return True
 
 
 def _status(outcome: dict) -> str:
@@ -373,8 +406,12 @@ def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
         logger.exception("Telling that the paused run of agent %s ended failed", state.get("agent_id"))
 
 
-def _deliver(state: dict, outcome: dict) -> None:
-    """Record the rest where the run's trigger keeps it; never raises."""
+def _deliver(state: dict, outcome: dict) -> bool:
+    """Record the rest where the run's trigger keeps it; never raises.
+
+    Returns:
+        True when it was recorded (or the trigger keeps nothing); False when the write failed.
+    """
     try:
         trigger = state.get("trigger")
         if trigger == "schedule" and state.get("schedule_run_id"):
@@ -383,8 +420,10 @@ def _deliver(state: dict, outcome: dict) -> None:
             finish_resumed_scheduled_run(state["schedule_run_id"], outcome)
         elif trigger == "api" and state.get("conversation_id"):
             _append_to_conversation(state, outcome)
+        return True
     except Exception:
         logger.exception("Delivering the rest of the paused run of agent %s failed", state.get("agent_id"))
+        return False
 
 
 def _append_to_conversation(state: dict, outcome: dict) -> None:
@@ -420,14 +459,20 @@ def _append_to_conversation(state: dict, outcome: dict) -> None:
 def _release(pause_id: str) -> bool:
     """Delete the pause this resume claimed; False only when the sweep took it meanwhile (it ended the run).
 
-    A failed delete counts as held: the run's end is still recorded, and the sweep deletes the row later.
+    A failed delete counts as held: the run's end is still recorded (or was, by the delivery), and the pause
+    is flagged ``done`` so the sweep deletes it later without recording that end again.
     """
     try:
         with db_session() as conn:
             return AgentRunPausesRepository(conn).release(pause_id)
     except Exception:
         logger.exception("deleting pause %s failed (the sweep takes it)", pause_id)
-        return True
+    try:
+        with db_session() as conn:
+            AgentRunPausesRepository(conn).mark_done(pause_id)
+    except Exception:
+        logger.exception("flagging pause %s done failed; the sweep may end its run again", pause_id)
+    return True
 
 
 def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
@@ -445,6 +490,7 @@ def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
         The pauses deleted.
     """
     moment = now or datetime.now(timezone.utc)
+    delivered = _deliver_again(moment)
     with db_session() as conn:
         gone = AgentRunPausesRepository(conn).reap(
             resuming_before=moment - timedelta(seconds=stuck_resume_seconds()),
@@ -452,12 +498,49 @@ def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
         )
     for pause in gone:
         state = pause.get("state") or {}
+        if state.get("done"):
+            # Its run's end was recorded; only its delete had failed.
+            continue
         logger.warning("pause %s (%s) was left behind; its run ends here", pause.get("id"), pause.get("status"))
         if _paused_again(state):
             # The rest ran and stopped at a later call (a newer pause) before the worker died: it still waits.
             continue
         _end(state, RESUME_FAILED)
-    return gone
+    return delivered + gone
+
+
+def _deliver_again(moment: datetime) -> list[dict]:
+    """Deliver the outcomes a resume saved but could not record, then delete their pauses.
+
+    An outcome untouched for :data:`DELIVERY_RETRY_SECONDS` is tried again;
+    one saved more than :data:`DELIVERY_GIVE_UP_SECONDS` ago is dropped with
+    an error logged. The rest never runs again here.
+
+    Args:
+        moment: The sweep's time.
+
+    Returns:
+        The pauses delivered (or dropped) and deleted.
+    """
+    with db_session() as conn:
+        due = AgentRunPausesRepository(conn).undelivered(before=moment - timedelta(seconds=DELIVERY_RETRY_SECONDS))
+    done: list[dict] = []
+    for pause in due:
+        pause_id, state = str(pause["id"]), dict(pause.get("state") or {})
+        outcome = state.pop("outcome", None) or {}
+        saved_at = state.get("outcome_at")
+        try:
+            saved = datetime.fromisoformat(str(saved_at)) if saved_at else moment
+        except ValueError:
+            saved = moment
+        if _deliver(state, outcome):
+            _release(pause_id)
+            done.append(pause)
+        elif moment - saved > timedelta(seconds=DELIVERY_GIVE_UP_SECONDS):
+            logger.error("the rest of pause %s could not be delivered for a day; it is dropped", pause_id)
+            _release(pause_id)
+            done.append(pause)
+    return done
 
 
 def _paused_again(state: dict) -> bool:
@@ -469,7 +552,10 @@ def _paused_again(state: dict) -> bool:
 
     with db_readonly() as conn:
         row = conn.execute(
-            text("SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_run_id' = :run LIMIT 1"),
+            text(
+                "SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_run_id' = :run "
+                "AND (state ->> 'outcome') IS NULL AND (state ->> 'done') IS NULL LIMIT 1"
+            ),
             {"run": str(run_id)},
         ).fetchone()
     return row is not None

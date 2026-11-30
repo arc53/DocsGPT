@@ -420,6 +420,75 @@ class TestTheAnswer:
         assert finish.call_count == 1
         assert finish.call_args.kwargs["error_type"] == "agent_error"
 
+    def test_a_rest_whose_delivery_fails_keeps_its_outcome_and_the_sweep_delivers_it(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        run_id = str(uuid.uuid4())
+        _pause(pg_conn, agent, request_id=run_id)
+        [request] = _open_tool_requests(pg_conn)
+        with patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run", side_effect=RuntimeError("db blip")
+        ):
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"] == [{"resumed": True, "status": "completed"}]
+        [kept] = _pauses(pg_conn)
+        assert kept["status"] == "resuming" and kept["state"]["outcome"]["answer"] == "Sent the digest."
+
+        with routed(pg_conn), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            # Not yet: the resume may still be delivering it.
+            assert tool_resume.reap_pauses(now=datetime.now(timezone.utc)) == []
+            assert finish.call_count == 0
+            gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(minutes=20))
+        assert [str(g["id"]) for g in gone] == [str(kept["id"])]
+        [call] = finish.call_args_list
+        assert call.args[0] == run_id and call.args[1]["answer"] == "Sent the digest."
+        assert call.kwargs == {}
+        assert _pauses(pg_conn) == []
+        # The tool ran once: the sweep delivers, it does not run the rest again.
+        assert len(headless.calls) == 1
+
+    def test_an_outcome_nobody_could_deliver_for_a_day_is_dropped(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        with patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run", side_effect=RuntimeError("db blip")
+        ):
+            _answer(pg_conn, request["id"], OWNER)
+            with routed(pg_conn):
+                assert tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(minutes=20)) == []
+                assert len(_pauses(pg_conn)) == 1
+                gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(days=2))
+        assert len(gone) == 1 and _pauses(pg_conn) == []
+
+    def test_a_delivered_rest_whose_pause_delete_failed_is_not_ended_again_by_the_sweep(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        with patch.object(AgentRunPausesRepository, "release", side_effect=RuntimeError("db blip")), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            _answer(pg_conn, request["id"], OWNER)
+            assert len(_pauses(pg_conn)) == 1
+            with routed(pg_conn):
+                tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(minutes=20))
+                gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2))
+        assert len(gone) == 1 and _pauses(pg_conn) == []
+        # Delivered once, and never ended as failed afterwards.
+        assert [c.kwargs.get("error_type") for c in finish.call_args_list] == [None]
+
+    def test_an_ended_run_whose_pause_delete_failed_is_not_ended_again_by_the_sweep(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        with patch.object(AgentRunPausesRepository, "release", side_effect=RuntimeError("db blip")), patch(
+            "docsgpt.person_requests.tool_resume.payer_stop", return_value="payer_left"
+        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            _answer(pg_conn, request["id"], OWNER)
+            with routed(pg_conn):
+                tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2))
+        assert [c.kwargs.get("error_type") for c in finish.call_args_list] == ["payer_left"]
+        assert _pauses(pg_conn) == []
+
     def test_a_payer_who_left_ends_the_run_and_its_scheduled_row(self, pg_conn, headless):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
         _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
