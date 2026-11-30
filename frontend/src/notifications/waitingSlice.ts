@@ -305,9 +305,10 @@ const memberships = (rows: WorkspaceRow[]): string =>
     .join(',');
 
 /**
- * Leaving a team or a changed role publishes no event: when the workspace
- * list says so, the rows of a team the person left go at once, and the rows
- * and the counts refetch (a role asked may no longer be theirs).
+ * A team left or a changed role shows in the workspace list (reloaded on
+ * `team.membership_changed` when someone else made the change): when it
+ * says so, the rows of a team the person left go at once, and the rows and
+ * the counts refetch (a role asked may no longer be theirs).
  */
 waitingListenerMiddleware.startListening({
   actionCreator: loadWorkspaces.fulfilled,

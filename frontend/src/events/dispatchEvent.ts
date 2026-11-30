@@ -44,6 +44,9 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   // TeamNotificationToast via selectRecentEvents.
   'team.member_added',
   'resource.shared',
+  // Someone else removed the caller from a team or changed their role
+  // (teams/routes.py); workspaceListener reloads the workspace list.
+  'team.membership_changed',
   // GraphRAG extraction progress (worker.py); consumed by graphBuildSlice.
   'graph.extract.progress',
   'graph.extract.completed',

@@ -80,6 +80,7 @@ Event types:
 | `activity.updated` | | A webhook run started or ended. | `kind` (`webhook`), `run_id`, `running` |
 | `workflow.run.step` | | A workflow run you started began a step. | `workflow_run_id`, `workflow_id`, `progress`: `done` (steps finished), `total` (`null` when the workflow branches), `current` (`node_id`, `title`, `type`, `started_at`) |
 | `team.member_added` | team | You were added to a team. | `team_id`, `team_name`, `role`, `added_by` |
+| `team.membership_changed` | team | Someone else removed you from a team or changed your role in it. Not sent when you leave or change your own role. | `team_id`, `role` (your new role; `null` when you were removed), `changed_by` |
 | `resource.shared` | resource | Something was shared with you through a team. | `resource_type`, `resource_id`, `resource_name`, `access_level`, `team_id`, `team_name`, `shared_by` |
 | `backlog.truncated` | | Your `Last-Event-ID` is older than what a replay can return (past `EVENTS_STREAM_MAXLEN` or `EVENTS_REPLAY_MAX_AGE_HOURS`) or is malformed. Clear your cursor and refetch state. | `oldest_retained_id` (empty for a malformed cursor) |
 
