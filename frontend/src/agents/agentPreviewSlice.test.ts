@@ -240,7 +240,7 @@ describe('agent preview resend', () => {
             status: 'open',
             title: 'Approve',
             deadline: null,
-          }),
+          })!,
         },
       }),
     );
