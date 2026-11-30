@@ -1,5 +1,8 @@
 import type { Attachment } from '../../upload/uploadSlice';
 import {
+  addToComposerDraft,
+  attachmentsForDraft,
+  canMoveComposerDraft,
   composerDraftKey,
   DRAFT_TTL_MS,
   loadComposerDraft,
@@ -101,5 +104,70 @@ describe('composerDraft', () => {
     expect(key({ conversationId: 'c1' })).toBe(
       key({ conversationId: 'c1', agentId: 'a1' }),
     );
+  });
+
+  it('moves a draft only from a new chat to the id the server gave it', () => {
+    const key = (sub: string | null, conversationId: string | null) =>
+      composerDraftKey({
+        token: sub ? tokenFor(sub) : null,
+        conversationId,
+      });
+
+    expect(canMoveComposerDraft(key('ana', null), key('ana', 'c1'))).toBe(true);
+    // Another reader, or a switch between two chats, opens that draft.
+    expect(canMoveComposerDraft(key('ana', null), key('ben', 'c1'))).toBe(
+      false,
+    );
+    expect(canMoveComposerDraft(key('ana', null), key(null, 'c1'))).toBe(false);
+    expect(canMoveComposerDraft(key('ana', 'c0'), key('ana', 'c1'))).toBe(
+      false,
+    );
+    expect(canMoveComposerDraft(key('ana', 'c1'), key('ana', null))).toBe(
+      false,
+    );
+    // A chat that already has a draft is not one the server just created.
+    saveComposerDraft(key('ana', 'c1'), 'kept', []);
+    expect(canMoveComposerDraft(key('ana', null), key('ana', 'c1'))).toBe(
+      false,
+    );
+    // A reader id may hold a colon, as some identity providers' ids do.
+    expect(
+      canMoveComposerDraft(key('oidc:ana', null), key('oidc:ana', 'c2')),
+    ).toBe(true);
+  });
+
+  it('keeps each chat to its own files', () => {
+    const files = [
+      att({ id: 'mine', draftKey: 'k' }),
+      att({ id: 'theirs', draftKey: 'other' }),
+      att({ id: 'unowned' }),
+    ];
+
+    expect(attachmentsForDraft(files, 'k').map((a) => a.id)).toEqual([
+      'mine',
+      'unowned',
+    ]);
+    saveComposerDraft('k', 'text', files, 1000);
+    expect(loadComposerDraft('k', 1000)?.attachments.map((a) => a.id)).toEqual([
+      'mine',
+      'unowned',
+    ]);
+  });
+
+  it('adds a finished file to its chat draft, keeping the text', () => {
+    saveComposerDraft('k', 'Half written', [att({ id: 'old' })], 1000);
+
+    addToComposerDraft('k', att({ id: 'new', draftKey: 'k' }), 2000);
+    addToComposerDraft('k', att({ id: 'new', draftKey: 'k' }), 2000);
+    addToComposerDraft('empty', att({ id: 'solo', draftKey: 'empty' }), 2000);
+
+    expect(loadComposerDraft('k', 2000)?.text).toBe('Half written');
+    expect(loadComposerDraft('k', 2000)?.attachments.map((a) => a.id)).toEqual([
+      'old',
+      'new',
+    ]);
+    expect(
+      loadComposerDraft('empty', 2000)?.attachments.map((a) => a.id),
+    ).toEqual(['solo']);
   });
 });

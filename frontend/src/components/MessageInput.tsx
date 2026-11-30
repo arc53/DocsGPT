@@ -29,9 +29,13 @@ import {
   toSendableAttachments,
   updateAttachment,
   reorderAttachments,
+  type Attachment,
 } from '../upload/uploadSlice';
 import { useAddToKnowledge } from '../upload/useAddToKnowledge';
 import {
+  addToComposerDraft,
+  attachmentsForDraft,
+  canMoveComposerDraft,
   loadComposerDraft,
   pruneComposerDrafts,
   removeComposerDraft,
@@ -389,6 +393,14 @@ type MessageInputProps = {
   draftKey?: string;
 };
 
+/** The draft's files, marked as belonging to the chat of ``draftKey``. */
+function withDraftKey(
+  attachments: Attachment[],
+  draftKey: string,
+): Attachment[] {
+  return attachments.map((attachment) => ({ ...attachment, draftKey }));
+}
+
 export default function MessageInput({
   onSubmit,
   loading,
@@ -431,7 +443,14 @@ export default function MessageInput({
   const selectedFolders = useSelector(selectSelectedFolders);
   const sourceDocs = useSelector(selectSourceDocs);
   const token = useSelector(selectToken);
-  const attachments = useSelector(selectAttachments);
+  const allAttachments = useSelector(selectAttachments);
+  // A file another chat is still uploading stays in the store, out of this
+  // chat's composer.
+  const attachments = useMemo(
+    () =>
+      draftKey ? attachmentsForDraft(allAttachments, draftKey) : allAttachments,
+    [allAttachments, draftKey],
+  );
   const selectedModel = useSelector(selectSelectedModel);
   const sttAvailable = useSelector(selectSttAvailable);
   const unreadableAttachmentIds = useMemo(
@@ -472,24 +491,66 @@ export default function MessageInput({
   // saved, so that chat's files are never stored under this one.
   const [draftRestored, setDraftRestored] = useState(!draftKey);
   const savedDraftKeyRef = useRef(draftKey);
+  // The new-chat key whose draft just moved to the server-assigned id: its
+  // files still carry it until they are given the new key.
+  const movedDraftKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!draftKey || draftRestored) return;
     pruneComposerDrafts();
     dispatch(
-      restoreDraftAttachments(loadComposerDraft(draftKey)?.attachments ?? []),
+      restoreDraftAttachments(
+        withDraftKey(loadComposerDraft(draftKey)?.attachments ?? [], draftKey),
+      ),
     );
     setDraftRestored(true);
   }, [draftKey, draftRestored, dispatch]);
   useEffect(() => {
     if (!draftKey || !draftRestored) return;
-    // A new chat keeps its composer when the server assigns its id, so the
-    // draft moves to the chat's own key.
     const previousKey = savedDraftKeyRef.current;
-    if (previousKey && previousKey !== draftKey)
-      removeComposerDraft(previousKey);
     savedDraftKeyRef.current = draftKey;
+    if (previousKey && previousKey !== draftKey) {
+      if (!canMoveComposerDraft(previousKey, draftKey)) {
+        // Another chat or another reader in the same composer: it shows
+        // that key's draft, and the last one stays where it was saved.
+        movedDraftKeyRef.current = undefined;
+        const draft = loadComposerDraft(draftKey);
+        setValue(draft?.text ?? '');
+        dispatch(
+          restoreDraftAttachments(
+            withDraftKey(draft?.attachments ?? [], draftKey),
+          ),
+        );
+        return;
+      }
+      // A new chat keeps its composer when the server assigns its id, so
+      // the draft and its files move to the chat's own key.
+      movedDraftKeyRef.current = previousKey;
+      removeComposerDraft(previousKey);
+      allAttachments
+        .filter((a) => a.draftKey === previousKey)
+        .forEach((a) =>
+          dispatch(updateAttachment({ id: a.id, updates: { draftKey } })),
+        );
+    }
     saveComposerDraft(draftKey, value, attachments);
-  }, [draftKey, draftRestored, value, attachments]);
+  }, [draftKey, draftRestored, value, attachments, allAttachments, dispatch]);
+  useEffect(() => {
+    if (!draftKey) return;
+    // A file attached in another chat that finishes uploading while this
+    // one is open goes to that chat's draft.
+    allAttachments
+      .filter(
+        (a) =>
+          a.draftKey &&
+          a.draftKey !== draftKey &&
+          a.draftKey !== movedDraftKeyRef.current &&
+          a.status === 'completed',
+      )
+      .forEach((a) => {
+        addToComposerDraft(a.draftKey!, a);
+        dispatch(removeAttachment(a.id));
+      });
+  }, [allAttachments, draftKey, dispatch]);
   const store = useStore<RootState>();
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -781,17 +842,20 @@ export default function MessageInput({
   // queue, aborts its request) when its chip goes.
   const uploadStoppersRef = useRef(new Map<string, () => void>());
   useEffect(() => {
-    const present = new Set(attachments.map((attachment) => attachment.id));
+    const present = new Set(allAttachments.map((attachment) => attachment.id));
     for (const [id, stop] of uploadStoppersRef.current) {
       if (present.has(id)) continue;
       uploadStoppersRef.current.delete(id);
       stop();
     }
-  }, [attachments]);
+  }, [allAttachments]);
 
   const uploadFiles = useCallback(
     async (incomingFiles: File[]) => {
       if (!incomingFiles || incomingFiles.length === 0) return;
+      // The chat the files are attached to keeps them, even if the user
+      // switches chats before they finish uploading.
+      const owner = draftKey ? { draftKey } : {};
 
       // The size limit applies the same way to picked, dropped and pasted
       // files, and a refused file shows as a failed chip that says why.
@@ -804,6 +868,7 @@ export default function MessageInput({
             progress: 0,
             status: 'failed' as const,
             taskId: '',
+            ...owner,
             errorMessage: t('conversation.attachments.tooLarge', {
               size: Math.round(ATTACHMENT_MAX_BYTES / (1024 * 1024)),
             }),
@@ -827,6 +892,7 @@ export default function MessageInput({
             progress: 0,
             status: 'failed' as const,
             taskId: '',
+            ...owner,
             errorMessage: t('conversation.attachments.unsupportedType', {
               extension: getFileExtension(file.name) || '?',
             }),
@@ -851,6 +917,7 @@ export default function MessageInput({
             progress: 0,
             status: 'uploading' as const,
             taskId: '',
+            ...owner,
           }),
         );
 
@@ -906,7 +973,7 @@ export default function MessageInput({
         });
       });
     },
-    [dispatch, getUploadQueue, store, t, token, trackAttachment],
+    [dispatch, draftKey, getUploadQueue, store, t, token, trackAttachment],
   );
 
   const handleFileAttachment = (e: React.ChangeEvent<HTMLInputElement>) => {

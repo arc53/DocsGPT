@@ -7,6 +7,7 @@ import { readerIdFromToken } from '../../utils/personLabel';
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DRAFT_STORAGE_PREFIX = 'docsgpt.composerDraft:';
+const NEW_CHAT_PREFIX = 'new:';
 
 export interface ComposerDraft {
   text: string;
@@ -34,9 +35,59 @@ export function composerDraftKey({
   conversationId: string | null;
   agentId?: string;
 }): string {
-  const user = readerIdFromToken(token) ?? '';
-  const chat = conversationId ?? `new:${agentId ?? ''}`;
+  // Encoded, so the user part never holds the ``:`` that ends it.
+  const user = encodeURIComponent(readerIdFromToken(token) ?? '');
+  const chat = conversationId ?? `${NEW_CHAT_PREFIX}${agentId ?? ''}`;
   return `${DRAFT_STORAGE_PREFIX}${user}:${chat}`;
+}
+
+function parseComposerDraftKey(
+  key: string,
+): { user: string; chat: string } | null {
+  if (!key.startsWith(DRAFT_STORAGE_PREFIX)) return null;
+  const rest = key.slice(DRAFT_STORAGE_PREFIX.length);
+  const end = rest.indexOf(':');
+  if (end === -1) return null;
+  return { user: rest.slice(0, end), chat: rest.slice(end + 1) };
+}
+
+/**
+ * Whether a composer that stays mounted while its key changes from ``from``
+ * to ``to`` is a new chat getting its id from the server, so its draft
+ * moves along. Any other change (another chat, another reader) opens that
+ * key's own draft instead.
+ *
+ * Args:
+ *   from: The key the composer was saving under.
+ *   to: The composer's new key.
+ */
+export function canMoveComposerDraft(from: string, to: string): boolean {
+  const before = parseComposerDraftKey(from);
+  const after = parseComposerDraftKey(to);
+  return (
+    before !== null &&
+    after !== null &&
+    before.user === after.user &&
+    before.chat.startsWith(NEW_CHAT_PREFIX) &&
+    !after.chat.startsWith(NEW_CHAT_PREFIX) &&
+    // A chat the server just created has no draft yet.
+    loadComposerDraft(to) === null
+  );
+}
+
+/**
+ * The attachments that belong to the chat of ``key``: those attached there,
+ * and those attached where no chat keeps drafts.
+ *
+ * Args:
+ *   attachments: The composer's attachments, of every chat.
+ *   key: A key from ``composerDraftKey``.
+ */
+export function attachmentsForDraft(
+  attachments: Attachment[],
+  key: string,
+): Attachment[] {
+  return attachments.filter((a) => !a.draftKey || a.draftKey === key);
 }
 
 /** The attachments worth keeping: uploaded and known to the server. */
@@ -103,7 +154,7 @@ export function saveComposerDraft(
   now: number = Date.now(),
 ): void {
   try {
-    const kept = keptAttachments(attachments);
+    const kept = keptAttachments(attachmentsForDraft(attachments, key));
     if (!text.trim() && kept.length === 0) {
       localStorage.removeItem(key);
       return;
@@ -113,6 +164,27 @@ export function saveComposerDraft(
   } catch {
     // Storage full or blocked: the draft lasts until the page goes.
   }
+}
+
+/**
+ * Add a file that finished uploading to the draft of the chat it was
+ * attached to, while another chat is open.
+ *
+ * Args:
+ *   key: The key of the chat the file was attached to.
+ *   attachment: The uploaded file.
+ *   now: The current time in milliseconds.
+ */
+export function addToComposerDraft(
+  key: string,
+  attachment: Attachment,
+  now: number = Date.now(),
+): void {
+  const draft = loadComposerDraft(key, now);
+  const others = (draft?.attachments ?? []).filter(
+    (a) => a.id !== attachment.id,
+  );
+  saveComposerDraft(key, draft?.text ?? '', [...others, attachment], now);
 }
 
 /** Remove a draft, e.g. when a new chat's draft moves to its assigned id. */

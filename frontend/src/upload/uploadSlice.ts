@@ -57,6 +57,12 @@ export interface Attachment {
   /** Why a ``failed`` attachment failed, when known (server or client gate). */
   errorMessage?: string;
   /**
+   * The draft key of the chat the file was attached to, when the composer
+   * keeps drafts: a file still uploading stays with its own chat after a
+   * switch, and is neither shown in nor sent with another chat.
+   */
+  draftKey?: string;
+  /**
    * How many ``attachment.queued`` / ``attachment.progress`` events the row
    * has taken, live or replayed. The composer's processing watchdog reads a
    * change as a sign of life, so it fails only a file that went silent.
