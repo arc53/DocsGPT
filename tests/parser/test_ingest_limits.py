@@ -221,9 +221,26 @@ class TestTokenBudget:
 
     def test_nothing_is_admitted_once_it_is_reached(self):
         budget = ingest_limits.TokenBudget(100)
-        assert not budget.admit(150)
-        # A smaller file after the one that did not fit is not let in: what is indexed is a prefix.
+        assert budget.admit(60)
+        # It would fit an empty budget, not what is left: the budget is reached.
+        assert not budget.admit(50) and budget.reached
+        # A smaller file after the one that did not fit is not let in.
         assert not budget.admit(10)
+        assert budget.used == 60
+
+    def test_a_file_over_the_whole_limit_is_left_out_without_ending_the_read(self):
+        budget = ingest_limits.TokenBudget(100)
+        # No budget could hold it: one such file must not keep the others out.
+        assert not budget.admit(150) and not budget.reached
+        assert budget.admit(60) and budget.admit(40)
+        assert not budget.admit(101) and not budget.reached
+        assert budget.used == 100
+
+    def test_the_whole_limit_can_be_more_than_the_room(self):
+        # A sync has 40 tokens of room under a limit of 100.
+        budget = ingest_limits.TokenBudget(40, ceiling=100)
+        assert not budget.admit(150) and not budget.reached
+        assert not budget.admit(60) and budget.reached
         assert budget.used == 0
 
     def test_no_limit_admits_everything(self):
@@ -247,6 +264,37 @@ class TestBudgetOrder:
     def test_smallest_first_when_they_are_not(self):
         ordered = ingest_limits.budget_order(self.ENTRIES, 1000)
         assert [entry.path for entry in ordered] == ["Native doc", "notes.txt", "report.txt", "scan.pdf"]
+
+
+@pytest.mark.unit
+class TestTooBigByEstimate:
+    """A file whose listed size alone is clearly over the limit is left out unread."""
+
+    LIMIT = 1000
+
+    def _bytes_for(self, tokens: int) -> int:
+        return tokens * ingest_limits.BYTES_PER_TOKEN["text"]
+
+    def test_a_file_clearly_over_the_limit_is_named_with_its_estimate(self, monkeypatch):
+        monkeypatch.setattr(settings, "INGEST_PREFLIGHT_MARGIN", 1.5)
+        entries = [_entry("small.txt", self._bytes_for(100)), _entry("huge.txt", self._bytes_for(9000))]
+        assert ingest_limits.too_big_by_estimate(entries, self.LIMIT) == {"huge.txt": 9000}
+
+    def test_the_margin_is_the_boundary(self, monkeypatch):
+        # An estimate overcounts some text files: only one over the limit by the margin is skipped unread.
+        monkeypatch.setattr(settings, "INGEST_PREFLIGHT_MARGIN", 1.5)
+        at, over = _entry("at.txt", self._bytes_for(1500)), _entry("over.txt", self._bytes_for(1501))
+        assert _tokens("at.txt", at.size) == 1500 and _tokens("over.txt", over.size) == 1501
+        assert ingest_limits.too_big_by_estimate([at, over], self.LIMIT) == {"over.txt": 1501}
+        monkeypatch.setattr(settings, "INGEST_PREFLIGHT_MARGIN", 3.0)
+        assert ingest_limits.too_big_by_estimate([at, over], self.LIMIT) == {}
+
+    def test_a_file_of_unknown_size_is_never_skipped_on_a_guess(self):
+        entry = _entry("Native doc", None, "application/vnd.google-apps.document")
+        assert ingest_limits.too_big_by_estimate([entry], 10) == {}
+
+    def test_no_limit_skips_nothing(self):
+        assert ingest_limits.too_big_by_estimate([_entry("huge.txt", 10**9)], 0) == {}
 
 
 @pytest.mark.unit

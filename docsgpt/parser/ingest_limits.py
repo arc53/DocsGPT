@@ -160,16 +160,24 @@ class IngestTooLarge(Exception):
 class TokenBudget:
     """How many more tokens a source may take in while its files are read one by one.
 
+    Two kinds of file are turned away. One that would fit an empty source
+    but not what is left of this one reaches the budget: reading stops there,
+    and nothing after it is opened. One that is over the source's whole limit
+    on its own could never be held, whatever else is indexed: it is left out
+    and reading goes on, so a single huge file does not keep the others out.
+
     Attributes:
         limit: The most tokens to admit; ``0`` admits everything.
+        ceiling: The source's whole token limit, which is ``limit`` unless a
+            sync has less room than that (part of the limit is already used).
         used: Tokens admitted so far.
-        reached: Whether a file was turned away. From then on nothing is
-            admitted: reading stops at the first file that does not fit, so
-            what is indexed is a prefix of the files in the order they were read.
+        reached: Whether a file that the whole limit could hold was turned
+            away for want of room. From then on nothing is admitted.
     """
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, ceiling: Optional[int] = None) -> None:
         self.limit = max(0, int(limit or 0))
+        self.ceiling = max(self.limit, int(ceiling or 0))
         self.used = 0
         self.reached = False
 
@@ -185,10 +193,18 @@ class TokenBudget:
             tokens: The tokens the file's text came to.
 
         Returns:
-            False when they do not fit (or an earlier file did not): the budget is then reached.
+            False when they do not fit. The budget is then reached, unless
+            the file is over the whole limit on its own (see the class).
         """
         tokens = max(0, int(tokens or 0))
-        if self.limit > 0 and (self.reached or self.used + tokens > self.limit):
+        if self.limit <= 0:
+            self.used += tokens
+            return True
+        if self.reached:
+            return False
+        if tokens > self.ceiling:
+            return False
+        if self.used + tokens > self.limit:
             self.reached = True
             return False
         self.used += tokens
@@ -216,22 +232,52 @@ def budget_order(entries: Iterable["FileEntry"], room: Optional[int]) -> list:
     return sorted(entries, key=lambda entry: -1 if entry.size is None else entry.size)
 
 
+def too_big_by_estimate(entries: Iterable["FileEntry"], limit: int) -> Dict[str, int]:
+    """The listed files whose size alone says they are clearly over the token cap.
+
+    Such a file is left out without being downloaded, parsed or OCR'd. As for
+    a whole selection (:func:`check_listing`), "clearly" is
+    ``INGEST_PREFLIGHT_MARGIN`` times the cap: an estimate overcounts some
+    files, and one near the cap is read and counted exactly instead. A file
+    whose size the listing does not give is never left out on a guess.
+
+    Args:
+        entries: The listed files about to be read.
+        limit: The owner's token cap; ``0`` is none.
+
+    Returns:
+        ``{file id: estimated tokens}``.
+    """
+    if limit <= 0:
+        return {}
+    threshold = limit * float(settings.INGEST_PREFLIGHT_MARGIN)
+    out: Dict[str, int] = {}
+    for entry in entries:
+        if entry.size is None:
+            continue
+        tokens = estimate_file_tokens(entry.size, entry.mime_type, entry.path)
+        if tokens > threshold:
+            out[entry.id] = tokens
+    return out
+
+
 def nothing_fits(limit: int, files: int, path: Optional[str] = None) -> "IngestTooLarge":
     """The error for a selection of which nothing could be indexed under the token cap.
 
-    Reading stops at the first file that does not fit, and here that was the
-    first file read: it alone is over the cap.
+    A file that is over the cap on its own is left out and the rest are still
+    read, so this is the case where every file was: there is nothing to index.
 
     Args:
         limit: The token cap.
         files: Files in the selection.
-        path: The file that is over the cap on its own, when it is known.
+        path: The first of the files that are over the cap on their own, when it is known.
     """
-    which = f'"{path}"' if path else "The first file read"
+    first = f' The first is "{path}".' if path else ""
     return IngestTooLarge(
         NOTHING_FITS, files, limit,
-        f"None of this selection's {files:,} files could be indexed: {which} alone has more than "
-        f"{compact_count(limit)} tokens of text, the most one source can hold. Split that file or leave it out.",
+        f"None of this selection's {files:,} files could be indexed: each has more than "
+        f"{compact_count(limit)} tokens of text on its own, the most one source can hold.{first} "
+        "Split the files or pick others.",
         file=path or None,
     )
 

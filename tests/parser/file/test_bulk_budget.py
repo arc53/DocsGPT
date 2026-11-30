@@ -65,14 +65,30 @@ class TestReaderBudget:
         assert reader.failed_files == []
 
     def test_a_smaller_file_after_the_one_that_did_not_fit_stays_out(self, tmp_path):
-        folder = _folder(tmp_path, {"a.md": 40, "b.md": 400, "c.md": 2})
+        folder = _folder(tmp_path, {"a.md": 40, "b.md": 30, "c.md": 2})
         parser = _Parser()
         reader = _reader(folder, parser)
 
+        # ``b`` would fit an empty budget, not what ``a`` left: reading stops there.
         reader.load_data(budget=TokenBudget(count_tokens_windowed(_text(40)) + 10))
 
         assert parser.opened == ["a.md", "b.md"]
         assert [path.name for path in reader.over_budget] == ["b.md", "c.md"]
+
+    def test_a_file_over_the_whole_budget_does_not_keep_the_others_out(self, tmp_path):
+        folder = _folder(tmp_path, {"a.md": 400, "b.md": 40, "c.md": 2})
+        parser = _Parser()
+        reader = _reader(folder, parser)
+        budget = TokenBudget(count_tokens_windowed(_text(40)) + 10)
+
+        docs = reader.load_data(budget=budget)
+
+        # ``a`` alone is more than the budget could ever hold: it is left out and reading goes on.
+        assert parser.opened == ["a.md", "b.md", "c.md"]
+        assert [doc.extra_info["source"] for doc in docs] == ["b.md", "c.md"]
+        assert [path.name for path in reader.over_budget] == ["a.md"]
+        assert reader.over_budget_tokens == {str((folder / "a.md").resolve()): count_tokens_windowed(_text(400))}
+        assert not budget.reached
 
     def test_everything_that_fits_is_read_as_without_a_budget(self, tmp_path):
         folder = _folder(tmp_path, {"a.md": 40, "b.md": 40})
@@ -84,9 +100,13 @@ class TestReaderBudget:
 
     def test_no_file_fitting_is_not_a_parse_failure(self, tmp_path):
         folder = _folder(tmp_path, {"a.md": 400, "b.md": 400})
-        reader = _reader(folder, _Parser())
+        parser = _Parser()
+        reader = _reader(folder, parser)
         assert reader.load_data(budget=TokenBudget(5)) == []
+        # Each is too big on its own, so each was read to learn it.
+        assert parser.opened == ["a.md", "b.md"]
         assert [path.name for path in reader.over_budget] == ["a.md", "b.md"]
+        assert len(reader.over_budget_tokens) == 2
 
     def test_a_file_that_fails_takes_nothing_from_the_budget(self, tmp_path):
         folder = _folder(tmp_path, {"a.md": 40, "b.md": 40, "c.md": 40})

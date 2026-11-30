@@ -704,9 +704,70 @@ class TestConnectorTokenBudget:
         first = os.path.join("Docs", "doc0.md")
         assert first in str(caught.value)
         assert harness.events[-1][1]["reason"] == "nothing_fits" and harness.events[-1][1]["file"] == first
-        # The file in the way was read, the others never opened.
-        assert harness.parser.parsed == ["doc0.md"]
+        # Each file is over the limit on its own, and each was read to learn it.
+        assert harness.parser.parsed == [f"doc{i}.md" for i in range(5)]
         assert harness.store.embedded == [] and _indexed_paths(harness) == before
+
+    def test_one_file_over_the_whole_limit_does_not_keep_the_others_out(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        limit = each * 2 + each // 2
+        _limit(monkeypatch, limit)
+        # The first file read is far more than the source could ever hold.
+        harness.loader.files["id0"]["text"] = "# Doc 0\n\nbody 0 " * 400
+
+        result = harness.sync()
+
+        assert result["status"] == "partial"
+        assert result["ingest_limit"]["indexed_files"] == 2 and result["ingest_limit"]["skipped_files"] == 3
+        assert _indexed_paths(harness) == [os.path.join("Docs", f"doc{i}.md") for i in (1, 2)]
+        # Reading went on past it, and stopped at the first file that only lacked room.
+        assert harness.parser.parsed == ["doc0.md", "doc1.md", "doc2.md", "doc3.md"]
+        skipped = _skipped(harness)
+        assert set(skipped) == {"id0", "id3", "id4"}
+        assert skipped["id0"]["tokens"] > limit and skipped["id3"]["tokens"] <= limit
+        assert "tokens" not in skipped["id4"]
+
+    def test_a_file_over_the_whole_limit_is_not_read_again(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        _limit(monkeypatch, each * 2 + each // 2)
+        harness.loader.files["id0"]["text"] = "# Doc 0\n\nbody 0 " * 400
+        harness.sync()
+        _rebuilt(harness)
+        harness.reset()
+
+        for _ in range(2):
+            assert harness.sync()["status"] == "unchanged"
+
+        assert harness.loader.single_downloads == [] and harness.loader.full_downloads == 0
+        assert harness.parser.parsed == []
+        # Not even when files are removed: the whole limit could not hold it.
+        del harness.loader.files["id1"]
+        del harness.loader.files["id2"]
+        harness.sync()
+        assert "id0" not in [fid for batch in harness.loader.single_downloads for fid in batch]
+        assert "doc0.md" not in harness.parser.parsed and "id0" in _skipped(harness)
+
+    def test_a_rebuild_leaves_a_file_clearly_too_big_by_its_listed_size_unread(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        limit = each * 10
+        _limit(monkeypatch, limit)
+        _sized(harness, 4)
+        # Listed at twice the limit (a token per four bytes), where the margin is one and a half times.
+        harness.loader.files["id0"]["size"] = limit * 2 * 4
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["ingest_limit"]["indexed_files"] == 4
+        assert harness.loader.full_downloads == 0
+        assert "id0" not in [fid for batch in harness.loader.single_downloads for fid in batch]
+        assert "doc0.md" not in harness.parser.parsed
+        record = _skipped(harness)["id0"]
+        assert record["estimate"] == limit * 2 and "tokens" not in record and record["limit"] == limit
 
     def test_everything_fitting_leaves_no_mark(self, harness):
         result = harness.sync()
@@ -792,6 +853,66 @@ class TestIncrementalSyncOverTheBudget:
         assert len(harness.parser.parsed) == 2
         unread = [record for record in _skipped(harness).values() if "tokens" not in record]
         assert len(_skipped(harness)) == 3 and len(unread) == 2
+
+    def test_a_new_file_over_the_whole_limit_does_not_keep_later_ones_out(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        limit = each * 7
+        _limit(monkeypatch, limit)
+        new = self._grow(harness, 2)
+        harness.loader.files[new[0]]["text"] = "# Huge\n\nbody " * 2000
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["files_added"] == 1 and result["files_failed"] == 0
+        assert new[1] in harness.row()["remote_files"]["files"]
+        skipped = _skipped(harness)
+        assert set(skipped) == {new[0]} and skipped[new[0]]["tokens"] > limit
+        harness.reset()
+        for _ in range(2):
+            assert harness.sync()["status"] == "unchanged"
+        assert harness.loader.single_downloads == [] and harness.parser.parsed == []
+
+    def test_a_changed_file_now_over_the_whole_limit_keeps_its_old_version(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        limit = each * 7
+        _limit(monkeypatch, limit)
+        old_path = os.path.join("Docs", "doc2.md")
+        before = harness.store.by_source()[old_path]
+        harness.loader.files["id2"].update(version="v2", text="# Doc 2\n\nbody " * 2000)
+        new = self._grow(harness, 1)
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["files_changed"] == 0 and result["files_added"] == 1
+        assert harness.store.by_source()[old_path] == before
+        assert _skipped(harness)["id2"]["tokens"] > limit and new[0] in harness.row()["remote_files"]["files"]
+
+    def test_a_new_file_clearly_too_big_by_its_listed_size_is_not_downloaded(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        limit = each * 10
+        _limit(monkeypatch, limit)
+        monkeypatch.setattr(worker.settings, "INGEST_PREFLIGHT_MARGIN", 1.5)
+        at, over, small = self._grow(harness, 3)
+        # A token per four bytes: one file is listed at exactly the margin, one just past it.
+        harness.loader.files[at]["size"] = limit * 6
+        harness.loader.files[over]["size"] = limit * 6 + 4
+        harness.loader.files[small]["size"] = 4
+
+        result = harness.sync()
+
+        fetched = [fid for batch in harness.loader.single_downloads for fid in batch]
+        # At the margin the file is read and counted (its listing overstated it); past it, it is left unread.
+        assert over not in fetched and at in fetched and small in fetched
+        assert result["status"] == "partial" and result["files_added"] == 2 and result["files_failed"] == 0
+        record = _skipped(harness)[over]
+        assert record["estimate"] == limit * 3 // 2 + 1 and "tokens" not in record
+
+        # Room growing does not make it due: only a new version or a higher limit would.
+        del harness.loader.files["id0"]
+        harness.reset()
+        harness.sync()
+        assert over not in [fid for batch in harness.loader.single_downloads for fid in batch]
+        assert over in _skipped(harness)
 
     def test_removals_apply_even_when_nothing_new_fits(self, harness, monkeypatch):
         each = _file_tokens(harness)

@@ -2615,7 +2615,7 @@
         "expandDetails": "Upload-Details erweitern",
         "failed": "Upload fehlgeschlagen",
         "ingestionFailed": "Aufnahme fehlgeschlagen.",
-        "nothingFits": "Keine dieser Dateien konnte indexiert werden: „{{file}}“ allein hat mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile diese Datei auf oder lass sie weg.",
+        "nothingFits": "Keine dieser Dateien konnte indexiert werden: Jede hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Die erste ist „{{file}}“. Teile die Dateien auf oder wähle andere.",
         "parsing": "Dateien werden verarbeitet...",
         "partialDownload_one": "{{count}} Element konnte nicht gelesen werden und wurde ausgelassen. Synchronisiere die Quelle, um es erneut zu versuchen.",
         "partialDownload_other": "{{count}} Elemente konnten nicht gelesen werden und wurden ausgelassen. Synchronisiere die Quelle, um es erneut zu versuchen.",

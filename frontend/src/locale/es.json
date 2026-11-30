@@ -2710,7 +2710,7 @@
         "expandDetails": "Expandir detalles de subida",
         "failed": "Error al subir",
         "ingestionFailed": "La ingesta falló.",
-        "nothingFits": "No se pudo indexar ninguno de estos archivos: «{{file}}» por sí solo tiene más de {{limit}} tokens de texto, el máximo que admite una fuente. Divide ese archivo o déjalo fuera.",
+        "nothingFits": "No se pudo indexar ninguno de estos archivos: cada uno tiene por sí solo más de {{limit}} tokens de texto, el máximo que admite una fuente. El primero es «{{file}}». Divide los archivos o elige otros.",
         "parsing": "Analizando archivos...",
         "partialDownload_many": "No se pudieron leer {{count}} elementos, así que se omitieron. Sincroniza la fuente para volver a intentarlo.",
         "partialDownload_one": "No se pudo leer {{count}} elemento, así que se omitió. Sincroniza la fuente para volver a intentarlo.",

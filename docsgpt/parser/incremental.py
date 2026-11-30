@@ -327,6 +327,10 @@ class SkippedFile:
         room: For ``over_limit``, the tokens that were free under the limit
             when it was last left out. A file that was never read has no
             size to compare with the room, so it waits for more room than this.
+        estimate: For ``over_limit``, the tokens its listed size estimated to
+            when that alone was clearly over the limit and it was left out
+            unread. More room does not make such a file due: only a new
+            version or a higher limit does.
     """
 
     id: str
@@ -336,10 +340,11 @@ class SkippedFile:
     limit: Optional[int] = None
     tokens: Optional[int] = None
     room: Optional[int] = None
+    estimate: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"id": self.id, "path": self.path, "version": self.version, "reason": self.reason}
-        for key in ("limit", "tokens", "room"):
+        for key in ("limit", "tokens", "room", "estimate"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         return out
@@ -364,6 +369,7 @@ class SkippedFile:
             limit=number("limit"),
             tokens=number("tokens"),
             room=number("room"),
+            estimate=number("estimate"),
         )
 
 
@@ -579,10 +585,17 @@ def _over_limit_due(
     the limit less what the files that stay indexed hold (so removing files
     lets skipped ones in). A file that was read before it was left out is
     compared by the tokens it came to (less its indexed version's, for a
-    changed file). One that was never read has only a listed size, which says
+    changed file), so one that is over the whole limit on its own is never
+    due for room. One that was never read has only a listed size, which says
     too little to read it on: it is due once there is more room than when it
-    was last left out, and never again for the same room. Room is given out
-    in listing order.
+    was last left out, and never again for the same room; and one left out
+    because its listed size alone was clearly over the limit is not due for
+    room at all. Room is given out in listing order.
+
+    A connector that lists no versions cannot say a file is the same one, so
+    its skipped files are always due, as its indexed files are always read
+    again: a partial source on such a connector reads up to the limit on
+    every sync.
 
     Args:
         manifest: ``{id: record}`` of the indexed files.
@@ -614,6 +627,8 @@ def _over_limit_due(
             due.add(entry.id)
         elif token_limit <= 0 or (skip.limit is not None and token_limit > skip.limit):
             due.add(entry.id)
+        elif skip.tokens is None and skip.estimate is not None:
+            continue
         elif skip.tokens is not None:
             need = skip.tokens - int((manifest.get(entry.id) or {}).get("tokens") or 0)
             if need <= room:

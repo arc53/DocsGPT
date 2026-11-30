@@ -515,11 +515,13 @@ class SimpleDirectoryReader(BaseReader):
                 progress reporting can never fail ingestion.
             budget: A token budget (``ingest_limits.TokenBudget``) the files
                 are read against, in ``input_files`` order. A file is parsed,
-                then admitted when its text fits; the first that does not
-                reaches the budget, and from then on no file is opened, so no
-                parser or OCR runs for the rest. The files left out are in
-                ``over_budget``, with the tokens of the one that was parsed
-                in ``over_budget_tokens``; they are not failures.
+                then admitted when its text fits. The first that only lacks
+                room reaches the budget, and from then on no file is opened,
+                so no parser or OCR runs for the rest; one over the whole
+                limit on its own is left out and reading goes on. The files
+                left out are in ``over_budget``, with the tokens of those
+                that were parsed in ``over_budget_tokens``; they are not
+                failures.
             before_file: Called with each file just before it is opened, so a
                 caller can fetch files as they are needed rather than all up
                 front. Returning False passes the file over (it could not be

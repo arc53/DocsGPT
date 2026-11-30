@@ -54,6 +54,7 @@ from docsgpt.parser.ingest_limits import (
     failure_fields,
     nothing_fits,
     token_limit_for,
+    too_big_by_estimate,
 )
 from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.file.image_parser import (
@@ -6162,6 +6163,7 @@ def _read_within_budget(
 def _over_limit_skips(
     over_limit: Dict[str, Optional[int]], entries: Dict[str, FileEntry], limit: int, indexed_tokens: int,
     held: Optional[Dict[str, "incremental.SkippedFile"]] = None,
+    estimates: Optional[Dict[str, int]] = None,
 ) -> Dict[str, "incremental.SkippedFile"]:
     """The manifest's skip records for the files left out as over the token limit.
 
@@ -6175,6 +6177,8 @@ def _over_limit_skips(
         limit: The token limit they did not fit under.
         indexed_tokens: Tokens the index holds after this sync.
         held: The skip records earlier syncs left, which this one kept.
+        estimates: ``{file id: estimated tokens}`` for the files left out
+            unread because their listed size alone is clearly over the limit.
 
     Returns:
         ``{id: SkippedFile}``: the kept records, then this read's.
@@ -6191,6 +6195,7 @@ def _over_limit_skips(
             out[file_id] = incremental.SkippedFile(
                 id=file_id, path=entries[file_id].path, version=entries[file_id].version,
                 reason=incremental.OVER_LIMIT, limit=limit, tokens=tokens, room=room,
+                estimate=(estimates or {}).get(file_id),
             )
     return out
 
@@ -6492,31 +6497,39 @@ def _apply_connector_plan(
     new_structure: Dict[str, dict] = {}
     # Files left out because reading them would take the source over its
     # token limit: id -> the tokens it came to, or None when it was never read.
-    over_limit: Dict[str, Optional[int]] = {}
+    # A file whose listed size alone is clearly over the whole limit is one
+    # of them from the start: it is not downloaded to learn what is known.
+    by_estimate = too_big_by_estimate(to_download, token_limit)
+    over_limit: Dict[str, Optional[int]] = {file_id: None for file_id in by_estimate}
+    to_read = [entry for entry in to_download if entry.id not in by_estimate]
     with tempfile.TemporaryDirectory() as temp_dir:
         task.update_state(state="PROGRESS", meta={"current": 20, "status": "Downloading changed files"})
         downloaded: Dict[str, Any] = {}
         by_path = {entry.path: entry for entry in to_download}
         reading: Optional[_BudgetedRead] = None
-        if to_download and limited and not reading_room:
+        if to_read and limited and not reading_room:
             # No room at all: nothing is downloaded.
-            over_limit = {entry.id: None for entry in to_download}
-        elif to_download:
+            over_limit.update({entry.id: None for entry in to_read})
+        elif to_read:
             # Files are fetched as the reader gets to them and counted as they
-            # are parsed: past the limit none is downloaded, parsed or OCR'd.
+            # are parsed: once the budget is reached none is downloaded, parsed
+            # or OCR'd. That includes a changed file further on whose new
+            # version is smaller than its old one: it keeps its old chunks,
+            # and is read once there is more room.
             with _ocr_billed(user, actor_id, source_id) as ocr_tally:
                 try:
                     reading = _read_within_budget(
-                        task, loader=loader, entries=to_download, base_dir=temp_dir, user=user,
-                        actor_id=actor_id, source_id=source_id, budget=TokenBudget(reading_room or 0),
+                        task, loader=loader, entries=to_read, base_dir=temp_dir, user=user,
+                        actor_id=actor_id, source_id=source_id,
+                        budget=TokenBudget(reading_room or 0, ceiling=token_limit),
                     )
                 finally:
                     # Spent whether or not every file parsed, or the sync goes on to finish.
                     _save_source_ocr(source_id, user, ocr_tally)
             downloaded = reading.downloaded
-            over_limit = {
+            over_limit.update({
                 by_path[path].id: tokens for path, tokens in reading.over_budget.items() if path in by_path
-            }
+            })
         for file_id, info in (downloaded.get("failures") or {}).items():
             info = info if isinstance(info, dict) else {}
             kind = info.get("kind") if info.get("kind") in (incremental.TRANSIENT, incremental.PERMANENT) else (
@@ -6550,7 +6563,9 @@ def _apply_connector_plan(
             # The reader counts a file's text, the index its chunks, which an
             # overlap makes a little larger: admit the files in the order they
             # were read by what they add to the index, and leave out the first
-            # that does not fit and every file after it.
+            # that does not fit and every file after it. A file over the whole
+            # limit on its own is left out without ending the admission: it
+            # could never fit, and must not keep the files after it out.
             exact_room = room
             cut = False
             for entry in to_download:
@@ -6558,10 +6573,14 @@ def _apply_connector_plan(
                     continue
                 tokens = tokens_by_path.get(entry.path, 0)
                 adds = tokens - replaced.get(entry.id, 0)
-                if exact_room is not None and adds > 0 and (cut or adds > exact_room):
+                if exact_room is None:
+                    continue
+                if adds > 0 and tokens > token_limit:
+                    over_limit[entry.id] = tokens
+                elif adds > 0 and (cut or adds > exact_room):
                     cut = True
                     over_limit[entry.id] = tokens
-                elif exact_room is not None:
+                else:
                     # A changed file that got no larger always fits, and gives room back.
                     exact_room -= adds
             for entry in to_download:
@@ -6719,6 +6738,7 @@ def _apply_connector_plan(
     # left out and the plan kept: none is read again until something changes.
     new_skipped = _over_limit_skips(
         over_limit, {entry.id: entry for entry in to_download}, token_limit, tokens, held=plan.skipped,
+        estimates=by_estimate,
     )
     try:
         fingerprint = _connector_sync_fingerprint(loader.sync_fingerprint(selection), config)
@@ -7140,16 +7160,27 @@ def _ingest_connector(
             # and the budget only stops the parsing should the estimate be wrong.
             reading: Optional[_BudgetedRead] = None
             ocr_tally = None
+            # Files whose listed size alone is clearly over the limit: left out unread.
+            by_estimate: Dict[str, int] = {}
 
             # Step 2: Download files to temp directory
             self.update_state(
                 state="PROGRESS", meta={"current": 20, "status": "Downloading files"}
             )
             if budget is not None and budget.limit and estimate is not None and estimate.tokens > budget.limit:
+                by_estimate = too_big_by_estimate(listing.entries, budget.limit)
+                to_read = [
+                    entry for entry in budget_order(listing.entries, budget.limit) if entry.id not in by_estimate
+                ]
+                if not to_read:
+                    raise nothing_fits(
+                        token_limit, len(listing.entries),
+                        next(entry.path for entry in listing.entries if entry.id in by_estimate),
+                    )
                 with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
                     try:
                         reading = _read_within_budget(
-                            self, loader=remote_loader, entries=budget_order(listing.entries, budget.limit),
+                            self, loader=remote_loader, entries=to_read,
                             base_dir=temp_dir, user=user, actor_id=None, source_id=source_uuid, budget=budget,
                         )
                     finally:
@@ -7304,12 +7335,15 @@ def _ingest_connector(
             for doc in raw_docs:
                 chunks_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
 
-            # The files left out because the token limit was reached: those
-            # the reader stopped before, and those whose chunks (which an
+            # The files left out for the token limit: those over the whole
+            # limit on their own (by their listed size, unread, or as parsed),
+            # those the reader stopped before, and those whose chunks (which an
             # overlap makes a little larger than the text the reader counted)
             # no longer fit, in the order the files were read. They are
             # recorded as skipped, not failed, and nothing of them is indexed.
             over_paths: Dict[str, Optional[int]] = _over_budget(reader, temp_dir) if budget is not None else {}
+            if by_estimate:
+                over_paths.update({entry.path: None for entry in listing.entries if entry.id in by_estimate})
             if budget is not None and budget.limit:
                 fits = TokenBudget(budget.limit)
                 chunk_tokens = _chunk_tokens(chunks_by_path)
@@ -7325,8 +7359,14 @@ def _ingest_connector(
             }
             if over_paths:
                 if not set(chunks_by_path) - set(over_paths):
-                    # The very first file read is over the limit on its own.
-                    in_the_way = next((path for path, read in over_paths.items() if read is not None), None)
+                    # Nothing was admitted. A file over the limit on its own
+                    # does not stop the read, so every file that was read is
+                    # one (but for a first file within a chunk overlap of the
+                    # whole limit, which the reader's count lets in and the
+                    # chunk count does not).
+                    in_the_way = next(
+                        (path for path, read in over_paths.items() if read is not None), next(iter(over_paths)),
+                    )
                     raise nothing_fits(token_limit, len(listing.entries), in_the_way)
                 for path in over_paths:
                     chunks_by_path.pop(path, None)
@@ -7346,6 +7386,7 @@ def _ingest_connector(
             tokens = count_tokens_docs(docs)
             skipped_files = _over_limit_skips(
                 over_limit, listing.by_id() if listing is not None else {}, token_limit, tokens,
+                estimates=by_estimate,
             )
             # A last guard: the budget above keeps a connector that lists from reaching it.
             check_token_count(tokens, token_limit if budget is not None else None)

@@ -49,7 +49,7 @@ describe('ingestLimitMessage', () => {
     );
   });
 
-  it('names the file that kept everything out', () => {
+  it('names the first of the files that are each too big', () => {
     expect(
       ingestLimitMessage(t, {
         reason: 'nothing_fits',

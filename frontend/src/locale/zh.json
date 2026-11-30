@@ -2588,7 +2588,7 @@
         "expandDetails": "展开上传详情",
         "failed": "上传失败",
         "ingestionFailed": "导入失败。",
-        "nothingFits": "这些文件均无法索引：仅“{{file}}”一个文件的文本就超过 {{limit}} 个令牌的上限。请拆分该文件或将其排除。",
+        "nothingFits": "这些文件均无法索引：每个文件的文本都单独超过 {{limit}} 个令牌的上限。第一个是“{{file}}”。请拆分这些文件或选择其他文件。",
         "parsing": "正在解析文件...",
         "partialDownload_one": "有 {{count}} 个项目未能读取，已被跳过。请同步此来源以重试。",
         "partialDownload_other": "有 {{count}} 个项目未能读取，已被跳过。请同步此来源以重试。",

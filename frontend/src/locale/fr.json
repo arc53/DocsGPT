@@ -2710,7 +2710,7 @@
         "expandDetails": "Afficher les détails de l’import",
         "failed": "Échec de l’import",
         "ingestionFailed": "Échec de l’ingestion.",
-        "nothingFits": "Aucun de ces fichiers n’a pu être indexé : « {{file}} » contient à lui seul plus de {{limit}} jetons de texte, le maximum pour une source. Divisez ce fichier ou retirez-le.",
+        "nothingFits": "Aucun de ces fichiers n’a pu être indexé : chacun contient à lui seul plus de {{limit}} jetons de texte, le maximum pour une source. Le premier est « {{file}} ». Divisez les fichiers ou choisissez-en d’autres.",
         "parsing": "Analyse des fichiers…",
         "partialDownload_many": "{{count}} éléments n’ont pas pu être lus et ont été ignorés. Synchronisez la source pour réessayer.",
         "partialDownload_one": "{{count}} élément n’a pas pu être lu et a été ignoré. Synchronisez la source pour réessayer.",

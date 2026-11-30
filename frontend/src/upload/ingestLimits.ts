@@ -44,7 +44,8 @@ export function decimalBytes(
  * - `too_many_files`, `too_many_tokens`: counted, the limit alone is shown.
  * - `too_big_estimated`: refused from the listing before any download, with
  *   the `estimate` (`tokens`, `files`, `bytes`) that shows why.
- * - `nothing_fits`: the first `file` read is over the limit on its own.
+ * - `nothing_fits`: every file is over the limit on its own; `file` is the
+ *   first of them.
  *
  * @param t The translate function.
  * @param data The event's payload or the response's JSON.

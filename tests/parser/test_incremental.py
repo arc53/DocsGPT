@@ -479,9 +479,10 @@ def _sized(fid, path, version="v1", size=None):
     return FileEntry(id=fid, path=path, version=version, size=size, mime_type="text/plain")
 
 
-def _over(fid, path, version="v1", limit=100, tokens=None, room=10):
+def _over(fid, path, version="v1", limit=100, tokens=None, room=10, estimate=None):
     return incremental.SkippedFile(
         id=fid, path=path, version=version, reason=incremental.OVER_LIMIT, limit=limit, tokens=tokens, room=room,
+        estimate=estimate,
     )
 
 
@@ -603,6 +604,30 @@ class TestPlanWithSkippedFiles:
             self._entries(_sized("small", "small.txt", size=20)), {"small": _over("small", "small.txt", room=None)},
         )
         assert [e.id for e in plan.added] == ["small"]
+
+    def test_a_file_bigger_than_the_whole_limit_is_never_due_for_room(self):
+        # Everything else left the selection: the whole limit is free, and it still cannot fit.
+        plan = self._plan([_sized("big", "big.pdf")], {"big": _over("big", "big.pdf", tokens=140)})
+        assert plan.added == [] and set(plan.skipped) == {"big"}
+        assert sorted(fid for fid, _ in plan.removed) == ["a", "b"]
+
+    def test_a_file_skipped_on_its_listed_size_is_not_read_when_room_grows(self):
+        skipped = {"big": _over("big", "big.pdf", estimate=900, room=10)}
+        plan = self._plan([_sized("big", "big.pdf", size=4000)], skipped)
+        assert plan.added == [] and plan.skipped == skipped
+
+    @pytest.mark.parametrize("change", ["limit", "version"])
+    def test_a_file_skipped_on_its_listed_size_is_looked_at_again_when_it_or_the_limit_changes(self, change):
+        skipped = {"big": _over("big", "big.pdf", estimate=900)}
+        entry = _sized("big", "big.pdf", version="v2" if change == "version" else "v1", size=4000)
+        plan = self._plan(self._entries(entry), skipped, limit=1000 if change == "limit" else 100)
+        assert [e.id for e in plan.added] == ["big"]
+
+    def test_the_estimate_round_trips(self):
+        skipped = {"big": _over("big", "big.pdf", estimate=900)}
+        manifest = incremental.build_manifest("connector", "k", {}, skipped=skipped)
+        assert manifest["skipped"][0]["estimate"] == 900
+        assert incremental.stored_skipped_files(manifest) == skipped
 
     def test_no_room_at_all_reads_nothing(self):
         manifest = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=40)}
