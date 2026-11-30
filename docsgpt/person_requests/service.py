@@ -22,6 +22,7 @@ from sqlalchemy import Connection
 
 from docsgpt.agents.workflows.schemas import wait_seconds
 from docsgpt.api.audit import record_event
+from docsgpt.core.settings import settings
 from docsgpt.person_requests.asked import may_answer, may_view, resolve_asked
 from docsgpt.person_requests.notices import (
     REQUEST_ANSWERED,
@@ -86,6 +87,9 @@ EXPIRE_BATCH = 100
 RECONCILE_GRACE_SECONDS = 120
 #: Missed resumes one sweep enqueues at most.
 RECONCILE_BATCH = 50
+
+#: Closed requests one sweep deletes at most past ``PERSON_REQUESTS_RETENTION_DAYS``; the next sweep takes the rest.
+PURGE_BATCH = 500
 
 
 class ToolRequestsFull(Exception):
@@ -560,3 +564,26 @@ def expire_overdue_requests(*, now: Optional[datetime] = None, limit: int = EXPI
             if payload is not None:
                 announce_expired(request, payload)
     return expired
+
+
+def purge_closed_requests(*, now: Optional[datetime] = None, limit: int = PURGE_BATCH) -> int:
+    """Delete requests closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago, and the pauses still on them.
+
+    An answer, its comment and field values, and a tool call's arguments are
+    kept no longer than that. Open requests are never deleted. At most
+    ``limit`` per call, oldest first; the next sweep takes the rest.
+
+    Args:
+        now: The sweep's time (tests); now otherwise.
+        limit: Most requests in one call.
+
+    Returns:
+        How many requests were deleted.
+    """
+    moment = now or datetime.now(timezone.utc)
+    cutoff = moment - timedelta(days=int(settings.PERSON_REQUESTS_RETENTION_DAYS))
+    with db_session() as conn:
+        requests, pauses = PersonRequestsRepository(conn).purge_closed_before(cutoff, limit=limit)
+    if pauses:
+        logger.info("purged %d closed requests and %d pauses left on them", requests, pauses)
+    return requests

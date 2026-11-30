@@ -900,7 +900,10 @@ def expire_person_requests(self):
     repeat is harmless. Then paused agent runs a dead resume or a broken
     pause left behind are deleted (``tool_resume.reap_pauses``), and workflow
     runs saved waiting whose request was never made are ended
-    (``resume.end_runs_without_request``). Each part fails on its own.
+    (``resume.end_runs_without_request``). Last, the retention purge: requests
+    closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago are deleted with
+    the pauses still on them, ``PURGE_BATCH`` a tick
+    (``service.purge_closed_requests``). Each part fails on its own.
     """
     from docsgpt.person_requests import service
 
@@ -933,6 +936,13 @@ def expire_person_requests(self):
             result["ended_without_request"] = orphans
     except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
         log.exception("ending runs that wait on no request failed; the next beat retries")
+        result["error"] = True
+    try:
+        purged = service.purge_closed_requests()
+        if purged:
+            result["purged"] = purged
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("purging closed person requests failed; the next beat retries")
         result["error"] = True
     return result
 

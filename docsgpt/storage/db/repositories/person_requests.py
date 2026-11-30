@@ -375,6 +375,40 @@ class PersonRequestsRepository:
         ).fetchall()
         return [str(r[0]) for r in rows]
 
+    def purge_closed_before(self, cutoff: datetime, *, limit: int) -> tuple[int, int]:
+        """Delete up to ``limit`` requests closed before ``cutoff``, oldest first, and the pauses still on them.
+
+        Children first: the ``agent_run_pauses`` rows whose ``request_id`` is
+        one of them, then the requests. Open requests (no ``closed_at``) are
+        never touched. Two sweeps racing delete each row once.
+
+        Args:
+            cutoff: Requests closed before this go.
+            limit: Most requests in one call; the next sweep takes the rest.
+
+        Returns:
+            ``(requests, pauses)`` deleted.
+        """
+        ids = [
+            str(r[0])
+            for r in self._conn.execute(
+                text(
+                    "SELECT id FROM person_requests WHERE closed_at < :cutoff "
+                    "ORDER BY closed_at LIMIT :limit FOR UPDATE SKIP LOCKED"
+                ),
+                {"cutoff": cutoff, "limit": max(int(limit), 0)},
+            ).fetchall()
+        ]
+        if not ids:
+            return 0, 0
+        pauses = self._conn.execute(
+            text("DELETE FROM agent_run_pauses WHERE request_id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids}
+        ).rowcount
+        requests = self._conn.execute(
+            text("DELETE FROM person_requests WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids}
+        ).rowcount
+        return int(requests or 0), int(pauses or 0)
+
     def lock_tool_requests_of(self, agent_id: str) -> None:
         """Hold the agent's tool-request lock until this transaction ends.
 

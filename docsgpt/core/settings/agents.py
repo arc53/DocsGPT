@@ -230,3 +230,14 @@ class AgentSettings(SettingsGroup):
             "retried, and the provider SDK makes no retries of its own."
         ),
     )
+
+    # Requests a run puts to people (Ask a Person steps, tool approvals with nobody in the chat).
+    PERSON_REQUESTS_RETENTION_DAYS: int = Field(
+        default=90,
+        gt=0,
+        description=(
+            "Days a request that was answered, expired or cancelled is kept, with its answer, comment, field "
+            "values and a tool call's arguments; then the minute sweep deletes it and Activity's History no "
+            "longer lists it. Open requests are never deleted."
+        ),
+    )

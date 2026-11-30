@@ -88,6 +88,7 @@ class TestReenqueueMissedResumes:
 _SERVICE = "docsgpt.person_requests.service"
 _REAP = "docsgpt.person_requests.tool_resume.reap_pauses"
 _ORPHANS = "docsgpt.person_requests.resume.end_runs_without_request"
+_PURGE = f"{_SERVICE}.purge_closed_requests"
 
 
 @pytest.mark.unit
@@ -96,7 +97,7 @@ def test_the_minute_sweep_also_reenqueues_missed_resumes_reaps_pauses_and_ends_r
 
     with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[]), patch(_REAP, return_value=[{"id": "p"}]), patch(
         f"{_SERVICE}.reenqueue_missed_resumes", return_value=[{"id": "r"}]
-    ) as reconcile, patch(_ORPHANS, return_value=["run"]):
+    ) as reconcile, patch(_ORPHANS, return_value=["run"]), patch(_PURGE, return_value=0):
         assert expire_person_requests.run() == {
             "expired": 0, "reenqueued": 1, "reaped_pauses": 1, "ended_without_request": 1,
         }
@@ -109,5 +110,83 @@ def test_a_failing_reconcile_never_crashes_the_beat():
 
     with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[{"id": "a"}]), patch(_REAP, return_value=[]), patch(
         f"{_SERVICE}.reenqueue_missed_resumes", side_effect=RuntimeError("db down")
-    ), patch(_ORPHANS, return_value=[]):
+    ), patch(_ORPHANS, return_value=[]), patch(_PURGE, return_value=0):
         assert expire_person_requests.run() == {"expired": 1, "reenqueued": 0, "error": True}
+
+
+class TestRetention:
+    """Closed requests, and the pauses still pointing at them, go once ``PERSON_REQUESTS_RETENTION_DAYS`` old."""
+
+    def _closed(self, conn, days_ago: float) -> dict:
+        _run_id, request = _waiting_run(conn)
+        PersonRequestsRepository(conn).cancel(str(request["id"]), OWNER)
+        conn.execute(
+            text("UPDATE person_requests SET closed_at = now() - make_interval(secs => :s) WHERE id = CAST(:id AS uuid)"),
+            {"s": days_ago * 86400, "id": str(request["id"])},
+        )
+        return request
+
+    def _pause_on(self, conn, request: dict) -> str:
+        from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+
+        pauses = AgentRunPausesRepository(conn)
+        pause = pauses.create(trigger="schedule", current_call_id="call-1", state={})
+        assert pauses.set_request(str(pause["id"]), str(request["id"]))
+        return str(pause["id"])
+
+    def _ids(self, conn, table: str) -> set:
+        return {str(r[0]) for r in conn.execute(text(f"SELECT id FROM {table}")).fetchall()}
+
+    def _purge(self, conn, **kw) -> int:
+        with patch(f"{_SERVICE}.db_session", _ctx(conn)):
+            return service.purge_closed_requests(**kw)
+
+    def test_closed_requests_past_the_window_go_with_their_pauses(self, pg_conn):
+        old = self._closed(pg_conn, 91)
+        recent = self._closed(pg_conn, 89)
+        _run_id, still_open = _waiting_run(pg_conn)
+        pg_conn.execute(
+            text("UPDATE person_requests SET created_at = now() - interval '200 days' WHERE id = CAST(:id AS uuid)"),
+            {"id": str(still_open["id"])},
+        )
+        old_pause = self._pause_on(pg_conn, old)
+        recent_pause = self._pause_on(pg_conn, recent)
+
+        assert self._purge(pg_conn) == 1
+
+        assert self._ids(pg_conn, "person_requests") == {str(recent["id"]), str(still_open["id"])}
+        pauses = self._ids(pg_conn, "agent_run_pauses")
+        assert old_pause not in pauses and recent_pause in pauses
+
+    def test_the_window_is_the_setting(self, pg_conn):
+        request = self._closed(pg_conn, 31)
+        with patch.object(service.settings, "PERSON_REQUESTS_RETENTION_DAYS", 30):
+            assert self._purge(pg_conn) == 1
+        assert str(request["id"]) not in self._ids(pg_conn, "person_requests")
+
+    def test_one_sweep_purges_at_most_its_batch_oldest_first(self, pg_conn):
+        oldest = self._closed(pg_conn, 120)
+        newer = self._closed(pg_conn, 100)
+        assert self._purge(pg_conn, limit=1) == 1
+        assert str(oldest["id"]) not in self._ids(pg_conn, "person_requests")
+        assert str(newer["id"]) in self._ids(pg_conn, "person_requests")
+
+
+@pytest.mark.unit
+def test_the_minute_sweep_purges_closed_requests_past_retention():
+    from docsgpt.api.user.tasks import expire_person_requests
+
+    with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[]), patch(_REAP, return_value=[]), patch(
+        f"{_SERVICE}.reenqueue_missed_resumes", return_value=[]
+    ), patch(_ORPHANS, return_value=[]), patch(_PURGE, return_value=3):
+        assert expire_person_requests.run() == {"expired": 0, "reenqueued": 0, "purged": 3}
+
+
+@pytest.mark.unit
+def test_a_failing_purge_never_crashes_the_beat():
+    from docsgpt.api.user.tasks import expire_person_requests
+
+    with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[]), patch(_REAP, return_value=[]), patch(
+        f"{_SERVICE}.reenqueue_missed_resumes", return_value=[]
+    ), patch(_ORPHANS, return_value=[]), patch(_PURGE, side_effect=RuntimeError("db down")):
+        assert expire_person_requests.run() == {"expired": 0, "reenqueued": 0, "error": True}
