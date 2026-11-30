@@ -111,8 +111,8 @@ def test_a_failing_reconcile_never_crashes_the_beat():
 
     with patch(f"{_SERVICE}.expire_overdue_requests", return_value=[{"id": "a"}]), patch(_REAP, return_value=[]), patch(
         f"{_SERVICE}.reenqueue_missed_resumes", side_effect=RuntimeError("db down")
-    ), patch(_ORPHANS, return_value=[]), patch(_PURGE, return_value=0):
-        assert expire_person_requests.run() == {"expired": 1, "reenqueued": 0, "error": True}
+    ), patch(_ORPHANS, return_value=[]), patch(_PURGE, return_value=3):
+        assert expire_person_requests.run() == {"expired": 1, "reenqueued": 0, "error": True, "purged": 3}
 
 
 class TestRetention:
