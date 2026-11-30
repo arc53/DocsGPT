@@ -11,7 +11,8 @@ import { loadNeedsYouCounts, loadWaiting, resetWaiting } from './waitingSlice';
  * for you" toast's rows and the workspace switcher's counts, across every
  * workspace (a switch keeps them). Loads per token and each time the tab
  * comes back into view, which also catches a pause that ran out unseen;
- * `waitingListenerMiddleware` refetches after the events that change them.
+ * `waitingListenerMiddleware` refetches after the events that change them,
+ * and when the workspace list says a team was left or a role changed.
  * A new token clears what the last one loaded first.
  */
 export default function useWaitingLoader(): void {

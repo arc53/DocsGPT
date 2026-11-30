@@ -18,6 +18,11 @@ import {
   saveDismissed,
   type DismissedEntry,
 } from './dismissedPersistence';
+import {
+  loadWorkspaces,
+  type WorkspaceRow,
+  type WorkspaceState,
+} from '../workspace/workspaceSlice';
 import { sseEventReceived, type SSEEvent } from './notificationsSlice';
 import type {
   NeedsYouCounts,
@@ -282,6 +287,41 @@ waitingListenerMiddleware.startListening({
     }
     api.cancelActiveListeners();
     await api.delay(WAITING_REFRESH_MS);
+    await Promise.all([
+      api.dispatch(loadWaiting() as never),
+      api.dispatch(loadNeedsYouCounts() as never),
+    ]);
+  },
+});
+
+type WithWorkspace = { workspace?: WorkspaceState };
+
+/** The caller's teams and their role in each, to tell a membership change. */
+const memberships = (rows: WorkspaceRow[]): string =>
+  rows
+    .filter((row) => row.kind === 'team')
+    .map((row) => `${row.id}:${row.role ?? ''}`)
+    .sort()
+    .join(',');
+
+/**
+ * Leaving a team or a changed role publishes no event: when the workspace
+ * list says so, the rows of a team the person left go at once, and the rows
+ * and the counts refetch (a role asked may no longer be theirs).
+ */
+waitingListenerMiddleware.startListening({
+  actionCreator: loadWorkspaces.fulfilled,
+  effect: async (_action, api) => {
+    const before = (api.getOriginalState() as WithWorkspace).workspace;
+    const after = (api.getState() as WithWorkspace).workspace;
+    if (!before?.loaded || !after) return;
+    if (memberships(before.workspaces) === memberships(after.workspaces))
+      return;
+    const teams = new Set(after.workspaces.map((row) => row.id));
+    const gone = ((api.getState() as WithWaiting).waiting?.items ?? [])
+      .filter((item) => item.workspace?.id && !teams.has(item.workspace.id))
+      .map((item) => item.id);
+    if (gone.length) api.dispatch(waitingSettled(gone));
     await Promise.all([
       api.dispatch(loadWaiting() as never),
       api.dispatch(loadNeedsYouCounts() as never),

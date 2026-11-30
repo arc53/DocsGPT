@@ -6,6 +6,11 @@ vi.mock('../api/services/activityService', () => ({
 }));
 
 import activityService from '../api/services/activityService';
+import workspaceReducer, {
+  loadWorkspaces,
+  PERSONAL_ROW,
+  type WorkspaceRow,
+} from '../workspace/workspaceSlice';
 import { sseEventReceived, type SSEEvent } from './notificationsSlice';
 import reducer, {
   changesWaiting,
@@ -311,5 +316,75 @@ describe('waitingSlice: dismissals', () => {
     expect(ids(store)).toEqual([]);
     expect(store.getState().waiting.loaded).toBe(false);
     expect(store.getState().waiting.dismissed.map((d) => d.id)).toEqual(['x@']);
+  });
+});
+
+describe('waitingSlice: workspace changes', () => {
+  const team = (id: string, role: WorkspaceRow['role']): WorkspaceRow => ({
+    id,
+    kind: 'team',
+    name: id,
+    role,
+  });
+
+  const makeWorkspaceStore = () =>
+    configureStore({
+      reducer: {
+        waiting: reducer,
+        workspace: workspaceReducer,
+        preference: () => ({ token: 'tok' as string | null }),
+      },
+      middleware: (getDefault) =>
+        getDefault().prepend(waitingListenerMiddleware.middleware),
+    });
+
+  const workspacesLoaded = (
+    store: ReturnType<typeof makeWorkspaceStore>,
+    rows: WorkspaceRow[],
+  ) => {
+    const requestId = `w-${Math.random()}`;
+    store.dispatch(loadWorkspaces.pending(requestId, { token: 'tok' }));
+    store.dispatch(
+      loadWorkspaces.fulfilled([PERSONAL_ROW, ...rows], requestId, {
+        token: 'tok',
+      }),
+    );
+  };
+
+  it('drops the rows of a team the person left at once, then refetches', async () => {
+    vi.mocked(activityService.waitingForYou).mockResolvedValue(
+      listed(request('r1'), request('r2', { workspace: PERSONAL })),
+    );
+    const store = makeWorkspaceStore();
+    await store.dispatch(loadWaiting());
+    workspacesLoaded(store, [team('t1', 'admin')]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(activityService.waitingForYou).toHaveBeenCalledTimes(1);
+
+    vi.mocked(activityService.waitingForYou).mockResolvedValue(
+      listed(request('r2', { workspace: PERSONAL })),
+    );
+    workspacesLoaded(store, []);
+    expect(ids(store as never)).toEqual(['request:r2']);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(activityService.waitingForYou).toHaveBeenCalledTimes(2);
+    expect(activityService.needsYouCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches when the role in a team changes', async () => {
+    const store = makeWorkspaceStore();
+    workspacesLoaded(store, [team('t1', 'admin')]);
+    workspacesLoaded(store, [team('t1', 'editor')]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(activityService.waitingForYou).toHaveBeenCalledTimes(1);
+    expect(activityService.needsYouCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches nothing when the list is unchanged', async () => {
+    const store = makeWorkspaceStore();
+    workspacesLoaded(store, [team('t1', 'admin')]);
+    workspacesLoaded(store, [team('t1', 'admin')]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(activityService.waitingForYou).not.toHaveBeenCalled();
   });
 });
