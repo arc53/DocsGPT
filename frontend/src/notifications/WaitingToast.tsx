@@ -19,13 +19,13 @@ import { conversationIdFromPath } from '../backgroundJobs/backgroundListener';
 import { usePageAttended } from '../backgroundJobs/usePageVisible';
 import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import {
+  approvalTitle,
   NO_ESCAPE,
   REQUEST_PARAM,
   requestOrigin,
   requestPath,
 } from '../personRequests/format';
 import type { AppDispatch } from '../store';
-import { intlLocale } from '../utils/dateTimeUtils';
 import { switchOnArrival } from '../workspace/landing';
 import { PERSONAL_WORKSPACE } from '../workspace/requestWorkspace';
 import {
@@ -119,14 +119,7 @@ export default function WaitingToast() {
     if (item.kind === 'request')
       return item.title || t('personRequests.request');
     if (item.kind === 'question') return t('activity.now.waitingForAnswer');
-    return item.tools?.length
-      ? t('activity.now.approve', {
-          ...NO_ESCAPE,
-          tools: new Intl.ListFormat(intlLocale(i18n.language), {
-            type: 'conjunction',
-          }).format(item.tools),
-        })
-      : t('activity.now.approveAction');
+    return approvalTitle(t, item.tools, i18n.language);
   };
 
   const source = (item: WaitingItem): string =>

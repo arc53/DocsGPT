@@ -183,6 +183,30 @@ export function waitingForLabel(
 }
 
 /**
+ * A paused tool approval's title: "Approve Gmail and Slack", or "Approve an
+ * action" when the turn names no tool. Activity › Now and the "Waiting for
+ * you" toast read it the same.
+ *
+ * Args:
+ *   t: The translator.
+ *   tools: The tools the turn waits on.
+ *   language: The UI language.
+ */
+export function approvalTitle(
+  t: TFunction,
+  tools: readonly string[] | null | undefined,
+  language: string,
+): string {
+  if (!tools?.length) return t('activity.now.approveAction');
+  return t('activity.now.approve', {
+    ...NO_ESCAPE,
+    tools: new Intl.ListFormat(intlLocale(language), {
+      type: 'conjunction',
+    }).format(tools),
+  });
+}
+
+/**
  * Whether the chosen answer is the request's first, which the app draws as
  * the positive one (answers are free labels): the server's `is_first`, else
  * worked out from the request's answers.

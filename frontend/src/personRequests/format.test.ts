@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   answeredByReader,
+  approvalTitle,
   isFirstAnswer,
   requestOrigin,
   requestPath,
@@ -130,6 +131,18 @@ describe('answeredByReader', () => {
     expect(answeredByReader(dana, undefined)).toBe(false);
     expect(answeredByReader({ user_id: '' }, '')).toBe(false);
     expect(answeredByReader(null, undefined, true)).toBe(true);
+  });
+});
+
+describe('approvalTitle', () => {
+  it('names the tools, or says an action when there are none', () => {
+    expect(approvalTitle(t, ['Gmail', 'Slack'], 'en')).toBe(
+      'activity.now.approve:Gmail and Slack',
+    );
+    expect(approvalTitle(t, [], 'en')).toBe('activity.now.approveAction');
+    expect(approvalTitle(t, undefined, 'en')).toBe(
+      'activity.now.approveAction',
+    );
   });
 });
 

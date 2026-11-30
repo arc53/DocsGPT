@@ -46,6 +46,7 @@ import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { useClock } from '../hooks/useClock';
 import { selectMonitors } from '../monitors/monitorsSlice';
 import {
+  approvalTitle,
   NO_ESCAPE,
   requestOrigin,
   requestStarterLine,
@@ -560,14 +561,7 @@ export default function Now() {
     <ListRow
       key={item.id}
       leading={<RequestTile />}
-      title={
-        item.tools.length
-          ? t('activity.now.approve', {
-              ...NO_ESCAPE,
-              tools: listNames(item.tools),
-            })
-          : t('activity.now.approveAction')
-      }
+      title={approvalTitle(t, item.tools, i18n.language)}
       description={meta(
         item.title,
         item.agent_name,
