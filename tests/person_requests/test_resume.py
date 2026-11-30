@@ -109,6 +109,31 @@ class TestWaysOut:
         assert ask["duration_ms"] is not None and ask["completed_at"]
         assert ask["state_delta"]["review"]["answer"] == "Approve"
 
+    @pytest.mark.parametrize("ends", [False, True])
+    def test_the_ask_steps_own_state_change_is_kept_with_the_answer(self, pg_conn, headless, ends):
+        # Rendering the ask's message can publish into state (``documents``) before the stop.
+        run_id, request = _pause(pg_conn)
+        pg_conn.execute(
+            text(
+                "UPDATE workflow_runs SET steps = jsonb_set(steps, '{2,state_delta}', "
+                "'{\"documents\": [{\"name\": \"invoice.pdf\"}]}'::jsonb) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": run_id},
+        )
+        _approve(pg_conn, request)
+        if ends:
+            with patch("docsgpt.quotas.service.QuotaService.check", return_value=object()):
+                TestPayer()._with_payer(pg_conn, run_id, payer=OWNER)
+                _resume(pg_conn, run_id, request)
+        else:
+            _resume(pg_conn, run_id, request)
+        row = _run(pg_conn, run_id)
+        assert row["status"] == ("failed" if ends else "completed")
+        ask = row["steps"][2]
+        assert ask["node_id"] == "ask"
+        assert ask["state_delta"]["documents"] == [{"name": "invoice.pdf"}]
+        assert ask["state_delta"]["review"]["answer"] == "Approve"
+
     def test_reject_goes_its_own_way(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)
         _approve(pg_conn, request, answer="reject")
@@ -1047,6 +1072,31 @@ class TestTimeLimits:
         assert row["result"]["failed_reason"] == "stale_reaper"
         assert finish.call_count == 1
         assert finish.call_args.kwargs["error_type"] == "timeout"
+
+    def test_a_sweep_that_fails_the_run_after_the_endings_read_still_keeps_its_verdict(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        self._scheduled(pg_conn, run_id)
+        settled = _approve(pg_conn, request)
+        repo = WorkflowRunsRepository(pg_conn)
+        claimed = repo.claim_resume(run_id, str(request["id"]))
+        real_get = WorkflowRunsRepository.get
+
+        def read_then_swept(self, rid, *a, **kw):
+            # The ending reads the run still running; the sweep fails it before the ending writes.
+            row = real_get(self, rid, *a, **kw)
+            repo.mark_stale_running_failed(datetime.now(timezone.utc) + timedelta(hours=2))
+            return row
+
+        with routed(pg_conn), patch.object(WorkflowRunsRepository, "get", read_then_swept), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            resume._end_run(
+                claimed, claimed["checkpoint"], settled, resume.RESUME_FAILED, output=None, overwrite_finished=False
+            )
+
+        row = _run(pg_conn, run_id)
+        assert row["result"]["failed_reason"] == "stale_reaper"
+        assert finish.call_count == 0, "left alone, as when the sweep failed it before the read"
 
 
 class TestStopWaiting:

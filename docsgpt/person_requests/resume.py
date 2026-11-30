@@ -289,8 +289,10 @@ def _end_run(
             added[variable] = output
         state.update(added)
         if index is not None:
-            steps[index]["state_delta"] = serialize_state(added)
+            # What the step itself changed before the stop (its message read the documents) stays.
+            steps[index]["state_delta"] = {**(steps[index].get("state_delta") or {}), **serialize_state(added)}
     result = {**state, "error": sentence, "failed_reason": reason}
+    unwound = False
     with db_session() as conn:
         repo = WorkflowRunsRepository(conn)
         if not overwrite_finished:
@@ -307,14 +309,20 @@ def _end_run(
                 return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
             if unwound:
                 steps = current.get("steps") or steps
-        repo.finalize(
+        # Read running, it is written only while still running: a sweep that fails it between the read and
+        # this write keeps its verdict, and the run is left alone as when the sweep came before the read.
+        only_running = not overwrite_finished and not unwound
+        written = repo.finalize(
             str(claimed["id"]),
             str(claimed["user_id"]),
             "failed",
             result=result,
             steps=steps,
             ended_at=datetime.now(timezone.utc),
+            only_running=only_running,
         )
+        if only_running and not written:
+            return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
     _tell_ended(checkpoint, request, reason, sentence)
     return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
 

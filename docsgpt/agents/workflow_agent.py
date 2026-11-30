@@ -1059,10 +1059,13 @@ class WorkflowAgent(BaseAgent):
         if steps is None:
             steps = self._engine.get_execution_summary() if self._engine is not None else []
         if self._ask_index is not None and self._engine is not None and self._prior_steps:
-            # The answer is the ask step's state delta, so the steps alone still rebuild the state.
-            self._prior_steps[self._ask_index]["state_delta"] = self._serialize_state(
-                self._engine.resumed_state_delta
-            )
+            # The answer joins the ask step's state delta (what the step changed before the stop stays), so
+            # the steps alone still rebuild the state.
+            ask = self._prior_steps[self._ask_index]
+            ask["state_delta"] = {
+                **(ask.get("state_delta") or {}),
+                **self._serialize_state(self._engine.resumed_state_delta),
+            }
         return list(self._prior_steps) + [step.model_dump(mode="json") for step in steps]
 
     def _determine_run_status(self) -> ExecutionStatus:
