@@ -197,6 +197,7 @@ class WorkflowAgent(BaseAgent):
         pg_workflow_id = resume["pg_workflow_id"]
         graph = self._load_workflow_graph()
         if not graph:
+            self._fail_unloadable_resume(run_user_id)
             yield {"type": "error", "error": "Failed to load workflow configuration."}
             return
         self._engine = WorkflowEngine(graph, self, workflow_run_id=resume["run_id"])
@@ -228,6 +229,40 @@ class WorkflowAgent(BaseAgent):
             self._finalize_workflow_run(
                 workflow_owner_id, run_user_id, pg_workflow_id, query, interrupted=interrupted
             )
+
+    def _fail_unloadable_resume(self, run_user_id: str) -> None:
+        """End a resumed run whose saved graph no longer loads: ``failed``, ``resume_failed``; never raises.
+
+        No engine exists to finalize it, so the row is written here, while it
+        is still ``running`` (a sweep's verdict is kept). The ask step's entry
+        fails with the same sentence and the state at the stop becomes the
+        result.
+
+        Args:
+            run_user_id: The run's owner.
+        """
+        from docsgpt.person_requests.resume import RESUME_FAILED
+
+        resume = self._resume or {}
+        checkpoint = resume.get("checkpoint") or {}
+        run_id = resume.get("run_id")
+        sentence = "The run could not go on after the answer: its workflow could not be loaded."
+        steps, _index = settle_ask_step(
+            resume.get("prior_steps") or [], checkpoint.get("node_id"), status="failed", error=sentence
+        )
+        try:
+            with db_session() as conn:
+                WorkflowRunsRepository(conn).finalize(
+                    str(run_id),
+                    str(run_user_id),
+                    ExecutionStatus.FAILED.value,
+                    result={**(checkpoint.get("state") or {}), "error": sentence, "failed_reason": RESUME_FAILED},
+                    steps=steps,
+                    ended_at=datetime.now(timezone.utc),
+                    only_running=True,
+                )
+        except Exception:
+            logger.exception("Failing resumed workflow run %s, whose graph did not load, failed", run_id)
 
     def pause_for_person(
         self,

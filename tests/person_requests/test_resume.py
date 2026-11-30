@@ -250,6 +250,24 @@ class TestReentry:
         # Set amount and the ask step are done when the end step starts (Start is not a step).
         assert [(p["current"]["node_id"], p["done"]) for p in recorded] == [("ok", 2)]
 
+    def test_a_graph_that_no_longer_loads_fails_the_run_at_once(self, pg_conn, headless):
+        from docsgpt.agents.workflow_agent import WorkflowAgent
+
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        with patch.object(WorkflowAgent, "_load_workflow_graph", return_value=None):
+            result = _resume(pg_conn, run_id, request)
+
+        assert result["status"] == "failed"
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert row["checkpoint"] is None
+        assert row["ended_at"] is not None
+        assert row["result"]["failed_reason"] == resume.RESUME_FAILED
+        assert "could not be loaded" in row["result"]["error"]
+        assert row["result"]["amount"] == 640, "the run keeps its state"
+        assert [(s["node_id"], s["status"]) for s in row["steps"]][-1] == ("ask", "failed")
+
     def test_the_step_limit_counts_across_the_pause(self, pg_conn, headless, monkeypatch):
         run_id, request = _pause(pg_conn)
         _approve(pg_conn, request)
