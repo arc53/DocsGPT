@@ -22,8 +22,9 @@ from docsgpt.activity.common import (
     in_workspace_sql,
     owner_team_sql,
     query_rows,
-    request_source,
+    request_item,
     schedule_team_sql,
+    starter_conversation_sql,
     workflow_run_team_sql,
     workspace_params,
 )
@@ -35,7 +36,7 @@ from docsgpt.background.service import job_summary
 from docsgpt.core.settings import settings
 from docsgpt.person_requests.notices import person_labels, person_ref
 from docsgpt.storage.db.base_repository import looks_like_uuid
-from docsgpt.storage.db.repositories.person_requests import may_answer_sql
+from docsgpt.storage.db.repositories.person_requests import answerable_sql, may_answer_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
 from docsgpt.workspaces.context import Workspace
 from docsgpt.workspaces.principal import canonical_team_id, team_of_principal
@@ -787,39 +788,29 @@ def _open_requests(conn: Connection, user_id: str, team_id: Optional[str] = None
         """
         SELECT pr.id, pr.kind, pr.title, pr.trigger, pr.starter_id, pr.deadline, pr.created_at,
                pr.agent_id, a.name AS agent_name, w.id AS workflow_id, w.name AS workflow_name,
-               CASE WHEN pr.starter_id = :user_id THEN pr.conversation_id END AS conversation_id
+               {conversation}
         FROM person_requests pr
         LEFT JOIN agents a ON a.id = pr.agent_id
         LEFT JOIN workflow_runs r ON r.id = pr.workflow_run_id
         LEFT JOIN workflows w ON w.id = r.workflow_id
-        WHERE pr.status = 'open'
-          AND pr.deadline > now()
+        WHERE {answerable}
           AND {request_in_workspace}
-          AND {may_answer}
         ORDER BY pr.deadline ASC, pr.id ASC
         LIMIT :limit
         """.format(
+            conversation=starter_conversation_sql("pr", ":user_id"),
+            answerable=answerable_sql("pr", ":user_id"),
             request_in_workspace=in_workspace_sql("pr.team_id::text"),
-            may_answer=may_answer_sql("pr", ":user_id"),
         ),
         {"user_id": user_id, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
     )
     labels = person_labels(conn, [r.get("starter_id") for r in rows])
     return [
         {
-            "kind": "request",
-            "id": f"request:{r['id']}",
-            "request_id": _str(r["id"]),
-            "request_kind": r.get("kind"),
-            "title": r.get("title"),
-            "trigger": r.get("trigger"),
-            "source": request_source(r),
+            **request_item(r),
             "starter": person_ref(r.get("starter_id"), labels),
             "agent_id": _str(r.get("agent_id")),
             "agent_name": r.get("agent_name"),
-            "conversation_id": _str(r.get("conversation_id")),
-            "created_at": _iso(r.get("created_at")),
-            "deadline": _iso(r.get("deadline")),
         }
         for r in rows
     ]

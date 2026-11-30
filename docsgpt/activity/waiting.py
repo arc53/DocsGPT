@@ -3,8 +3,8 @@
 Now and its sidebar badge read one workspace. The switcher marks every
 workspace with something waiting, and the "Waiting for you" toast lists it
 whichever workspace is open, so these read across all of them:
-open requests the person may answer (the Needs you rule, ``may_answer_sql``,
-before their deadline) and their chat turns paused on a tool approval or on
+open requests the person may answer before their deadline (the Needs you
+rule, ``answerable_sql``) and their chat turns paused on a tool approval or on
 clarifying questions (one per turn, as Now lists them). A question an outside
 caller's turn asks (an agent key, the widget) is that caller's to answer, not
 the owner's the turn is saved under, so it is left out, as its notice is.
@@ -24,9 +24,9 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from docsgpt.activity.common import call_waits_for_user_sql, query_rows, request_source
+from docsgpt.activity.common import call_waits_for_user_sql, query_rows, request_item, starter_conversation_sql
 from docsgpt.person_requests.notices import PERSONAL_NAME
-from docsgpt.storage.db.repositories.person_requests import may_answer_sql
+from docsgpt.storage.db.repositories.person_requests import answerable_sql
 from docsgpt.workspaces.context import PERSONAL
 
 #: Rows of each kind the toast's first load reads; nobody has more waiting at once.
@@ -43,7 +43,7 @@ _COUNTS_SQL = f"""
     SELECT ws, SUM(requests)::int AS requests, SUM(turns)::int AS turns FROM (
         SELECT pr.team_id::text AS ws, COUNT(*) AS requests, 0 AS turns
         FROM person_requests pr
-        WHERE pr.status = 'open' AND pr.deadline > now() AND {may_answer_sql("pr", ":user_id")}
+        WHERE {answerable_sql("pr", ":user_id")}
         GROUP BY pr.team_id
         UNION ALL
         SELECT c.team_id::text AS ws, 0 AS requests, COUNT(DISTINCT p.conversation_id) AS turns
@@ -86,13 +86,13 @@ def needs_you_counts(conn: Connection, user_id: str) -> Dict[str, Any]:
 _OPEN_REQUESTS_SQL = f"""
     SELECT pr.id, pr.kind, pr.title, pr.trigger, pr.deadline, pr.created_at, pr.team_id, t.name AS team_name,
            pr.agent_id, a.name AS agent_name, w.id AS workflow_id, w.name AS workflow_name,
-           CASE WHEN pr.starter_id = :user_id THEN pr.conversation_id END AS conversation_id
+           {starter_conversation_sql("pr", ":user_id")}
     FROM person_requests pr
     LEFT JOIN teams t ON t.id = pr.team_id
     LEFT JOIN agents a ON a.id = pr.agent_id
     LEFT JOIN workflow_runs r ON r.id = pr.workflow_run_id
     LEFT JOIN workflows w ON w.id = r.workflow_id
-    WHERE pr.status = 'open' AND pr.deadline > now() AND {may_answer_sql("pr", ":user_id")}
+    WHERE {answerable_sql("pr", ":user_id")}
     ORDER BY pr.created_at DESC, pr.id DESC
     LIMIT :limit
 """
@@ -186,20 +186,7 @@ def waiting_for_you(conn: Connection, user_id: str, *, limit: int = WAITING_LIMI
     """
     params = {"user_id": user_id, "limit": max(1, int(limit))}
     requests = [
-        {
-            "kind": "request",
-            "id": f"request:{row['id']}",
-            "request_id": _text(row["id"]),
-            "request_kind": row.get("kind"),
-            "title": row.get("title"),
-            "trigger": row.get("trigger"),
-            "workspace": _workspace(row),
-            "source": request_source(row),
-            "conversation_id": _text(row.get("conversation_id")),
-            "created_at": _iso(row.get("created_at")),
-            "deadline": _iso(row.get("deadline")),
-        }
-        for row in query_rows(conn, _OPEN_REQUESTS_SQL, params)
+        {**request_item(row), "workspace": _workspace(row)} for row in query_rows(conn, _OPEN_REQUESTS_SQL, params)
     ]
     turns: Dict[str, Dict[str, Any]] = {}
     for row in query_rows(conn, _PAUSED_TURNS_SQL, params):

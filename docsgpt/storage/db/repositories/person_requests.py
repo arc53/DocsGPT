@@ -85,6 +85,20 @@ def may_answer_sql(alias: str, user_param: str) -> str:
     )
 
 
+def answerable_sql(alias: str, user_param: str) -> str:
+    """SQL that holds while a person can answer a request now: open, before its deadline, and
+    :func:`may_answer_sql`. A request past its deadline that the sweep has not expired yet fails it.
+
+    Args:
+        alias: The SQL alias of the ``person_requests`` row.
+        user_param: The bound parameter naming the person, with its colon (``:user_id``).
+
+    Returns:
+        str: A parenthesized boolean SQL expression.
+    """
+    return f"({alias}.status = 'open' AND {alias}.deadline > now() AND {may_answer_sql(alias, user_param)})"
+
+
 def starter_uses_agent_sql(alias: str, user_param: str) -> str:
     """SQL that holds unless the person is a Personal request's starter who can no longer use its agent.
 
