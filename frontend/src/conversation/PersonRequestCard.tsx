@@ -287,7 +287,7 @@ function ChatRequestCard({
   );
   // Reading it again failed: what the card shows may be out of date.
   const staleAlert = chat.refreshFailed && (
-    <RefreshFailedAlert onRetry={() => void chat.reload()} />
+    <RefreshFailedAlert onRetry={chat.reload} />
   );
 
   if (asked) {

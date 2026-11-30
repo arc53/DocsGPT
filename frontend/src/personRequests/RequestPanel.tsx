@@ -341,7 +341,7 @@ function RequestPanelContent({
     <>
       {header}
       <PanelBody>
-        {refreshFailed && <RefreshFailedAlert onRetry={() => void reload()} />}
+        {refreshFailed && <RefreshFailedAlert onRetry={reload} />}
         {shownOutcome && (
           <div ref={outcomeRef} tabIndex={-1} className="outline-none">
             {shownOutcome}
