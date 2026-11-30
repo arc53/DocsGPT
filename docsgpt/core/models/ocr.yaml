@@ -24,9 +24,13 @@ models:
     input_cost_per_million: 0.03
     output_cost_per_million: 0.03
 
-  # No rate: DeepInfra's published price for this model could not be
-  # confirmed when the entry was written. Set it in a MODELS_CONFIG_DIR YAML.
+  # $0.03 per 1M input tokens, $0.10 per 1M output tokens (2026-11). This
+  # rate could not be confirmed on DeepInfra's own page when the entry was
+  # written: check it against your invoice, and correct it in a
+  # MODELS_CONFIG_DIR YAML if it differs.
   - id: deepinfra/deepseek-ai/DeepSeek-OCR
     display_name: DeepSeek-OCR (DeepInfra)
     description: DeepSeek-OCR on DeepInfra's hosted API; OCR_DEEPSEEK_PROVIDER=deepinfra
     upstream_model_id: deepseek-ai/DeepSeek-OCR
+    input_cost_per_million: 0.03
+    output_cost_per_million: 0.10

@@ -28,6 +28,9 @@ from docsgpt.core.settings import Settings
 
 NOVITA_OCR = "novita/deepseek/deepseek-ocr-2"
 DEEPINFRA_OCR = "deepinfra/deepseek-ai/DeepSeek-OCR"
+# A model a hosted provider serves that no catalog prices.
+UNLISTED_MODEL = "deepseek-ai/DeepSeek-OCR-9"
+UNLISTED_OCR = f"deepinfra/{UNLISTED_MODEL}"
 
 
 @pytest.fixture(autouse=True)
@@ -90,9 +93,9 @@ class TestBuiltInOcrCatalog:
         assert (caps.input_cost_per_million, caps.output_cost_per_million) == (0.03, 0.03)
         assert caps.cost_per_page is None
 
-    def test_a_rate_that_could_not_be_confirmed_is_left_out(self, monkeypatch):
+    def test_deepinfra_is_priced_per_token_at_its_reported_rate(self, monkeypatch):
         caps = load_ocr_models(_settings(monkeypatch))[DEEPINFRA_OCR].capabilities
-        assert caps.input_cost_per_million is None and caps.output_cost_per_million is None
+        assert (caps.input_cost_per_million, caps.output_cost_per_million) == (0.03, 0.10)
         assert caps.cost_per_page is None
 
     def test_no_key_is_needed_for_an_entry_to_register(self, monkeypatch):
@@ -402,10 +405,17 @@ class TestOcrPricing:
 
     def test_the_fallback_rate_still_prices_a_hosted_or_custom_endpoint_without_one(self, registry):
         registry(
-            OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra", QUOTA_UNPRICED_RATE_PER_MILLION="1,2",
+            OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL=UNLISTED_MODEL,
+            QUOTA_UNPRICED_RATE_PER_MILLION="1,2",
         )
-        cost = pricing.compute_ocr_cost_usd(DEEPINFRA_OCR, pages=5, prompt_tokens=10**6, generated_tokens=10**6)
+        cost = pricing.compute_ocr_cost_usd(UNLISTED_OCR, pages=5, prompt_tokens=10**6, generated_tokens=10**6)
         assert cost == pytest.approx(3.0)
+
+    def test_deepinfra_costs_its_catalog_rate(self, registry):
+        registry(OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra")
+        cost = pricing.compute_ocr_cost_usd(DEEPINFRA_OCR, pages=5, prompt_tokens=10**6, generated_tokens=10**6)
+        assert cost == pytest.approx(0.13)
+        assert pricing.is_priced(DEEPINFRA_OCR)
 
     def test_naming_an_entry_for_own_hardware_prices_it_as_the_entry_says(self, registry, tmp_path):
         _write(tmp_path, "ocr.yaml", """
@@ -445,16 +455,25 @@ def _problems(monkeypatch, **values: str):
 
 @pytest.mark.unit
 class TestUnpricedOcrWarning:
-    def test_a_hosted_provider_without_a_rate_is_reported(self, monkeypatch):
+    def test_a_hosted_provider_without_a_rate_is_reported(self, monkeypatch, tmp_path):
+        _write(tmp_path, "ocr.yaml", f"""
+            provider: ocr
+            models:
+              - id: {UNLISTED_OCR}
+                upstream_model_id: {UNLISTED_MODEL}
+        """)
         (problem,) = _problems(
             monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra",
+            OCR_DEEPSEEK_MODEL=UNLISTED_MODEL, MODELS_CONFIG_DIR=str(tmp_path),
         )
         assert problem.level == logging.WARNING
-        assert DEEPINFRA_OCR in problem.message and "cost 0" in problem.message
+        assert UNLISTED_OCR in problem.message and "has no rate" in problem.message
+        assert "cost 0" in problem.message
 
-    def test_a_priced_provider_is_not(self, monkeypatch):
+    @pytest.mark.parametrize("provider", ["novita", "deepinfra"])
+    def test_a_priced_provider_is_not(self, monkeypatch, provider):
         assert _problems(
-            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita",
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER=provider,
         ) == []
 
     def test_a_model_the_catalog_does_not_know_is_reported(self, monkeypatch):
@@ -508,7 +527,9 @@ class TestUnpricedOcrWarning:
         assert diagnose_ocr_setup(fork, load_ocr_models(settings)) == []
 
     def test_nothing_is_reported_while_ocr_is_off(self, monkeypatch):
-        assert _problems(monkeypatch, OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra") == []
+        assert _problems(
+            monkeypatch, OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL=UNLISTED_MODEL,
+        ) == []
 
     def test_ocr_model_naming_no_ocr_entry_is_reported(self, monkeypatch):
         (problem,) = _problems(
@@ -520,9 +541,10 @@ class TestUnpricedOcrWarning:
     def test_the_startup_check_logs_it_once(self, monkeypatch, caplog):
         settings = _settings(
             monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra",
+            OCR_DEEPSEEK_MODEL=UNLISTED_MODEL,
         )
         with caplog.at_level(logging.WARNING, logger="docsgpt.core.model_registry"):
             problems = check_model_setup(settings)
-        unpriced = [record for record in caplog.records if DEEPINFRA_OCR in record.getMessage()]
+        unpriced = [record for record in caplog.records if UNLISTED_OCR in record.getMessage()]
         assert len(unpriced) == 1 and unpriced[0].levelno == logging.WARNING
-        assert any(DEEPINFRA_OCR in problem.message for problem in problems)
+        assert any(UNLISTED_OCR in problem.message for problem in problems)
