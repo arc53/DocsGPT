@@ -337,6 +337,26 @@ describe('AskPersonPanel', () => {
     expect(container.textContent).toContain('dana@example.com');
   });
 
+  it('says the members failed to load, with Retry, keeping the picks', async () => {
+    listMembers.mockReset().mockRejectedValueOnce(new Error('offline'));
+    render(
+      makeNode({ ask: { mode: 'people', role: 'admin', people: ['u2'] } }),
+    );
+    await act(async () => {});
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('settings.teams.membersLoadError');
+    // The pick still shows, by id, on the trigger.
+    expect(container.textContent).toContain('u2');
+
+    listMembers.mockResolvedValueOnce({
+      members: [{ user_id: 'u2', email: 'dana@example.com' }],
+    });
+    await act(async () => button('retry')!.click());
+    expect(listMembers).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('dana@example.com');
+  });
+
   it('does not load members until Specific people is picked', () => {
     render();
     expect(listMembers).not.toHaveBeenCalled();

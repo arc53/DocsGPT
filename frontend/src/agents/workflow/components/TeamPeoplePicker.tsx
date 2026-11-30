@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import { EmptyState } from '@/components/ui/empty-state';
 import { MultiSelect } from '@/components/ui/multi-select';
 
 import { useTeamPeopleOptions } from '../hooks/useTeamPeopleOptions';
@@ -16,6 +17,7 @@ interface TeamPeoplePickerProps {
 /**
  * The "Specific people" picker: the team's members, loaded while it shows.
  * People picked who are no longer in the team stay listed, marked as gone.
+ * A failed load says so under the picker, with Retry; the picks stay.
  */
 export default function TeamPeoplePicker({
   teamId,
@@ -24,16 +26,31 @@ export default function TeamPeoplePicker({
   disabled,
 }: TeamPeoplePickerProps) {
   const { t } = useTranslation();
-  const options = useTeamPeopleOptions(teamId, selected);
+  const { options, status, retry } = useTeamPeopleOptions(teamId, selected);
   return (
-    <MultiSelect
-      options={options}
-      selected={selected}
-      onChange={onChange}
-      placeholder={t('agents.workflow.askPerson.who.peoplePlaceholder')}
-      searchPlaceholder={t('agents.workflow.askPerson.who.peopleSearch')}
-      emptyText={t('agents.workflow.askPerson.who.peopleEmpty')}
-      disabled={disabled}
-    />
+    <>
+      <MultiSelect
+        options={options}
+        selected={selected}
+        onChange={onChange}
+        placeholder={t('agents.workflow.askPerson.who.peoplePlaceholder')}
+        searchPlaceholder={t('agents.workflow.askPerson.who.peopleSearch')}
+        emptyText={
+          status === 'loading'
+            ? t('loading')
+            : t('agents.workflow.askPerson.who.peopleEmpty')
+        }
+        disabled={disabled}
+      />
+      {status === 'error' && (
+        <EmptyState
+          size="xs"
+          tone="destructive"
+          illustration="none"
+          title={t('settings.teams.membersLoadError')}
+          onRetry={retry}
+        />
+      )}
+    </>
   );
 }
