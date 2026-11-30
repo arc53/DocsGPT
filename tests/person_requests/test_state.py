@@ -99,6 +99,23 @@ class TestCleanFieldValues:
         _, errors = clean_field_values(FIELDS, {"amount": typed})
         assert errors == ["Refund amount must be a number"]
 
+    # The answer form shows what a number is read as (`numberReadAs` in answerForm.tsx): its tests repeat these.
+    @pytest.mark.parametrize(
+        ("typed", "number"),
+        [("1.000", 1), ("1.10", 1.1), ("007", 7), ("-0", 0), (".5", 0.5), ("+7", 7),
+         ("١٢", 12), ("１２", 12), (" 1,5 ", 1.5), ("\x1c5\x1f", 5),
+         ("1" * 30, 111111111111111105501764517888)],
+    )
+    def test_what_a_number_is_read_as(self, typed, number):
+        values, errors = clean_field_values(FIELDS, {"amount": typed})
+        assert errors == []
+        assert values["amount"] == number and type(values["amount"]) is type(number)
+
+    @pytest.mark.parametrize("typed", ["﻿5", "1" * 400, "۱٫۵"])
+    def test_what_is_not_read_as_a_number(self, typed):
+        _, errors = clean_field_values(FIELDS, {"amount": typed})
+        assert errors == ["Refund amount must be a number"]
+
     def test_a_rendered_default_follows_the_same_rule(self):
         fields = [{**FIELDS[0], "default": "1,000"}]
         _, errors = clean_field_values(fields, {})

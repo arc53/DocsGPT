@@ -21,31 +21,118 @@ const LONG_TEXT_MAX_CHARS = 10000;
 /** Longest comment kept with an answer. */
 const COMMENT_MAX_CHARS = 4000;
 
+// The server's rule (`_number` in `person_requests/state.py`), mirrored to
+// the character: Python's `\d` is any Unicode decimal digit (`\p{Nd}`), and
+// `str.strip()` trims Python's whitespace, which isn't JS's `trim()`.
+
 /** A typed number: digits with one decimal comma or point; no exponent, hex, Infinity or NaN. */
-const DECIMAL_RE = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
+const DECIMAL_RE = /^[+-]?(?:\p{Nd}+(?:[.,]\p{Nd}+)?|[.,]\p{Nd}+)$/u;
 /** One comma before exactly three digits reads as a thousands separator as readily as a decimal comma. */
-const COMMA_GROUP_RE = /^[+-]?[1-9]\d{0,2},\d{3}$/;
+const COMMA_GROUP_RE = /^[+-]?[1-9]\p{Nd}{0,2},\p{Nd}{3}$/u;
 /** Digits in groups of three, with an optional decimal part: thousands separators. */
-const GROUPED_RE = /^[+-]?[1-9]\d{0,2}(?:[.,]\d{3})+(?:[.,]\d+)?$/;
+const GROUPED_RE = /^[+-]?[1-9]\p{Nd}{0,2}(?:[.,]\p{Nd}{3})+(?:[.,]\p{Nd}+)?$/u;
+/** Python's whitespace (`str.isspace`): category Zs, or bidi class WS, B or S. */
+const PY_SPACE = '[\\t\\n\\v\\f\\r\\x1c-\\x1f\\x85\\p{Zs}\\u2028\\u2029]';
+const PY_STRIP_RE = new RegExp(`^${PY_SPACE}+|${PY_SPACE}+$`, 'gu');
+const DIGIT_RE = /\p{Nd}/u;
+const ANY_DIGIT_RE = /\p{Nd}/gu;
+
+/** `str.strip()`: what the server trims before it reads a value. */
+const pyStrip = (value: string) => value.replace(PY_STRIP_RE, '');
 
 /**
- * Why a typed number can't go, by the rule the server parses it with
- * (`_number` in `person_requests/state.py`): a decimal comma or point is
- * fine, a thousands separator is refused rather than read as a smaller number.
+ * The ASCII digit for any Unicode decimal digit, as Python's `float` reads
+ * it: decimal digits come in runs of ten from 0, so the digit is its
+ * distance from the start of its run of digits, mod 10.
+ */
+const asciiDigit = (digit: string): string => {
+  const code = digit.codePointAt(0) ?? 0;
+  if (code < 0x80) return digit;
+  let start = code;
+  while (start > 0 && DIGIT_RE.test(String.fromCodePoint(start - 1)))
+    start -= 1;
+  return String((code - start) % 10);
+};
+
+/** What a typed number is read as, or why it isn't one. */
+export type NumberReading =
+  { value: number } | { problem: 'separator' | 'invalid' };
+
+/**
+ * A typed number as the server reads it (`_number` in
+ * `person_requests/state.py`): a decimal comma or point is fine, a thousands
+ * separator is refused rather than read as a smaller number.
+ *
+ * Args:
+ *   typed: What was typed.
+ *
+ * Returns:
+ *   `{value}` (`-0` reads as `0`), or `{problem}`: `separator` when it has
+ *   (or may have) a thousands separator, `invalid` otherwise (also a number
+ *   too large to hold).
+ */
+export function readNumber(typed: string): NumberReading {
+  const text = pyStrip(typed);
+  if (!DECIMAL_RE.test(text))
+    return { problem: GROUPED_RE.test(text) ? 'separator' : 'invalid' };
+  if (COMMA_GROUP_RE.test(text)) return { problem: 'separator' };
+  const value = Number(
+    text.replace(ANY_DIGIT_RE, asciiDigit).replace(',', '.'),
+  );
+  if (!Number.isFinite(value)) return { problem: 'invalid' };
+  return { value: value === 0 ? 0 : value };
+}
+
+/**
+ * Why a typed number can't go, by {@link readNumber}.
  *
  * Args:
  *   value: What was typed.
  *
  * Returns:
- *   `null` when it is a number, `separator` when it has (or may have) a
- *   thousands separator, `invalid` otherwise.
+ *   `null` when it is a number, else the problem.
  */
 export function numberProblem(value: string): 'separator' | 'invalid' | null {
-  const text = value.trim();
-  if (!DECIMAL_RE.test(text))
-    return GROUPED_RE.test(text) ? 'separator' : 'invalid';
-  return COMMA_GROUP_RE.test(text) ? 'separator' : null;
+  const reading = readNumber(value);
+  return 'problem' in reading ? reading.problem : null;
 }
+
+/**
+ * What a typed number is read as, written for the person, when that isn't
+ * what they typed ("1.000" is 1, "1,5" is 1.5): a whole number in full, as
+ * the server keeps it, a fraction with the language's decimal separator.
+ *
+ * Args:
+ *   typed: What was typed.
+ *   decimal: The language's decimal separator.
+ *
+ * Returns:
+ *   The value as read, or `null` when it reads as typed, is blank, or isn't
+ *   a number (the form refuses that instead).
+ */
+export function numberReadAs(typed: string, decimal: string): string | null {
+  const text = pyStrip(typed);
+  if (!text) return null;
+  const reading = readNumber(text);
+  if ('problem' in reading) return null;
+  const shown = Number.isInteger(reading.value)
+    ? BigInt(reading.value).toString()
+    : String(reading.value).replace('.', decimal);
+  return shown === text ? null : shown;
+}
+
+/** The decimal separator of a language, `.` when it can't be told. */
+export const decimalSeparator = (language: string | undefined): string => {
+  try {
+    return (
+      new Intl.NumberFormat(language)
+        .formatToParts(1.5)
+        .find((part) => part.type === 'decimal')?.value ?? '.'
+    );
+  } catch {
+    return '.';
+  }
+};
 
 const fieldDefault = (field: RequestField) =>
   field.default === null || field.default === undefined
@@ -94,7 +181,7 @@ export function useAnswerForm(fields: RequestField[]) {
     check: (t: TFunction): boolean => {
       const problems: Record<string, string> = {};
       for (const field of fields) {
-        const value = (values[field.key] ?? '').trim();
+        const value = pyStrip(values[field.key] ?? '');
         const problem =
           field.type === 'number' && value ? numberProblem(value) : null;
         if (problem)
@@ -146,8 +233,19 @@ export function RequestFields({
   commentHint?: string;
   commentError?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { values, setValue } = form;
+  const decimal = decimalSeparator(i18n.language);
+  /** What a number field's value is read as, when that isn't what was typed. */
+  const readAs = (field: RequestField) => {
+    const read =
+      field.type === 'number'
+        ? numberReadAs(values[field.key] ?? '', decimal)
+        : null;
+    return read === null
+      ? undefined
+      : t('personRequests.numberReadAs', { value: read });
+  };
   return (
     <div className="flex flex-col gap-5">
       {fields.map((field) => (
@@ -155,6 +253,7 @@ export function RequestFields({
           key={field.key}
           labelSurface={labelSurface}
           label={field.label}
+          hint={readAs(field)}
           error={form.invalid[field.key]}
         >
           {field.type === 'choice' ? (

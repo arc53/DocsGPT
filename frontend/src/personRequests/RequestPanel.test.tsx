@@ -299,6 +299,29 @@ describe('RequestPanel', () => {
     expect(text()).toContain('Enter a number.');
   });
 
+  it('shows what a number is read as under the field when it differs from what was typed', async () => {
+    service.get.mockResolvedValue(OPEN);
+    await render();
+    const amount = panel().querySelector('input') as HTMLInputElement;
+    const type = (value: string) =>
+      act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!;
+        setter.call(amount, value);
+        amount.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    const hint = () => {
+      const id = amount.getAttribute('aria-describedby');
+      return id ? document.getElementById(id)?.textContent : undefined;
+    };
+    await type('1.000');
+    expect(hint()).toBe('= 1');
+    await type('1000');
+    expect(hint()).toBeUndefined();
+  });
+
   it("lists a tool request's tool, action and arguments", async () => {
     service.get.mockResolvedValue({
       ...OPEN,

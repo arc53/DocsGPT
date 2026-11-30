@@ -3332,6 +3332,7 @@
     "notFound": "Cette demande n’existe pas, ou vous ne pouvez pas la voir.",
     "nothingLeft": "Vous n’avez plus rien à faire.",
     "numberInvalid": "Saisissez un nombre.",
+    "numberReadAs": "= {{value}}",
     "numberSeparator": "Saisissez le nombre sans séparateur de milliers, par exemple 1000.",
     "quoted": "« {{text}} »",
     "request": "Demande",

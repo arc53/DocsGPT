@@ -3189,6 +3189,7 @@
     "notFound": "この依頼は存在しないか、表示する権限がありません。",
     "nothingLeft": "対応は不要です。",
     "numberInvalid": "数値を入力してください。",
+    "numberReadAs": "= {{value}}",
     "numberSeparator": "桁区切りを付けずに数値を入力してください（例: 1000）。",
     "quoted": "「{{text}}」",
     "request": "依頼",

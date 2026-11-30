@@ -90,7 +90,8 @@ def no_answer_output() -> dict:
 
 
 #: A typed number: digits, with one decimal comma or point (``frontend/src/personRequests/answerForm.tsx`` has
-#: the same rule). No exponent, hex, ``inf`` or ``nan``.
+#: the same rule, Unicode digits and ``str.strip`` included, and shows what a value is read as; change both and
+#: their shared test cases together). No exponent, hex, ``inf`` or ``nan``.
 _DECIMAL_RE = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$")
 #: One comma before exactly three digits reads as a thousands separator as readily as a decimal comma.
 _COMMA_GROUP_RE = re.compile(r"^[+-]?[1-9]\d{0,2},\d{3}$")

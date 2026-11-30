@@ -3332,6 +3332,7 @@
     "notFound": "Esta solicitud no existe o no puedes verla.",
     "nothingLeft": "No te queda nada por hacer.",
     "numberInvalid": "Introduce un número.",
+    "numberReadAs": "= {{value}}",
     "numberSeparator": "Introduce el número sin separadores de miles, por ejemplo 1000.",
     "quoted": "«{{text}}»",
     "request": "Solicitud",
