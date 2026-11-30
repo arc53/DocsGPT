@@ -282,10 +282,18 @@ class PersonRequestsRepository:
         return row_to_dict(row) if row is not None else None
 
     def count_open_tool_for_agent(self, agent_id: str, *, limit: int) -> int:
-        """How many ``tool`` requests of an agent are open, counted up to ``limit`` (the cap on asking).
+        """How many places of an agent's ``tool`` requests are taken, counted up to ``limit`` (the cap on asking).
 
-        One query on ``person_requests_open_tool_agent_idx``; the count stops at
-        ``limit``, so an agent with many waiting costs no more than one at the cap.
+        An open request takes one, and so does a settled one whose paused
+        turn still has calls to ask about (its pause still points at it and
+        its ``state`` lists more pending calls than decided ones besides it):
+        the resume asks about the next call in that place, which no other run
+        can take between the answer and the resume. The resume frees it in
+        the transaction that makes the next request (``AgentRunPausesRepository.rearm``).
+
+        The open ones are read on ``person_requests_open_tool_agent_idx``; each part
+        stops at ``limit``, so an agent with many waiting costs no more than
+        one at the cap.
 
         Args:
             agent_id: The agent; a malformed id counts none.
@@ -296,16 +304,33 @@ class PersonRequestsRepository:
         """
         if not looks_like_uuid(agent_id):
             return 0
-        return int(
-            self._conn.execute(
-                text(
-                    "SELECT count(*) FROM (SELECT 1 FROM person_requests "
-                    "WHERE agent_id = CAST(:agent_id AS uuid) AND status = 'open' AND kind = 'tool' "
-                    "LIMIT :limit) AS waiting"
-                ),
-                {"agent_id": str(agent_id), "limit": max(int(limit), 0)},
-            ).scalar()
-            or 0
+        limit = max(int(limit), 0)
+        return min(
+            int(
+                self._conn.execute(
+                    text(
+                        """
+                        SELECT count(*) FROM (
+                            (SELECT 1 FROM person_requests
+                             WHERE agent_id = CAST(:agent_id AS uuid) AND status = 'open' AND kind = 'tool'
+                             LIMIT :limit)
+                            UNION ALL
+                            (SELECT 1 FROM agent_run_pauses p JOIN person_requests r ON r.id = p.request_id
+                             WHERE r.agent_id = CAST(:agent_id AS uuid) AND r.kind = 'tool' AND r.status <> 'open'
+                               AND (CASE WHEN json_typeof(p.state -> 'pending_tool_calls') = 'array'
+                                         THEN json_array_length(p.state -> 'pending_tool_calls') ELSE 0 END)
+                                   > 1 + (CASE WHEN json_typeof(p.state -> 'decisions') = 'object'
+                                               THEN (SELECT count(*) FROM json_object_keys(p.state -> 'decisions'))
+                                               ELSE 0 END)
+                             LIMIT :limit)
+                        ) AS taken
+                        """
+                    ),
+                    {"agent_id": str(agent_id), "limit": limit},
+                ).scalar()
+                or 0
+            ),
+            limit,
         )
 
     def open_ids_for_agents(

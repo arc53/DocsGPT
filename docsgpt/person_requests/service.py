@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy import Connection, text
 
@@ -190,6 +190,7 @@ def create_request(
     now: Optional[datetime] = None,
     request_id: Optional[str] = None,
     open_tool_cap: Optional[int] = None,
+    under_lock: Optional[Callable[[Connection], None]] = None,
 ) -> dict:
     """Make a request and tell the people it asks.
 
@@ -224,6 +225,9 @@ def create_request(
         open_tool_cap: For a new run's ``tool`` request, the most of the agent's ``tool`` requests open at
             once. Counted under the agent's lock in the transaction that inserts, so concurrent runs can't
             overshoot it. None counts nothing.
+        under_lock: Run in the insert's transaction, after the agent's lock is taken and before the count: a
+            run already waiting puts its pause back there, freeing the place its settled request kept for this
+            one. Its error, like the insert's, makes nothing.
 
     Returns:
         dict: The new ``person_requests`` row, as committed.
@@ -247,6 +251,9 @@ def create_request(
         repo = PersonRequestsRepository(conn)
         if open_tool_cap is not None and agent_id:
             repo.lock_tool_requests_of(str(agent_id))
+        if under_lock is not None:
+            under_lock(conn)
+        if open_tool_cap is not None and agent_id:
             if repo.count_open_tool_for_agent(str(agent_id), limit=open_tool_cap) >= open_tool_cap:
                 raise ToolRequestsFull(str(agent_id))
         asked = resolve_asked(

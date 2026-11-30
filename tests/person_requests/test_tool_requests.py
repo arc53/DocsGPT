@@ -250,6 +250,67 @@ class TestTheCap:
         assert held == 1
 
 
+    def test_a_settled_request_keeps_its_place_for_the_next_call_of_its_turn(self, pg_conn, headless):
+        # Between the answer and the resume asking about the next call, no other run takes the place.
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        with patch("docsgpt.agents.unattended_approvals.OPEN_TOOL_REQUESTS_CAP", 2):
+            _pause(pg_conn, agent, _call("a-1"), _call("a-2", action="delete_message"))
+            _pause(pg_conn, agent, _call("b-1"))
+            first = next(r for r in _open_tool_requests(pg_conn) if r["details"]["call_id"] == "a-1")
+            with routed(pg_conn, resume_now=False):
+                assert service.answer_request(str(first["id"]), SETTER, answer="approve").error is None
+
+            assert _pause(pg_conn, agent, _call("c-1")) is None
+
+            with routed(pg_conn):
+                result = tool_resume.resume_tool_run(str(first["id"]))
+
+        waiting = {r["details"]["call_id"]: str(r["id"]) for r in _open_tool_requests(pg_conn)}
+        assert sorted(waiting) == ["a-2", "b-1"]
+        assert result == {"resumed": False, "waiting": waiting["a-2"]}
+
+    def test_the_next_call_is_asked_about_at_a_full_cap_its_own_request_took(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        with patch("docsgpt.agents.unattended_approvals.OPEN_TOOL_REQUESTS_CAP", 1):
+            _pause(pg_conn, agent, _call("a-1"), _call("a-2", action="delete_message"))
+            [first] = _open_tool_requests(pg_conn)
+            with _spied("lock_tool_requests_of", "count_open_tool_for_agent", "create") as order:
+                _answer(pg_conn, first["id"], SETTER)
+
+        [second] = _open_tool_requests(pg_conn)
+        assert second["details"]["call_id"] == "a-2"
+        # The next call's request is counted under the agent's lock, as a new run's is.
+        assert order == ["lock_tool_requests_of", "count_open_tool_for_agent", "create"]
+        assert str(_pauses(pg_conn)[0]["request_id"]) == str(second["id"])
+
+    def test_a_turn_with_no_more_calls_to_ask_about_holds_no_place(self, pg_conn):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        with patch("docsgpt.agents.unattended_approvals.OPEN_TOOL_REQUESTS_CAP", 1):
+            _pause(pg_conn, agent, _call("a-1"))
+            [first] = _open_tool_requests(pg_conn)
+            with routed(pg_conn, resume_now=False):
+                assert service.answer_request(str(first["id"]), SETTER, answer="approve").error is None
+
+            assert _pause(pg_conn, agent, _call("b-1")) is not None
+
+    def test_a_next_call_refused_at_the_cap_is_denied_and_the_run_goes_on(self, pg_conn, headless):
+        from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
+
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent, _call("a-1"), _call("a-2", action="delete_message"))
+        [first] = _open_tool_requests(pg_conn)
+        with patch.object(PersonRequestsRepository, "count_open_tool_for_agent", lambda self, a, limit: limit):
+            sent = _answer(pg_conn, first["id"], SETTER)
+
+        assert sent["results"] == [{"resumed": True, "status": "completed"}]
+        assert _open_tool_requests(pg_conn) == []
+        resumed = headless.calls[0]["tool_resume"]
+        assert resumed["actions"] == [
+            {"call_id": "a-1", "decision": "approved"}, {"call_id": "a-2", "decision": "denied"},
+        ]
+        assert resumed["denials"] == {"a-2": TOO_MANY_WAITING}
+
+
 class TestThePause:
     def test_a_team_schedule_asks_whoever_set_it_with_the_call_in_details(self, pg_conn):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))

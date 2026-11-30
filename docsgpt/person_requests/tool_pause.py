@@ -31,7 +31,9 @@ from __future__ import annotations
 
 import copy
 import logging
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
+from sqlalchemy import Connection
 
 from docsgpt.agents.workflows.schemas import DEFAULT_WAIT
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
@@ -277,7 +279,12 @@ def link(pause_id: str, request_id: str) -> None:
 
 
 def ask_about_call(
-    state: Mapping[str, Any], pause_id: str, call: Mapping[str, Any], *, cap: Optional[int] = None
+    state: Mapping[str, Any],
+    pause_id: str,
+    call: Mapping[str, Any],
+    *,
+    cap: Optional[int] = None,
+    under_lock: Optional[Callable[[Connection], None]] = None,
 ) -> dict:
     """Make the ``tool`` request about one paused call of a saved run.
 
@@ -290,8 +297,11 @@ def ask_about_call(
         state: The pause's state.
         pause_id: The pause.
         call: The pending call to ask about.
-        cap: The most of the agent's ``tool`` requests open at once, for a run that starts waiting; None for
-            the next call of a run already waiting (its own request was just settled).
+        cap: The most of the agent's ``tool`` requests open at once, counted under the agent's lock; None
+            counts nothing. The next call of a run already waiting is counted too: its settled request kept
+            its place (``count_open_tool_for_agent``), which ``under_lock`` frees in the same transaction.
+        under_lock: Run in the insert's transaction under the agent's lock, before the count
+            (``create_request``): the waiting run puts its pause back on this call there.
 
     Returns:
         dict: The request row.
@@ -323,6 +333,7 @@ def ask_about_call(
         details=request_details(call, tool=tool, action=action, pause_id=pause_id, owner=str(state["owner_id"])),
         agent_id=state.get("agent_id"),
         open_tool_cap=cap,
+        under_lock=under_lock,
     )
 
 

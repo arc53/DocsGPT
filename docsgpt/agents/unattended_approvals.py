@@ -27,7 +27,9 @@ asks. Past the cap a gated call is refused as with ``deny``, with
 count is read again under a per-agent lock in the transaction that makes the
 request (``person_requests.service.create_request``), so runs asking at once
 cannot overshoot it; a run that loses the last place there ends with that
-reason instead of waiting.
+reason instead of waiting. A settled request whose turn has another call to
+ask about keeps its place for that call, so no other run takes it between the
+answer and the resume.
 """
 
 from __future__ import annotations

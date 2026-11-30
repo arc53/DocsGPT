@@ -47,9 +47,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import Connection
 
 from docsgpt.person_requests import tool_pause
 from docsgpt.person_requests.resume import (
@@ -206,7 +207,15 @@ def resume_tool_run(request_id: str) -> dict:
 
 
 def _go_on(claimed: dict, request: dict) -> dict:
-    """Record the decision, ask about the turn's next gated call or carry the run on."""
+    """Record the decision, ask about the turn's next gated call or carry the run on.
+
+    The next call is asked about in the place its settled request kept
+    (``count_open_tool_for_agent``): under the agent's lock, the pause is put
+    back on it and the new request made in one transaction, counted against
+    the cap like any run's. When it cannot be made (the cap is full anyway,
+    or nobody can be asked), the turn's remaining calls are denied and the
+    run goes on.
+    """
     pause_id = str(claimed["id"])
     state = dict(claimed.get("state") or {})
     decisions = dict(state.get("decisions") or {})
@@ -214,34 +223,76 @@ def _go_on(claimed: dict, request: dict) -> dict:
     state["decisions"] = decisions
     rest = tool_pause.undecided(state)
     if rest:
-        following = rest[0]
-        with db_session() as conn:
-            AgentRunPausesRepository(conn).rearm(pause_id, current_call_id=str(following["call_id"]), state=state)
-        from docsgpt.person_requests.service import RequestOwnerMoved
+        from docsgpt.agents.unattended_approvals import OPEN_TOOL_REQUESTS_CAP, TOO_MANY_WAITING
+        from docsgpt.person_requests.service import RequestOwnerMoved, ToolRequestsFull
 
+        following = str(rest[0]["call_id"])
         try:
-            asked = tool_pause.ask_about_call(state, pause_id, following)
+            asked = tool_pause.ask_about_call(
+                state, pause_id, rest[0], cap=OPEN_TOOL_REQUESTS_CAP, under_lock=_rearm(pause_id, following, state)
+            )
+        except _PauseTaken:
+            return _skipped("already_resumed")
         except RequestOwnerMoved:
             # The agent moved since the answer: the run ends as a move ends a waiting run, nobody asked.
             with db_session() as conn:
-                reclaimed = AgentRunPausesRepository(conn).claim(pause_id, str(following["call_id"]))
+                pauses = AgentRunPausesRepository(conn)
+                pauses.rearm(pause_id, current_call_id=following, state=state)
+                reclaimed = pauses.claim(pause_id, following)
             if reclaimed is None:
                 return _skipped("already_resumed")
             if _release(pause_id):
                 _end(state, REQUEST_CANCELLED, sentence=AGENT_MOVED_BEFORE_ASKING)
             return {"resumed": False, "ended": REQUEST_CANCELLED}
-        except Exception:
-            logger.exception("asking about the next call of pause %s failed; its calls are denied", pause_id)
+        except Exception as exc:
+            if isinstance(exc, ToolRequestsFull):
+                logger.info("agent %s has too many tool requests waiting; the rest of pause %s is denied",
+                            state.get("agent_id"), pause_id)
+                denial = TOO_MANY_WAITING
+            else:
+                logger.exception("asking about the next call of pause %s failed; its calls are denied", pause_id)
+                denial = NOBODY_ASKED
+            # Nothing was made, and the pause still points at its settled request: put back and taken
+            # again, it lets go of the place that request kept, as the rest of the run needs none.
             with db_session() as conn:
-                reclaimed = AgentRunPausesRepository(conn).claim(pause_id, str(following["call_id"]))
+                pauses = AgentRunPausesRepository(conn)
+                pauses.rearm(pause_id, current_call_id=following, state=state)
+                reclaimed = pauses.claim(pause_id, following)
             if reclaimed is None:
                 return _skipped("already_resumed")
             for call in rest:
-                decisions[str(call["call_id"])] = {"decision": "denied", "status": "unasked", "denial": NOBODY_ASKED}
+                decisions[str(call["call_id"])] = {"decision": "denied", "status": "unasked", "denial": denial}
         else:
             tool_pause.link(pause_id, str(asked["id"]))
             return {"resumed": False, "waiting": str(asked["id"])}
     return _carry_on(pause_id, state)
+
+
+class _PauseTaken(Exception):
+    """The pause is no longer this resume's (the sweep took it), so the next call is not asked about."""
+
+
+def _rearm(pause_id: str, call_id: str, state: dict) -> Callable[[Connection], None]:
+    """The step that puts a claimed pause back to waiting on ``call_id``, run where its next request is made.
+
+    In that transaction, under the agent's lock, the pause stops pointing at
+    its settled request, which frees the place that request kept, and the
+    new request takes it.
+
+    Args:
+        pause_id: The claimed pause.
+        call_id: The call asked about next.
+        state: The pause's state, with the decisions so far.
+
+    Returns:
+        The step, for ``create_request(under_lock=...)``; it raises ``_PauseTaken`` when the pause is gone.
+    """
+
+    def step(conn: Connection) -> None:
+        if not AgentRunPausesRepository(conn).rearm(pause_id, current_call_id=call_id, state=state):
+            raise _PauseTaken(pause_id)
+
+    return step
 
 
 def _carry_on(pause_id: str, state: dict) -> dict:
