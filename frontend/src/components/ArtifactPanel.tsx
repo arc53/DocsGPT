@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import { MessageSquareText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { useSelector } from 'react-redux';
 import remarkGfm from 'remark-gfm';
@@ -59,6 +60,13 @@ type ArtifactPanelProps = {
   onBack?: () => void;
   /** The Back arrow's name; "Back to files" by default. */
   backLabel?: string;
+  /** The turn whose tool call produced an artifact version, or null. */
+  promptIndexForVersion?: (
+    artifactId: string,
+    version: number,
+  ) => number | null;
+  /** Scrolls the chat to that turn's prompt. */
+  onScrollToPrompt?: (index: number) => void;
 };
 
 const ARTIFACT_TITLE_KEY_BY_TYPE: Record<
@@ -259,6 +267,8 @@ export default function ArtifactPanel({
   conversationId,
   onBack,
   backLabel,
+  promptIndexForVersion,
+  onScrollToPrompt,
 }: ArtifactPanelProps) {
   const lastSuccessfulTodoArtifactIdRef = React.useRef<string | null>(null);
   const currentFetchIdRef = React.useRef<string | null>(null);
@@ -273,6 +283,7 @@ export default function ArtifactPanel({
   // After a restore the view remounts on the new current version, not on
   // the version the card named.
   const [followCurrent, setFollowCurrent] = useState(false);
+  const [shownVersion, setShownVersion] = useState<number | null>(null);
   const [effectiveArtifactId, setEffectiveArtifactId] = useState<string | null>(
     artifactId,
   );
@@ -290,6 +301,10 @@ export default function ArtifactPanel({
         mimeType: currentRow?.mime_type,
       })
     : null;
+  const promptIndex =
+    documentArtifact && shownVersion !== null && promptIndexForVersion
+      ? promptIndexForVersion(documentArtifact.id, shownVersion)
+      : null;
 
   // Reset last successful todo artifact ID when conversation changes
   useEffect(() => {
@@ -444,6 +459,7 @@ export default function ArtifactPanel({
             setFollowCurrent(true);
             setRefreshNonce((n) => n + 1);
           }}
+          onVersionChange={setShownVersion}
         />
       );
     }
@@ -477,6 +493,19 @@ export default function ArtifactPanel({
       <PanelHeader
         title={title || t('components.artifact.preview')}
         description={documentKind ? kindLabel(documentKind) : undefined}
+        actions={
+          promptIndex !== null && onScrollToPrompt ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onScrollToPrompt(promptIndex)}
+            >
+              <MessageSquareText />
+              {t('components.artifact.scrollToPrompt')}
+            </Button>
+          ) : undefined
+        }
         onBack={onBack}
         backLabel={
           onBack

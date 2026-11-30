@@ -1423,6 +1423,7 @@
       "preview": "Aperçu de l’artefact",
       "restore": "Restaurer",
       "restoreFailed": "Échec de la restauration",
+      "scrollToPrompt": "Aller au prompt",
       "todo": {
         "done": "Terminées : {{count}}",
         "empty": "Aucune tâche pour l’instant",

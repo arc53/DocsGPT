@@ -59,6 +59,7 @@ import {
   selectSendableAttachments,
 } from '../upload/uploadSlice';
 import type { ArtifactCardItem, OpenArtifactRequest } from './artifactCards';
+import { promptIndexForArtifactVersion } from './artifactPrompts';
 import ArtifactsPanel from './ArtifactsPanel';
 import { cn } from '@/lib/utils';
 
@@ -521,6 +522,22 @@ export default function Conversation() {
     setCompanion({ kind: 'artifact', ...artifact });
   }, []);
 
+  const handleScrollToPrompt = useCallback((index: number) => {
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        `[data-slot="message-scroller-viewport"] [data-message-id="q-${index}"]`,
+      ),
+    ).find((element) => !element.closest('[data-slot="side-panel"]'));
+    if (!item) return;
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    item.scrollIntoView({
+      behavior: reduced ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, []);
+
   // The artifact showing, whether opened from its card or from a list.
   const shownArtifact =
     companion?.kind === 'artifact'
@@ -567,6 +584,10 @@ export default function Conversation() {
         toolName={shownCompanion.toolName}
         version={shownCompanion.version}
         conversationId={conversationId}
+        promptIndexForVersion={(artifactId, version) =>
+          promptIndexForArtifactVersion(queries, artifactId, version)
+        }
+        onScrollToPrompt={handleScrollToPrompt}
       />
     ) : shownCompanion?.kind === 'artifacts' ? (
       <ArtifactsPanel
@@ -578,6 +599,10 @@ export default function Conversation() {
           )
         }
         conversationId={conversationId}
+        promptIndexForVersion={(artifactId, version) =>
+          promptIndexForArtifactVersion(queries, artifactId, version)
+        }
+        onScrollToPrompt={handleScrollToPrompt}
       />
     ) : shownCompanion?.kind === 'sources' ? (
       <SourcesPanel

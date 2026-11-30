@@ -1389,6 +1389,7 @@
       "preview": "Artifact 預覽",
       "restore": "還原",
       "restoreFailed": "還原失敗",
+      "scrollToPrompt": "捲動至提示詞",
       "todo": {
         "done": "已完成 {{count}}",
         "empty": "尚無待辦事項",

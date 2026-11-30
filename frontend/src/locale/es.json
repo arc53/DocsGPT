@@ -1423,6 +1423,7 @@
       "preview": "Vista previa del artefacto",
       "restore": "Restaurar",
       "restoreFailed": "Error al restaurar",
+      "scrollToPrompt": "Ir al mensaje",
       "todo": {
         "done": "{{count}} hechas",
         "empty": "Aún no hay tareas",
