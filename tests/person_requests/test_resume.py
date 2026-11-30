@@ -688,6 +688,33 @@ class TestTimeLimits:
         assert finish.call_count == 1
         assert finish.call_args.kwargs["timed_out"] is True
 
+    def test_a_time_limit_inside_a_step_ends_the_run_as_timed_out(self, pg_conn, headless):
+        from celery.exceptions import SoftTimeLimitExceeded
+
+        run_id, request = _pause(pg_conn)
+        self._scheduled(pg_conn, run_id)
+        _approve(pg_conn, request)
+        real = WorkflowEngine._execute_node
+
+        def slow(self, node):
+            if node.id == "ok":
+                raise SoftTimeLimitExceeded()
+            return real(self, node)
+
+        with patch.object(WorkflowEngine, "_execute_node", slow), patch(
+            "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
+        ) as finish:
+            result = _resume(pg_conn, run_id, request)
+
+        assert result == {"resumed": False, "ended": resume.TIMED_OUT, "run_id": run_id}
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert row["result"]["failed_reason"] == resume.TIMED_OUT
+        assert [(s["node_id"], s["status"]) for s in row["steps"]][-2:] == [("ask", "completed"), ("ok", "failed")]
+        assert row["steps"][-1]["error"] == "This step ran out of time."
+        assert finish.call_count == 1
+        assert finish.call_args.kwargs["timed_out"] is True
+
     def test_a_run_the_stale_sweep_failed_meanwhile_keeps_that_verdict(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)
         self._scheduled(pg_conn, run_id)

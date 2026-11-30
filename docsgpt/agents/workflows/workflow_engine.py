@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, TYPE_CHECKING
 
+from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import ValidationError
 
 from docsgpt import tracing
@@ -108,6 +109,8 @@ _FREE_TEXT_FIELDS = ("error", "retry_error")
 # rest of an ``answer`` event, when cutting a long answer into chunks.
 _JSON_BYTES_PER_CHAR = 6
 _ANSWER_EVENT_OVERHEAD = 64
+# A step the run's task time limit cut off (the run then ends ``timeout``).
+_TIMED_OUT_STEP = "This step ran out of time."
 _NO_OUTPUT = object()
 
 # Sentinel id stamped on the synthetic text attachment that flags documents a
@@ -590,7 +593,7 @@ class WorkflowEngine:
             except Exception as e:
                 logger.error(f"Error executing node {node.id}: {e}", exc_info=True)
                 log_entry["status"] = ExecutionStatus.FAILED.value
-                log_entry["error"] = str(e)
+                log_entry["error"] = _TIMED_OUT_STEP if isinstance(e, SoftTimeLimitExceeded) else str(e)
                 self._finalize_log_entry(log_entry, pre_state)
                 self.execution_log.append(log_entry)
 
@@ -627,6 +630,8 @@ class WorkflowEngine:
                     curated = {"code": public.code}
                     if public.params:
                         curated["params"] = public.params
+                if isinstance(e, SoftTimeLimitExceeded):
+                    user_friendly_error = _TIMED_OUT_STEP
                 yield self._finished_step_event(
                     node,
                     "failed",
@@ -635,6 +640,9 @@ class WorkflowEngine:
                     error=user_friendly_error,
                     **self._attempts_field(),
                 )
+                if isinstance(e, SoftTimeLimitExceeded):
+                    # The task's time limit: the step is recorded failed, and the run's task ends it as timed out.
+                    raise
                 if self._loop_item is not None:
                     raise _LoopItemFailed(user_friendly_error) from e
                 yield {
