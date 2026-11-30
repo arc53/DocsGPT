@@ -335,6 +335,24 @@ class TestWaitingRunOverlap:
         assert dispatch_due_runs()["enqueued"] == 1
         assert [r["status"] for r in self._runs(pg_engine, schedule)] == ["pending"]
 
+    def test_a_paused_run_whose_end_is_recorded_does_not_block(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch,
+    ):
+        # Its resume delivered it but could not delete the pause (``done``): the sweep deletes it later.
+        import json
+
+        _set_postgres_uri(monkeypatch, pg_engine)
+        schedule = self._schedule(pg_engine)
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO agent_run_pauses (current_call_id, trigger, status, state) "
+                    "VALUES ('call-1', 'schedule', 'resuming', CAST(:s AS json))"
+                ),
+                {"s": json.dumps({"trigger": "schedule", "schedule_id": str(schedule["id"]), "done": True})},
+            )
+        assert dispatch_due_runs()["enqueued"] == 1
+
 
 class TestOneTimeTaskDueDuringManualRun:
     """A one-time task that comes due while a Run now of it is going waits for it instead of being skipped."""

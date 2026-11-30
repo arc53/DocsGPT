@@ -208,7 +208,8 @@ class ScheduleRunsRepository:
         link is the schedule id the wait keeps: a workflow run's
         ``checkpoint`` (``waiting``, or ``running`` once a resume claimed it;
         a finished run's checkpoint is cleared), or a paused agent run's
-        ``state`` in ``agent_run_pauses`` (a tool call waiting for approval).
+        ``state`` in ``agent_run_pauses`` (a tool call waiting for approval),
+        unless its end is already recorded and only its delete failed (``done``).
 
         Args:
             schedule_id: The schedule.
@@ -222,7 +223,7 @@ class ScheduleRunsRepository:
                 SELECT 1 FROM workflow_runs
                 WHERE status IN ('waiting', 'running') AND checkpoint ->> 'schedule_id' = :id
                 UNION ALL
-                SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_id' = :id
+                SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_id' = :id AND (state ->> 'done') IS NULL
                 LIMIT 1
                 """
             ),
