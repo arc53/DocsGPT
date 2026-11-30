@@ -1,7 +1,9 @@
 """0069 human in the loop — the schema for pausing a run until a person answers.
 
 One migration for the whole feature; each section has its own upgrade and
-downgrade helper, applied in order (and undone in reverse).
+downgrade helper. Upgrade creates the two new tables before it alters the
+two existing ones (see the last paragraph); downgrade undoes the sections
+in the order listed here, last first.
 
 * **Tool call decisions.** ``tool_call_attempts`` records who approved or
   denied a call that waited for approval, and when: ``decision``
@@ -41,12 +43,15 @@ downgrade helper, applied in order (and undone in reverse).
 Idempotent both ways; downgrade drops what each section added.
 
 The checks on ``tool_call_attempts`` (written by every tool call) and
-``workflow_runs`` are added ``NOT VALID``, which takes the table's lock only
-for a moment and scans nothing, then validated in an autocommit block, which
-scans the table under a lock that lets reads and writes go on (as 0016
-intends, and 0018 does for its index). The block commits what the migration
-did before it; every section is idempotent, so a run that fails after it
-just runs again.
+``workflow_runs`` are added ``NOT VALID``, which scans nothing, then
+validated in an autocommit block, which scans the table under a lock that
+lets reads and writes go on (as 0016 intends, and 0018 does for its index).
+The ``ALTER`` still takes each table's ``ACCESS EXCLUSIVE`` lock, held until
+the block commits what the migration did before it, so those two sections
+run last: the new tables come first, and their foreign keys wait for their
+locks on ``teams``, ``conversations``, ``agents`` and ``workflow_runs``
+before any tool call or run is kept waiting. Every section is idempotent,
+so a run that fails after the block just runs again.
 
 Revision ID: 0069_human_in_the_loop
 Revises: 0068_source_remote_files
@@ -314,11 +319,11 @@ def _downgrade_agent_run_pauses() -> None:
 
 
 def upgrade() -> None:
-    """Apply every section, in order."""
-    _upgrade_tool_call_decisions()
-    _upgrade_waiting_runs()
+    """Apply every section: the new tables first, the two busy tables' exclusive locks last, just before the commit."""
     _upgrade_person_requests()
     _upgrade_agent_run_pauses()
+    _upgrade_tool_call_decisions()
+    _upgrade_waiting_runs()
     _validate(
         ("tool_call_attempts", "tool_call_attempts_decision_chk"),
         ("workflow_runs", "workflow_runs_status_chk"),

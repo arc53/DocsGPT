@@ -73,6 +73,20 @@ def _insert_attempt(conn, call_id: str, **decision) -> None:
     )
 
 
+def _exclusive_locks(conn, tables: tuple) -> list:
+    """The ``tables`` this connection's transaction holds an ``ACCESS EXCLUSIVE`` lock on."""
+    return sorted(
+        conn.execute(
+            text(
+                "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+                "WHERE l.pid = pg_backend_pid() AND l.granted AND l.mode = 'AccessExclusiveLock' "
+                "AND c.relname = ANY(:tables)"
+            ),
+            {"tables": list(tables)},
+        ).scalars()
+    )
+
+
 def _validated(conn, name: str) -> bool:
     return conn.execute(text("SELECT convalidated FROM pg_constraint WHERE conname = :n"), {"n": name}).scalar()
 
@@ -92,6 +106,29 @@ class TestBigTableChecks:
         assert added and all(sql.endswith("NOT VALID") for sql in added)
         assert (True, f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}") in statements
         assert _validated(pg_conn, name)
+
+    def test_the_big_tables_are_locked_only_after_the_new_tables_exist(self, pg_conn):
+        """The new tables' foreign keys wait for locks on other tables; no exclusive lock is held while they do."""
+        hot = ("tool_call_attempts", "workflow_runs")
+        held_at_create: dict = {}
+        statements: list = []
+        with _ops(pg_conn, statements) as migration:
+            execute = migration.op.execute
+
+            def _watch(sql, *args, **kwargs):
+                create = " ".join(str(sql).split())
+                if create.startswith("CREATE TABLE IF NOT EXISTS "):
+                    held_at_create[create.split()[5]] = _exclusive_locks(pg_conn, hot)
+                return execute(sql, *args, **kwargs)
+
+            with patch.object(migration.op, "execute", _watch):
+                migration.upgrade()
+        assert held_at_create.keys() == {"person_requests", "agent_run_pauses"}
+        assert held_at_create == {"person_requests": [], "agent_run_pauses": []}
+        # The exclusive locks come last: nothing but the two checks' tables between them and the commit.
+        in_tx = [sql for block, sql in statements if not block]
+        first_hot = min(i for i, sql in enumerate(in_tx) if sql.startswith(tuple(f"ALTER TABLE {t} " for t in hot)))
+        assert all(sql.startswith(tuple(f"ALTER TABLE {t} " for t in hot)) for sql in in_tx[first_hot:])
 
     def test_the_downgrade_restores_the_status_check_the_same_way(self, pg_conn):
         statements: list = []
