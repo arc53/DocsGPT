@@ -3338,6 +3338,7 @@
     "numberReadAs": "= {{value}}",
     "numberSeparator": "Saisissez le nombre sans séparateur de milliers, par exemple 1000. Pour trois décimales, ajoutez un zéro : 2,3750.",
     "quoted": "« {{text}} »",
+    "refreshFailed": "Impossible d’actualiser la demande, elle n’est peut-être plus à jour.",
     "request": "Demande",
     "setBy": "programmée par {{name}}",
     "startedBy": "lancée par {{name}}",

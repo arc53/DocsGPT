@@ -402,6 +402,36 @@ describe('the request card: the person chatting is asked', () => {
   });
 });
 
+describe('the request card: reading it again fails', () => {
+  it('keeps the card, says it may be out of date and reads it again on Retry', async () => {
+    service.get
+      .mockResolvedValueOnce(OPEN)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(ANSWERED_BY_LENA);
+    await render();
+    await act(async () => {
+      store.dispatch(
+        sseEventReceived({
+          id: 'e1',
+          type: 'request.answered',
+          payload: { request_id: 'r1', status: 'answered' },
+        }),
+      );
+    });
+    expect(card()).not.toBeNull();
+    const alert = card()!.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain(
+      'Couldn’t refresh the request, so it may be out of date.',
+    );
+    await act(async () => button('Retry', card()!).click());
+    expect(service.get).toHaveBeenCalledTimes(3);
+    expect(card()).toBeNull();
+    expect(record()!.textContent).toContain(
+      'lena@meridian.test answered “Approve” at',
+    );
+  });
+});
+
 describe('the request card: someone else is asked', () => {
   const asJulia = { ...CARD, you_are_asked: false };
 

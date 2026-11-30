@@ -3338,6 +3338,7 @@
     "numberReadAs": "= {{value}}",
     "numberSeparator": "Introduce el número sin separadores de miles, por ejemplo 1000. Para tres decimales, añade un cero: 2,3750.",
     "quoted": "«{{text}}»",
+    "refreshFailed": "No se pudo actualizar la solicitud, así que puede no estar al día.",
     "request": "Solicitud",
     "setBy": "programada por {{name}}",
     "startedBy": "iniciada por {{name}}",

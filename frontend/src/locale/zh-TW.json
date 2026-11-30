@@ -3193,6 +3193,7 @@
     "numberReadAs": "= {{value}}",
     "numberSeparator": "請輸入不含千分位符號的數字，例如 1000。小數點後有三位時，請在末尾加一個 0，例如 2.3750。",
     "quoted": "「{{text}}」",
+    "refreshFailed": "無法重新整理請求，顯示的內容可能已過時。",
     "request": "請求",
     "setBy": "由 {{name}} 設定",
     "startedBy": "由 {{name}} 啟動",

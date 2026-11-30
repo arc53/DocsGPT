@@ -39,6 +39,7 @@ import {
   SAID_BY_STATE,
   requestTime,
 } from './format';
+import RefreshFailedAlert from './RefreshFailedAlert';
 import RequestTile from './RequestTile';
 import type { PersonRequest } from './types';
 import { usePersonRequest, type RequestRefusal } from './usePersonRequest';
@@ -111,7 +112,7 @@ function RequestPanelContent({
 }) {
   const { t, i18n } = useTranslation();
   const token = useSelector(selectToken);
-  const { request, load, pending, reload, answer, cancel } =
+  const { request, load, refreshFailed, pending, reload, answer, cancel } =
     usePersonRequest(requestId);
   const form = useAnswerForm(request?.fields ?? []);
   const [refusal, setRefusal] = useState<RequestRefusal | null>(null);
@@ -337,6 +338,7 @@ function RequestPanelContent({
     <>
       {header}
       <PanelBody>
+        {refreshFailed && <RefreshFailedAlert onRetry={() => void reload()} />}
         {shownOutcome && (
           <div ref={outcomeRef} tabIndex={-1} className="outline-none">
             {shownOutcome}

@@ -50,6 +50,12 @@ export function latestRequestEvent(
   return null;
 }
 
+/** How many answers and cancels landed for one request, the last one acted on. */
+type SettledCount = { id: string | null; count: number };
+
+const settledFor = (settled: SettledCount, id: string): number =>
+  settled.id === id ? settled.count : 0;
+
 const refusalOf = (error: unknown): RequestRefusal =>
   error instanceof PersonRequestError
     ? { code: error.errorCode, fieldErrors: error.fieldErrors }
@@ -58,11 +64,13 @@ const refusalOf = (error: unknown): RequestRefusal =>
 /**
  * One request, loaded for the caller and kept current: it reloads when a
  * `request.*` event about it arrives (someone answered, it expired, it was
- * cancelled). `answer` and `cancel` return null when they went through, else
- * why not; a refusal that carries the request (a late answer: who answered
- * first) moves it to that state. Once it is closed (settled here, or a
- * refusal says it already was) its "Waiting for you" row goes and the list
- * refetches.
+ * cancelled). A reload that fails keeps what was shown and sets
+ * `refreshFailed`, so the view can say it may be out of date. `answer` and
+ * `cancel` return null when they went through, else why not; a refusal that
+ * carries the request (a late answer: who answered first) moves it to that
+ * state. What they return always shows, and a read that went out before it
+ * can't undo it. Once it is closed (settled here, or a refusal says it
+ * already was) its "Waiting for you" row goes and the list refetches.
  *
  * Args:
  *   id: The request id; null loads nothing.
@@ -74,36 +82,47 @@ export function usePersonRequest(id: string | null) {
     id: string | null;
     request: PersonRequest | null;
     load: RequestLoad;
-  }>({ id: null, request: null, load: 'loading' });
+    /** The last read failed; `request` is what an earlier one read. */
+    refreshFailed: boolean;
+  }>({ id: null, request: null, load: 'loading', refreshFailed: false });
   const [pending, setPending] = useState<string | null>(null);
-  // Each load is a generation: an answer for an older id or load is dropped.
+  // Each read is a generation: one for an older id or read is dropped.
   const generation = useRef(0);
+  // Answers and cancels that landed, per request: a read that went out
+  // before one did is dropped, since what it read may predate it.
+  const settledCount = useRef<SettledCount>({ id: null, count: 0 });
 
   const reload = useCallback(async () => {
     if (!id) return;
     const gen = ++generation.current;
-    setState((current) =>
-      current.id === id ? current : { id, request: null, load: 'loading' },
+    const settledBefore = settledFor(settledCount.current, id);
+    const current = () =>
+      gen === generation.current &&
+      settledFor(settledCount.current, id) === settledBefore;
+    setState((shown) =>
+      shown.id === id
+        ? shown
+        : { id, request: null, load: 'loading', refreshFailed: false },
     );
     try {
       const request = await personRequestsService.get(id, token);
-      if (gen === generation.current) setState({ id, request, load: 'ready' });
+      if (current())
+        setState({ id, request, load: 'ready', refreshFailed: false });
     } catch (error) {
-      if (gen !== generation.current) return;
+      if (!current()) return;
       const missing =
         error instanceof PersonRequestError &&
         (error.status === 404 || error.status === 403);
-      setState((current) => ({
-        id,
-        // A failed reload keeps what was shown.
-        request: current.id === id && !missing ? current.request : null,
-        load:
-          current.id === id && current.request && !missing
-            ? 'ready'
-            : missing
-              ? 'missing'
-              : 'error',
-      }));
+      setState((shown) => {
+        // A failed reload keeps what was shown, and says so.
+        const kept = shown.id === id && !missing ? shown.request : null;
+        return {
+          id,
+          request: kept,
+          load: kept ? 'ready' : missing ? 'missing' : 'error',
+          refreshFailed: Boolean(kept),
+        };
+      });
     }
   }, [id, token]);
 
@@ -153,8 +172,18 @@ export function usePersonRequest(id: string | null) {
     ): Promise<RequestRefusal | null> => {
       if (!id) return null;
       setPending(action);
-      // A load still out would put back the state before this.
-      const gen = ++generation.current;
+      // What it returns shows, and a read still out can no longer undo it.
+      const show = (request: PersonRequest) => {
+        settledCount.current = {
+          id,
+          count: settledFor(settledCount.current, id) + 1,
+        };
+        setState((shown) =>
+          shown.id === id
+            ? { id, request, load: 'ready', refreshFailed: false }
+            : shown,
+        );
+      };
       // It no longer waits: its "Waiting for you" row goes now, not when the
       // event arrives (it may not, with the stream down), and the list
       // refetches. The `settled` mark keeps a fetch in flight from bringing
@@ -164,21 +193,14 @@ export function usePersonRequest(id: string | null) {
         void dispatch(loadWaiting());
       };
       try {
-        const request = await work();
-        if (gen === generation.current)
-          setState({ id, request, load: 'ready' });
+        show(await work());
         closed();
         return null;
       } catch (error) {
         const refusal = refusalOf(error);
         if (SAID_BY_STATE.has(refusal.code)) closed();
-        if (
-          error instanceof PersonRequestError &&
-          error.request &&
-          gen === generation.current
-        ) {
-          setState({ id, request: error.request, load: 'ready' });
-        }
+        if (error instanceof PersonRequestError && error.request)
+          show(error.request);
         return refusal;
       } finally {
         setPending(null);
@@ -209,6 +231,8 @@ export function usePersonRequest(id: string | null) {
   return {
     request: current?.request ?? null,
     load: current?.load ?? ('loading' as RequestLoad),
+    /** The last read failed: `request` is shown as an earlier one read it. */
+    refreshFailed: current?.refreshFailed ?? false,
     /** The answer handle (or `cancel`) on its way, else null. */
     pending,
     reload,

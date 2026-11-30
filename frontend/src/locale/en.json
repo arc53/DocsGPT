@@ -3245,6 +3245,7 @@
     "numberReadAs": "= {{value}}",
     "numberSeparator": "Enter the number without thousands separators, like 1000. For three decimal places, add a zero: 2.3750.",
     "quoted": "“{{text}}”",
+    "refreshFailed": "Couldn’t refresh the request, so it may be out of date.",
     "request": "Request",
     "setBy": "set by {{name}}",
     "startedBy": "started by {{name}}",

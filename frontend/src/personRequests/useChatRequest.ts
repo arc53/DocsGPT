@@ -32,7 +32,8 @@ export function useChatRequest(
     live && view && isCardView(view) && view.status === 'open'
       ? (view.id ?? null)
       : null;
-  const { request, load, pending, answer, cancel } = usePersonRequest(id);
+  const { request, load, refreshFailed, pending, reload, answer, cancel } =
+    usePersonRequest(id);
   // The request answered from this message: its record and its step read
   // "You answered", even with no token to read the reader's id from.
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
@@ -55,6 +56,9 @@ export function useChatRequest(
     /** The detail, once read. */
     detail: request,
     load: id ? load : null,
+    /** Reading it again failed: the card may be out of date. */
+    refreshFailed: Boolean(id) && refreshFailed,
+    reload,
     /** Still waiting for its answer (open and before its deadline). */
     waiting: isWaiting(merged, now),
     pending,

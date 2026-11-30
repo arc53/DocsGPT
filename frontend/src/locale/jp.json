@@ -3193,6 +3193,7 @@
     "numberReadAs": "= {{value}}",
     "numberSeparator": "桁区切りを付けずに数値を入力してください（例: 1000）。小数点以下が3桁のときは末尾に0を付けてください（例: 2.3750）。",
     "quoted": "「{{text}}」",
+    "refreshFailed": "依頼を更新できませんでした。表示が最新ではない可能性があります。",
     "request": "依頼",
     "setBy": "設定者: {{name}}",
     "startedBy": "開始者: {{name}}",

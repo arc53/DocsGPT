@@ -3192,6 +3192,7 @@
     "numberReadAs": "= {{value}}",
     "numberSeparator": "请输入不带千位分隔符的数字，例如 1000。小数点后有三位时，请在末尾加一个 0，例如 2.3750。",
     "quoted": "“{{text}}”",
+    "refreshFailed": "无法刷新请求，显示的内容可能已过时。",
     "request": "请求",
     "setBy": "由 {{name}} 设置",
     "startedBy": "由 {{name}} 启动",

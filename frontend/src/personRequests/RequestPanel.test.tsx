@@ -630,6 +630,108 @@ describe('RequestPanel', () => {
     expect(text()).toContain('Approve refund over €500');
   });
 
+  it('keeps the request shown when reading it again fails, says so and offers a retry', async () => {
+    service.get
+      .mockResolvedValueOnce(OPEN)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(ANSWERED_BY_LENA);
+    await render();
+    await act(async () => {
+      store.dispatch(
+        sseEventReceived({
+          id: 'e1',
+          type: 'request.answered',
+          payload: { request_id: 'r1', status: 'answered' },
+        }),
+      );
+    });
+    expect(service.get).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('Refund €640.00 to Halvorsen Logistics');
+    const alert = panel().querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain(
+      'Couldn’t refresh the request, so it may be out of date.',
+    );
+    await act(async () => button('Retry').click());
+    expect(service.get).toHaveBeenCalledTimes(3);
+    expect(text()).toContain('lena@meridian.test answered “Approve”');
+    expect(text()).not.toContain('Couldn’t refresh the request');
+  });
+
+  it('shows an answer given here though a read started while it was on its way', async () => {
+    let answered: (value: PersonRequest) => void = () => {};
+    let readAgain: (value: PersonRequest) => void = () => {};
+    service.get.mockResolvedValueOnce(OPEN).mockReturnValueOnce(
+      new Promise((resolve) => {
+        readAgain = resolve;
+      }),
+    );
+    service.answer.mockReturnValue(
+      new Promise((resolve) => {
+        answered = resolve;
+      }),
+    );
+    await render();
+    await act(async () => button('Approve').click());
+    // The answer's own event lands first and reads the request again.
+    await act(async () => {
+      store.dispatch(
+        sseEventReceived({
+          id: 'e1',
+          type: 'request.answered',
+          payload: { request_id: 'r1', status: 'answered' },
+        }),
+      );
+    });
+    expect(service.get).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      answered({
+        ...ANSWERED_BY_LENA,
+        answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+      }),
+    );
+    expect(text()).toContain('You answered “Approve”');
+    // The read went out before the answer was saved: it can't undo it.
+    await act(async () => readAgain(OPEN));
+    expect(text()).toContain('You answered “Approve”');
+    expect(buttons()).toHaveLength(0);
+  });
+
+  it('keeps an answer given here when a read that overlapped it fails', async () => {
+    let answered: (value: PersonRequest) => void = () => {};
+    let failRead: (error: Error) => void = () => {};
+    service.get.mockResolvedValueOnce(OPEN).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failRead = reject;
+      }),
+    );
+    service.answer.mockReturnValue(
+      new Promise((resolve) => {
+        answered = resolve;
+      }),
+    );
+    await render();
+    await act(async () => button('Approve').click());
+    await act(async () => {
+      store.dispatch(
+        sseEventReceived({
+          id: 'e1',
+          type: 'request.answered',
+          payload: { request_id: 'r1', status: 'answered' },
+        }),
+      );
+    });
+    await act(async () =>
+      answered({
+        ...ANSWERED_BY_LENA,
+        answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+      }),
+    );
+    await act(async () => failRead(new Error('offline')));
+    expect(text()).toContain('You answered “Approve”');
+    expect(buttons()).toHaveLength(0);
+    expect(text()).not.toContain('Couldn’t refresh the request');
+  });
+
   it('says a comment that is too long once, under the comment', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockRejectedValue(

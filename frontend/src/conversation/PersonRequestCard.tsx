@@ -22,6 +22,7 @@ import {
   waitingForLabel,
   requestTime,
 } from '../personRequests/format';
+import RefreshFailedAlert from '../personRequests/RefreshFailedAlert';
 import RequestTile from '../personRequests/RequestTile';
 import type { PersonRequestStatus } from '../personRequests/types';
 import type { ChatRequest } from '../personRequests/useChatRequest';
@@ -284,6 +285,10 @@ function ChatRequestCard({
       <AlertDescription>{refusalText}</AlertDescription>
     </Alert>
   );
+  // Reading it again failed: what the card shows may be out of date.
+  const staleAlert = chat.refreshFailed && (
+    <RefreshFailedAlert onRetry={() => void chat.reload()} />
+  );
 
   if (asked) {
     const answers = view.answers ?? [];
@@ -357,6 +362,7 @@ function ChatRequestCard({
         }
       >
         <div className="flex flex-col gap-3">
+          {staleAlert}
           {view.message && (
             <p className="whitespace-pre-wrap">{view.message}</p>
           )}
@@ -421,6 +427,7 @@ function ChatRequestCard({
         }
       >
         <div className="flex flex-col gap-3">
+          {staleAlert}
           <p className="text-muted-foreground">{line.join(' · ')}</p>
           {refusalAlert}
         </div>
