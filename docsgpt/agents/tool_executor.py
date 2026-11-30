@@ -1576,25 +1576,29 @@ class ToolExecutor:
         tool_data = tools_dict[tool_id]
         arguments = call_args if isinstance(call_args, dict) else {}
 
+        def denied(reason: str, error_type: str = "tool_not_allowed") -> Dict:
+            """The ``headless_denied`` pending action: the call is refused with ``reason`` instead of paused."""
+            return {
+                "call_id": call_id,
+                "name": llm_name,
+                "tool_name": tool_data.get("name", "unknown"),
+                "tool_id": tool_id,
+                "action_name": action_name,
+                "llm_name": llm_name,
+                "arguments": arguments,
+                "pause_type": "headless_denied",
+                "deny_reason": reason,
+                "error_type": error_type,
+                "thought_signature": getattr(call, "thought_signature", None),
+            }
+
         if self._is_ask_user(tool_data):
             return self._ask_user_pause(call, call_id, llm_name, tool_id, tool_data, action_name, arguments)
 
         # Client-side tools
         if tool_data.get("client_side"):
             if self.headless:
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": ("Client-side tools cannot run in headless / scheduled runs."),
-                    "error_type": "tool_not_allowed",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
+                return denied("Client-side tools cannot run in headless / scheduled runs.")
             return {
                 "call_id": call_id,
                 "name": llm_name,
@@ -1614,40 +1618,16 @@ class ToolExecutor:
         refusal = self._team_connection_denial(resolved)
         if refusal is not None:
             error_type, reason = refusal
-            return {
-                "call_id": call_id,
-                "name": llm_name,
-                "tool_name": tool_data.get("name", "unknown"),
-                "tool_id": tool_id,
-                "action_name": action_name,
-                "llm_name": llm_name,
-                "arguments": arguments,
-                "pause_type": "headless_denied",
-                "deny_reason": reason,
-                "error_type": error_type,
-                "thought_signature": getattr(call, "thought_signature", None),
-            }
+            return denied(reason, error_type)
         # A tool whose connection needs signing in pauses on a Connect card
         # (the approval card's connection variant) instead of failing; the
         # user connects, then continues, and the pending call resumes.
         if resolved is not None and not resolved.available:
             if self.headless or self.external_caller:
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": (
-                        f"{resolved.connector_name or 'This service'} needs to be connected "
-                        "before this tool can run."
-                    ),
-                    "error_type": "connection_required",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
+                return denied(
+                    f"{resolved.connector_name or 'This service'} needs to be connected before this tool can run.",
+                    "connection_required",
+                )
             return {
                 "call_id": call_id,
                 "name": llm_name,
@@ -1709,22 +1689,10 @@ class ToolExecutor:
             from docsgpt.connectors.permissions import ACCESS_WRITE, action_access
 
             if action_access(tool_data.get("name"), action_data) == ACCESS_WRITE:
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": (
-                        f"An admin turned off changes through {resolved.connector_name or 'this service'}. "
-                        "It can only look things up."
-                    ),
-                    "error_type": "tool_not_allowed",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
+                return denied(
+                    f"An admin turned off changes through {resolved.connector_name or 'this service'}. "
+                    "It can only look things up."
+                )
 
         # A member running someone else's account (a shared tool in owner
         # mode) always confirms write actions, whatever the owner chose for
@@ -1754,22 +1722,10 @@ class ToolExecutor:
                     if resolved is not None and resolved.connector_name
                     else "the owner's credentials"
                 )
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": (
-                        f"This agent can't take this action with {target} {route}. "
-                        "The owner can allow it in the agent's Access details."
-                    ),
-                    "error_type": "tool_not_allowed",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
+                return denied(
+                    f"This agent can't take this action with {target} {route}. "
+                    "The owner can allow it in the agent's Access details."
+                )
 
         # A call that carries a link secret reference always asks the user,
         # whatever the tool's mode: approving it is what fills the secret in.
@@ -1777,19 +1733,7 @@ class ToolExecutor:
         secret_plan = secret_refs.plan(self, tool_data, action_name, arguments)
         if secret_plan is not None:
             if secret_plan.refusal:
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": secret_plan.refusal,
-                    "error_type": "tool_not_allowed",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
+                return denied(secret_plan.refusal)
             require_approval = True
 
         if require_approval:
@@ -1797,6 +1741,7 @@ class ToolExecutor:
             # carrying a link secret: approving it fills the owner's secret in, which only
             # the person chatting may do.
             asks = self.asks_for_approval and secret_plan is None
+            # Why the call can't wait for someone to approve it, or None when it can.
             if self.headless:
                 tool_row_id = str(tool_data.get("id") or tool_id)
                 # A denylist-forced prompt is never pre-authorizable: a
@@ -1806,46 +1751,15 @@ class ToolExecutor:
                 if tool_row_id in self.tool_allowlist and not denylist_forced:
                     # Pre-authorized for headless execution — fall through.
                     return None
-                full = asks and self._tool_requests_full()
-                if asks and not full:
-                    return self._approval_payload(
-                        call, call_id, llm_name, tool_id, tool_data, action_name, action_data, arguments, resolved,
-                        None,
-                    )
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": (
-                        TOO_MANY_WAITING
-                        if full
-                        else "This tool requires approval and is not in the run's tool_allowlist."
-                    ),
-                    "error_type": "tool_not_allowed",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
-            team_key_refusal = self._team_key_approval_refusal()
-            if team_key_refusal is not None and asks and self._tool_requests_full():
-                asks, team_key_refusal = False, TOO_MANY_WAITING
-            if team_key_refusal is not None and not asks:
-                return {
-                    "call_id": call_id,
-                    "name": llm_name,
-                    "tool_name": tool_data.get("name", "unknown"),
-                    "tool_id": tool_id,
-                    "action_name": action_name,
-                    "llm_name": llm_name,
-                    "arguments": arguments,
-                    "pause_type": "headless_denied",
-                    "deny_reason": team_key_refusal,
-                    "error_type": "tool_not_allowed",
-                    "thought_signature": getattr(call, "thought_signature", None),
-                }
+                refusal = "This tool requires approval and is not in the run's tool_allowlist."
+            else:
+                refusal = self._team_key_approval_refusal()
+            # Asking instead lifts the refusal, up to the cap on the agent's open requests. A headless
+            # run that asks never carries a secret plan (``asks`` excludes it), so it passes None below.
+            if refusal is not None and asks and self._tool_requests_full():
+                asks, refusal = False, TOO_MANY_WAITING
+            if refusal is not None and not asks:
+                return denied(refusal)
             return self._approval_payload(
                 call, call_id, llm_name, tool_id, tool_data, action_name, action_data, arguments, resolved,
                 secret_plan,
