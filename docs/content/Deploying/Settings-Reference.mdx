@@ -2,7 +2,7 @@
 title: Settings Reference
 sidebarTitle: 📖 Settings Reference
 description: Every DocsGPT setting, grouped by domain, with its type, default and purpose.
-lastUpdated: 2026-11-27
+lastUpdated: 2026-11-30
 ---
 
 {/* GENERATED FILE. Do not edit by hand: run `python -m docsgpt.core.settings.reference --write`. */}
@@ -1959,6 +1959,12 @@ Pre-fetch retrieval before the agent's first turn.
 Type `int`, default `20000`, must be `>= 0`.
 
 Cap on one tool result entering the LLM context (0 disables); journal and DB keep it whole.
+
+### `MAX_TOOL_ITERATIONS`
+
+Type `int`, default `25`, must be `>= 1`.
+
+Tool-call rounds one turn may run before the model must answer without tools. A turn repeating the same calls is warned once and then wrapped up early, whatever this cap.
 
 ### `ATTACHMENT_BUDGET_SHARE`
 
