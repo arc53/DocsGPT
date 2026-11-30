@@ -333,6 +333,9 @@ class WorkflowEngine:
         # Serializes code nodes on the run's one sandbox session: concurrent loop
         # items would otherwise overwrite each other's state.json and captures.
         self._sandbox_lock = threading.Lock()
+        # The run stopped at an Ask a Person step and closed its sandbox session then (``_stop_to_ask``): the
+        # session id is the run's, and a resume may hold it by the time this engine's generator ends.
+        self._sandbox_handed_on = False
         # Tokens the run's agent nodes used, loop items included: each node
         # agent owns its LLM, so the run's agent never sees them on its own.
         self.node_token_usage: Dict[str, int] = {"prompt_tokens": 0, "generated_tokens": 0}
@@ -472,7 +475,11 @@ class WorkflowEngine:
         # The sandbox session is keyed by the run id and shared by every code
         # node and agent-node tool in this run, so it is torn down exactly once
         # here rather than per node. peek_manager() never builds the manager, so
-        # a run that never opened a session closes nothing.
+        # a run that never opened a session closes nothing. A run that stopped to
+        # ask closed it before its request existed; closing it again here could
+        # tear down the session its resume reopened under the same id.
+        if self._sandbox_handed_on:
+            return
         from docsgpt.sandbox.sandbox_creator import SandboxCreator
 
         mgr = SandboxCreator.peek_manager()
@@ -2227,12 +2234,17 @@ class WorkflowEngine:
         log_entry["status"] = ExecutionStatus.WAITING.value
         log_entry["state_delta"] = self._state_delta(pre_state)
         self.execution_log.append(log_entry)
+        # The run's sandbox session closes now, before the request can be answered: a resume opens a session
+        # under the same id, and this engine's own cleanup must not tear that one down.
+        self._close_sandbox()
+        self._sandbox_handed_on = True
         try:
             event, request = pause(node=node, step_count=step_count, **ask)
         except Exception:
             # The step failed instead; ``_walk`` logs it as failed.
             self.execution_log.pop()
             log_entry["status"] = ExecutionStatus.RUNNING.value
+            self._sandbox_handed_on = False
             raise
         self.paused = {"node_id": node.id, "request_id": str(request["id"]), "step_count": step_count}
         return event

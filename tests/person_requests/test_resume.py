@@ -1340,6 +1340,48 @@ class TestAWorkflowAgentMoved:
         assert any(resume.AGENT_MOVED_BEFORE_ASKING in str(e.get("error")) for e in of_type(events, "error"))
 
 
+class TestTheSandboxAtAStop:
+    """The run closes its sandbox session before its request can be answered, never after."""
+
+    class _Manager:
+        def __init__(self):
+            self.opened: list = []
+            self.closed: list = []
+
+        def open(self, session_id, ttl=None):
+            self.opened.append(session_id)
+
+        def close(self, session_id):
+            self.closed.append(session_id)
+
+    def test_a_resumed_runs_session_is_not_closed_by_the_stopped_one(self, pg_conn):
+        from docsgpt.person_requests import service
+
+        manager = self._Manager()
+        closed_when_asked: list = []
+        real_create = service.create_request
+
+        def create_request(**kw):
+            closed_when_asked.append(list(manager.closed))
+            return real_create(**kw)
+
+        agent = make_agent(graph(), saved_workflow(pg_conn))
+        with routed(pg_conn), patch(
+            "docsgpt.sandbox.sandbox_creator.SandboxCreator.peek_manager", lambda: manager
+        ), patch.object(service, "create_request", create_request):
+            events = agent.gen("refund please")
+            for event in events:
+                if isinstance(event, dict) and event.get("type") == "person_request":
+                    break
+            # The answer came at once: the resumed run reopened the run's session before this one finished.
+            session_id = agent._engine._session_id()
+            manager.open(session_id)
+            list(events)
+
+        assert closed_when_asked == [[session_id]], "closed before the request could be answered"
+        assert manager.closed == [session_id], "and not again once the resumed run had it"
+
+
 class TestTask:
     def test_the_task_calls_the_resume(self):
         from docsgpt.api.user.tasks import resume_workflow_run
