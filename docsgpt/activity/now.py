@@ -18,6 +18,7 @@ from sqlalchemy.engine import Connection
 
 from docsgpt.activity.common import (
     as_datetime,
+    call_waits_for_user_sql,
     in_workspace_sql,
     owner_team_sql,
     query_rows,
@@ -694,11 +695,15 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
           AND {chat_in_workspace}
           AND EXISTS (
               SELECT 1 FROM json_array_elements(p.pending_tool_calls) e
-              WHERE e ->> 'pause_type' = :pause_type
+              WHERE e ->> 'pause_type' = :pause_type AND {call_waits}
           )
         ORDER BY p.expires_at ASC
         LIMIT :limit
-        """.format(chat_in_workspace=in_workspace_sql("c.team_id::text")),
+        """.format(
+            chat_in_workspace=in_workspace_sql("c.team_id::text"),
+            # An outside caller's questions are the caller's (``notify_paused_turn``).
+            call_waits=call_waits_for_user_sql("p", "e"),
+        ),
         {"user_id": user_id, "pause_type": pause_type, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
     )
     out = []

@@ -5,7 +5,9 @@ workspace with something waiting, and the "Waiting for you" toast lists it
 whichever workspace is open, so these read across all of them:
 open requests the person may answer (the Needs you rule, ``may_answer_sql``,
 before their deadline) and their chat turns paused on a tool approval or on
-clarifying questions (one per turn, as Now lists them).
+clarifying questions (one per turn, as Now lists them). A question an outside
+caller's turn asks (an agent key, the widget) is that caller's to answer, not
+the owner's the turn is saved under, so it is left out, as its notice is.
 :func:`needs_you_counts` counts them in one query; :func:`waiting_for_you`
 lists them with the names a row shows.
 
@@ -21,7 +23,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from docsgpt.activity.common import query_rows, request_source
+from docsgpt.activity.common import call_waits_for_user_sql, query_rows, request_source
 from docsgpt.person_requests.notices import PERSONAL_NAME
 from docsgpt.storage.db.repositories.person_requests import may_answer_sql
 from docsgpt.workspaces.context import PERSONAL
@@ -51,7 +53,7 @@ _COUNTS_SQL = f"""
           AND p.expires_at > now()
           AND EXISTS (
               SELECT 1 FROM json_array_elements(p.pending_tool_calls) e
-              WHERE e ->> 'pause_type' IN ('awaiting_approval', 'awaiting_answer')
+              WHERE {call_waits_for_user_sql("p", "e")}
           )
           AND {_CHAT_IN_A_WORKSPACE_OF_THEIRS}
         GROUP BY c.team_id
@@ -105,7 +107,7 @@ _PAUSED_TURNS_SQL = f"""
       AND p.expires_at > now()
       AND EXISTS (
           SELECT 1 FROM json_array_elements(p.pending_tool_calls) e
-          WHERE e ->> 'pause_type' IN ('awaiting_approval', 'awaiting_answer')
+          WHERE {call_waits_for_user_sql("p", "e")}
       )
       AND {_CHAT_IN_A_WORKSPACE_OF_THEIRS}
     ORDER BY p.created_at DESC

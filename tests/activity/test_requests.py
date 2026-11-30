@@ -450,6 +450,34 @@ class TestWaitingForYou:
         assert waiting_for_you(pg_conn, "nobody") == {"items": []}
 
 
+    def test_a_visitors_question_waits_for_the_visitor_not_the_owner(self, pg_conn):
+        # A widget or agent-key turn is saved under the agent's owner; its questions are the visitor's to answer.
+        repo = PendingToolStateRepository(pg_conn)
+        convs = ConversationsRepository(pg_conn)
+        outside = {"external_api_caller": True, "user_api_key": "agent-key"}
+        asked = str(convs.create("lena", "Widget visitor")["id"])
+        repo.save_state(asked, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config=outside,
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "ask_user", "pause_type": "awaiting_answer"}])
+        # An approval of such a turn still waits for the owner, as its notice does.
+        approve = str(convs.create("lena", "Widget approval")["id"])
+        repo.save_state(approve, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config=outside,
+                        pending_tool_calls=[
+                            {"call_id": "c1", "tool_name": "gmail", "pause_type": "awaiting_approval"},
+                            {"call_id": "c2", "tool_name": "ask_user", "pause_type": "awaiting_answer"},
+                        ])
+        own = str(convs.create("lena", "Own question")["id"])
+        repo.save_state(own, "lena", messages=[], tools_dict={}, tool_schemas=[],
+                        agent_config={"external_api_caller": False},
+                        pending_tool_calls=[{"call_id": "c", "tool_name": "ask_user", "pause_type": "awaiting_answer"}])
+
+        items = {item["id"] for item in waiting_for_you(pg_conn, "lena")["items"]}
+        assert items == {f"approval:{approve}", f"question:{own}"}
+        assert needs_you_counts(pg_conn, "lena") == {
+            "workspaces": {"personal": {"requests": 0, "turns": 2, "total": 2}},
+            "total": 2,
+        }
+
+
 class TestHistory:
     def _answered(self, pg_conn, desk, *, by="lena", minutes=30, comment="Duplicate confirmed.", answer="approve"):
         request = _request(pg_conn, team_id=desk["tid"], run_id=_run(pg_conn, desk["workflow"], "julia"),

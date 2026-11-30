@@ -552,6 +552,18 @@ class TestNeedsYou:
         assert approvals[0]["tools"] == ["send_email"]
         assert snap["approval_conversations"] == [conv]
 
+    def test_a_visitors_question_is_not_the_owners(self, pg_conn):
+        # A widget or agent-key turn is saved under the owner; the visitor answers its questions.
+        conv = _chat(pg_conn, "Widget visitor")
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "u1",
+            messages=[], tools_dict={}, tool_schemas=[], agent_config={"external_api_caller": True},
+            pending_tool_calls=[{"call_id": "c1", "tool_name": "ask_user", "pause_type": "awaiting_answer"}],
+        )
+        snap = activity_now.build_now(pg_conn, "u1")
+        assert snap["needs_you"] == []
+        assert snap["approval_conversations"] == []
+
     def test_a_client_tool_pause_is_not_an_approval(self, pg_conn):
         self._pending(pg_conn, _chat(pg_conn), pause_type="client_tool")
         assert activity_now.build_now(pg_conn, "u1")["needs_you"] == []

@@ -101,6 +101,28 @@ def workspace_params(team_id: Optional[str]) -> Dict[str, Any]:
     return {WS_PARAM: str(team_id) if team_id else None}
 
 
+def call_waits_for_user_sql(pause: str = "p", call: str = "e") -> str:
+    """SQL true when a paused turn's call waits for the turn's user (``pending_tool_state.user_id``).
+
+    A tool approval always does. A question does unless an outside caller (an
+    agent key or the widget) asked the turn: the turn is saved under the
+    agent's owner, but the caller answers its own questions, so the owner is
+    not told (``notify_paused_turn``'s ``outside_caller``).
+
+    Args:
+        pause: The ``pending_tool_state`` alias.
+        call: The alias of one of its ``pending_tool_calls`` elements.
+
+    Returns:
+        str: A parenthesized SQL boolean expression.
+    """
+    return (
+        f"({call} ->> 'pause_type' = 'awaiting_approval'"
+        f" OR ({call} ->> 'pause_type' = 'awaiting_answer'"
+        f" AND COALESCE({pause}.agent_config ->> 'external_api_caller', 'false') <> 'true'))"
+    )
+
+
 def request_source(row: Dict[str, Any]) -> Dict[str, Any]:
     """``{kind, name, agent_id, workflow_id}`` of a request row read with its agent's and workflow's names.
 
