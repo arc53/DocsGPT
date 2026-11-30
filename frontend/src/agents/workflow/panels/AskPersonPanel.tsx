@@ -29,6 +29,7 @@ import type {
   AskPersonNodeConfig,
 } from '../../types/workflow';
 import {
+  ASK_MODES,
   type AskPersonWorkspace,
   FIELD_TYPES,
   MAX_ANSWERS,
@@ -57,8 +58,6 @@ interface AskPersonPanelProps extends NodePanelBodyProps {
    */
   savedFieldKeys?: string[];
 }
-
-const ASK_MODES: AskPersonAsk['mode'][] = ['starter', 'roles', 'people'];
 
 const ASK_MODE_KEYS: Record<AskPersonAsk['mode'], string> = {
   starter: 'agents.workflow.askPerson.who.starter',

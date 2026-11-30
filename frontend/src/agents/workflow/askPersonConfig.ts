@@ -27,7 +27,8 @@ export const FIELD_TYPES: AskPersonFieldType[] = [
   'number',
 ];
 
-const ASK_MODES: AskPersonAsk['mode'][] = ['starter', 'roles', 'people'];
+/** Who a step (or an agent's unattended approval) may ask, in the order the forms offer them. */
+export const ASK_MODES: AskPersonAsk['mode'][] = ['starter', 'roles', 'people'];
 
 /**
  * Names the answer record itself takes, which a field's key may not use (the

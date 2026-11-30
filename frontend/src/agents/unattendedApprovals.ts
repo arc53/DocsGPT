@@ -1,5 +1,6 @@
 import type { AskPersonWait } from './types/workflow';
 import {
+  ASK_MODES,
   type AskPersonWorkspace,
   DEFAULT_WAIT,
   WAIT_OPTIONS,
@@ -27,12 +28,6 @@ export type UnattendedApprovals = {
   ask: { mode: UnattendedAskMode; role: 'admin'; people: string[] };
   wait: AskPersonWait;
 };
-
-export const UNATTENDED_ASK_MODES: UnattendedAskMode[] = [
-  'starter',
-  'roles',
-  'people',
-];
 
 /** Agent types whose run can stop at a tool call and go on later; the others keep denying. */
 const ASKING_AGENT_TYPES = new Set(['', 'classic', 'react', 'agentic']);
@@ -94,7 +89,7 @@ export function normalizeUnattendedApprovals(
   return {
     mode: data.mode === 'ask' ? 'ask' : 'deny',
     ask: {
-      mode: UNATTENDED_ASK_MODES.includes(ask.mode as UnattendedAskMode)
+      mode: ASK_MODES.includes(ask.mode as UnattendedAskMode)
         ? (ask.mode as UnattendedAskMode)
         : 'starter',
       role: 'admin',

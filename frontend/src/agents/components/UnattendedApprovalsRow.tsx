@@ -20,10 +20,10 @@ import {
   normalizeUnattendedApprovals,
   type UnattendedApprovals,
   type UnattendedAskMode,
-  UNATTENDED_ASK_MODES,
   unattendedApprovalsProblem,
 } from '../unattendedApprovals';
 import {
+  ASK_MODES,
   type AskPersonWorkspace,
   WAIT_OPTIONS,
   waitLabel,
@@ -136,7 +136,7 @@ export default function UnattendedApprovalsRow({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {UNATTENDED_ASK_MODES.map((mode) => (
+                        {ASK_MODES.map((mode) => (
                           <SelectItem key={mode} value={mode}>
                             {t(WHO_KEYS[mode])}
                           </SelectItem>
