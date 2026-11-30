@@ -30,6 +30,26 @@ export const SAID_BY_STATE: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Whether the person looking gave the answer: answered here (which needs no
+ * token), or the answerer is the reader. With no reader id (auth off) only
+ * an answer given here counts.
+ *
+ * Args:
+ *   answeredBy: Who answered, when known.
+ *   readerId: The reader's user id (`readerIdFromToken`), if any.
+ *   answeredHere: The reader answered from this view.
+ */
+export function answeredByReader(
+  answeredBy: Pick<PersonRef, 'user_id'> | null | undefined,
+  readerId: string | null | undefined,
+  answeredHere = false,
+): boolean {
+  return (
+    answeredHere || (Boolean(readerId) && answeredBy?.user_id === readerId)
+  );
+}
+
+/**
  * A request's time, in the one shape each kind of time takes:
  *
  * - a deadline someone must act before ("Answer by …") reads in full with its

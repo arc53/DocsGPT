@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react';
 import { useSelector } from 'react-redux';
 
 import { useDeadlineClock } from '../hooks/useDeadlineClock';
@@ -32,6 +33,17 @@ export function useChatRequest(
       ? (view.id ?? null)
       : null;
   const { request, load, pending, answer, cancel } = usePersonRequest(id);
+  // The request answered from this message: its record and its step read
+  // "You answered", even with no token to read the reader's id from.
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null);
+  const answerHere = useCallback(
+    async (...args: Parameters<typeof answer>) => {
+      const refusal = await answer(...args);
+      if (!refusal && id) setAnsweredFor(id);
+      return refusal;
+    },
+    [answer, id],
+  );
   const merged = view ? mergeDetail(view, request) : undefined;
   // Read again when the deadline passes, so the card stops offering answers.
   const now = useDeadlineClock([
@@ -46,8 +58,10 @@ export function useChatRequest(
     /** Still waiting for its answer (open and before its deadline). */
     waiting: isWaiting(merged, now),
     pending,
-    answer,
+    answer: answerHere,
     cancel,
+    /** Answered from this message. */
+    answeredHere: Boolean(view?.id) && answeredFor === view?.id,
     readerId: readerIdFromToken(token),
   };
 }

@@ -16,6 +16,7 @@ import type {
   RunEndedReason,
 } from '../personRequests/chatRequest';
 import {
+  answeredByReader,
   NO_ESCAPE,
   SAID_BY_STATE,
   waitingForLabel,
@@ -129,8 +130,11 @@ export function requestStepDetail(
   if (!view) return '';
   const status = shownStatus(chat);
   if (status !== 'open') {
-    const byYou =
-      Boolean(chat.readerId) && view.answered_by?.user_id === chat.readerId;
+    const byYou = answeredByReader(
+      view.answered_by,
+      chat.readerId,
+      chat.answeredHere,
+    );
     return settledText(t, view, status, byYou, language);
   }
   const who = view.you_are_asked
@@ -209,24 +213,19 @@ function ChatRequestCard({
   const form = useAnswerForm(fields);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [refusal, setRefusal] = useState<RequestRefusal | null>(null);
-  // Answered from this card: the record reads "You answered", even with no
-  // token to read the reader's id from.
-  const [answeredHere, setAnsweredHere] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState<ActiveState>('INACTIVE');
 
   if (status !== 'open') {
     const byYou =
       status === 'answered' &&
-      (answeredHere ||
-        (Boolean(chat.readerId) &&
-          view.answered_by?.user_id === chat.readerId));
+      answeredByReader(view.answered_by, chat.readerId, chat.answeredHere);
     return (
       <RequestRecord
         view={view}
         status={status}
         byYou={byYou}
         // The answer button that had focus has gone: the record takes it.
-        takeFocus={answeredHere}
+        takeFocus={chat.answeredHere}
         // Someone else's answer landed first: say so under who it was.
         note={
           refusal?.code === 'already_answered'
@@ -265,10 +264,7 @@ function ChatRequestCard({
       return;
     }
     const result = await chat.answer(handle, form.comment, form.values);
-    if (!result) {
-      setAnsweredHere(true);
-      return;
-    }
+    if (!result) return;
     setRefusal(result);
     if (result.code === 'bad_field_values') {
       form.markRefused(t, result.fieldErrors);

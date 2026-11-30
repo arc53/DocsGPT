@@ -33,6 +33,7 @@ import { readerIdFromToken } from '../utils/personLabel';
 import { RequestFields, useAnswerForm } from './answerForm';
 import CancelRequestConfirm from './CancelRequestConfirm';
 import {
+  answeredByReader,
   NO_ESCAPE,
   requestStarterLine,
   SAID_BY_STATE,
@@ -168,8 +169,7 @@ function RequestPanelContent({
   const status = pastDeadline ? 'expired' : request.status;
   const byYou =
     status === 'answered' &&
-    (answeredHere ||
-      (Boolean(readerId) && request.answered_by?.user_id === readerId));
+    answeredByReader(request.answered_by, readerId, answeredHere);
   const canAnswer = status === 'open' && request.you.can_answer;
   const canCancel = status === 'open' && request.you.can_cancel;
   // With no reader id (auth off) nobody can be told apart from the reader.

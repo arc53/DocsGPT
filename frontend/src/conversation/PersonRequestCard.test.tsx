@@ -131,11 +131,11 @@ let container: HTMLDivElement;
 let root: Root;
 let store: ReturnType<typeof makeStore>;
 
-const makeStore = (sub = 'dana') =>
+const makeStore = (sub: string | null = 'dana') =>
   configureStore({
     reducer: {
       preference: () => ({
-        token: tokenFor(sub),
+        token: sub === null ? null : tokenFor(sub),
         selectedDocs: [],
         ttsAvailable: false,
       }),
@@ -598,6 +598,23 @@ describe('the run’s steps end at the request', () => {
     expect(steps.textContent).toContain(
       'lena@meridian.test answered “Approve” at',
     );
+  });
+
+  it('says "You answered" in the step as in the record, with no reader id to tell', async () => {
+    // Auth off: no token, so only answering here says it was the reader.
+    store = makeStore(null);
+    service.get.mockResolvedValue(OPEN);
+    service.answer.mockResolvedValue({
+      ...ANSWERED_BY_LENA,
+      answered_by: { user_id: 'local', label: 'local' },
+    });
+    await render({ workflow });
+    await act(async () => button('Approve').click());
+    await open();
+    const steps = container.querySelector('[data-slot="collapsible"]')!;
+    expect(record()!.textContent).toContain('You answered “Approve”');
+    expect(steps.textContent).toContain('You answered “Approve”');
+    expect(steps.textContent).not.toContain('local answered');
   });
 
   it('shows the step expired or cancelled as the record says', async () => {

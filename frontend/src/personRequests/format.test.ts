@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
 import {
+  answeredByReader,
   isFirstAnswer,
   requestOrigin,
   requestPath,
@@ -118,6 +119,17 @@ describe('request format', () => {
       false,
     );
     expect(isFirstAnswer(null)).toBe(false);
+  });
+});
+
+describe('answeredByReader', () => {
+  it('is the reader when answered here or when the ids match, never with no reader id alone', () => {
+    const dana = { user_id: 'dana' };
+    expect(answeredByReader(dana, 'dana')).toBe(true);
+    expect(answeredByReader(dana, 'lena')).toBe(false);
+    expect(answeredByReader(dana, undefined)).toBe(false);
+    expect(answeredByReader({ user_id: '' }, '')).toBe(false);
+    expect(answeredByReader(null, undefined, true)).toBe(true);
   });
 });
 
