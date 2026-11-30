@@ -228,8 +228,16 @@ def pause_for_approval(fixed: Mapping[str, Any], *, agent: Any, continuation: Ma
     except Exception:
         logger.exception("saving the paused run of agent %s failed", fixed.get("agent_id"))
         return None
+    from docsgpt.agents.unattended_approvals import OPEN_TOOL_REQUESTS_CAP
+    from docsgpt.person_requests.service import ToolRequestsFull
+
     try:
-        request = ask_about_call(state, str(pause["id"]), pending[0])
+        # The executor read the cap at the call; it is read again where the request is made.
+        request = ask_about_call(state, str(pause["id"]), pending[0], cap=OPEN_TOOL_REQUESTS_CAP)
+    except ToolRequestsFull:
+        logger.info("agent %s has too many tool requests waiting; the run does not wait", fixed.get("agent_id"))
+        _forget(str(pause["id"]))
+        return None
     except Exception:
         logger.exception("asking about a tool call of agent %s failed", fixed.get("agent_id"))
         _forget(str(pause["id"]))
@@ -255,7 +263,9 @@ def _link(pause_id: str, request_id: str) -> None:
         logger.exception("recording request %s on pause %s failed", request_id, pause_id)
 
 
-def ask_about_call(state: Mapping[str, Any], pause_id: str, call: Mapping[str, Any]) -> dict:
+def ask_about_call(
+    state: Mapping[str, Any], pause_id: str, call: Mapping[str, Any], *, cap: Optional[int] = None
+) -> dict:
     """Make the ``tool`` request about one paused call of a saved run.
 
     Who is asked and for how long come from the agent's setting as the run
@@ -267,11 +277,14 @@ def ask_about_call(state: Mapping[str, Any], pause_id: str, call: Mapping[str, A
         state: The pause's state.
         pause_id: The pause.
         call: The pending call to ask about.
+        cap: The most of the agent's ``tool`` requests open at once, for a run that starts waiting; None for
+            the next call of a run already waiting (its own request was just settled).
 
     Returns:
         dict: The request row.
 
     Raises:
+        ToolRequestsFull: ``cap`` is reached (``service.ToolRequestsFull``).
         Exception: The request could not be made (``create_request``).
     """
     from docsgpt.person_requests.service import create_request
@@ -296,6 +309,7 @@ def ask_about_call(state: Mapping[str, Any], pause_id: str, call: Mapping[str, A
         starter_id=state.get("starter_id"),
         details=request_details(call, tool=tool, action=action, pause_id=pause_id, owner=str(state["owner_id"])),
         agent_id=state.get("agent_id"),
+        open_tool_cap=cap,
     )
 
 

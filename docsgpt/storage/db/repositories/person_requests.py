@@ -303,6 +303,20 @@ class PersonRequestsRepository:
             or 0
         )
 
+    def lock_tool_requests_of(self, agent_id: str) -> None:
+        """Hold the agent's tool-request lock until this transaction ends.
+
+        Taken before counting the open ``tool`` requests and inserting one, so
+        two runs asking at once cannot both read a count under the cap.
+
+        Args:
+            agent_id: The agent.
+        """
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+            {"key": f"person_requests:tool:{str(agent_id).lower()}"},
+        )
+
     def list_open_started_by(
         self, starter_id: str, team_id: Optional[str], *, limit: int = _DEFAULT_LIMIT
     ) -> list[dict]:

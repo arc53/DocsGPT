@@ -175,6 +175,31 @@ class TestTheDetails:
         assert args["few"] == [1, 2]
 
 
+class TestTheCap:
+    def test_a_run_that_finds_the_cap_full_when_asking_asks_nobody(self, pg_conn):
+        # Runs that all read "not full" at their call still stop at the cap: the count is
+        # read again under a lock in the transaction that makes the request.
+        from docsgpt.agents.unattended_approvals import OPEN_TOOL_REQUESTS_CAP
+
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        for i in range(OPEN_TOOL_REQUESTS_CAP):
+            assert _pause(pg_conn, agent, _call(call_id=f"call-{i}")) is not None
+
+        assert _pause(pg_conn, agent, _call(call_id="one-too-many")) is None
+
+        assert len(_open_tool_requests(pg_conn)) == OPEN_TOOL_REQUESTS_CAP
+        assert len(_pauses(pg_conn)) == OPEN_TOOL_REQUESTS_CAP
+
+    def test_the_count_and_the_insert_share_a_lock_on_the_agent(self, pg_conn):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        _pause(pg_conn, agent)
+
+        held = pg_conn.execute(
+            text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
+        ).scalar()
+        assert held == 1
+
+
 class TestThePause:
     def test_a_team_schedule_asks_whoever_set_it_with_the_call_in_details(self, pg_conn):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))

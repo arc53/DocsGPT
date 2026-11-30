@@ -23,7 +23,11 @@ denying (see ``ASKING_AGENT_TYPES``).
 At most :data:`OPEN_TOOL_REQUESTS_CAP` of an agent's ``tool`` requests wait at
 once: a published widget key is public, and each request notifies everyone it
 asks. Past the cap a gated call is refused as with ``deny``, with
-:data:`TOO_MANY_WAITING` as its reason (:func:`tool_requests_full`).
+:data:`TOO_MANY_WAITING` as its reason (:func:`tool_requests_full`). The
+count is read again under a per-agent lock in the transaction that makes the
+request (``person_requests.service.create_request``), so runs asking at once
+cannot overshoot it; a run that loses the last place there ends with that
+reason instead of waiting.
 """
 
 from __future__ import annotations

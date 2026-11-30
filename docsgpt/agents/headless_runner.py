@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from docsgpt import tracing
 from docsgpt.agents.agent_creator import AgentCreator
+from docsgpt.agents import unattended_approvals
 from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
 from docsgpt.agents.tool_executor import ToolExecutor
@@ -764,6 +765,9 @@ def _run_agent_headless(
                     on_event({"type": "person_request", "request": request_view})
                 except Exception:
                     logger.exception("Headless run for agent %s: its event observer failed", agent_id)
+        elif approval_setting is not None and unattended_approvals.tool_requests_full(agent_id):
+            # Other runs took the agent's last places between the call and the request.
+            pause_failed = unattended_approvals.TOO_MANY_WAITING
         else:
             pending = (continuation or {}).get("pending_tool_calls") if isinstance(continuation, dict) else None
             names = ", ".join(

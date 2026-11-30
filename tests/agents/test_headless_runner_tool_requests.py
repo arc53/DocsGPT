@@ -105,6 +105,16 @@ class TestTheRunStopsToAsk:
         assert outcome["error_type"] == "tool_not_allowed"
         assert "send_message" in outcome["error"]
 
+    def test_a_run_that_lost_the_last_place_says_too_many_are_waiting(self, pg_conn, monkeypatch):
+        # Another run took the last of the agent's places between the call and the request.
+        from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
+
+        monkeypatch.setattr("docsgpt.agents.unattended_approvals.tool_requests_full", lambda agent_id: True)
+        outcome = _run(pg_conn, monkeypatch, pause_view=None)["outcome"]
+        assert outcome["waiting"] is None
+        assert outcome["error_type"] == "tool_not_allowed"
+        assert outcome["error"] == TOO_MANY_WAITING[:500]
+
 
 @pytest.mark.unit
 class TestOnlyAnAskingRunAsks:

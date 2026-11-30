@@ -88,6 +88,10 @@ RECONCILE_GRACE_SECONDS = 120
 RECONCILE_BATCH = 50
 
 
+class ToolRequestsFull(Exception):
+    """The agent already has as many ``tool`` requests open as ``open_tool_cap`` allows; nothing was made."""
+
+
 def _answers(answers: Any) -> list[dict]:
     out = []
     for answer in answers or []:
@@ -135,6 +139,7 @@ def create_request(
     agent_id: Optional[str] = None,
     now: Optional[datetime] = None,
     request_id: Optional[str] = None,
+    open_tool_cap: Optional[int] = None,
 ) -> dict:
     """Make a request and tell the people it asks.
 
@@ -165,6 +170,9 @@ def create_request(
         agent_id: The agent that ran it, if any.
         now: The creation time (tests); now otherwise.
         request_id: The request's id, decided beforehand (a waiting run's checkpoint names it); fresh otherwise.
+        open_tool_cap: For a new run's ``tool`` request, the most of the agent's ``tool`` requests open at
+            once. Counted under the agent's lock in the transaction that inserts, so concurrent runs can't
+            overshoot it. None counts nothing.
 
     Returns:
         dict: The new ``person_requests`` row, as committed.
@@ -172,16 +180,22 @@ def create_request(
     Raises:
         ValueError: An unknown ``wait``, kind or trigger, or nobody to ask (a Personal owner that is not a
             person).
+        ToolRequestsFull: ``open_tool_cap`` is reached.
         sqlalchemy.exc.IntegrityError: The run already waits on an open request.
     """
     moment = now or datetime.now(timezone.utc)
     deadline = moment + timedelta(seconds=wait_seconds(wait))
     team_id = team_of_principal(owner_id)
     with db_session() as conn:
+        repo = PersonRequestsRepository(conn)
+        if open_tool_cap is not None and agent_id:
+            repo.lock_tool_requests_of(str(agent_id))
+            if repo.count_open_tool_for_agent(str(agent_id), limit=open_tool_cap) >= open_tool_cap:
+                raise ToolRequestsFull(str(agent_id))
         asked = resolve_asked(
             conn, ask, team_id=team_id, owner_id=owner_id, starter_id=starter_id, trigger=trigger
         )
-        request = PersonRequestsRepository(conn).create(
+        request = repo.create(
             kind=kind,
             team_id=team_id,
             owner_id=owner_id,

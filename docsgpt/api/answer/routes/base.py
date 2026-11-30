@@ -1674,7 +1674,15 @@ class BaseAnswerResource:
                     query_metadata["person_request"] = waiting_request
                     yield _emit({"type": "person_request", "request": waiting_request})
                 else:
-                    stream_error = "Nobody could be asked to approve this action, so it did not run."
+                    from docsgpt.agents import unattended_approvals
+
+                    # Other turns may have taken the agent's last places since the call was made.
+                    full = unattended_approvals.tool_requests_full(getattr(agent, "agent_id", None))
+                    stream_error = (
+                        unattended_approvals.TOO_MANY_WAITING
+                        if full
+                        else "Nobody could be asked to approve this action, so it did not run."
+                    )
                     yield _emit({"type": "error", "error": stream_error})
 
             # Record a yielded error before any early return so the pause /

@@ -63,11 +63,22 @@ class TestATeamKeysGatedCall:
         resource = _resource()
         with patch("docsgpt.person_requests.tool_pause.pause_key_turn", return_value=None), patch(
             "docsgpt.api.answer.routes.base.ContinuationService"
-        ) as continuation:
+        ) as continuation, patch("docsgpt.agents.unattended_approvals.tool_requests_full", return_value=False):
             events = _stream(resource, _agent(True), flask_app)
-        assert any(e.get("type") == "error" and "approve" in e["error"] for e in events)
+        assert any(e.get("type") == "error" and "Nobody could be asked" in e["error"] for e in events)
         assert not any(e.get("type") == "tool_calls_pending" for e in events)
         continuation.return_value.save_state.assert_not_called()
+
+    def test_a_turn_that_lost_the_last_place_says_too_many_are_waiting(self, flask_app, mock_mongo_db):
+        # Other turns took the agent's last places between the call and the request.
+        from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
+
+        resource = _resource()
+        with patch("docsgpt.person_requests.tool_pause.pause_key_turn", return_value=None), patch(
+            "docsgpt.api.answer.routes.base.ContinuationService"
+        ), patch("docsgpt.agents.unattended_approvals.tool_requests_full", return_value=True):
+            events = _stream(resource, _agent(True), flask_app)
+        assert {"type": "error", "error": TOO_MANY_WAITING} in events
 
     def test_with_the_setting_off_the_turn_pauses_as_before(self, flask_app, mock_mongo_db):
         resource = _resource()
