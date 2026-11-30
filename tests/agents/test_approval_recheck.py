@@ -149,6 +149,41 @@ class TestApprovedCallRefusal:
         AgentsRepository(db).update_by_id(agent_id, {"tools": []})
         assert approved_call_refusal(executor, {tool["id"]: tool}, _pending(tool["id"])) == TOOL_NOT_ON_AGENT
 
+    def test_an_agent_listing_the_tool_by_its_legacy_mongo_id_runs_it(self, db):
+        # A Mongo-migrated agent keeps the 24-hex id in ``tools`` until someone re-saves it;
+        # the run resolves the tool through that id and keys it by the row's UUID.
+        from docsgpt.agents.approval_recheck import approved_call_refusal
+        from docsgpt.api.user.resource_access import resolve_holder_tools
+
+        legacy = "64f0c0ffee0ddba11ad5eed1"
+        row = UserToolsRepository(db).create(
+            "alice", "github", actions=_actions(), status=True, legacy_mongo_id=legacy
+        )
+        agent = AgentsRepository(db).create("alice", "A", "published", tools=[legacy])
+        tools = resolve_holder_tools(
+            db, "agent", {**agent, "user_id": "alice"}, [legacy], tools_repo=UserToolsRepository(db)
+        )
+        tool_id = str(row["id"])
+        assert list(tools) == [tool_id]
+
+        executor = _executor(agent_id=str(agent["id"]))
+        assert approved_call_refusal(executor, tools, _pending(tool_id)) is None
+
+    def test_a_legacy_id_taken_off_the_agent_does_not_run(self, db):
+        from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
+
+        legacy = "64f0c0ffee0ddba11ad5eed2"
+        row = UserToolsRepository(db).create(
+            "alice", "github", actions=_actions(), status=True, legacy_mongo_id=legacy
+        )
+        other = UserToolsRepository(db).create(
+            "alice", "github", actions=_actions(), status=True, legacy_mongo_id="64f0c0ffee0ddba11ad5eed3"
+        )
+        agent = AgentsRepository(db).create("alice", "A", "published", tools=[other["legacy_mongo_id"]])
+        tool = {**row, "id": str(row["id"])}
+        executor = _executor(agent_id=str(agent["id"]))
+        assert approved_call_refusal(executor, {tool["id"]: tool}, _pending(tool["id"])) == TOOL_NOT_ON_AGENT
+
     def test_a_deleted_agent_runs_nothing(self, db):
         from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
 

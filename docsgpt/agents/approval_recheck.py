@@ -49,18 +49,38 @@ def _action_names(tool: Mapping[str, Any]) -> set:
     return {a.get("name") for a in tool_actions(dict(tool)) if isinstance(a, dict)}
 
 
-def _agent_refusal(conn: Any, agent_id: str, row_id: str) -> Optional[str]:
-    """Why the agent may no longer run the tool: not listed, or no longer reached. None when it may."""
+def _agent_refusal(conn: Any, agent_id: str, row: Mapping[str, Any]) -> Optional[str]:
+    """Why the agent may no longer run the tool: not listed, or no longer reached. None when it may.
+
+    An agent migrated from Mongo can still list the tool by its legacy
+    24-hex id (until someone re-saves it); the run resolves that id to the
+    row, so the row's ``legacy_mongo_id`` counts as listing it too.
+
+    Args:
+        conn: Open database connection.
+        agent_id: The agent's id (UUID or legacy id).
+        row: The tool's stored ``user_tools`` row.
+
+    Returns:
+        The reason, or None when the agent may run the tool.
+    """
     agents = AgentsRepository(conn)
     agent = agents.get_by_id(agent_id) or agents.get_by_legacy_id(agent_id)
-    if not agent or row_id.lower() not in {str(t).lower() for t in agent.get("tools") or []}:
+    if not agent:
+        return TOOL_NOT_ON_AGENT
+    keys = {str(row.get("id")).lower()}
+    if row.get("legacy_mongo_id"):
+        keys.add(str(row["legacy_mongo_id"]).lower())
+    listed = next((str(t) for t in agent.get("tools") or [] if str(t).lower() in keys), None)
+    if listed is None:
         return TOOL_NOT_ON_AGENT
     # Lazy: docsgpt.api's package import pulls in every route module.
     from docsgpt.api.user.resource_access import resolve_holder_tool
 
     holder = {**agent, "user_id": agent.get("user_id") or agent.get("user")}
-    reached, _access = resolve_holder_tool(conn, "agent", holder, row_id, tools_repo=UserToolsRepository(conn))
-    return None if reached is not None else TOOL_NO_ACCESS
+    # Resolved through the listed id, as the run resolves it.
+    reached, _access = resolve_holder_tool(conn, "agent", holder, listed, tools_repo=UserToolsRepository(conn))
+    return None if reached is not None and str(reached.get("id")) == str(row.get("id")) else TOOL_NO_ACCESS
 
 
 def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending: Mapping[str, Any]) -> Optional[str]:
@@ -95,7 +115,7 @@ def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending:
             row = repo.get_by_id(row_id)
             in_chat_ids = None
             if row is not None and agent_id:
-                access_refusal = _agent_refusal(conn, str(agent_id), row_id)
+                access_refusal = _agent_refusal(conn, str(agent_id), row)
             elif row is not None and agentless and row.get("user_id") != user:
                 in_chat_ids = {str(i) for i in UserToolPreferencesRepository(conn).list_in_chat_tool_ids(user)}
                 # The in-chat list keeps a switch after its share is revoked:
