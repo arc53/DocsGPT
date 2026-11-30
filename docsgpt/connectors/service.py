@@ -665,6 +665,9 @@ def _has_refresh(secrets: dict) -> bool:
 def write_secrets(conn, row: dict, secrets: dict, **fields: Any) -> None:
     """Replace a connection's secrets and clear every plaintext copy.
 
+    Writing ``status=connected`` (a reconnect, or a refresh that worked) also drops
+    ``session_data.reconnect``: the next break gets its own ``since``, and its Admins are not shown as told.
+
     Args:
         conn: Open connection inside a transaction.
         row: The connection row (only ``id``, ``user_id`` and ``session_data``
@@ -674,9 +677,10 @@ def write_secrets(conn, row: dict, secrets: dict, **fields: Any) -> None:
     """
     from docsgpt.security.encryption import encrypt_json
 
+    dropped = _SECRET_SESSION_KEYS + (("reconnect",) if fields.get("status") == STATUS_CONNECTED else ())
     session_data = _json(row.get("session_data")) or {}
     if isinstance(session_data, dict):
-        session_data = {k: v for k, v in session_data.items() if k not in _SECRET_SESSION_KEYS}
+        session_data = {k: v for k, v in session_data.items() if k not in dropped}
     else:
         session_data = {}
     update = {

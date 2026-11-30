@@ -173,12 +173,39 @@ class TestTellAdmins:
             told = _call(app, "post", str(row["id"]), "eddie").get_json()["told_at"]
             assert _call(app, "get", str(row["id"]), "vi").get_json() == {"success": True, "told_at": told}
 
-    def test_a_new_break_keeps_todays_tell(self, app, pg_conn, team):
+    def test_flagging_the_same_break_keeps_todays_tell(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="error")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
+            told = _call(app, "post", str(row["id"]), "eddie").get_json()["told_at"]
+            service.mark_reconnect_needed(str(row["id"]), "revoked")
+        assert service.admins_told_at(_get(pg_conn, row)) == told
+
+    def test_a_reconnect_forgets_the_break_and_the_tell(self, app, pg_conn, team):
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
+            _call(app, "post", str(row["id"]), "eddie")
+            pg_conn.execute(
+                text("UPDATE connector_sessions SET session_data = jsonb_set(session_data, '{reconnect,since}', "
+                     "'\"2026-11-29T02:14:00+00:00\"') WHERE id = CAST(:id AS uuid)"),
+                {"id": str(row["id"])},
+            )
+            service.write_secrets(
+                pg_conn, _get(pg_conn, row), {"token_info": {"access_token": "new", "refresh_token": "rt"}},
+                status="connected", last_error=None,
+            )
+            assert "reconnect" not in (_get(pg_conn, row)["session_data"] or {})
+            # It breaks again within the day: nobody has told the Admins about this break.
+            service.mark_reconnect_needed(str(row["id"]), "revoked again")
+        broken = _get(pg_conn, row)
+        assert service.admins_told_at(broken) is None
+        assert service.broken_since(broken) != "2026-11-29T02:14:00+00:00"
+
+    def test_rewriting_a_broken_connections_secrets_keeps_its_tell(self, app, pg_conn, team):
         row = _team_row(pg_conn, team, status="reconnect_needed")
         with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
             told = _call(app, "post", str(row["id"]), "eddie").get_json()["told_at"]
-            ConnectorSessionsRepository(pg_conn).update(str(row["id"]), {"status": "connected"})
-            service.mark_reconnect_needed(str(row["id"]), "revoked")
+            # A key rotation writes the same secrets back and leaves the status alone.
+            service.write_secrets(pg_conn, _get(pg_conn, row), {"token_info": {"access_token": "at"}})
         assert service.admins_told_at(_get(pg_conn, row)) == told
 
     def test_an_outsider_is_told_it_does_not_exist(self, app, pg_conn, team):
