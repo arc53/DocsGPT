@@ -34,15 +34,17 @@ function nextDeadline(
 export function useDeadlineClock(
   deadlines: readonly (string | null | undefined)[],
 ): number {
-  const [, setRead] = useState(0);
+  const [read, setRead] = useState(0);
   const now = Date.now();
   const next = nextDeadline(deadlines, now);
   useEffect(() => {
     if (next === null) return;
-    // A little past it, so the re-render finds it gone by.
+    // A little past it, so the re-render finds it gone by. A deadline further
+    // off than one timer can wait wakes it early: `read` changes, and the
+    // effect sets the next timer from there.
     const delay = Math.min(Math.max(next - Date.now(), 0) + 50, MAX_DELAY);
     const timer = window.setTimeout(() => setRead((n) => n + 1), delay);
     return () => window.clearTimeout(timer);
-  }, [next]);
+  }, [next, read]);
   return now;
 }

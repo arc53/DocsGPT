@@ -47,6 +47,18 @@ describe('useDeadlineClock', () => {
     expect(renders).toBe(before + 2);
   });
 
+  it('waits out a deadline further off than one timer can', async () => {
+    const day = 24 * 3_600_000;
+    const month = new Date(Date.now() + 30 * day).toISOString();
+    act(() => root.render(<Probe deadlines={[month]} />));
+    expect(container.textContent).toBe('1');
+    // The first timer stops at about 24.8 days; another one is set from there.
+    await act(async () => vi.advanceTimersByTime(25 * day));
+    expect(container.textContent).toBe('1');
+    await act(async () => vi.advanceTimersByTime(5 * day + 1_000));
+    expect(container.textContent).toBe('0');
+  });
+
   it('sets no timer when every deadline is past', () => {
     const spy = vi.spyOn(window, 'setTimeout');
     act(() =>
