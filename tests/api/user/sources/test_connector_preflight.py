@@ -217,6 +217,69 @@ class TestRemoteUploadPreflight:
         assert accepted.status_code == 200 and apply.call_count == 1
 
 
+@pytest.mark.unit
+class TestOnlyTheOwnersConnectionIsListed:
+    """A request that names a connection it may not build from is refused by the route; nothing is listed for it."""
+
+    DATA = {"source": "google_drive", "data": json.dumps({"connection_id": "c-1", "folder_ids": ["root"]})}
+
+    def test_a_personal_request_naming_another_owners_connection_lists_nothing(self, lists, monkeypatch):
+        from types import SimpleNamespace
+
+        from docsgpt.api.user.sources import upload
+        from docsgpt.connectors import service
+
+        loader = lists(_Loader(count=4, size=10**9))
+        monkeypatch.setattr(
+            service, "resolve_request_connection",
+            lambda user, source, config: {"id": "c-1", "user_id": "someone-else", "provider": "google_drive"},
+        )
+        workspace = SimpleNamespace(is_team=False)
+
+        assert upload._oversized_connector_selection("u", "u", workspace, self.DATA) is None
+        assert loader.listed == []
+
+    def test_a_team_member_refused_the_teams_connection_lists_nothing(self, pg_conn, lists, monkeypatch):
+        from types import SimpleNamespace
+
+        from docsgpt.api.user.sources import upload
+
+        loader = lists(_Loader(count=4, size=10**9))
+        asked = []
+
+        def _refuse(conn, user, owner, connection_id, source):
+            asked.append((user, owner, connection_id, source))
+            return None, MagicMock(status_code=403)
+
+        monkeypatch.setattr(upload, "team_connection_for_new_source", _refuse)
+        workspace = SimpleNamespace(is_team=True)
+
+        with _upload_db(pg_conn):
+            answer = upload._oversized_connector_selection("u", "team:t1", workspace, self.DATA)
+
+        # Not this check's refusal to give: the route gives it. And the account is never read.
+        assert answer is None and loader.listed == []
+        assert asked == [("u", "team:t1", "c-1", "google_drive")]
+
+    def test_the_owners_own_connection_is_listed(self, lists, monkeypatch):
+        from types import SimpleNamespace
+
+        from docsgpt.api.user.sources import upload
+        from docsgpt.connectors import service
+
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1000)
+        loader = lists(_Loader(count=4, size=4000))
+        monkeypatch.setattr(
+            service, "resolve_request_connection",
+            lambda user, source, config: {"id": "c-1", "user_id": "u", "provider": "google_drive"},
+        )
+
+        with Flask(__name__).test_request_context("/api/remote"):
+            answer = upload._oversized_connector_selection("u", "u", SimpleNamespace(is_team=False), self.DATA)
+
+        assert answer is not None and answer.status_code == 413 and len(loader.listed) == 1
+
+
 @contextmanager
 def _connections_db(conn):
     @contextmanager

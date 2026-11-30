@@ -28,11 +28,22 @@ export function decimalBytes(
     value /= 1000;
     unit += 1;
   }
+  const digits = (shown: number, at: number) =>
+    at === 0 || shown >= 100 ? 0 : 1;
+  // The unit is picked on the number as shown: 999,960 bytes round to
+  // 1,000 kB, which reads "1 MB".
+  if (
+    unit < BYTE_UNITS.length - 1 &&
+    Number(value.toFixed(digits(value, unit))) >= 1000
+  ) {
+    value /= 1000;
+    unit += 1;
+  }
   return new Intl.NumberFormat(intlLocale(language), {
     style: 'unit',
     unit: BYTE_UNITS[unit],
     unitDisplay: 'short',
-    maximumFractionDigits: unit === 0 || value >= 100 ? 0 : 1,
+    maximumFractionDigits: digits(value, unit),
   }).format(value);
 }
 

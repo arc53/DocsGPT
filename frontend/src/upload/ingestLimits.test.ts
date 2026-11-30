@@ -88,6 +88,11 @@ describe('decimalBytes', () => {
     [512_000_000, '512 MB'],
     [7_600_000_000, '7.6 GB'],
     [3_000_000_000_000, '3 TB'],
+    // The unit is picked on the number as it is shown: never "1,000 kB".
+    [999_499, '999 kB'],
+    [999_960, '1 MB'],
+    [999_950_000, '1 GB'],
+    [99_960, '100 kB'],
   ])('words %d bytes in decimal units', (bytes, text) => {
     expect(spaced(decimalBytes(bytes, 'en'))).toBe(text);
   });
