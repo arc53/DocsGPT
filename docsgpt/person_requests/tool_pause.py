@@ -242,7 +242,7 @@ def pause_for_approval(fixed: Mapping[str, Any], *, agent: Any, continuation: Ma
         logger.exception("asking about a tool call of agent %s failed", fixed.get("agent_id"))
         _forget(str(pause["id"]))
         return None
-    _link(str(pause["id"]), str(request["id"]))
+    link(str(pause["id"]), str(request["id"]))
     return request_view(request, trigger=str(fixed.get("trigger")), starter_id=fixed.get("starter_id"))
 
 
@@ -254,7 +254,7 @@ def _forget(pause_id: str) -> None:
         logger.exception("deleting pause %s failed (the sweep takes it)", pause_id)
 
 
-def _link(pause_id: str, request_id: str) -> None:
+def link(pause_id: str, request_id: str) -> None:
     try:
         with db_session() as conn:
             AgentRunPausesRepository(conn).set_request(pause_id, request_id)

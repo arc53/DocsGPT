@@ -868,7 +868,7 @@ def _resume_paused_turn(agent: Any, tool_executor: Any, tool_resume: Dict[str, A
     Args:
         agent: The rebuilt agent.
         tool_executor: Its executor.
-        tool_resume: ``{state, actions, deciders, denials}``.
+        tool_resume: ``{state, pause_id, actions, deciders, denials}``.
 
     Returns:
         The turn's events.
@@ -890,8 +890,8 @@ def _resume_paused_turn(agent: Any, tool_executor: Any, tool_resume: Dict[str, A
     tool_executor.denial_texts = dict(tool_resume.get("denials") or {})
     # No message to key the journal by: the pause does, so a provider's reused call id
     # never takes an older run's row (the approval's stamp and a denial's row included).
-    if state.get("_pause_id") and not getattr(tool_executor, "message_id", None):
-        tool_executor.journal_scope = str(state["_pause_id"])
+    if tool_resume.get("pause_id") and not getattr(tool_executor, "message_id", None):
+        tool_executor.journal_scope = str(tool_resume["pause_id"])
     # The run's workspace, which each decision's audit event is recorded in (``record_tool_decision``).
     tool_executor.workspace_team_id = state.get("team_id") or getattr(tool_executor, "workspace_team_id", None)
     return agent.gen_continuation(

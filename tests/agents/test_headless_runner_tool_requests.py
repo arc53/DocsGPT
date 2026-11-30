@@ -173,8 +173,8 @@ class TestTheRestOfARun:
         # never takes another run's row (``record_tool_decision`` stamps and denies under it too).
         pause_id = "abababab-abab-abab-abab-abababababab"
         state = {"trigger": "schedule", "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING],
-                 "caller": {}, "_pause_id": pause_id}
-        resume = {"state": state, "actions": [{"call_id": "call-1", "decision": "denied"}],
+                 "caller": {}}
+        resume = {"state": state, "pause_id": pause_id, "actions": [{"call_id": "call-1", "decision": "denied"}],
                   "deciders": {}, "denials": {}}
         built = _run(pg_conn, monkeypatch, tool_resume=resume)
         assert built["tool_executor"].journal_scope == pause_id

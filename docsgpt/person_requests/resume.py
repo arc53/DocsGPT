@@ -57,6 +57,7 @@ from docsgpt.notifications.notify import notify_user
 from docsgpt.person_requests.chat import settled_record
 from docsgpt.person_requests.notices import person_labels, request_url
 from docsgpt.person_requests.state import COMMENT_MAX_CHARS, answer_label, answer_output, no_answer_output
+from docsgpt.quotas.pause import PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
@@ -65,11 +66,10 @@ from docsgpt.workspaces.principal import is_principal_id
 
 logger = logging.getLogger(__name__)
 
-#: Why a run ended at its Ask a Person step without going on (``result.failed_reason``).
+#: Why a run ended at its Ask a Person step without going on (``result.failed_reason``), with the payer's two
+#: (``quotas.pause.PAYER_LEFT`` / ``PAYER_OUT_OF_ALLOWANCE``).
 REQUEST_EXPIRED = "request_expired"
 REQUEST_CANCELLED = "request_cancelled"
-PAYER_LEFT = "payer_left"
-PAYER_OUT_OF_ALLOWANCE = "payer_out_of_allowance"
 #: The resume itself broke before the run could go on (the run row says why).
 RESUME_FAILED = "resume_failed"
 #: The run was saved waiting but its request was never made (the worker died between the two).
@@ -229,7 +229,7 @@ def _go_on(claimed: dict, checkpoint: dict, request: dict) -> dict:
         with db_readonly() as conn:
             labels = person_labels(conn, [by])
         output = answer_output(request, labels.get(by) or by or "")
-    stop = _payer_stop(checkpoint)
+    stop = payer_stop(checkpoint, owner_id=checkpoint.get("workflow_owner_id"))
     if stop is not None:
         return _end_run(claimed, checkpoint, request, stop, output=output)
     return _carry_on(claimed, checkpoint, request, handle, output)
@@ -776,7 +776,7 @@ def _turn_still_streaming(checkpoint: dict) -> bool:
     return row is not None
 
 
-def _payer_stop(checkpoint: dict) -> Optional[str]:
+def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
     """Why the run can't go on: its payer can't pay for the rest, or its schedule is gone; else None.
 
     The pause reasons of the run's kind (``quotas.pause``): a schedule's
@@ -787,13 +787,16 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
     (``request_cancelled``); one someone paused lets it finish. A scheduled
     run that never recorded its schedule checks its payer as a chat's.
     Waiting costs nothing; only going on bills.
+
+    Args:
+        checkpoint: The run's saved state: a waiting workflow run's checkpoint, or a paused unattended run's
+            state (``tool_resume``).
+        owner_id: Who owns the agent, for a schedule whose agent is gone.
+
+    Returns:
+        ``payer_left``, ``payer_out_of_allowance``, ``request_cancelled`` or None.
     """
-    from docsgpt.quotas.pause import (
-        PAYER_OUT_OF_ALLOWANCE as OUT,
-        PayerChecks,
-        outside_access_pause,
-        schedule_pause,
-    )
+    from docsgpt.quotas.pause import PayerChecks, outside_access_pause, schedule_pause
     from docsgpt.quotas.service import QuotaService
     from docsgpt.workspaces.roles import team_role_for
 
@@ -818,7 +821,7 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
                 # schedule only stops new fires: the run it already started finishes.
                 return REQUEST_CANCELLED
             pause = schedule_pause(
-                conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks
+                conn, schedule, agent or {"user_id": owner_id}, checks=checks
             )
         elif trigger in ("webhook", "api") and agent is not None:
             pause = outside_access_pause(conn, agent, checks=checks)
@@ -834,7 +837,7 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
                 return PAYER_OUT_OF_ALLOWANCE
     if pause is None:
         return None
-    return PAYER_OUT_OF_ALLOWANCE if pause.reason == OUT else PAYER_LEFT
+    return PAYER_OUT_OF_ALLOWANCE if pause.reason == PAYER_OUT_OF_ALLOWANCE else PAYER_LEFT
 
 
 def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = False) -> bool:

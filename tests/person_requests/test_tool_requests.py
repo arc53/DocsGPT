@@ -393,7 +393,7 @@ class TestTheAnswer:
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
         _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
         [request] = _open_tool_requests(pg_conn)
-        with patch("docsgpt.person_requests.resume._payer_stop", return_value="payer_left"), patch(
+        with patch("docsgpt.person_requests.tool_resume.payer_stop", return_value="payer_left"), patch(
             "docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"
         ) as finish:
             sent = _answer(pg_conn, request["id"], SETTER)

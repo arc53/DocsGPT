@@ -17,7 +17,7 @@ order:
    the pause goes back to ``waiting`` on it and a request asks about it
    (one request per call, in the order the model made them).
 5. **Walk on.** Every call decided: the payer is checked as for a waiting
-   workflow run (``resume._payer_stop``), then ``run_agent_headless`` rebuilds
+   workflow run (``resume.payer_stop``), then ``run_agent_headless`` rebuilds
    the agent and carries the turn on through ``gen_continuation`` with the
    decisions (``tool_resume``), billing as the run started. A later gated
    call asks again (a new pause).
@@ -46,6 +46,16 @@ from typing import Any, Dict, Optional
 from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.person_requests import tool_pause
+from docsgpt.person_requests.resume import (
+    END_SENTENCES,
+    PAYER_LEFT,
+    PAYER_OUT_OF_ALLOWANCE,
+    REQUEST_CANCELLED,
+    RESUME_FAILED,
+    TIMED_OUT,
+    agent_limit_sentence,
+    payer_stop,
+)
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
@@ -62,24 +72,17 @@ NOBODY_ASKED = "Not run: nobody could be asked to approve this action."
 #: The endpoint the rest of a run records, by trigger.
 _ENDPOINTS = {"schedule": "schedule", "webhook": "webhook", "api": "tool_resume"}
 
-#: Why the rest of a run did not go on (the scheduled run's ``error_type``), and its sentence.
-RESUME_FAILED = "resume_failed"
-#: The rest ran past its trigger's time limit (``tasks.resume_time_limits``).
-TIMED_OUT = "timeout"
-#: The run's schedule was deleted while it waited (``resume._payer_stop``): it ends as a cancel does.
-SCHEDULE_GONE = "request_cancelled"
+#: The run's schedule was deleted while it waited (``resume.payer_stop``): it ends as a cancel does.
+SCHEDULE_GONE = REQUEST_CANCELLED
+#: Why the rest of a run did not go on (the scheduled run's ``error_type``), and its sentence: a workflow run's,
+#: but a cancel here is the schedule's.
 _SENTENCE = {
+    **END_SENTENCES,
     SCHEDULE_GONE: "The schedule was deleted while this run waited, so the run stopped after the answer.",
-    "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
-    "payer_out_of_allowance": (
-        "The person who pays for this run is out of allowance, so the run stopped after the answer."
-    ),
-    RESUME_FAILED: "The run could not go on after the answer.",
-    TIMED_OUT: "The run went on after the answer but ran out of time.",
 }
 
 #: The endings a scheduled run's row records under their own name; the rest are ``agent_error``.
-_NAMED_ENDINGS = ("payer_left", "payer_out_of_allowance", TIMED_OUT, "request_cancelled")
+_NAMED_ENDINGS = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT, REQUEST_CANCELLED)
 
 #: A pause a resume claimed and never finished, and one whose request was never made, are deleted after these.
 #: The first is a floor: a resume may run as long as its trigger's time limit (:func:`stuck_resume_seconds`).
@@ -213,22 +216,19 @@ def _go_on(claimed: dict, request: dict) -> dict:
             for call in rest:
                 decisions[str(call["call_id"])] = {"decision": "denied", "status": "unasked", "denial": NOBODY_ASKED}
         else:
-            tool_pause._link(pause_id, str(asked["id"]))
+            tool_pause.link(pause_id, str(asked["id"]))
             return {"resumed": False, "waiting": str(asked["id"])}
     return _carry_on(pause_id, state)
 
 
 def _carry_on(pause_id: str, state: dict) -> dict:
     """Check the payer, run the rest of the turn with every decision, deliver it, drop the pause."""
-    from docsgpt.person_requests.resume import _payer_stop
-
-    stop = _payer_stop({**state, "workflow_owner_id": state.get("owner_id")})
+    stop = payer_stop(state, owner_id=state.get("owner_id"))
     if stop is not None:
         if _release(pause_id):
             _end(state, stop)
         return {"resumed": False, "ended": stop}
-    state["_pause_id"] = pause_id
-    outcome = _run(state)
+    outcome = _run(state, pause_id)
     if outcome is None:
         return {"resumed": False, "ended": state.get("_ended") or RESUME_FAILED}
     if _release(pause_id):
@@ -248,8 +248,16 @@ def _status(outcome: dict) -> str:
     return "failed" if outcome.get("error") else "completed"
 
 
-def tool_resume_of(state: dict) -> Dict[str, Any]:
-    """What ``run_agent_headless`` carries the turn on with: the decisions as actions, who made each, the denials."""
+def tool_resume_of(state: dict, pause_id: Optional[str] = None) -> Dict[str, Any]:
+    """What ``run_agent_headless`` carries the turn on with: the decisions as actions, who made each, the denials.
+
+    Args:
+        state: The pause's saved state, with every decision.
+        pause_id: The pause, which the rest's tool calls are journaled under (it has no message to key them by).
+
+    Returns:
+        ``{state, pause_id, actions, deciders, denials}``.
+    """
     from docsgpt.agents.tool_decisions import ToolDecider
 
     actions, deciders, denials = [], {}, {}
@@ -265,7 +273,7 @@ def tool_resume_of(state: dict) -> Dict[str, Any]:
             deciders[call_id] = ToolDecider.for_resume(by_api_key=False, user_id=str(decided["by"]), at=at)
         if decided.get("denial"):
             denials[call_id] = decided["denial"]
-    return {"state": state, "actions": actions, "deciders": deciders, "denials": denials}
+    return {"state": state, "pause_id": pause_id, "actions": actions, "deciders": deciders, "denials": denials}
 
 
 def _agent_config(state: dict) -> Optional[dict]:
@@ -282,13 +290,12 @@ def _agent_config(state: dict) -> Optional[dict]:
     return dict(agent_row_to_dict(row)) if row is not None else None
 
 
-def _run(state: dict) -> Optional[dict]:
+def _run(state: dict, pause_id: str) -> Optional[dict]:
     """The rest of the run through ``run_agent_headless``; None when it could not run (the run then ended)."""
     from docsgpt.agents.headless_runner import run_agent_headless
     from docsgpt.quotas.agent_limits import AgentLimitExceededError
     from docsgpt.quotas.service import NoPayerError, QuotaExceededError
 
-    pause_id = str(state.get("_pause_id") or "")
     agent_config = _agent_config(state)
     if agent_config is None:
         state["_ended"] = RESUME_FAILED
@@ -312,17 +319,15 @@ def _run(state: dict) -> Optional[dict]:
             payer=state.get("payer"),
             run_kind=state.get("run_kind") or ("published" if trigger in ("webhook", "api") else None),
             team_id=state.get("team_id"),
-            tool_resume=tool_resume_of(state),
+            tool_resume=tool_resume_of(state, pause_id),
         )
     except NoPayerError:
-        reason, sentence = "payer_left", None
+        reason, sentence = PAYER_LEFT, None
     except QuotaExceededError as exc:
         if isinstance(exc, AgentLimitExceededError):
-            from docsgpt.person_requests.resume import agent_limit_sentence
-
             reason, sentence = RESUME_FAILED, agent_limit_sentence(exc.exceeded)
         else:
-            reason, sentence = "payer_out_of_allowance", None
+            reason, sentence = PAYER_OUT_OF_ALLOWANCE, None
     state["_ended"] = reason
     if _release(pause_id):
         _end(state, reason, sentence=sentence)
