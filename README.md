@@ -16,11 +16,12 @@
 </p>
 
 <p align="center">
+  <a href="https://www.docsgpt.cloud/">🌐 Website</a> •
   <a href="https://docs.docsgpt.cloud/quickstart">⚡️ Quickstart</a> •
   <a href="https://app.docsgpt.cloud/">☁️ Cloud</a> •
   <a href="https://docs.docsgpt.cloud/">📖 Docs</a> •
   <a href="https://discord.gg/vN7YFfdMpj">💬 Discord</a> •
-  <a href="https://blog.docsgpt.cloud/">🗞 Blog</a>
+  <a href="https://www.docsgpt.cloud/blog">🗞 Blog</a>
 </p>
 
 <!-- languages:start -->
@@ -182,7 +183,7 @@ We welcome issues, questions and pull requests. Start with [CONTRIBUTING.md](CON
 - **Backend:** Python, Flask and flask-restx behind a Starlette ASGI app (uvicorn/gunicorn), Celery with RedBeat, Pydantic settings.
 - **Data:** PostgreSQL (SQLAlchemy, Alembic), Redis, and FAISS, pgvector, Elasticsearch, Qdrant, Milvus or MongoDB for vectors.
 - **Frontend:** React, Vite, Redux Toolkit, Tailwind CSS and React Flow.
-- **Docs:** Next.js with Nextra.
+- **Docs:** Next.js with Fumadocs.
 
 Project structure:
 
