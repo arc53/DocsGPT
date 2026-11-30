@@ -3159,8 +3159,9 @@ def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
 
     A pause that no longer holds (the selection changed, the cap it was over
     went up, OCR may run again) is lifted here, with the count of failures,
-    and the sync goes ahead. A pause for want of a payer is not this
-    function's: it answers False.
+    and the sync goes ahead. A pause for repeated failures that has waited
+    out its backoff is lifted for one try, its failures kept. A pause for
+    want of a payer is not this function's: it answers False.
 
     Args:
         row: The source row (``id``, ``user_id``, ``remote_data``).
@@ -3183,7 +3184,11 @@ def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
         )
         if lifted:
             with db_session() as conn:
-                sync_health.clear_failure_pause(conn, source_id, owner)
+                if pause["reason"] == sync_health.REPEATED_FAILURES:
+                    # Its wait is over: one sync is tried, and a failure pauses it again for longer.
+                    sync_health.lift_for_retry(conn, source_id, owner)
+                else:
+                    sync_health.clear_failure_pause(conn, source_id, owner)
             logging.info("Resuming the sync of source %s: its pause (%s) no longer holds", source_id, pause["reason"])
         return not lifted
     except Exception:  # noqa: BLE001 - one source must not stop the tick; a pause that can't be checked stays
@@ -3193,14 +3198,20 @@ def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
 
 def _record_sync_failure(
     task: Any, row: Mapping[str, Any], owner: str, error: BaseException, actor_id: Optional[str], *, final: bool,
+    manual: bool = False,
 ) -> None:
     """Count a failed sync on its source, and pause its schedule when it is not worth running again.
 
     Counted once per sync, on the attempt Celery will not retry. A failure
     that would repeat (a size cap, nothing but scans refused OCR) pauses at
-    once; others after ``SYNC_PAUSE_AFTER_FAILURES`` in a row. The owner is
-    told when the source pauses, once. A connection that needs signing in
-    again is not counted: its own pause covers it. Never raises.
+    once; others after ``SYNC_PAUSE_AFTER_FAILURES`` in a row. A connection
+    that needs signing in again is not counted: its own pause covers it.
+    Never raises.
+
+    The owner is told when the source pauses, once: not when a retry after a
+    pause for repeated failures fails and the pause is renewed, and not when
+    the only person the notice would reach is the one who asked for this
+    sync, who has its failure on screen already.
 
     Args:
         task: The bound Celery task.
@@ -3210,6 +3221,7 @@ def _record_sync_failure(
         actor_id: The person who started the sync, if any.
         final: The failure is final whatever the task's retry settings (a
             sync that reports its error instead of raising it).
+        manual: A person asked for this sync and is waiting on it (not a schedule).
     """
     from docsgpt.connectors.service import ConnectionUnavailable
 
@@ -3240,12 +3252,18 @@ def _record_sync_failure(
             if pause is None:
                 return
             repo.set_metadata_key(source_id, owner, sync_health.PAUSED_KEY, pause)
-            notice = sync_health.SourceNotice(
-                kind=sync_health.NOTICE_PAUSED, source_id=source_id, owner=owner,
-                name=str(current.get("name") or ""), body=sync_health.pause_text(pause), detail=dict(pause),
-                actor_id=actor_id,
-            )
+            if not pause.get("renewed"):
+                notice = sync_health.SourceNotice(
+                    kind=sync_health.NOTICE_PAUSED, source_id=source_id, owner=owner,
+                    name=str(current.get("name") or ""), body=sync_health.pause_text(pause), detail=dict(pause),
+                    actor_id=actor_id,
+                )
         logging.warning("Paused the sync of source %s: %s", source_id, pause["reason"])
+        if notice is not None and manual:
+            # Whoever pressed Sync now sees it fail: a notice to them alone says nothing new.
+            starter = _person(actor_id) or (None if is_principal_id(owner) else owner)
+            if starter and sync_health.notice_recipients(owner, actor_id, notice.kind) == [starter]:
+                notice = None
     except Exception:  # noqa: BLE001 - the sync's own error is what matters
         logging.exception("Could not record the failed sync of source %s", source_id)
     if notice is not None:
@@ -3358,7 +3376,10 @@ def _run_locked_sync(
                 from celery.exceptions import Ignore
 
                 if not isinstance(error, Ignore):
-                    _record_sync_failure(task, row, user, error, actor_id, final=failures_final)
+                    # ``notify_skip`` is off only for a scheduled sync: with it on, a person is waiting.
+                    _record_sync_failure(
+                        task, row, user, error, actor_id, final=failures_final, manual=notify_skip,
+                    )
                 raise
             _record_sync_success(row, user, result)
             record_job_finished(task_id)

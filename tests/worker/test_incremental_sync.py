@@ -289,11 +289,12 @@ def harness(pg_conn, patch_worker_db, task_self, published, monkeypatch):
     h.store, h.loader, h.parser, h.events, h.pg = store, loader, parser, published, pg_conn
     h.source_id = str(src["id"])
 
-    def sync(config=None, retry_failed=False):
+    def sync(config=None, retry_failed=False, scheduled=False):
+        """A sync someone asked for; ``scheduled`` for the one the schedule runs, which nobody waits on."""
         return worker.ingest_connector(
             task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
             operation_mode="sync", doc_id=h.source_id, sync_frequency="daily", config=config,
-            retry_failed=retry_failed,
+            retry_failed=retry_failed, **({"notify_skip": False, "lock_wait_seconds": 0} if scheduled else {}),
         )
 
     def row():
@@ -549,7 +550,7 @@ class TestSyncPausesItself:
         _too_many_files(monkeypatch)
 
         with pytest.raises(IngestTooLarge):
-            harness.sync()
+            harness.sync(scheduled=True)
 
         metadata = _metadata(harness)
         pause = metadata["sync_paused"]
@@ -569,7 +570,7 @@ class TestSyncPausesItself:
         _sized(harness, 40_000)
 
         with pytest.raises(IngestTooLarge):
-            harness.sync()
+            harness.sync(scheduled=True)
 
         pause = _metadata(harness)["sync_paused"]
         assert (pause["reason"], pause["limit"], pause["tokens"], pause["files"]) == (
@@ -586,7 +587,7 @@ class TestSyncPausesItself:
         _limit(monkeypatch, each // 2)
 
         with pytest.raises(IngestTooLarge):
-            harness.sync()
+            harness.sync(scheduled=True)
 
         pause = _metadata(harness)["sync_paused"]
         assert pause["reason"] == "nothing_fits" and pause["file"] == os.path.join("Docs", "doc0.md")
@@ -600,7 +601,7 @@ class TestSyncPausesItself:
         allowance.spend(0.01)
 
         with pytest.raises(OcrRefusedError):
-            harness.sync()
+            harness.sync(scheduled=True)
 
         pause = _metadata(harness)["sync_paused"]
         assert (pause["reason"], pause["ocr"]) == ("ocr_refused", "budget")
@@ -615,12 +616,12 @@ class TestSyncPausesItself:
 
         for expected in (1, 2):
             with pytest.raises(RuntimeError):
-                harness.sync()
+                harness.sync(scheduled=True)
             metadata = _metadata(harness)
             assert metadata["sync_failures"]["count"] == expected and "sync_paused" not in metadata
         assert notices == []
         with pytest.raises(RuntimeError):
-            harness.sync()
+            harness.sync(scheduled=True)
 
         pause = _metadata(harness)["sync_paused"]
         assert (pause["reason"], pause["count"]) == ("repeated_failures", 3)
@@ -634,11 +635,11 @@ class TestSyncPausesItself:
         monkeypatch.setattr(settings, "SYNC_PAUSE_AFTER_FAILURES", 0)
         for _ in range(5):
             with pytest.raises(RuntimeError):
-                harness.sync()
+                harness.sync(scheduled=True)
         assert "sync_paused" not in _metadata(harness) and _metadata(harness)["sync_failures"]["count"] == 5
         monkeypatch.setattr(settings, "SYNC_PAUSE_AFTER_FAILURES", 6)
         with pytest.raises(RuntimeError):
-            harness.sync()
+            harness.sync(scheduled=True)
         assert _metadata(harness)["sync_paused"]["reason"] == "repeated_failures"
 
     def test_an_attempt_celery_will_retry_is_not_counted(self, harness, notices, task_self, monkeypatch):
@@ -648,12 +649,12 @@ class TestSyncPausesItself:
         task_self.request.retries = 1
 
         with pytest.raises(RuntimeError):
-            harness.sync()
+            harness.sync(scheduled=True)
         assert "sync_failures" not in _metadata(harness)
 
         task_self.request.retries = 3
         with pytest.raises(RuntimeError):
-            harness.sync()
+            harness.sync(scheduled=True)
         assert _metadata(harness)["sync_failures"]["count"] == 1
 
     def test_a_sync_that_runs_through_forgets_the_failures(self, harness, notices, monkeypatch):
@@ -661,17 +662,17 @@ class TestSyncPausesItself:
         monkeypatch.setattr(harness.loader, "list_selection", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
         for _ in range(2):
             with pytest.raises(RuntimeError):
-                harness.sync()
+                harness.sync(scheduled=True)
         monkeypatch.setattr(harness.loader, "list_selection", real)
 
-        assert harness.sync()["status"] == "complete"
+        assert harness.sync(scheduled=True)["status"] == "complete"
 
         assert "sync_failures" not in _metadata(harness)
         # The count starts again: two more failures do not pause.
         monkeypatch.setattr(harness.loader, "list_selection", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
         for _ in range(2):
             with pytest.raises(RuntimeError):
-                harness.sync()
+                harness.sync(scheduled=True)
         assert "sync_paused" not in _metadata(harness)
 
     def test_a_sync_someone_asked_for_that_runs_through_lifts_the_pause(self, harness, notices, monkeypatch):
@@ -680,10 +681,10 @@ class TestSyncPausesItself:
 
         _too_many_files(monkeypatch)
         with pytest.raises(IngestTooLarge):
-            harness.sync()
+            harness.sync(scheduled=True)
         monkeypatch.setattr(settings, "INGEST_MAX_FILES", 10_000)
 
-        assert harness.sync()["status"] == "complete"
+        assert harness.sync(scheduled=True)["status"] == "complete"
 
         metadata = _metadata(harness)
         assert "sync_paused" not in metadata and "sync_failures" not in metadata
@@ -695,7 +696,7 @@ class TestSyncPausesItself:
         monkeypatch.setattr(harness.loader, "list_selection", _signed_out)
         for _ in range(4):
             with pytest.raises(Exception):
-                harness.sync()
+                harness.sync(scheduled=True)
         assert "sync_failures" not in _metadata(harness) and notices == []
 
     def test_a_pause_for_want_of_a_payer_is_left_alone(self, harness, notices, monkeypatch):
@@ -706,11 +707,11 @@ class TestSyncPausesItself:
         _too_many_files(monkeypatch)
 
         with pytest.raises(IngestTooLarge):
-            harness.sync()
+            harness.sync(scheduled=True)
 
         assert _metadata(harness)["sync_paused"] == no_payer and notices == []
         monkeypatch.undo()
-        harness.sync()
+        harness.sync(scheduled=True)
         assert _metadata(harness)["sync_paused"] == no_payer
 
 
@@ -827,6 +828,14 @@ def _reading(source_row, pg):
     return _readonly
 
 
+def _scheduled_remote_sync(source_id: str, **kwargs) -> Dict[str, Any]:
+    """The remote sync as the schedule queues it: nobody waits on it."""
+    return worker.sync(
+        MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id,
+        **{"notify_skip": False, "lock_wait_seconds": 0, **kwargs},
+    )
+
+
 @pytest.mark.unit
 class TestScheduleSkipsPausedRemoteSources:
 
@@ -848,9 +857,7 @@ class TestScheduleSkipsPausedRemoteSources:
 
         assert "sync_paused" not in (remote.row()["metadata"] or {})
         # The scheduled path: the sync task reports the error, and the source pauses at once.
-        result = worker.sync(
-            MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=str(remote.row()["id"]),
-        )
+        result = _scheduled_remote_sync(str(remote.row()["id"]))
 
         assert result["status"] == "error"
         pause = remote.row()["metadata"]["sync_paused"]
@@ -862,7 +869,7 @@ class TestScheduleSkipsPausedRemoteSources:
         source_id = str(remote.row()["id"])
         assert self._tick(remote, task_self, monkeypatch) == [source_id]
         _limit(monkeypatch, 5)
-        worker.sync(MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id)
+        _scheduled_remote_sync(source_id)
 
         assert self._tick(remote, task_self, monkeypatch) == []
         assert self.result["sync_skipped"] == 1 and self.result["sync_dispatched"] == 0
@@ -870,7 +877,7 @@ class TestScheduleSkipsPausedRemoteSources:
     def test_a_raised_limit_lets_the_next_tick_dispatch_it(self, remote, notices, task_self, monkeypatch):
         source_id = str(remote.row()["id"])
         _limit(monkeypatch, 5)
-        worker.sync(MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id)
+        _scheduled_remote_sync(source_id)
         _limit(monkeypatch, 10_000_000)
 
         assert self._tick(remote, task_self, monkeypatch) == [source_id]
@@ -880,7 +887,7 @@ class TestScheduleSkipsPausedRemoteSources:
         source_id = str(remote.row()["id"])
         monkeypatch.setattr(remote.loader, "load_data", lambda inputs: (_ for _ in ()).throw(RuntimeError("timeout")))
         for _ in range(3):
-            worker.sync(MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id)
+            _scheduled_remote_sync(source_id)
         pause = remote.row()["metadata"]["sync_paused"]
         assert (pause["reason"], pause["count"]) == ("repeated_failures", 3) and len(notices) == 1
 
@@ -950,7 +957,7 @@ class TestOneNoticePerStateChange:
         _too_many_files(monkeypatch)
         for _ in range(3):
             with pytest.raises(IngestTooLarge):
-                harness.sync()
+                harness.sync(scheduled=True)
         assert [notice.kind for notice in notices] == ["source_paused"]
         assert _metadata(harness)["sync_failures"]["count"] == 3
 
@@ -964,6 +971,198 @@ class TestOneNoticePerStateChange:
                 operation_mode="sync", doc_id=harness.source_id, actor_id="erin",
             )
         assert notices[0].actor_id == "erin"
+
+
+@pytest.mark.unit
+class TestWhoHearsOfAPause:
+
+    def test_the_person_who_pressed_sync_now_gets_no_notice_of_their_own_failure(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+
+        # The source still pauses; the failure is on their screen already.
+        assert _metadata(harness)["sync_paused"]["reason"] == "too_many_files" and notices == []
+
+    def test_the_owner_hears_when_someone_else_asked_for_the_sync(self, harness, notices, task_self, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        with pytest.raises(IngestTooLarge):
+            worker.ingest_connector(
+                task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+                operation_mode="sync", doc_id=harness.source_id, actor_id="erin",
+            )
+        # A team editor of dave's source pressed Sync now: dave, the owner, is told.
+        (notice,) = notices
+        assert (notice.owner, notice.actor_id) == ("dave", "erin")
+
+    def test_a_scheduled_failure_tells_the_owner(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        with pytest.raises(IngestTooLarge):
+            harness.sync(scheduled=True)
+        assert [notice.owner for notice in notices] == ["dave"]
+
+    @pytest.mark.parametrize("recipients, told", [(["erin"], False), (["alice", "erin"], True), (["alice"], True)])
+    def test_a_teams_source_tells_everyone_but_only_the_starter(self, monkeypatch, recipients, told):
+        """A team member's Sync now: no notice when it would reach them alone, one when the admins get it."""
+        from docsgpt.parser import sync_health
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+        from docsgpt.workspaces.principal import principal_id
+
+        team = principal_id("11111111-1111-4111-8111-111111111111")
+        sent = []
+        monkeypatch.setattr(sync_health, "send_notice", sent.append)
+        monkeypatch.setattr(sync_health, "notice_recipients", lambda owner, actor, kind: recipients)
+        stored = {}
+
+        class _Repo:
+            def __init__(self, conn) -> None:
+                pass
+
+            def get_for_update(self, source_id, owner):
+                return {"id": source_id, "name": "Team drive", "metadata": {}, "remote_data": {}}
+
+            def set_metadata_key(self, source_id, owner, key, value):
+                stored[key] = value
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _conn():
+            yield object()
+
+        monkeypatch.setattr(worker, "SourcesRepository", _Repo)
+        monkeypatch.setattr(worker, "db_session", _conn)
+
+        worker._record_sync_failure(
+            MagicMock(), {"id": "s-1"}, team, IngestTooLarge("too_many_files", 5, 4, "x"), "erin",
+            final=True, manual=True,
+        )
+
+        assert stored["sync_paused"]["reason"] == "too_many_files"
+        assert bool(sent) is told
+
+
+@pytest.mark.unit
+class TestRepeatedFailuresBackOff:
+    """A pause for failures that might pass lifts itself after 1 day, then 2, 4 and 7, for one sync each."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        from docsgpt.parser import sync_health
+
+        state = SimpleNamespace(now=datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc))
+        state.advance = lambda **kwargs: setattr(state, "now", state.now + timedelta(**kwargs))
+        monkeypatch.setattr(sync_health, "utcnow", lambda: state.now)
+        return state
+
+    @pytest.fixture
+    def failing(self, harness, monkeypatch):
+        """A source whose provider is down, and a switch to bring it back."""
+        real = harness.loader.list_selection
+
+        def _down(source_config):
+            raise RuntimeError("the provider answered 503")
+
+        monkeypatch.setattr(harness.loader, "list_selection", _down)
+        harness.recover = lambda: monkeypatch.setattr(harness.loader, "list_selection", real)
+        return harness
+
+    def _tick(self, h) -> bool:
+        """What the schedule does: skip a paused source, else run its sync. Returns whether it ran."""
+        row = _paused_row(h)
+        if worker._sync_pause_holds(row, row["metadata"]):
+            return False
+        try:
+            h.sync(scheduled=True)
+        except RuntimeError:
+            pass
+        return True
+
+    def test_it_is_tried_again_after_a_day_then_two_four_and_seven(self, failing, notices, clock):
+        h = failing
+        for _ in range(3):
+            assert self._tick(h)
+        assert _metadata(h)["sync_paused"]["wait_days"] == 1 and len(notices) == 1
+
+        waits = []
+        for _ in range(5):
+            wait = _metadata(h)["sync_paused"]["wait_days"]
+            waits.append(wait)
+            # Until the wait is over nothing runs, however often the schedule ticks.
+            clock.advance(days=wait, minutes=-1)
+            assert not self._tick(h) and not self._tick(h)
+            clock.advance(minutes=1)
+            # Then one sync: it fails, and the source is paused again at once.
+            assert self._tick(h)
+            assert not self._tick(h)
+
+        assert waits == [1, 2, 4, 7, 7]
+        # One notice, for the first pause: the renewals are not news.
+        assert len(notices) == 1
+        pause = _metadata(h)["sync_paused"]
+        assert pause["reason"] == "repeated_failures" and pause["renewed"] is True
+
+    def test_a_retry_that_runs_through_ends_it(self, failing, notices, clock):
+        h = failing
+        for _ in range(3):
+            self._tick(h)
+        clock.advance(days=1)
+        h.recover()
+
+        assert self._tick(h)
+
+        metadata = _metadata(h)
+        assert "sync_paused" not in metadata and "sync_failures" not in metadata
+        # A later outage starts over: three failures, a one-day wait, and a notice.
+        failing_again = h.loader.list_selection
+
+        def _down(source_config):
+            raise RuntimeError("down again")
+
+        h.loader.list_selection = _down
+        for _ in range(3):
+            assert self._tick(h)
+        assert _metadata(h)["sync_paused"]["wait_days"] == 1 and len(notices) == 2
+        h.loader.list_selection = failing_again
+
+    def test_sync_now_starts_over(self, failing, notices, clock, pg_conn):
+        from docsgpt.parser import sync_health
+
+        h = failing
+        for _ in range(3):
+            self._tick(h)
+        clock.advance(days=1)
+        self._tick(h)
+        assert _metadata(h)["sync_paused"]["wait_days"] == 2
+
+        # What the Sync now routes do before queueing.
+        sync_health.clear_failure_pause(pg_conn, h.source_id, "dave")
+
+        assert "sync_failures" not in _metadata(h)
+        for expected in (1, 2):
+            with pytest.raises(RuntimeError):
+                h.sync(scheduled=True)
+            assert _metadata(h)["sync_failures"]["count"] == expected and "sync_paused" not in _metadata(h)
+
+    def test_a_deterministic_pause_does_not_wait_out_anything(self, harness, notices, clock, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        with pytest.raises(IngestTooLarge):
+            harness.sync(scheduled=True)
+        clock.advance(days=400)
+        row = _paused_row(harness)
+        assert worker._sync_pause_holds(row, row["metadata"]) is True
 
 
 @pytest.mark.unit

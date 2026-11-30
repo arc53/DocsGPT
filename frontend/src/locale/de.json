@@ -4644,7 +4644,7 @@
         "ocrNoPayer": "Synchronisierung pausiert: Diese Dateien brauchen OCR, und niemand kann dafür belastet werden.",
         "other": "Geplante Synchronisierung pausiert.",
         "otherSince": "Geplante Synchronisierung seit {{date}} pausiert.",
-        "repeatedFailures": "Synchronisierung pausiert: Sie ist {{count}}-mal in Folge fehlgeschlagen. Klicke auf „Jetzt synchronisieren“, um es erneut zu versuchen.",
+        "repeatedFailures": "Synchronisierung pausiert: Sie ist {{count}}-mal in Folge fehlgeschlagen. Sie wird automatisch erneut versucht, jedes Mal seltener; klicke auf „Jetzt synchronisieren“, um es früher zu versuchen.",
         "scheduled": "Geplante Synchronisierung pausiert: {{reason}}",
         "tooBigEstimated": "Synchronisierung pausiert: Diese Auswahl ist zu groß (etwa {{tokens}} Tokens, Limit {{limit}}). Wähle einen Unterordner oder teile sie auf und klicke dann auf „Jetzt synchronisieren“.",
         "tooManyFiles": "Synchronisierung pausiert: Diese Auswahl hat mehr als {{limit}} Dateien, mehr als eine Quelle enthalten kann. Wähle einen kleineren Ordner oder teile ihn auf und klicke dann auf „Jetzt synchronisieren“.",

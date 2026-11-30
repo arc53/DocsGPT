@@ -28,10 +28,16 @@ person asks for a sync, when the selection changes, when the cap it is over
 goes up, or (for ``ocr_refused``) when OCR may run again; and by any sync
 that succeeds.
 
+A pause for repeated failures also lifts itself, since what failed may have
+passed (an outage): after a day one sync is tried. If that fails too the
+source pauses again for twice as long (2, 4, then 7 days, :data:`BACKOFF_DAYS`
+at most), with no new notice; a sync that runs through ends it.
+
 A source's owner is told once per state change, never per sync: when its
 sync pauses, when it first becomes partly indexed (the token limit), and
-when OCR is first skipped in a quota period. :func:`on_source_notice` lets a
-deployment add a channel of its own (an email).
+when OCR is first skipped in a quota period. A team's source with nobody
+behind the sync tells the team's admins of a pause. :func:`on_source_notice`
+lets a deployment add a channel of its own (an email).
 """
 
 from __future__ import annotations
@@ -40,7 +46,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from docsgpt.parser.file.base_parser import OcrRefusedError
@@ -76,15 +82,29 @@ NOTICE_PAUSED = "source_paused"
 NOTICE_PARTIAL = "source_partial"
 NOTICE_OCR_SKIPPED = "source_ocr_skipped"
 
-#: Where a notice's Open goes.
+#: Where a notice's Open goes: the knowledge page, which opens the ``source`` its query names.
 SOURCES_URL = "/settings/knowledge"
 
 #: Characters of an error kept in the metadata and shown in a notice.
 _ERROR_CHARS = 200
 
+#: Days a pause for repeated failures waits before one more sync is tried:
+#: the first wait, and the longest (each failed retry doubles it).
+BACKOFF_DAYS = (1, 7)
+
+
+def utcnow() -> datetime:
+    """The current time; the seam a test moves the clock through."""
+    return datetime.now(timezone.utc)
+
 
 def _now(now: Optional[datetime] = None) -> str:
-    return (now or datetime.now(timezone.utc)).isoformat()
+    return (now or utcnow()).isoformat()
+
+
+def source_url(source_id: str) -> str:
+    """Where a notice about a source opens: that source on the knowledge page."""
+    return f"{SOURCES_URL}?source={source_id}"
 
 
 @dataclass(frozen=True)
@@ -135,15 +155,41 @@ def failures_after(stored: Any, failure: SyncFailure, now: Optional[datetime] = 
         now: When; the current time by default.
 
     Returns:
-        ``{count, reason, last_at}``: the consecutive failures so far, and the last one's reason.
+        ``{count, reason, last_at}``: the consecutive failures so far, and
+        the last one's reason; with ``backoff_days`` while the source is on
+        a retry after a pause for repeated failures (:func:`failures_for_retry`).
     """
     count = 0
+    backoff = None
     if isinstance(stored, Mapping):
         try:
             count = max(0, int(stored.get("count") or 0))
         except (TypeError, ValueError):
             count = 0
-    return {"count": count + 1, "reason": failure.reason, "last_at": _now(now)}
+        backoff = stored.get("backoff_days")
+    failures: Dict[str, Any] = {"count": count + 1, "reason": failure.reason, "last_at": _now(now)}
+    if backoff:
+        failures["backoff_days"] = backoff
+    return failures
+
+
+def failures_for_retry(stored: Any, pause: Mapping[str, Any]) -> Dict[str, Any]:
+    """A source's ``sync_failures`` as its pause for repeated failures lifts itself for one more try.
+
+    The count is kept, so one more failure pauses the source again at once,
+    and the wait just served is recorded, so that pause waits twice as long.
+
+    Args:
+        stored: ``metadata.sync_failures`` as stored.
+        pause: The pause being lifted.
+
+    Returns:
+        The failures, with ``backoff_days``.
+    """
+    failures = dict(stored) if isinstance(stored, Mapping) else {}
+    failures.setdefault("count", _int(pause.get("count")))
+    failures["backoff_days"] = max(BACKOFF_DAYS[0], _int(pause.get("wait_days")))
+    return failures
 
 
 def selection_key(remote_data: Any) -> str:
@@ -186,14 +232,24 @@ def pause_after(
         now: When; the current time by default.
 
     Returns:
-        ``metadata.sync_paused``, or None while the schedule should go on.
+        ``metadata.sync_paused``, or None while the schedule should go on. A
+        pause for repeated failures carries ``wait_days`` and ``retry_after``
+        (when one more sync is tried), and ``renewed`` when it follows a
+        retry that failed: that one is not news, and nobody is told again.
     """
-    base = {"since": _now(now), "selection": selection_key(remote_data)}
+    when = now or utcnow()
+    base = {"since": when.isoformat(), "selection": selection_key(remote_data)}
     if failure.deterministic:
         return {"reason": failure.reason, **failure.detail, **base}
-    count = int(failures.get("count") or 0)
+    count = _int(failures.get("count"))
     if threshold > 0 and count >= threshold:
-        return {"reason": REPEATED_FAILURES, "count": count, **failure.detail, **base}
+        served = _int(failures.get("backoff_days"))
+        wait = min(BACKOFF_DAYS[1], served * 2) if served > 0 else BACKOFF_DAYS[0]
+        return {
+            "reason": REPEATED_FAILURES, "count": count, **failure.detail, **base,
+            "wait_days": wait, "retry_after": (when + timedelta(days=wait)).isoformat(),
+            **({"renewed": True} if served > 0 else {}),
+        }
     return None
 
 
@@ -209,6 +265,7 @@ def pause_lifted(
     token_limit: int = 0,
     file_limit: int = 0,
     ocr_allowed: Optional[Callable[[], bool]] = None,
+    now: Optional[datetime] = None,
 ) -> bool:
     """Whether a failure pause no longer holds, without anyone asking for a sync.
 
@@ -218,11 +275,13 @@ def pause_lifted(
         token_limit: Its owner's token limit now (``token_limit_for``); ``0`` is none.
         file_limit: ``INGEST_MAX_FILES`` now; ``0`` is none.
         ocr_allowed: Asked only for an ``ocr_refused`` pause: whether OCR may run for the source now.
+        now: The time, for a pause that waits; the current time by default.
 
     Returns:
         True when the selection changed, the cap the source was over went up
-        (or is off), or OCR may run again. A pause for repeated failures is
-        lifted only by a person. False for a pause that is not a failure pause.
+        (or is off), OCR may run again, or a pause for repeated failures has
+        waited out its backoff (``retry_after``). False for a pause that is
+        not a failure pause.
     """
     if not is_failure_pause(pause):
         return False
@@ -244,6 +303,15 @@ def pause_lifted(
         except Exception:  # noqa: BLE001 - a failed check keeps the pause
             logger.warning("Could not check whether OCR may run again; the pause stays", exc_info=True)
             return False
+    if reason == REPEATED_FAILURES:
+        try:
+            retry_after = datetime.fromisoformat(str(pause.get("retry_after")))
+        except (TypeError, ValueError):
+            # Written before pauses waited: only a person lifts it.
+            return False
+        if retry_after.tzinfo is None:
+            retry_after = retry_after.replace(tzinfo=timezone.utc)
+        return (now or utcnow()) >= retry_after
     return False
 
 
@@ -267,6 +335,42 @@ def pause_view(pause: Any) -> Optional[Dict[str, Any]]:
         "since": pause.get("since"),
         "detail": {key: pause[key] for key in _VIEW_KEYS if pause.get(key) is not None},
     }
+
+
+def lift_for_retry(conn: Any, source_id: str, owner: str) -> bool:
+    """Lift a pause for repeated failures so one more sync is tried, keeping what the next pause needs.
+
+    Unlike :func:`clear_failure_pause` the failures stay
+    (:func:`failures_for_retry`): if the sync fails again the source pauses
+    at once, for twice as long.
+
+    Args:
+        conn: Open connection, in a transaction.
+        source_id: The source.
+        owner: Its owner.
+
+    Returns:
+        Whether such a pause was lifted.
+    """
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    repo = SourcesRepository(conn)
+    row = repo.get_for_update(str(source_id), owner)
+    if row is None:
+        return False
+    metadata = row.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = {}
+    metadata = metadata if isinstance(metadata, dict) else {}
+    pause = metadata.get(PAUSED_KEY)
+    if not is_failure_pause(pause) or pause.get("reason") != REPEATED_FAILURES:
+        return False
+    repo.set_metadata_key(str(row["id"]), owner, FAILURES_KEY, failures_for_retry(metadata.get(FAILURES_KEY), pause))
+    repo.remove_metadata_key(str(row["id"]), owner, PAUSED_KEY)
+    return True
 
 
 def clear_failure_pause(conn: Any, source_id: str, owner: str) -> bool:
@@ -350,6 +454,28 @@ def on_source_notice(hook: Callable[[SourceNotice], None]) -> Callable[[SourceNo
     return hook
 
 
+def notice_recipients(owner: str, actor_id: Optional[str], kind: str) -> List[str]:
+    """Who a notice about a source reaches, as ``notify_user`` routes it.
+
+    Args:
+        owner: The source's owner.
+        actor_id: The person who started the sync, if any.
+        kind: The notice's kind.
+
+    Returns:
+        A person's source: its owner. A team's: the person who started the
+        sync while they are in the team, else (for a kind the team's admins
+        hear, a pause) its admins; else nobody.
+    """
+    from docsgpt.workspaces.principal import is_principal_id
+
+    if not is_principal_id(owner):
+        return [str(owner)] if owner else []
+    from docsgpt.events.publisher import notice_recipients as team_recipients
+
+    return list(team_recipients(str(owner), actor_id, kind))
+
+
 def send_notice(notice: SourceNotice) -> None:
     """Tell a source's owner: the in-app notification, then every registered hook. Never raises.
 
@@ -361,7 +487,7 @@ def send_notice(notice: SourceNotice) -> None:
 
         notify_user(
             user_id=notice.owner, conversation_id=None, kind=notice.kind, title=notice.name, body=notice.body,
-            url=SOURCES_URL, actor_id=notice.actor_id,
+            url=source_url(notice.source_id), actor_id=notice.actor_id,
         )
     except Exception:  # noqa: BLE001 - a notice never fails a sync
         logger.exception("Could not notify about source %s", notice.source_id)
@@ -419,7 +545,11 @@ def pause_text(pause: Mapping[str, Any]) -> str:
     count = _int(pause.get("count"))
     error = str(pause.get("error") or "").strip()
     last = f" Last error: {error}" if error else ""
-    return f"Sync paused after {count} failed syncs in a row.{last} Fix the cause, {again}."
+    wait = _int(pause.get("wait_days"))
+    retry = f" It is tried again in {wait} day{'s' if wait != 1 else ''}; to try sooner, press Sync now." if wait else (
+        f" Fix the cause, {again}."
+    )
+    return f"Sync paused after {count} failed syncs in a row.{last}{retry}"
 
 
 def partial_text(state: Mapping[str, Any]) -> str:

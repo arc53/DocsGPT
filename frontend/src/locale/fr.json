@@ -4813,7 +4813,7 @@
         "ocrNoPayer": "Synchronisation en pause : ces fichiers nécessitent l’OCR et personne ne peut être facturé.",
         "other": "Synchronisation planifiée en pause.",
         "otherSince": "Synchronisation planifiée en pause depuis le {{date}}.",
-        "repeatedFailures": "Synchronisation en pause : elle a échoué {{count}} fois de suite. Cliquez sur Synchroniser maintenant pour réessayer.",
+        "repeatedFailures": "Synchronisation en pause : elle a échoué {{count}} fois de suite. Elle est retentée automatiquement, de moins en moins souvent ; cliquez sur Synchroniser maintenant pour réessayer plus tôt.",
         "scheduled": "Synchronisation planifiée en pause : {{reason}}",
         "tooBigEstimated": "Synchronisation en pause : cette sélection est trop volumineuse (environ {{tokens}} jetons, limite {{limit}}). Choisissez un sous-dossier ou divisez-la, puis cliquez sur Synchroniser maintenant.",
         "tooManyFiles": "Synchronisation en pause : cette sélection contient plus de {{limit}} fichiers, le maximum pour une source. Choisissez un dossier plus petit ou divisez-le, puis cliquez sur Synchroniser maintenant.",

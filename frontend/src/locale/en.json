@@ -4665,7 +4665,7 @@
         "ocrNoPayer": "Sync paused: these files need OCR, and nobody can be billed for it.",
         "other": "Scheduled sync paused.",
         "otherSince": "Scheduled sync paused since {{date}}.",
-        "repeatedFailures": "Sync paused: it failed {{count}} times in a row. Press Sync now to try again.",
+        "repeatedFailures": "Sync paused: it failed {{count}} times in a row. It is tried again automatically, less often each time; press Sync now to try sooner.",
         "scheduled": "Scheduled sync paused: {{reason}}",
         "tooBigEstimated": "Sync paused: this selection is too big (about {{tokens}} tokens, limit {{limit}}). Pick a subfolder or split it, then press Sync now.",
         "tooManyFiles": "Sync paused: this selection has more than {{limit}} files, the most one source can hold. Pick a smaller folder or split it, then press Sync now.",
