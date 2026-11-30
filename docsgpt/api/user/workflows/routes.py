@@ -15,6 +15,7 @@ from docsgpt.agents.workflows.schemas import (
     ASK_PERSON_MAX_ANSWERS,
     ASK_PERSON_RESERVED_KEYS,
     ASK_ROLES,
+    DEFAULT_WAIT,
     LOOP_BODY_NODE_TYPES,
     LOOP_RESERVED_VARIABLES,
     NO_ANSWER_HANDLE,
@@ -1404,7 +1405,7 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
                 if not isinstance(options, list) or not any(_handle(o) for o in options):
                     errors.append(f"{prefix} field '{label or key}' is a choice and needs options")
 
-        wait = config.get("wait", "3d")
+        wait = config.get("wait", DEFAULT_WAIT)
         if wait not in WAIT_SECONDS:
             errors.append(f"{prefix} has an unknown wait '{wait}'; use one of {', '.join(WAIT_SECONDS)}")
         ask = config.get("ask") if isinstance(config.get("ask"), dict) else {}

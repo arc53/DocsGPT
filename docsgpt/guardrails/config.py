@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, StrictInt, TypeAdapter, ValidationError, field_validator, model_validator
 
+from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, AskMode, WaitChoice
 from docsgpt.analytics.config import AnalyticsConfig
 from docsgpt.guardrails.types import ACTIONS_BY_STAGE, Action, Stage
 from docsgpt.security.origins import canonical_origin
@@ -248,7 +249,7 @@ class UnattendedAsk(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["starter", "roles", "people"] = "starter"
+    mode: AskMode = "starter"
     role: Literal["admin"] = "admin"
     people: List[str] = []
 
@@ -275,7 +276,7 @@ class UnattendedApprovals(BaseModel):
 
     mode: Literal["deny", "ask"] = "deny"
     ask: UnattendedAsk = UnattendedAsk()
-    wait: Literal["1h", "1d", "3d", "7d", "30d"] = "3d"
+    wait: WaitChoice = DEFAULT_WAIT
 
 
 class AgentConfig(BaseModel):

@@ -33,6 +33,7 @@ import copy
 import logging
 from typing import Any, Dict, List, Mapping, Optional
 
+from docsgpt.agents.workflows.schemas import DEFAULT_WAIT
 from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
 from docsgpt.storage.db.session import db_session
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
@@ -304,7 +305,7 @@ def ask_about_call(
         ),
         answers=list(TOOL_ANSWERS),
         ask=setting.get("ask") or {"mode": "starter"},
-        wait=setting.get("wait") or "3d",
+        wait=setting.get("wait") or DEFAULT_WAIT,
         trigger=trigger,
         starter_id=state.get("starter_id"),
         details=request_details(call, tool=tool, action=action, pause_id=pause_id, owner=str(state["owner_id"])),

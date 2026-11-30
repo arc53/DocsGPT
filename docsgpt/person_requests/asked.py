@@ -30,6 +30,7 @@ from typing import Any, Iterable, Optional
 
 from sqlalchemy import Connection
 
+from docsgpt.agents.workflows.schemas import ASK_ROLES
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.workspaces.principal import is_principal_id
@@ -97,7 +98,7 @@ def resolve_asked(
 
     teams = TeamsRepository(conn)
     if configured == "roles":
-        role = _setting(ask, "role", "admin") if _setting(ask, "role", "admin") in ("admin", "editor") else "admin"
+        role = _setting(ask, "role", "admin") if _setting(ask, "role", "admin") in ASK_ROLES else "admin"
         user_ids = teams.ids_at_least(str(team_id), role)
         if user_ids:
             return Asked(user_ids, {"mode": "roles", "role": role, "configured_mode": configured})

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -223,6 +223,9 @@ NO_ANSWER_HANDLE = "no_answer"
 #: Most answers (buttons) an Ask a Person step offers.
 ASK_PERSON_MAX_ANSWERS = 4
 
+#: How long an Ask a Person step (or a tool approval) may wait.
+WaitChoice = Literal["1h", "1d", "3d", "7d", "30d"]
+
 #: How long an Ask a Person step may wait, by its ``wait`` choice. The one place a choice becomes seconds.
 WAIT_SECONDS: Dict[str, int] = {
     "1h": 3600,
@@ -231,21 +234,22 @@ WAIT_SECONDS: Dict[str, int] = {
     "7d": 7 * 86400,
     "30d": 30 * 86400,
 }
-DEFAULT_WAIT = "3d"
+DEFAULT_WAIT: WaitChoice = "3d"
 
 #: Types of the fields an Ask a Person step asks for.
-ASK_FIELD_TYPES = ("text", "long_text", "choice", "number")
+AskFieldType = Literal["text", "long_text", "choice", "number"]
+ASK_FIELD_TYPES = get_args(AskFieldType)
 
-#: Who an Ask a Person step asks: whoever started the run, team roles, or named people.
-ASK_MODES = ("starter", "roles", "people")
+#: Who an Ask a Person step (or a tool approval) asks: whoever started the run, team roles, or named people.
+AskMode = Literal["starter", "roles", "people"]
+ASK_MODES = get_args(AskMode)
 
 #: The roles a ``roles`` ask names: ``admin`` (Admins) or ``editor`` (Editors and Admins).
-ASK_ROLES = ("admin", "editor")
+AskRole = Literal["admin", "editor"]
+ASK_ROLES = get_args(AskRole)
 
 #: Keys the answer's state holds besides the fields, which no field key may take.
 ASK_PERSON_RESERVED_KEYS = frozenset({"answer", "answer_id", "comment", "by", "by_id", "at", "expired"})
-
-WaitChoice = Literal["1h", "1d", "3d", "7d", "30d"]
 
 
 def wait_seconds(wait: Optional[str]) -> int:
@@ -287,7 +291,7 @@ class AskPersonField(BaseModel):
     model_config = ConfigDict(extra="allow")
     key: str
     label: str = ""
-    type: Literal["text", "long_text", "choice", "number"] = "text"
+    type: AskFieldType = "text"
     # A template ("Starts as"), rendered with the run's state when the request is made.
     default: str = ""
     # Only for ``choice``.
@@ -308,8 +312,8 @@ class AskPersonAsk(BaseModel):
     ``starter``."""
 
     model_config = ConfigDict(extra="allow")
-    mode: Literal["starter", "roles", "people"] = "starter"
-    role: Literal["admin", "editor"] = "admin"
+    mode: AskMode = "starter"
+    role: AskRole = "admin"
     people: List[str] = Field(default_factory=list)
 
 
