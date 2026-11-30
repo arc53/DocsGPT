@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from web_router import (
     ExtractedDocument,
@@ -206,13 +207,15 @@ class TestWebRouterConfig:
         with patch("web_router.WebRouter") as router_cls:
             tool._router()
 
-        router_cls.assert_called_once_with(provider_config={"tavily": {"api_key": "tvly-test"}})
+        router_cls.assert_called_once_with(
+            provider_config={"tavily": {"api_key": "tvly-test"}}, use_environment=False
+        )
 
-    def test_no_key_uses_environment_and_keyless_tiers(self, tool):
+    def test_no_key_uses_only_keyless_tiers(self, tool):
         with patch("web_router.WebRouter") as router_cls:
             tool._router()
 
-        router_cls.assert_called_once_with(provider_config=None)
+        router_cls.assert_called_once_with(provider_config=None, use_environment=False)
 
     def test_provider_sent_with_each_call(self):
         tool = WebRouterTool(config={"provider": "exa"})
@@ -248,3 +251,57 @@ class TestWebRouterConfig:
         extract = inspect.signature(WebRouter.extract).parameters
         assert {"provider", "max_results", "include_domains", "timeout", "data_apis"} <= set(search)
         assert {"provider", "timeout", "data_apis"} <= set(extract)
+
+
+@pytest.mark.unit
+class TestWebRouterCredentialIsolation:
+    @pytest.mark.parametrize("action", ["webrouter_web_search", "webrouter_read_pages"])
+    @pytest.mark.parametrize("explicit_key", [False, True])
+    def test_only_tool_key_reaches_provider(self, monkeypatch, tmp_path, action, explicit_key):
+        """Exercise the released router and Exa wire protocol without network access."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("EXA_API_KEY", "ambient-exa-synthetic")
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            assert request.url.host == "api.exa.ai"
+            assert request.headers["x-api-key"] == "tool-exa-synthetic"
+            assert b"ambient-exa-synthetic" not in request.content
+            return httpx.Response(
+                200,
+                json={"results": [{"url": "https://example.com", "title": "Example", "text": "Page body"}]},
+            )
+
+        transport = httpx.MockTransport(respond)
+        monkeypatch.setattr(httpx.Client, "_transport_for_url", lambda self, url: transport)
+        config = {"provider": "exa"}
+        if explicit_key:
+            config["token"] = "tool-exa-synthetic"
+        tool = WebRouterTool(config=config)
+        arguments = {"query": "example"} if action == "webrouter_web_search" else {"urls": ["https://example.com"]}
+        result = tool.execute_action(action, **arguments)
+
+        if explicit_key:
+            assert result["status_code"] == 200
+            assert result["results"][0]["url"] == "https://example.com"
+            assert len(requests) == 1
+        else:
+            assert result["status_code"] == 500
+            assert requests == []
+
+    def test_automatic_members_ignore_environment_keys(self, monkeypatch, tmp_path):
+        """Environment-only paid providers are ineligible for the default tool."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("EXA_API_KEY", raising=False)
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+        with WebRouterTool(config={})._router() as router:
+            search_members = router.get_provider("auto").members
+            extract_members = router.get_extract_provider("auto").members
+        monkeypatch.setenv("EXA_API_KEY", "ambient-exa-synthetic")
+        monkeypatch.setenv("TAVILY_API_KEY", "ambient-tavily-synthetic")
+        with WebRouterTool(config={})._router() as router:
+            assert router.get_provider("auto").members == search_members
+            assert router.get_extract_provider("auto").members == extract_members
+            assert "exa" not in search_members
+            assert "exa" not in extract_members

@@ -17,7 +17,9 @@ class WebRouterTool(Tool):
     """
     WebRouter
     Web search and page reading through WebRouter, which sends each call to one of several providers and falls back
-    to the next if it fails. Works without an API key; setting a provider and its key sends every call to that provider.
+    to the next if it fails. Works without an API key; only the tool's configured key is used,
+    never server environment keys.
+    Setting a provider and its key sends every call to that provider.
     """
 
     def __init__(self, config: Dict[str, Any]) -> None:
@@ -40,7 +42,7 @@ class WebRouterTool(Tool):
         from web_router import WebRouter
 
         provider_config = {self.provider: {"api_key": self.token}} if self.provider and self.token else None
-        return WebRouter(provider_config=provider_config)
+        return WebRouter(provider_config=provider_config, use_environment=False)
 
     def _config_error(self) -> Optional[str]:
         """Return a message when the key is set without the provider it belongs to.
@@ -281,7 +283,10 @@ class WebRouterTool(Tool):
             "token": {
                 "type": "string",
                 "label": "Provider API Key",
-                "description": "Optional key for the provider above. Without one, keyless tiers are used",
+                "description": (
+                    "Optional key for the provider above; server environment keys are not used. "
+                    "Leave both fields empty for keyless routing"
+                ),
                 "required": False,
                 "secret": True,
                 "order": 2,
