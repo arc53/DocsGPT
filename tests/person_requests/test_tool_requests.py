@@ -402,6 +402,23 @@ class TestTheAnswer:
         assert finish.call_args.kwargs["error_type"] == "payer_left"
         assert _pauses(pg_conn) == []
 
+    def test_an_agent_at_its_request_limit_ends_the_run_and_its_scheduled_row_saying_so(self, pg_conn):
+        from docsgpt.person_requests import resume
+        from docsgpt.quotas.agent_limits import AgentLimitExceeded, AgentLimitExceededError
+
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        hit = AgentLimitExceeded(agent_id=agent, dimension="requests", usage=50, limit=50)
+        with patch(
+            "docsgpt.agents.headless_runner.run_agent_headless", side_effect=AgentLimitExceededError(hit)
+        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"] == [{"resumed": False, "ended": "resume_failed"}]
+        assert finish.call_args.kwargs["error_type"] == "agent_error"
+        assert finish.call_args.kwargs["error_text"] == resume.agent_limit_sentence(hit)
+        assert _pauses(pg_conn) == []
+
     def test_a_deleted_agent_ends_the_run(self, pg_conn, headless):
         agent = _agent(pg_conn, OWNER)
         _pause(pg_conn, agent)

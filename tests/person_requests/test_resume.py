@@ -623,6 +623,57 @@ class TestChat:
         (turn,) = FakeLiveTurn.opened
         assert turn.prompt == f'{EVENT_HEADER} person_request: Nobody answered "Approve refund" in time.'
 
+    def test_an_agent_at_its_request_limit_ends_the_run_saying_so(self, pg_conn, headless):
+        from docsgpt.quotas.agent_limits import AgentLimitExceeded, AgentLimitExceededError
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        self._store_card(pg_conn, chat, run_id)
+        _approve(pg_conn, request)
+        hit = AgentLimitExceeded(agent_id=None, dimension="requests", usage=50, limit=50)
+        sent: dict = {}
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", side_effect=AgentLimitExceededError(hit)):
+            result = _resume(pg_conn, run_id, request, sent)
+
+        sentence = (
+            "This agent's request limit is reached (50 of 50 requests in the last 24 hours), "
+            "so the run stopped after the answer."
+        )
+        assert resume.agent_limit_sentence(hit) == sentence
+        assert result["ended"] == resume.RESUME_FAILED
+        row = _run(pg_conn, run_id)
+        assert row["result"]["failed_reason"] == resume.RESUME_FAILED
+        assert row["result"]["error"] == sentence
+        assert row["steps"][-1]["error"] == sentence
+        assert row["result"]["review"]["answer"] == "Approve"
+        (event,) = [e for e in sent["events"] if e[1] == resume.REQUEST_ENDED_EVENT]
+        assert event[2]["person_request"]["run_ended"] == {"failed_reason": resume.RESUME_FAILED, "error": sentence}
+        (note,) = [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
+        assert note["body"] == sentence
+
+    def test_a_scheduled_run_at_its_agents_limit_names_it_on_its_row(self, pg_conn, headless):
+        from docsgpt.quotas.agent_limits import AgentLimitExceeded, AgentLimitExceededError
+
+        run_id, request = _pause(pg_conn)
+        pg_conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = checkpoint || jsonb_build_object("
+                "'trigger', 'schedule', 'schedule_run_id', '11111111-1111-1111-1111-111111111111') "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": run_id},
+        )
+        _approve(pg_conn, request)
+        hit = AgentLimitExceeded(agent_id=None, dimension="tokens", usage=12000, limit=10000)
+        with patch("docsgpt.agents.headless_runner.run_agent_headless", side_effect=AgentLimitExceededError(hit)), \
+                patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            assert _resume(pg_conn, run_id, request)["ended"] == resume.RESUME_FAILED
+        assert finish.call_args.kwargs["error_type"] == "agent_error"
+        assert finish.call_args.kwargs["error_text"] == (
+            "This agent's token limit is reached (12,000 of 10,000 tokens in the last 24 hours), "
+            "so the run stopped after the answer."
+        )
+
     def test_without_a_live_row_the_rest_is_appended(self, pg_conn, headless):
         chat = self._chat(pg_conn)
         run_id, request = _pause(pg_conn, chat=chat)

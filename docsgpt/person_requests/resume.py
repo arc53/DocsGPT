@@ -118,6 +118,28 @@ REQUEST_ENDED_EVENT = "conversation.request_ended"
 FAILED_LATER = "The run went on after the answer but failed at a later step."
 
 
+def agent_limit_sentence(exceeded: Any) -> str:
+    """The sentence of a ``resume_failed`` ending caused by the agent's own limit, naming it.
+
+    The run ends rather than waits for the window to free up, so unlike the
+    chat's refusal it says nothing of trying again.
+
+    Args:
+        exceeded: The ``quotas.agent_limits.AgentLimitExceeded`` the rest was refused with.
+
+    Returns:
+        str: "This agent's request limit is reached (50 of 50 requests in the last 24 hours), so the run
+        stopped after the answer."
+    """
+    from docsgpt.quotas.agent_limits import WINDOW_HOURS
+
+    noun = "token" if exceeded.dimension == "tokens" else "request"
+    return (
+        f"This agent's {noun} limit is reached ({exceeded.usage:,} of {exceeded.limit:,} {exceeded.dimension} "
+        f"in the last {WINDOW_HOURS} hours), so the run stopped after the answer."
+    )
+
+
 def _skipped(reason: str, **extra: Any) -> dict:
     return {"resumed": False, "reason": reason, **extra}
 
@@ -220,6 +242,7 @@ def _end_run(
     *,
     output: Optional[dict],
     overwrite_finished: bool = True,
+    sentence: Optional[str] = None,
 ) -> dict:
     """End a claimed run at its Ask a Person step: ``failed``, with ``failed_reason`` and the sentence.
 
@@ -234,10 +257,12 @@ def _end_run(
         reason: One of the ``failed_reason`` values.
         output: The answer's state, or None (expired, cancelled).
         overwrite_finished: False leaves a run the resume already finished alone (a crash after it).
+        sentence: Why, in place of the reason's own sentence (``END_SENTENCES``): a ``resume_failed`` that
+            knows its cause (:func:`agent_limit_sentence`).
     """
     from docsgpt.agents.workflow_agent import serialize_state, settle_ask_step
 
-    sentence = END_SENTENCES[reason]
+    sentence = sentence or END_SENTENCES[reason]
     node_id = checkpoint.get("node_id")
     steps, index = settle_ask_step(claimed.get("steps") or [], node_id, status="failed", error=sentence)
     state = dict(checkpoint.get("state") or {})
@@ -428,8 +453,14 @@ def _run(
     except QuotaExceededError as exc:
         from docsgpt.quotas.agent_limits import AgentLimitExceededError
 
-        reason = RESUME_FAILED if isinstance(exc, AgentLimitExceededError) else PAYER_OUT_OF_ALLOWANCE
-        _end_run(claimed, checkpoint, request, reason, output=resume["output"])
+        if isinstance(exc, AgentLimitExceededError):
+            # The agent's own limit, not the payer's: the resume fails, saying which limit.
+            _end_run(
+                claimed, checkpoint, request, RESUME_FAILED, output=resume["output"],
+                sentence=agent_limit_sentence(exc.exceeded),
+            )
+        else:
+            _end_run(claimed, checkpoint, request, PAYER_OUT_OF_ALLOWANCE, output=resume["output"])
     return None
 
 

@@ -299,17 +299,28 @@ def _run(state: dict) -> Optional[dict]:
             tool_resume=tool_resume_of(state),
         )
     except NoPayerError:
-        reason = "payer_left"
+        reason, sentence = "payer_left", None
     except QuotaExceededError as exc:
-        reason = RESUME_FAILED if isinstance(exc, AgentLimitExceededError) else "payer_out_of_allowance"
+        if isinstance(exc, AgentLimitExceededError):
+            from docsgpt.person_requests.resume import agent_limit_sentence
+
+            reason, sentence = RESUME_FAILED, agent_limit_sentence(exc.exceeded)
+        else:
+            reason, sentence = "payer_out_of_allowance", None
     state["_ended"] = reason
     if _release(pause_id):
-        _end(state, reason)
+        _end(state, reason, sentence=sentence)
     return None
 
 
-def _end(state: dict, reason: str) -> None:
-    """Tell the run's trigger that the rest did not go on; never raises."""
+def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
+    """Tell the run's trigger that the rest did not go on; never raises.
+
+    Args:
+        state: The pause's state.
+        reason: Why (``payer_left``, ``payer_out_of_allowance``, ``resume_failed``, ``timeout``).
+        sentence: Why, in place of the reason's own sentence: a ``resume_failed`` that knows its cause.
+    """
     try:
         if state.get("trigger") == "schedule" and state.get("schedule_run_id"):
             from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
@@ -319,7 +330,7 @@ def _end(state: dict, reason: str) -> None:
                 {"answer": "", "tool_calls": [], "sources": [], "thought": ""},
                 # A payer's stop is a pause reason and never counts toward auto-pause; the rest do.
                 error_type=reason if reason in ("payer_left", "payer_out_of_allowance", TIMED_OUT) else "agent_error",
-                error_text=_SENTENCE.get(reason, _SENTENCE[RESUME_FAILED]),
+                error_text=sentence or _SENTENCE.get(reason, _SENTENCE[RESUME_FAILED]),
                 timed_out=reason == TIMED_OUT,
             )
         else:
