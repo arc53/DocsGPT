@@ -159,6 +159,13 @@ const meta = (...parts: (string | null | undefined | false)[]) =>
   parts.filter(Boolean).join(' · ');
 
 /**
+ * Whether a run waits for an answer. One answered but not yet resumed is
+ * still `waiting`, with no `waiting_for` left to name.
+ */
+const isWaiting = (item: RunningItem) =>
+  item.status === 'waiting' || Boolean(item.waiting_for);
+
+/**
  * Activity › Now: what runs this minute, what waits for the user, what runs
  * in the next day and what the assistant is watching. The snapshot is kept
  * loaded app-wide (`useActivityLoader`) and refetched after the events that
@@ -179,7 +186,7 @@ export default function Now() {
   // the minute.
   const clock = useClock(
     true,
-    snapshot?.running.some((item) => !item.waiting_for) ? 1000 : 30_000,
+    snapshot?.running.some((item) => !isWaiting(item)) ? 1000 : 30_000,
   );
   const listNames = (names: string[]) =>
     new Intl.ListFormat(intlLocale(i18n.language), {
@@ -429,7 +436,7 @@ export default function Now() {
     // A workflow's bar says which step it is on; the meta line already
     // counts the steps, so it has no percentage beside it. A run waiting
     // for an answer has neither bar nor stopwatch: it may wait for days.
-    const waiting = Boolean(item.waiting_for);
+    const waiting = isWaiting(item);
     const progress = waiting
       ? null
       : (percent ?? workflowStep(item.workflow_progress)?.percent ?? null);
@@ -478,9 +485,15 @@ export default function Now() {
             <Badge variant="neutral" className="hidden sm:inline-flex">
               {t('activity.now.background')}
             </Badge>
-          ) : item.waiting_for ? (
+          ) : waiting ? (
             <span className="hidden min-w-0 sm:inline-flex">
-              <WaitingBadge label={waitingForLabel(t, item.waiting_for)} />
+              <WaitingBadge
+                label={
+                  item.waiting_for
+                    ? waitingForLabel(t, item.waiting_for)
+                    : t('activity.history.status.waiting')
+                }
+              />
             </span>
           ) : item.kind !== 'ingest' ? (
             <span className="hidden sm:inline-flex">

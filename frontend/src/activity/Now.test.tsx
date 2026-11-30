@@ -790,6 +790,43 @@ describe('Now page', () => {
     }
   });
 
+  it('keeps a run answered but not yet resumed waiting, with no target to name', async () => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'workflow' as const,
+          id: 'r12',
+          run_id: 'r12',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          progress: 0.5,
+          started_at: new Date(Date.now() - 90_000).toISOString(),
+          waiting_for: null,
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('Refund Desk');
+    // Neither bar nor stopwatch, and no Running badge: it waits.
+    expect(row.querySelector('[role="progressbar"]')).toBeNull();
+    expect(row.querySelector('.tabular-nums')).toBeNull();
+    expect(row.textContent).not.toContain('activity.now.running');
+    expect(row.querySelector('.lucide-hourglass')).not.toBeNull();
+    expect(row.textContent).toContain('activity.history.status.waiting');
+    expect(row.textContent).not.toContain('personRequests.waitingFor');
+    // No request to open.
+    const labels = Array.from(row.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    expect(labels).not.toContain('activity.now.review');
+    expect(labels).not.toContain('activity.now.viewRequest');
+  });
+
   it("lists a team's waiting webhook run for an Admin who may not open its request", async () => {
     await render({
       ...SNAPSHOT,
