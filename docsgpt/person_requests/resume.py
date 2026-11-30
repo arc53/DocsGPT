@@ -821,8 +821,10 @@ def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
     left (``payer_left`` / ``payer_out_of_allowance``). A schedule deleted
     (or cancelled) while the run waited ends it as a cancel does
     (``request_cancelled``); one someone paused lets it finish. A scheduled
-    run that never recorded its schedule checks its payer as a chat's.
-    Waiting costs nothing; only going on bills.
+    run that never recorded its schedule checks its payer as a chat's. A
+    webhook or API run whose agent's outside access changed hands while it
+    waited checks both: the access's payer now, and the payer it bills as a
+    person. Waiting costs nothing; only going on bills.
 
     Args:
         checkpoint: The run's saved state: a waiting workflow run's checkpoint, or a paused unattended run's
@@ -833,8 +835,7 @@ def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
         ``payer_left``, ``payer_out_of_allowance``, ``request_cancelled`` or None.
     """
     from docsgpt.quotas.pause import PayerChecks, outside_access_pause, schedule_pause
-    from docsgpt.quotas.service import QuotaService
-    from docsgpt.workspaces.roles import team_role_for
+    from docsgpt.quotas.payer import published_access_payer
 
     trigger = checkpoint.get("trigger")
     payer = checkpoint.get("payer")
@@ -855,20 +856,48 @@ def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
             agent = AgentsRepository(conn).get_by_id(agent_id) if agent_id else None
             pause = schedule_pause(conn, schedule, agent or {"user_id": owner_id}, checks=checks)
         elif trigger in ("webhook", "api") and agent_id and (agent := AgentsRepository(conn).get_by_id(agent_id)):
+            # The agent's outside access must still be on its payer's account, and the run bills the payer it
+            # started with (``_run``): someone who took the access over meanwhile pays nothing for this run, so
+            # that payer is checked as a person too.
             pause = outside_access_pause(conn, agent, checks=checks)
+            if pause is None and payer and not is_principal_id(payer) and payer != published_access_payer(agent):
+                stop = _person_payer_stop(conn, checks, checkpoint, payer)
+                if stop is not None:
+                    return stop
         elif payer and not is_principal_id(payer):
             # A chat's payer, or a scheduled run that never knew its schedule: the payer as a person.
-            if checks.deactivated(conn, payer):
-                return PAYER_LEFT
-            team_id = checkpoint.get("team_id")
-            if team_id and team_role_for(conn, payer, team_id) is None:
-                return PAYER_LEFT
-            bucket = "agent" if checkpoint.get("agent_id") else "direct"
-            if QuotaService.check(payer, bucket) is not None:
-                return PAYER_OUT_OF_ALLOWANCE
+            stop = _person_payer_stop(conn, checks, checkpoint, payer)
+            if stop is not None:
+                return stop
     if pause is None:
         return None
     return PAYER_OUT_OF_ALLOWANCE if pause.reason == PAYER_OUT_OF_ALLOWANCE else PAYER_LEFT
+
+
+def _person_payer_stop(conn: Any, checks: Any, checkpoint: dict, payer: str) -> Optional[str]:
+    """Why a person can't pay for the rest of a run: their account is off, they left its team, or no allowance.
+
+    Args:
+        conn: Open connection.
+        checks: The call's ``quotas.pause.PayerChecks``.
+        checkpoint: The run's saved state (its ``team_id`` and ``agent_id``).
+        payer: The person the run bills.
+
+    Returns:
+        ``payer_left``, ``payer_out_of_allowance`` or None.
+    """
+    from docsgpt.quotas.service import QuotaService
+    from docsgpt.workspaces.roles import team_role_for
+
+    if checks.deactivated(conn, payer):
+        return PAYER_LEFT
+    team_id = checkpoint.get("team_id")
+    if team_id and team_role_for(conn, payer, team_id) is None:
+        return PAYER_LEFT
+    bucket = "agent" if checkpoint.get("agent_id") else "direct"
+    if QuotaService.check(payer, bucket) is not None:
+        return PAYER_OUT_OF_ALLOWANCE
+    return None
 
 
 def budget_stop(checkpoint: dict) -> Optional[str]:

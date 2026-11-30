@@ -453,6 +453,24 @@ class TestPayer:
         with patch("docsgpt.quotas.service.QuotaService.check", return_value=object()):
             assert _resume(pg_conn, run_id, request)["ended"] == "payer_out_of_allowance"
 
+    @pytest.mark.parametrize("trigger", ["webhook", "api"])
+    def test_an_outside_run_checks_the_payer_it_bills_as_well_as_the_agents_access_payer(self, pg_conn, trigger):
+        # Outside access was taken over while the run waited: the run still bills the payer it started with.
+        agent = AgentsRepository(pg_conn).create(OWNER, "Desk", "published", agent_type="workflow")
+
+        def stop(payer, out_of_allowance):
+            def check(user_id, bucket, now=None):
+                return object() if user_id in out_of_allowance else None
+
+            checkpoint = {"trigger": trigger, "agent_id": str(agent["id"]), "payer": payer}
+            with routed(pg_conn), patch("docsgpt.quotas.service.QuotaService.check", side_effect=check):
+                return resume.payer_stop(checkpoint, owner_id=OWNER)
+
+        assert stop("old-payer", {"old-payer"}) == "payer_out_of_allowance"
+        assert stop("old-payer", set()) is None
+        # The agent's own access payer, unchanged and able to pay, goes on.
+        assert stop(OWNER, set()) is None
+
     def test_a_payer_who_left_the_team_ends_the_run(self, pg_conn, headless):
         from docsgpt.storage.db.repositories.teams import TeamsRepository
 
