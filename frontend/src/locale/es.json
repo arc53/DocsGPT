@@ -1697,6 +1697,8 @@
       "contextLengthSized": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños.",
       "contextLengthSizedKnowledge": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
+      "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
+      "requestOpen": "Este chat espera la respuesta de una persona. Podrás editar los mensajes anteriores cuando la solicitud se responda o se cancele.",
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
       "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado."

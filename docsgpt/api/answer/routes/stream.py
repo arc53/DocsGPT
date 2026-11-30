@@ -2,7 +2,7 @@ import logging
 import traceback
 from typing import Any, List, Optional
 
-from flask import request, Response
+from flask import jsonify, make_response, request, Response
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
@@ -36,13 +36,31 @@ logger = logging.getLogger(__name__)
 
 #: The code of a refused edit or retry that would delete a turn waiting for a person.
 REQUEST_OPEN_CODE = "request_open"
+#: The code of an edit or retry refused because its open requests could not be checked; it may be sent again.
+REQUEST_CHECK_FAILED_CODE = "request_check_failed"
+
+
+class OpenRequestCheckError(Exception):
+    """The open requests an edit would delete could not be looked up, so the edit may not go ahead."""
+
+
+def is_message_position(index: Any) -> bool:
+    """Whether ``index`` names a message position: a non-negative int, and not a bool.
+
+    Args:
+        index: The request's ``index`` value.
+
+    Returns:
+        True for a position an edit or retry may start at.
+    """
+    return isinstance(index, int) and not isinstance(index, bool) and index >= 0
 
 
 def open_requests_an_edit_deletes(conversation_id: Optional[str], user_id: Optional[str], index: Any) -> List[str]:
     """The open person requests an edit or retry at ``index`` would delete the turns of.
 
     Such a request would stay open in Activity while its turn is gone, and its answer would land in a
-    rewritten chat. A lookup that fails finds nothing: the chat already refuses these edits.
+    rewritten chat. Nothing else refuses the deletion, so a lookup that fails refuses the edit too.
 
     Args:
         conversation_id: The chat edited.
@@ -51,8 +69,11 @@ def open_requests_an_edit_deletes(conversation_id: Optional[str], user_id: Optio
 
     Returns:
         The open requests' ids; empty when the edit may go ahead.
+
+    Raises:
+        OpenRequestCheckError: The lookup failed.
     """
-    if not conversation_id or not user_id or not isinstance(index, int) or isinstance(index, bool) or index < 0:
+    if not conversation_id or not user_id or not is_message_position(index):
         return []
     try:
         with db_readonly() as conn:
@@ -60,9 +81,9 @@ def open_requests_an_edit_deletes(conversation_id: Optional[str], user_id: Optio
             if conversation is None:
                 return []
             return PersonRequestsRepository(conn).open_in_conversation_from(str(conversation["id"]), index)
-    except Exception:
+    except Exception as error:
         logger.warning("Could not check chat %s for open requests before an edit", conversation_id, exc_info=True)
-        return []
+        raise OpenRequestCheckError() from error
 
 
 @answer_ns.route("/stream")
@@ -158,6 +179,12 @@ class StreamResource(Resource, BaseAnswerResource):
         data = request.get_json()
         if error := self.validate_request(data, "index" in data):
             return error
+        # An edit or retry deletes the messages from ``index`` on: a value that is no position (``true``
+        # would truncate after message 0) is refused before anything reads or writes the chat.
+        if data.get("index") is not None and not is_message_position(data["index"]):
+            return make_response(
+                jsonify({"success": False, "message": "index must be a non-negative integer"}), 400
+            )
         decoded_token = getattr(request, "decoded_token", None)
         processor = StreamProcessor(data, decoded_token, trace_source="stream")
         flush_trace_after_request(processor)
@@ -225,9 +252,20 @@ class StreamResource(Resource, BaseAnswerResource):
                     status=401,
                     mimetype="text/event-stream",
                 )
-            if open_requests_an_edit_deletes(
-                processor.conversation_id, processor.decoded_token.get("sub"), data.get("index")
-            ):
+            try:
+                open_requests = open_requests_an_edit_deletes(
+                    processor.conversation_id, processor.decoded_token.get("sub"), data.get("index")
+                )
+            except OpenRequestCheckError:
+                return Response(
+                    self.error_stream_generate(
+                        "Could not check this chat for requests waiting for a person. Try again.",
+                        code=REQUEST_CHECK_FAILED_CODE,
+                    ),
+                    status=503,
+                    mimetype="text/event-stream",
+                )
+            if open_requests:
                 return Response(
                     self.error_stream_generate(
                         "This chat waits for a person's answer. Earlier messages can be edited once the "

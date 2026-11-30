@@ -1647,6 +1647,8 @@
       "contextLengthSized": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案。",
       "contextLengthSizedKnowledge": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "noAnswer": "模型一直在推理卻沒有開始回答，因此已停止。請重試，或選擇其他模型。",
+      "requestCheckFailed": "無法檢查此聊天是否在等待某人的回答，因此未做任何變更。請重試。",
+      "requestOpen": "此聊天正在等待某人的回答。請求被回答或取消後，才能編輯先前的訊息。",
       "serverError": "請稍後再試。造成不便，敬請見諒。",
       "stopped": "你在回覆寫出任何內容之前停止了它。請重試以取得回覆。",
       "timeLimit": "已停止：達到時間限制。目前進度已儲存。"
