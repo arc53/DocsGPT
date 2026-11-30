@@ -8,6 +8,7 @@ resume (``resume_workflow_run``, for a ``step`` request only).
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -538,3 +539,76 @@ class TestRaces:
         settled = (answered.error is None) + len(expired)
         assert settled == 1
         assert committed["enqueued"] == [(run["run_id"], request["id"])]
+
+    def _answer_while(self, pg_engine, change: str, params: dict, request_id: str, user_id: str):
+        """Answer while ``change`` is written but not yet committed; return the outcome once it commits."""
+        result: dict = {}
+        with pg_engine.connect() as writer, pg_engine.connect() as watcher:
+            tx = writer.begin()
+            writer.execute(text(change), params)
+            thread = threading.Thread(
+                target=lambda: result.update(outcome=service.answer_request(request_id, user_id, answer="approve"))
+            )
+            thread.start()
+            # Until the answer waits on the change's lock (or, unlocked, has already finished).
+            for _ in range(500):
+                if not thread.is_alive() or watcher.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                         "AND datname = current_database()")
+                ).scalar():
+                    break
+                time.sleep(0.01)
+            tx.commit()
+            thread.join(timeout=10)
+        assert not thread.is_alive()
+        return result["outcome"]
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "UPDATE team_members SET role = 'team_viewer' WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)",
+            "DELETE FROM team_members WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)",
+        ],
+        ids=["demoted", "removed"],
+    )
+    def test_a_demotion_or_removal_in_flight_is_not_outrun_by_the_answer(self, pg_engine, committed, change):
+        with pg_engine.begin() as conn:
+            team = _seed_team(conn)
+            run = _run(conn, team)
+        request = _ask(team, run)
+
+        outcome = self._answer_while(pg_engine, change, {"t": team["id"]}, request["id"], "ann")
+
+        assert outcome.error == "not_allowed"
+        with pg_engine.connect() as conn:
+            assert PersonRequestsRepository(conn).get(request["id"])["status"] == "open"
+        assert committed["enqueued"] == []
+
+    def test_an_unshare_in_flight_is_not_outrun_by_the_starters_answer(self, pg_engine, committed):
+        from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+
+        with pg_engine.begin() as conn:
+            ops = str(TeamsRepository(conn).create(name="Ops", slug=f"o-{uuid.uuid4().hex[:6]}", owner_id="alice")["id"])
+            TeamMembersRepository(conn).add_member(ops, "bob", role="team_viewer")
+            workflow = WorkflowsRepository(conn).create("alice", "Refund flow")
+            agent = str(
+                AgentsRepository(conn).create(
+                    "alice", "Refund Desk", "published", agent_type="workflow", workflow_id=str(workflow["id"])
+                )["id"]
+            )
+            TeamResourceGrantsRepository(conn).grant(ops, "agent", agent, "alice", "alice")
+            run = {"run_id": str(WorkflowRunsRepository(conn).create(str(workflow["id"]), "alice", "running")["id"]),
+                   "agent_id": agent, "conversation_id": None}
+        request = _ask({"owner": "alice"}, run, ask={"mode": "starter"}, starter_id="bob")
+
+        outcome = self._answer_while(
+            pg_engine,
+            "DELETE FROM team_resource_grants WHERE team_id = CAST(:t AS uuid) AND resource_id = CAST(:a AS uuid)",
+            {"t": ops, "a": agent},
+            request["id"],
+            "bob",
+        )
+
+        assert outcome.error == "not_allowed"
+        with pg_engine.connect() as conn:
+            assert PersonRequestsRepository(conn).get(request["id"])["status"] == "open"

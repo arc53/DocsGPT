@@ -23,7 +23,7 @@ from sqlalchemy import Connection
 from docsgpt.agents.workflows.schemas import wait_seconds
 from docsgpt.api.audit import record_event
 from docsgpt.core.settings import settings
-from docsgpt.person_requests.asked import may_answer, may_view, resolve_asked
+from docsgpt.person_requests.asked import lock_answer_rights, may_answer, may_view, resolve_asked
 from docsgpt.person_requests.notices import (
     REQUEST_ANSWERED,
     REQUEST_CANCELLED,
@@ -361,7 +361,8 @@ def answer_request(
     ``ALREADY_ANSWERED`` / ``CANCELLED`` / ``EXPIRED``: an answer after the
     deadline is refused even before the sweep has expired it); they may still
     answer it (``may_answer``: asked, still in the team, still holding the
-    role asked; else ``NOT_ALLOWED``); the answer is one of its handles
+    role asked; else ``NOT_ALLOWED``), checked while holding the rows it reads
+    (``lock_answer_rights``) so a change in flight is never outrun; the answer is one of its handles
     (``BAD_ANSWER``); the filled-in values (``clean_field_values``,
     ``BAD_FIELD_VALUES``); the comment (``BAD_REQUEST`` when not text,
     ``COMMENT_TOO_LONG``). Then one atomic claim: when someone else answered
@@ -396,6 +397,8 @@ def answer_request(
         closed = _closed_error(request, moment)
         if closed:
             return refuse(closed)
+        # Checked under the rows it reads, so a demotion, removal or unshare in flight lands before or after.
+        lock_answer_rights(conn, request, user_id)
         if not may_answer(conn, request, user_id):
             return refuse(NOT_ALLOWED)
         handles = {a.get("sourceHandle") for a in request.get("answers") or [] if isinstance(a, dict)}

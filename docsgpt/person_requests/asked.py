@@ -28,7 +28,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from docsgpt.agents.workflows.schemas import ASK_ROLES
 from docsgpt.storage.db.repositories.teams import TeamsRepository
@@ -200,6 +200,52 @@ def may_answer(conn: Connection, request: dict, user_id: Optional[str]) -> bool:
     return True
 
 
+def lock_answer_rights(conn: Connection, request: dict, user_id: str) -> None:
+    """Hold the rows :func:`may_answer` reads for this person until the transaction ends.
+
+    Taken before :func:`may_answer` in the transaction that records the
+    answer, so a demotion, removal or unshare either committed first (and
+    the check sees it) or waits until the answer has committed: never an
+    answer recorded on a right already taken away. ``FOR SHARE`` blocks
+    their ``UPDATE`` and ``DELETE`` only; answers do not wait on each other.
+
+    A team request: the person's ``team_members`` rows in that team. A
+    Personal request :func:`starter_still_uses_agent` checks: the agent's
+    row (a move or a delete), its grants and team shares (an unshare), and
+    the person's ``team_members`` rows (leaving the team it reaches them
+    through). Nothing for any other Personal request.
+
+    Args:
+        conn: The answer's open transaction.
+        request: The ``person_requests`` row.
+        user_id: Who answers.
+    """
+    team_id = request.get("team_id")
+    if team_id:
+        conn.execute(
+            text("SELECT 1 FROM team_members WHERE team_id = CAST(:t AS uuid) AND user_id = :u FOR SHARE"),
+            {"t": str(team_id), "u": user_id},
+        )
+        return
+    if not _starter_access_applies(request, user_id):
+        return
+    params = {"a": str(request["agent_id"]), "u": user_id}
+    for statement in (
+        "SELECT 1 FROM agents WHERE id = CAST(:a AS uuid) FOR SHARE",
+        "SELECT 1 FROM team_resource_grants WHERE resource_type = 'agent' AND resource_id = CAST(:a AS uuid) "
+        "FOR SHARE",
+        "SELECT 1 FROM team_item_shares WHERE resource_type = 'agent' AND resource_id = CAST(:a AS uuid) FOR SHARE",
+        "SELECT 1 FROM team_members WHERE user_id = :u FOR SHARE",
+    ):
+        conn.execute(text(statement), params)
+
+
+def _starter_access_applies(request: dict, user_id: str) -> bool:
+    """Whether :func:`starter_still_uses_agent` checks this person: the starter, not the owner, of an agent's run."""
+    agent_id = request.get("agent_id")
+    return bool(agent_id) and user_id == request.get("starter_id") and user_id != request.get("owner_id")
+
+
 def starter_still_uses_agent(conn: Connection, request: dict, user_id: str) -> bool:
     """Whether a Personal request's starter may still use its agent, when that is who answers.
 
@@ -219,12 +265,11 @@ def starter_still_uses_agent(conn: Connection, request: dict, user_id: str) -> b
     Returns:
         bool: False only when ``user_id`` is the starter and can no longer use the agent.
     """
-    agent_id = request.get("agent_id")
-    if not agent_id or user_id != request.get("starter_id") or user_id == request.get("owner_id"):
+    if not _starter_access_applies(request, user_id):
         return True
     from docsgpt.api.user.resource_access import resolve
 
-    access = resolve(conn, "agent", str(agent_id), user_id)
+    access = resolve(conn, "agent", str(request["agent_id"]), user_id)
     return access is not None and access.can("use")
 
 
