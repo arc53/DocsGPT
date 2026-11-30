@@ -516,6 +516,24 @@ class TestChat:
         assert FakeLiveTurn.opened == []
         assert headless.calls[0]["conversation_id"] is None
 
+    def test_a_deleted_chat_run_stops_again_at_a_later_step(self, pg_conn, headless):
+        # The rest must not carry the deleted chat into its next request (a foreign key on the chat).
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, graph(second_ask=True), chat=chat)
+        pg_conn.execute(text("DELETE FROM conversations WHERE id = CAST(:c AS uuid)"), {"c": chat["conversation_id"]})
+        _approve(pg_conn, PersonRequestsRepository(pg_conn).get(str(request["id"])))
+
+        result = _resume(pg_conn, run_id, request)
+
+        second = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        assert result["status"] == "waiting"
+        assert second is not None and result["waiting"] == str(second["id"])
+        assert second["conversation_id"] is None
+        checkpoint = _run(pg_conn, run_id)["checkpoint"]
+        assert checkpoint["node_id"] == "ask2"
+        assert checkpoint["conversation_id"] is None
+        assert checkpoint["message_id"] is None
+
     def test_a_turn_still_saving_defers_the_resume(self, pg_conn, headless):
         chat = self._chat(pg_conn)
         pg_conn.execute(

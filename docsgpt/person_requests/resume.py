@@ -338,6 +338,12 @@ def _carry_on(claimed: dict, checkpoint: dict, request: dict, handle: str, outpu
     agent_config = _agent_config(checkpoint)
     if agent_config is None:
         return _end_run(claimed, checkpoint, request, RESUME_FAILED, output=output)
+    trigger = checkpoint.get("trigger")
+    conversation = _conversation(checkpoint) if checkpoint.get("conversation_id") else None
+    if conversation is None and checkpoint.get("conversation_id"):
+        # The chat was deleted while the run waited: the rest runs without it, and a later stop names
+        # neither the chat nor its message (the resumed agent copies the checkpoint it is given).
+        checkpoint = {**checkpoint, "conversation_id": None, "message_id": None}
     resume = {
         "run_id": str(claimed["id"]),
         "run_user_id": str(claimed["user_id"]),
@@ -348,13 +354,8 @@ def _carry_on(claimed: dict, checkpoint: dict, request: dict, handle: str, outpu
         "output": output,
         "output_variable": _output_variable(checkpoint, checkpoint["node_id"]),
     }
-    trigger = checkpoint.get("trigger")
-    conversation = _conversation(checkpoint) if trigger == "app" else None
-    if conversation is not None:
+    if trigger == "app" and conversation is not None:
         return _deliver_in_chat(claimed, checkpoint, request, agent_config, resume, conversation)
-    if checkpoint.get("conversation_id") and _conversation(checkpoint) is None:
-        # The chat was deleted while the run waited: the rest runs without it.
-        checkpoint = {**checkpoint, "conversation_id": None}
     outcome = _run(claimed, checkpoint, request, agent_config, resume)
     if outcome is None:
         return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
