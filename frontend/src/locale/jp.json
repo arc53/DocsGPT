@@ -1094,6 +1094,7 @@
           "peopleHintTeam": "チームのメンバーを選んでください。",
           "peoplePlaceholder": "メンバーを選択",
           "peopleSearch": "メンバーを検索",
+          "personLeft": "{{id}}（チームのメンバーではなくなりました）",
           "personal": "あなたに確認します。他の人に確認するには、ワークフローをチームに移動してください。",
           "roleLabel": "確認するロール",
           "roles": "チームのロール",

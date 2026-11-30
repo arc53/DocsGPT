@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import teamsService, {
@@ -13,7 +14,8 @@ export type PersonOption = { value: string; label: string };
 /**
  * The options of a "Specific people" picker: the team's members, one entry
  * per person, labelled by name or email. People already picked who are not
- * listed (they left, or the list failed to load) still show, by id.
+ * listed still show, by id: marked as no longer in the team once the list has
+ * loaded, unmarked while it is unknown (it failed to load or is loading).
  *
  * Args:
  *   teamId: The team; null in Personal.
@@ -28,12 +30,16 @@ export function useTeamPeopleOptions(
   enabled: boolean,
   selected: string[],
 ): PersonOption[] {
+  const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [members, setMembers] = useState<TeamMember[]>([]);
+  // Whether ``members`` is the team's list, so a picked person missing from it has left.
+  const [loaded, setLoaded] = useState(false);
   const wanted = Boolean(teamId) && enabled;
   useEffect(() => {
     if (!wanted || !teamId) return;
     let cancelled = false;
+    setLoaded(false);
     teamsService
       .listMembers(teamId, token)
       .then((response) => {
@@ -43,10 +49,14 @@ export function useTeamPeopleOptions(
         setMembers(
           Array.from(new Map(rows.map((m) => [m.user_id, m])).values()),
         );
+        setLoaded(true);
       })
       .catch(() => {
         // The picker stays empty; the picked people still show by id.
-        if (!cancelled) setMembers([]);
+        if (!cancelled) {
+          setMembers([]);
+          setLoaded(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -61,7 +71,17 @@ export function useTeamPeopleOptions(
     const listed = new Set(options.map((option) => option.value));
     selected
       .filter((id) => !listed.has(id))
-      .forEach((id) => options.push({ value: id, label: truncateSub(id) }));
+      .forEach((id) =>
+        options.push({
+          value: id,
+          label: loaded
+            ? t('agents.workflow.askPerson.who.personLeft', {
+                id: truncateSub(id),
+                interpolation: { escapeValue: false },
+              })
+            : truncateSub(id),
+        }),
+      );
     return options;
-  }, [members, selected]);
+  }, [members, loaded, selected, t]);
 }

@@ -82,6 +82,7 @@ from docsgpt.api.user.workflows.routes import (
     parse_workflow_graph,
     plan_graph_save,
     refused_custom_models,
+    stored_nodes as stored_workflow_nodes,
     workflow_graph_errors,
     write_graph_save,
 )
@@ -2100,8 +2101,13 @@ class UpdateAgent(Resource):
                         live_graph = runs_live or _workflow_runs_elsewhere(
                             conn, existing_agent.get("workflow_id"), pg_agent_id,
                         )
+                        existing_workflow = (
+                            WorkflowsRepository(conn).get(str(existing_agent["workflow_id"]), owner_id)
+                            if existing_agent.get("workflow_id") else None
+                        )
                         graph_errors = workflow_graph_errors(
                             inline_graph, draft=not live_graph, user_id=owner_id, editor_id=user,
+                            stored_nodes=stored_workflow_nodes(conn, existing_workflow),
                         )
                     elif runs_live:
                         existing_workflow_id = existing_agent.get("workflow_id")

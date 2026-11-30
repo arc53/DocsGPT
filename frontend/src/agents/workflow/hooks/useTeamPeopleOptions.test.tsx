@@ -1,0 +1,71 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) =>
+      options ? `${key}:${JSON.stringify(options)}` : key,
+  }),
+}));
+vi.mock('react-redux', () => ({ useSelector: () => null }));
+const listMembers = vi.hoisted(() => vi.fn());
+vi.mock('../../../api/services/teamsService', () => ({
+  default: { listMembers },
+}));
+
+import { truncateSub } from '../../../teams/page/teamGrants';
+import {
+  type PersonOption,
+  useTeamPeopleOptions,
+} from './useTeamPeopleOptions';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const LEFT = 'a1b2c3d4-0000-4000-8000-00000000beef';
+
+describe('useTeamPeopleOptions', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let options: PersonOption[] = [];
+
+  function Probe({ selected }: { selected: string[] }) {
+    options = useTeamPeopleOptions('team_1', true, selected);
+    return null;
+  }
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    root = createRoot(container);
+    listMembers.mockReset();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+  });
+
+  const render = async (selected: string[]) => {
+    await act(async () => {
+      root.render(<Probe selected={selected} />);
+    });
+  };
+
+  it('marks a picked person who is no longer in the team', async () => {
+    listMembers.mockResolvedValue({
+      members: [{ user_id: 'u1', email: 'lena@example.com' }],
+    });
+    await render(['u1', LEFT]);
+    expect(options.map((o) => o.value)).toEqual(['u1', LEFT]);
+    expect(options[1].label).toBe(
+      `agents.workflow.askPerson.who.personLeft:${JSON.stringify({
+        id: truncateSub(LEFT),
+        interpolation: { escapeValue: false },
+      })}`,
+    );
+  });
+
+  it('shows a picked person by id alone while the members are unknown', async () => {
+    listMembers.mockRejectedValue(new Error('offline'));
+    await render([LEFT]);
+    expect(options).toEqual([{ value: LEFT, label: truncateSub(LEFT) }]);
+  });
+});

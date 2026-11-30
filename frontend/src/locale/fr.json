@@ -1130,6 +1130,7 @@
           "peopleHintTeam": "Choisissez des membres de l’équipe.",
           "peoplePlaceholder": "Choisir des personnes",
           "peopleSearch": "Rechercher des membres",
+          "personLeft": "{{id}} (ne fait plus partie de l’équipe)",
           "personal": "C’est à vous que la question est posée. Déplacez le workflow dans une équipe pour solliciter d’autres personnes.",
           "roleLabel": "Rôle sollicité",
           "roles": "Rôles de l’équipe",

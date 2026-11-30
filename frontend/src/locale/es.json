@@ -1130,6 +1130,7 @@
           "peopleHintTeam": "Elige miembros del equipo.",
           "peoplePlaceholder": "Elegir personas",
           "peopleSearch": "Buscar miembros",
+          "personLeft": "{{id}} (ya no está en el equipo)",
           "personal": "Se te pregunta a ti. Mueve el flujo de trabajo a un equipo para preguntar a otras personas.",
           "roleLabel": "Rol al que se pregunta",
           "roles": "Roles del equipo",

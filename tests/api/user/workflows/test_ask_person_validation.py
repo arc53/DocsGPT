@@ -185,3 +185,47 @@ class TestPeopleAreMembers:
             bad_nodes[1]["data"]["config"]["ask"]["people"] = ["lena", "stranger"]
             errors = validate_workflow_structure(bad_nodes, edges, user_id=owner)
         assert any("not in the team" in e for e in errors)
+
+    @staticmethod
+    def _team_with_lena(pg_conn) -> str:
+        team = TeamsRepository(pg_conn).create(name="Refunds", slug=f"r-{uuid.uuid4().hex[:6]}", owner_id="olga")
+        TeamMembersRepository(pg_conn).add_member(team["id"], "lena", role="team_viewer")
+        return f"__team__{team['id']}"
+
+    def test_someone_named_before_who_has_left_does_not_block_a_save(self, pg_conn):
+        owner = self._team_with_lena(pg_conn)
+        stored, _edges = _graph(_config(ask={"mode": "people", "people": ["lena", "bob"]}))
+        nodes = copy.deepcopy(stored)
+        nodes[1]["data"]["config"]["message"] = "Changed wording."
+        assert ask_person_scope_errors(nodes, owner, pg_conn, stored=stored) == []
+
+    def test_a_newly_named_stranger_is_refused_next_to_someone_who_left(self, pg_conn):
+        owner = self._team_with_lena(pg_conn)
+        stored, _edges = _graph(_config(ask={"mode": "people", "people": ["lena", "bob"]}))
+        nodes = copy.deepcopy(stored)
+        nodes[1]["data"]["config"]["ask"]["people"] = ["lena", "bob", "stranger"]
+        errors = ask_person_scope_errors(nodes, owner, pg_conn, stored=stored)
+        assert len(errors) == 1
+        assert "stranger" in errors[0] and "bob" not in errors[0]
+
+    def test_the_exemption_is_per_step(self, pg_conn):
+        owner = self._team_with_lena(pg_conn)
+        stored, _edges = _graph(_config(ask={"mode": "people", "people": ["bob"]}))
+        nodes = copy.deepcopy(stored)
+        copied = copy.deepcopy(nodes[1])
+        copied["id"] = "ask2"
+        nodes.append(copied)
+        errors = ask_person_scope_errors(nodes, owner, pg_conn, stored=stored)
+        assert len(errors) == 1 and "bob" in errors[0]
+
+    def test_the_structure_check_passes_the_stored_graph_on(self, pg_conn):
+        owner = self._team_with_lena(pg_conn)
+        stored, edges = _graph(_config(ask={"mode": "people", "people": ["bob"]}))
+
+        @contextmanager
+        def _conn():
+            yield pg_conn
+
+        with patch("docsgpt.api.user.workflows.routes.db_readonly", _conn):
+            assert validate_workflow_structure(stored, edges, user_id=owner, stored_nodes=stored) == []
+            assert validate_workflow_structure(stored, edges, user_id=owner)

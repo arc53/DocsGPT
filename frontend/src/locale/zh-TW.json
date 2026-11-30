@@ -1094,6 +1094,7 @@
           "peopleHintTeam": "選擇團隊成員。",
           "peoplePlaceholder": "選擇人員",
           "peopleSearch": "搜尋成員",
+          "personLeft": "{{id}}（已不在團隊中）",
           "personal": "會詢問你。將工作流程移到團隊中即可詢問其他人。",
           "roleLabel": "詢問的角色",
           "roles": "團隊角色",

@@ -1118,6 +1118,7 @@
           "peopleHintTeam": "Pick members of the team.",
           "peoplePlaceholder": "Pick people",
           "peopleSearch": "Search members",
+          "personLeft": "{{id}} (no longer in the team)",
           "personal": "You are asked. Move the workflow to a team to ask other people.",
           "roleLabel": "Role asked",
           "roles": "Team roles",

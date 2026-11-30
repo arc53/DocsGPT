@@ -1097,6 +1097,7 @@
           "peopleHintTeam": "Wähle Mitglieder des Teams aus.",
           "peoplePlaceholder": "Personen auswählen",
           "peopleSearch": "Mitglieder suchen",
+          "personLeft": "{{id}} (nicht mehr im Team)",
           "personal": "Du wirst gefragt. Verschiebe den Workflow in ein Team, um andere zu fragen.",
           "roleLabel": "Gefragte Rolle",
           "roles": "Team-Rollen",

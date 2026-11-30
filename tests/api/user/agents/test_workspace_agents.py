@@ -705,3 +705,61 @@ class TestAskPersonScopeOnCreate:
         assert _status(resp) == 400, _json(resp)
         assert any("Personal" in e for e in _json(resp)["errors"])
         assert AgentsRepository(pg_conn).list_for_user(EDITOR) == []
+
+
+def _ask_people_graph(people: list, message: str = "Refund?") -> dict:
+    graph = _ask_admins_graph()
+    config = graph["nodes"][1]["data"]["config"]
+    config["ask"] = {"mode": "people", "role": "admin", "people": list(people)}
+    config["message"] = message
+    return graph
+
+
+class TestAskPersonSomeoneLeft:
+    """A person named on a step who has since left the team does not block an unrelated save."""
+
+    def _workflow(self, app, pg_conn, tid, people) -> str:
+        from docsgpt.api.user.workflows.routes import WorkflowList
+
+        resp = _call(app, pg_conn, WorkflowList, "post", "/api/workflows", EDITOR,
+                     json={"name": "WF", **_ask_people_graph(people)}, team=tid)
+        assert _status(resp) in (200, 201), _json(resp)
+        return _json(resp)["data"]["id"]
+
+    def _put(self, app, pg_conn, wf, graph):
+        from docsgpt.api.user.workflows.routes import WorkflowDetail
+
+        return _call(app, pg_conn, WorkflowDetail, "put", f"/api/workflows/{wf}", EDITOR,
+                     json={"name": "WF", **graph}, args=(wf,))
+
+    def test_the_workflow_still_saves_and_a_new_stranger_is_refused(self, app, pg_conn):
+        tid, _principal = _team(pg_conn)
+        wf = self._workflow(app, pg_conn, tid, [VIEWER, ADMIN])
+        TeamMembersRepository(pg_conn).remove_member(tid, VIEWER)
+        ok = self._put(app, pg_conn, wf, _ask_people_graph([VIEWER, ADMIN], message="Refund now?"))
+        assert _status(ok) == 200, _json(ok)
+        refused = self._put(app, pg_conn, wf, _ask_people_graph([VIEWER, STRANGER]))
+        assert _status(refused) == 400
+        assert any(STRANGER in e and VIEWER not in e for e in _json(refused)["errors"])
+
+    def test_an_agents_inline_graph_still_saves(self, app, pg_conn):
+        tid, _principal = _team(pg_conn)
+        resp = _create(app, pg_conn, ADMIN, tid, agent_type="workflow", **_PUBLISHED,
+                       workflow_graph=_ask_people_graph([VIEWER]))
+        assert _status(resp) == 201, _json(resp)
+        agent_id = _json(resp)["id"]
+        TeamMembersRepository(pg_conn).remove_member(tid, VIEWER)
+        ok = _update(app, pg_conn, ADMIN, agent_id, workflow_graph=_ask_people_graph([VIEWER], message="Now?"))
+        assert _status(ok) == 200, _json(ok)
+        refused = _update(app, pg_conn, ADMIN, agent_id, workflow_graph=_ask_people_graph([STRANGER]))
+        assert _status(refused) == 400, _json(refused)
+
+    def test_a_draft_whose_stored_graph_names_them_can_be_published(self, app, pg_conn):
+        tid, _principal = _team(pg_conn)
+        resp = _create(app, pg_conn, ADMIN, tid, agent_type="workflow",
+                       workflow_graph=_ask_people_graph([VIEWER]))
+        assert _status(resp) == 201, _json(resp)
+        agent_id = _json(resp)["id"]
+        TeamMembersRepository(pg_conn).remove_member(tid, VIEWER)
+        ok = _update(app, pg_conn, ADMIN, agent_id, **_PUBLISHED)
+        assert _status(ok) == 200, _json(ok)

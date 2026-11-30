@@ -520,6 +520,7 @@ def workflow_graph_errors(
     user_id: Optional[str],
     editor_id: Optional[str] = None,
     ask_scope: bool = True,
+    stored_nodes: Optional[List[Dict]] = None,
 ) -> List[str]:
     """Why a graph can't be saved: shape only for a draft, the full validation to publish.
 
@@ -530,6 +531,7 @@ def workflow_graph_errors(
         editor_id: A team editor saving the owner's graph, if any.
         ask_scope: False when ``user_id`` is not yet the owner: the caller then runs
             :func:`ask_person_scope_errors` once it knows the owner.
+        stored_nodes: The graph's nodes as stored before this save, when it replaces one.
 
     Returns:
         list[str]: The errors, empty when the graph may be saved.
@@ -537,7 +539,8 @@ def workflow_graph_errors(
     errors = workflow_graph_shape_errors(graph.get("nodes"), graph.get("edges"))
     if not errors and not draft:
         errors = validate_workflow_structure(
-            graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id, ask_scope=ask_scope
+            graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id, ask_scope=ask_scope,
+            stored_nodes=stored_nodes,
         )
     retry_error = retry_config_error(graph.get("retry_defaults"))
     if retry_error:
@@ -557,9 +560,25 @@ def stored_graph(conn, workflow: Dict) -> Tuple[List[Dict], List[Dict]]:
     """
     wid = str(workflow["id"])
     version = get_workflow_graph_version(workflow)
-    nodes = [serialize_node(n) for n in WorkflowNodesRepository(conn).find_by_version(wid, version)]
     edges = [serialize_edge(e) for e in WorkflowEdgesRepository(conn).find_by_version(wid, version)]
-    return nodes, edges
+    return stored_nodes(conn, workflow), edges
+
+
+def stored_nodes(conn, workflow: Optional[Dict]) -> List[Dict]:
+    """The current graph version's nodes in builder shape.
+
+    Args:
+        conn: Open database connection.
+        workflow: The workflow row, or None (no nodes).
+
+    Returns:
+        list: The nodes.
+    """
+    if not workflow:
+        return []
+    wid = str(workflow["id"])
+    version = get_workflow_graph_version(workflow)
+    return [serialize_node(n) for n in WorkflowNodesRepository(conn).find_by_version(wid, version)]
 
 
 @dataclass
@@ -1014,6 +1033,7 @@ def validate_workflow_structure(
     editor_id: str | None = None,
     *,
     ask_scope: bool = True,
+    stored_nodes: Optional[List[Dict]] = None,
 ) -> List[str]:
     """Validate workflow graph structure.
 
@@ -1030,6 +1050,8 @@ def validate_workflow_structure(
         ask_scope: Whether to check who Ask a Person steps ask against the
             owner's workspace (:func:`ask_person_scope_errors`). A caller that
             doesn't know the owner yet passes False and runs that check itself.
+        stored_nodes: The graph as stored before this save, if any: the people
+            its Ask a Person steps already name are not checked again.
 
     Returns:
         The errors found; empty when the graph is valid.
@@ -1274,7 +1296,7 @@ def validate_workflow_structure(
 
     errors.extend(_ask_person_errors(nodes, edges, node_map, end_ids))
     if ask_scope:
-        errors.extend(ask_person_scope_errors(nodes, user_id))
+        errors.extend(ask_person_scope_errors(nodes, user_id, stored=stored_nodes))
 
     errors.extend(_loop_errors(nodes, edges))
 
@@ -1422,17 +1444,30 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
     return errors
 
 
-def ask_person_scope_errors(nodes: List[Dict], owner_id: Optional[str], conn=None) -> List[str]:
+def _ask_people(node: Dict) -> List[str]:
+    """The people an Ask a Person node names, whatever its mode."""
+    ask = _node_settings(node).get("ask")
+    people = ask.get("people") if isinstance(ask, dict) else None
+    return [p for p in people or [] if isinstance(p, str) and p]
+
+
+def ask_person_scope_errors(
+    nodes: List[Dict], owner_id: Optional[str], conn=None, *, stored: Optional[List[Dict]] = None
+) -> List[str]:
     """Whom the graph's Ask a Person steps may ask, given the workflow's owner.
 
     In Personal a step asks only whoever started the run (there is nobody else). In a team it may ask roles,
     or named people, who must be in the team (its owner, or a member of any role); that is read from the
-    database, and skipped when the database can't be read. An unknown owner skips the check.
+    database, and skipped when the database can't be read. An unknown owner skips the check. Someone the
+    same step named before who has since left does not block an unrelated save (the run then skips them),
+    the rule tool approvals follow (``unattended_approvals.scope_errors``).
 
     Args:
         nodes: Nodes in builder shape.
         owner_id: The workflow's owner: a person (Personal) or a team's principal.
         conn: An open connection to read the team with; one is opened when needed and not given.
+        stored: The graph's nodes as stored before this save, if any (builder or stored shape); the
+            people each step already names are not checked again.
 
     Returns:
         list: One message per problem.
@@ -1440,6 +1475,10 @@ def ask_person_scope_errors(nodes: List[Dict], owner_id: Optional[str], conn=Non
     if not owner_id:
         return []
     team_id = team_of_principal(owner_id)
+    known: Dict[str, set] = {}
+    for old in stored or []:
+        if isinstance(old, dict) and old.get("type") == NodeType.ASK_PERSON.value and old.get("id"):
+            known[str(old["id"])] = set(_ask_people(old))
     errors: List[str] = []
     named: Dict[str, List[str]] = {}
     for node in nodes:
@@ -1458,11 +1497,13 @@ def ask_person_scope_errors(nodes: List[Dict], owner_id: Optional[str], conn=Non
             )
             continue
         if mode == "people":
-            people = [p for p in ask.get("people") or [] if isinstance(p, str) and p]
+            people = _ask_people(node)
             if not people:
                 errors.append(f"Ask a Person step '{title}' asks specific people but names nobody")
-            else:
-                named[title] = people
+                continue
+            new = [p for p in people if p not in known.get(str(node.get("id")), set())]
+            if new:
+                named.setdefault(title, []).extend(new)
     if not named:
         return errors
     from docsgpt.storage.db.repositories.teams import TeamsRepository
@@ -1733,7 +1774,8 @@ class WorkflowDetail(Resource):
                 if model_refusal is not None:
                     return _model_refusal_response(model_refusal)
                 validation_errors = workflow_graph_errors(
-                    graph, draft=False, user_id=acting, editor_id=user_id
+                    graph, draft=False, user_id=acting, editor_id=user_id,
+                    stored_nodes=stored_nodes(conn, workflow),
                 )
                 if validation_errors:
                     return error_response(
