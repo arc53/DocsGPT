@@ -311,15 +311,15 @@ class WorkflowAgent(BaseAgent):
             )
         request_id = str(uuid.uuid4())
         checkpoint = self._checkpoint(node, step_count, owner_id, run_user_id, resumed, request_id)
-        progress = self._waiting_progress(node, step_count)
+        steps = self._steps_json()
         try:
             with db_session() as conn:
                 saved = WorkflowRunsRepository(conn).mark_waiting(
                     run_id,
                     str(run_user_id),
-                    steps=self._steps_json(),
-                    result=self._serialize_state(engine.snapshot_state()),
-                    progress=progress,
+                    steps=steps,
+                    result=checkpoint["state"],
+                    progress=self._waiting_progress(node, steps),
                     checkpoint=checkpoint,
                 )
         except Exception as exc:
@@ -473,11 +473,19 @@ class WorkflowAgent(BaseAgent):
             return None
         return str(row["schedule_id"]) if row and row.get("schedule_id") else None
 
-    def _waiting_progress(self, node: WorkflowNode, step_count: int) -> Dict[str, Any]:
-        """The run's ``progress`` while it waits: the ask step is the current one."""
+    def _waiting_progress(self, node: WorkflowNode, steps: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The run's ``progress`` while it waits: the ask step is the current one.
+
+        Args:
+            node: The Ask a Person node the run stopped at.
+            steps: The run's steps as saved (``_steps_json``).
+
+        Returns:
+            The ``progress`` value.
+        """
         done = sum(
             1
-            for step in self._steps_json()
+            for step in steps
             if step.get("status") == ExecutionStatus.COMPLETED.value and step.get("node_type") not in _NOT_STEPS
         )
         return {

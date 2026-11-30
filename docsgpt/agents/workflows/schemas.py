@@ -61,10 +61,6 @@ class ExecutionStatus(str, Enum):
     FAILED = "failed"
 
 
-#: Run statuses that are over: a run in any other one may still change.
-FINISHED_RUN_STATUSES = frozenset({ExecutionStatus.COMPLETED.value, ExecutionStatus.FAILED.value})
-
-
 class RunCheckpoint(TypedDict, total=False):
     """``workflow_runs.checkpoint``: what a ``waiting`` run is rebuilt from when its request is settled.
 
@@ -334,16 +330,6 @@ class AskPersonNodeConfig(BaseModel):
     wait: WaitChoice = DEFAULT_WAIT
     output_variable: Optional[str] = None
     stream_output: StreamOutput = "summary"
-
-    @property
-    def wait_seconds(self) -> int:
-        """The wait in seconds."""
-        return wait_seconds(self.wait)
-
-    @property
-    def handles(self) -> List[str]:
-        """The answers' handles, in order (``no_answer`` not included)."""
-        return [answer.source_handle for answer in self.answers]
 
 
 class WorkflowEdgeCreate(BaseModel):

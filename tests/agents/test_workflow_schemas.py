@@ -560,11 +560,10 @@ class TestWorkflowRun:
 class TestAskPerson:
     @pytest.mark.unit
     def test_node_type_and_waiting_status(self):
-        from docsgpt.agents.workflows.schemas import FINISHED_RUN_STATUSES, LOOP_BODY_NODE_TYPES
+        from docsgpt.agents.workflows.schemas import LOOP_BODY_NODE_TYPES
 
         assert NodeType.ASK_PERSON == "ask_person"
         assert ExecutionStatus.WAITING == "waiting"
-        assert "waiting" not in FINISHED_RUN_STATUSES
         assert "ask_person" not in LOOP_BODY_NODE_TYPES
 
     @pytest.mark.unit
@@ -587,10 +586,10 @@ class TestAskPerson:
                 "output_variable": "review",
             }
         )
-        assert config.handles == ["approve", "reject"]
+        assert [a.source_handle for a in config.answers] == ["approve", "reject"]
         assert config.fields[0].type == "number"
         assert config.ask.mode == "starter"
-        assert config.wait_seconds == 3 * 86400
+        assert config.wait == "3d"
 
     @pytest.mark.unit
     def test_defaults_are_approve_reject_starter_three_days(self):
@@ -598,7 +597,7 @@ class TestAskPerson:
 
         config = AskPersonNodeConfig()
         assert [a.label for a in config.answers] == ["Approve", "Reject"]
-        assert config.handles == ["approve", "reject"]
+        assert [a.source_handle for a in config.answers] == ["approve", "reject"]
         assert config.ask.mode == "starter" and config.ask.role == "admin"
         assert config.wait == "3d"
         assert config.fields == []

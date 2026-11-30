@@ -874,10 +874,7 @@ class WorkflowEngine:
         if node and node.type == NodeType.CONDITION and self._condition_result:
             target_handle = self._condition_result
             self._condition_result = None
-            for edge in edges:
-                if edge.source_handle == target_handle:
-                    return edge.target_id
-            return None
+            return self.way_out(current_node_id, target_handle)
 
         return edges[0].target_id
 
