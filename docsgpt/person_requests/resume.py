@@ -114,6 +114,9 @@ STOPPED_KIND = "workflow_stopped"
 #: sent while the starter watches the chat, and a ``request.*`` event carries no ``run_ended``.
 REQUEST_ENDED_EVENT = "conversation.request_ended"
 
+#: What a run with no chat tells its starter when it went on after the answer and failed at a later step.
+FAILED_LATER = "The run went on after the answer but failed at a later step."
+
 
 def _skipped(reason: str, **extra: Any) -> dict:
     return {"resumed": False, "reason": reason, **extra}
@@ -359,6 +362,9 @@ def _carry_on(claimed: dict, checkpoint: dict, request: dict, handle: str, outpu
     outcome = _run(claimed, checkpoint, request, agent_config, resume)
     if outcome is None:
         return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
+    if trigger == "app":
+        # No chat to carry the rest (deleted, or the builder's Preview): a failure reaches its starter here.
+        _tell_failed_later(claimed, checkpoint, request)
     if trigger == "schedule" and checkpoint.get("schedule_run_id"):
         try:
             from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
@@ -859,6 +865,41 @@ def _ended_reason(claimed: dict) -> Optional[str]:
     with db_readonly() as conn:
         row = WorkflowRunsRepository(conn).get(str(claimed["id"]))
     return ((row or {}).get("result") or {}).get("failed_reason")
+
+
+def _tell_failed_later(claimed: dict, checkpoint: dict, request: dict) -> None:
+    """Tell the starter of a run with no chat that it failed after going on (``workflow_stopped``); never raises.
+
+    A run that completes, or waits again, tells nobody here: its starter heard
+    of the answer (``request_answered``) and a later request tells its own
+    people. A run that ended at its step is told by :func:`_tell_ended`.
+
+    Args:
+        claimed: The run row as claimed.
+        checkpoint: Its checkpoint.
+        request: The settled request it went on from.
+    """
+    starter = checkpoint.get("starter_id")
+    if not starter or is_principal_id(starter):
+        return
+    try:
+        with db_readonly() as conn:
+            row = WorkflowRunsRepository(conn).get(str(claimed["id"]))
+        if (row or {}).get("status") != "failed" or not _still_in_team(checkpoint, request, starter):
+            return
+        result = row.get("result") or {}
+        # A run the resume itself failed says why (its graph did not load); any other failure is a later step's.
+        body = str(result.get("error") or "") if result.get("failed_reason") == RESUME_FAILED else ""
+        notify_user(
+            user_id=starter,
+            conversation_id=None,
+            kind=STOPPED_KIND,
+            title=request.get("title") or "",
+            body=body or FAILED_LATER,
+            url=request_url(request),
+        )
+    except Exception:
+        logger.exception("Telling that run %s failed after its answer failed", claimed.get("id"))
 
 
 def _resumed(claimed: dict, outcome: dict) -> dict:

@@ -401,6 +401,55 @@ class TestStoppedNoticeReachesOnlyTheTeam:
         assert [n["user_id"] for n in self._tell(pg_conn, team, "olga")] == ["olga"]
 
 
+class TestRunWithoutAChatThatFailsLater:
+    """A run with no chat (deleted, or the builder's Preview) that fails after the answer tells its starter."""
+
+    def _fail_at_end(self):
+        real = WorkflowEngine._execute_node
+
+        def failing(self, node):
+            if node.id == "ok":
+                raise RuntimeError("the refund API is down")
+            return real(self, node)
+
+        return patch.object(WorkflowEngine, "_execute_node", failing)
+
+    def test_the_starter_is_told_the_run_stopped(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        _approve(pg_conn, request)
+        sent: dict = {}
+        with self._fail_at_end():
+            result = _resume(pg_conn, run_id, request, sent)
+
+        assert result["status"] == "failed"
+        (note,) = [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
+        assert note["user_id"] == OWNER
+        assert note["conversation_id"] is None
+        assert note["title"] == "Approve refund"
+        assert note["body"] == resume.FAILED_LATER
+        assert note["url"] == f"/activity?request={request['id']}"
+
+    def test_a_deleted_chat_run_tells_its_starter_too(self, pg_conn, headless):
+        chat = TestChat()._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        pg_conn.execute(text("DELETE FROM conversations WHERE id = CAST(:c AS uuid)"), {"c": chat["conversation_id"]})
+        _approve(pg_conn, PersonRequestsRepository(pg_conn).get(str(request["id"])))
+        sent: dict = {}
+        with self._fail_at_end():
+            _resume(pg_conn, run_id, request, sent)
+        assert [n["user_id"] for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND] == [OWNER]
+
+    def test_a_run_that_completes_or_waits_again_tells_nobody_here(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn, graph(second_ask=True))
+        _approve(pg_conn, request)
+        sent: dict = {}
+        assert _resume(pg_conn, run_id, request, sent)["status"] == "waiting"
+        second = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+        _approve(pg_conn, second)
+        assert _resume(pg_conn, run_id, second, sent)["status"] == "completed"
+        assert not [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
+
+
 class FakeLiveTurn:
     """Records what a chat's new message would stream and store."""
 

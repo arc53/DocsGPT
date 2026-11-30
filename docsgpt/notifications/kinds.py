@@ -15,7 +15,8 @@ tool call to approve) or ``question`` (the assistant's questions; see
 ``request`` (``docsgpt.person_requests.notices``), whose starter, when the
 run has no chat, hears ``request_answered`` or ``request_expired`` once it is
 settled, and ``workflow_stopped`` when the run could not go on after the
-answer (``docsgpt.person_requests.resume``); another caller may pass
+answer, or (a run with no chat) went on and failed at a later step
+(``docsgpt.person_requests.resume``); another caller may pass
 its own word. A known kind gets
 a fixed heading: the web app shows its translated heading on the toast
 (``backgroundJobs.notify.title.<kind>``) and Web Push, which the server words
