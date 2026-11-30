@@ -57,6 +57,23 @@ def _compute_next(
     return candidate
 
 
+def _advance_recurring(
+    schedules_repo: SchedulesRepository, schedule: Dict[str, Any], nxt: Optional[datetime], now: datetime
+) -> None:
+    """Move a recurring schedule on to its next fire, or complete it when it has none left (past ``end_at``).
+
+    Args:
+        schedules_repo: The tick's schedules repository.
+        schedule: The schedule.
+        nxt: Its next fire (:func:`_compute_next`), or None.
+        now: The tick's time, its ``last_run_at``.
+    """
+    fields: Dict[str, Any] = {"next_run_at": nxt, "last_run_at": now}
+    if nxt is None:
+        fields["status"] = "completed"
+    schedules_repo.update_internal(str(schedule["id"]), fields)
+
+
 def dispatch_due_runs() -> Dict[str, int]:
     """One dispatcher tick; returns counts for schedule_syncs-style logging."""
     if not settings.POSTGRES_URI:
@@ -97,18 +114,7 @@ def dispatch_due_runs() -> Dict[str, int]:
                     error="misfire grace exceeded",
                 )
                 counts["skipped"] += 1
-                nxt = _compute_next(schedule, after=now)
-                if nxt is None:
-                    schedules_repo.update_internal(
-                        str(schedule["id"]),
-                        {"status": "completed", "next_run_at": None,
-                         "last_run_at": now},
-                    )
-                else:
-                    schedules_repo.update_internal(
-                        str(schedule["id"]),
-                        {"next_run_at": nxt, "last_run_at": now},
-                    )
+                _advance_recurring(schedules_repo, schedule, _compute_next(schedule, after=now), now)
                 counts["advanced"] += 1
                 continue
 
@@ -136,11 +142,8 @@ def dispatch_due_runs() -> Dict[str, int]:
                 )
                 counts["skipped"] += 1
                 if trigger_type == "recurring":
-                    nxt = _compute_next(schedule, after=scheduled_for)
-                    schedules_repo.update_internal(
-                        str(schedule["id"]),
-                        {"next_run_at": nxt, "last_run_at": now},
-                    )
+                    # A skipped last fire completes the schedule, as a dispatched one does.
+                    _advance_recurring(schedules_repo, schedule, _compute_next(schedule, after=scheduled_for), now)
                 else:
                     # Once: null next_run_at so we don't re-pick; the in-flight
                     # run will terminal-flip the schedule when it finishes.
@@ -167,18 +170,7 @@ def dispatch_due_runs() -> Dict[str, int]:
             # Advance: recurring picks next tick, once nulls next_run_at
             # (worker terminal-flips status on completion).
             if trigger_type == "recurring":
-                nxt = _compute_next(schedule, after=scheduled_for)
-                if nxt is None:
-                    schedules_repo.update_internal(
-                        str(schedule["id"]),
-                        {"status": "completed", "next_run_at": None,
-                         "last_run_at": now},
-                    )
-                else:
-                    schedules_repo.update_internal(
-                        str(schedule["id"]),
-                        {"next_run_at": nxt, "last_run_at": now},
-                    )
+                _advance_recurring(schedules_repo, schedule, _compute_next(schedule, after=scheduled_for), now)
             else:
                 schedules_repo.update_internal(
                     str(schedule["id"]),

@@ -287,6 +287,29 @@ class TestWaitingRunOverlap:
             stored = SchedulesRepository(conn).get_internal(str(schedule["id"]))
         assert stored["next_run_at"] > schedule["next_run_at"], "the schedule moves on to its next fire"
 
+    def test_an_overlap_skip_of_the_last_fire_completes_the_schedule(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch,
+    ):
+        _set_postgres_uri(monkeypatch, pg_engine)
+        with pg_engine.begin() as conn:
+            agent_id = _make_agent(conn)
+        schedule = _create_schedule(
+            pg_engine,
+            user_id="u1", agent_id=agent_id, trigger_type="recurring",
+            instruction="i", cron="*/5 * * * *", next_run_at=_now() - timedelta(seconds=2),
+            end_at=_now() + timedelta(seconds=1),
+        )
+        with pg_engine.begin() as conn:
+            self._workflow_run(conn, str(schedule["id"]))
+
+        counts = dispatch_due_runs()
+
+        assert counts["skipped"] == 1 and stub_enqueue == []
+        with pg_engine.connect() as conn:
+            stored = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert stored["status"] == "completed"
+        assert stored["next_run_at"] is None and stored["last_run_at"] is not None
+
     def test_a_run_carrying_on_after_its_answer_still_blocks_a_fire(
         self, pg_engine, patched_engine, stub_enqueue, monkeypatch,
     ):
