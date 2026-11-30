@@ -138,6 +138,34 @@ class TestSaveSourceOcr:
         # The other keys of the metadata are left alone.
         assert metadata["estimate"] == {"tokens": 5}
 
+    def test_the_totals_are_read_and_written_holding_the_rows_lock(self, pg_conn, patch_worker_db, monkeypatch):
+        """A sync and a re-ingest ending together must each add to the total, not overwrite the other's."""
+        src = SourcesRepository(pg_conn).create("scans", user_id="alice")
+        locked = []
+        real = SourcesRepository.get_for_update
+
+        def _locking(repo, source_id, user_id=None):
+            locked.append((str(source_id), user_id))
+            return real(repo, source_id, user_id)
+
+        monkeypatch.setattr(SourcesRepository, "get_for_update", _locking)
+        tally = ocr_usage.OcrTally()
+        tally.add(pages=3, prompt_tokens=0, generated_tokens=0, cost_usd=0.012)
+
+        worker._save_source_ocr(str(src["id"]), "alice", tally)
+
+        assert locked == [(str(src["id"]), "alice")]
+        assert SourcesRepository(pg_conn).get(str(src["id"]), "alice")["metadata"]["ocr"]["period_pages"] == 3
+
+    def test_another_owners_source_is_left_alone(self, pg_conn, patch_worker_db):
+        src = SourcesRepository(pg_conn).create("scans", user_id="alice")
+        tally = ocr_usage.OcrTally()
+        tally.add(pages=3, prompt_tokens=0, generated_tokens=0, cost_usd=0.012)
+
+        worker._save_source_ocr(str(src["id"]), "mallory", tally)
+
+        assert "ocr" not in SourcesRepository(pg_conn).get(str(src["id"]), "alice")["metadata"]
+
     def test_a_run_that_billed_nothing_changes_nothing(self, pg_conn, patch_worker_db):
         src = SourcesRepository(pg_conn).create("text only", user_id="alice")
         worker._save_source_ocr(str(src["id"]), "alice", ocr_usage.OcrTally())
@@ -224,6 +252,27 @@ class TestRemoteIngest:
         assert SourcesRepository(pg_conn).get(str(src["id"]), "bob")["metadata"]["ocr"]["period_pages"] == 2
 
 
+    def test_a_sync_that_fails_while_loading_still_adds_what_it_spent(
+        self, pg_conn, patch_worker_db, tmp_path, task_self, remote_pipeline, per_page_model, usage_rows,
+    ):
+        src = SourcesRepository(pg_conn).create("bucket", user_id="bob", type="s3", sync_frequency="daily")
+
+        def _load_then_fail(loader_input):
+            ocr_usage.record_ocr_request("per-page", pages=2)
+            raise RuntimeError("the bucket stopped answering")
+
+        remote_pipeline.loader.load_data.side_effect = _load_then_fail
+
+        with pytest.raises(RuntimeError, match="stopped answering"):
+            worker.remote_worker(
+                task_self, {"bucket": "scans"}, "bucket", "bob", "s3",
+                directory=str(tmp_path / "temp"), operation_mode="sync", doc_id=str(src["id"]),
+            )
+
+        assert [row["billed_pages"] for row in usage_rows()] == [2]
+        assert SourcesRepository(pg_conn).get(str(src["id"]), "bob")["metadata"]["ocr"]["period_pages"] == 2
+
+
 @pytest.mark.unit
 class TestAttachment:
     def test_a_scanned_attachment_is_billed_to_its_uploader_as_chat(
@@ -298,6 +347,28 @@ class TestParseDocument:
         (run,) = seen
         assert (run.payer, run.kind) == ("user1", "chat")
         assert [(row["user_id"], row["run_kind"]) for row in usage_rows()] == [("user1", "chat")]
+
+    def test_inline_off_the_main_thread_it_still_bills_the_run_that_called_it(
+        self, artifact, monkeypatch, per_page_model, usage_rows,
+    ):
+        """read_document parses on a helper thread when it cannot arm a timer (a scheduled or published run)."""
+        from docsgpt.agents.tools.read_document import ReadDocumentTool
+
+        seen: List[Any] = []
+        self._parse(monkeypatch, seen)
+
+        with billed_to("payer-of-the-run", kind="schedule", team_id=TEAM) as outer:
+            out = ReadDocumentTool._run_in_thread(
+                lambda: worker.run_parse_document(
+                    artifact, {"workflow_run_id": "run-1"}, principal_id(TEAM), {"persist": False},
+                ),
+                5.0,
+            )
+
+        assert out["status"] == "ok"
+        assert seen == [outer]
+        (row,) = usage_rows()
+        assert (row["user_id"], row["run_kind"], row["team_id"]) == ("payer-of-the-run", "schedule", TEAM)
 
     def test_inline_it_stays_in_the_run_that_called_it(self, artifact, monkeypatch, per_page_model, usage_rows):
         seen: List[Any] = []

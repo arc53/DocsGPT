@@ -17,6 +17,7 @@ import signal
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
+from docsgpt import tracing
 from docsgpt.agents.tools.artifact_ref import resolve_artifact_id
 from docsgpt.agents.tools.attachment_bridge import (
     AttachmentBridgeError,
@@ -360,7 +361,9 @@ class ReadDocumentTool(Tool):
             except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
                 slot["error"] = exc
 
-        thread = threading.Thread(target=_fill, daemon=True, name="read-document-inline")
+        # A new thread inherits no context: carry the run's payer (and trace)
+        # into it, or the OCR this parse makes would bill somebody else, as a chat.
+        thread = threading.Thread(target=tracing.wrap(_fill), daemon=True, name="read-document-inline")
         thread.start()
         thread.join(timeout)
         if thread.is_alive():

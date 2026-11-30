@@ -2131,7 +2131,9 @@ def _save_source_ocr(source_id: str, owner: str, tally: Optional["ocr_usage.OcrT
     try:
         with db_session() as conn:
             repo = SourcesRepository(conn)
-            row = repo.get_any(str(source_id), owner)
+            # Locked from the read to the write: a sync and a re-ingest that
+            # end together each add to the total the other left.
+            row = repo.get_for_update(str(source_id), owner)
             if row is None:
                 return
             stored = _json_object(row.get("metadata")).get("ocr")
@@ -2268,6 +2270,17 @@ def remote_worker(
                 from docsgpt.connectors.service import ConnectionUnavailable
 
                 raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
+        def _load(loader_input: Any, connection: Optional[str] = None) -> Tuple[Any, "ocr_usage.OcrTally"]:
+            """Load the remote's documents, billing the OCR a loader that parses files (S3) makes."""
+            with _ocr_billed(user, actor_id, source_id_for_events, connection) as tally:
+                try:
+                    return remote_loader.load_data(loader_input), tally
+                finally:
+                    if operation_mode == "sync" and doc_id:
+                        # Spent whether or not the load, or the sync, goes on to
+                        # finish; a new source's row exists only after its upload.
+                        _save_source_ocr(source_id_for_events, user, tally)
+
         try:
             if connection_id:
                 # One download at a time per connection: sources added together
@@ -2280,12 +2293,9 @@ def remote_worker(
                         from docsgpt.connectors.service import ConnectionUnavailable
 
                         raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
-                    with _ocr_billed(user, actor_id, source_id_for_events, str(connection_id)) as ocr_tally:
-                        raw_docs = remote_loader.load_data(loader_input)
+                    raw_docs, ocr_tally = _load(loader_input, str(connection_id))
             else:
-                # A loader that parses files itself (S3) may OCR them.
-                with _ocr_billed(user, actor_id, source_id_for_events) as ocr_tally:
-                    raw_docs = remote_loader.load_data(loader_input)
+                raw_docs, ocr_tally = _load(loader_input)
         except GitHubTokenRejected as exc:
             # A revoked token pauses the connection's sources until the
             # owner reconnects, instead of failing on every schedule.
@@ -2297,10 +2307,6 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
-        if operation_mode == "sync" and doc_id:
-            # Spent whether or not the sync goes on to finish; a new source's
-            # row exists only after its upload.
-            _save_source_ocr(source_id_for_events, user, ocr_tally)
         check_file_count(_loaded_file_count(raw_docs))
 
         cfg = SourceConfig.parse(config)

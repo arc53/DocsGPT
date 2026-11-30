@@ -535,6 +535,20 @@ def test_the_inline_helper_thread_is_a_daemon():
 
 
 @pytest.mark.unit
+def test_the_inline_helper_thread_keeps_the_runs_billing():
+    """A new thread inherits no context: without it the parse's OCR would bill another payer, as a chat."""
+    from docsgpt.quotas.payer import billed_to, current_run_billing
+
+    team = "66666666-6666-4666-8666-666666666666"
+    with billed_to("run-payer", kind="schedule", team_id=team) as run:
+        seen = rd.ReadDocumentTool._run_in_thread(current_run_billing, 5.0)
+    assert seen is run
+    assert (seen.payer, seen.kind, seen.team_id) == ("run-payer", "schedule", team)
+    # Outside any run there is nothing to carry.
+    assert rd.ReadDocumentTool._run_in_thread(current_run_billing, 5.0) is None
+
+
+@pytest.mark.unit
 def test_the_thread_path_propagates_a_parse_failure():
     """An error raised by ``fn`` surfaces as itself, not as a timeout."""
     def _boom():
