@@ -348,34 +348,50 @@ def request_details(
     The arguments are the ones the approval card in the chat shows: what will
     be sent, a fixed value of the tool's own settings masked
     (``sent_arguments``), else the model's; a secret the owner chose to show
-    the assistant is put back to its reference; long values are cut.
+    the assistant is put back to its reference; long values are cut. When
+    those secrets could not be read, no arguments are kept and
+    ``arguments_withheld`` says so: they may hold one.
 
     Returns:
-        ``{tool, action, arguments, call_id, pause_id, tool_name, connector_key?, access?, device_id?}``.
+        ``{tool, action, arguments, call_id, pause_id, tool_name, arguments_withheld?, connector_key?, access?,
+        device_id?}``.
     """
     shown = call.get("sent_arguments") if isinstance(call.get("sent_arguments"), dict) else call.get("arguments")
+    arguments = _shown(shown if isinstance(shown, dict) else {}, owner)
     details: Dict[str, Any] = {
         "tool": tool,
         "action": action,
-        "arguments": _shown(shown if isinstance(shown, dict) else {}, owner),
+        "arguments": arguments if arguments is not None else {},
         "tool_name": call.get("tool_name"),
         "call_id": str(call.get("call_id")),
         "pause_id": str(pause_id),
     }
+    if arguments is None:
+        details["arguments_withheld"] = True
     for key in ("connector_key", "access", "device_id"):
         if call.get(key):
             details[key] = call[key]
     return details
 
 
-def _shown(arguments: Dict[str, Any], owner: str) -> Dict[str, Any]:
+def _shown(arguments: Dict[str, Any], owner: str) -> Optional[Dict[str, Any]]:
+    """The arguments as the request shows them, or None when they must be withheld.
+
+    Args:
+        arguments: The call's arguments.
+        owner: Whose shown secrets are put back to their references.
+
+    Returns:
+        The redacted, cut copy; None when the owner's shown secrets could not
+        be read, as the arguments may hold one.
+    """
     from docsgpt.monitors import secret_refs
 
     try:
-        exposed = secret_refs.exposed_values(owner) if owner and not is_principal_id(owner) else {}
-    except Exception:
-        logger.warning("reading the owner's shown secrets failed; arguments are shown as the call made them")
-        exposed = {}
+        exposed = secret_refs.exposed_values_strict(owner) if owner and not is_principal_id(owner) else {}
+    except secret_refs.RedactionUnavailable:
+        logger.warning("reading the owner's shown secrets failed; the request withholds the call's arguments")
+        return None
     sealed = secret_refs.redact(arguments, exposed) if exposed else arguments
     return _cut(copy.deepcopy(sealed))
 

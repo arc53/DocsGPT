@@ -455,6 +455,28 @@ describe('RequestPanel', () => {
     expect(list.textContent).not.toContain('c1');
   });
 
+  it('says when a tool request withholds its arguments', async () => {
+    service.get.mockResolvedValue({
+      ...OPEN,
+      kind: 'tool',
+      fields: [],
+      details: {
+        tool: 'Gmail',
+        action: 'send_message',
+        arguments: {},
+        arguments_withheld: true,
+        call_id: 'c1',
+      },
+    });
+    await render();
+    const list = panel().querySelector('dl')!;
+    expect(list.textContent).toContain('Arguments');
+    expect(list.textContent).toContain(
+      'Not shown: they could not be checked for secrets.',
+    );
+    expect(list.textContent).not.toContain('{}');
+  });
+
   it('fits four answers, the first one primary and last', async () => {
     service.get.mockResolvedValue({
       ...OPEN,

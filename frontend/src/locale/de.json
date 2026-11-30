@@ -3200,6 +3200,7 @@
     "details": {
       "action": "Aktion",
       "arguments": "Argumente",
+      "argumentsWithheld": "Nicht angezeigt: Sie konnten nicht auf Geheimnisse geprüft werden.",
       "tool": "Tool"
     },
     "errors": {

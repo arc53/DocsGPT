@@ -896,9 +896,23 @@ class ToolExecutor:
         self.calls_this_round = 1
 
     def exposed_secrets(self) -> Dict[str, str]:
-        """``{secret: reference}`` for the secrets this user chose to show the assistant (cached per turn)."""
+        """``{secret: reference}`` for the secrets this user chose to show the assistant (cached per turn).
+
+        Empty when the lookup failed: for what only redacts what it can (a
+        result). Arguments go through :meth:`_sealed`, which withholds them.
+        """
+        try:
+            return self._exposed_secrets_strict()
+        except secret_refs.RedactionUnavailable:
+            return {}
+
+    def _exposed_secrets_strict(self) -> Dict[str, str]:
+        """:meth:`exposed_secrets`, raising ``RedactionUnavailable`` when the lookup failed.
+
+        A failure is not cached: the next call reads again.
+        """
         if self._exposed_secrets is None:
-            self._exposed_secrets = secret_refs.exposed_values(str(self.user or "")) if self.user else {}
+            self._exposed_secrets = secret_refs.exposed_values_strict(str(self.user)) if self.user else {}
         return self._exposed_secrets
 
     def _sealed(self, arguments: Any) -> Any:
@@ -906,10 +920,16 @@ class ToolExecutor:
 
         The call then goes through the reference rules: it asks for approval,
         and only an eligible, approved call gets the value filled in again.
+        When the shown secrets could not be read, the arguments are withheld
+        (an empty value of their type), since they may hold one.
         """
         if not isinstance(arguments, (dict, list, str)):
             return arguments
-        exposed = self.exposed_secrets()
+        try:
+            exposed = self._exposed_secrets_strict()
+        except secret_refs.RedactionUnavailable:
+            logger.warning("the user's shown secrets could not be read; the call's arguments are withheld")
+            return type(arguments)()
         return secret_refs.redact(arguments, exposed) if exposed else arguments
 
     def get_tools(self) -> Dict[str, Dict]:

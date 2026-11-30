@@ -3169,6 +3169,7 @@
     "details": {
       "action": "アクション",
       "arguments": "引数",
+      "argumentsWithheld": "表示されていません：シークレットが含まれていないか確認できませんでした。",
       "tool": "ツール"
     },
     "errors": {

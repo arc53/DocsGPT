@@ -3221,6 +3221,7 @@
     "details": {
       "action": "Action",
       "arguments": "Arguments",
+      "argumentsWithheld": "Not shown: they could not be checked for secrets.",
       "tool": "Tool"
     },
     "errors": {

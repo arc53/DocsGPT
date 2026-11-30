@@ -106,7 +106,7 @@ def _with_connection(monkeypatch, ex: ToolExecutor, resolved, *, team_denial=Non
 
 @pytest.fixture(autouse=True)
 def _no_exposed_secrets(monkeypatch):
-    monkeypatch.setattr(te.secret_refs, "exposed_values", lambda user: {})
+    monkeypatch.setattr(te.secret_refs, "exposed_values_strict", lambda user: {})
 
 
 @pytest.fixture

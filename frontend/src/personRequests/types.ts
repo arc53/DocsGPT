@@ -66,6 +66,8 @@ export type RequestDetails = {
   tool?: string;
   action?: string;
   arguments?: unknown;
+  /** The arguments could not be checked for secrets, so none are kept. */
+  arguments_withheld?: boolean;
   [key: string]: unknown;
 };
 

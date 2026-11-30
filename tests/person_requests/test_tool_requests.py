@@ -9,6 +9,7 @@ handed is the contract). Real repositories on ``pg_conn``.
 from __future__ import annotations
 
 import importlib
+import json
 import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -173,6 +174,29 @@ class TestTheDetails:
         assert args["ids"] == [*range(100), "… +50"]
         assert args["body"] == "x" * 2000 + "…"
         assert args["few"] == [1, 2]
+
+
+    def test_the_arguments_are_withheld_when_the_owners_shown_secrets_cannot_be_read(self):
+        # A failed lookup is not "nothing shown": a raw secret in the call must not reach the request.
+        secret = "whsec_" + "r" * 32
+        call = {"call_id": "c1", "arguments": {"token": secret, "title": "Bug"}}
+
+        with patch(
+            "docsgpt.storage.db.repositories.trigger_links.TriggerLinksRepository.list_exposed",
+            side_effect=RuntimeError("db down"),
+        ):
+            shown = tool_pause.request_details(call, tool="GitHub", action="create_issue", pause_id="p", owner="alice")
+
+        assert secret not in json.dumps(shown)
+        assert shown["arguments"] == {} and shown["arguments_withheld"] is True
+        assert shown["tool"] == "GitHub" and shown["action"] == "create_issue" and shown["call_id"] == "c1"
+
+    def test_arguments_read_with_the_lookup_working_are_not_marked_withheld(self):
+        call = {"call_id": "c1", "arguments": {"title": "Bug"}}
+
+        shown = tool_pause.request_details(call, tool="GitHub", action="create_issue", pause_id="p", owner="")
+
+        assert shown["arguments"] == {"title": "Bug"} and "arguments_withheld" not in shown
 
 
 class TestTheCap:

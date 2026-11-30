@@ -3314,6 +3314,7 @@
     "details": {
       "action": "Action",
       "arguments": "Arguments",
+      "argumentsWithheld": "Non affichés : impossible de vérifier s’ils contiennent des secrets.",
       "tool": "Outil"
     },
     "errors": {

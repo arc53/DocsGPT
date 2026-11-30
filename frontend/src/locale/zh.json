@@ -3168,6 +3168,7 @@
     "details": {
       "action": "操作",
       "arguments": "参数",
+      "argumentsWithheld": "未显示：无法检查其中是否包含密钥。",
       "tool": "工具"
     },
     "errors": {

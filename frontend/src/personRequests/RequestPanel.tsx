@@ -306,15 +306,18 @@ function RequestPanelContent({
   };
 
   const details = request.details ?? {};
+  // Arguments that could not be checked for secrets are left out, and said so.
+  const withheld = details.arguments_withheld === true;
   const detailItems = (['tool', 'action', 'arguments'] as const).filter(
     (key) =>
-      details[key] !== undefined &&
-      details[key] !== null &&
-      details[key] !== '' &&
-      !(
-        typeof details[key] === 'object' &&
-        Object.keys(details[key] as object).length === 0
-      ),
+      (key === 'arguments' && withheld) ||
+      (details[key] !== undefined &&
+        details[key] !== null &&
+        details[key] !== '' &&
+        !(
+          typeof details[key] === 'object' &&
+          Object.keys(details[key] as object).length === 0
+        )),
   );
   const answeredValues =
     status === 'answered' && request.field_values
@@ -361,9 +364,11 @@ function RequestPanelContent({
                 <DescriptionItem
                   key={key}
                   label={t(`personRequests.details.${key}`)}
-                  mono={key === 'arguments'}
+                  mono={key === 'arguments' && !withheld}
                 >
-                  {valueText(details[key])}
+                  {key === 'arguments' && withheld
+                    ? t('personRequests.details.argumentsWithheld')
+                    : valueText(details[key])}
                 </DescriptionItem>
               ))}
             </DescriptionList>
