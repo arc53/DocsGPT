@@ -872,6 +872,28 @@ def admins_told_at(row: dict) -> Optional[str]:
     return told
 
 
+def admins_told_until(told_at: Optional[str]) -> Optional[str]:
+    """When a tell holds until: after it, the Admins may be told again.
+
+    Args:
+        told_at: When they were told (:func:`admins_told_at`, :func:`tell_admins`), or None.
+
+    Returns:
+        The ISO time :data:`ADMINS_TOLD_INTERVAL_HOURS` after it, or None with no (readable) time.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if not told_at:
+        return None
+    try:
+        when = datetime.fromisoformat(told_at)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (when + timedelta(hours=ADMINS_TOLD_INTERVAL_HOURS)).isoformat()
+
+
 def tell_admins(conn, row: dict, user_id: str) -> tuple[bool, Optional[str]]:
     """Record that a member told a broken team connection's Admins, at most once a day per connection.
 

@@ -148,7 +148,9 @@ class TestTellAdmins:
             second = _call(app, "post", str(row["id"]), "vi")
 
         assert second.status_code == 200
-        assert second.get_json() == {"success": True, "told": False, "told_at": first["told_at"]}
+        assert second.get_json() == {
+            "success": True, "told": False, "told_at": first["told_at"], "told_until": first["told_until"],
+        }
         assert len(deliveries.calls) == 3  # the first tell only, to its three people
 
     def test_a_day_later_they_can_be_told_again(self, app, pg_conn, team):
@@ -169,9 +171,23 @@ class TestTellAdmins:
     def test_the_time_they_were_told_is_read_back(self, app, pg_conn, team):
         row = _team_row(pg_conn, team, status="reconnect_needed")
         with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
-            assert _call(app, "get", str(row["id"]), "vi").get_json() == {"success": True, "told_at": None}
-            told = _call(app, "post", str(row["id"]), "eddie").get_json()["told_at"]
-            assert _call(app, "get", str(row["id"]), "vi").get_json() == {"success": True, "told_at": told}
+            assert _call(app, "get", str(row["id"]), "vi").get_json() == {
+                "success": True, "told_at": None, "told_until": None,
+            }
+            told = _call(app, "post", str(row["id"]), "eddie").get_json()
+            assert _call(app, "get", str(row["id"]), "vi").get_json() == {
+                "success": True, "told_at": told["told_at"], "told_until": told["told_until"],
+            }
+
+    def test_says_until_when_the_tell_holds(self, app, pg_conn, team):
+        """The card brings the link back at ``told_until``, the server's own interval after the tell."""
+        from datetime import datetime, timedelta
+
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"):
+            told = _call(app, "post", str(row["id"]), "eddie").get_json()
+        held = datetime.fromisoformat(told["told_until"]) - datetime.fromisoformat(told["told_at"])
+        assert held == timedelta(hours=service.ADMINS_TOLD_INTERVAL_HOURS)
 
     def test_flagging_the_same_break_keeps_todays_tell(self, app, pg_conn, team):
         row = _team_row(pg_conn, team, status="error")

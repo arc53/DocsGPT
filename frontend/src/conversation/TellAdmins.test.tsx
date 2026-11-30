@@ -62,6 +62,25 @@ describe('TellAdmins', () => {
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
   });
 
+  it('gives the link back once the tell no longer holds, without a reload', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      service.getAdminsTold.mockResolvedValue({
+        success: true,
+        told_at: new Date(Date.now() - 86_340_000).toISOString(),
+        told_until: new Date(Date.now() + 60_000).toISOString(),
+      });
+      await render();
+      expect(container.querySelector('[role="status"]')).not.toBeNull();
+      expect(container.querySelector('button')).toBeNull();
+      await act(async () => vi.advanceTimersByTime(61_000));
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(link().textContent).toBe('conversation.toolApproval.tellAdmins');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('announces that the Admins were told', async () => {
     service.tellAdmins.mockResolvedValue({
       success: true,

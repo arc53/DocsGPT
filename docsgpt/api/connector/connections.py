@@ -773,8 +773,8 @@ class ConnectionReconnect(Resource):
 
 @connections_ns.route("/connections/<string:connection_id>/tell-admins")
 class ConnectionTellAdmins(Resource):
-    @api.doc(description="When a member last told a broken team connection's Admins ({told_at}, null when they "
-                         "may be told). Any member.")
+    @api.doc(description="When a member last told a broken team connection's Admins ({told_at, told_until}, "
+                         "null when they may be told; told_until is when they may be told again). Any member.")
     def get(self, connection_id: str):
         user_id = _user_id()
         if not user_id:
@@ -784,14 +784,16 @@ class ConnectionTellAdmins(Resource):
             if refused is not None:
                 return refused
             told_at = service.admins_told_at(dict(access.row))
-        return make_response(jsonify({"success": True, "told_at": told_at}), 200)
+        return make_response(
+            jsonify({"success": True, "told_at": told_at, "told_until": service.admins_told_until(told_at)}), 200,
+        )
 
     @api.doc(
         description=(
             "Tell a broken team connection's owner and Admins it needs reconnecting (the "
             "connection.reconnect_needed notice). At most once a day per connection: a later call answers "
-            "{told: false, told_at} with the earlier time. Any member; 400 not_a_team_connection, 409 "
-            "connection_working."
+            "{told: false, told_at} with the earlier time; told_until is when they may be told again. Any member; "
+            "400 not_a_team_connection, 409 connection_working."
         )
     )
     def post(self, connection_id: str):
@@ -817,7 +819,10 @@ class ConnectionTellAdmins(Resource):
             return _error("Failed to tell the admins", 500)
         if told:
             service.publish_reconnect_notice(row, counts, requested_by=user_id)
-        return make_response(jsonify({"success": True, "told": told, "told_at": told_at}), 200)
+        return make_response(
+            jsonify({"success": True, "told": told, "told_at": told_at, "told_until": service.admins_told_until(told_at)}),
+            200,
+        )
 
 
 def _refusal(status: int, code: str, message: str):

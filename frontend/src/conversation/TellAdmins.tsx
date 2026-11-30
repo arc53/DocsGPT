@@ -6,6 +6,7 @@ import { useSelector } from 'react-redux';
 import { formatRunTime } from '../activity/format';
 import connectorsService from '../api/services/connectorsService';
 import { Button } from '../components/ui/button';
+import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import { selectToken } from '../preferences/preferenceSlice';
 
 /**
@@ -13,8 +14,9 @@ import { selectToken } from '../preferences/preferenceSlice';
  * only the team's owner and Admins can reconnect: it sends them the
  * reconnect notice again, then reads "Admins were told at 09:12". The server
  * allows one tell a day per account, across members, and says when it
- * happened; the card asks it on mount, so the line survives a reload and
- * shows a tell another member made.
+ * happened and until when it holds; the card asks it on mount, so the line
+ * survives a reload and shows a tell another member made, and gives the link
+ * back once the tell no longer holds.
  *
  * Args:
  *   connectionId: The team's connection (`team_connection_id`).
@@ -31,6 +33,11 @@ export default function TellAdmins({
   const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [toldAt, setToldAt] = useState<string | null>(savedToldAt ?? null);
+  // When the tell stops holding, as the server says; unknown for the saved
+  // time until the mount's read answers.
+  const [toldUntil, setToldUntil] = useState<string | null>(null);
+  const now = useDeadlineClock([toldUntil]);
+  const lapsed = toldUntil !== null && Date.parse(toldUntil) <= now;
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   // A tell made here outranks the mount's read, should that answer later.
@@ -41,8 +48,10 @@ export default function TellAdmins({
     connectorsService
       .getAdminsTold(connectionId, token)
       .then((response) => {
-        if (current && response?.success && !toldHere.current)
+        if (current && response?.success && !toldHere.current) {
           setToldAt(response.told_at ?? null);
+          setToldUntil(response.told_until ?? null);
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -60,6 +69,7 @@ export default function TellAdmins({
         toldHere.current = true;
         told = true;
         setToldAt(response.told_at);
+        setToldUntil(response.told_until ?? null);
       }
     } catch {
       // Said below; the link stays, to try again.
@@ -69,7 +79,7 @@ export default function TellAdmins({
     }
   };
 
-  if (toldAt) {
+  if (toldAt && !lapsed) {
     return (
       <span
         role="status"
