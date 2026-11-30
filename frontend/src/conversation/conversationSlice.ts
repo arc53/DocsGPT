@@ -2267,10 +2267,13 @@ conversationListenerMiddleware.startListening({
             id: conversationId,
             force: true,
             unlessStreaming: true,
+            whileOpen: true,
           }),
         );
+      const isStreaming = (state: RootState) =>
+        state.conversation.status === 'loading';
       const state = listenerApi.getState() as RootState;
-      const streaming = state.conversation.status === 'loading';
+      const streaming = isStreaming(state);
       if (messageId && shownHere(state) && !streaming) load();
       await listNewConversation(
         conversationId,
@@ -2278,6 +2281,13 @@ conversationListenerMiddleware.startListening({
         listenerApi.dispatch,
       );
       if (messageId && shownHere(state) && streaming) {
+        // The stream may have ended while the list loaded: a condition only
+        // sees the actions after it, so it would wait for the next one.
+        const now = listenerApi.getState() as RootState;
+        if (!isStreaming(now)) {
+          if (shownHere(now)) load();
+          return;
+        }
         const ended = await listenerApi.condition(
           (_, current) =>
             (current as RootState).conversation.status !== 'loading',

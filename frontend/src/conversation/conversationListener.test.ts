@@ -428,6 +428,46 @@ describe('conversation listener — a continuation starts in the open chat', () 
     );
   });
 
+  it("picks one up when this tab's stream ended while the sidebar list loaded", async () => {
+    let releaseList: (value: unknown) => void = () => {};
+    (preferenceApi.getConversations as unknown as Mock).mockReturnValue(
+      new Promise((resolve) => {
+        releaseList = resolve;
+      }),
+    );
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(
+      setConversation([{ prompt: 'another question', messageId: 'msg-own' }]),
+    );
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    store.dispatch(conversationSlice.actions.setStatus('idle'));
+    releaseList({ data: [{ id: 'conv-1', name: 'Job chat' }], loading: false });
+    await settle();
+    expect(conversationService.getConversation).toHaveBeenCalledWith(
+      'conv-1',
+      'tok-1',
+    );
+  });
+
+  it('drops the reload when the user leaves the chat while it loads', async () => {
+    let release: (value: unknown) => void = () => {};
+    (conversationService.getConversation as unknown as Mock).mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const store = makeStore('conv-1');
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    store.dispatch(conversationSlice.actions.resetConversation());
+    release({ ok: true, json: async () => LOADED });
+    await settle();
+    const state = store.getState().conversation;
+    expect(state.conversationId).toBeNull();
+    expect(state.queries).toHaveLength(0);
+  });
+
   it('not when the message that started was the one this tab streamed', async () => {
     const store = makeStore('conv-1', 'loading');
     store.dispatch(setConversation([{ prompt: 'question' }]));
