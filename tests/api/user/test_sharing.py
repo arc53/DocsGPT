@@ -612,6 +612,75 @@ class TestGetPubliclySharedConversations:
             "deadline": "2026-12-02T13:02:00+00:00",
         }
 
+    def test_the_turn_a_request_carried_on_never_shares_who_answered_or_what(self, app, pg_conn):
+        import json
+
+        from docsgpt.api.user.sharing.routes import (
+            GetPubliclySharedConversations,
+            ShareConversation,
+        )
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        user = "user-shared-continuation"
+        conv_id = _seed_conversation(pg_conn, user, name="Refund")
+        repo = ConversationsRepository(pg_conn)
+        repo.append_message(conv_id, {"prompt": "Refund INV-20418", "response": ""})
+        answered_by = {"user_id": "u-ann", "label": "ann@meridian.example"}
+        repo.append_message(
+            conv_id,
+            {
+                "prompt": '"Approve refund" was answered: Approve. Comment: "up to 600, customer 4411"',
+                "response": "Refunded.",
+                # What ``resume._turn_metadata`` stores on the turn the answer carried on.
+                "metadata": {
+                    "wake": {
+                        "source": "person_request",
+                        "ref_id": "0b5e2c1a-1111-4222-8333-944455556666",
+                        "label": "Approve refund",
+                        "status": "answered",
+                        "detail": "Approve · ann@meridian.example",
+                    },
+                    "continuation": True,
+                    "workflow_run_id": "run-1",
+                    "resumed_from": {
+                        "request_id": "0b5e2c1a-1111-4222-8333-944455556666",
+                        "status": "answered",
+                        "answer": {"id": "approve", "label": "Approve"},
+                        "answered_by": answered_by,
+                        "comment": "up to 600, customer 4411",
+                    },
+                },
+            },
+        )
+
+        with _patch_sharing_db(pg_conn), app.test_request_context(
+            "/api/share?isPromptable=false",
+            method="POST",
+            json={"conversation_id": conv_id},
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            identifier = ShareConversation().post().json["identifier"]
+
+        with _patch_sharing_db(pg_conn), app.test_request_context(
+            f"/api/shared_conversation/{identifier}"
+        ):
+            body = GetPubliclySharedConversations().get(identifier).json
+        queries = body["queries"]
+
+        # The share says a request carried the chat on and how it ended, never who answered or what.
+        assert queries[1]["wake"] == {
+            "source": "person_request",
+            "count": 1,
+            "events": [{"label": "Approve refund", "status": "answered"}],
+        }
+        shared = json.dumps(body)
+        for private in ("ann@meridian.example", "u-ann", "4411", "0b5e2c1a-1111-4222-8333-944455556666"):
+            assert private not in shared
+
     def test_returns_api_key_for_promptable_share(self, app, pg_conn):
         from docsgpt.api.user.sharing.routes import (
             GetPubliclySharedConversations,

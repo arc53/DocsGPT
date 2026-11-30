@@ -495,10 +495,17 @@ def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     wakes = metadata.get("wakes")
     count = len(wakes) if isinstance(wakes, list) and wakes else 1
     shared: Dict[str, Any] = {"source": str(source) if source else "event", "count": count}
-    # What a person reads about each event (label, status, detail); never the model's prompt.
+    # What a person reads about each event (label, status, detail); never the model's prompt. A request's
+    # detail is its answer and who gave it, which a share's reader never learns (CONTRACT §11.6).
     entries = wakes if isinstance(wakes, list) and wakes else [wake] if isinstance(wake, dict) else []
     events = [
-        {key: entry[key] for key in ("label", "status", "detail") if isinstance(entry.get(key), str) and entry[key]}
+        {
+            key: entry[key]
+            for key in ("label", "status", "detail")
+            if isinstance(entry.get(key), str)
+            and entry[key]
+            and not (key == "detail" and (entry.get("source") or source) == "person_request")
+        }
         for entry in entries
         if isinstance(entry, dict)
     ]
