@@ -49,7 +49,23 @@ describe('ingestLimitMessage', () => {
     );
   });
 
+  it('names the file that kept everything out', () => {
+    expect(
+      ingestLimitMessage(t, {
+        reason: 'nothing_fits',
+        limit: 20_000_000,
+        file: 'Docs/all-years.pdf',
+      }),
+    ).toBe(
+      'modals.uploadDoc.progress.nothingFits {"file":"Docs/all-years.pdf","limit":"20M"}',
+    );
+  });
+
   it.each([
+    [
+      'nothing fitting with no file named',
+      { reason: 'nothing_fits', limit: 5 },
+    ],
     ['another refusal', { code: 'connection_paused', limit: 5 }],
     ['a cap without its limit', { reason: 'too_many_files' }],
     ['an estimate without tokens', { code: 'too_big_estimated', limit: 5 }],

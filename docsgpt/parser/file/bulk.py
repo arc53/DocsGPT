@@ -388,6 +388,9 @@ class SimpleDirectoryReader(BaseReader):
         file_metadata (Optional[Callable[str, Dict]]): A function that takes
             in a filename and returns a Dict of metadata for the Document.
             Default is None.
+        base_dir (Optional[str]): With ``input_files``, the directory they
+            are under: each document's ``source`` is its path relative to it,
+            and ``directory_structure`` is built from it, as for ``input_dir``.
         parse_cache_user (Optional[str]): The user whose stored parses
             (``docsgpt.parser.parse_cache``) are reused and added to: a file
             whose bytes and parser settings match one they already parsed is
@@ -407,6 +410,7 @@ class SimpleDirectoryReader(BaseReader):
             num_files_limit: Optional[int] = None,
             file_metadata: Optional[Callable[[str], Dict]] = None,
             parse_cache_user: Optional[str] = None,
+            base_dir: Optional[str] = None,
     ) -> None:
         """Initialize with parameters."""
         super().__init__()
@@ -430,6 +434,11 @@ class SimpleDirectoryReader(BaseReader):
                 print(path)
                 input_file = Path(path)
                 self.input_files.append(input_file)
+            if base_dir:
+                # The files are read in the order given, and need not exist
+                # yet (``load_data``'s ``before_file`` fetches them); their
+                # sources and the directory structure are relative to it.
+                self.input_dir = Path(base_dir)
         elif input_dir:
             self.input_dir = Path(input_dir)
             self.input_files = self._add_files(self.input_dir)
@@ -490,6 +499,8 @@ class SimpleDirectoryReader(BaseReader):
         self,
         concatenate: bool = False,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        budget: Optional[Any] = None,
+        before_file: Optional[Callable[[Path], bool]] = None,
     ) -> List[Document]:
         """Load data from the input directory.
 
@@ -502,6 +513,18 @@ class SimpleDirectoryReader(BaseReader):
                 Lets callers surface parse/OCR progress before embedding
                 begins. Exceptions raised by the callback are swallowed so
                 progress reporting can never fail ingestion.
+            budget: A token budget (``ingest_limits.TokenBudget``) the files
+                are read against, in ``input_files`` order. A file is parsed,
+                then admitted when its text fits; the first that does not
+                reaches the budget, and from then on no file is opened, so no
+                parser or OCR runs for the rest. The files left out are in
+                ``over_budget``, with the tokens of the one that was parsed
+                in ``over_budget_tokens``; they are not failures.
+            before_file: Called with each file just before it is opened, so a
+                caller can fetch files as they are needed rather than all up
+                front. Returning False passes the file over (it could not be
+                fetched; the caller knows why). Never called once the budget
+                is reached.
 
         A file whose OCR ran out of its rate-limit budget
         (``OcrRateLimitedError``) is not given up on: after every other file,
@@ -529,6 +552,9 @@ class SimpleDirectoryReader(BaseReader):
         self.failed_files = []
         self.transient_failures = set()
         self.cache_hits = 0
+        # Files left unread, or read and left out, because the budget was reached.
+        self.over_budget: List[Path] = []
+        self.over_budget_tokens: Dict[str, int] = {}
         # Files whose OCR ran out of its rate-limit budget: parsed again,
         # one at a time, after every other file and a cool-down.
         deferred: List[Path] = []
@@ -555,7 +581,26 @@ class SimpleDirectoryReader(BaseReader):
 
         from docsgpt.parser.file.ocr_parser import OcrRateLimitedError, OcrUnavailableError
 
+        def add(input_file: Path, data: Union[str, List[str]], parser_metadata: Dict[str, Any]) -> None:
+            """Keep a parsed file when its text fits the budget; one that does not is noted and left out."""
+            tokens = self._count_tokens(data)
+            if budget is not None and not budget.admit(tokens):
+                self.over_budget.append(input_file)
+                self.over_budget_tokens[str(input_file.resolve())] = tokens
+                return
+            self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list, tokens)
+
+        def left_out(input_file: Path) -> bool:
+            """Whether a file is not to be opened: the budget is reached, or it could not be fetched."""
+            if budget is not None and budget.reached:
+                self.over_budget.append(input_file)
+                return True
+            return before_file is not None and not before_file(input_file)
+
         for file_index, input_file in enumerate(self.input_files):
+            if left_out(input_file):
+                report_progress(file_index + 1)
+                continue
             try:
                 data, parser_metadata = self._read_file(input_file)
             except OcrRateLimitedError as e:
@@ -564,7 +609,7 @@ class SimpleDirectoryReader(BaseReader):
             except DocumentParseError as e:
                 record_failure(input_file, e)
             else:
-                self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list)
+                add(input_file, data, parser_metadata)
             report_progress(file_index + 1)
 
         if deferred:
@@ -576,17 +621,21 @@ class SimpleDirectoryReader(BaseReader):
             )
             _sleep(cooldown)
             for input_file in deferred:
+                if budget is not None and budget.reached:
+                    self.over_budget.append(input_file)
+                    continue
                 try:
                     data, parser_metadata = self._read_file(input_file)
                 except DocumentParseError as e:
                     record_failure(input_file, e)
                 else:
-                    self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list)
+                    add(input_file, data, parser_metadata)
 
         # Every file failed: there is nothing to ingest, so this is a failed
         # read rather than an empty one. Callers (the attachment worker, the
-        # ingest tasks) treat it as terminal and tell the user.
-        if self.failed_files and not data_list:
+        # ingest tasks) treat it as terminal and tell the user. Not when files
+        # were left out for the budget: that is the caller's to report.
+        if self.failed_files and not data_list and not self.over_budget:
             if len(self.failed_files) == 1:
                 # Single-file read (the attachment path): re-raise the parser's
                 # own exception, so its message reaches the user verbatim and
@@ -645,12 +694,11 @@ class SimpleDirectoryReader(BaseReader):
         parser_metadata: Dict[str, Any],
         data_list: List[str],
         metadata_list: List[Dict[str, Any]],
+        file_tokens: Optional[int] = None,
     ) -> None:
-        """Count a parsed file's tokens and append its text and metadata to the lists ``load_data`` builds."""
-        if isinstance(data, List):
-            file_tokens = sum(count_tokens_windowed(str(d)) for d in data)
-        else:
-            file_tokens = count_tokens_windowed(str(data))
+        """Append a parsed file's text and metadata, with its token count, to the lists ``load_data`` builds."""
+        if file_tokens is None:
+            file_tokens = self._count_tokens(data)
 
         full_path = str(input_file.resolve())
         self.file_token_counts[full_path] = file_tokens
@@ -685,6 +733,13 @@ class SimpleDirectoryReader(BaseReader):
         else:
             data_list.append(str(data))
             metadata_list.append(base_metadata.copy())
+
+    @staticmethod
+    def _count_tokens(data: Union[str, List[str]]) -> int:
+        """Tokens of a parsed file's text (or of its rows)."""
+        if isinstance(data, List):
+            return sum(count_tokens_windowed(str(d)) for d in data)
+        return count_tokens_windowed(str(data))
 
     def _file_hash(self, path: Path) -> str:
         """SHA-256 of a file's bytes, hashed once per reader."""

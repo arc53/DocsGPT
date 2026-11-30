@@ -2636,6 +2636,7 @@
         "expandDetails": "Expand upload details",
         "failed": "Upload failed",
         "ingestionFailed": "Ingestion failed.",
+        "nothingFits": "None of these files could be indexed: \"{{file}}\" alone has more than {{limit}} tokens of text, the most one source can hold. Split that file or leave it out.",
         "parsing": "Parsing files…",
         "partialDownload_one": "{{count}} item couldn’t be read, so it was left out. Sync the source to try it again.",
         "partialDownload_other": "{{count}} items couldn’t be read, so they were left out. Sync the source to try them again.",

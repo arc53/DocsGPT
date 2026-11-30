@@ -208,3 +208,57 @@ class TestRefusalFields:
     ])
     def test_counts_are_worded_compactly(self, count, text):
         assert ingest_limits.compact_count(count) == text
+
+
+@pytest.mark.unit
+class TestTokenBudget:
+    def test_files_are_admitted_until_one_does_not_fit(self):
+        budget = ingest_limits.TokenBudget(100)
+        assert budget.admit(60) and budget.admit(40)
+        assert (budget.used, budget.left, budget.reached) == (100, 0, False)
+        assert not budget.admit(1)
+        assert budget.reached and budget.used == 100
+
+    def test_nothing_is_admitted_once_it_is_reached(self):
+        budget = ingest_limits.TokenBudget(100)
+        assert not budget.admit(150)
+        # A smaller file after the one that did not fit is not let in: what is indexed is a prefix.
+        assert not budget.admit(10)
+        assert budget.used == 0
+
+    def test_no_limit_admits_everything(self):
+        budget = ingest_limits.TokenBudget(0)
+        assert budget.admit(10**12) and budget.left is None and not budget.reached
+
+
+@pytest.mark.unit
+class TestBudgetOrder:
+    ENTRIES = [
+        _entry("scan.pdf", 7_000_000, "application/pdf"),
+        _entry("notes.txt", 400, "text/plain"),
+        _entry("Native doc", None, "application/vnd.google-apps.document"),
+        _entry("report.txt", 4000, "text/plain"),
+    ]
+
+    def test_the_listing_order_while_everything_is_estimated_to_fit(self):
+        assert ingest_limits.budget_order(self.ENTRIES, 10**9) == self.ENTRIES
+        assert ingest_limits.budget_order(self.ENTRIES, None) == self.ENTRIES
+
+    def test_smallest_first_when_they_are_not(self):
+        ordered = ingest_limits.budget_order(self.ENTRIES, 1000)
+        assert [entry.path for entry in ordered] == ["Native doc", "notes.txt", "report.txt", "scan.pdf"]
+
+
+@pytest.mark.unit
+def test_nothing_fits_names_the_limit_and_the_file_in_the_way():
+    error = ingest_limits.nothing_fits(20_000_000, 3, "Docs/all-years.pdf")
+    assert (error.reason, error.limit, error.count) == ("nothing_fits", 20_000_000, 3)
+    assert "20M" in str(error) and "Docs/all-years.pdf" in str(error)
+    assert failure_fields(error) == {"reason": "nothing_fits", "limit": 20_000_000, "file": "Docs/all-years.pdf"}
+
+
+@pytest.mark.unit
+def test_nothing_fits_without_a_file_to_name():
+    error = ingest_limits.nothing_fits(20_000_000, 3)
+    assert "20M" in str(error)
+    assert failure_fields(error) == {"reason": "nothing_fits", "limit": 20_000_000}

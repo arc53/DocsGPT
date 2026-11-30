@@ -44,6 +44,7 @@ export function decimalBytes(
  * - `too_many_files`, `too_many_tokens`: counted, the limit alone is shown.
  * - `too_big_estimated`: refused from the listing before any download, with
  *   the `estimate` (`tokens`, `files`, `bytes`) that shows why.
+ * - `nothing_fits`: the first `file` read is over the limit on its own.
  *
  * @param t The translate function.
  * @param data The event's payload or the response's JSON.
@@ -60,6 +61,14 @@ export function ingestLimitMessage(t: TFunction, data: unknown): string | null {
     return t(`${PROGRESS}.tooManyFiles`, { limit: formatCount(limit) });
   if (named.includes('too_many_tokens'))
     return t(`${PROGRESS}.tooManyTokens`, { limit: formatCount(limit) });
+  if (named.includes('nothing_fits'))
+    return typeof body.file === 'string' && body.file
+      ? t(`${PROGRESS}.nothingFits`, {
+          file: body.file,
+          limit: abbreviateCount(limit),
+          interpolation: { escapeValue: false },
+        })
+      : null;
   if (!named.includes('too_big_estimated')) return null;
   const estimate =
     body.estimate && typeof body.estimate === 'object'

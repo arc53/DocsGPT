@@ -13,6 +13,7 @@ import tempfile
 import threading
 import traceback
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import uuid
@@ -44,11 +45,14 @@ from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_ext
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
 from docsgpt.parser.ingest_limits import (
     ListingEstimate,
+    TokenBudget,
+    budget_order,
     check_file_count,
     check_listing,
     check_token_count,
     estimate_listing,
     failure_fields,
+    nothing_fits,
     token_limit_for,
 )
 from docsgpt.parser.file import ocr_usage
@@ -2270,6 +2274,7 @@ def remote_worker(
                 from docsgpt.connectors.service import ConnectionUnavailable
 
                 raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
+
         def _load(loader_input: Any, connection: Optional[str] = None) -> Tuple[Any, "ocr_usage.OcrTally"]:
             """Load the remote's documents, billing the OCR a loader that parses files (S3) makes."""
             with _ocr_billed(user, actor_id, source_id_for_events, connection) as tally:
@@ -5882,6 +5887,7 @@ def _connector_failed_files(
     parse_failures: Dict[str, Tuple[str, str]],
     base_dir: str,
     previous: Dict[str, "incremental.FailedFile"],
+    left_out: Iterable[str] = (),
 ) -> Dict[str, "incremental.FailedFile"]:
     """The files a full connector ingest left out: not downloaded, or not parsed.
 
@@ -5895,10 +5901,13 @@ def _connector_failed_files(
         parse_failures: ``{path: (kind, error)}`` from the reader.
         base_dir: The download directory.
         previous: The failed files recorded before (a sync's), for attempt counts.
+        left_out: Ids left out on purpose (over the token limit): they may
+            never have been downloaded, and are not failures.
 
     Returns:
         ``{id: FailedFile}``.
     """
+    left_out = set(left_out)
     if listing is not None:
         entries = list(listing.entries)
     else:
@@ -5916,12 +5925,17 @@ def _connector_failed_files(
         )
         failures[str(file_id)] = (kind, str(info.get("error") or "download failed"))
     for entry in entries:
-        if entry.id not in failures and not os.path.isfile(os.path.join(base_dir, entry.path)):
+        if (
+            entry.id not in failures and entry.id not in left_out
+            and not os.path.isfile(os.path.join(base_dir, entry.path))
+        ):
             failures[entry.id] = (incremental.TRANSIENT, "not downloaded")
     for path, failure in parse_failures.items():
         entry = by_path.get(path)
-        if entry is not None:
+        if entry is not None and entry.id not in left_out:
             failures[entry.id] = failure
+    for file_id in left_out:
+        failures.pop(file_id, None)
     # A full ingest tried every listed file.
     return incremental.record_failures(previous, entries, failures, listing, parse_key=_parse_settings_key())
 
@@ -5952,26 +5966,287 @@ def _listing_of(loader: Any, selection: Dict[str, Any]) -> Optional[SelectionLis
     return loader.list_selection(selection)
 
 
-def _save_source_estimate(source_id: str, user: str, estimate: Optional[ListingEstimate]) -> None:
-    """Record a listing's size estimate on its source, as ``metadata.estimate``.
+def _save_listing_facts(
+    source_id: str, user: str, estimate: Optional[ListingEstimate], listing: Optional[SelectionListing],
+) -> None:
+    """Record what a listing says about its source: its size estimate, and what its filter left out.
 
-    Whoever shows the source can then say "about N tokens", also for a sync
-    the estimate stopped. Best effort: a source that isn't there yet, or a
-    write that fails, costs only the stored number.
+    ``metadata.estimate`` lets whoever shows the source say "about N tokens",
+    also for a sync the estimate stopped. ``metadata.listing_skipped`` is
+    ``{reason: count, "at": ...}`` for the folders and files the listing
+    filter skipped (``excluded_dir``, ``excluded_type``, ``file_too_big``),
+    removed when it skipped none. Best effort: a source that isn't there yet,
+    or a write that fails, costs only the stored numbers.
 
     Args:
         source_id: The source.
         user: Its owner.
-        estimate: The estimate made from the listing, or ``None`` when there was no listing.
+        estimate: The estimate made from the listing, or ``None`` to leave the stored one.
+        listing: The listing, or ``None`` when the connector can't list.
     """
-    if estimate is None:
+    if listing is None:
         return
-    stored = {**estimate.to_dict(), "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    skipped = _listing_skipped(listing).get("skipped")
     try:
         with db_session() as conn:
-            SourcesRepository(conn).set_metadata_key(str(source_id), user, "estimate", stored)
+            repo = SourcesRepository(conn)
+            if estimate is not None:
+                repo.set_metadata_key(str(source_id), user, "estimate", {**estimate.to_dict(), "at": now})
+            if skipped:
+                repo.set_metadata_key(str(source_id), user, "listing_skipped", {**skipped, "at": now})
+            else:
+                repo.remove_metadata_key(str(source_id), user, "listing_skipped")
     except Exception:  # noqa: BLE001 - the ingest itself is not affected
-        logging.warning("Could not store the size estimate of source %s", source_id, exc_info=True)
+        logging.warning("Could not store what the listing of source %s says", source_id, exc_info=True)
+
+
+#: Files fetched at a time when a token budget may end the read early: what is
+#: downloaded past the file that reaches it is at most the rest of one batch.
+_BUDGET_FETCH_BATCH = 20
+
+
+def _reader_takes(path: str) -> bool:
+    """Whether the ingest reader would read a file at this path: not hidden, and of a type it parses."""
+    name = os.path.basename(path)
+    return not name.startswith(".") and os.path.splitext(name)[1].lower() in SUPPORTED_SOURCE_EXTENSIONS
+
+
+class _LazyFetch:
+    """Downloads a connector's files a batch at a time, just before the reader opens the first of each batch.
+
+    Given to ``SimpleDirectoryReader.load_data`` as ``before_file``: the
+    reader stops calling it once its token budget is reached, so the files
+    after that point are never downloaded.
+
+    Attributes:
+        info: The downloads so far, as one ``download_files`` summary
+            (``files_downloaded``, ``files_failed``, ``file_ids``, ``file_urls``, ``failures``).
+    """
+
+    def __init__(self, loader: Any, base_dir: str, entries: List[FileEntry]) -> None:
+        self._loader = loader
+        self._base_dir = base_dir
+        self._entries = entries
+        self._position = {self._key(self.path_of(entry)): index for index, entry in enumerate(entries)}
+        self._fetched = 0
+        self.info: Dict[str, Any] = {
+            "files_downloaded": 0, "files_failed": 0, "file_ids": {}, "file_urls": {}, "failures": {},
+        }
+
+    @staticmethod
+    def _key(path: Any) -> str:
+        return os.path.realpath(str(path))
+
+    def path_of(self, entry: FileEntry) -> str:
+        """Where an entry's file is written."""
+        return os.path.join(self._base_dir, entry.path)
+
+    def paths(self) -> List[str]:
+        """Every entry's file path, in the order they are read."""
+        return [self.path_of(entry) for entry in self._entries]
+
+    def __call__(self, path: Any) -> bool:
+        """Make sure the file at ``path`` is downloaded; False when it could not be."""
+        index = self._position.get(self._key(path))
+        if index is not None and index >= self._fetched:
+            batch = self._entries[self._fetched: max(index + 1, self._fetched + _BUDGET_FETCH_BATCH)]
+            self._fetched += len(batch)
+            got = self._loader.download_files(self._base_dir, [entry.id for entry in batch]) or {}
+            self.info["files_downloaded"] += int(got.get("files_downloaded") or 0)
+            self.info["files_failed"] += int(got.get("files_failed") or 0)
+            for key in ("file_ids", "file_urls", "failures"):
+                self.info[key].update(got.get(key) or {})
+        return os.path.isfile(str(path))
+
+
+@dataclass
+class _BudgetedRead:
+    """What reading a connector's files against a token budget produced.
+
+    Attributes:
+        reader: The reader, for its failures and structure; ``None`` when no entry is a file it reads.
+        raw_docs: The parsed documents of the files that fit.
+        downloaded: The downloads made, as one ``download_files`` summary.
+        unreadable: The entries the reader does not read (a hidden name, a
+            type no parser reads); they were not downloaded.
+        over_budget: ``{relative path: tokens}`` for the files left out
+            because the budget was reached; ``None`` tokens for one that was
+            never read (nor, past its batch, downloaded).
+    """
+
+    reader: Any
+    raw_docs: List[Document]
+    downloaded: Dict[str, Any]
+    unreadable: List[FileEntry]
+    over_budget: Dict[str, Optional[int]]
+
+
+def _over_budget(reader: Any, base_dir: str) -> Dict[str, Optional[int]]:
+    """``{relative path: tokens or None}`` for the files a reader left out for its token budget."""
+    paths = getattr(reader, "over_budget", None)
+    if not isinstance(paths, list):
+        return {}
+    tokens = getattr(reader, "over_budget_tokens", None)
+    tokens = tokens if isinstance(tokens, dict) else {}
+    return {
+        os.path.relpath(str(path), start=base_dir): tokens.get(os.path.realpath(str(path)))
+        for path in paths
+    }
+
+
+def _read_within_budget(
+    task: Any,
+    *,
+    loader: Any,
+    entries: List[FileEntry],
+    base_dir: str,
+    user: str,
+    actor_id: Optional[str],
+    source_id: Any,
+    budget: TokenBudget,
+) -> _BudgetedRead:
+    """Download and parse a connector's files in order, stopping both when the token budget is reached.
+
+    The files are fetched a batch at a time as the reader gets to them
+    (:class:`_LazyFetch`), so those past the budget are neither downloaded
+    nor parsed, and no OCR is sent for them.
+
+    Args:
+        task: The bound Celery task, for progress.
+        loader: The connector loader; its ``download_files`` fetches by id.
+        entries: The listed files to read, in the order to read them.
+        base_dir: The directory to download into.
+        user: The source's owner, whose stored parses are reused.
+        actor_id: Who asked, for the progress events.
+        source_id: The source, for the progress events.
+        budget: The budget the parsed text is counted against.
+
+    Returns:
+        The read.
+    """
+    readable = [entry for entry in entries if _reader_takes(entry.path)]
+    unreadable = [entry for entry in entries if not _reader_takes(entry.path)]
+    fetch = _LazyFetch(loader, base_dir, readable)
+    if not readable:
+        return _BudgetedRead(reader=None, raw_docs=[], downloaded=fetch.info, unreadable=unreadable, over_budget={})
+    reader = SimpleDirectoryReader(
+        input_files=fetch.paths(),
+        base_dir=base_dir,
+        recursive=True,
+        required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
+        exclude_hidden=True,
+        file_metadata=metadata_from_filename,
+        parse_cache_user=user,
+    )
+    try:
+        raw_docs = reader.load_data(
+            progress_callback=_make_parse_progress_callback(
+                task, user, source_id, start_pct=40, end_pct=60, actor_id=actor_id,
+            ),
+            budget=budget,
+            before_file=fetch,
+        )
+    except DocumentParseError:
+        # Every file failed to parse; the caller records each.
+        raw_docs = []
+    return _BudgetedRead(
+        reader=reader,
+        raw_docs=raw_docs,
+        downloaded=fetch.info,
+        unreadable=unreadable,
+        over_budget=_over_budget(reader, base_dir),
+    )
+
+
+def _over_limit_skips(
+    over_limit: Dict[str, Optional[int]], entries: Dict[str, FileEntry], limit: int, indexed_tokens: int,
+    held: Optional[Dict[str, "incremental.SkippedFile"]] = None,
+) -> Dict[str, "incremental.SkippedFile"]:
+    """The manifest's skip records for the files left out as over the token limit.
+
+    Each records the room left under the limit now: a file that was never
+    read is read again only once there is more than that.
+
+    Args:
+        over_limit: ``{file id: tokens when it was read, else None}`` for the
+            files this read left out.
+        entries: The listed files by id.
+        limit: The token limit they did not fit under.
+        indexed_tokens: Tokens the index holds after this sync.
+        held: The skip records earlier syncs left, which this one kept.
+
+    Returns:
+        ``{id: SkippedFile}``: the kept records, then this read's.
+    """
+    room = max(0, limit - indexed_tokens)
+    out: Dict[str, "incremental.SkippedFile"] = {}
+    for file_id, skip in (held or {}).items():
+        if skip.reason == incremental.OVER_LIMIT and skip.room is not None and room < skip.room:
+            # Less room than when it was left out: it waits for more than there is now.
+            skip = replace(skip, room=room)
+        out[file_id] = skip
+    for file_id, tokens in over_limit.items():
+        if file_id in entries:
+            out[file_id] = incremental.SkippedFile(
+                id=file_id, path=entries[file_id].path, version=entries[file_id].version,
+                reason=incremental.OVER_LIMIT, limit=limit, tokens=tokens, room=room,
+            )
+    return out
+
+
+def _ingest_limit_state(
+    skipped: Dict[str, "incremental.SkippedFile"], *, indexed_files: int, total_files: int, indexed_tokens: int,
+    limit: int,
+) -> Optional[Dict[str, Any]]:
+    """A source's ``metadata.ingest_limit`` after a sync, or ``None`` when every file fits.
+
+    Args:
+        skipped: The skip records the sync leaves in the manifest.
+        indexed_files: Files the index holds.
+        total_files: Files listed.
+        indexed_tokens: Tokens the index holds.
+        limit: The source's token limit.
+
+    Returns:
+        ``{state: "partial", indexed_files, total_files, skipped_files, indexed_tokens, limit, at}``.
+    """
+    over_limit = incremental.skipped_for(skipped, incremental.OVER_LIMIT)
+    if not over_limit:
+        return None
+    return {
+        "state": "partial",
+        "indexed_files": int(indexed_files),
+        "total_files": int(total_files),
+        "skipped_files": len(over_limit),
+        "indexed_tokens": int(indexed_tokens),
+        "limit": int(limit),
+        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+
+
+def _save_ingest_limit(source_id: str, user: str, state: Optional[Dict[str, Any]]) -> None:
+    """Write (or, for ``None``, clear) a source's ``metadata.ingest_limit``; best effort.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        state: :func:`_ingest_limit_state`'s result.
+    """
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if state:
+                repo.set_metadata_key(str(source_id), user, "ingest_limit", state)
+            else:
+                repo.remove_metadata_key(str(source_id), user, "ingest_limit")
+    except Exception:  # noqa: BLE001 - the manifest already holds the skipped files
+        logging.warning("Could not store the limit state of source %s", source_id, exc_info=True)
+
+
+def _limit_fields(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ``ingest_limit`` field of a result or event for a source left partial by its token limit; else ``{}``."""
+    return {"ingest_limit": {k: v for k, v in state.items() if k != "at"}} if state else {}
 
 
 def _indexed_within_limit(source_id: str, user: str, limit: int) -> bool:
@@ -6085,8 +6360,13 @@ def _sync_connector_changes(
         manifest = incremental.manifest_from_listing(listing, tokens, left_out=failed)
         record_manifest = True
     parse_key = _parse_settings_key()
+    # Files an earlier sync left out as over the token limit are not read
+    # again until they change, files are removed, or the limit goes up.
+    skipped = incremental.stored_skipped_files(stored_manifest)
+    token_limit = token_limit_for(user)
     plan = incremental.plan_connector_sync(
         manifest, listing, failed, parse_key=parse_key, retry_failed=retry_failed,
+        skipped=skipped, token_limit=token_limit,
     )
     if not listing.complete and not listing.entries and manifest:
         # Nothing could be read: an outage, not a selection emptied.
@@ -6095,13 +6375,24 @@ def _sync_connector_changes(
         )
     if plan.empty:
         remaining = incremental.record_failures(failed, [], {}, listing)
+        # A skipped file that left the selection, or moved, changes the record.
+        record_manifest = record_manifest or plan.skipped != skipped
         if record_manifest or remaining.keys() != failed.keys():
             _save_source_sync_state(
                 source_id,
-                remote_files=incremental.build_manifest("connector", key, manifest) if record_manifest else _UNSET,
+                remote_files=(
+                    incremental.build_manifest("connector", key, manifest, skipped=plan.skipped)
+                    if record_manifest else _UNSET
+                ),
                 failed_files=remaining,
                 fingerprint=restored_fingerprint,
             )
+        if plan.skipped != skipped:
+            _save_ingest_limit(source_id, user, _ingest_limit_state(
+                plan.skipped, indexed_files=len(manifest), total_files=len(listing.entries),
+                indexed_tokens=sum(int(record.get("tokens") or 0) for record in manifest.values()),
+                limit=token_limit,
+            ))
         if not listing.complete:
             # Part of the selection couldn't be read: the index is kept, but
             # this sync can't say nothing changed.
@@ -6118,7 +6409,7 @@ def _sync_connector_changes(
     return _apply_connector_plan(
         task, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type, source_id=source_id,
         loader=loader, selection=selection, row=row, listing=listing, manifest=manifest, failed=failed,
-        plan=plan, config=config, key=key, parse_key=parse_key,
+        plan=plan, config=config, key=key, parse_key=parse_key, skipped=skipped, token_limit=token_limit,
     )
 
 
@@ -6140,6 +6431,8 @@ def _apply_connector_plan(
     config: Any,
     key: str,
     parse_key: Optional[str] = None,
+    skipped: Optional[Dict[str, "incremental.SkippedFile"]] = None,
+    token_limit: int = 0,
 ) -> Dict[str, Any]:
     """Bring a connector source's index to its listed selection by changing only the files that differ.
 
@@ -6153,8 +6446,21 @@ def _apply_connector_plan(
     chunks and is recorded in the failed files. Never downloads a file that
     didn't change.
 
+    The changes are applied against the source's token limit: the changed
+    and added files are read in order, and reading (and downloading) stops at
+    the first that would take the index over it. That file and those after it
+    are recorded in the manifest as skipped (``over_limit``), which no later
+    sync reads again until they change, files are removed or the limit goes
+    up; a changed one keeps its old chunks. Removals and moves always apply.
+
+    Args:
+        skipped: The skip records the manifest held before this sync.
+        token_limit: The owner's token limit (``token_limit_for``); ``0`` is none.
+
     Returns:
-        The sync's result (``status: "complete"``, ``incremental: True``).
+        The sync's result (``incremental: True``); its ``status`` is
+        ``"partial"``, with ``ingest_limit``, when files are left out as over
+        the limit, else ``"complete"``.
 
     Raises:
         Exception: A failure while changing the index; the manifest keeps the
@@ -6164,50 +6470,72 @@ def _apply_connector_plan(
 
     cfg = SourceConfig.parse(config)
     check_file_count(len(listing.entries))
-    to_download = plan.to_download()
+    removed_ids = {file_id for file_id, _ in plan.removed}
+    # What the index holds once the removed files are gone, and what each
+    # changed file gives back when its new version replaces the old one.
+    held_tokens = sum(
+        int(record.get("tokens") or 0) for file_id, record in manifest.items() if file_id not in removed_ids
+    )
+    replaced = {entry.id: int(record.get("tokens") or 0) for record, entry in plan.changed}
+    limited = token_limit > 0
+    room = max(0, token_limit - held_tokens) if limited else None
+    # Changed files first, so the budget keeps what is indexed current before
+    # it takes in new files; smallest first when they may not all fit.
+    reading_room = None if room is None else room + sum(replaced.values())
+    to_download = [
+        *budget_order([entry for _, entry in plan.changed], reading_room),
+        *budget_order(plan.added, reading_room),
+    ]
     failures: Dict[str, Tuple[str, str]] = {}
     docs_by_path: Dict[str, List[Document]] = {}
     tokens_by_path: Dict[str, int] = {}
     new_structure: Dict[str, dict] = {}
+    # Files left out because reading them would take the source over its
+    # token limit: id -> the tokens it came to, or None when it was never read.
+    over_limit: Dict[str, Optional[int]] = {}
     with tempfile.TemporaryDirectory() as temp_dir:
         task.update_state(state="PROGRESS", meta={"current": 20, "status": "Downloading changed files"})
         downloaded: Dict[str, Any] = {}
-        if to_download:
-            downloaded = loader.download_files(temp_dir, [entry.id for entry in to_download]) or {}
+        by_path = {entry.path: entry for entry in to_download}
+        reading: Optional[_BudgetedRead] = None
+        if to_download and limited and not reading_room:
+            # No room at all: nothing is downloaded.
+            over_limit = {entry.id: None for entry in to_download}
+        elif to_download:
+            # Files are fetched as the reader gets to them and counted as they
+            # are parsed: past the limit none is downloaded, parsed or OCR'd.
+            with _ocr_billed(user, actor_id, source_id) as ocr_tally:
+                try:
+                    reading = _read_within_budget(
+                        task, loader=loader, entries=to_download, base_dir=temp_dir, user=user,
+                        actor_id=actor_id, source_id=source_id, budget=TokenBudget(reading_room or 0),
+                    )
+                finally:
+                    # Spent whether or not every file parsed, or the sync goes on to finish.
+                    _save_source_ocr(source_id, user, ocr_tally)
+            downloaded = reading.downloaded
+            over_limit = {
+                by_path[path].id: tokens for path, tokens in reading.over_budget.items() if path in by_path
+            }
         for file_id, info in (downloaded.get("failures") or {}).items():
             info = info if isinstance(info, dict) else {}
             kind = info.get("kind") if info.get("kind") in (incremental.TRANSIENT, incremental.PERMANENT) else (
                 incremental.TRANSIENT
             )
             failures[str(file_id)] = (kind, str(info.get("error") or "download failed"))
+        if reading is not None:
+            for entry in reading.unreadable:
+                # A hidden name, a type no parser reads: not indexed, and
+                # recorded rather than taken as read. It was not downloaded.
+                failures.setdefault(entry.id, (incremental.PERMANENT, "not a file DocsGPT reads"))
         for entry in to_download:
-            if entry.id not in failures and not os.path.isfile(os.path.join(temp_dir, entry.path)):
+            if (
+                entry.id not in failures and entry.id not in over_limit
+                and not os.path.isfile(os.path.join(temp_dir, entry.path))
+            ):
                 failures[entry.id] = (incremental.TRANSIENT, "not downloaded")
-        by_path = {entry.path: entry for entry in to_download}
-        if any(entry.id not in failures for entry in to_download):
-            task.update_state(state="PROGRESS", meta={"current": 40, "status": "Processing files"})
-            reader = SimpleDirectoryReader(
-                input_dir=temp_dir,
-                recursive=True,
-                required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
-                exclude_hidden=True,
-                file_metadata=metadata_from_filename,
-                parse_cache_user=user,
-            )
-            try:
-                with _ocr_billed(user, actor_id, source_id) as ocr_tally:
-                    try:
-                        raw_docs = reader.load_data(
-                            progress_callback=_make_parse_progress_callback(
-                                task, user, source_id, start_pct=40, end_pct=60, actor_id=actor_id,
-                            )
-                        )
-                    finally:
-                        # Spent whether or not every file parsed, or the sync goes on to finish.
-                        _save_source_ocr(source_id, user, ocr_tally)
-            except DocumentParseError:
-                # Every file failed to parse; each is recorded below.
-                raw_docs = []
+        if reading is not None and reading.reader is not None:
+            reader = reading.reader
             for rel_path, failure in _reader_failures(reader, temp_dir).items():
                 entry = by_path.get(rel_path)
                 if entry is not None:
@@ -6215,22 +6543,37 @@ def _apply_connector_plan(
             new_structure = incremental.structure_files(getattr(reader, "directory_structure", None) or {})
             urls = {entry.path: entry.url for entry in to_download if entry.url}
             urls.update(downloaded.get("file_urls") or {})
-            for doc in _connector_chunks(raw_docs, cfg, temp_dir, urls):
+            for doc in _connector_chunks(reading.raw_docs, cfg, temp_dir, urls):
                 docs_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
             # What the index holds, counted as a full sync counts it: the chunks.
             tokens_by_path = _chunk_tokens(docs_by_path)
-            # A downloaded file the reader passed over (a hidden name, a type no
-            # parser reads) is not indexed: it is recorded, not taken as read.
-            taken = {os.path.relpath(str(path), temp_dir) for path in getattr(reader, "input_files", None) or []}
+            # The reader counts a file's text, the index its chunks, which an
+            # overlap makes a little larger: admit the files in the order they
+            # were read by what they add to the index, and leave out the first
+            # that does not fit and every file after it.
+            exact_room = room
+            cut = False
             for entry in to_download:
-                if entry.id not in failures and entry.path not in taken:
-                    failures[entry.id] = (incremental.PERMANENT, "not a file DocsGPT reads")
-    read = {entry.id for entry in to_download if entry.id not in failures}
+                if entry.id in failures or entry.id in over_limit:
+                    continue
+                tokens = tokens_by_path.get(entry.path, 0)
+                adds = tokens - replaced.get(entry.id, 0)
+                if exact_room is not None and adds > 0 and (cut or adds > exact_room):
+                    cut = True
+                    over_limit[entry.id] = tokens
+                elif exact_room is not None:
+                    # A changed file that got no larger always fits, and gives room back.
+                    exact_room -= adds
+            for entry in to_download:
+                if entry.id in over_limit:
+                    docs_by_path.pop(entry.path, None)
+                    tokens_by_path.pop(entry.path, None)
+                    new_structure.pop(entry.path, None)
+    read = {entry.id for entry in to_download if entry.id not in failures and entry.id not in over_limit}
     # A file whose new path another file still holds, and that file was not
     # read this time (its new version failed), waits: the holder keeps its
     # chunks, and both are tried again by the next sync. Repeated, since a
     # file that waits keeps holding its own old path.
-    removed_ids = {file_id for file_id, _ in plan.removed}
     # Every record that may own each path: after a sync that died, a pending
     # record and another file's record can both name one.
     holders: Dict[str, set] = {}
@@ -6286,7 +6629,11 @@ def _apply_connector_plan(
         for file_id, record in manifest.items()
         if file_id not in removed_ids and file_id not in replaced_ids
     ) + sum(tokens_by_path.get(entry.path, 0) for entry in to_download if entry.id in read)
-    check_token_count(total_tokens)
+    if total_tokens > held_tokens:
+        # A last guard, which the budget above keeps from firing. Only growth
+        # is checked: an index already over a limit that was lowered since is
+        # kept as it is, it just takes in nothing new.
+        check_token_count(total_tokens, token_limit)
 
     # Before the index changes: the files about to change are recorded as
     # pending (no version), so a sync that dies part way redoes them.
@@ -6301,7 +6648,7 @@ def _apply_connector_plan(
             # dies before the end still finds (and, if it is gone, removes) them.
             pending[entry.id] = incremental.pending_record(None, entry)
     if not _save_source_sync_state(
-        source_id, remote_files=incremental.build_manifest("connector", key, pending, failed),
+        source_id, remote_files=incremental.build_manifest("connector", key, pending, failed, skipped=skipped),
     ):
         return _skip_refused_sync(task, user, source_id, job_name, source_type, "gone", actor_id)
 
@@ -6367,23 +6714,36 @@ def _apply_connector_plan(
             files.pop(entry.path, None)
             if entry.path in new_structure:
                 files[entry.path] = new_structure[entry.path]
+    tokens = sum(int(record.get("tokens") or 0) for record in new_manifest.values())
+    # The files this sync left out for the limit, with those earlier syncs
+    # left out and the plan kept: none is read again until something changes.
+    new_skipped = _over_limit_skips(
+        over_limit, {entry.id: entry for entry in to_download}, token_limit, tokens, held=plan.skipped,
+    )
     try:
         fingerprint = _connector_sync_fingerprint(loader.sync_fingerprint(selection), config)
     except ConnectorAuthError:
         raise
     except Exception:
         fingerprint = None
-    tokens = sum(int(record.get("tokens") or 0) for record in new_manifest.values())
+    if new_skipped:
+        # It would vouch for an index that holds the whole selection.
+        fingerprint = None
     now = datetime.datetime.now(datetime.timezone.utc)
     if not _save_source_sync_state(
         source_id,
-        remote_files=incremental.build_manifest("connector", key, new_manifest),
+        remote_files=incremental.build_manifest("connector", key, new_manifest, skipped=new_skipped),
         failed_files=new_failed,
         fingerprint=fingerprint,
         fields={"directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now},
     ):
         _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, job_name, source_type, "gone", actor_id)
+    limit_state = _ingest_limit_state(
+        new_skipped, indexed_files=len(new_manifest), total_files=len(listing.entries), indexed_tokens=tokens,
+        limit=token_limit,
+    )
+    _save_ingest_limit(source_id, user, limit_state)
 
     counts = {
         "files_added": sum(1 for entry in plan.added if entry.id in read),
@@ -6414,6 +6774,7 @@ def _apply_connector_plan(
             **counts,
             **_listing_partial(listing),
             **_listing_skipped(listing),
+            **_limit_fields(limit_state),
         },
         scope={"kind": "source", "id": source_id},
     )
@@ -6424,10 +6785,12 @@ def _apply_connector_plan(
         "tokens": tokens,
         "type": source_type,
         "id": source_id,
-        "status": "complete",
+        # Partial while files are left out as over the token limit.
+        "status": "partial" if limit_state else "complete",
         "incremental": True,
         **counts,
         **_listing_skipped(listing),
+        **_limit_fields(limit_state),
     }
 
 
@@ -6740,7 +7103,7 @@ def _ingest_connector(
                 else None
             )
             if operation_mode == "sync" and doc_id:
-                _save_source_estimate(source_id_for_events, user, estimate)
+                _save_listing_facts(source_id_for_events, user, estimate, listing)
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
                     source_id=source_id_for_events, loader=remote_loader, selection=api_source_config,
@@ -6759,21 +7122,56 @@ def _ingest_connector(
             # count. An incremental sync never comes here, and a rebuild of a
             # source whose index was counted within the cap is not refused on
             # an estimate.
+            token_limit = token_limit_for(user)
             if listing is not None:
                 check_file_count(len(listing.entries))
             if estimate is not None:
-                token_limit = token_limit_for(user)
                 rebuild = operation_mode == "sync" and doc_id
                 if not (rebuild and _indexed_within_limit(source_id_for_events, user, token_limit)):
                     check_listing(estimate, token_limit)
+            # The files are read against the owner's token limit: reading stops
+            # at the first that would pass it, and what fits is indexed. Only
+            # for a connector that lists its selection: the files left out are
+            # recorded by id in its manifest, so no later sync reads them again.
+            budget = TokenBudget(token_limit) if listing is not None else None
+            # Estimated not to fit: the files are fetched as they are read,
+            # smallest first, so those past the limit are never downloaded.
+            # Estimated to fit, everything is downloaded in one go as before,
+            # and the budget only stops the parsing should the estimate be wrong.
+            reading: Optional[_BudgetedRead] = None
+            ocr_tally = None
 
             # Step 2: Download files to temp directory
             self.update_state(
                 state="PROGRESS", meta={"current": 20, "status": "Downloading files"}
             )
-            download_info = remote_loader.download_to_directory(
-                temp_dir, api_source_config
-            )
+            if budget is not None and budget.limit and estimate is not None and estimate.tokens > budget.limit:
+                with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
+                    try:
+                        reading = _read_within_budget(
+                            self, loader=remote_loader, entries=budget_order(listing.entries, budget.limit),
+                            base_dir=temp_dir, user=user, actor_id=None, source_id=source_uuid, budget=budget,
+                        )
+                    finally:
+                        if operation_mode == "sync":
+                            # Spent whether or not the rebuild goes on to finish; a
+                            # new source's row exists only after its upload.
+                            _save_source_ocr(source_id_for_events, user, ocr_tally)
+                try:
+                    selection_fingerprint = remote_loader.sync_fingerprint(api_source_config)
+                except ConnectorAuthError:
+                    raise
+                except Exception:  # noqa: BLE001 - the next sync is then a full one
+                    selection_fingerprint = None
+                download_info = {
+                    **reading.downloaded,
+                    "empty_result": not reading.downloaded["files_downloaded"],
+                    "sync_fingerprint": selection_fingerprint,
+                }
+            else:
+                download_info = remote_loader.download_to_directory(
+                    temp_dir, api_source_config
+                )
             files_downloaded = int(download_info.get("files_downloaded") or 0)
             files_failed, folders_failed = _connector_download_losses(download_info)
             # Left out on purpose before download (code folders, media, oversized
@@ -6844,29 +7242,34 @@ def _ingest_connector(
             listing_partial = _listing_partial(listing)
             if listing_partial and not partial:
                 partial = listing_partial
-            reader = SimpleDirectoryReader(
-                input_dir=temp_dir,
-                recursive=True,
-                required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
-                exclude_hidden=True,
-                file_metadata=metadata_from_filename,
-                parse_cache_user=user,
-            )
-            check_file_count(len(getattr(reader, "input_files", None) or []))
-            # Parsing/OCR fills 40-60% of the bar; embedding takes 60-100%.
-            # Remote OCR is billed, as it is sent, to whoever pays for the source.
-            with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
-                try:
-                    raw_docs = reader.load_data(
-                        progress_callback=_make_parse_progress_callback(
-                            self, user, source_uuid, start_pct=40, end_pct=60,
+            if reading is not None:
+                # Read while it was fetched, above.
+                reader, raw_docs = reading.reader, reading.raw_docs
+            else:
+                reader = SimpleDirectoryReader(
+                    input_dir=temp_dir,
+                    recursive=True,
+                    required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
+                    exclude_hidden=True,
+                    file_metadata=metadata_from_filename,
+                    parse_cache_user=user,
+                )
+                check_file_count(len(getattr(reader, "input_files", None) or []))
+                # Parsing/OCR fills 40-60% of the bar; embedding takes 60-100%.
+                # Remote OCR is billed, as it is sent, to whoever pays for the source.
+                with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
+                    try:
+                        raw_docs = reader.load_data(
+                            progress_callback=_make_parse_progress_callback(
+                                self, user, source_uuid, start_pct=40, end_pct=60,
+                            ),
+                            **({"budget": budget} if budget is not None else {}),
                         )
-                    )
-                finally:
-                    if operation_mode == "sync":
-                        # Spent whether or not the rebuild goes on to finish; a
-                        # new source's row exists only after its upload.
-                        _save_source_ocr(source_id_for_events, user, ocr_tally)
+                    finally:
+                        if operation_mode == "sync":
+                            # Spent whether or not the rebuild goes on to finish; a
+                            # new source's row exists only after its upload.
+                            _save_source_ocr(source_id_for_events, user, ocr_tally)
             # A file no parser could read is left out of the index (load_data
             # logs each one); the ingest fails only when every file did.
             unparsed = _unparsed_files_report(reader, temp_dir)
@@ -6887,11 +7290,11 @@ def _ingest_connector(
                 for entry in (listing.entries if listing is not None else [])
                 if entry.path not in taken and os.path.isfile(os.path.join(temp_dir, entry.path))
             }
-            failed_files = _connector_failed_files(
-                listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
-                previous_failed,
-            )
-            indexed_anyway = {listing.by_path()[p].id for p in partly if p in listing.by_path()} if listing else set()
+            if reading is not None:
+                # Known from their names, so they were not downloaded either.
+                passed_over.update({
+                    entry.path: (incremental.PERMANENT, "not a file DocsGPT reads") for entry in reading.unreadable
+                })
 
             # Step 4: Process documents (chunking, embedding, etc.), each
             # chunk keeping its file's path and its link in the service.
@@ -6901,9 +7304,51 @@ def _ingest_connector(
             for doc in raw_docs:
                 chunks_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
 
+            # The files left out because the token limit was reached: those
+            # the reader stopped before, and those whose chunks (which an
+            # overlap makes a little larger than the text the reader counted)
+            # no longer fit, in the order the files were read. They are
+            # recorded as skipped, not failed, and nothing of them is indexed.
+            over_paths: Dict[str, Optional[int]] = _over_budget(reader, temp_dir) if budget is not None else {}
+            if budget is not None and budget.limit:
+                fits = TokenBudget(budget.limit)
+                chunk_tokens = _chunk_tokens(chunks_by_path)
+                for input_file in getattr(reader, "input_files", None) or []:
+                    rel_path = os.path.relpath(str(input_file), temp_dir)
+                    if rel_path in chunks_by_path and rel_path not in over_paths:
+                        if not fits.admit(chunk_tokens[rel_path]):
+                            over_paths[rel_path] = chunk_tokens[rel_path]
+            listed_by_path = listing.by_path() if listing is not None else {}
+            over_limit = {
+                listed_by_path[path].id: over_tokens
+                for path, over_tokens in over_paths.items() if path in listed_by_path
+            }
+            if over_paths:
+                if not set(chunks_by_path) - set(over_paths):
+                    # The very first file read is over the limit on its own.
+                    in_the_way = next((path for path, read in over_paths.items() if read is not None), None)
+                    raise nothing_fits(token_limit, len(listing.entries), in_the_way)
+                for path in over_paths:
+                    chunks_by_path.pop(path, None)
+                    partly.pop(path, None)
+                raw_docs = [doc for doc in raw_docs if str((doc.extra_info or {}).get("source") or "") in chunks_by_path]
+                kept_files = {
+                    path: entry for path, entry in incremental.structure_files(directory_structure).items()
+                    if path not in over_paths
+                }
+                directory_structure = incremental.structure_from_files(kept_files)
+            failed_files = _connector_failed_files(
+                listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
+                previous_failed, left_out=over_limit,
+            )
+            indexed_anyway = {listing.by_path()[p].id for p in partly if p in listing.by_path()} if listing else set()
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
             tokens = count_tokens_docs(docs)
-            check_token_count(tokens)
+            skipped_files = _over_limit_skips(
+                over_limit, listing.by_id() if listing is not None else {}, token_limit, tokens,
+            )
+            # A last guard: the budget above keeps a connector that lists from reaching it.
+            check_token_count(tokens, token_limit if budget is not None else None)
 
             # Validate operation_mode here too (the source_uuid path
             # at the top of the function only branches on the
@@ -6956,7 +7401,7 @@ def _ingest_connector(
             # With a manifest, the fingerprint is stored with it and the failed
             # files, in one write after the upload: a fingerprint stored without
             # them would vouch for files the index lacks.
-            if listing is not None and not listing.complete:
+            if (listing is not None and not listing.complete) or skipped_files:
                 # It would vouch for an index built from part of the selection.
                 sync_fingerprint = None
             # A staged rebuild stores it only once the new index is swapped in:
@@ -6976,9 +7421,18 @@ def _ingest_connector(
                     incremental.settings_key(config, _CONNECTOR_INGEST_VERSION, settings.EMBEDDINGS_NAME),
                     incremental.manifest_from_listing(
                         listing, _chunk_tokens(chunks_by_path),
-                        left_out=set(failed_files) - indexed_anyway,
+                        left_out=(set(failed_files) - indexed_anyway) | set(skipped_files),
                     ),
+                    skipped=skipped_files,
                 )
+            limit_state = (
+                _ingest_limit_state(
+                    skipped_files,
+                    indexed_files=len(listing.entries) - len((set(failed_files) - indexed_anyway) | set(skipped_files)),
+                    total_files=len(listing.entries), indexed_tokens=tokens, limit=token_limit,
+                )
+                if listing is not None else None
+            )
 
             # Step 6: Upload index files
             file_data = {
@@ -7033,8 +7487,11 @@ def _ingest_connector(
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":
                 # A new source's row exists only now; a sync stored these earlier.
-                _save_source_estimate(source_id_for_events, user, estimate)
+                _save_listing_facts(source_id_for_events, user, estimate, listing)
                 _save_source_ocr(source_id_for_events, user, ocr_tally)
+            if listing is not None:
+                # Partial while files are left out as over the limit; cleared when everything fits.
+                _save_ingest_limit(source_id_for_events, user, limit_state)
             try:
                 _save_source_sync_state(
                     source_id_for_events, remote_files=remote_files, failed_files=failed_files,
@@ -7064,6 +7521,7 @@ def _ingest_connector(
                     **unparsed,
                     **({"files_failed": len(failed_files)} if failed_files else {}),
                     **skipped,
+                    **_limit_fields(limit_state),
                 },
                 scope={"kind": "source", "id": source_id_for_events},
             )
@@ -7080,11 +7538,13 @@ def _ingest_connector(
                 "tokens": tokens,
                 "type": source_type,
                 "id": source_id_for_events,
-                "status": "complete",
+                # Partial while files are left out as over the token limit.
+                "status": "partial" if limit_state else "complete",
                 **partial,
                 **unparsed,
                 **({"files_failed": len(failed_files)} if failed_files else {}),
                 **skipped,
+                **_limit_fields(limit_state),
             }
     except Exception as e:
         logging.error(f"Error during remote ingestion: {e}", exc_info=True)

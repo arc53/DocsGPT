@@ -4,6 +4,12 @@ A connector lists its selection before it downloads anything, so its size is
 also estimated from the listing (:func:`estimate_listing`) and a selection
 clearly over the token cap is refused there (:func:`check_listing`), before
 the download and the parse that the exact count needs.
+
+A connector source that turns out over the token cap while it is read is not
+refused: its files are read in order against a :class:`TokenBudget`, reading
+stops when the next file would pass the cap, and the files that fit are
+indexed (a partial index). Uploads and remote loaders hold every file before
+they can count it, so they keep the all-or-nothing :func:`check_token_count`.
 """
 
 from __future__ import annotations
@@ -21,6 +27,8 @@ TOO_MANY_FILES = "too_many_files"
 TOO_MANY_TOKENS = "too_many_tokens"
 #: The listing's estimate is clearly over the token cap; nothing was downloaded.
 TOO_BIG_ESTIMATED = "too_big_estimated"
+#: Not one file of the selection fits under the token cap on its own.
+NOTHING_FITS = "nothing_fits"
 
 # Bytes of a listed file per token of text it parses to, by kind of file. The
 # estimate gates, it does not bill, and a refusal on it stops a source that
@@ -130,20 +138,102 @@ class IngestTooLarge(Exception):
     """A source is over ``INGEST_MAX_FILES`` or ``INGEST_MAX_TOKENS``; every attempt fails the same way.
 
     Attributes:
-        reason: ``too_many_files``, ``too_many_tokens`` or ``too_big_estimated``.
+        reason: ``too_many_files``, ``too_many_tokens``, ``too_big_estimated`` or ``nothing_fits``.
         count: What was counted (files, tokens, or estimated tokens).
         limit: The cap it is over.
         estimate: The listing's estimate, for ``too_big_estimated``.
+        file: For ``nothing_fits``, the path of the file that alone is over the cap.
     """
 
     def __init__(
         self, reason: str, count: int, limit: int, message: str, estimate: Optional[ListingEstimate] = None,
+        file: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.reason = reason
         self.count = count
         self.limit = limit
         self.estimate = estimate
+        self.file = file
+
+
+class TokenBudget:
+    """How many more tokens a source may take in while its files are read one by one.
+
+    Attributes:
+        limit: The most tokens to admit; ``0`` admits everything.
+        used: Tokens admitted so far.
+        reached: Whether a file was turned away. From then on nothing is
+            admitted: reading stops at the first file that does not fit, so
+            what is indexed is a prefix of the files in the order they were read.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = max(0, int(limit or 0))
+        self.used = 0
+        self.reached = False
+
+    @property
+    def left(self) -> Optional[int]:
+        """Tokens still free, or ``None`` when there is no limit."""
+        return None if self.limit <= 0 else max(0, self.limit - self.used)
+
+    def admit(self, tokens: int) -> bool:
+        """Take a file's tokens out of the budget when they fit.
+
+        Args:
+            tokens: The tokens the file's text came to.
+
+        Returns:
+            False when they do not fit (or an earlier file did not): the budget is then reached.
+        """
+        tokens = max(0, int(tokens or 0))
+        if self.limit > 0 and (self.reached or self.used + tokens > self.limit):
+            self.reached = True
+            return False
+        self.used += tokens
+        return True
+
+
+def budget_order(entries: Iterable["FileEntry"], room: Optional[int]) -> list:
+    """The order to read files in when they may not all fit.
+
+    The listing's own order while the files are estimated to fit in ``room``.
+    When they are not, smallest first (a file of unknown size, which is text,
+    before any sized one): the many small files with a text layer get in ahead
+    of the few large scans, so the budget buys the most files.
+
+    Args:
+        entries: The listed files to read.
+        room: Tokens free for them, or ``None`` when there is no limit.
+
+    Returns:
+        The entries, reordered or not.
+    """
+    entries = list(entries)
+    if room is None or estimate_listing(entries).tokens <= room:
+        return entries
+    return sorted(entries, key=lambda entry: -1 if entry.size is None else entry.size)
+
+
+def nothing_fits(limit: int, files: int, path: Optional[str] = None) -> "IngestTooLarge":
+    """The error for a selection of which nothing could be indexed under the token cap.
+
+    Reading stops at the first file that does not fit, and here that was the
+    first file read: it alone is over the cap.
+
+    Args:
+        limit: The token cap.
+        files: Files in the selection.
+        path: The file that is over the cap on its own, when it is known.
+    """
+    which = f'"{path}"' if path else "The first file read"
+    return IngestTooLarge(
+        NOTHING_FITS, files, limit,
+        f"None of this selection's {files:,} files could be indexed: {which} alone has more than "
+        f"{compact_count(limit)} tokens of text, the most one source can hold. Split that file or leave it out.",
+        file=path or None,
+    )
 
 
 def check_file_count(count: int) -> None:
@@ -164,16 +254,17 @@ def check_file_count(count: int) -> None:
         )
 
 
-def check_token_count(count: int) -> None:
-    """Raise :class:`IngestTooLarge` when ``count`` tokens are over ``INGEST_MAX_TOKENS``.
+def check_token_count(count: int, limit: Optional[int] = None) -> None:
+    """Raise :class:`IngestTooLarge` when ``count`` tokens are over the token cap.
 
     Args:
         count: Tokens of chunked text the ingest would embed.
+        limit: The owner's cap (:func:`token_limit_for`); ``INGEST_MAX_TOKENS`` when left out.
 
     Raises:
         IngestTooLarge: The cap is on and ``count`` is over it.
     """
-    limit = int(settings.INGEST_MAX_TOKENS)
+    limit = int(settings.INGEST_MAX_TOKENS if limit is None else limit)
     if limit > 0 and count > limit:
         raise IngestTooLarge(
             TOO_MANY_TOKENS, count, limit,
@@ -315,12 +406,15 @@ def failure_fields(error: BaseException) -> Dict[str, Any]:
 
     Returns:
         ``{"reason", "limit"}`` for :class:`IngestTooLarge`, with the
-        ``estimate`` it was refused on when there is one; else ``{}``.
+        ``estimate`` it was refused on, or the ``file`` that is over the cap
+        on its own, when there is one; else ``{}``.
     """
     if isinstance(error, IngestTooLarge):
         fields: Dict[str, Any] = {"reason": error.reason, "limit": error.limit}
         if error.estimate is not None:
             fields["estimate"] = error.estimate.to_dict()
+        if error.file:
+            fields["file"] = error.file
         return fields
     return {}
 

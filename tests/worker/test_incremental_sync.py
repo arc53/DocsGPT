@@ -345,9 +345,13 @@ class TestConnectorListingPreflight:
 
         result = harness.sync()
 
-        assert result["status"] == "complete"
-        assert harness.loader.full_downloads == 1
+        # Estimated over the cap, so the files are fetched as they are read
+        # rather than all up front; they all fit, and the source is whole.
+        assert result["status"] == "complete" and "ingest_limit" not in result
+        assert harness.loader.full_downloads == 0
+        assert harness.loader.single_downloads == [[f"id{i}" for i in range(5)]]
         assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
+        assert "ingest_limit" not in harness.row()["metadata"]
 
     def test_too_many_listed_files_fail_before_any_download(self, harness, monkeypatch):
         from docsgpt.core.settings import settings
@@ -412,7 +416,7 @@ class TestConnectorListingPreflight:
         result = harness.sync()
 
         assert result["status"] == "complete" and "incremental" not in result
-        assert harness.loader.full_downloads == 1
+        assert harness.loader.single_downloads == [[f"id{i}" for i in range(5)]]
 
     def test_a_rebuild_of_a_source_that_measured_over_the_cap_is_refused_on_the_estimate(
         self, harness, monkeypatch,
@@ -495,6 +499,390 @@ class TestConnectorListingPreflight:
         assert result["status"] == "complete"
         stored = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["estimate"]
         assert (stored["files"], stored["bytes"], stored["tokens"]) == (5, 2000, 500)
+
+
+# ---------------------------------------------------------------------------
+# The token limit: files are read until it is reached, and what fits is indexed
+# ---------------------------------------------------------------------------
+
+
+def _file_tokens(h) -> int:
+    """Index the five files without a limit and return what one of them holds (they are all alike)."""
+    h.sync()
+    tokens = {record["tokens"] for record in h.row()["remote_files"]["files"].values()}
+    assert len(tokens) == 1
+    h.reset()
+    return tokens.pop()
+
+
+def _rebuild_next(h) -> None:
+    """Make the next sync rebuild the whole index (it was built with another embedding model)."""
+    SourcesRepository(h.pg).update(h.source_id, "dave", {"model": "an-older-model"})
+
+
+def _rebuilt(h) -> None:
+    """What the upload stores once a rebuild is in: the index is of the current embedding model."""
+    SourcesRepository(h.pg).update(h.source_id, "dave", {"model": worker.settings.EMBEDDINGS_NAME})
+
+
+def _limit(monkeypatch, tokens: int) -> None:
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", int(tokens))
+
+
+def _skipped(h) -> Dict[str, Dict[str, Any]]:
+    return {record["id"]: record for record in h.row()["remote_files"].get("skipped", [])}
+
+
+def _indexed_paths(h) -> List[str]:
+    return sorted(path for path in h.store.by_source() if path)
+
+
+@pytest.fixture
+def over_limit(harness, monkeypatch):
+    """A source of five like files rebuilt under a limit that three and a half of them fill."""
+    each = _file_tokens(harness)
+    _rebuild_next(harness)
+    # Small listed sizes: the estimate says everything fits, and the count made while reading says otherwise.
+    _sized(harness, 4)
+    _limit(monkeypatch, each * 3 + each // 2)
+    harness.each = each
+    harness.limit = each * 3 + each // 2
+    harness.result = harness.sync()
+    _rebuilt(harness)
+    return harness
+
+
+@pytest.mark.unit
+class TestConnectorTokenBudget:
+
+    def test_a_rebuild_over_the_limit_keeps_what_fits(self, over_limit):
+        h = over_limit
+        state = {
+            "state": "partial", "indexed_files": 3, "total_files": 5, "skipped_files": 2,
+            "indexed_tokens": h.each * 3, "limit": h.limit,
+        }
+        assert h.result["status"] == "partial" and h.result["ingest_limit"] == state
+        assert h.result["tokens"] == h.each * 3
+        assert _indexed_paths(h) == [os.path.join("Docs", f"doc{i}.md") for i in range(3)]
+        row = h.row()
+        assert sorted(row["remote_files"]["files"]) == ["id0", "id1", "id2"]
+        assert incremental.structure_files(row["directory_structure"]).keys() == set(_indexed_paths(h))
+        assert int(row["tokens"]) == h.each * 3
+        stored = row["metadata"]["ingest_limit"]
+        assert {k: v for k, v in stored.items() if k != "at"} == state and stored["at"]
+        kind, payload = h.events[-1]
+        assert kind == "source.ingest.completed" and payload["ingest_limit"] == state
+
+    def test_reading_stops_at_the_file_that_does_not_fit(self, over_limit):
+        # The fourth file was read to learn it does not fit; the fifth was never opened, so nothing OCR'd it.
+        assert over_limit.parser.parsed == ["doc0.md", "doc1.md", "doc2.md", "doc3.md"]
+
+    def test_the_files_left_out_are_recorded_not_failed(self, over_limit):
+        h = over_limit
+        skipped = _skipped(h)
+        assert set(skipped) == {"id3", "id4"}
+        assert all(record["reason"] == "over_limit" and record["limit"] == h.limit for record in skipped.values())
+        assert all(record["version"] == "v1" for record in skipped.values())
+        # What the file that was read came to is kept; the other was never read.
+        assert skipped["id3"]["tokens"] >= h.each // 2 and "tokens" not in skipped["id4"]
+        row = h.row()
+        assert "failed" not in row["remote_files"] and "failed_files" not in row["remote_data"]
+        assert "files_failed" not in h.result
+        # No fingerprint: it would vouch for an index of the whole selection.
+        assert "sync_fingerprint" not in row["remote_data"]
+
+    def test_the_next_sync_neither_downloads_nor_reads_them(self, over_limit):
+        h = over_limit
+        h.reset()
+
+        for _ in range(2):
+            assert h.sync()["status"] == "unchanged"
+
+        assert h.loader.full_downloads == 0 and h.loader.single_downloads == []
+        assert h.parser.parsed == [] and h.store.embedded == []
+        assert set(_skipped(h)) == {"id3", "id4"}
+        assert h.row()["metadata"]["ingest_limit"]["state"] == "partial"
+
+    def test_a_raised_limit_readmits_them(self, over_limit, monkeypatch):
+        h = over_limit
+        h.reset()
+        _limit(monkeypatch, h.each * 10)
+
+        result = h.sync()
+
+        assert result["status"] == "complete" and result["incremental"] is True
+        assert result["files_added"] == 2 and "ingest_limit" not in result
+        assert h.loader.single_downloads == [["id3", "id4"]] and h.loader.full_downloads == 0
+        row = h.row()
+        assert len(row["remote_files"]["files"]) == 5 and "skipped" not in row["remote_files"]
+        assert "ingest_limit" not in row["metadata"]
+        assert len(_indexed_paths(h)) == 5
+
+    def test_a_limit_raised_a_little_takes_in_what_now_fits(self, over_limit, monkeypatch):
+        h = over_limit
+        h.reset()
+        _limit(monkeypatch, h.each * 4 + h.each // 2)
+
+        result = h.sync()
+
+        assert result["status"] == "partial" and result["files_added"] == 1
+        assert result["ingest_limit"]["indexed_files"] == 4 and result["ingest_limit"]["skipped_files"] == 1
+        assert len(h.row()["remote_files"]["files"]) == 4 and len(_skipped(h)) == 1
+
+    def test_a_new_version_of_a_skipped_file_is_read_again(self, over_limit):
+        h = over_limit
+        h.loader.files["id4"].update(version="v2")
+        h.reset()
+
+        result = h.sync()
+
+        # Read, and still too big: left out again, under its new version.
+        assert h.loader.single_downloads == [["id4"]] and h.parser.parsed == ["doc4.md"]
+        assert result["status"] == "partial" and result["files_added"] == 0
+        skipped = _skipped(h)
+        assert skipped["id4"]["version"] == "v2" and skipped["id4"]["tokens"] >= h.each // 2
+        assert skipped["id3"]["version"] == "v1"
+        assert h.sync()["status"] == "unchanged"
+
+    def test_removing_a_file_lets_a_skipped_one_in(self, over_limit):
+        h = over_limit
+        del h.loader.files["id0"]
+        h.reset()
+
+        result = h.sync()
+
+        assert result["files_removed"] == 1 and result["files_added"] >= 1
+        assert "id3" in h.row()["remote_files"]["files"]
+        assert os.path.join("Docs", "doc0.md") not in h.store.by_source()
+        assert int(h.row()["tokens"]) <= h.limit
+
+    def test_a_skipped_file_that_leaves_the_selection_is_forgotten(self, over_limit):
+        h = over_limit
+        del h.loader.files["id3"]
+        del h.loader.files["id4"]
+        h.reset()
+
+        assert h.sync()["status"] == "unchanged"
+
+        assert _skipped(h) == {} and "ingest_limit" not in h.row()["metadata"]
+        assert h.loader.single_downloads == []
+
+    def test_the_owners_limit_decides_not_the_setting(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        seen = []
+
+        def _limit_for(user_id):
+            seen.append(user_id)
+            return each * 2 + each // 2
+
+        monkeypatch.setattr(worker, "token_limit_for", _limit_for)
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["ingest_limit"]["indexed_files"] == 2
+        assert result["ingest_limit"]["limit"] == each * 2 + each // 2
+        assert set(seen) == {"dave"}
+
+    def test_not_one_file_fitting_fails_the_sync(self, harness, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        # Tiny listed sizes: the estimate lets the sync start, and the first file read is already too big.
+        _sized(harness, 4)
+        _limit(monkeypatch, each // 2)
+        before = _indexed_paths(harness)
+
+        with pytest.raises(IngestTooLarge) as caught:
+            harness.sync()
+
+        assert caught.value.reason == "nothing_fits" and caught.value.limit == each // 2
+        first = os.path.join("Docs", "doc0.md")
+        assert first in str(caught.value)
+        assert harness.events[-1][1]["reason"] == "nothing_fits" and harness.events[-1][1]["file"] == first
+        # The file in the way was read, the others never opened.
+        assert harness.parser.parsed == ["doc0.md"]
+        assert harness.store.embedded == [] and _indexed_paths(harness) == before
+
+    def test_everything_fitting_leaves_no_mark(self, harness):
+        result = harness.sync()
+        assert result["status"] == "complete" and "ingest_limit" not in result
+        row = harness.row()
+        assert "skipped" not in row["remote_files"] and "ingest_limit" not in row["metadata"]
+        assert row["remote_data"]["sync_fingerprint"]
+
+    def test_estimated_not_to_fit_the_files_are_fetched_as_they_are_read(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        limit = each * 3 + each // 2
+        _limit(monkeypatch, limit)
+        # Listed sizes that estimate just over the limit (and under the preflight margin).
+        _sized(harness, 4 * (limit * 6 // 5) // 5)
+        monkeypatch.setattr(worker, "_BUDGET_FETCH_BATCH", 1)
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["ingest_limit"]["indexed_files"] == 3
+        # Nothing is downloaded up front, and the file past the one that reached the limit never is.
+        assert harness.loader.full_downloads == 0
+        assert harness.loader.single_downloads == [["id0"], ["id1"], ["id2"], ["id3"]]
+        assert _skipped(harness)["id3"]["tokens"] and "tokens" not in _skipped(harness)["id4"]
+
+    def test_smaller_files_get_in_first_when_the_estimate_says_they_will_not_all_fit(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        limit = each * 3 + each // 2
+        _limit(monkeypatch, limit)
+        size = 4 * (limit * 6 // 5) // 5
+        for index, (file_id, entry) in enumerate(harness.loader.files.items()):
+            # Listed largest first.
+            entry["size"] = size + (5 - index)
+
+        harness.sync()
+
+        assert sorted(harness.row()["remote_files"]["files"]) == ["id2", "id3", "id4"]
+        assert set(_skipped(harness)) == {"id0", "id1"}
+
+
+@pytest.mark.unit
+class TestIncrementalSyncOverTheBudget:
+
+    def _grow(self, h, count: int) -> List[str]:
+        added = []
+        for index in range(count):
+            file_id = f"new{index}"
+            h.loader.files[file_id] = {
+                "path": os.path.join("Docs", f"new{index}.md"), "version": "v1",
+                "text": f"# Doc {index}\n\nbody {index} " * 20,
+            }
+            added.append(file_id)
+        return added
+
+    def test_changes_are_applied_up_to_the_limit(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _limit(monkeypatch, each * 6 + each // 2)
+        self._grow(harness, 3)
+
+        result = harness.sync()
+
+        assert result["incremental"] is True and result["status"] == "partial"
+        assert result["files_added"] == 1 and result["files_failed"] == 0
+        assert result["ingest_limit"] == {
+            "state": "partial", "indexed_files": 6, "total_files": 8, "skipped_files": 2,
+            "indexed_tokens": each * 6, "limit": each * 6 + each // 2,
+        }
+        assert len(harness.row()["remote_files"]["files"]) == 6 and len(_skipped(harness)) == 2
+        assert harness.row()["metadata"]["ingest_limit"]["skipped_files"] == 2
+        assert "sync_fingerprint" not in harness.row()["remote_data"]
+
+    def test_downloads_stop_with_the_budget(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _limit(monkeypatch, each * 6 + each // 2)
+        self._grow(harness, 4)
+        monkeypatch.setattr(worker, "_BUDGET_FETCH_BATCH", 1)
+
+        harness.sync()
+
+        # One fits, the next is read and turned away, and the last two are never fetched.
+        assert len(harness.loader.single_downloads) == 2
+        assert len(harness.parser.parsed) == 2
+        unread = [record for record in _skipped(harness).values() if "tokens" not in record]
+        assert len(_skipped(harness)) == 3 and len(unread) == 2
+
+    def test_removals_apply_even_when_nothing_new_fits(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        # Lowered below what the index already holds.
+        _limit(monkeypatch, each * 4 + each // 5)
+        self._grow(harness, 1)
+        del harness.loader.files["id0"]
+
+        result = harness.sync()
+
+        assert result["files_removed"] == 1 and result["files_added"] == 0 and result["status"] == "partial"
+        assert os.path.join("Docs", "doc0.md") not in harness.store.by_source()
+        assert set(_skipped(harness)) == {"new0"}
+
+    def test_an_index_already_over_a_lowered_limit_is_kept_and_takes_nothing_in(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        before = _indexed_paths(harness)
+        _limit(monkeypatch, each * 2)
+        self._grow(harness, 1)
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["files_added"] == 0
+        # No room at all: the new file was not even downloaded.
+        assert harness.loader.single_downloads == [] and harness.parser.parsed == []
+        assert _indexed_paths(harness) == before and int(harness.row()["tokens"]) == each * 5
+
+    def test_a_changed_file_that_no_longer_fits_keeps_its_old_version(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        _limit(monkeypatch, each * 5 + each // 2)
+        old_path = os.path.join("Docs", "doc2.md")
+        before = harness.store.by_source()[old_path]
+        harness.loader.files["id2"].update(version="v2", text="# Doc 2\n\nmuch longer now " * 400)
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["files_changed"] == 0
+        assert harness.store.by_source()[old_path] == before
+        assert harness.row()["remote_files"]["files"]["id2"]["version"] == "v1"
+        assert _skipped(harness)["id2"]["version"] == "v2"
+        harness.reset()
+        assert harness.sync()["status"] == "unchanged" and harness.loader.single_downloads == []
+
+    def test_a_changed_file_is_counted_by_what_it_adds(self, harness, monkeypatch):
+        each = _file_tokens(harness)
+        # No room for a sixth file, but replacing one with a like-sized version adds nothing.
+        _limit(monkeypatch, each * 5 + each // 4)
+        harness.loader.files["id2"].update(version="v2", text="# Doc 9\n\nbody 9 " * 20)
+
+        result = harness.sync()
+
+        assert result["status"] == "complete" and result["files_changed"] == 1
+        assert harness.row()["remote_files"]["files"]["id2"]["version"] == "v2"
+
+
+@pytest.mark.unit
+class TestListingSkipsOnTheSource:
+
+    def test_what_the_filter_skipped_is_kept_on_the_source_and_cleared_when_nothing_is(self, harness):
+        harness.loader.skipped = {"excluded_dir": 2, "excluded_type": 40}
+
+        harness.sync()
+
+        stored = harness.row()["metadata"]["listing_skipped"]
+        assert {k: v for k, v in stored.items() if k != "at"} == {"excluded_dir": 2, "excluded_type": 40}
+        assert stored["at"]
+        harness.loader.skipped = {}
+        harness.sync()
+        assert "listing_skipped" not in harness.row()["metadata"]
+
+    def test_a_new_source_gets_them_once_it_exists(self, harness, task_self, monkeypatch):
+        import uuid
+
+        harness.loader.skipped = {"file_too_big": 1}
+        new_id = str(uuid.uuid4())
+
+        def _create(full_path, file_data):
+            SourcesRepository(harness.pg).create(
+                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
+            )
+            return {"status": "ok"}
+
+        monkeypatch.setattr(worker, "upload_index", _create)
+
+        worker.ingest_connector(
+            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+            operation_mode="upload", source_id=new_id,
+        )
+
+        metadata = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]
+        assert metadata["listing_skipped"]["file_too_big"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1816,6 +2204,56 @@ class TestStagedFullRebuild:
         assert "old chunk" not in live and len(live) >= 5
         assert staged.table.texts(staged.staging) == []
         assert {row["metadata"]["source_id"] for row in staged.table.rows.values()} == {staged.source_id}
+
+    def test_a_rebuild_cut_at_the_token_limit_is_swapped_in_whole(self, staged, monkeypatch):
+        each = _file_tokens(staged)
+        staged.seen["index_ids"].clear()
+        _rebuild_next(staged)
+        _sized(staged, 4)
+        _limit(monkeypatch, each * 3 + each // 2)
+        before = staged.table.texts(staged.source_id)
+
+        result = staged.sync()
+
+        assert result["status"] == "partial" and result["ingest_limit"]["indexed_files"] == 3
+        # Built beside the live index, which answered whole until the swap.
+        assert staged.seen["index_ids"] == [staged.staging]
+        assert staged.seen["live_during_embed"] == before and staged.seen["live_at_upload"] == before
+        live = staged.table.texts(staged.source_id)
+        assert live and "old chunk" not in live and len(live) < len(before)
+        assert not any("Doc 3" in text or "Doc 4" in text for text in live)
+        assert staged.table.texts(staged.staging) == []
+        assert set(_skipped(staged)) == {"id3", "id4"}
+
+    def test_a_rebuild_that_fits_nothing_leaves_the_live_index(self, staged, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        each = _file_tokens(staged)
+        staged.seen["index_ids"].clear()
+        _rebuild_next(staged)
+        _sized(staged, 4)
+        _limit(monkeypatch, each // 2)
+        before = staged.table.texts(staged.source_id)
+        manifest = staged.row()["remote_files"]
+
+        with pytest.raises(IngestTooLarge):
+            staged.sync()
+
+        assert staged.seen["index_ids"] == []
+        assert staged.table.texts(staged.source_id) == before
+        assert staged.row()["remote_files"] == manifest and "ingest_limit" not in staged.row()["metadata"]
+
+    def test_a_refused_upload_leaves_no_limit_mark(self, staged, monkeypatch):
+        each = _file_tokens(staged)
+        _rebuild_next(staged)
+        _sized(staged, 4)
+        _limit(monkeypatch, each * 3 + each // 2)
+        staged.seen["refuse"] = "gone"
+
+        assert staged.sync()["status"] == "skipped"
+
+        assert "ingest_limit" not in staged.row()["metadata"]
+        assert "skipped" not in (staged.row()["remote_files"] or {})
 
     def test_a_settings_change_rebuilds_without_emptying_the_index(self, staged):
         staged.sync()

@@ -29,7 +29,7 @@ import hashlib
 import json
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
@@ -43,6 +43,10 @@ MAX_FAILED_FILES = 1000
 
 TRANSIENT = "transient"
 PERMANENT = "permanent"
+
+#: Why a listed file was left out on purpose (a :class:`SkippedFile`): reading
+#: it would take the source over its token limit.
+OVER_LIMIT = "over_limit"
 
 
 def _config_object(config: Any) -> Any:
@@ -299,6 +303,93 @@ def record_failures(
 
 
 # ---------------------------------------------------------------------------
+# Skipped files
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SkippedFile:
+    """A listed file a sync left out, or read only in part, on purpose rather than for a failure.
+
+    A skip is a decision about one version of a file under the conditions of
+    the time (the source's token limit, say). Unlike a failed file it is
+    never retried on a schedule: a sync leaves the file alone until the
+    conditions its ``reason`` names change, or the file does.
+
+    Attributes:
+        id: The connector's file id.
+        path: Its path in the source.
+        version: The version that was skipped.
+        reason: Why (``over_limit``...).
+        limit: For ``over_limit``, the token limit it did not fit under.
+        tokens: The tokens its text came to, when it was read before being
+            left out; ``None`` when it never was (not even downloaded).
+        room: For ``over_limit``, the tokens that were free under the limit
+            when it was last left out. A file that was never read has no
+            size to compare with the room, so it waits for more room than this.
+    """
+
+    id: str
+    path: str
+    version: Optional[str]
+    reason: str
+    limit: Optional[int] = None
+    tokens: Optional[int] = None
+    room: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"id": self.id, "path": self.path, "version": self.version, "reason": self.reason}
+        for key in ("limit", "tokens", "room"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        return out
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> Optional["SkippedFile"]:
+        if not isinstance(raw, dict) or not raw.get("id") or not raw.get("reason"):
+            return None
+        version = raw.get("version")
+
+        def number(key: str) -> Optional[int]:
+            value = raw.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            return int(value)
+
+        return cls(
+            id=str(raw["id"]),
+            path=str(raw.get("path") or ""),
+            version=str(version) if version is not None else None,
+            reason=str(raw["reason"]),
+            limit=number("limit"),
+            tokens=number("tokens"),
+            room=number("room"),
+        )
+
+
+def load_skipped_files(raw: Any) -> Dict[str, SkippedFile]:
+    """A manifest's ``skipped`` list as ``{id: SkippedFile}``; anything unreadable is dropped."""
+    out: Dict[str, SkippedFile] = {}
+    if isinstance(raw, list):
+        for item in raw:
+            skipped = SkippedFile.from_dict(item)
+            if skipped is not None:
+                out[skipped.id] = skipped
+    return out
+
+
+def stored_skipped_files(manifest: Any) -> Dict[str, SkippedFile]:
+    """The skipped files a source's manifest records (``sources.remote_files``); ``{}`` when it has none."""
+    manifest = _manifest_object(manifest)
+    return load_skipped_files(manifest.get("skipped")) if manifest is not None else {}
+
+
+def skipped_for(skipped: Dict[str, SkippedFile], reason: str) -> Dict[str, SkippedFile]:
+    """The skipped files recorded for one reason."""
+    return {file_id: record for file_id, record in skipped.items() if record.reason == reason}
+
+
+# ---------------------------------------------------------------------------
 # Connector manifests and plans
 # ---------------------------------------------------------------------------
 
@@ -353,7 +444,11 @@ def load_manifest(raw: Any, kind: str, key: Any) -> Optional[Dict[str, Dict[str,
 
 
 def build_manifest(
-    kind: str, key: str, files: Dict[str, Dict[str, Any]], failed: Optional[Dict[str, "FailedFile"]] = None,
+    kind: str,
+    key: str,
+    files: Dict[str, Dict[str, Any]],
+    failed: Optional[Dict[str, "FailedFile"]] = None,
+    skipped: Optional[Dict[str, "SkippedFile"]] = None,
 ) -> Dict[str, Any]:
     """A manifest to store in ``sources.remote_files``.
 
@@ -363,10 +458,14 @@ def build_manifest(
         files: The indexed files' records.
         failed: Every failed file, uncapped: what decides retries. ``remote_data``
             keeps only the first ``MAX_FAILED_FILES`` of them, for display.
+        skipped: Every file left out on purpose (:class:`SkippedFile`), which
+            a sync leaves alone until its reason no longer holds.
     """
     manifest = {"format": MANIFEST_FORMAT, "kind": kind, "settings": key, "files": files}
     if failed:
         manifest["failed"] = [f.to_dict() for f in sorted(failed.values(), key=lambda f: (f.path, f.id))]
+    if skipped:
+        manifest["skipped"] = [f.to_dict() for f in sorted(skipped.values(), key=lambda f: (f.path, f.id))]
     return manifest
 
 
@@ -443,6 +542,9 @@ class ConnectorPlan:
         unchanged: How many files need nothing.
         retrying: Ids in ``added`` that failed before.
         deferred: Listed files left for a later sync (a path an unseen indexed file holds).
+        skipped: The skipped files that stay skipped (their reason still
+            holds), by id, each at its listed path. A skipped file that is
+            due again is in ``added`` or ``changed`` instead.
     """
 
     added: List[FileEntry] = field(default_factory=list)
@@ -453,6 +555,7 @@ class ConnectorPlan:
     retrying: Set[str] = field(default_factory=set)
     #: Listed files left for a later sync: their path belongs to an indexed file the listing couldn't see.
     deferred: int = 0
+    skipped: Dict[str, "SkippedFile"] = field(default_factory=dict)
 
     @property
     def empty(self) -> bool:
@@ -463,6 +566,65 @@ class ConnectorPlan:
         return [*self.added, *(entry for _, entry in self.changed)]
 
 
+def _over_limit_due(
+    manifest: Dict[str, Dict[str, Any]],
+    listing: SelectionListing,
+    skipped: Dict[str, "SkippedFile"],
+    token_limit: int,
+) -> Set[str]:
+    """The files skipped as over the token limit that a sync should now read again.
+
+    One is due when its version moved on, when the limit is off or higher
+    than the one it was skipped under, or when the index has room for it:
+    the limit less what the files that stay indexed hold (so removing files
+    lets skipped ones in). A file that was read before it was left out is
+    compared by the tokens it came to (less its indexed version's, for a
+    changed file). One that was never read has only a listed size, which says
+    too little to read it on: it is due once there is more room than when it
+    was last left out, and never again for the same room. Room is given out
+    in listing order.
+
+    Args:
+        manifest: ``{id: record}`` of the indexed files.
+        listing: The selection now.
+        skipped: The skipped files recorded so far.
+        token_limit: The source's token limit now; ``0`` is none.
+
+    Returns:
+        The ids to read again.
+    """
+    over_limit = skipped_for(skipped, OVER_LIMIT)
+    if not over_limit:
+        return set()
+    from docsgpt.parser.ingest_limits import estimate_file_tokens
+
+    listed = listing.by_id()
+    staying = sum(
+        int(record.get("tokens") or 0)
+        for file_id, record in manifest.items()
+        if file_id in listed or not listing.complete
+    )
+    room = token_limit - staying
+    due: Set[str] = set()
+    for entry in listing.entries:
+        skip = over_limit.get(entry.id)
+        if skip is None:
+            continue
+        if entry.version is None or skip.version != entry.version:
+            due.add(entry.id)
+        elif token_limit <= 0 or (skip.limit is not None and token_limit > skip.limit):
+            due.add(entry.id)
+        elif skip.tokens is not None:
+            need = skip.tokens - int((manifest.get(entry.id) or {}).get("tokens") or 0)
+            if need <= room:
+                due.add(entry.id)
+                room -= max(0, need)
+        elif room > 0 and (skip.room is None or room > skip.room):
+            due.add(entry.id)
+            room -= estimate_file_tokens(entry.size, entry.mime_type, entry.path)
+    return due
+
+
 def plan_connector_sync(
     manifest: Dict[str, Dict[str, Any]],
     listing: SelectionListing,
@@ -470,6 +632,8 @@ def plan_connector_sync(
     *,
     parse_key: Optional[str] = None,
     retry_failed: bool = False,
+    skipped: Optional[Dict[str, "SkippedFile"]] = None,
+    token_limit: int = 0,
 ) -> ConnectorPlan:
     """Diff the manifest of the indexed files against the selection as listed now.
 
@@ -492,6 +656,12 @@ def plan_connector_sync(
         parse_key: The parse settings now (``parse_cache.settings_key``).
         retry_failed: Try every failed file again, whatever its kind and attempts
             (someone asked for a sync).
+        skipped: The files left out on purpose so far (:class:`SkippedFile`).
+            One whose reason still holds is neither downloaded nor read: it
+            stays as the index has it (absent, or at its last indexed version)
+            and is carried in ``plan.skipped``. One that is due again
+            (:func:`_over_limit_due`) is planned like any other file.
+        token_limit: The source's token limit now, for the files skipped as over it.
 
     Returns:
         The plan.
@@ -499,6 +669,11 @@ def plan_connector_sync(
     plan = ConnectorPlan()
     removable = listing.complete
     listed = listing.by_id()
+    skipped = skipped or {}
+    due_again = _over_limit_due(manifest, listing, skipped, int(token_limit or 0))
+    if not removable:
+        # A file the listing couldn't see may still be there: its skip is kept.
+        plan.skipped.update({file_id: skip for file_id, skip in skipped.items() if file_id not in listed})
     # An incomplete listing leaves some indexed files unseen: their paths stay
     # theirs, and a listed file wanting one waits for a listing that settles it.
     reserved = (
@@ -537,6 +712,19 @@ def plan_connector_sync(
             failure is not None and entry.version is not None and failure.version == entry.version and not due
             and entry.id not in contested and (record is None or record.get("version") is not None)
         )
+        skip = skipped.get(entry.id)
+        if (
+            skip is not None and entry.id not in due_again and entry.id not in contested
+            and (record is None or record.get("version") is not None)
+        ):
+            # Left out on purpose, and the reason still holds: not downloaded,
+            # not read. The index keeps what it has of the file.
+            plan.skipped[entry.id] = replace(skip, path=entry.path)
+            if record is not None and record.get("path") != entry.path:
+                plan.moved.append((record, entry))
+            else:
+                plan.unchanged += 1
+            continue
         if record is None:
             if stuck:
                 plan.unchanged += 1

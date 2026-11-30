@@ -473,3 +473,178 @@ class TestAmbiguousCommit:
         with pytest.raises(RuntimeError, match="not retrying"):
             incremental.add_chunks(store, [("one", {"source": "a"})])
         assert calls["n"] == 1 and len(store.chunks) == 1
+
+
+def _sized(fid, path, version="v1", size=None):
+    return FileEntry(id=fid, path=path, version=version, size=size, mime_type="text/plain")
+
+
+def _over(fid, path, version="v1", limit=100, tokens=None, room=10):
+    return incremental.SkippedFile(
+        id=fid, path=path, version=version, reason=incremental.OVER_LIMIT, limit=limit, tokens=tokens, room=room,
+    )
+
+
+@pytest.mark.unit
+class TestSkippedFiles:
+    def test_a_record_round_trips_through_the_manifest(self):
+        skipped = {"b": _over("b", "b.pdf", limit=100, tokens=140), "a": _over("a", "a.pdf", limit=100)}
+        manifest = incremental.build_manifest("connector", "k", {}, skipped=skipped)
+        assert manifest["skipped"] == [
+            {"id": "a", "path": "a.pdf", "version": "v1", "reason": "over_limit", "limit": 100, "room": 10},
+            {
+                "id": "b", "path": "b.pdf", "version": "v1", "reason": "over_limit", "limit": 100, "tokens": 140,
+                "room": 10,
+            },
+        ]
+        assert incremental.stored_skipped_files(manifest) == skipped
+        assert incremental.stored_skipped_files(json.dumps(manifest)) == skipped
+
+    def test_a_manifest_without_skips_has_no_such_key(self):
+        assert "skipped" not in incremental.build_manifest("connector", "k", {}, skipped={})
+        assert incremental.stored_skipped_files({"files": {}}) == {}
+        assert incremental.stored_skipped_files(None) == {}
+
+    def test_unreadable_records_are_dropped(self):
+        raw = [{"id": "a", "reason": "over_limit", "limit": True, "tokens": "many", "room": []}, {"id": "b"}, "x", None]
+        (only,) = incremental.load_skipped_files(raw).values()
+        assert (only.id, only.limit, only.tokens, only.room, only.version) == ("a", None, None, None, None)
+
+    def test_records_of_one_reason(self):
+        other = incremental.SkippedFile(id="o", path="o.pdf", version="v1", reason="ocr_budget")
+        skipped = {"a": _over("a", "a.pdf"), "o": other}
+        assert incremental.skipped_for(skipped, incremental.OVER_LIMIT) == {"a": skipped["a"]}
+
+
+@pytest.mark.unit
+class TestPlanWithSkippedFiles:
+    """A file left out as over the token limit is not planned again until something changes."""
+
+    MANIFEST = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=30)}
+
+    def _plan(self, entries, skipped, limit=100, manifest=None, complete=True, failed=None):
+        listing = SelectionListing(entries=entries, complete=complete)
+        return incremental.plan_connector_sync(
+            self.MANIFEST if manifest is None else manifest, listing, failed or {},
+            skipped=skipped, token_limit=limit,
+        )
+
+    def _entries(self, *extra):
+        return [_sized("a", "a.txt"), _sized("b", "b.txt"), *extra]
+
+    def test_a_skipped_file_is_neither_added_nor_downloaded(self):
+        plan = self._plan(self._entries(_sized("big", "big.pdf", size=4000)), {"big": _over("big", "big.pdf")})
+        assert plan.empty and plan.to_download() == []
+        assert plan.unchanged == 3
+        assert plan.skipped == {"big": _over("big", "big.pdf")}
+
+    def test_a_new_version_is_read_again(self):
+        plan = self._plan(
+            self._entries(_sized("big", "big.pdf", version="v2", size=4000)), {"big": _over("big", "big.pdf")},
+        )
+        assert [e.id for e in plan.added] == ["big"] and plan.skipped == {}
+
+    def test_a_file_without_a_version_is_read_again(self):
+        plan = self._plan(
+            self._entries(_sized("big", "big.pdf", version=None, size=4000)), {"big": _over("big", "big.pdf")},
+        )
+        assert [e.id for e in plan.added] == ["big"]
+
+    @pytest.mark.parametrize("limit", [101, 0])
+    def test_a_raised_or_lifted_limit_readmits_every_skipped_file(self, limit):
+        skipped = {"big": _over("big", "big.pdf", limit=100), "huge": _over("huge", "huge.pdf", limit=100)}
+        plan = self._plan(
+            self._entries(_sized("big", "big.pdf", size=4000), _sized("huge", "huge.pdf", size=9000)),
+            skipped, limit=limit,
+        )
+        assert sorted(e.id for e in plan.added) == ["big", "huge"] and plan.skipped == {}
+
+    def test_a_lowered_limit_readmits_nothing(self):
+        plan = self._plan(
+            self._entries(_sized("big", "big.pdf", size=4000)), {"big": _over("big", "big.pdf", limit=100)}, limit=95,
+        )
+        assert plan.empty and "big" in plan.skipped
+
+    def test_removing_files_makes_room_for_a_skipped_one(self):
+        # ``a`` (60 tokens) left the selection: 70 of the 100 are free, and the skipped file took 65.
+        plan = self._plan(
+            [_sized("b", "b.txt"), _sized("big", "big.pdf", size=4000)],
+            {"big": _over("big", "big.pdf", tokens=65)},
+        )
+        assert [fid for fid, _ in plan.removed] == ["a"]
+        assert [e.id for e in plan.added] == ["big"]
+
+    def test_room_is_given_out_in_listing_order_until_it_runs_out(self):
+        skipped = {fid: _over(fid, f"{fid}.pdf", tokens=40) for fid in ("s1", "s2")}
+        plan = self._plan(
+            [_sized("b", "b.txt"), _sized("s1", "s1.pdf"), _sized("s2", "s2.pdf")], skipped,
+        )
+        # 70 free: the first 40-token file fits, the second does not.
+        assert [e.id for e in plan.added] == ["s1"] and set(plan.skipped) == {"s2"}
+
+    def test_a_file_never_read_is_not_read_on_its_listed_size(self):
+        # 10 tokens are free, as when it was left out. Its 20 listed bytes
+        # estimate to 5 tokens, but an estimate is not grounds to download it
+        # on every sync.
+        entries = self._entries(_sized("small", "small.txt", size=20))
+        plan = self._plan(entries, {"small": _over("small", "small.txt", room=10)})
+        assert plan.empty and set(plan.skipped) == {"small"}
+
+    def test_a_file_never_read_is_due_once_there_is_more_room(self):
+        # ``b`` (30 tokens) left the selection: 40 tokens are free where 10 were.
+        skipped = {"s1": _over("s1", "s1.txt", room=10), "s2": _over("s2", "s2.txt", room=10)}
+        plan = self._plan(
+            [_sized("a", "a.txt"), _sized("s1", "s1.txt", size=20), _sized("s2", "s2.txt", size=20)], skipped,
+        )
+        assert [e.id for e in plan.added] == ["s1", "s2"] and plan.skipped == {}
+
+    def test_a_file_never_read_with_no_room_recorded_is_tried_once(self):
+        plan = self._plan(
+            self._entries(_sized("small", "small.txt", size=20)), {"small": _over("small", "small.txt", room=None)},
+        )
+        assert [e.id for e in plan.added] == ["small"]
+
+    def test_no_room_at_all_reads_nothing(self):
+        manifest = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=40)}
+        plan = self._plan(
+            self._entries(_sized("small", "small.txt", size=20)), {"small": _over("small", "small.txt")},
+            manifest=manifest,
+        )
+        assert plan.empty
+
+    def test_a_changed_file_is_due_by_what_its_new_version_adds(self):
+        # 10 tokens free; the new version came to 65 where the indexed one holds 60.
+        entries = self._entries()
+        entries[0] = _sized("a", "a.txt", version="v2")
+        plan = self._plan(entries, {"a": _over("a", "a.txt", version="v2", tokens=65)})
+        assert [e.id for _, e in plan.changed] == ["a"]
+
+    def test_a_changed_file_whose_new_version_did_not_fit_keeps_its_old_one(self):
+        manifest = {**self.MANIFEST, "c": _record("c.txt", version="v1", tokens=10)}
+        entries = self._entries(_sized("c", "c.txt", version="v2", size=4000))
+        plan = self._plan(entries, {"c": _over("c", "c.txt", version="v2", tokens=500)}, manifest=manifest)
+        assert plan.empty and plan.unchanged == 3 and "c" in plan.skipped
+
+    def test_a_skipped_file_that_moved_keeps_its_skip_at_the_new_path(self):
+        plan = self._plan(
+            self._entries(_sized("big", "Archive/big.pdf", size=4000)), {"big": _over("big", "big.pdf")},
+        )
+        assert plan.empty and plan.skipped["big"].path == os.path.join("Archive", "big.pdf")
+
+    def test_a_skipped_file_no_longer_listed_is_forgotten(self):
+        plan = self._plan(self._entries(), {"big": _over("big", "big.pdf")})
+        assert plan.empty and plan.skipped == {}
+
+    def test_an_incomplete_listing_keeps_the_skips_it_could_not_see(self):
+        plan = self._plan(self._entries(), {"big": _over("big", "big.pdf")}, complete=False)
+        assert plan.skipped == {"big": _over("big", "big.pdf")}
+
+    def test_a_skip_for_another_reason_is_held_until_its_file_changes(self):
+        other = incremental.SkippedFile(id="o", path="o.pdf", version="v1", reason="ocr_budget")
+        held = self._plan(self._entries(_sized("o", "o.pdf")), {"o": other}, limit=0)
+        assert held.empty and held.skipped == {"o": other}
+
+    def test_without_skips_the_plan_is_as_before(self):
+        entries = self._entries(_sized("new", "new.txt"))
+        listing = SelectionListing(entries=entries)
+        assert incremental.plan_connector_sync(self.MANIFEST, listing, {}) == self._plan(entries, {})

@@ -2589,6 +2589,7 @@
         "expandDetails": "展開上傳詳情",
         "failed": "上傳失敗",
         "ingestionFailed": "匯入失敗。",
+        "nothingFits": "這些檔案均無法索引：僅「{{file}}」一個檔案的文字就超過 {{limit}} 個令牌的上限。請拆分該檔案或將其排除。",
         "parsing": "正在解析檔案...",
         "partialDownload_one": "有 {{count}} 個項目無法讀取，已略過。請同步此來源以重試。",
         "partialDownload_other": "有 {{count}} 個項目無法讀取，已略過。請同步此來源以重試。",
