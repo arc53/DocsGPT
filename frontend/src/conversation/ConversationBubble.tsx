@@ -214,6 +214,8 @@ const ConversationBubble = forwardRef<
   const selectedDocs = useSelector(selectSelectedDocs);
   const ttsAvailable = useSelector(selectTtsAvailable);
   const [isEditClicked, setIsEditClicked] = useState(false);
+  // A question that gets locked (an answer started) closes its open editor.
+  if (isEditClicked && !canEdit) setIsEditClicked(false);
   const [editInputBox, setEditInputBox] = useState<string>('');
   const messageRef = useRef<HTMLDivElement>(null);
   const [shouldShowToggle, setShouldShowToggle] = useState(false);
@@ -271,7 +273,11 @@ const ConversationBubble = forwardRef<
   }, [message]);
 
   const handleEditClick = () => {
-    if (!editInputBox.trim() || editInputBox.trim() === (message ?? '').trim())
+    if (
+      !canEdit ||
+      !editInputBox.trim() ||
+      editInputBox.trim() === (message ?? '').trim()
+    )
       return;
     setIsEditClicked(false);
     handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);

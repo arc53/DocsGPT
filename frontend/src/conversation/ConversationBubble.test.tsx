@@ -545,6 +545,36 @@ describe('ConversationBubble', () => {
     expect(update.disabled).toBe(true);
   });
 
+  it('closes an open editor once the question may no longer be edited', async () => {
+    const submit = vi.fn();
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    const edit = container.querySelector(
+      `button[aria-label="${tr('conversation.edit.label')}"]`,
+    ) as HTMLButtonElement;
+    await act(async () => edit.click());
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+
+    // An answer starts: the question is locked while the editor is open.
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        canEdit={false}
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(buttonByText(en.conversation.edit.update)).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('renders the question on the secondary tint with a foreground chevron', async () => {
     const scrollHeight = vi
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
