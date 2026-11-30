@@ -320,8 +320,11 @@ function RequestPanelContent({
       ? fields.filter((field) => field.key in (request.field_values ?? {}))
       : [];
 
+  // A comment too long is said under the comment.
   const refusalText =
-    refusal && !(SAID_BY_STATE.has(refusal.code) && request.status !== 'open')
+    refusal &&
+    !(SAID_BY_STATE.has(refusal.code) && request.status !== 'open') &&
+    refusal.code !== 'comment_too_long'
       ? t(`personRequests.errors.${refusal.code}`)
       : null;
 

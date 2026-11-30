@@ -590,6 +590,19 @@ describe('RequestPanel', () => {
     expect(text()).toContain('Approve refund over €500');
   });
 
+  it('says a comment that is too long once, under the comment', async () => {
+    service.get.mockResolvedValue(OPEN);
+    service.answer.mockRejectedValue(
+      new PersonRequestError(400, 'long', 'comment_too_long', {
+        request: OPEN,
+      }),
+    );
+    await render();
+    await act(async () => button('Approve').click());
+    expect(text().split('The comment is too long.')).toHaveLength(2);
+    expect(panel().querySelector('[data-variant="destructive"]')).toBeNull();
+  });
+
   it('maps a refusal to a readable line', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockRejectedValue(
