@@ -102,31 +102,47 @@ export function normalizeUnattendedApprovals(
 }
 
 /**
- * The agent config a save sends: in Personal the setting asks the agent's
- * owner, the only choice the backend takes there (`scope_errors`). A setting
+ * The agent config a save sends. In Personal the setting asks the agent's
+ * owner, the only choice the backend takes there (`scope_errors`): a setting
  * left asking roles or people (an agent imported or moved from a team) would
- * otherwise refuse every save, with its choice hidden in Personal. The node's
- * twin is `askPersonConfigToSave`.
+ * otherwise refuse every save, with its choice hidden in Personal. And unless
+ * the setting asks named people (asking, Specific people, an agent type it
+ * applies to, a team), the people the form still holds are dropped: hidden,
+ * they would still be checked, and more than {@link MAX_UNATTENDED_PEOPLE}
+ * refuses the save. The node's twin is `askPersonConfigToSave`.
  *
  * Args:
  *   config: The agent config as the form holds it.
- *   personal: The agent lives in Personal.
+ *   agentType: The agent's type.
+ *   workspace: Where the agent lives.
  *
  * Returns:
- *   The config, its `unattended_approvals.ask.mode` `starter` in Personal.
+ *   The config, its `unattended_approvals.ask.mode` `starter` in Personal and
+ *   its `ask.people` empty unless they are asked; the same object when
+ *   nothing changes.
  */
 export function unattendedApprovalsConfigToSave<
   T extends { unattended_approvals?: UnattendedApprovals | null },
->(config: T, personal: boolean): T {
+>(
+  config: T,
+  agentType: string | null | undefined,
+  workspace: AskPersonWorkspace,
+): T {
   const setting = config.unattended_approvals;
-  if (!personal || !setting?.ask || setting.ask.mode === 'starter') {
-    return config;
-  }
+  if (!setting?.ask) return config;
+  const asksPeople =
+    !workspace.personal &&
+    offersUnattendedApprovals(agentType) &&
+    setting.mode === 'ask' &&
+    setting.ask.mode === 'people';
+  const mode = workspace.personal ? 'starter' : setting.ask.mode;
+  const forget = !asksPeople && (setting.ask.people?.length ?? 0) > 0;
+  if (mode === setting.ask.mode && !forget) return config;
   return {
     ...config,
     unattended_approvals: {
       ...setting,
-      ask: { ...setting.ask, mode: 'starter' },
+      ask: { ...setting.ask, mode, ...(forget ? { people: [] } : {}) },
     },
   };
 }

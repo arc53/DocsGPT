@@ -1877,7 +1877,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       JSON.stringify(
         unattendedApprovalsConfigToSave(
           configToSave(agent.config),
-          approvalsWorkspace.personal,
+          agent.agent_type,
+          approvalsWorkspace,
         ),
       ),
     );
