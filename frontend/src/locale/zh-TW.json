@@ -4450,6 +4450,8 @@
       "noData": "還沒有知識",
       "noKnowledgeFound": "找不到知識",
       "noResults": "未找到結果",
+      "ocrUsage_one": "自 {{date}} 起的 OCR：{{pages}} 頁 · {{cost}}",
+      "ocrUsage_other": "自 {{date}} 起的 OCR：{{pages}} 頁 · {{cost}}",
       "pageRange_one": "第 {{from}}–{{to}} 個，共 {{formatted}} 個來源",
       "pageRange_other": "第 {{from}}–{{to}} 個，共 {{formatted}} 個來源",
       "paused": "同步已暫停。重新連線 {{name}} 以繼續。",

@@ -1,3 +1,4 @@
+import type { SourceOcr } from '../settings/ocrUsage';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
 
@@ -109,6 +110,9 @@ export type Doc = {
   // Files a connector source's last sync couldn't read (download or parse);
   // left out of its index until a sync reads them (sources API).
   filesFailed?: number;
+  // What the source's remote OCR was billed: its last ingest or sync, and
+  // the current quota period (sources API); null when none was.
+  ocr?: SourceOcr | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;

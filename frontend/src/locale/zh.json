@@ -4448,6 +4448,8 @@
       "noData": "还没有知识",
       "noKnowledgeFound": "未找到知识",
       "noResults": "未找到结果",
+      "ocrUsage_one": "自 {{date}} 起的 OCR：{{pages}} 页 · {{cost}}",
+      "ocrUsage_other": "自 {{date}} 起的 OCR：{{pages}} 页 · {{cost}}",
       "pageRange_one": "第 {{from}}–{{to}} 个，共 {{formatted}} 个来源",
       "pageRange_other": "第 {{from}}–{{to}} 个，共 {{formatted}} 个来源",
       "paused": "同步已暂停。重新连接 {{name}} 以继续。",

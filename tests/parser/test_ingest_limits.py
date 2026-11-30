@@ -5,16 +5,15 @@ import pytest
 from docsgpt.core.settings import settings
 from docsgpt.parser import ingest_limits
 from docsgpt.parser.connectors.base import FileEntry
-from docsgpt.parser.ingest_limits import (
-    TOO_BIG_ESTIMATED,
-    IngestTooLarge,
-    ListingEstimate,
-    check_listing,
-    estimate_listing,
-    failure_fields,
-    refusal_body,
-    token_limit_for,
-)
+
+TOO_BIG_ESTIMATED = ingest_limits.TOO_BIG_ESTIMATED
+IngestTooLarge = ingest_limits.IngestTooLarge
+ListingEstimate = ingest_limits.ListingEstimate
+check_listing = ingest_limits.check_listing
+estimate_listing = ingest_limits.estimate_listing
+failure_fields = ingest_limits.failure_fields
+refusal_body = ingest_limits.refusal_body
+token_limit_for = ingest_limits.token_limit_for
 
 MB = 1024 * 1024
 

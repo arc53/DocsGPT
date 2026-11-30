@@ -18,6 +18,7 @@ import pytest
 from docsgpt import worker
 from docsgpt.parser import incremental
 from docsgpt.parser.connectors.base import BaseConnectorLoader, FileEntry, SelectionListing
+from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, TransientParseError
 from docsgpt.parser.schema.base import Document
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -187,6 +188,8 @@ class FlakyParser(BaseParser):
         self.broken: Dict[str, str] = {}
         self.partial: set = set()
         self.parsed: List[str] = []
+        #: Files that are scans: reading one bills this many pages of remote OCR.
+        self.ocr_pages: Dict[str, int] = {}
 
     def get_file_metadata(self, file):
         return {"ocr_pages_failed": 1} if Path(file).name in self.partial else {}
@@ -197,6 +200,8 @@ class FlakyParser(BaseParser):
     def parse_file(self, file, errors="ignore"):
         name = Path(file).name
         self.parsed.append(name)
+        if name in self.ocr_pages:
+            ocr_usage.record_ocr_request("per-page", pages=self.ocr_pages[name])
         if name in self.broken:
             error = TransientParseError if self.broken[name] == "transient" else DocumentParseError
             raise error(f"cannot read {name}")
@@ -490,6 +495,122 @@ class TestConnectorListingPreflight:
         assert result["status"] == "complete"
         stored = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["estimate"]
         assert (stored["files"], stored["bytes"], stored["tokens"]) == (5, 2000, 500)
+
+
+# ---------------------------------------------------------------------------
+# Remote OCR is billed as it is sent, and totalled on the source
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def billed(harness, monkeypatch):
+    """Scans cost $0.004 a page; returns a reader of the usage rows written."""
+    from contextlib import contextmanager
+
+    from sqlalchemy import text
+
+    from docsgpt.core.model_registry import ModelRegistry
+    from docsgpt.core.model_settings import AvailableModel, ModelCapabilities, ModelProvider
+
+    model = AvailableModel(
+        id="per-page", provider=ModelProvider.OCR, display_name="Per page", kind="ocr",
+        capabilities=ModelCapabilities(cost_per_page=0.004),
+    )
+    monkeypatch.setitem(ModelRegistry.get_instance().ocr_models, "per-page", model)
+
+    @contextmanager
+    def _use_pg_conn():
+        yield harness.pg
+
+    monkeypatch.setattr(ocr_usage, "db_session", _use_pg_conn)
+
+    def rows() -> List[Dict[str, Any]]:
+        result = harness.pg.execute(text(
+            "SELECT user_id, source, model_id, cost, billed_pages, run_kind FROM token_usage ORDER BY id"
+        ))
+        return [dict(row._mapping) for row in result]
+
+    return rows
+
+
+@pytest.mark.unit
+class TestConnectorOcrBilling:
+
+    def test_a_syncs_ocr_bills_the_owner_and_is_totalled_on_the_source(self, harness, billed):
+        harness.parser.ocr_pages = {"doc1.md": 3, "doc3.md": 2}
+
+        harness.sync()
+
+        rows = billed()
+        assert [(r["user_id"], r["source"], r["run_kind"], r["model_id"]) for r in rows] == [
+            ("dave", "ocr", "knowledge", "per-page")
+        ] * 2
+        assert sorted(r["billed_pages"] for r in rows) == [2, 3]
+        ocr = harness.row()["metadata"]["ocr"]
+        assert (ocr["pages"], ocr["cost_usd"]) == (5, 0.02)
+        assert (ocr["period_pages"], ocr["period_cost_usd"]) == (5, 0.02)
+
+    def test_an_incremental_sync_bills_only_what_it_reads_and_adds_to_the_period(self, harness, billed):
+        harness.parser.ocr_pages = {"doc1.md": 3, "doc3.md": 2}
+        harness.sync()
+        harness.loader.files["id1"].update(version="v2", text="# Doc 1\n\nrescanned " * 20)
+        harness.reset()
+
+        result = harness.sync()
+
+        assert result["incremental"] is True and harness.parser.parsed == ["doc1.md"]
+        assert [r["billed_pages"] for r in billed()][2:] == [3]
+        ocr = harness.row()["metadata"]["ocr"]
+        # The last run alone, and the period's running total.
+        assert (ocr["pages"], ocr["cost_usd"]) == (3, 0.012)
+        assert (ocr["period_pages"], ocr["period_cost_usd"]) == (8, 0.032)
+
+    def test_a_sync_that_reads_nothing_keeps_the_totals(self, harness, billed):
+        harness.parser.ocr_pages = {"doc1.md": 3}
+        harness.sync()
+        before = harness.row()["metadata"]["ocr"]
+
+        assert harness.sync()["status"] == "unchanged"
+
+        assert harness.row()["metadata"]["ocr"] == before
+        assert len(billed()) == 1
+
+    def test_a_source_without_scans_has_no_ocr_totals(self, harness, billed):
+        harness.sync()
+        assert billed() == []
+        assert "ocr" not in harness.row()["metadata"]
+
+    def test_whoever_asked_for_the_sync_pays(self, harness, billed, task_self):
+        harness.parser.ocr_pages = {"doc1.md": 3}
+
+        worker.ingest_connector(
+            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+            operation_mode="sync", doc_id=harness.source_id, sync_frequency="daily", actor_id="erin",
+        )
+
+        assert [r["user_id"] for r in billed()] == ["erin"]
+
+    def test_a_first_ingest_stores_its_totals_on_the_new_source(self, harness, billed, task_self, monkeypatch):
+        import uuid
+
+        harness.parser.ocr_pages = {"doc2.md": 4}
+        new_id = str(uuid.uuid4())
+
+        def _create(full_path, file_data):
+            SourcesRepository(harness.pg).create(
+                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
+            )
+            return {"status": "ok"}
+
+        monkeypatch.setattr(worker, "upload_index", _create)
+
+        worker.ingest_connector(
+            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+            operation_mode="upload", source_id=new_id,
+        )
+
+        assert [(r["user_id"], r["billed_pages"], r["run_kind"]) for r in billed()] == [("dave", 4, "knowledge")]
+        assert SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["ocr"]["pages"] == 4
 
 
 # ---------------------------------------------------------------------------

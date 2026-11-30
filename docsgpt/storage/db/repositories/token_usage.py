@@ -54,8 +54,9 @@ class TokenUsageRepository:
         ttft_ms: Optional[int] = None,
         team_id: Optional[str] = None,
         run_kind: Optional[str] = None,
+        billed_pages: Optional[int] = None,
     ) -> None:
-        """Record one model call.
+        """Record one model call, or one request to a remote OCR engine.
 
         Args:
             user_id: Who pays for it; a person.
@@ -74,6 +75,7 @@ class TokenUsageRepository:
             ttft_ms: Time to the first streamed chunk.
             team_id: The team workspace it was made in; None (or a value not shaped like a UUID) is Personal.
             run_kind: What kind of run it was part of (``docsgpt.quotas.payer.RUN_KINDS``).
+            billed_pages: For an OCR request (``source="ocr"``), the pages it was billed for; None for a model call.
 
         Raises:
             ValueError: Neither ``user_id`` nor ``api_key`` is given.
@@ -105,7 +107,7 @@ class TokenUsageRepository:
                     cached_tokens, cache_write_tokens, cost,
                     duration_ms, ttft_ms,
                     source, request_id, model_id, timestamp,
-                    team_id, run_kind
+                    team_id, run_kind, billed_pages
                 )
                 VALUES (
                     :user_id, :api_key,
@@ -114,7 +116,7 @@ class TokenUsageRepository:
                     :cached_tokens, :cache_write_tokens, :cost,
                     :duration_ms, :ttft_ms,
                     :source, :request_id, :model_id, COALESCE(:timestamp, now()),
-                    CAST(:team_id AS uuid), :run_kind
+                    CAST(:team_id AS uuid), :run_kind, :billed_pages
                 )
                 """
             ),
@@ -135,6 +137,7 @@ class TokenUsageRepository:
                 "timestamp": timestamp,
                 "team_id": str(team_id) if team_id and looks_like_uuid(str(team_id)) else None,
                 "run_kind": run_kind,
+                "billed_pages": billed_pages,
             },
         )
 

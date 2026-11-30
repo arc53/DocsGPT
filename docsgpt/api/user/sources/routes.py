@@ -317,6 +317,31 @@ def _files_failed(row: dict) -> int:
     return len(failed) if isinstance(failed, list) else 0
 
 
+def _source_ocr(row: dict) -> Optional[dict]:
+    """What a source's remote OCR was billed (``metadata.ocr``), for the listing.
+
+    Args:
+        row: A ``sources`` row.
+
+    Returns:
+        ``{pages, cost_usd, last_run_at}`` of the last ingest or sync that
+        was billed OCR, and ``{period_start, period_pages, period_cost_usd}``,
+        the running total of the current quota window (zero once the stored
+        one is an earlier window's); ``None`` for a source never billed OCR.
+    """
+    from docsgpt.parser.file.ocr_usage import source_ocr_view
+
+    metadata = row.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return None
+    if not isinstance(metadata, dict):
+        return None
+    return source_ocr_view(metadata.get("ocr"))
+
+
 def _sync_paused(row: dict) -> Optional[dict]:
     """Why a source's scheduled sync is skipped, from ``metadata.sync_paused``: ``{reason, since}``, or None.
 
@@ -549,6 +574,8 @@ class CombinedJson(Resource):
                     "sync_paused": sync_pauses.get(str(index["id"])) or _sync_paused(index),
                     # Files the last sync could not read; the next sync retries them.
                     "filesFailed": _files_failed(index),
+                    # What its remote OCR was billed: the last run, and this period.
+                    "ocr": _source_ocr(index),
                     # The caller's own filing: folder_id and its path, top-level folder first.
                     **filing.fields(index["id"]),
                     "created_by": created_by_payload(index, creators),
@@ -591,8 +618,11 @@ class PaginatedSources(Resource):
             "(the agents using it) and the caller's filing (``folder_id``, ``folder_path`` "
             "[{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team "
             "source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} "
-            "while the team connection it reads through is paused; else null), and ``filesFailed`` (how many "
-            "files a connector source's last sync could not read; its next sync retries them). ``kind_counts`` "
+            "while the team connection it reads through is paused; else null), ``filesFailed`` (how many "
+            "files a connector source's last sync could not read; its next sync retries them) and ``ocr`` "
+            "(what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, "
+            "{period_start, period_pages, period_cost_usd} for the current quota window; null when none "
+            "was). ``kind_counts`` "
             "counts every "
             "kind with the "
             "search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search "
@@ -798,6 +828,8 @@ class PaginatedSources(Resource):
                     "sync_paused": sync_pauses.get(str(doc["id"])) or _sync_paused(doc),
                     # Files the last sync could not read; the next sync retries them.
                     "filesFailed": _files_failed(doc),
+                    # What its remote OCR was billed: the last run, and this period.
+                    "ocr": _source_ocr(doc),
                     "used_by": used_by.get(str(doc["id"])) or empty_usage(),
                     **filing.fields(doc["id"]),
                     "created_by": created_by_payload(doc, creators),

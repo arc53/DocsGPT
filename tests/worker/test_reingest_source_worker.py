@@ -402,6 +402,30 @@ class TestReingestDetectsEditedFiles:
         row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
         assert row["directory_structure"]["a.md"]["sha256"] == _sha(b"alpha, edited")
 
+    def test_the_ocr_of_a_re_read_file_bills_whoever_asked(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch,
+    ):
+        from docsgpt.parser.file import ocr_usage
+        from docsgpt.quotas.payer import current_run_billing
+
+        src = _hashed_source(pg_conn, {"a.md": b"alpha"})
+        stored_files.update({"a.md": b"alpha, edited"})
+        chunk_store.append({"doc_id": "old-a", "text": "alpha", "metadata": {"source": "a.md"}})
+        seen = []
+        real_load = worker.SimpleDirectoryReader.load_data
+
+        def _load(reader, *args, **kwargs):
+            seen.append((current_run_billing(), ocr_usage.current_tally()))
+            return real_load(reader, *args, **kwargs)
+
+        monkeypatch.setattr(worker.SimpleDirectoryReader, "load_data", _load)
+
+        worker.reingest_source_worker(task_self, str(src["id"]), "alice", actor_id="erin")
+
+        ((run, tally),) = seen
+        assert (run.payer, run.kind, run.team_id) == ("erin", "knowledge", None)
+        assert tally.source_id == str(src["id"])
+
     def test_a_file_stored_without_a_hash_counts_as_edited_once(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
     ):

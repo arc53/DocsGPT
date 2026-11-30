@@ -724,6 +724,10 @@ class SimpleDirectoryReader(BaseReader):
             if hit is not None:
                 self.cache_hits = getattr(self, "cache_hits", 0) + 1
                 logging.info(f"Reusing the stored parse of {input_file.name}")
+                from docsgpt.parser.file.ocr_usage import log_cached_parse
+
+                # No OCR request is sent, so none is billed: say so where a billed parse says what it cost.
+                log_cached_parse(input_file.name, hit[1])
                 return hit
         if not parser.parser_config_set:
             parser.init_parser()

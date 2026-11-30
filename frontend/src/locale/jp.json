@@ -4450,6 +4450,8 @@
       "noData": "ナレッジはまだありません",
       "noKnowledgeFound": "ナレッジが見つかりません",
       "noResults": "結果が見つかりません",
+      "ocrUsage_one": "{{date}} 以降の OCR: {{pages}} ページ · {{cost}}",
+      "ocrUsage_other": "{{date}} 以降の OCR: {{pages}} ページ · {{cost}}",
       "pageRange_one": "ソース {{formatted}}件中 {{from}}–{{to}}件",
       "pageRange_other": "ソース {{formatted}}件中 {{from}}–{{to}}件",
       "paused": "同期を一時停止中です。再開するには {{name}} を再接続してください。",

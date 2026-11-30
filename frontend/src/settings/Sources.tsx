@@ -146,6 +146,7 @@ import WikiViewer from '../components/WikiViewer';
 import GraphSourceView from '../components/graph/GraphSourceView';
 import { buildPct } from '../components/graph/useGraphBuild';
 import { clearGraphBuild, selectGraphBuilds } from './graphBuildSlice';
+import { ocrUsageLine } from './ocrUsage';
 import {
   connectionLabel,
   sourceCardLine,
@@ -1465,6 +1466,8 @@ export default function Sources({
   const viewSyncPaused = documentToView
     ? syncPausedText(t, documentToView, pauseOptions)
     : '';
+  // What remote OCR of this source's scans was billed this period.
+  const viewOcrUsage = ocrUsageLine(t, documentToView?.ocr);
 
   return documentToView ? (
     <SourceFolderTrail.Provider value={folderCrumbs}>
@@ -1493,6 +1496,9 @@ export default function Sources({
               </p>
             </AlertDescription>
           </Alert>
+        ) : null}
+        {viewOcrUsage ? (
+          <p className="text-muted-foreground mb-4 text-sm">{viewOcrUsage}</p>
         ) : null}
         {isWikiSource(documentToView) ? (
           <WikiViewer

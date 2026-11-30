@@ -4484,6 +4484,8 @@
       "noData": "Noch kein Wissen",
       "noKnowledgeFound": "Kein Wissen gefunden",
       "noResults": "Keine Ergebnisse gefunden",
+      "ocrUsage_one": "OCR seit {{date}}: {{pages}} Seite · {{cost}}",
+      "ocrUsage_other": "OCR seit {{date}}: {{pages}} Seiten · {{cost}}",
       "pageRange_one": "{{from}}–{{to}} von {{formatted}} Quelle",
       "pageRange_other": "{{from}}–{{to}} von {{formatted}} Quellen",
       "paused": "Sync pausiert. Verbinde {{name}} neu, um fortzufahren.",

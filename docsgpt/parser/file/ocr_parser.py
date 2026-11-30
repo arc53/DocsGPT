@@ -608,6 +608,9 @@ class DeepseekOcrEngine:
         concurrency: Page requests in flight per file.
         max_retries: Retries per page after a transient failure.
         prompt: Instruction sent with every page image.
+        registry_model_id: The model-catalog entry (``kind: ocr``) each
+            request is priced and recorded under: ``OCR_MODEL``, else
+            ``<provider>/<model>``.
     """
 
     name = "deepseek"
@@ -632,8 +635,14 @@ class DeepseekOcrEngine:
         self.max_tokens = max_tokens
         # An explicit URL and model mean the caller configured the endpoint itself.
         self._problem = None if (url and model) else resolved.problem
+        from docsgpt.core.ocr_models import deepseek_ocr_model_id
+        from docsgpt.core.settings import settings
+
+        named = str(getattr(settings, "OCR_MODEL", None) or "").strip()
+        self.registry_model_id = named or deepseek_ocr_model_id(resolved.provider, self.model)
         self._usage_lock = threading.Lock()
         self._usage = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        self._cost_usd = 0.0
         self._rate_stats = _empty_rate_stats()
         # Slots shared by every engine and worker process sending to this URL.
         from docsgpt.parser.file.ocr_limiter import limiter_for
@@ -663,10 +672,16 @@ class DeepseekOcrEngine:
         with self._usage_lock:
             return dict(self._usage)
 
+    def cost_usd(self) -> float:
+        """What the requests since the last ``reset_usage`` cost, at the OCR model's rates."""
+        with self._usage_lock:
+            return self._cost_usd
+
     def reset_usage(self) -> None:
         """Start counting usage for a new file."""
         with self._usage_lock:
             self._usage = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0}
+            self._cost_usd = 0.0
             self._rate_stats = _empty_rate_stats()
 
     def rate_limit_stats(self) -> Dict[str, Any]:
@@ -679,12 +694,27 @@ class DeepseekOcrEngine:
             self._rate_stats[key] += amount
 
     def _record_usage(self, body: Dict) -> None:
+        """Count one answered request for the file's metadata, and record what it cost.
+
+        Each request is one page, billed by the tokens the endpoint reports:
+        priced, added to the run's OCR tally and written as a usage row for
+        the run's payer (``ocr_usage.record_ocr_request``) as soon as it is
+        answered.
+        """
         usage = body.get("usage") if isinstance(body, dict) else None
         usage = usage if isinstance(usage, dict) else {}
+        prompt_tokens = _token_count(usage.get("prompt_tokens"))
+        completion_tokens = _token_count(usage.get("completion_tokens"))
+        from docsgpt.parser.file.ocr_usage import record_ocr_request
+
+        cost = record_ocr_request(
+            self.registry_model_id, pages=1, prompt_tokens=prompt_tokens, generated_tokens=completion_tokens,
+        )
         with self._usage_lock:
             self._usage["requests"] += 1
-            for key in ("prompt_tokens", "completion_tokens"):
-                self._usage[key] += _token_count(usage.get(key))
+            self._usage["prompt_tokens"] += prompt_tokens
+            self._usage["completion_tokens"] += completion_tokens
+            self._cost_usd += cost
 
     def _send(self, body: Dict, headers: Dict[str, str], deadline: Optional[float] = None):
         """One request, holding a slot of the endpoint's shared in-flight limit.
@@ -843,6 +873,8 @@ def _empty_rate_stats() -> Dict[str, Any]:
     return {"attempts": 0, "rate_limited": 0, "waited_seconds": 0.0}
 
 
+
+
 def build_native_ocr_engine(engine: Optional[str] = None, languages: Optional[List[str]] = None) -> OcrEngine:
     """Instantiate the engine ``OCR_ENGINE`` (or ``engine``) resolves to for the native backend."""
     resolved = resolve_native_ocr_engine(engine)
@@ -889,6 +921,11 @@ def ocr_images(
     order: List[K] = []
     results: Dict[K, str] = {}
     stop = {"now": False}
+    from docsgpt import tracing
+
+    # The pool's threads inherit no context: carry the run's payer and OCR
+    # tally into them, so each page request is billed and totalled.
+    ocr_page = tracing.wrap(engine.ocr_image)
 
     def _failed(key: K, exc: Exception) -> None:
         if failures is not None:
@@ -932,7 +969,7 @@ def ocr_images(
     try:
         for key, image in items:
             order.append(key)
-            pending[pool.submit(engine.ocr_image, image)] = key
+            pending[pool.submit(ocr_page, image)] = key
             while len(pending) >= workers * 2:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 _collect(done)
@@ -983,25 +1020,39 @@ def usage_metadata(engine: OcrEngine) -> Dict[str, int]:
 
 
 def _log_usage(name: str, engine: OcrEngine, usage: Dict[str, int]) -> None:
-    """One line per file: requests sent, 429s, time spent waiting, pages billed and tokens.
+    """One line per file: requests sent, 429s, time spent waiting, pages billed, tokens and cost.
 
     Replaces a warning per retry, which drowned a rate-limited ingest's log.
+    The line names who the requests bill and the source they read into, and
+    ends ``cached=false``: a parse reused from the parse cache logs the same
+    line with ``cached=true`` (``ocr_usage.log_cached_parse``), so spend can be
+    summed by user and source from the logs.
     """
     stats_fn = getattr(engine, "rate_limit_stats", None)
     stats = stats_fn() if callable(stats_fn) else {}
     if not usage and not stats.get("attempts"):
         return
+    from docsgpt.parser.file.ocr_usage import log_context
+
+    cost_fn = getattr(engine, "cost_usd", None)
+    cost = float(cost_fn() or 0.0) if callable(cost_fn) else 0.0
+    context = log_context()
+    pages = int(usage.get("ocr_requests", 0))
     logger.info(
         "OCR of %s (%s): %d request(s), %d rate limited (429), %.1fs waited, %d page(s) billed, "
-        "%d prompt token(s), %d completion token(s)",
+        "%d prompt token(s), %d completion token(s), cost_usd=%.6f, user_id=%s, source_id=%s, cached=false",
         name,
         engine.name,
         int(stats.get("attempts") or usage.get("ocr_requests", 0)),
         int(stats.get("rate_limited") or 0),
         float(stats.get("waited_seconds") or 0.0),
-        int(usage.get("ocr_requests", 0)),
+        pages,
         int(usage.get("ocr_prompt_tokens", 0)),
         int(usage.get("ocr_completion_tokens", 0)),
+        cost,
+        context["user_id"],
+        context["source_id"],
+        extra={"ocr_cached": False, "ocr_pages": pages, "cost_usd": cost, **context},
     )
 
 

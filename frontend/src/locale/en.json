@@ -4505,6 +4505,8 @@
       "noData": "No knowledge yet",
       "noKnowledgeFound": "No knowledge found",
       "noResults": "No results found",
+      "ocrUsage_one": "OCR since {{date}}: {{pages}} page · {{cost}}",
+      "ocrUsage_other": "OCR since {{date}}: {{pages}} pages · {{cost}}",
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} source",
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} sources",
       "paused": "Sync paused. Reconnect {{name}} to resume.",

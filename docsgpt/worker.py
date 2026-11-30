@@ -12,8 +12,8 @@ import string
 import tempfile
 import threading
 import traceback
-from contextlib import ExitStack
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from contextlib import ExitStack, contextmanager
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import uuid
 from collections import Counter
@@ -51,6 +51,7 @@ from docsgpt.parser.ingest_limits import (
     failure_fields,
     token_limit_for,
 )
+from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.file.image_parser import (
     VISION_CONVERTIBLE_MIME_TYPES,
     convert_image_to_png,
@@ -89,6 +90,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     _content_hash,
     rebuild_wiki_directory_structure,
 )
+from docsgpt.quotas.payer import billed_to, current_run_billing, payer_for
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.storage_creator import StorageCreator
@@ -1144,11 +1146,13 @@ def ingest_worker(
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
-            raw_docs = reader.load_data(
-                progress_callback=_make_parse_progress_callback(
-                    self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+            # Remote OCR is billed, as it is sent, to whoever added the files.
+            with _ocr_billed(user, actor_id, str(source_uuid)) as ocr_tally:
+                raw_docs = reader.load_data(
+                    progress_callback=_make_parse_progress_callback(
+                        self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+                    )
                 )
-            )
 
             directory_structure = getattr(reader, "directory_structure", {})
             # A file that failed to parse is stored without its hash, so a
@@ -1234,6 +1238,7 @@ def ingest_worker(
             if folder_id:
                 file_data["folder_id"] = folder_id
             upload_index(vector_store_path, file_data)
+            _save_source_ocr(source_id_for_events, user, ocr_tally)
             # A file that could not be read or parsed was not indexed: without
             # a record the source's first sync uploads the files and indexes
             # them all.
@@ -1632,7 +1637,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 parse_cache_user=user,
                             )
                             try:
-                                raw_docs_new = reader_new.load_data()
+                                with _ocr_billed(user, actor_id, str(source_id)) as ocr_tally:
+                                    try:
+                                        raw_docs_new = reader_new.load_data()
+                                    finally:
+                                        # Spent whether or not every file parsed.
+                                        _save_source_ocr(str(source_id), user, ocr_tally)
                             except DocumentParseError:
                                 # None of them could be parsed; each is listed below.
                                 raw_docs_new = []
@@ -2037,6 +2047,99 @@ def _knowledge_payer(
     return _team_payer(conn, owner, created_by)
 
 
+def _ingest_payer(
+    owner: str, actor_id: Optional[str], source_id: Optional[str] = None, connection_id: Optional[str] = None,
+) -> Optional[str]:
+    """Who pays for what reading a source's files costs (its OCR), read now.
+
+    The same person as for its graph (:func:`_knowledge_payer`): whoever
+    started the work, else a person's source bills its owner and a team's
+    the person who connected or added it.
+
+    Args:
+        owner: The source's owner.
+        actor_id: The person who started the ingest or sync, if any.
+        source_id: The source, when it exists already (a sync, a re-ingest).
+        connection_id: The connection a new connector source reads through.
+
+    Returns:
+        The payer, or ``None`` for a team's source nobody can pay for (also
+        when that could not be read).
+    """
+    actor = _person(actor_id)
+    if actor:
+        return actor
+    if not is_principal_id(owner):
+        return owner
+    # A team's source with nobody asking: its connection's or its creator's payer.
+    try:
+        with db_readonly() as conn:
+            source = SourcesRepository(conn).get_any(str(source_id), owner) if source_id else None
+            source = source or {}
+            return _knowledge_payer(
+                conn, owner, actor_id, source.get("created_by"), source.get("connection_id") or connection_id,
+            )
+    except Exception:  # noqa: BLE001 - the ingest goes on; a principal is never billed
+        logging.warning("Could not read who pays for source %s", source_id, exc_info=True)
+        return None
+
+
+@contextmanager
+def _ocr_billed(
+    owner: str,
+    actor_id: Optional[str] = None,
+    source_id: Optional[str] = None,
+    connection_id: Optional[str] = None,
+) -> Iterator["ocr_usage.OcrTally"]:
+    """Bill the OCR requests a source's parse makes, and total them.
+
+    Inside the block every billed OCR request writes a usage row for the
+    source's payer (:func:`_ingest_payer`) as a ``knowledge`` run in the
+    owner's workspace, as graph extraction does.
+
+    Args:
+        owner: The source's owner.
+        actor_id: The person who started the ingest or sync, if any.
+        source_id: The source being read into.
+        connection_id: The connection a new connector source reads through.
+
+    Yields:
+        The block's OCR tally, for :func:`_save_source_ocr`.
+    """
+    payer = _ingest_payer(owner, actor_id, source_id, connection_id)
+    with billed_to(payer, kind="knowledge", team_id=team_of_principal(owner)):
+        with ocr_usage.tallied(source_id) as tally:
+            yield tally
+
+
+def _save_source_ocr(source_id: str, owner: str, tally: Optional["ocr_usage.OcrTally"]) -> None:
+    """Add a run's billed OCR to its source's totals (``metadata.ocr``).
+
+    The last run's pages and cost, and the running total of the current quota
+    window (``ocr_usage.merge_source_ocr``). A run that billed nothing (no
+    scans, or every parse reused from the cache) leaves the totals as they
+    are. Best effort: the usage rows are already written.
+
+    Args:
+        source_id: The source.
+        owner: Its owner.
+        tally: The run's OCR tally, or ``None`` when it parsed nothing.
+    """
+    run = tally.snapshot() if tally is not None else {}
+    if not run.get("requests"):
+        return
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_any(str(source_id), owner)
+            if row is None:
+                return
+            stored = _json_object(row.get("metadata")).get("ocr")
+            repo.set_metadata_key(str(row["id"]), owner, "ocr", ocr_usage.merge_source_ocr(stored, run))
+    except Exception:  # noqa: BLE001 - only the displayed total is lost
+        logging.warning("Could not store the OCR totals of source %s", source_id, exc_info=True)
+
+
 def _publish_source_event(
     user: str, actor_id: Optional[str], event_type: str, payload: Dict[str, Any], **kwargs: Any,
 ) -> None:
@@ -2177,9 +2280,12 @@ def remote_worker(
                         from docsgpt.connectors.service import ConnectionUnavailable
 
                         raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
-                    raw_docs = remote_loader.load_data(loader_input)
+                    with _ocr_billed(user, actor_id, source_id_for_events, str(connection_id)) as ocr_tally:
+                        raw_docs = remote_loader.load_data(loader_input)
             else:
-                raw_docs = remote_loader.load_data(loader_input)
+                # A loader that parses files itself (S3) may OCR them.
+                with _ocr_billed(user, actor_id, source_id_for_events) as ocr_tally:
+                    raw_docs = remote_loader.load_data(loader_input)
         except GitHubTokenRejected as exc:
             # A revoked token pauses the connection's sources until the
             # owner reconnects, instead of failing on every schedule.
@@ -2191,6 +2297,10 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
+        if operation_mode == "sync" and doc_id:
+            # Spent whether or not the sync goes on to finish; a new source's
+            # row exists only after its upload.
+            _save_source_ocr(source_id_for_events, user, ocr_tally)
         check_file_count(_loaded_file_count(raw_docs))
 
         cfg = SourceConfig.parse(config)
@@ -2383,6 +2493,9 @@ def remote_worker(
             promote_staged_index(source_id_for_events, staged, embedded)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
+        if operation_mode != "sync":
+            # A new source's row exists only now; a sync stored its totals after loading.
+            _save_source_ocr(source_id_for_events, user, ocr_tally)
         if content_files is not None:
             try:
                 _save_source_sync_state(
@@ -3912,7 +4025,10 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
         extraction_status = "ok"
         no_text_reason = None
         try:
-            attachment_document = storage.process_file(relative_path, _parse_local_file)
+            # OCR of a scanned attachment is part of the chat it was added to:
+            # billed to whoever uploaded it, as a chat's model calls are.
+            with billed_to(payer_for(user), kind="chat"):
+                attachment_document = storage.process_file(relative_path, _parse_local_file)
         except NoTextLayerError as exc:
             # A PDF with no text layer is still a usable attachment: models
             # that read PDFs natively, or as page images, are sent the stored
@@ -4966,15 +5082,21 @@ def run_parse_document(artifact_id, parent, user_id, options):
 
     # Parse returns the FULL content (no max_chars/window here) so the persisted artifact is the
     # complete parse; all view-bounding is applied by ``bound_parse_payload`` below.
-    result = parse_document_bytes(
-        data,
-        filename,
-        output=options.get("output", "markdown"),
-        ocr=options.get("ocr", "auto"),
-        pages=options.get("pages"),
-        engine=options.get("engine", "auto"),
-        include_tables=bool(options.get("include_tables", True)),
-    )
+    # Inline, the chat or run that called read_document already bills its OCR; on the
+    # parsing queue nothing does, so it bills the user the tool ran for.
+    billing = ExitStack()
+    if current_run_billing() is None:
+        billing.enter_context(billed_to(payer_for(user_id), kind="chat"))
+    with billing:
+        result = parse_document_bytes(
+            data,
+            filename,
+            output=options.get("output", "markdown"),
+            ocr=options.get("ocr", "auto"),
+            pages=options.get("pages"),
+            engine=options.get("engine", "auto"),
+            include_tables=bool(options.get("include_tables", True)),
+        )
     if result.get("error"):
         return {"status": "error", "error": result["error"]}
 
@@ -6067,11 +6189,16 @@ def _apply_connector_plan(
                 parse_cache_user=user,
             )
             try:
-                raw_docs = reader.load_data(
-                    progress_callback=_make_parse_progress_callback(
-                        task, user, source_id, start_pct=40, end_pct=60, actor_id=actor_id,
-                    )
-                )
+                with _ocr_billed(user, actor_id, source_id) as ocr_tally:
+                    try:
+                        raw_docs = reader.load_data(
+                            progress_callback=_make_parse_progress_callback(
+                                task, user, source_id, start_pct=40, end_pct=60, actor_id=actor_id,
+                            )
+                        )
+                    finally:
+                        # Spent whether or not every file parsed, or the sync goes on to finish.
+                        _save_source_ocr(source_id, user, ocr_tally)
             except DocumentParseError:
                 # Every file failed to parse; each is recorded below.
                 raw_docs = []
@@ -6721,11 +6848,19 @@ def _ingest_connector(
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
             # Parsing/OCR fills 40-60% of the bar; embedding takes 60-100%.
-            raw_docs = reader.load_data(
-                progress_callback=_make_parse_progress_callback(
-                    self, user, source_uuid, start_pct=40, end_pct=60,
-                )
-            )
+            # Remote OCR is billed, as it is sent, to whoever pays for the source.
+            with _ocr_billed(user, actor_id, source_id_for_events, connection_id) as ocr_tally:
+                try:
+                    raw_docs = reader.load_data(
+                        progress_callback=_make_parse_progress_callback(
+                            self, user, source_uuid, start_pct=40, end_pct=60,
+                        )
+                    )
+                finally:
+                    if operation_mode == "sync":
+                        # Spent whether or not the rebuild goes on to finish; a
+                        # new source's row exists only after its upload.
+                        _save_source_ocr(source_id_for_events, user, ocr_tally)
             # A file no parser could read is left out of the index (load_data
             # logs each one); the ingest fails only when every file did.
             unparsed = _unparsed_files_report(reader, temp_dir)
@@ -6891,8 +7026,9 @@ def _ingest_connector(
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":
-                # A new source's row exists only now; a sync stored it after listing.
+                # A new source's row exists only now; a sync stored these earlier.
                 _save_source_estimate(source_id_for_events, user, estimate)
+                _save_source_ocr(source_id_for_events, user, ocr_tally)
             try:
                 _save_source_sync_state(
                     source_id_for_events, remote_files=remote_files, failed_files=failed_files,
