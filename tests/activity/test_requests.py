@@ -265,6 +265,7 @@ class TestWaitingRuns:
             "count": 1,
             "deadline": desk["request"]["deadline"],
             "you_can_answer": False,
+            "you_can_view": True,
         }
         assert snap["stats"]["waiting_runs"] == 1
         # Nothing waits for Julia herself.
@@ -293,6 +294,89 @@ class TestWaitingRuns:
         assert rows["running"]["waiting_for"] is None
         assert rows["waiting"]["waiting_for"]["request_id"] == desk["request"]["id"]
         assert snap["stats"]["waiting_runs"] == 1
+
+
+def _webhook_run(conn, tid: str, *, status: str = "waiting", trigger: str = "webhook", asked=("dana", "lena"),
+                 ask=None, started_ago=timedelta(hours=1)) -> dict:
+    """A run of the team's Refund Desk a webhook started: the team's principal owns it, nobody started it."""
+    workflow, agent = _workflow(conn, principal_id(tid))
+    run = _run(conn, workflow, principal_id(tid), status=status, agent_id=agent, started_ago=started_ago)
+    conn.execute(
+        text(
+            "UPDATE workflow_runs SET checkpoint = CAST(:c AS jsonb), "
+            "inputs = inputs || jsonb_build_object('started_by', 'task-1') WHERE id = CAST(:r AS uuid)"
+        ),
+        {"c": f'{{"trigger": "{trigger}", "request_id": "x"}}', "r": run},
+    )
+    request = None
+    if status == "waiting":
+        request = _request(conn, team_id=tid, run_id=run, starter=None, asked=asked, trigger=trigger, agent_id=agent,
+                           ask=ask or {"mode": "roles", "role": "admin", "configured_mode": "starter"})
+    return {"run": run, "agent": agent, "request": request}
+
+
+class TestTeamWebhookRuns:
+    """A team's webhook-started run that waits is the team principal's; its Admins see it under Running."""
+
+    def test_the_teams_admins_and_owner_see_it_waiting(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        hook = _webhook_run(pg_conn, tid)
+        for user, role in (("lena", "admin"), ("dana", "owner")):
+            snap = activity_now.build_now(pg_conn, user, workspace=_ws(tid, role))
+            [row] = [item for item in snap["running"] if item["kind"] == "workflow"]
+            assert (row["run_id"], row["status"], row["agent_id"]) == (hook["run"], "waiting", hook["agent"])
+            assert row["title"] == "Refund Desk"
+            assert row["waiting_for"]["request_id"] == hook["request"]["id"]
+            assert (row["waiting_for"]["mode"], row["waiting_for"]["role"]) == ("roles", "admin")
+            assert row["waiting_for"]["you_can_answer"] is True
+            assert row["waiting_for"]["you_can_view"] is True
+            assert snap["stats"]["waiting_runs"] == 1
+
+    def test_an_admin_not_asked_sees_it_but_may_not_open_the_request(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        _webhook_run(pg_conn, tid, asked=("julia",), ask={"mode": "people", "people": ["julia"]})
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        [row] = [item for item in snap["running"] if item["kind"] == "workflow"]
+        assert row["waiting_for"]["you_can_answer"] is False
+        assert row["waiting_for"]["you_can_view"] is False
+
+    def test_editors_viewers_other_teams_and_personal_do_not(self, pg_conn):
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        other = _team(pg_conn, "Billing", members=(("lena", "team_admin"),))
+        _webhook_run(pg_conn, tid)
+        for user, ws in (
+            ("julia", _ws(tid, "editor")),
+            ("vera", _ws(tid, "viewer")),
+            ("lena", _ws(other, "admin")),
+            ("lena", None),
+        ):
+            snap = activity_now.build_now(pg_conn, user, workspace=ws)
+            assert [item for item in snap["running"] if item["kind"] == "workflow"] == []
+
+    def test_only_a_webhooks_run_that_waits(self, pg_conn):
+        """The principal's other runs (an API answer's, one going on) stay out: only a webhook's wait is nobody's."""
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        _webhook_run(pg_conn, tid, trigger="api")
+        _webhook_run(pg_conn, tid, status="running")
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        assert [item for item in snap["running"] if item["kind"] == "workflow"] == []
+
+    def test_listed_after_runs_going_on_and_within_the_limit(self, pg_conn, monkeypatch):
+        """Mine runs (a builder preview: it names no starter), the webhook's waits: mine first, as the query orders."""
+        _emails(pg_conn)
+        tid = _team(pg_conn)
+        hook = _webhook_run(pg_conn, tid, started_ago=timedelta(days=2))
+        workflow, triage = _workflow(pg_conn, principal_id(tid), name="Triage flow", agent="Triage")
+        mine = _run(pg_conn, workflow, "lena", status="running", started_ago=timedelta(minutes=5), agent_id=triage)
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        assert [item["run_id"] for item in snap["running"] if item["kind"] == "workflow"] == [mine, hook["run"]]
+        monkeypatch.setattr(activity_now, "PER_KIND_LIMIT", 1)
+        snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
+        assert [item["run_id"] for item in snap["running"] if item["kind"] == "workflow"] == [mine]
 
 
 class TestCountsAcrossWorkspaces:

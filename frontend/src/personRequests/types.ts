@@ -112,6 +112,11 @@ export type WaitingFor = {
   deadline: string | null;
   /** The caller may answer it: it is in their Needs you too. */
   you_can_answer: boolean;
+  /**
+   * The caller may open it (asked, or its starter). False on a team's
+   * webhook run an Admin sees without being asked.
+   */
+  you_can_view?: boolean;
 };
 
 /** The `request.*` events (`docsgpt/person_requests/notices.py`). */

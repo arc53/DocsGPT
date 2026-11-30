@@ -507,13 +507,15 @@ export default function Now() {
             )}
           {/* The request it waits on: Review when the caller may answer it,
               else a quiet way to see who is asked and, for its starter,
-              to cancel it. */}
+              to cancel it. An Admin who sees a team's webhook run without
+              being asked has neither. */}
           {item.waiting_for &&
             (item.waiting_for.you_can_answer
               ? outlineButton(t('activity.now.review'), () =>
                   openRequest(item.waiting_for?.request_id as string),
                 )
-              : ghostButton(t('activity.now.viewRequest'), () =>
+              : item.waiting_for.you_can_view !== false &&
+                ghostButton(t('activity.now.viewRequest'), () =>
                   openRequest(item.waiting_for?.request_id as string),
                 ))}
           {canOpen(item) &&

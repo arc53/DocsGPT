@@ -59,6 +59,9 @@ MAX_OCCURRENCES = 500
 #: People named on a waiting run's row; ``count`` says how many were asked in all.
 ASKED_SHOWN = 5
 
+#: Whether the caller may open a run's open request (``pr``): asked, or its starter (``asked.may_view``).
+_MAY_VIEW_REQUEST = "(pr.asked_user_ids @> ARRAY[CAST(:user_id AS text)] OR pr.starter_id = :user_id)"
+
 #: A background job's workspace team (as text): its chat's, else its agent's
 #: (``c`` and ``a`` joined on the job's conversation and agent).
 _JOB_TEAM = f"(CASE WHEN c.id IS NOT NULL THEN c.team_id::text ELSE {owner_team_sql('a.user_id')} END)"
@@ -282,7 +285,9 @@ def _running_schedule_runs(conn: Connection, user_id: str, team_id: Optional[str
     ]
 
 
-def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def _running_workflows(
+    conn: Connection, user_id: str, team_id: Optional[str] = None, webhook_runs_owner: Optional[str] = None
+) -> List[Dict[str, Any]]:
     """Workflow runs still going in one workspace (the one each was started in), with the step they are on.
 
     A run waiting for a person's answer is still going: it lists with ``status`` ``waiting``, after
@@ -290,6 +295,20 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
     Most are folded into the chat, scheduled run or webhook that started them
     (``_fold_workflows``); the agent is the one that ran it (several can share
     a workflow).
+
+    A webhook run of a team's agent is the team principal's and nobody
+    started it, so while it waits it is nobody's own: ``webhook_runs_owner``
+    (the team's principal, for its Admins) lists those too, in the same order
+    and limit. While such a run goes on, its webhook marker stands for it.
+
+    Args:
+        conn: A read-only connection.
+        user_id: The caller.
+        team_id: The workspace's team, None for Personal.
+        webhook_runs_owner: The team's principal when the caller is one of its Admins, else None.
+
+    Returns:
+        ``workflow`` rows, running first.
     """
     rows = query_rows(
         conn,
@@ -298,7 +317,8 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
                r.inputs ->> 'started_by' AS started_by, a.id AS agent_id, a.name AS agent_name,
                pr.id AS request_id, pr.kind AS request_kind, pr.title AS request_title, pr.ask AS request_ask,
                pr.asked_user_ids, pr.deadline AS request_deadline,
-               COALESCE({may_answer}, FALSE) AS you_can_answer
+               COALESCE({may_answer}, FALSE) AS you_can_answer,
+               COALESCE({may_view}, FALSE) AS you_can_view
         FROM workflow_runs r
         JOIN workflows w ON w.id = r.workflow_id
         LEFT JOIN LATERAL (
@@ -313,7 +333,10 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
         -- What a waiting run waits on: its one open request (a unique partial index).
         LEFT JOIN person_requests pr
           ON r.status = 'waiting' AND pr.workflow_run_id = r.id AND pr.status = 'open'
-        WHERE r.user_id = :user_id AND r.status IN ('running', 'waiting')
+        WHERE r.status IN ('running', 'waiting')
+          AND (r.user_id = :user_id
+               OR (r.user_id = :webhook_runs_owner AND r.status = 'waiting'
+                   AND r.checkpoint ->> 'trigger' = 'webhook'))
           AND {workflow_in_workspace}
           AND {in_reach}
         ORDER BY r.status = 'waiting', r.started_at ASC
@@ -323,8 +346,14 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
             # Only while the runner may still read it (the run-access rule).
             in_reach=run_reach_sql("r", "w", ":user_id"),
             may_answer=may_answer_sql("pr", ":user_id"),
+            may_view=_MAY_VIEW_REQUEST,
         ),
-        {"user_id": user_id, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
+        {
+            "user_id": user_id,
+            "webhook_runs_owner": webhook_runs_owner,
+            "limit": PER_KIND_LIMIT,
+            **workspace_params(team_id),
+        },
     )
     labels = person_labels(conn, [u for r in rows for u in (r.get("asked_user_ids") or [])[:ASKED_SHOWN]])
     return [
@@ -366,7 +395,7 @@ def _waiting_tool_runs(conn: Connection, user_id: str, team_id: Optional[str] = 
                pr.asked_user_ids, pr.deadline AS request_deadline, pr.created_at, pr.agent_id,
                a.name AS agent_name,
                p.state ->> 'schedule_run_id' AS schedule_run_id, p.state ->> 'schedule_id' AS schedule_id,
-               COALESCE({may_answer}, FALSE) AS you_can_answer
+               COALESCE({may_answer}, FALSE) AS you_can_answer, TRUE AS you_can_view
         FROM person_requests pr
         JOIN agent_run_pauses p ON p.id::text = pr.details ->> 'pause_id'
         LEFT JOIN agents a ON a.id = pr.agent_id
@@ -410,7 +439,9 @@ def _waiting_for(row: Dict[str, Any], labels: Dict[str, str]) -> Optional[Dict[s
 
     Returns:
         ``{request_id, request_kind, title, mode, role, asked, count, deadline,
-        you_can_answer}``, or None for a run that waits on nothing (running).
+        you_can_answer, you_can_view}``, or None for a run that waits on nothing
+        (running). ``you_can_view``: the caller may open the request (asked or
+        its starter); a team's Admin sees a webhook run's row either way.
     """
     if not row.get("request_id"):
         return None
@@ -426,6 +457,7 @@ def _waiting_for(row: Dict[str, Any], labels: Dict[str, str]) -> Optional[Dict[s
         "count": len(asked),
         "deadline": _iso(row.get("request_deadline")),
         "you_can_answer": bool(row.get("you_can_answer")),
+        "you_can_view": bool(row.get("you_can_view")),
     }
 
 
@@ -630,6 +662,8 @@ def _fold_workflows(running: List[Dict[str, Any]], workflows: List[Dict[str, Any
     claimed = set()
     unnamed = []
     standalone = []
+    # Rows left on their own keep the query's order (running before waiting).
+    order = {id(flow): index for index, flow in enumerate(workflows)}
     for flow in workflows:
         started_by = flow.pop("started_by", None)
         if not started_by:
@@ -656,7 +690,7 @@ def _fold_workflows(running: List[Dict[str, Any]], workflows: List[Dict[str, Any
             api_rows[flow["agent_id"]]["workflow"] = True
         else:
             standalone.append(flow)
-    return standalone
+    return sorted(standalone, key=lambda flow: order[id(flow)])
 
 
 # The pause each kind of "needs you" item waits on.
@@ -1037,7 +1071,7 @@ def build_now(
         failed_conversations, stats}``. ``needs_you`` starts with the
         open requests the caller may answer (``request``), then the paused
         turns and schedules. A waiting workflow run under ``running`` carries
-        ``waiting_for``. ``approval_conversations`` lists the
+        ``waiting_for``; a team's Admins also get its webhook runs that wait. ``approval_conversations`` lists the
         chats paused on an approval or on clarifying questions. ``running`` and ``needs_you`` items
         carry a ``kind``; ``stats`` holds ``next_24h``, ``failed_24h``,
         ``soonest_deadline`` and ``waiting_runs``.
@@ -1061,7 +1095,9 @@ def build_now(
     else:
         markers = _workspace_markers(conn, user_id, team_id, owner if sees_agent_traffic else None)
     running += _running_webhooks(markers)
-    running += _fold_workflows(running, _running_workflows(conn, user_id, team_id))
+    # A team's webhook runs that wait are nobody's own: its Admins see them.
+    webhook_runs_owner = owner if team_id and role_at_least(workspace.role, "admin") else None
+    running += _fold_workflows(running, _running_workflows(conn, user_id, team_id, webhook_runs_owner))
     running += _running_ingests(conn, owner, markers)
 
     approvals = _paused_turns(conn, user_id, "approval", team_id)

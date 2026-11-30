@@ -790,6 +790,50 @@ describe('Now page', () => {
     }
   });
 
+  it("lists a team's waiting webhook run for an Admin who may not open its request", async () => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'workflow' as const,
+          id: 'r11',
+          run_id: 'r11',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            request_id: 'q11',
+            request_kind: 'step' as const,
+            title: 'Approve refund over €500',
+            mode: 'people' as const,
+            role: null,
+            asked: [{ user_id: 'julia', label: 'julia@meridian.test' }],
+            count: 1,
+            deadline: REQUEST.deadline,
+            you_can_answer: false,
+            you_can_view: false,
+          },
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('Refund Desk');
+    expect(row.textContent).toContain(
+      'personRequests.waitingFor:julia@meridian.test',
+    );
+    const labels = Array.from(row.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    // Neither asked nor its starter: the request isn't theirs to open, the agent's logs are.
+    expect(labels).not.toContain('activity.now.review');
+    expect(labels).not.toContain('activity.now.viewRequest');
+    expect(labels).toContain('activity.now.open');
+  });
+
   it('gives a run the caller may answer only its Review', async () => {
     await render({
       ...SNAPSHOT,

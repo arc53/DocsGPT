@@ -90,7 +90,7 @@ Deleting an agent, or moving it to another workspace, cancels its open requests,
 
 ### Runs waiting for an answer
 
-Under **Running**, a run of yours that waits for someone else's answer says who it waits for: "Waiting for lena@example.com", "Waiting for Admins", "Waiting for Editors and Admins", or the first person named "and 2 more". It shows no time and no progress bar. When you may answer the request too, **Review** opens it; otherwise **View request** opens it to see who is asked, or to cancel it. A scheduled run that waits for a tool approval is listed for whoever set the schedule.
+Under **Running**, a run of yours that waits for someone else's answer says who it waits for: "Waiting for lena@example.com", "Waiting for Admins", "Waiting for Editors and Admins", or the first person named "and 2 more". It shows no time and no progress bar. When you may answer the request too, **Review** opens it; otherwise **View request** opens it to see who is asked, or to cancel it. A scheduled run that waits for a tool approval is listed for whoever set the schedule. A workflow run of a team's agent that a webhook started has nobody who started it, so while it waits it is listed for the team's Owner and Admins; one who isn't asked sees who it waits for, with no **View request**, and **Open** goes to the agent's Logs.
 
 ### In the chat
 
