@@ -419,6 +419,40 @@ class TestTheAnswer:
         assert finish.call_args.kwargs["error_text"] == resume.agent_limit_sentence(hit)
         assert _pauses(pg_conn) == []
 
+    @staticmethod
+    def _of_schedule(conn, schedule_id: str) -> None:
+        conn.execute(
+            text("UPDATE agent_run_pauses SET state = (state::jsonb || jsonb_build_object('schedule_id', CAST(:s AS text)))::json"),
+            {"s": schedule_id},
+        )
+
+    def test_a_deleted_schedule_ends_its_paused_run_as_cancelled(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        self._of_schedule(pg_conn, str(uuid.uuid4()))
+        [request] = _open_tool_requests(pg_conn)
+        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"] == [{"resumed": False, "ended": "request_cancelled"}]
+        assert headless.calls == []
+        assert finish.call_args.kwargs["error_type"] == "request_cancelled"
+        assert _pauses(pg_conn) == []
+
+    def test_a_paused_schedule_lets_its_paused_run_finish(self, pg_conn, headless):
+        from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+        agent = _agent(pg_conn, OWNER)
+        schedule = SchedulesRepository(pg_conn).create(
+            OWNER, str(agent["id"]), "recurring", "i", cron="0 9 * * *", status="paused"
+        )
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        self._of_schedule(pg_conn, str(schedule["id"]))
+        [request] = _open_tool_requests(pg_conn)
+        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"):
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert sent["results"][0]["resumed"] is True
+        assert len(headless.calls) == 1
+
     def test_a_deleted_agent_ends_the_run(self, pg_conn, headless):
         agent = _agent(pg_conn, OWNER)
         _pause(pg_conn, agent)

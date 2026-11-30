@@ -66,7 +66,10 @@ _ENDPOINTS = {"schedule": "schedule", "webhook": "webhook", "api": "tool_resume"
 RESUME_FAILED = "resume_failed"
 #: The rest ran past its trigger's time limit (``tasks.resume_time_limits``).
 TIMED_OUT = "timeout"
+#: The run's schedule was deleted while it waited (``resume._payer_stop``): it ends as a cancel does.
+SCHEDULE_GONE = "request_cancelled"
 _SENTENCE = {
+    SCHEDULE_GONE: "The schedule was deleted while this run waited, so the run stopped after the answer.",
     "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
     "payer_out_of_allowance": (
         "The person who pays for this run is out of allowance, so the run stopped after the answer."

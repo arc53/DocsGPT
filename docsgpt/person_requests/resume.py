@@ -732,14 +732,16 @@ def _turn_still_streaming(checkpoint: dict) -> bool:
 
 
 def _payer_stop(checkpoint: dict) -> Optional[str]:
-    """Why the run's payer can't pay for the rest (``payer_left`` / ``payer_out_of_allowance``), or None.
+    """Why the run can't go on: its payer can't pay for the rest, or its schedule is gone; else None.
 
     The pause reasons of the run's kind (``quotas.pause``): a schedule's
     (its setter), outside access's (the published-access payer); a chat's
     payer must still be an active account, in the chat's team, with allowance
-    left. A schedule deleted while the run waited ends it as ``payer_left``;
-    a scheduled run that never recorded its schedule checks its payer as a
-    chat's. Waiting costs nothing; only going on bills.
+    left (``payer_left`` / ``payer_out_of_allowance``). A schedule deleted
+    (or cancelled) while the run waited ends it as a cancel does
+    (``request_cancelled``); one someone paused lets it finish. A scheduled
+    run that never recorded its schedule checks its payer as a chat's.
+    Waiting costs nothing; only going on bills.
     """
     from docsgpt.quotas.pause import (
         PAYER_OUT_OF_ALLOWANCE as OUT,
@@ -765,10 +767,11 @@ def _payer_stop(checkpoint: dict) -> Optional[str]:
             from docsgpt.storage.db.repositories.schedules import SchedulesRepository
 
             schedule = SchedulesRepository(conn).get_internal(str(checkpoint["schedule_id"]))
-            if schedule is None:
+            if schedule is None or schedule.get("status") == "cancelled":
                 # Deleted while the run waited: a deleted schedule's runs never run (its pending ones are
-                # skipped, its rows go with it), so its setter pays for nothing more.
-                return PAYER_LEFT
+                # skipped, its rows go with it), so the run ends as a cancelled request ends it. A paused
+                # schedule only stops new fires: the run it already started finishes.
+                return REQUEST_CANCELLED
             pause = schedule_pause(
                 conn, schedule, agent or {"user_id": checkpoint.get("workflow_owner_id")}, checks=checks
             )

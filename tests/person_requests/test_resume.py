@@ -377,12 +377,30 @@ class TestPayer:
         (note,) = [n for n in sent["notes"] if n["kind"] == resume.STOPPED_KIND]
         assert note["user_id"] == OWNER
 
-    def test_a_scheduled_run_whose_schedule_was_deleted_ends_as_its_payer_left(self, pg_conn, headless):
+    def test_a_scheduled_run_whose_schedule_was_deleted_ends_as_cancelled(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)
         self._with_payer(pg_conn, run_id, payer=OWNER, trigger="schedule", schedule_id=str(uuid.uuid4()))
         _approve(pg_conn, request)
-        assert _resume(pg_conn, run_id, request)["ended"] == "payer_left"
+        assert _resume(pg_conn, run_id, request)["ended"] == "request_cancelled"
         assert headless.calls == []
+        row = _run(pg_conn, run_id)
+        assert row["status"] == "failed"
+        assert row["result"]["failed_reason"] == "request_cancelled"
+        assert row["result"]["review"]["answer"] == "Approve", "the answer is kept"
+
+    @pytest.mark.parametrize("status, ended", [("paused", None), ("cancelled", "request_cancelled")])
+    def test_a_paused_schedule_lets_its_run_finish_and_a_cancelled_one_ends_it(self, pg_conn, headless, status, ended):
+        from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+        schedule = SchedulesRepository(pg_conn).create(OWNER, None, "recurring", "i", cron="0 9 * * *", status=status)
+        run_id, request = _pause(pg_conn)
+        self._with_payer(pg_conn, run_id, payer=OWNER, trigger="schedule", schedule_id=str(schedule["id"]))
+        _approve(pg_conn, request)
+        result = _resume(pg_conn, run_id, request)
+        if ended is None:
+            assert result["resumed"] is True and result["status"] == "completed"
+        else:
+            assert result["ended"] == ended and headless.calls == []
 
     def test_a_scheduled_run_that_never_knew_its_schedule_checks_its_payer_as_a_person(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)

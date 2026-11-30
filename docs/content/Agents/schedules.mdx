@@ -35,7 +35,7 @@ The tab lists **Recurring** schedules and **One-time tasks** separately, with ea
 
 **Edit** changes the instructions, time, timezone and tool approvals. Editing a one-time task's date or time moves it to the new time, which must be in the future. A schedule can't switch between one-time and recurring: the other kind's frequencies are disabled while you edit, so create a new schedule instead. If the change is refused, the dialog stays open and says why.
 
-Deleting a schedule also deletes its run history, and deleting the agent deletes all its schedules.
+Deleting a schedule also deletes its run history, and deleting the agent deletes all its schedules. A run of the schedule that is waiting for someone's answer (an [Ask a Person](/Agents/nodes#ask-a-person-node) step or a tool approval) doesn't go on once the schedule is deleted: it ends as cancelled. Pausing a schedule only stops new runs, so a run already waiting finishes after the answer.
 
 The builder covers daily, weekly, monthly and yearly times. For another cadence, such as every hour or every weekday, set a cron expression through the [API](#rest-api). The tab describes common cadences in words, such as "Every hour", "Every 15 minutes", "Every weekday at 9:00 AM", "Every Monday, Wednesday and Friday at 8:00 AM" or "Every hour from 9:00 AM to 5:00 PM on weekdays". Any other expression shows as `Custom: <expression>`.
 
