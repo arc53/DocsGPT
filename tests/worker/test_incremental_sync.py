@@ -127,6 +127,7 @@ class FakeDriveLoader(BaseConnectorLoader):
             ],
             complete=not hidden,
             unread=len(hidden),
+            skipped=dict(getattr(self, "skipped", {})),
         )
 
     def sync_fingerprint(self, source_config):
@@ -314,6 +315,45 @@ class TestConnectorIncrementalSync:
         assert harness.loader.full_downloads == 0 and harness.loader.single_downloads == []
         assert harness.store.embedded == []
         assert harness.events[-1][1]["no_changes"] is True
+
+    def test_what_the_listing_filter_skipped_is_reported_by_every_kind_of_sync(self, harness):
+        skipped = {"excluded_dir": 2, "excluded_type": 40, "file_too_big": 3}
+        harness.loader.skipped = skipped
+
+        full = harness.sync()
+        assert full["status"] == "complete" and full["skipped"] == skipped
+        assert harness.events[-1][1]["skipped"] == skipped
+        # Skipped files are neither indexed nor recorded as failed: no sync retries them.
+        row = harness.row()
+        assert set(row["remote_files"]["files"]) == {f"id{i}" for i in range(5)}
+        assert "failed" not in row["remote_files"]
+        assert "failed_files" not in row["remote_data"]
+
+        unchanged = harness.sync()
+        assert unchanged["status"] == "unchanged" and unchanged["skipped"] == skipped
+        assert harness.events[-1][1]["skipped"] == skipped
+
+        harness.loader.files["id2"].update(version="v2", text="# Doc 2\n\nrewritten " * 20)
+        harness.reset()
+        incremental_sync = harness.sync()
+        assert incremental_sync["incremental"] is True and incremental_sync["skipped"] == skipped
+        assert harness.events[-1][1]["skipped"] == skipped
+        assert harness.loader.single_downloads == [["id2"]]
+
+    def test_a_file_the_filter_starts_to_skip_leaves_the_index(self, harness):
+        harness.sync()
+        gone = os.path.join("Docs", "doc4.md")
+        assert gone in harness.store.by_source()
+        # It grew past the size cap: the listing no longer names it.
+        del harness.loader.files["id4"]
+        harness.loader.skipped = {"file_too_big": 1}
+        harness.reset()
+
+        result = harness.sync()
+
+        assert result["files_removed"] == 1 and result["files_failed"] == 0
+        assert gone not in harness.store.by_source()
+        assert harness.loader.single_downloads == []
 
     def test_one_changed_file_downloads_and_replaces_only_its_chunks(self, harness):
         harness.sync()

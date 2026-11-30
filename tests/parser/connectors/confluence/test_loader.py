@@ -1251,3 +1251,64 @@ class TestDownloadFilesEdges:
         with patch("docsgpt.parser.connectors.confluence.loader.requests.get", return_value=_mock_response({}, 401)):
             with pytest.raises(ConnectorAuthError):
                 loader.download_files(str(tmp_path), ["page:1"])
+
+
+class TestListingFilter:
+    """Attachments list their size and type for free, so media and oversized ones are left out before download."""
+
+    BASE = TestListSelection.BASE
+    MB = 1024 * 1024
+
+    def _attachments(self):
+        return {"results": [
+            {"id": "a1", "title": "spec.pdf", "mediaType": "application/pdf", "fileSize": 4096,
+             "version": {"number": 2}, "_links": {"download": "/download/a1"}},
+            {"id": "a2", "title": "demo.mp4", "mediaType": "video/mp4", "fileSize": 900,
+             "_links": {"download": "/download/a2"}},
+            {"id": "a3", "title": "scan.pdf", "mediaType": "application/pdf", "fileSize": 60 * self.MB,
+             "_links": {"download": "/download/a3"}},
+            {"id": "a4", "title": "x.xyz", "mediaType": "application/octet-stream", "fileSize": 5,
+             "_links": {"download": "/download/a4"}},
+        ], "_links": {}}
+
+    def _routes(self):
+        return {
+            f"{self.BASE}/pages/1": _mock_response({"id": "1", "title": "Intro", "version": {"number": 3}}),
+            f"{self.BASE}/pages/1/attachments": _mock_response(self._attachments()),
+        }
+
+    @pytest.mark.unit
+    def test_attachments_carry_size_and_mime_type_and_pages_neither(self, loader):
+        get = TestListSelection()._get(self._routes(), [])
+        with patch("docsgpt.parser.connectors.confluence.loader.requests.get", side_effect=get):
+            listing = loader.list_selection({"file_ids": ["1"]})
+        assert {e.id: (e.size, e.mime_type) for e in listing.entries} == {
+            "page:1": (None, None),
+            "attachment:a1": (4096, "application/pdf"),
+        }
+
+    @pytest.mark.unit
+    def test_skipped_attachments_are_counted_by_reason(self, loader):
+        get = TestListSelection()._get(self._routes(), [])
+        with patch("docsgpt.parser.connectors.confluence.loader.requests.get", side_effect=get):
+            listing = loader.list_selection({"file_ids": ["1"]})
+        assert listing.skipped == {"excluded_type": 1, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_the_download_leaves_the_same_attachments_out(self, loader, tmp_path):
+        routes = self._routes()
+        routes[f"{self.BASE}/pages/1"] = _mock_response(
+            {"id": "1", "title": "Intro", "body": {"storage": {"value": "<p>hi</p>"}}}
+        )
+        attachment = MagicMock(status_code=200)
+        attachment.iter_content.return_value = [b"PDF"]
+        routes["https://api.atlassian.com/ex/confluence/test_cloud/wiki/download/a1"] = attachment
+        calls = []
+        get = TestListSelection()._get(routes, calls)
+        with patch("docsgpt.parser.connectors.confluence.loader.requests.get", side_effect=get):
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Intro.html", "spec.pdf"]
+        assert not any("/download/a2" in c or "/download/a3" in c for c in calls)
+        assert result["files_downloaded"] == 2
+        assert result["skipped"] == {"excluded_type": 1, "file_too_big": 1}
+        assert result["files_skipped"] == 2

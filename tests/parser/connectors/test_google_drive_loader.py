@@ -1531,3 +1531,108 @@ class TestListSelection:
         assert {k: v["kind"] for k, v in result["failures"].items()} == {
             "f1": "transient", "big": "permanent", "unknown": "transient",
         }
+
+
+class TestListingFilter:
+    """Code folders, media and oversized files are left out before anything is downloaded."""
+
+    MB = 1024 * 1024
+    TREE = {
+        "root": {"name": "Dump", "mimeType": FOLDER},
+        "doc": {"name": "a.pdf", "mimeType": "application/pdf", "parent": "root", "size": "2048",
+                "modifiedTime": "2026-10-01T00:00:00Z"},
+        "gdoc": {"name": "Notes", "mimeType": GDOC, "parent": "root"},
+        "nm": {"name": "node_modules", "mimeType": FOLDER, "parent": "root"},
+        "pkg": {"name": "package.json", "mimeType": "application/json", "parent": "nm", "size": "10"},
+        "deep": {"name": "lib", "mimeType": FOLDER, "parent": "nm"},
+        "readme": {"name": "README.md", "mimeType": "text/markdown", "parent": "deep", "size": "10"},
+        "clip": {"name": "clip.mp4", "mimeType": "video/mp4", "parent": "root", "size": "900"},
+        "song": {"name": "song.mp3", "mimeType": "audio/mpeg", "parent": "root", "size": "900"},
+        "huge": {"name": "scan.pdf", "mimeType": "application/pdf", "parent": "root", "size": str(60 * MB)},
+        "other": {"name": "x.xyz", "mimeType": "application/octet-stream", "parent": "root", "size": "5"},
+    }
+    CONFIG = {"folder_ids": ["root"], "recursive": True}
+
+    @pytest.mark.unit
+    def test_the_listing_asks_for_each_files_size(self):
+        from docsgpt.parser.connectors.google_drive.loader import _ITEM_FIELDS
+
+        assert "size" in _ITEM_FIELDS.split(",")
+        assert "mimeType" in _ITEM_FIELDS.split(",")
+
+    @pytest.mark.unit
+    def test_entries_carry_size_and_mime_type(self, drive_loader):
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert {e.id: (e.size, e.mime_type) for e in listing.entries} == {
+            "doc": (2048, "application/pdf"),
+            # A native Google Doc has no size.
+            "gdoc": (None, GDOC),
+        }
+
+    @pytest.mark.unit
+    def test_an_excluded_folder_is_never_listed(self, drive_loader):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        loader.list_selection(self.CONFIG)
+        assert [call["parent"] for call in drive.list_calls] == ["root"]
+
+    @pytest.mark.unit
+    def test_skips_are_counted_by_reason(self, drive_loader):
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert listing.skipped == {"excluded_dir": 1, "excluded_type": 2, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_nothing_skipped_is_downloaded(self, drive_loader, tmp_path):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        result = loader.download_to_directory(str(tmp_path), self.CONFIG)
+        assert sorted(drive.media_calls) == ["doc", "gdoc"]
+        assert _files(tmp_path) == ["Dump/Notes.docx", "Dump/a.pdf"]
+        assert result["skipped"] == {"excluded_dir": 1, "excluded_type": 2, "file_too_big": 1}
+        # The folder, the two media files, the scan, and the type no parser reads.
+        assert result["files_skipped"] == 5
+        assert result["files_failed"] == 0
+        assert result["failures"] == {}
+
+    @pytest.mark.unit
+    def test_a_download_after_a_listing_reports_the_same_skips(self, drive_loader, tmp_path):
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        result = loader.download_to_directory(str(tmp_path), self.CONFIG)
+        assert result["skipped"] == listing.skipped
+
+    @pytest.mark.unit
+    def test_skipped_files_are_not_in_the_fingerprint(self, drive_loader):
+        tree = copy.deepcopy(self.TREE)
+        loader, _ = drive_loader(tree)
+        before = loader.sync_fingerprint(self.CONFIG)
+        tree["pkg"]["modifiedTime"] = "2026-11-01T00:00:00Z"
+        tree["clip"]["modifiedTime"] = "2026-11-01T00:00:00Z"
+        loader, _ = drive_loader(tree)
+        assert loader.sync_fingerprint(self.CONFIG) == before
+
+    @pytest.mark.unit
+    def test_a_folder_picked_by_itself_is_walked_whatever_its_name(self, drive_loader):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection({"folder_ids": ["nm"], "recursive": True})
+        assert sorted(e.id for e in listing.entries) == ["pkg", "readme"]
+        assert listing.skipped == {}
+
+    @pytest.mark.unit
+    def test_a_picked_file_is_filtered_too(self, drive_loader, tmp_path):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        result = loader.download_to_directory(str(tmp_path), {"file_ids": ["huge", "clip", "doc"]})
+        assert drive.media_calls == ["doc"]
+        assert result["skipped"] == {"excluded_type": 1, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_the_settings_turn_the_filter_off(self, drive_loader, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "INGEST_EXCLUDE_DIRS", [])
+        monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", [])
+        monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "huge", "pkg", "readme"]
+        assert listing.skipped == {}

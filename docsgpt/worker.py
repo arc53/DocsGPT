@@ -33,6 +33,7 @@ from docsgpt.parser.chunking_creator import ChunkerCreator
 from docsgpt.parser import incremental
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
+from docsgpt.parser.connectors.listing_filter import skip_counts
 from docsgpt.parser.embedding_pipeline import (
     assert_index_complete,
     embed_and_store_documents,
@@ -5565,11 +5566,23 @@ def _lists_selection(loader: Any) -> bool:
 
 def _connector_unchanged(
     task: Any, user: str, actor_id: Optional[str], source_id: str, job_name: str, source_type: str,
-    files_failed: int = 0,
+    files_failed: int = 0, listing: Optional[SelectionListing] = None,
 ) -> Dict[str, Any]:
-    """Close a sync that found nothing to change: the source is marked synced, the index kept."""
+    """Close a sync that found nothing to change: the source is marked synced, the index kept.
+
+    Args:
+        task: The bound Celery task.
+        user: The source's owner.
+        actor_id: Who asked for the sync, if not the owner.
+        source_id: The source.
+        job_name: The source's name.
+        source_type: The connector.
+        files_failed: Failed files still recorded on the source.
+        listing: The selection as listed, for what its filter skipped.
+    """
     logging.info(f"No changes in {source_type} source {source_id}; sync skipped")
     _mark_source_synced(source_id, user)
+    skipped = _listing_skipped(listing)
     _publish_source_event(
         user, actor_id,
         "source.ingest.completed",
@@ -5582,10 +5595,11 @@ def _connector_unchanged(
             "tokens": 0,
             "no_changes": True,
             **({"files_failed": files_failed} if files_failed else {}),
+            **skipped,
         },
         scope={"kind": "source", "id": source_id},
     )
-    return {"user": user, "name": job_name, "type": source_type, "id": source_id, "status": "unchanged"}
+    return {"user": user, "name": job_name, "type": source_type, "id": source_id, "status": "unchanged", **skipped}
 
 
 def _listing_partial(listing: Optional[SelectionListing]) -> Dict[str, Any]:
@@ -5595,6 +5609,28 @@ def _listing_partial(listing: Optional[SelectionListing]) -> Dict[str, Any]:
     return {"partial": True, "folders_failed": max(1, int(listing.unread or 0))}
 
 
+def _listing_skipped(
+    listing: Optional[SelectionListing], download_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """The ``skipped`` field of a result or event: what the connector's listing filter left out, by reason.
+
+    Read from the listing, else from the download summary of a loader that
+    cannot list. These files are not failures and are in no manifest, so no
+    sync retries them.
+
+    Args:
+        listing: The selection as listed, or ``None``.
+        download_info: The download summary, when there was a download.
+
+    Returns:
+        ``{"skipped": {reason: count}}``, or ``{}`` when nothing was skipped.
+    """
+    counts = skip_counts(getattr(listing, "skipped", None)) if listing is not None else {}
+    if not counts and isinstance(download_info, dict):
+        counts = skip_counts(download_info.get("skipped"))
+    return {"skipped": counts} if counts else {}
+
+
 def _connector_partial_listing(
     task: Any, user: str, actor_id: Optional[str], source_id: str, job_name: str, source_type: str,
     listing: SelectionListing, files_failed: int = 0,
@@ -5602,7 +5638,7 @@ def _connector_partial_listing(
     """Close a sync that found nothing to change in the part of the selection it could read."""
     logging.warning(f"Part of {source_type} source {source_id} could not be listed; its index was kept")
     _mark_source_synced(source_id, user)
-    partial = _listing_partial(listing)
+    partial = {**_listing_partial(listing), **_listing_skipped(listing)}
     _publish_source_event(
         user, actor_id,
         "source.ingest.completed",
@@ -5886,7 +5922,9 @@ def _sync_connector_changes(
             # this sync can't say nothing changed.
             return _connector_partial_listing(task, user, actor_id, source_id, job_name, source_type, listing,
                                               len(remaining))
-        return _connector_unchanged(task, user, actor_id, source_id, job_name, source_type, len(remaining))
+        return _connector_unchanged(
+            task, user, actor_id, source_id, job_name, source_type, len(remaining), listing=listing,
+        )
     if not _can_edit_index_in_place(row):
         # Something changed, and this index can't be edited file by file
         # (see ``_can_edit_index_in_place``): rebuild it whole. An unchanged
@@ -6185,6 +6223,7 @@ def _apply_connector_plan(
             "incremental": True,
             **counts,
             **_listing_partial(listing),
+            **_listing_skipped(listing),
         },
         scope={"kind": "source", "id": source_id},
     )
@@ -6198,6 +6237,7 @@ def _apply_connector_plan(
         "status": "complete",
         "incremental": True,
         **counts,
+        **_listing_skipped(listing),
     }
 
 
@@ -6523,6 +6563,9 @@ def _ingest_connector(
             )
             files_downloaded = int(download_info.get("files_downloaded") or 0)
             files_failed, folders_failed = _connector_download_losses(download_info)
+            # Left out on purpose before download (code folders, media, oversized
+            # files): reported by reason, never as a failure.
+            skipped = _listing_skipped(listing, download_info)
             counts = (
                 f"downloaded={files_downloaded} failed={files_failed} folders_failed={folders_failed} "
                 f"skipped={int(download_info.get('files_skipped') or 0)}"
@@ -6562,6 +6605,7 @@ def _ingest_connector(
                         **_task_id_field(self),
                         "tokens": 0,
                         "no_changes": True,
+                        **skipped,
                     },
                     scope={"kind": "source", "id": source_id_for_events},
                 )
@@ -6573,6 +6617,7 @@ def _ingest_connector(
                     "type": source_type,
                     "source_config": api_source_config,
                     "directory_structure": "{}",
+                    **skipped,
                 }
 
             # Step 3: Use SimpleDirectoryReader to process downloaded files
@@ -6793,6 +6838,7 @@ def _ingest_connector(
                     **partial,
                     **unparsed,
                     **({"files_failed": len(failed_files)} if failed_files else {}),
+                    **skipped,
                 },
                 scope={"kind": "source", "id": source_id_for_events},
             )
@@ -6813,6 +6859,7 @@ def _ingest_connector(
                 **partial,
                 **unparsed,
                 **({"files_failed": len(failed_files)} if failed_files else {}),
+                **skipped,
             }
     except Exception as e:
         logging.error(f"Error during remote ingestion: {e}", exc_info=True)

@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
+from pydantic_settings import NoDecode
 
-from docsgpt.core.settings._shared import SettingsGroup, normalize_choice
+from docsgpt.core.settings._shared import EnvList, SettingsGroup, normalize_choice
+
+# Folders a connector listing never walks into: dependency trees, build output and caches.
+_EXCLUDED_DIRS = [
+    "node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next", "vendor", "Pods", ".cache",
+]
+# Files a connector listing leaves out: video, audio, archives (never unpacked from a connector),
+# executables and disk images, by MIME family, MIME type or extension.
+_EXCLUDED_TYPES = [
+    "video/*", "audio/*",
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".3gp", ".3g2", ".mpg", ".mpeg", ".mts",
+    ".mp3", ".wav", ".flac", ".aac", ".ogg", ".oga", ".opus", ".m4a", ".wma", ".aiff",
+    "application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip", "application/x-gzip",
+    "application/x-bzip2", "application/x-xz", "application/x-7z-compressed", "application/vnd.rar",
+    "application/x-rar-compressed",
+    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+    "application/x-msdownload", "application/x-msdos-program", "application/x-executable",
+    "application/x-sharedlib", "application/x-mach-binary", "application/vnd.microsoft.portable-executable",
+    "application/vnd.android.package-archive", "application/java-archive",
+    ".exe", ".dll", ".so", ".dylib", ".msi", ".bin", ".apk", ".deb", ".rpm", ".jar", ".class", ".o", ".pyc",
+    "application/x-apple-diskimage", "application/x-iso9660-image",
+    ".iso", ".dmg", ".img", ".vmdk", ".vhd", ".vhdx", ".qcow2",
+]
 
 
 class IngestionSettings(SettingsGroup):
@@ -231,6 +254,39 @@ class IngestionSettings(SettingsGroup):
             "Most tokens of chunked text one source ingest or sync may embed, counted after parsing and before "
             "any embedding; a source over it fails with reason too_many_tokens. 20 million tokens is about 80 MB "
             "of plain text, several hours of embedding on a CPU model. 0 disables."
+        ),
+    )
+    INGEST_EXCLUDE_DIRS: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
+        default=_EXCLUDED_DIRS,
+        description=(
+            "Folder names a connector source (Google Drive, SharePoint/OneDrive) never reads, as a JSON list or "
+            "comma-separated names: dependency trees, build output and caches. A folder inside the selection "
+            "whose name is on the list is skipped whole when the selection is listed, so nothing in it is "
+            "listed, downloaded or indexed; the ingest counts it under excluded_dir. Names match exactly, "
+            "case included, and a folder picked by itself is always read. none (or []) reads every folder; an "
+            "empty value keeps the default."
+        ),
+    )
+    INGEST_EXCLUDE_TYPES: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
+        default=_EXCLUDED_TYPES,
+        description=(
+            "File types a connector source leaves out before download, as a JSON list or comma-separated "
+            "entries: a MIME family (video/*), a MIME type (application/zip) or an extension (.exe). The default "
+            "covers video, audio, archives (a connector never unpacks one), executables and disk images. A "
+            "matching file is counted under excluded_type, not as a failure, and no sync retries it. none (or "
+            "[]) leaves the choice to each connector's own list of readable types; an empty value keeps the "
+            "default."
+        ),
+    )
+    INGEST_MAX_FILE_BYTES: int = Field(
+        default=50 * 1024 * 1024,
+        ge=0,
+        description=(
+            "Largest file a connector source downloads, by the size its provider lists. A bigger one is left "
+            "out before download and counted under file_too_big, not as a failure, and no sync retries it "
+            "until it shrinks. A file whose size the provider does not list (a native Google Doc, Sheet or "
+            "Slides file, a Confluence page) is never skipped by size. Uploads have their own cap, "
+            "UPLOAD_MAX_FILE_BYTES. 0 disables."
         ),
     )
     INGEST_MAX_CONCURRENT_PER_USER: int = Field(

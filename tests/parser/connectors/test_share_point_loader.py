@@ -1508,3 +1508,113 @@ class TestListSelectionFailures:
         with patch.object(loader, "_graph_request", side_effect=request):
             with pytest.raises(ConnectorAuthError):
                 loader.list_selection({"folder_ids": ["f"]})
+
+
+class TestListingFilter:
+    """Code folders, media and oversized files are left out before anything is downloaded."""
+
+    BASE = "https://graph.microsoft.com/v1.0/me/drive/items"
+    MB = 1024 * 1024
+    PDF = {"mimeType": "application/pdf"}
+
+    def _items(self):
+        return {
+            "a": {"id": "a", "name": "a.pdf", "file": self.PDF, "size": 2048, "cTag": "c1"},
+            "clip": {"id": "clip", "name": "clip.3gp", "file": {"mimeType": "video/3gpp"}, "size": 900},
+            "huge": {"id": "huge", "name": "scan.pdf", "file": self.PDF, "size": 60 * self.MB},
+            "nosize": {"id": "nosize", "name": "n.pdf", "file": self.PDF},
+            "pkg": {"id": "pkg", "name": "package.json", "file": {"mimeType": "application/json"}, "size": 10},
+        }
+
+    def _graph(self):
+        """Patch ``requests.get`` to serve a dump folder holding a ``node_modules`` folder."""
+        items = self._items()
+        routes = {
+            f"{self.BASE}/dump": _graph_response(data={"id": "dump", "name": "Dump"}),
+            f"{self.BASE}/dump/children": _graph_response(data={"value": [
+                items["a"], items["clip"], items["huge"], items["nosize"],
+                {"id": "nm", "name": "node_modules", "folder": {"childCount": 1}},
+            ]}),
+            f"{self.BASE}/nm": _graph_response(data={"id": "nm", "name": "node_modules"}),
+            f"{self.BASE}/nm/children": _graph_response(data={"value": [items["pkg"]]}),
+        }
+        for item_id, item in items.items():
+            routes[f"{self.BASE}/{item_id}"] = _graph_response(data=item)
+            routes[f"{self.BASE}/{item_id}/content"] = _graph_response(content=item_id.encode())
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append(url.removeprefix(self.BASE + "/"))
+            response = routes.get(url)
+            return response if response is not None else _graph_response(404)
+
+        return patch("docsgpt.parser.connectors.share_point.loader.requests.get", side_effect=get), calls
+
+    @pytest.mark.unit
+    def test_entries_carry_size_and_mime_type(self, loader):
+        graph, _ = self._graph()
+        with graph:
+            listing = loader.list_selection({"folder_ids": ["dump"], "recursive": True})
+        assert {e.id: (e.size, e.mime_type) for e in listing.entries} == {
+            "a": (2048, "application/pdf"),
+            "nosize": (None, "application/pdf"),
+        }
+
+    @pytest.mark.unit
+    def test_an_excluded_folder_is_never_listed(self, loader):
+        graph, calls = self._graph()
+        with graph:
+            listing = loader.list_selection({"folder_ids": ["dump"], "recursive": True})
+        assert "nm/children" not in calls
+        assert listing.skipped == {"excluded_dir": 1, "excluded_type": 1, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_the_download_skips_the_same_files_without_asking_for_them(self, loader, tmp_path):
+        graph, calls = self._graph()
+        with graph:
+            result = loader.download_to_directory(str(tmp_path), {"folder_ids": ["dump"], "recursive": True})
+        assert _downloaded(tmp_path) == [os.path.join("Dump", "a.pdf"), os.path.join("Dump", "n.pdf")]
+        assert "nm/children" not in calls
+        assert not any(call.startswith(("clip", "huge", "pkg")) for call in calls)
+        assert result["skipped"] == {"excluded_dir": 1, "excluded_type": 1, "file_too_big": 1}
+        assert result["files_skipped"] == 3
+        assert (result["files_downloaded"], result["files_failed"], result["folders_failed"]) == (2, 0, 0)
+
+    @pytest.mark.unit
+    def test_a_folder_picked_by_itself_is_walked_whatever_its_name(self, loader):
+        graph, _ = self._graph()
+        with graph:
+            listing = loader.list_selection({"folder_ids": ["nm"], "recursive": True})
+        assert [e.id for e in listing.entries] == ["pkg"]
+        assert listing.skipped == {}
+
+    @pytest.mark.unit
+    def test_a_picked_file_is_filtered_too(self, loader, tmp_path):
+        graph, calls = self._graph()
+        config = {"file_ids": ["huge", "clip", "a"]}
+        with graph:
+            listing = loader.list_selection(config)
+            calls.clear()
+            result = loader.download_to_directory(str(tmp_path), config)
+        assert [e.id for e in listing.entries] == ["a"]
+        assert listing.skipped == {"excluded_type": 1, "file_too_big": 1}
+        assert [call for call in calls if call.endswith("/content")] == ["a/content"]
+        assert result["skipped"] == {"excluded_type": 1, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_an_unsupported_type_outside_the_list_is_skipped_without_a_reason(self, loader, tmp_path):
+        graph, _ = self._graph()
+        other = {"id": "other", "name": "x.xyz", "file": {"mimeType": "application/octet-stream"}, "size": 5}
+        with graph as get:
+            inner = get.side_effect
+
+            def with_other(url, **kwargs):
+                if url == f"{self.BASE}/other":
+                    return _graph_response(data=other)
+                return inner(url, **kwargs)
+
+            get.side_effect = with_other
+            listing = loader.list_selection({"file_ids": ["other"]})
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["other"]})
+        assert listing.entries == [] and listing.skipped == {}
+        assert result["files_skipped"] == 1 and result["skipped"] == {}

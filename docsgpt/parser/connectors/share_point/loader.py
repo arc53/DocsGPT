@@ -12,6 +12,7 @@ from urllib.parse import quote
 import requests
 
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
+from docsgpt.parser.connectors.listing_filter import ListingFilter, listed_size
 from docsgpt.parser.connectors.share_point.auth import SharePointAuth
 from docsgpt.parser.schema.base import Document
 
@@ -21,7 +22,12 @@ DownloadStatus = Literal['downloaded', 'skipped', 'failed']
 
 @dataclass
 class DownloadCounts:
-    """What a download walk got: files downloaded, skipped (unsupported type) or failed, and folders it could not list."""
+    """What a download walk got: files downloaded, skipped or failed, and folders it could not list.
+
+    ``skipped`` counts files of a type no parser reads and what the listing
+    filter left out (an excluded folder, counted once, an excluded type, a file
+    over the size cap); the filter keeps the count of each of its reasons.
+    """
 
     downloaded: int = 0
     skipped: int = 0
@@ -85,6 +91,8 @@ class SharePointLoader(BaseConnectorLoader):
         self._file_urls: Dict[str, str] = {}
         # The last listed selection's files by id, for ``download_files``.
         self._listed: Dict[str, FileEntry] = {}
+        # What a listing or a download leaves out before download; each walk starts a new one.
+        self._filter = ListingFilter.from_settings()
 
     def _apply_token_info(self, token_info: Dict[str, Any]) -> None:
         self.access_token = token_info.get('access_token')
@@ -538,7 +546,7 @@ class SharePointLoader(BaseConnectorLoader):
     def _download_single_file(self, file_id: str, local_dir: str) -> DownloadStatus:
         try:
             url = self._get_item_url(file_id)
-            params = {'$select': 'id,name,file,webUrl'}
+            params = {'$select': 'id,name,file,webUrl,size'}
             response = self._graph_request('GET', url, params=params)
             response.raise_for_status()
 
@@ -547,6 +555,9 @@ class SharePointLoader(BaseConnectorLoader):
             file_data = metadata.get('file', {})
             mime_type = file_data.get('mimeType', 'application/octet-stream')
 
+            if self._filter.skips_file(file_name, mime_type, metadata.get('size')):
+                logging.info(f"Skipping excluded or oversized file {file_name} ({mime_type})")
+                return 'skipped'
             if mime_type not in self.SUPPORTED_MIME_TYPES:
                 logging.info(f"Skipping unsupported file type: {mime_type} for file {file_name}")
                 return 'skipped'
@@ -593,11 +604,21 @@ class SharePointLoader(BaseConnectorLoader):
                     item_id = self._child_ref(folder_id, item)
                     if 'folder' in item:
                         if recursive:
+                            if self._filter.prunes_dir(item_name):
+                                logging.info(f"Skipping folder {item_name}: its name is excluded")
+                                counts.add('skipped')
+                                continue
                             subfolder_path = os.path.join(local_dir, item_name)
                             os.makedirs(subfolder_path, exist_ok=True)
                             subfolder = self._download_folder_recursive(item_id, subfolder_path, recursive)
                             counts.merge(subfolder)
                             logging.info(f"Downloaded {subfolder.downloaded} files from subfolder {item_name}")
+                    elif self._filter.skips_file(
+                        item_name, (item.get('file') or {}).get('mimeType'), item.get('size')
+                    ):
+                        # Left out from the folder's own listing: no request is spent on it.
+                        logging.info(f"Skipping excluded or oversized file {item_name}")
+                        counts.add('skipped')
                     else:
                         status = self._download_single_file(item_id, local_dir)
                         counts.add(status)
@@ -642,20 +663,32 @@ class SharePointLoader(BaseConnectorLoader):
         return item.get('cTag') or item.get('eTag') or item.get('lastModifiedDateTime')
 
     def _listed_file(self, item_ref: str, item: Dict[str, Any], rel_dir: str) -> Optional[FileEntry]:
-        """A listing entry for a file item, or ``None`` for a type the download skips."""
+        """A listing entry for a file item, or ``None`` for one the download skips.
+
+        A file the listing filter leaves out (an excluded type, a size over the
+        cap) is counted by reason in ``self._filter``; one of a type no parser
+        reads is passed over as before.
+        """
         mime_type = (item.get('file') or {}).get('mimeType', 'application/octet-stream')
+        name = item.get('name', 'unknown')
+        if self._filter.skips_file(name, mime_type, item.get('size')):
+            return None
         if mime_type not in self.SUPPORTED_MIME_TYPES:
             return None
-        name = item.get('name', 'unknown')
         return FileEntry(
             id=str(item_ref),
             path=os.path.join(rel_dir, name) if rel_dir else name,
             version=self._version_of(item),
             url=item.get('webUrl'),
+            size=listed_size(item.get('size')),
+            mime_type=mime_type,
         )
 
     def _list_folder(self, folder_ref: str, rel_dir: str, recursive: bool, listing: SelectionListing) -> None:
-        """Add a folder's files to ``listing`` under ``rel_dir``, as ``_download_folder_recursive`` lays them out."""
+        """Add a folder's files to ``listing`` under ``rel_dir``, as ``_download_folder_recursive`` lays them out.
+
+        A subfolder whose name the listing filter excludes is not listed at all.
+        """
         url = f"{self._get_item_url(folder_ref)}/children"
         params: Optional[Dict[str, Any]] = {'$top': 1000}
         while url:
@@ -667,6 +700,8 @@ class SharePointLoader(BaseConnectorLoader):
                 name = item.get('name', 'unknown')
                 if 'folder' in item:
                     if recursive:
+                        if self._filter.prunes_dir(name):
+                            continue
                         try:
                             self._list_folder(item_ref, os.path.join(rel_dir, name), recursive, listing)
                         except ConnectorAuthError:
@@ -688,12 +723,16 @@ class SharePointLoader(BaseConnectorLoader):
         Paths match :meth:`download_to_directory`: a picked file at the top,
         a picked folder as a top-level directory. Two files that would land on
         one path keep the later one, as the download overwrites the earlier.
+        Entries carry the item's ``size`` and ``file.mimeType``; ``skipped``
+        counts what the listing filter left out (a picked folder is listed
+        whatever its name).
 
         Raises:
             ConnectorAuthError: Graph rejects the access token even after a refresh.
         """
         config = source_config or {}
         listing = SelectionListing()
+        self._filter = ListingFilter.from_settings()
         file_ids = config.get('file_ids') or []
         folder_ids = config.get('folder_ids') or []
         if isinstance(file_ids, str):
@@ -727,6 +766,7 @@ class SharePointLoader(BaseConnectorLoader):
                 logging.warning(f"Could not list SharePoint folder {folder_id}: {e}")
                 listing.complete = False
                 listing.unread += 1
+        listing.skipped = self._filter.counts()
         listing = listing.deduplicated()
         self._listed = listing.by_id()
         return listing
@@ -785,7 +825,8 @@ class SharePointLoader(BaseConnectorLoader):
         Returns:
             ``files_downloaded``, ``files_failed``, ``folders_failed`` (folders that
             could not be listed, so their files are missing), ``files_skipped``
-            (unsupported types), ``empty_result``, ``directory_path``,
+            (unsupported types, and what the listing filter left out), ``skipped``
+            (``{reason: count}`` for the filter's part), ``empty_result``, ``directory_path``,
             ``source_type``, ``config_used`` and ``file_urls``, plus ``error`` when
             the download could not run.
 
@@ -798,6 +839,7 @@ class SharePointLoader(BaseConnectorLoader):
         config = source_config if source_config else getattr(self, 'config', {})
         counts = DownloadCounts()
         self._file_urls = {}
+        self._filter = ListingFilter.from_settings()
 
         try:
             folder_ids = config.get('folder_ids', [])
@@ -856,6 +898,7 @@ class SharePointLoader(BaseConnectorLoader):
             "files_failed": counts.failed,
             "folders_failed": counts.folders_failed,
             "files_skipped": counts.skipped,
+            "skipped": self._filter.counts(),
             "directory_path": local_dir,
             "empty_result": counts.downloaded == 0,
             "source_type": "share_point",

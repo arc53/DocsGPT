@@ -16,14 +16,16 @@ from googleapiclient.errors import HttpError
 
 from docsgpt.parser.connectors.base import BaseConnectorLoader, FileEntry, SelectionListing
 from docsgpt.parser.connectors.google_drive.auth import GoogleDriveAuth
+from docsgpt.parser.connectors.listing_filter import ListingFilter, listed_size
 from docsgpt.parser.schema.base import Document
 
 _FOLDER_MIME = 'application/vnd.google-apps.folder'
 _SHORTCUT_MIME = 'application/vnd.google-apps.shortcut'
 # Metadata read for every walked item; shortcutDetails says where a shortcut points,
-# inheritedPermissionsDisabled whether an item keeps its folder's sharing.
+# inheritedPermissionsDisabled whether an item keeps its folder's sharing, and size
+# (absent for native Docs, Sheets and Slides) lets an oversized file be skipped unread.
 _ITEM_FIELDS = (
-    'id,name,mimeType,modifiedTime,driveId,webViewLink,inheritedPermissionsDisabled,'
+    'id,name,mimeType,size,modifiedTime,driveId,webViewLink,inheritedPermissionsDisabled,'
     'shortcutDetails(targetId,targetMimeType)'
 )
 # Retries after the first attempt. Google's client retries 5xx, 429, rate-limit
@@ -95,6 +97,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
         self._listed: List[Tuple[Dict[str, Any], Tuple[str, ...], Any]] = []
         self._listed_complete = True
         self._listed_stats: Tuple[int, int] = (0, 0)
+        # What the listing filter left out of that walk, by reason.
+        self._listed_skips: Dict[str, int] = {}
 
     def _process_file(self, file_metadata: Dict[str, Any], load_content: bool = True) -> Optional[Document]:
         try:
@@ -570,11 +574,18 @@ class GoogleDriveLoader(BaseConnectorLoader):
         An item that cannot be read is logged and counted in ``stats``; the walk
         carries on with the rest.
 
+        The listing filter (``ListingFilter``) is applied here, before anything
+        is listed further or downloaded: a folder inside the selection whose
+        name is excluded is not listed, and a file of an excluded type or over
+        the size cap is left out. Each is counted by reason in ``stats.filter``.
+        A folder picked by itself is walked whatever its name.
+
         Args:
             config: ``file_ids``, ``folder_ids`` (lists or single ids) and ``recursive``.
             stats: Collects counts of failed and skipped items.
         """
         recursive = config.get('recursive', True)
+        listing_filter = stats.filter
         seen_folders: Set[str] = set()
         seen_files: Set[str] = set()
         taken: Set[Tuple[Tuple[str, ...], str]] = set()
@@ -592,6 +603,10 @@ class GoogleDriveLoader(BaseConnectorLoader):
             mime_type = resolved.get('mimeType')
             if mime_type == _FOLDER_MIME:
                 if item_id in seen_folders or not (top_level or recursive):
+                    return
+                if not top_level and listing_filter.prunes_dir(resolved.get('name')):
+                    logging.info(f"Skipping Google Drive folder {resolved.get('name')!r}: its name is excluded")
+                    stats.skipped += 1
                     return
                 seen_folders.add(item_id)
                 if top_level:
@@ -615,10 +630,14 @@ class GoogleDriveLoader(BaseConnectorLoader):
                 return
             if item_id in seen_files:
                 return
+            # Seen once whatever the outcome, so a file reached twice is counted once.
+            seen_files.add(item_id)
+            if listing_filter.skips_file(resolved.get('name'), mime_type, resolved.get('size')):
+                stats.skipped += 1
+                return
             if mime_type not in self.SUPPORTED_MIME_TYPES:
                 stats.skipped += 1
                 return
-            seen_files.add(item_id)
             name = _unique_name(taken, parent, self._local_file_name(resolved), is_dir=False)
             yield resolved, parent + (name,), reader
 
@@ -726,11 +745,16 @@ class GoogleDriveLoader(BaseConnectorLoader):
             self._listed = list(self._walk_selection(source_config, stats))
             self._listed_complete = not stats.failed
             self._listed_stats = (stats.failed, stats.skipped)
+            self._listed_skips = stats.filter.counts()
             self._listing_key = key
         return self._listed, self._listed_complete
 
     def list_selection(self, source_config: Dict[str, Any]) -> SelectionListing:
-        """List the selection from file metadata alone; each file's version is its ``modifiedTime``."""
+        """List the selection from file metadata alone; each file's version is its ``modifiedTime``.
+
+        Entries carry the listed ``size`` (none for native Docs, Sheets and
+        Slides) and ``mimeType``; ``skipped`` counts what the listing filter left out.
+        """
         walked, complete = self._walk_cached(source_config)
         return SelectionListing(
             unread=self._listed_stats[0],
@@ -740,10 +764,13 @@ class GoogleDriveLoader(BaseConnectorLoader):
                     path=os.path.join(*parts),
                     version=meta.get('modifiedTime'),
                     url=meta.get('webViewLink'),
+                    size=listed_size(meta.get('size')),
+                    mime_type=meta.get('mimeType'),
                 )
                 for meta, parts, _ in walked
             ],
             complete=complete,
+            skipped=dict(self._listed_skips),
         )
 
     def sync_fingerprint(self, source_config: Dict[str, Any]) -> Optional[str]:
@@ -813,7 +840,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
 
         Returns:
             The download summary: ``files_downloaded``, ``files_failed``,
-            ``files_skipped``, ``sync_fingerprint``, ``directory_path``,
+            ``files_skipped``, ``skipped`` (``{reason: count}`` for what the
+            listing filter left out), ``sync_fingerprint``, ``directory_path``,
             ``empty_result``, ``source_type``, ``config_used``, ``file_urls``
             and ``file_ids`` (each downloaded file's path under ``local_dir`` →
             its Drive link / its id), ``failures`` (id → ``{"kind", "error"}``
@@ -833,6 +861,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
         failures: Dict[str, Dict[str, str]] = {}
         walked: List[Tuple[Dict[str, Any], Tuple[str, ...], Any]] = []
         complete = True
+        skipped: Dict[str, int] = {}
 
         try:
             if not config.get('file_ids') and not config.get('folder_ids'):
@@ -841,6 +870,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
             walked, complete = self._walk_cached(config)
             # What the walk could not read, or left out on purpose.
             stats.failed, stats.skipped = self._listed_stats
+            skipped = dict(self._listed_skips)
             os.makedirs(local_dir, exist_ok=True)
 
             for file_metadata, parts, reader in walked:
@@ -863,6 +893,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
                 "files_downloaded": files_downloaded,
                 "files_failed": stats.failed,
                 "files_skipped": stats.skipped,
+                "skipped": skipped,
                 "sync_fingerprint": (
                     _fingerprint([(parts, meta.get('id'), meta.get('modifiedTime')) for meta, parts, _ in walked])
                     if complete else None
@@ -881,6 +912,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
                 "files_downloaded": files_downloaded,
                 "files_failed": stats.failed,
                 "files_skipped": stats.skipped,
+                "skipped": skipped,
                 "sync_fingerprint": None,
                 "directory_path": local_dir,
                 "empty_result": True,
@@ -896,6 +928,9 @@ class GoogleDriveLoader(BaseConnectorLoader):
 class _WalkStats:
     """Counts the items a walk could not read (``failed``) or left out on purpose (``skipped``).
 
+    ``skipped`` includes what the listing filter left out (an excluded folder,
+    an excluded type, a file over the size cap), which ``filter`` also counts by reason.
+
     Refusals that retrying would not change (a deleted item, an unreadable
     folder, an export over Google's size limit) count as skipped and do not
     block the sync fingerprint on their own. An item the walk could not read
@@ -908,6 +943,8 @@ class _WalkStats:
     def __init__(self) -> None:
         self.failed = 0
         self.skipped = 0
+        #: Decides what the walk leaves out before download, and counts it by reason.
+        self.filter = ListingFilter.from_settings()
 
     def record_failure(self, name: Any, error: Exception) -> None:
         if _is_permanent_error(error):

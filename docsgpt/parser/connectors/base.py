@@ -29,12 +29,17 @@ class FileEntry:
             SharePoint ``cTag``/``eTag``...); changes when the content does.
             ``None`` when the provider gave none, which counts as changed on every sync.
         url: The file's link in the provider, or ``None``.
+        size: The file's size in bytes as the provider lists it, or ``None``
+            when it lists none (a native Google Doc, a Confluence page).
+        mime_type: The MIME type the provider lists, or ``None``.
     """
 
     id: str
     path: str
     version: Optional[str] = None
     url: Optional[str] = None
+    size: Optional[int] = None
+    mime_type: Optional[str] = None
 
 
 @dataclass
@@ -46,12 +51,18 @@ class SelectionListing:
         complete: Whether every folder and item could be read. An incomplete
             listing may leave out files that still exist, so a sync must not
             treat a missing file as removed.
+        skipped: ``{reason: count}`` for what the listing filter left out on
+            purpose (``docsgpt.parser.connectors.listing_filter``): pruned
+            folders, excluded types and oversized files. They are not entries,
+            so a sync neither downloads nor retries them, and they do not make
+            the listing incomplete.
     """
 
     entries: List[FileEntry] = field(default_factory=list)
     complete: bool = True
     #: Items or folders that could not be read (what ``complete`` is False for).
     unread: int = 0
+    skipped: Dict[str, int] = field(default_factory=dict)
 
     def deduplicated(self) -> "SelectionListing":
         """One entry per path and per id, as a download leaves the files.
@@ -69,7 +80,9 @@ class SelectionListing:
         for entry in by_path.values():
             by_id.pop(entry.id, None)
             by_id[entry.id] = entry
-        return SelectionListing(entries=list(by_id.values()), complete=self.complete, unread=self.unread)
+        return SelectionListing(
+            entries=list(by_id.values()), complete=self.complete, unread=self.unread, skipped=dict(self.skipped),
+        )
 
     def by_id(self) -> Dict[str, FileEntry]:
         """The entries keyed by file id."""
@@ -252,6 +265,9 @@ class BaseConnectorLoader(ABC):
                   finishes as partial when this or folders_failed is set)
                 - folders_failed: Folders that could not be listed, so their files are missing (optional)
                 - files_skipped: Files left out on purpose, such as unsupported types (optional)
+                - skipped: ``{reason: count}`` for what the listing filter left out
+                  (``excluded_dir``, ``excluded_type``, ``file_too_big``); these are
+                  counted in files_skipped too (optional)
                 - directory_path: Path where files were downloaded
                 - empty_result: Whether no files were downloaded
                 - source_type: Type of connector
