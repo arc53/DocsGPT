@@ -131,6 +131,7 @@ class TestCreateRequest:
         assert note["conversation_id"] is None
         assert note["url"] == f"/activity?request={request['id']}"
         assert note["body"] == "Refunds · Refund Desk"
+        assert all(n["request_id"] == request["id"] for n in sent["notes"])
 
     def test_a_starter_who_is_asked_is_pointed_at_their_chat(self, pg_conn, team, sent):
         run_id, agent_id, conversation_id = _team_run(pg_conn, team)

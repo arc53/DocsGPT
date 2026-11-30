@@ -197,6 +197,22 @@ class TestBuildPayload:
             "docsgpt:job"
         )
 
+    def test_one_push_per_request_on_the_device(self):
+        def tag(kind, request_id, conversation_id=None, schedule_id=None):
+            return push.build_payload(
+                kind=kind, title="t", body="b", url="/", conversation_id=conversation_id, schedule_id=schedule_id,
+                request_id=request_id,
+            )["tag"]
+
+        assert tag("request", "r1") == "docsgpt:request:r1"
+        # Two requests with no chat or schedule do not replace each other; the answer replaces its own request.
+        assert tag("request", "r1") != tag("request", "r2")
+        assert tag("request_answered", "r1") == tag("request", "r1")
+        assert tag("request_expired", "r1") != tag("request_expired", "r2")
+        # A chat or a schedule still keeps one push for itself.
+        assert tag("request", "r1", conversation_id="c1") == "docsgpt:c1"
+        assert tag("request", "r1", schedule_id="s1") == "docsgpt:schedule:s1"
+
     def test_fits_in_a_push_message(self):
         payload = push.build_payload(kind="monitor", title="é" * 500, body="日" * 2000, url="/c/x", conversation_id="x")
         assert len(json.dumps(payload, ensure_ascii=False).encode()) < 3000

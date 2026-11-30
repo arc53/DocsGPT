@@ -239,6 +239,7 @@ def announce_created(request: dict, payload: Optional[dict] = None) -> None:
             title=request.get("title") or "",
             body=body,
             url=f"/c/{conversation_id}" if conversation_id else request_url(request),
+            request_id=str(request["id"]),
         )
 
 
@@ -272,6 +273,7 @@ def _tell_starter(request: dict, told: list[str], *, kind: str, body: str) -> No
         title=request.get("title") or "",
         body=body,
         url=request_url(request),
+        request_id=str(request["id"]),
     )
 
 

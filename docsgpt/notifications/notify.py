@@ -53,6 +53,7 @@ def notify_user(
     url: str,
     schedule_id: Optional[str] = None,
     actor_id: Optional[str] = None,
+    request_id: Optional[str] = None,
 ) -> None:
     """Notify a user; never raises.
 
@@ -76,6 +77,8 @@ def notify_user(
             and a device keeps one push per schedule.
         actor_id: The person who started the work. Read only when ``user_id``
             is a team principal: the notification then goes to them instead.
+        request_id: The person request it is about, if any: a device keeps
+            one push per request that has no chat or schedule.
     """
     try:
         recipients = (
@@ -84,7 +87,7 @@ def notify_user(
         for recipient in recipients:
             _notify(
                 user_id=recipient, conversation_id=conversation_id, kind=kind, title=title, body=body, url=url,
-                schedule_id=schedule_id,
+                schedule_id=schedule_id, request_id=request_id,
             )
     except Exception:
         logger.exception("notify_user failed for user %s", user_id)
@@ -99,6 +102,7 @@ def _notify(
     body: str,
     url: str,
     schedule_id: Optional[str] = None,
+    request_id: Optional[str] = None,
 ) -> Optional[str]:
     """The body of :func:`notify_user`; returns where the notification went."""
     if not user_id or is_principal_id(user_id):
@@ -127,7 +131,8 @@ def _notify(
             return TOAST
         # The event did not reach the stream; a push is the next best thing.
     if _queue_push(
-        user_id, kind=kind, title=title, body=body, url=url, conversation_id=conversation_id, schedule_id=schedule_id
+        user_id, kind=kind, title=title, body=body, url=url, conversation_id=conversation_id,
+        schedule_id=schedule_id, request_id=request_id,
     ):
         return PUSH
     return STORED
@@ -207,6 +212,7 @@ def _queue_push(
     url: str,
     conversation_id: Optional[str],
     schedule_id: Optional[str] = None,
+    request_id: Optional[str] = None,
 ) -> bool:
     """Queue a Web Push delivery when push is configured and the user has a subscription."""
     from docsgpt.notifications.push import build_payload, push_enabled
@@ -223,7 +229,8 @@ def _queue_push(
         logger.exception("reading push subscriptions failed for user %s", user_id)
         return False
     payload = build_payload(
-        kind=kind, title=title, body=body, url=url, conversation_id=conversation_id, schedule_id=schedule_id
+        kind=kind, title=title, body=body, url=url, conversation_id=conversation_id, schedule_id=schedule_id,
+        request_id=request_id,
     )
     try:
         from docsgpt.notifications.tasks import send_web_push

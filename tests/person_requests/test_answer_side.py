@@ -298,6 +298,7 @@ class TestAnswerNotifications:
         assert note["title"] == "Approve refund over 500"
         assert note["body"] == "Approve · ann@example.com"
         assert note["url"] == f"/activity?request={request['id']}"
+        assert note["request_id"] == request["id"]
         assert note["conversation_id"] is None
         assert note["open"] == 0
 
@@ -379,6 +380,7 @@ class TestExpire:
         service.expire_overdue_requests()
         assert [(n["user_id"], n["kind"]) for n in world["notes"]] == [("julia", "request_expired")]
         assert world["notes"][0]["url"] == f"/activity?request={request['id']}"
+        assert world["notes"][0]["request_id"] == request["id"]
         assert chat["id"] not in world["notes"][0]["url"]
 
     def test_a_bounded_batch(self, pg_conn, team, world):
