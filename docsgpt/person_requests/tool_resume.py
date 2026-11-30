@@ -278,16 +278,14 @@ def tool_resume_of(state: dict, pause_id: Optional[str] = None) -> Dict[str, Any
 
 def _agent_config(state: dict) -> Optional[dict]:
     """The agent the rest runs as, while it exists."""
-    from sqlalchemy import text
+    from docsgpt.storage.db.repositories.agents import AgentsRepository
 
-    from docsgpt.storage.db.repositories.agents import agent_row_to_dict
-
-    agent_id = state.get("agent_id")
-    if not agent_id or not looks_like_uuid(str(agent_id)):
+    agent_id = str(state.get("agent_id") or "")
+    if not looks_like_uuid(agent_id):
         return None
     with db_readonly() as conn:
-        row = conn.execute(text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(agent_id)}).fetchone()
-    return dict(agent_row_to_dict(row)) if row is not None else None
+        agent = AgentsRepository(conn).get_by_id(agent_id)
+    return dict(agent) if agent is not None else None
 
 
 def _run(state: dict, pause_id: str) -> Optional[dict]:

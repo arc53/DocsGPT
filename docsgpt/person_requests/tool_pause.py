@@ -426,12 +426,10 @@ def pause_key_turn(
     Returns:
         The request's view for the caller, or None when nothing could be saved or nobody asked.
     """
-    from sqlalchemy import text
-
     from docsgpt.agents.unattended_approvals import asking_setting
     from docsgpt.quotas.payer import published_access_payer
     from docsgpt.storage.db.base_repository import looks_like_uuid
-    from docsgpt.storage.db.repositories.agents import agent_row_to_dict
+    from docsgpt.storage.db.repositories.agents import AgentsRepository
     from docsgpt.storage.db.session import db_readonly
 
     agent_id = str(getattr(agent, "agent_id", None) or "")
@@ -439,8 +437,8 @@ def pause_key_turn(
         return None
     try:
         with db_readonly() as conn:
-            row = conn.execute(text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": agent_id}).fetchone()
-        agent_row = dict(agent_row_to_dict(row)) if row is not None else None
+            found = AgentsRepository(conn).get_by_id(agent_id)
+        agent_row = dict(found) if found is not None else None
         setting = asking_setting(agent_row)
         if agent_row is None or setting is None:
             return None

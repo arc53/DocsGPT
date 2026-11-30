@@ -59,6 +59,7 @@ from docsgpt.person_requests.notices import person_labels, request_url
 from docsgpt.person_requests.state import COMMENT_MAX_CHARS, answer_label, answer_output, no_answer_output
 from docsgpt.quotas.pause import PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
+from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -524,7 +525,7 @@ def _deliver_in_chat(
             saved = live.finish(outcome, metadata=metadata, stopped=bool(outcome.get("stopped")))
             if saved is MessageUpdateOutcome.NOT_FOUND:
                 if checkpoint.get("message_id"):
-                    _record_on_message(checkpoint["message_id"], request, {})
+                    _record_on_message(checkpoint["message_id"], request, {}, record=record)
                 return {**_resumed(claimed, outcome), "message_id": None}
             if saved is not MessageUpdateOutcome.UPDATED:
                 # Take the half-written row out (the reconciler fails it if this can't) and append the rest
@@ -544,7 +545,7 @@ def _deliver_in_chat(
 
             ConversationsRepository(conn).update_message_by_id(message_id, {"status": "failed"})
     if checkpoint.get("message_id"):
-        _record_on_message(checkpoint["message_id"], request, {"continued_in": message_id})
+        _record_on_message(checkpoint["message_id"], request, {"continued_in": message_id}, record=record)
     owner = str(conversation["user_id"])
     if not is_principal_id(owner):
         notify_user(
@@ -650,8 +651,17 @@ def _link_journal(message_id: str, outcome: dict) -> None:
         logger.exception("Linking the tool calls of resumed message %s failed", message_id)
 
 
-def _record_on_message(message_id: str, request: dict, extra: dict) -> Optional[dict]:
+def _record_on_message(
+    message_id: str, request: dict, extra: dict, *, record: Optional[dict] = None
+) -> Optional[dict]:
     """Write the settled request into the chat message that showed its card; never raises.
+
+    Args:
+        message_id: The message that showed the card.
+        request: The settled request.
+        extra: Keys added to the card (``continued_in``, ``run_ended``).
+        record: Its :func:`~docsgpt.person_requests.chat.settled_record`, when the caller has it; read here
+            otherwise, before the write transaction.
 
     Returns:
         The card as stored, or None when the message, or its card of this request, isn't there.
@@ -659,6 +669,9 @@ def _record_on_message(message_id: str, request: dict, extra: dict) -> Optional[
     if not looks_like_uuid(str(message_id)):
         return None
     from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    if record is None:
+        record = settled_record(request)
 
     try:
         with db_session() as conn:
@@ -672,7 +685,7 @@ def _record_on_message(message_id: str, request: dict, extra: dict) -> Optional[
             card = dict(stored) if isinstance(stored, dict) else {"id": str(request["id"])}
             if card.get("id") != str(request["id"]):
                 return None
-            card.update(settled_record(request))
+            card.update(record)
             card.update(extra)
             # An open chat learns of the answer from ``request.answered`` (the answer side sends it to the
             # starter); this is what a reload reads.
@@ -715,18 +728,15 @@ def _agent_config(checkpoint: dict) -> Optional[dict]:
     None when the run's agent was deleted meanwhile.
     """
     from docsgpt.core.settings import settings
-    from docsgpt.storage.db.repositories.agents import agent_row_to_dict
 
     graph = checkpoint.get("graph") or {}
     agent_id = checkpoint.get("agent_id")
     if agent_id:
         with db_readonly() as conn:
-            row = conn.execute(
-                text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(agent_id)}
-            ).fetchone()
-        if row is None:
+            agent = AgentsRepository(conn).get_by_id(str(agent_id))
+        if agent is None:
             return None
-        config = dict(agent_row_to_dict(row))
+        config = dict(agent)
     else:
         config = {
             "id": None,
@@ -802,14 +812,10 @@ def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
 
     trigger = checkpoint.get("trigger")
     payer = checkpoint.get("payer")
+    # The agent is read only where a pause check needs it (a schedule's, outside access's).
+    agent_id = str(checkpoint.get("agent_id") or "")
     checks = PayerChecks()
     with db_readonly() as conn:
-        agent = None
-        if checkpoint.get("agent_id"):
-            row = conn.execute(
-                text("SELECT * FROM agents WHERE id = CAST(:id AS uuid)"), {"id": str(checkpoint["agent_id"])}
-            ).fetchone()
-            agent = row_to_dict(row) if row is not None else None
         pause = None
         if trigger == "schedule" and checkpoint.get("schedule_id"):
             from docsgpt.storage.db.repositories.schedules import SchedulesRepository
@@ -820,10 +826,9 @@ def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
                 # skipped, its rows go with it), so the run ends as a cancelled request ends it. A paused
                 # schedule only stops new fires: the run it already started finishes.
                 return REQUEST_CANCELLED
-            pause = schedule_pause(
-                conn, schedule, agent or {"user_id": owner_id}, checks=checks
-            )
-        elif trigger in ("webhook", "api") and agent is not None:
+            agent = AgentsRepository(conn).get_by_id(agent_id) if agent_id else None
+            pause = schedule_pause(conn, schedule, agent or {"user_id": owner_id}, checks=checks)
+        elif trigger in ("webhook", "api") and agent_id and (agent := AgentsRepository(conn).get_by_id(agent_id)):
             pause = outside_access_pause(conn, agent, checks=checks)
         elif payer and not is_principal_id(payer):
             # A chat's payer, or a scheduled run that never knew its schedule: the payer as a person.
