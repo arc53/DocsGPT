@@ -6,8 +6,7 @@ import teamsService, {
   type TeamMember,
 } from '../../../api/services/teamsService';
 import { selectToken } from '../../../preferences/preferenceSlice';
-import { truncateSub } from '../../../teams/page/teamGrants';
-import { personLabel } from '../../../utils/personLabel';
+import { personLabel, truncateSub } from '../../../utils/personLabel';
 
 export type PersonOption = { value: string; label: string };
 

@@ -13,7 +13,7 @@ vi.mock('../../../api/services/teamsService', () => ({
   default: { listMembers },
 }));
 
-import { truncateSub } from '../../../teams/page/teamGrants';
+import { truncateSub } from '../../../utils/personLabel';
 import {
   type PersonOption,
   useTeamPeopleOptions,
