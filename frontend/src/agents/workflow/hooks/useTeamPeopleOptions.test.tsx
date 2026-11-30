@@ -29,7 +29,7 @@ describe('useTeamPeopleOptions', () => {
   let options: PersonOption[] = [];
 
   function Probe({ selected }: { selected: string[] }) {
-    options = useTeamPeopleOptions('team_1', true, selected);
+    options = useTeamPeopleOptions('team_1', selected);
     return null;
   }
 

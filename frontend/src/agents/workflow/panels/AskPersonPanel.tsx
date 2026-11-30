@@ -9,7 +9,6 @@ import { FormField } from '@/components/ui/form-field';
 import { IconButton } from '@/components/ui/icon-button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { MultiSelect } from '@/components/ui/multi-select';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { SectionHeader } from '@/components/ui/section-header';
 import {
@@ -41,7 +40,7 @@ import {
   waitLabel,
 } from '../askPersonConfig';
 import PromptTextArea from '../components/PromptTextArea';
-import { useTeamPeopleOptions } from '../hooks/useTeamPeopleOptions';
+import TeamPeoplePicker from '../components/TeamPeoplePicker';
 import { NO_ESCAPE } from '../workflowHelpers';
 import { type NodePanelBodyProps } from './types';
 
@@ -162,14 +161,6 @@ export default function AskPersonPanel({
 
   const updateAsk = (patch: Partial<AskPersonAsk>) =>
     updateConfig({ ask: { ...ask, ...patch } });
-
-  // The team's members, for Specific people.
-  const teamId = workspace.personal ? null : workspace.teamId;
-  const peopleOptions = useTeamPeopleOptions(
-    teamId,
-    ask.mode === 'people',
-    ask.people,
-  );
 
   const team = workspace.teamName;
   const savedAs = config.output_variable.trim() || `node_${node.id}_output`;
@@ -470,19 +461,10 @@ export default function AskPersonPanel({
                       )}
                       {mode === 'people' && ask.mode === 'people' && (
                         <div className="pt-1">
-                          <MultiSelect
-                            options={peopleOptions}
+                          <TeamPeoplePicker
+                            teamId={workspace.teamId}
                             selected={ask.people}
                             onChange={(people) => updateAsk({ people })}
-                            placeholder={t(
-                              'agents.workflow.askPerson.who.peoplePlaceholder',
-                            )}
-                            searchPlaceholder={t(
-                              'agents.workflow.askPerson.who.peopleSearch',
-                            )}
-                            emptyText={t(
-                              'agents.workflow.askPerson.who.peopleEmpty',
-                            )}
                           />
                         </div>
                       )}

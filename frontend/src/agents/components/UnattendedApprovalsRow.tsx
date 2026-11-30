@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 
 import { FormField } from '@/components/ui/form-field';
 import { Label } from '@/components/ui/label';
-import { MultiSelect } from '@/components/ui/multi-select';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import {
   Select,
@@ -28,7 +27,7 @@ import {
   WAIT_OPTIONS,
   waitLabel,
 } from '../workflow/askPersonConfig';
-import { useTeamPeopleOptions } from '../workflow/hooks/useTeamPeopleOptions';
+import TeamPeoplePicker from '../workflow/components/TeamPeoplePicker';
 
 const KEY = 'agents.form.advanced.unattended';
 
@@ -65,12 +64,6 @@ export default function UnattendedApprovalsRow({
   const asking = setting.mode === 'ask';
   // The row shows only for an agent type the setting applies to: checked as classic.
   const problem = unattendedApprovalsProblem(value, 'classic', workspace);
-  const teamId = workspace.personal ? null : workspace.teamId;
-  const peopleOptions = useTeamPeopleOptions(
-    teamId,
-    asking && setting.ask.mode === 'people',
-    setting.ask.people,
-  );
 
   const update = (patch: Partial<UnattendedApprovals>) =>
     onChange({ ...setting, ...patch });
@@ -157,17 +150,10 @@ export default function UnattendedApprovalsRow({
                         : undefined
                     }
                   >
-                    <MultiSelect
-                      options={peopleOptions}
+                    <TeamPeoplePicker
+                      teamId={workspace.teamId}
                       selected={setting.ask.people}
                       onChange={(people) => updateAsk({ people })}
-                      placeholder={t(
-                        'agents.workflow.askPerson.who.peoplePlaceholder',
-                      )}
-                      searchPlaceholder={t(
-                        'agents.workflow.askPerson.who.peopleSearch',
-                      )}
-                      emptyText={t('agents.workflow.askPerson.who.peopleEmpty')}
                       disabled={disabled}
                     />
                   </FormField>

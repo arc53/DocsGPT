@@ -16,9 +16,11 @@ export type PersonOption = { value: string; label: string };
  * listed still show, by id: marked as no longer in the team once the list has
  * loaded, unmarked while it is unknown (it failed to load or is loading).
  *
+ * Loads the members when it mounts: call it from the picker itself
+ * (`TeamPeoplePicker`), so nothing loads while the picker is hidden.
+ *
  * Args:
  *   teamId: The team; null in Personal.
- *   enabled: Load the members only while the picker shows.
  *   selected: The people picked so far.
  *
  * Returns:
@@ -26,7 +28,6 @@ export type PersonOption = { value: string; label: string };
  */
 export function useTeamPeopleOptions(
   teamId: string | null,
-  enabled: boolean,
   selected: string[],
 ): PersonOption[] {
   const { t } = useTranslation();
@@ -34,9 +35,8 @@ export function useTeamPeopleOptions(
   const [members, setMembers] = useState<TeamMember[]>([]);
   // Whether ``members`` is the team's list, so a picked person missing from it has left.
   const [loaded, setLoaded] = useState(false);
-  const wanted = Boolean(teamId) && enabled;
   useEffect(() => {
-    if (!wanted || !teamId) return;
+    if (!teamId) return;
     let cancelled = false;
     setLoaded(false);
     teamsService
@@ -60,7 +60,7 @@ export function useTeamPeopleOptions(
     return () => {
       cancelled = true;
     };
-  }, [wanted, teamId, token]);
+  }, [teamId, token]);
 
   return useMemo(() => {
     const options = members.map((member) => ({
