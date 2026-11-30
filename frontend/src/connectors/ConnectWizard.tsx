@@ -52,6 +52,7 @@ import useNewSourceOptions from '../settings/components/useNewSourceOptions';
 import useRetrievalAvailability from '../settings/components/useRetrievalAvailability';
 import { knowledgeLink } from '../settings/knowledgeLink';
 import type { AppDispatch } from '../store';
+import { ingestLimitMessage } from '../upload/ingestLimits';
 import { formatClock, formatCount } from '../utils/dateTimeUtils';
 import { ACCOUNT_NAME_MAX } from './accounts';
 import ConnectorIcon from './ConnectorIcon';
@@ -750,7 +751,8 @@ export default function ConnectWizard({
         idempotencyKey,
       );
       if (!data?.success) {
-        setError(setupRefusal(data?.code));
+        // A selection over a size cap says so with its numbers.
+        setError(ingestLimitMessage(t, data) ?? setupRefusal(data?.code));
         return;
       }
       connectedRef.current = true;

@@ -121,7 +121,9 @@ class FakeDriveLoader(BaseConnectorLoader):
         hidden = getattr(self, "hidden", set())
         return SelectionListing(
             entries=[
-                FileEntry(id=fid, path=f["path"], version=f["version"], url=f"https://drive/{fid}")
+                FileEntry(
+                    id=fid, path=f["path"], version=f["version"], url=f"https://drive/{fid}", size=f.get("size"),
+                )
                 for fid, f in self.files.items()
                 if fid not in hidden
             ],
@@ -291,6 +293,153 @@ def harness(pg_conn, patch_worker_db, task_self, published, monkeypatch):
 
 def _set_config(h, config):
     SourcesRepository(h.pg).update(h.source_id, "dave", {"config": config})
+
+
+# ---------------------------------------------------------------------------
+# The size check made from the listing, before any download
+# ---------------------------------------------------------------------------
+
+
+def _sized(h, size: int) -> None:
+    """Give every listed file a size: Markdown estimates to a token per four bytes."""
+    for f in h.loader.files.values():
+        f["size"] = size
+
+
+@pytest.mark.unit
+class TestConnectorListingPreflight:
+
+    def test_a_full_sync_clearly_over_the_cap_fails_before_any_download(self, harness, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _sized(harness, 40_000)
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1000)
+
+        with pytest.raises(IngestTooLarge) as caught:
+            harness.sync()
+
+        assert caught.value.reason == "too_big_estimated"
+        assert harness.loader.full_downloads == 0 and harness.loader.single_downloads == []
+        assert harness.parser.parsed == [] and harness.store.embedded == []
+        kind, payload = harness.events[-1]
+        assert kind == "source.ingest.failed"
+        assert payload["reason"] == "too_big_estimated" and payload["limit"] == 1000
+        assert payload["estimate"] == {"files": 5, "bytes": 200_000, "unknown_size_files": 0, "tokens": 50_000}
+        assert "about 50K tokens" in payload["error"]
+        # The estimate is on the source, for whoever shows why it stopped.
+        stored = harness.row()["metadata"]["estimate"]
+        assert stored["tokens"] == 50_000 and stored["files"] == 5 and stored["at"]
+
+    def test_an_estimate_near_the_cap_is_left_to_the_exact_count(self, harness, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        _sized(harness, 40_000)
+        # Estimated at 50,000 tokens, within 1.5 times the cap; the files really hold far fewer.
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 40_000)
+
+        result = harness.sync()
+
+        assert result["status"] == "complete"
+        assert harness.loader.full_downloads == 1
+        assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
+
+    def test_too_many_listed_files_fail_before_any_download(self, harness, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        monkeypatch.setattr(settings, "INGEST_MAX_FILES", 4)
+
+        with pytest.raises(IngestTooLarge) as caught:
+            harness.sync()
+
+        assert caught.value.reason == "too_many_files"
+        assert harness.loader.full_downloads == 0
+        assert harness.events[-1][1]["reason"] == "too_many_files"
+
+    def test_an_incremental_sync_is_not_refused_on_the_estimate(self, harness, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        harness.sync()
+        _sized(harness, 40_000)
+        # The estimate is now clearly over the cap, but only one file changed:
+        # what the index holds is counted exactly, and it fits.
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 20_000)
+        harness.loader.files["id2"].update(version="v2", text="# Doc 2\n\nrewritten " * 20)
+        harness.reset()
+
+        changed = harness.sync()
+        assert changed["incremental"] is True and changed["files_changed"] == 1
+        assert harness.loader.full_downloads == 0
+
+        unchanged = harness.sync()
+        assert unchanged["status"] == "unchanged"
+        assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
+
+    def test_a_cap_of_zero_never_refuses(self, harness, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        _sized(harness, 10**9)
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 0)
+        monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+
+        assert harness.sync()["status"] == "complete"
+
+    def test_a_listing_that_read_nothing_keeps_the_stored_estimate(self, harness):
+        _sized(harness, 400)
+        harness.sync()
+        assert harness.row()["metadata"]["estimate"]["files"] == 5
+        # An outage: no folder could be read, so the listing is empty and says so.
+        harness.loader.hidden = set(harness.loader.files)
+
+        with pytest.raises(worker.ConnectorDownloadError):
+            harness.sync()
+
+        assert harness.row()["metadata"]["estimate"]["files"] == 5
+
+    def test_a_first_ingest_clearly_over_the_cap_fails_before_any_download(
+        self, harness, task_self, monkeypatch,
+    ):
+        from docsgpt.core.settings import settings
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _sized(harness, 40_000)
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1000)
+
+        with pytest.raises(IngestTooLarge):
+            worker.ingest_connector(
+                task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+                operation_mode="upload",
+            )
+
+        assert harness.loader.full_downloads == 0
+        kind, payload = harness.events[-1]
+        assert kind == "source.ingest.failed" and payload["reason"] == "too_big_estimated"
+        assert payload["estimate"]["tokens"] == 50_000
+
+    def test_a_first_ingest_stores_its_estimate_on_the_new_source(self, harness, task_self, monkeypatch):
+        import uuid
+
+        _sized(harness, 400)
+        new_id = str(uuid.uuid4())
+
+        def _create(full_path, file_data):
+            SourcesRepository(harness.pg).create(
+                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
+                remote_data=json.loads(file_data["remote_data"]),
+            )
+            return {"status": "ok"}
+
+        monkeypatch.setattr(worker, "upload_index", _create)
+
+        result = worker.ingest_connector(
+            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+            operation_mode="upload", source_id=new_id,
+        )
+
+        assert result["status"] == "complete"
+        stored = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["estimate"]
+        assert (stored["files"], stored["bytes"], stored["tokens"]) == (5, 2000, 500)
 
 
 # ---------------------------------------------------------------------------

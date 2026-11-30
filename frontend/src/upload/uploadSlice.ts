@@ -9,6 +9,7 @@ import {
 } from '../notifications/dismissedPersistence';
 import { sseEventReceived } from '../notifications/notificationsSlice';
 import { RootState } from '../store';
+import { ingestLimitMessage } from './ingestLimits';
 
 const DISMISSED_SOURCE_IDS_STORAGE_KEY = 'docsgpt:dismissedUploadSourceIds';
 // Must outlive the backend SSE backlog (``EVENTS_STREAM_MAXLEN`` ≈ 24h,
@@ -187,13 +188,6 @@ export function attachmentFailureReason(
   return typeof error === 'string' && error.trim() ? error.trim() : undefined;
 }
 
-// Worded here so the message follows the UI language; the worker's
-// ``error`` is English.
-const CAPPED_INGEST_MESSAGES: Record<string, string> = {
-  too_many_files: 'modals.uploadDoc.progress.tooManyFiles',
-  too_many_tokens: 'modals.uploadDoc.progress.tooManyTokens',
-};
-
 /** Failures worded by their ``reason`` alone: the connected account was rejected. */
 const REASON_INGEST_MESSAGES: Record<string, string> = {
   reconnect: 'settings.connectors.detail.expired',
@@ -206,18 +200,14 @@ const REASON_INGEST_MESSAGES: Record<string, string> = {
  *   payload: The event's payload.
  *
  * Returns:
- *   The translated cap message for a source over a size cap, the reconnect
- *   message when the account was rejected, else the worker's ``error``,
- *   else a generic failure.
+ *   The translated cap message for a source over a size cap (worded by
+ *   ``ingestLimitMessage`` so it follows the UI language; the worker's
+ *   ``error`` is English), the reconnect message when the account was
+ *   rejected, else the worker's ``error``, else a generic failure.
  */
 export function ingestFailureMessage(payload: Record<string, unknown>): string {
-  const key =
-    typeof payload.reason === 'string'
-      ? CAPPED_INGEST_MESSAGES[payload.reason]
-      : undefined;
-  if (key && typeof payload.limit === 'number') {
-    return i18n.t(key, { limit: payload.limit.toLocaleString() });
-  }
+  const capped = ingestLimitMessage(i18n.t, payload);
+  if (capped) return capped;
   const reasonKey =
     typeof payload.reason === 'string'
       ? REASON_INGEST_MESSAGES[payload.reason]

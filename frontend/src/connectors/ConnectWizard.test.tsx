@@ -1032,6 +1032,29 @@ describe('ConnectWizard', () => {
     );
   });
 
+  it('words a selection refused for its size with its numbers', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'too_big_estimated',
+      error: 'English words from the server',
+      limit: 20_000_000,
+      estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+    });
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    expect(document.body.textContent).toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+    expect(document.body.textContent).not.toContain(
+      'English words from the server',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+  });
+
   describe('done footer', () => {
     it('opens the new source in Knowledge once content is synced', async () => {
       setupOk([{ id: 'src-1', name: 'Handbook' }]);

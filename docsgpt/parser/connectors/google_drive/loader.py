@@ -499,7 +499,15 @@ class GoogleDriveLoader(BaseConnectorLoader):
             fileId=item_id,
             fields=_ITEM_FIELDS,
             supportsAllDrives=True,
-        ).execute(num_retries=_NUM_RETRIES)
+        ).execute(num_retries=self._walk_retries())
+
+    def _walk_retries(self) -> int:
+        """Retries of one request of a selection walk.
+
+        The client's own backoff over ``_NUM_RETRIES`` can take a minute, so a
+        walk with a deadline (a request sizing a selection) retries once.
+        """
+        return 1 if self.listing_deadline is not None else _NUM_RETRIES
 
     def _list_children(self, folder: Dict[str, Any], service=None) -> Iterator[Dict[str, Any]]:
         """Yield every untrashed child of ``folder``, page by page.
@@ -525,7 +533,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
         while True:
             results = (service or self.service).files().list(
                 pageToken=page_token, **params
-            ).execute(num_retries=_NUM_RETRIES)
+            ).execute(num_retries=self._walk_retries())
             yield from results.get('files', [])
             page_token = results.get('nextPageToken')
             if not page_token:
@@ -593,6 +601,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
         taken: Set[Tuple[Tuple[str, ...], str]] = set()
 
         def visit(item: Dict[str, Any], parent: Tuple[str, ...], top_level: bool, reader):
+            # Outside every ``except`` below: a deadline ends the whole walk.
+            self._check_listing_deadline()
             try:
                 resolved = self._resolve_shortcut(item)
             except Exception as e:
@@ -649,6 +659,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
             if isinstance(ids, str):
                 ids = [ids]
             for item_id in ids:
+                self._check_listing_deadline()
                 try:
                     item = self._get_item(item_id)
                 except Exception as e:

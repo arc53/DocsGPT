@@ -5,6 +5,7 @@ This module provides minimal abstract base classes that define the essential
 interface for external knowledge base connectors.
 """
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple
@@ -103,6 +104,14 @@ class ConnectorAuthError(ValueError):
     """
 
 
+class ListingDeadlineExceeded(Exception):
+    """A listing ran past the deadline its caller gave it (``BaseConnectorLoader.listing_deadline``).
+
+    It is neither a failure of the selection nor an incomplete listing: the
+    caller asked for an answer within a time, and there is none.
+    """
+
+
 class BaseConnectorAuth(ABC):
     """
     Abstract base class for connector authentication.
@@ -195,6 +204,32 @@ class BaseConnectorLoader(ABC):
     """
 
     connection_id: Optional[str] = None
+    #: ``time.monotonic()`` after which :meth:`list_selection` gives up with
+    #: :class:`ListingDeadlineExceeded`; ``None`` (the default) lists to the end.
+    #: Set by a caller that needs the listing within a time, such as a request.
+    listing_deadline: Optional[float] = None
+
+    def _check_listing_deadline(self) -> None:
+        """Stop a listing whose deadline has passed; called between a listing's requests.
+
+        Raises:
+            ListingDeadlineExceeded: ``listing_deadline`` is set and has passed.
+        """
+        if self.listing_deadline is not None and time.monotonic() > self.listing_deadline:
+            raise ListingDeadlineExceeded("The listing took longer than its caller allowed")
+
+    def _listing_timeout(self, default: float) -> float:
+        """Seconds one request of a listing may take.
+
+        Args:
+            default: The request's usual timeout.
+
+        Returns:
+            ``default``, cut to what is left of ``listing_deadline`` (never under one second).
+        """
+        if self.listing_deadline is None:
+            return default
+        return max(1.0, min(float(default), self.listing_deadline - time.monotonic()))
 
     @abstractmethod
     def __init__(self, session_token: Optional[str] = None, *, connection_id: Optional[str] = None):
@@ -309,6 +344,7 @@ class BaseConnectorLoader(ABC):
 
         Raises:
             ConnectorAuthError: The provider rejected the connection's sign-in.
+            ListingDeadlineExceeded: ``listing_deadline`` passed before the listing ended.
         """
         return None
 

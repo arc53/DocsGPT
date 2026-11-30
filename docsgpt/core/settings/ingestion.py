@@ -242,8 +242,9 @@ class IngestionSettings(SettingsGroup):
         ge=0,
         description=(
             "Most files one source ingest or sync may hold. Checked once the files are listed (a GitHub repo's "
-            "tree, an S3 prefix, a connector's download, an upload's extracted files) and again after loading, "
-            "before anything is embedded; a source over it fails with reason too_many_files. The default is the "
+            "tree, an S3 prefix, a connector's listing before it downloads, an upload's extracted files) and "
+            "again after loading, before anything is embedded; a source over it fails with reason "
+            "too_many_files, and a request creating a connector source over it is refused. The default is the "
             "same number as UPLOAD_MAX_ARCHIVE_FILES's, but the two are separate: raise both to let a bigger zip "
             "through. 0 disables."
         ),
@@ -253,8 +254,10 @@ class IngestionSettings(SettingsGroup):
         ge=0,
         description=(
             "Most tokens of chunked text one source ingest or sync may embed, counted after parsing and before "
-            "any embedding; a source over it fails with reason too_many_tokens. 20 million tokens is about 80 MB "
-            "of plain text, several hours of embedding on a CPU model. 0 disables."
+            "any embedding; a source over it fails with reason too_many_tokens. A connector selection is also "
+            "sized from its listing before anything is downloaded, and refused when the estimate is clearly "
+            "over this cap (INGEST_PREFLIGHT_MARGIN). 20 million tokens is about 80 MB of plain text, several "
+            "hours of embedding on a CPU model. 0 disables."
         ),
     )
     INGEST_EXCLUDE_DIRS: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
@@ -288,6 +291,28 @@ class IngestionSettings(SettingsGroup):
             "until it shrinks. A file with no listed download size is never skipped by size: a Confluence "
             "page, and a native Google Doc, Sheet or Slides file (Drive lists its storage size, not the size of "
             "the export that is downloaded). Uploads have their own cap, UPLOAD_MAX_FILE_BYTES. 0 disables."
+        ),
+    )
+    INGEST_PREFLIGHT_MARGIN: float = Field(
+        default=1.5,
+        ge=1.0,
+        description=(
+            "How far over INGEST_MAX_TOKENS a connector selection's estimated size must be before it is refused "
+            "unread, as a multiple of the cap. The estimate is made from the listed file sizes, before anything "
+            "is downloaded, so it is rough: a selection estimated under the cap times this goes through, and "
+            "the exact count made while parsing decides it. A selection over it fails with reason "
+            "too_big_estimated: a new source is refused by the request, a sync that would rebuild the whole "
+            "index fails before its download."
+        ),
+    )
+    INGEST_PREFLIGHT_TIMEOUT: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "Seconds a request that creates a connector source may spend listing the selection to estimate its "
+            "size before the ingest is queued. A listing that takes longer, or fails, is not held against the "
+            "request: the ingest is queued and the worker makes the same check after its own listing, before "
+            "it downloads. 0 skips the check in the request."
         ),
     )
     INGEST_MAX_CONCURRENT_PER_USER: int = Field(

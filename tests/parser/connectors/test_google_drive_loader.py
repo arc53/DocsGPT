@@ -1661,3 +1661,36 @@ class TestListingFilter:
         listing = loader.list_selection(self.CONFIG)
         assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "gsheet", "huge", "pkg", "readme"]
         assert listing.skipped == {}
+
+
+class TestListingDeadline:
+    """A listing given a deadline stops when it passes, and is not kept as a walk."""
+
+    @pytest.mark.unit
+    def test_a_passed_deadline_stops_the_walk(self, drive_loader):
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        loader.listing_deadline = time.monotonic() - 1
+        with pytest.raises(ListingDeadlineExceeded):
+            loader.list_selection(TestListSelection.CONFIG)
+        assert drive.list_calls == []
+        # Nothing was cached: without the deadline the same selection lists in full.
+        loader.listing_deadline = None
+        assert len(loader.list_selection(TestListSelection.CONFIG).entries) == 2
+
+    @pytest.mark.unit
+    def test_a_listing_with_a_deadline_retries_each_request_once_at_most(self, drive_loader):
+        import time
+
+        loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        loader.list_selection(TestListSelection.CONFIG)
+        assert set(drive.retries) == {5}
+
+        loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        loader.listing_deadline = time.monotonic() + 60
+        loader.list_selection(TestListSelection.CONFIG)
+        # The client's own backoff (up to a minute over five retries) would outlast any deadline.
+        assert set(drive.retries) == {1}

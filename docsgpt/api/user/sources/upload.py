@@ -33,7 +33,9 @@ from docsgpt.core.settings import settings
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.source_ids import derive_source_id as _derive_source_id
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
+from docsgpt.parser.connectors.preflight import preflight_selection
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
+from docsgpt.parser.ingest_limits import IngestTooLarge, refusal_body
 from docsgpt.parser.remote.base import normalize_page_url
 from docsgpt.parser.remote.github_loader import GitHubLoader
 from docsgpt.parser.remote.website_loader import parse_website_config
@@ -1400,6 +1402,20 @@ def _remote_credentials(user, source, config, team_owner=None):
     return public, str(row["id"]), None
 
 
+def ingest_too_large_response(error: IngestTooLarge) -> Response:
+    """The 413 a request gets when the selection it asks to ingest is over a size cap.
+
+    Args:
+        error: The cap it is over.
+
+    Returns:
+        ``{"success": false, "error", "code", "limit"}``, with the listing's
+        ``estimate`` (``files``, ``bytes``, ``unknown_size_files``, ``tokens``)
+        when the selection was refused on it.
+    """
+    return make_response(jsonify({"success": False, **refusal_body(error)}), 413)
+
+
 @sources_upload_ns.route("/remote")
 class UploadRemote(Resource):
     @api.expect(
@@ -1433,7 +1449,10 @@ class UploadRemote(Resource):
         description=(
             "Uploads remote source for vectorization. Honors an optional "
             "``Idempotency-Key`` header: a repeat request with the same key "
-            "within 24h returns the original cached response without re-enqueuing."
+            "within 24h returns the original cached response without re-enqueuing. "
+            "A connector selection (Google Drive, SharePoint...) is listed first: one with more files "
+            "than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is "
+            "refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate."
         ),
     )
     def post(self):
@@ -1572,6 +1591,20 @@ class UploadRemote(Resource):
                     folder_ids = []
                 config["file_ids"] = file_ids
                 config["folder_ids"] = folder_ids
+
+                # Sized from the listing before anything is queued: a selection
+                # over a cap is refused here, with the numbers, instead of
+                # failing hours into its download.
+                try:
+                    preflight_selection(
+                        data["source"], str(connector_session["id"]),
+                        {"file_ids": file_ids, "folder_ids": folder_ids, "recursive": config.get("recursive", False)},
+                        owner,
+                    )
+                except IngestTooLarge as too_large:
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    return ingest_too_large_response(too_large)
 
                 connector_kwargs = {
                     "kwargs": {

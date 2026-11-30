@@ -1618,3 +1618,62 @@ class TestListingFilter:
             result = loader.download_to_directory(str(tmp_path), {"file_ids": ["other"]})
         assert listing.entries == [] and listing.skipped == {}
         assert result["files_skipped"] == 1 and result["skipped"] == {}
+
+
+class TestListingDeadline:
+    """A listing given a deadline stops when it passes, rather than reading on as an incomplete one."""
+
+    @pytest.mark.unit
+    def test_a_passed_deadline_stops_the_listing(self, loader):
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        graph, calls = TestListingFilter()._graph()
+        loader.listing_deadline = time.monotonic() - 1
+        with graph:
+            with pytest.raises(ListingDeadlineExceeded):
+                loader.list_selection({"folder_ids": ["dump"], "recursive": True})
+            with pytest.raises(ListingDeadlineExceeded):
+                loader.list_selection({"file_ids": ["a"]})
+        assert calls == []
+
+    @pytest.mark.unit
+    def test_a_deadline_that_passes_in_a_subfolder_is_not_an_unread_folder(self, loader):
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        base = TestListSelection.BASE
+        routes = TestListSelection()._tree()
+
+        def get(url, **kwargs):
+            if url == f"{base}/me/drive/items/folder/children":
+                # Time runs out once the top folder is read, before its subfolder.
+                loader.listing_deadline = time.monotonic() - 1
+            response = routes.get(url)
+            return response if response is not None else _graph_response(404)
+
+        with patch("docsgpt.parser.connectors.share_point.loader.requests.get", side_effect=get):
+            with pytest.raises(ListingDeadlineExceeded):
+                loader.list_selection({"folder_ids": ["folder"], "recursive": True})
+
+    @pytest.mark.unit
+    def test_no_request_of_a_listing_waits_past_its_deadline(self, loader):
+        import time
+
+        timeouts = []
+        routes = TestListSelection()._tree()
+
+        def get(url, **kwargs):
+            timeouts.append(kwargs.get("timeout"))
+            response = routes.get(url)
+            return response if response is not None else _graph_response(404)
+
+        with patch("docsgpt.parser.connectors.share_point.loader.requests.get", side_effect=get):
+            loader.list_selection({"folder_ids": ["folder"], "recursive": True})
+            assert timeouts and set(timeouts) == {100}
+            timeouts.clear()
+            loader.listing_deadline = time.monotonic() + 5
+            loader.list_selection({"folder_ids": ["folder"], "recursive": True})
+        assert timeouts and all(1 <= t <= 5 for t in timeouts)

@@ -12,7 +12,7 @@ Responses never include tokens or secrets.
 
 from __future__ import annotations
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
 import uuid
@@ -376,7 +376,9 @@ class ConnectionSetup(Resource):
             "folder_id files the new source in one of the owner's source folders (404 folder_not_found). "
             "Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only "
             "by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while "
-            "the account is paused. The source and tools are the team's."
+            "the account is paused. The source and tools are the team's. A file or folder selection is listed "
+            "before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, "
+            "is refused with 413 and code too_many_files or too_big_estimated (with the estimate)."
         )
     )
     def post(self, connection_id: str):
@@ -447,6 +449,8 @@ class ConnectionSetup(Resource):
             sources = []
             if body.get("sync"):
                 started = _start_sync(access.owner_id, row, body["sync"], actor=user_id)
+                if isinstance(started, Response):
+                    return started
                 if isinstance(started, tuple):
                     message, status, *code = started
                     return _error(message, status, **({"code": code[0]} if code else {}))
@@ -470,7 +474,8 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             who added it, they pay for it and hear its events.
 
     Returns:
-        The source summary, or ``(message, status)`` on a bad request.
+        The source summary, ``(message, status)`` on a bad request, or the 413
+        response for a connector selection over a size cap (nothing is queued).
     """
     from docsgpt.api.user.sources.upload import (
         _claim_task_or_get_cached,
@@ -478,7 +483,10 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         _parse_source_config,
         _read_idempotency_key,
         _scoped_idempotency_key,
+        ingest_too_large_response,
     )
+    from docsgpt.parser.connectors.preflight import preflight_selection
+    from docsgpt.parser.ingest_limits import IngestTooLarge
     from docsgpt.api.user.tasks import ingest_connector_task, ingest_remote
 
     definition = catalog.get_definition(catalog.connector_key_for_row(row))
@@ -527,6 +535,16 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         folder_ids = [str(i) for i in items.get("folder_ids") or [] if i]
         if not file_ids and not folder_ids:
             return ("Pick at least one file or folder", 400)
+        # Sized from the listing before the idempotency key is claimed or
+        # anything queued: a selection over a cap is refused with the numbers.
+        try:
+            preflight_selection(
+                definition.sync_ingestor, str(row["id"]),
+                {"file_ids": file_ids, "folder_ids": folder_ids, "recursive": bool(items.get("recursive", True))},
+                user_id,
+            )
+        except IngestTooLarge as too_large:
+            return ingest_too_large_response(too_large)
         task_fn = ingest_connector_task
         kwargs = {
             "job_name": name,

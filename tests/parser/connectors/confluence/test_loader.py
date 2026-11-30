@@ -1312,3 +1312,21 @@ class TestListingFilter:
         assert result["files_downloaded"] == 2
         assert result["skipped"] == {"excluded_type": 1, "file_too_big": 1}
         assert result["files_skipped"] == 2
+
+
+class TestListingDeadline:
+    @pytest.mark.unit
+    def test_a_passed_deadline_stops_the_listing(self, loader):
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        calls = []
+        get = TestListSelection()._get(TestListSelection()._routes(), calls)
+        loader.listing_deadline = time.monotonic() - 1
+        with patch("docsgpt.parser.connectors.confluence.loader.requests.get", side_effect=get):
+            with pytest.raises(ListingDeadlineExceeded):
+                loader.list_selection({"folder_ids": ["S"]})
+            with pytest.raises(ListingDeadlineExceeded):
+                loader.list_selection({"file_ids": ["1"]})
+        assert calls == []

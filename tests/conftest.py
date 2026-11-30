@@ -421,6 +421,20 @@ def _no_worker_delegation(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_request_preflight(monkeypatch):
+    """Create connector sources without listing their selection first.
+
+    A request that creates one lists the selection through the real connector
+    to size it (``INGEST_PREFLIGHT_TIMEOUT``), which no route test has a
+    provider for: the listing would try the network and wait out the client's
+    retries. Tests of the check turn it back on with a stand-in loader.
+    """
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "INGEST_PREFLIGHT_TIMEOUT", 0, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _decisions_off(monkeypatch):
     """Run with the decision model off (``DECISION_MODE=none``), a fresh client and unwritten usage counts.
 

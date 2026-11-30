@@ -1,0 +1,178 @@
+"""The size estimate made from a connector listing, and the check that refuses a selection clearly over the cap."""
+
+import pytest
+
+from docsgpt.core.settings import settings
+from docsgpt.parser import ingest_limits
+from docsgpt.parser.connectors.base import FileEntry
+from docsgpt.parser.ingest_limits import (
+    TOO_BIG_ESTIMATED,
+    IngestTooLarge,
+    ListingEstimate,
+    check_listing,
+    estimate_listing,
+    failure_fields,
+    refusal_body,
+    token_limit_for,
+)
+
+MB = 1024 * 1024
+
+
+def _entry(path, size, mime_type=None):
+    return FileEntry(id=path, path=path, size=size, mime_type=mime_type)
+
+
+def _tokens(path, size, mime_type=None):
+    return estimate_listing([_entry(path, size, mime_type)]).tokens
+
+
+@pytest.mark.unit
+class TestEstimateFactors:
+    @pytest.mark.parametrize("path, mime", [
+        ("notes.txt", "text/plain"),
+        ("README.md", "text/markdown"),
+        ("page.html", "text/html"),
+        ("data.csv", "text/csv"),
+        ("data.json", "application/json"),
+        ("script.py", None),
+        ("unnamed", "text/x-rst"),
+    ])
+    def test_text_is_a_token_per_four_bytes(self, path, mime):
+        assert _tokens(path, 4000, mime) == 1000
+
+    def test_office_files_weigh_less_per_byte_than_text(self):
+        text = _tokens("a.txt", 400_000)
+        word = _tokens("a.docx", 400_000)
+        sheet = _tokens("a.xlsx", 400_000)
+        slides = _tokens("a.pptx", 400_000)
+        assert text > sheet >= word > slides > 0
+        assert word == 400_000 // ingest_limits.BYTES_PER_TOKEN["word"]
+        assert slides == 400_000 // ingest_limits.BYTES_PER_TOKEN["slides"]
+
+    def test_office_files_are_told_by_mime_type_too(self):
+        mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        assert _tokens("no-extension", 400_000, mime) == _tokens("a.docx", 400_000)
+
+    def test_a_pdf_takes_a_small_share_of_its_bytes(self):
+        # Calibrated on scans: 7.6 GB of mostly scanned PDFs came to 21.7M tokens.
+        assert _tokens("scan.pdf", 3_500_000, "application/pdf") == 3_500_000 // ingest_limits.BYTES_PER_TOKEN["pdf"]
+        assert _tokens("scan.pdf", 3_500_000) < _tokens("a.docx", 3_500_000)
+
+    def test_a_pdf_is_capped_by_a_page_count_guess(self):
+        cap = ingest_limits.PDF_MAX_PAGES_GUESS * ingest_limits.PDF_TOKENS_PER_PAGE
+        assert _tokens("huge.pdf", 5000 * MB, "application/pdf") == cap
+        assert _tokens("big.pdf", 40 * MB, "application/pdf") < cap
+
+    def test_an_image_is_at_most_one_page(self):
+        assert _tokens("photo.png", 20 * MB, "image/png") == ingest_limits.PDF_TOKENS_PER_PAGE
+        assert _tokens("icon.png", 3500, "image/png") == 3500 // ingest_limits.BYTES_PER_TOKEN["pdf"]
+
+    def test_the_calibration_source_lands_near_what_it_parsed_to(self):
+        # 4,048 PDFs, 7.6 GB, 21.7M tokens once parsed (2026-11-27).
+        entries = [_entry(f"{i}.pdf", int(7.6e9 / 4048), "application/pdf") for i in range(4048)]
+        estimate = estimate_listing(entries)
+        assert 15_000_000 < estimate.tokens < 30_000_000
+
+
+@pytest.mark.unit
+class TestEstimateListing:
+    def test_counts_files_bytes_and_unknown_sizes(self):
+        estimate = estimate_listing([
+            _entry("a.txt", 4000),
+            _entry("b.txt", 8000),
+            _entry("Native doc.docx", None, "application/vnd.google-apps.document"),
+            _entry("Page.html", None),
+        ])
+        assert estimate.files == 4
+        assert estimate.known_bytes == 12_000
+        assert estimate.unknown_size_files == 2
+        assert estimate.tokens == 1000 + 2000 + 2 * ingest_limits.UNKNOWN_SIZE_TOKENS
+
+    def test_an_empty_listing_is_nothing(self):
+        assert estimate_listing([]) == ListingEstimate(files=0, known_bytes=0, unknown_size_files=0, tokens=0)
+
+    def test_the_most_files_of_unknown_size_never_reach_the_cap_alone(self):
+        entries = [_entry(f"{i}", None) for i in range(settings.INGEST_MAX_FILES)]
+        check_listing(estimate_listing(entries), settings.INGEST_MAX_TOKENS)
+
+    def test_as_stored_on_the_source(self):
+        estimate = ListingEstimate(files=3, known_bytes=10, unknown_size_files=1, tokens=7)
+        assert estimate.to_dict() == {"files": 3, "bytes": 10, "unknown_size_files": 1, "tokens": 7}
+
+
+@pytest.mark.unit
+class TestCheckListing:
+    def _estimate(self, tokens):
+        return ListingEstimate(files=4048, known_bytes=int(7.6e9), unknown_size_files=0, tokens=tokens)
+
+    def test_the_margin_is_the_boundary(self, monkeypatch):
+        monkeypatch.setattr(settings, "INGEST_PREFLIGHT_MARGIN", 1.5)
+        check_listing(self._estimate(1500), 1000)
+        with pytest.raises(IngestTooLarge) as caught:
+            check_listing(self._estimate(1501), 1000)
+        assert caught.value.reason == TOO_BIG_ESTIMATED
+        assert (caught.value.count, caught.value.limit) == (1501, 1000)
+        assert caught.value.estimate.tokens == 1501
+
+    def test_a_source_near_the_limit_goes_through(self):
+        assert settings.INGEST_PREFLIGHT_MARGIN == 1.5
+        check_listing(self._estimate(21_700_000), 20_000_000)
+
+    def test_the_message_names_the_numbers(self):
+        with pytest.raises(IngestTooLarge) as caught:
+            check_listing(self._estimate(84_100_000), 20_000_000)
+        message = str(caught.value)
+        assert "about 84M tokens" in message
+        assert "limit 20M" in message
+        assert "4,048 files" in message and "7.6 GB" in message
+
+    def test_zero_disables_the_check(self):
+        check_listing(self._estimate(10**12), 0)
+
+    def test_the_limit_defaults_to_the_setting(self, monkeypatch):
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 100)
+        with pytest.raises(IngestTooLarge) as caught:
+            check_listing(self._estimate(151))
+        assert caught.value.limit == 100
+
+    def test_the_per_user_limit_is_the_setting(self, monkeypatch):
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 123)
+        assert token_limit_for("alice") == 123
+        assert token_limit_for(None) == 123
+
+
+@pytest.mark.unit
+class TestRefusalFields:
+    def _error(self):
+        with pytest.raises(IngestTooLarge) as caught:
+            check_listing(ListingEstimate(files=2, known_bytes=900, unknown_size_files=1, tokens=500), 100)
+        return caught.value
+
+    def test_a_failed_event_carries_the_estimate(self):
+        assert failure_fields(self._error()) == {
+            "reason": TOO_BIG_ESTIMATED, "limit": 100,
+            "estimate": {"files": 2, "bytes": 900, "unknown_size_files": 1, "tokens": 500},
+        }
+
+    def test_a_refused_request_carries_the_message_the_code_and_the_estimate(self):
+        error = self._error()
+        assert refusal_body(error) == {
+            "error": str(error), "code": TOO_BIG_ESTIMATED, "limit": 100,
+            "estimate": {"files": 2, "bytes": 900, "unknown_size_files": 1, "tokens": 500},
+        }
+
+    def test_other_caps_keep_their_fields(self):
+        with pytest.raises(IngestTooLarge) as caught:
+            ingest_limits.check_file_count(settings.INGEST_MAX_FILES + 1)
+        assert failure_fields(caught.value) == {"reason": "too_many_files", "limit": settings.INGEST_MAX_FILES}
+        assert refusal_body(caught.value)["code"] == "too_many_files"
+        assert failure_fields(ValueError("x")) == {}
+
+    @pytest.mark.parametrize("count, text", [
+        (999, "999"), (1500, "1.5K"), (20_000, "20K"), (950_000, "950K"), (20_000_000, "20M"),
+        (21_700_000, "22M"), (1_500_000, "1.5M"), (2_000_000_000, "2B"), (999_600, "1M"), (9_960_000, "10M"),
+        (999_400, "999K"),
+    ])
+    def test_counts_are_worded_compactly(self, count, text):
+        assert ingest_limits.compact_count(count) == text

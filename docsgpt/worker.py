@@ -42,7 +42,15 @@ from docsgpt.parser.embedding_pipeline import (
 from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
-from docsgpt.parser.ingest_limits import check_file_count, check_token_count, failure_fields
+from docsgpt.parser.ingest_limits import (
+    ListingEstimate,
+    check_file_count,
+    check_listing,
+    check_token_count,
+    estimate_listing,
+    failure_fields,
+    token_limit_for,
+)
 from docsgpt.parser.file.image_parser import (
     VISION_CONVERTIBLE_MIME_TYPES,
     convert_image_to_png,
@@ -5816,6 +5824,28 @@ def _listing_of(loader: Any, selection: Dict[str, Any]) -> Optional[SelectionLis
     return loader.list_selection(selection)
 
 
+def _save_source_estimate(source_id: str, user: str, estimate: Optional[ListingEstimate]) -> None:
+    """Record a listing's size estimate on its source, as ``metadata.estimate``.
+
+    Whoever shows the source can then say "about N tokens", also for a sync
+    the estimate stopped. Best effort: a source that isn't there yet, or a
+    write that fails, costs only the stored number.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        estimate: The estimate made from the listing, or ``None`` when there was no listing.
+    """
+    if estimate is None:
+        return
+    stored = {**estimate.to_dict(), "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).set_metadata_key(str(source_id), user, "estimate", stored)
+    except Exception:  # noqa: BLE001 - the ingest itself is not affected
+        logging.warning("Could not store the size estimate of source %s", source_id, exc_info=True)
+
+
 def _sync_connector_changes(
     task: Any,
     *,
@@ -6542,7 +6572,15 @@ def _ingest_connector(
             # downloaded: a sync diffs it against what the index holds, and
             # an ingest records it so the next sync can.
             listing = _listing_of(remote_loader, api_source_config)
+            # How big the selection is, from the listed sizes alone. A listing
+            # that read nothing (an outage) says nothing about its size.
+            estimate = (
+                estimate_listing(listing.entries)
+                if listing is not None and (listing.complete or listing.entries)
+                else None
+            )
             if operation_mode == "sync" and doc_id:
+                _save_source_estimate(source_id_for_events, user, estimate)
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
                     source_id=source_id_for_events, loader=remote_loader, selection=api_source_config,
@@ -6553,6 +6591,16 @@ def _ingest_connector(
                 previous_failed = _source_failed_files(source_id_for_events, user)
             else:
                 previous_failed = {}
+
+            # From here every listed file is downloaded and parsed (a first
+            # ingest, or a sync that rebuilds the index). A selection over the
+            # file cap, or clearly over the token cap by its listed sizes,
+            # stops before that work; one near the cap goes on to the exact
+            # count. An incremental sync never comes here.
+            if listing is not None:
+                check_file_count(len(listing.entries))
+            if estimate is not None:
+                check_listing(estimate, token_limit_for(user))
 
             # Step 2: Download files to temp directory
             self.update_state(
@@ -6810,6 +6858,9 @@ def _ingest_connector(
                 promote_staged_index(source_id_for_events, staged, embedded)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
+            if operation_mode != "sync":
+                # A new source's row exists only now; a sync stored it after listing.
+                _save_source_estimate(source_id_for_events, user, estimate)
             try:
                 _save_source_sync_state(
                     source_id_for_events, remote_files=remote_files, failed_files=failed_files,

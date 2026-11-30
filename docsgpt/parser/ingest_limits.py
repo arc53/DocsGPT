@@ -1,23 +1,133 @@
-"""Size caps on one source ingest: files once the remote is listed, tokens once it is parsed."""
+"""Size caps on one source ingest: files once the remote is listed, tokens once it is parsed.
+
+A connector lists its selection before it downloads anything, so its size is
+also estimated from the listing (:func:`estimate_listing`) and a selection
+clearly over the token cap is refused there (:func:`check_listing`), before
+the download and the parse that the exact count needs.
+"""
 
 from __future__ import annotations
 
-from typing import Any, Dict
+import os
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional
 
 from docsgpt.core.settings import settings
 
+if TYPE_CHECKING:
+    from docsgpt.parser.connectors.base import FileEntry
+
 TOO_MANY_FILES = "too_many_files"
 TOO_MANY_TOKENS = "too_many_tokens"
+#: The listing's estimate is clearly over the token cap; nothing was downloaded.
+TOO_BIG_ESTIMATED = "too_big_estimated"
+
+# Bytes of a listed file per token of text it parses to, by kind of file. The
+# estimate gates, it does not bill: it errs high for plain text and low for
+# scans, and ``INGEST_PREFLIGHT_MARGIN`` leaves the cases near the cap to the
+# exact count made while parsing.
+BYTES_PER_TOKEN: Dict[str, int] = {
+    # Plain text, Markdown, code, HTML, CSV, JSON: about four bytes a token.
+    "text": 4,
+    # Spreadsheets: zipped XML of mostly cell values.
+    "sheet": 8,
+    # Word-like documents (DOCX, DOC, ODT, RTF, EPUB): markup and embedded media around the text.
+    "word": 10,
+    # Decks: mostly pictures.
+    "slides": 40,
+    # PDFs and images: calibrated on scans, the bulk of the big sources seen
+    # (4,048 PDFs, 7.6 GB, parsed to 21.7M tokens). A PDF with a text layer
+    # holds more text per byte, so it is underestimated and left to the exact count.
+    "pdf": 350,
+    # Anything else a connector lists.
+    "other": 10,
+}
+#: Most text one page is taken to hold; an image is one page.
+PDF_TOKENS_PER_PAGE = 800
+#: Most pages one PDF is taken to have, whatever its size.
+PDF_MAX_PAGES_GUESS = 2_000
+#: Tokens counted for a file whose size the listing does not give (a native Google Doc, a Confluence page).
+UNKNOWN_SIZE_TOKENS = 1_500
+
+_TEXT_EXTENSIONS = frozenset({
+    ".txt", ".md", ".mdx", ".rst", ".csv", ".tsv", ".json", ".html", ".htm", ".xhtml", ".xml", ".yaml", ".yml",
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".cs", ".rb", ".php", ".sh",
+    ".sql", ".css", ".toml", ".ini", ".log", ".tex", ".adoc",
+})
+_KIND_BY_EXTENSION: Dict[str, str] = {
+    **{extension: "text" for extension in _TEXT_EXTENSIONS},
+    ".pdf": "pdf",
+    ".docx": "word", ".doc": "word", ".docm": "word", ".odt": "word", ".rtf": "word", ".epub": "word",
+    ".xlsx": "sheet", ".xls": "sheet", ".xlsm": "sheet", ".ods": "sheet",
+    ".pptx": "slides", ".ppt": "slides", ".pptm": "slides", ".odp": "slides",
+    ".png": "image", ".jpg": "image", ".jpeg": "image",
+}
+_KIND_BY_MIME: Dict[str, str] = {
+    "application/pdf": "pdf",
+    "application/json": "text",
+    "application/xml": "text",
+    "application/xhtml+xml": "text",
+    "application/rtf": "word",
+    "application/epub+zip": "word",
+    "application/msword": "word",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "word",
+    "application/vnd.oasis.opendocument.text": "word",
+    "application/vnd.google-apps.document": "word",
+    "application/vnd.ms-excel": "sheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "sheet",
+    "application/vnd.oasis.opendocument.spreadsheet": "sheet",
+    "application/vnd.google-apps.spreadsheet": "sheet",
+    "application/vnd.ms-powerpoint": "slides",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "slides",
+    "application/vnd.oasis.opendocument.presentation": "slides",
+    "application/vnd.google-apps.presentation": "slides",
+}
+
+
+@dataclass(frozen=True)
+class ListingEstimate:
+    """How big a selection is, as far as its listing says.
+
+    Attributes:
+        files: Files listed.
+        known_bytes: Bytes of the files whose size the listing gives.
+        unknown_size_files: Files it gives no size for.
+        tokens: Tokens of text the files are estimated to parse to.
+    """
+
+    files: int
+    known_bytes: int
+    unknown_size_files: int
+    tokens: int
+
+    def to_dict(self) -> Dict[str, int]:
+        """The estimate as stored on a source (``metadata.estimate``) and sent with a refusal."""
+        return {
+            "files": self.files,
+            "bytes": self.known_bytes,
+            "unknown_size_files": self.unknown_size_files,
+            "tokens": self.tokens,
+        }
 
 
 class IngestTooLarge(Exception):
-    """A source is over ``INGEST_MAX_FILES`` or ``INGEST_MAX_TOKENS``; every attempt fails the same way."""
+    """A source is over ``INGEST_MAX_FILES`` or ``INGEST_MAX_TOKENS``; every attempt fails the same way.
 
-    def __init__(self, reason: str, count: int, limit: int, message: str) -> None:
+    Attributes:
+        reason: ``too_many_files``, ``too_many_tokens`` or ``too_big_estimated``.
+        count: What was counted (files, tokens, or estimated tokens).
+        limit: The cap it is over.
+        estimate: The listing's estimate, for ``too_big_estimated``.
+    """
+
+    def __init__(
+        self, reason: str, count: int, limit: int, message: str, estimate: Optional[ListingEstimate] = None,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
         self.count = count
         self.limit = limit
+        self.estimate = estimate
 
 
 def check_file_count(count: int) -> None:
@@ -56,6 +166,133 @@ def check_token_count(count: int) -> None:
         )
 
 
+def token_limit_for(user_id: Optional[str]) -> int:
+    """The most tokens one source of this owner may hold; ``0`` is no limit.
+
+    Every owner gets ``INGEST_MAX_TOKENS``. A deployment with per-owner
+    limits (a plan's) resolves them here.
+
+    Args:
+        user_id: The source's owner (a user, or a team's principal), or ``None``.
+    """
+    return int(settings.INGEST_MAX_TOKENS)
+
+
+def _kind(path: str, mime_type: Optional[str]) -> str:
+    """The kind of file an entry is, for its bytes-per-token factor: by MIME type, else by extension."""
+    mime = (mime_type or "").strip().lower()
+    if mime in _KIND_BY_MIME:
+        return _KIND_BY_MIME[mime]
+    if mime.startswith("text/"):
+        return "text"
+    if mime.startswith("image/"):
+        return "image"
+    return _KIND_BY_EXTENSION.get(os.path.splitext(path or "")[1].lower(), "other")
+
+
+def estimate_file_tokens(size: Optional[int], mime_type: Optional[str] = None, path: str = "") -> int:
+    """Tokens one listed file is estimated to parse to.
+
+    Args:
+        size: The bytes its download fetches, or ``None`` when the listing does not say.
+        mime_type: The MIME type the provider lists, if any.
+        path: Its path, for the extension when the MIME type does not tell.
+
+    Returns:
+        ``UNKNOWN_SIZE_TOKENS`` without a size. Else the size over its kind's
+        ``BYTES_PER_TOKEN``: a PDF at most ``PDF_MAX_PAGES_GUESS`` pages'
+        worth, an image at most one page's.
+    """
+    if size is None or size < 0:
+        return UNKNOWN_SIZE_TOKENS
+    kind = _kind(path, mime_type)
+    if kind == "image":
+        return min(size // BYTES_PER_TOKEN["pdf"], PDF_TOKENS_PER_PAGE)
+    tokens = size // BYTES_PER_TOKEN[kind]
+    if kind == "pdf":
+        return min(tokens, PDF_MAX_PAGES_GUESS * PDF_TOKENS_PER_PAGE)
+    return tokens
+
+
+def estimate_listing(entries: Iterable["FileEntry"]) -> ListingEstimate:
+    """Estimate a selection's size from its listing, without downloading anything.
+
+    Args:
+        entries: The listed files (``SelectionListing.entries``).
+
+    Returns:
+        The file count, the bytes of the files with a listed size, how many
+        have none, and the tokens they are estimated to parse to.
+    """
+    files = known_bytes = unknown = tokens = 0
+    for entry in entries:
+        files += 1
+        size = entry.size
+        if size is None or size < 0:
+            unknown += 1
+            size = None
+        else:
+            known_bytes += size
+        tokens += estimate_file_tokens(size, entry.mime_type, entry.path)
+    return ListingEstimate(files=files, known_bytes=known_bytes, unknown_size_files=unknown, tokens=tokens)
+
+
+def compact_count(count: int) -> str:
+    """A count worded shortly: ``950K``, ``1.5M``, ``22M``.
+
+    Args:
+        count: The number.
+    """
+    count = int(count)
+    for unit, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
+        # From just under the unit, so 999,600 reads 1M rather than 1,000K.
+        if count >= unit * 0.9995:
+            value = count / unit
+            if value >= 10 or round(value, 1) == int(round(value, 1)):
+                return f"{round(value):,}{suffix}"
+            return f"{value:.1f}{suffix}"
+    return f"{count:,}"
+
+
+def _compact_bytes(count: int) -> str:
+    """A byte count worded shortly, in decimal units: ``7.6 GB``, ``512 MB``."""
+    value = float(max(0, int(count)))
+    for suffix in ("bytes", "KB", "MB", "GB"):
+        if value < 1000:
+            break
+        value /= 1000
+    else:
+        suffix = "TB"
+    if suffix == "bytes" or value >= 100:
+        return f"{value:,.0f} {suffix}"
+    return f"{value:.1f} {suffix}"
+
+
+def check_listing(estimate: ListingEstimate, limit: Optional[int] = None) -> None:
+    """Raise :class:`IngestTooLarge` when a listing's estimate is clearly over the token cap.
+
+    "Clearly" is ``INGEST_PREFLIGHT_MARGIN`` times the cap: an estimate near
+    the cap goes through, and the exact count made while parsing decides it.
+
+    Args:
+        estimate: The selection's estimate (:func:`estimate_listing`).
+        limit: The owner's token cap (:func:`token_limit_for`); ``INGEST_MAX_TOKENS`` when left out.
+
+    Raises:
+        IngestTooLarge: With reason ``too_big_estimated``; nothing was downloaded.
+    """
+    limit = int(settings.INGEST_MAX_TOKENS if limit is None else limit)
+    if limit <= 0 or estimate.tokens <= limit * float(settings.INGEST_PREFLIGHT_MARGIN):
+        return
+    size = f"{estimate.files:,} files, {_compact_bytes(estimate.known_bytes)}"
+    raise IngestTooLarge(
+        TOO_BIG_ESTIMATED, estimate.tokens, limit,
+        f"This selection has about {compact_count(estimate.tokens)} tokens of text "
+        f"(limit {compact_count(limit)}): {size}. Pick a smaller folder or split it.",
+        estimate=estimate,
+    )
+
+
 def failure_fields(error: BaseException) -> Dict[str, Any]:
     """The ``reason`` and ``limit`` a ``source.ingest.failed`` event carries for a capped ingest.
 
@@ -63,8 +300,28 @@ def failure_fields(error: BaseException) -> Dict[str, Any]:
         error: The error the ingest failed with.
 
     Returns:
-        ``{"reason", "limit"}`` for :class:`IngestTooLarge`, else ``{}``.
+        ``{"reason", "limit"}`` for :class:`IngestTooLarge`, with the
+        ``estimate`` it was refused on when there is one; else ``{}``.
     """
     if isinstance(error, IngestTooLarge):
-        return {"reason": error.reason, "limit": error.limit}
+        fields: Dict[str, Any] = {"reason": error.reason, "limit": error.limit}
+        if error.estimate is not None:
+            fields["estimate"] = error.estimate.to_dict()
+        return fields
     return {}
+
+
+def refusal_body(error: IngestTooLarge) -> Dict[str, Any]:
+    """What a request refused for size answers with, besides ``success``.
+
+    Args:
+        error: The cap the selection is over.
+
+    Returns:
+        ``{"error", "code", "limit"}``, with the ``estimate`` when there is one.
+    """
+    fields = failure_fields(error)
+    body: Dict[str, Any] = {"error": str(error), "code": fields["reason"], "limit": fields["limit"]}
+    if "estimate" in fields:
+        body["estimate"] = fields["estimate"]
+    return body

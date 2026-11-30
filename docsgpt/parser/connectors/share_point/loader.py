@@ -11,7 +11,13 @@ from urllib.parse import quote
 
 import requests
 
-from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
+from docsgpt.parser.connectors.base import (
+    BaseConnectorLoader,
+    ConnectorAuthError,
+    FileEntry,
+    ListingDeadlineExceeded,
+    SelectionListing,
+)
 from docsgpt.parser.connectors.listing_filter import ListingFilter, listed_size
 from docsgpt.parser.connectors.share_point.auth import SharePointAuth
 from docsgpt.parser.schema.base import Document
@@ -128,7 +134,8 @@ class SharePointLoader(BaseConnectorLoader):
             ConnectorAuthError: The token could not be refreshed, or Graph answered 401 to the refreshed one.
         """
         send = getattr(requests, method.lower())
-        kwargs.setdefault('timeout', 100)
+        # A listing with a deadline never waits on one request past it.
+        kwargs['timeout'] = self._listing_timeout(kwargs.get('timeout', 100))
         self._ensure_valid_token()
         response = send(url, headers={**self._get_headers(), **(headers or {})}, **kwargs)
         if response.status_code != 401:
@@ -692,6 +699,7 @@ class SharePointLoader(BaseConnectorLoader):
         url = f"{self._get_item_url(folder_ref)}/children"
         params: Optional[Dict[str, Any]] = {'$top': 1000}
         while url:
+            self._check_listing_deadline()
             response = self._graph_request('GET', url, params=params)
             response.raise_for_status()
             results = response.json()
@@ -705,7 +713,7 @@ class SharePointLoader(BaseConnectorLoader):
                             continue
                         try:
                             self._list_folder(item_ref, os.path.join(rel_dir, name), recursive, listing)
-                        except ConnectorAuthError:
+                        except (ConnectorAuthError, ListingDeadlineExceeded):
                             raise
                         except Exception as e:
                             logging.warning(f"Could not list SharePoint folder {name!r}: {e}")
@@ -730,6 +738,7 @@ class SharePointLoader(BaseConnectorLoader):
 
         Raises:
             ConnectorAuthError: Graph rejects the access token even after a refresh.
+            ListingDeadlineExceeded: ``listing_deadline`` passed before the listing ended.
         """
         config = source_config or {}
         listing = SelectionListing()
@@ -741,6 +750,7 @@ class SharePointLoader(BaseConnectorLoader):
         if isinstance(folder_ids, str):
             folder_ids = [folder_ids]
         for file_id in file_ids:
+            self._check_listing_deadline()
             try:
                 response = self._graph_request('GET', self._get_item_url(file_id))
                 if response.status_code == 404:
@@ -756,12 +766,13 @@ class SharePointLoader(BaseConnectorLoader):
                 listing.complete = False
                 listing.unread += 1
         for folder_id in folder_ids:
+            self._check_listing_deadline()
             try:
                 response = self._graph_request('GET', self._get_item_url(folder_id), params={'$select': 'id,name'})
                 response.raise_for_status()
                 folder_name = response.json().get('name', '')
                 self._list_folder(folder_id, folder_name, config.get('recursive', True), listing)
-            except ConnectorAuthError:
+            except (ConnectorAuthError, ListingDeadlineExceeded):
                 raise
             except Exception as e:
                 logging.warning(f"Could not list SharePoint folder {folder_id}: {e}")

@@ -60,6 +60,7 @@ import {
   roleAtLeast,
   selectWorkspaceRoleOrNull,
 } from '../workspace/workspaceSlice';
+import { ingestLimitMessage } from './ingestLimits';
 import { addUploadTask, updateUploadTask } from './uploadSlice';
 
 import { FormField, IngestorConfig, IngestorType } from './types/ingestor';
@@ -103,8 +104,8 @@ const MAX_UPLOAD_BYTES = 25000000;
 const SERVICE_TILE_LIMIT = 6;
 
 /**
- * Why the server refused an upload or ingest: a Website or team connection
- * refusal `code` in the user's language, else its JSON `message` or `error`
+ * Why the server refused an upload or ingest: a Website, size cap or team
+ * connection refusal `code` in the user's language, else its JSON `message` or `error`
  * sentence when it sent one, else a generic line (never the HTTP status
  * text, nor a bare code).
  *
@@ -127,6 +128,9 @@ function refusalMessage(
     };
     const worded = websiteRefusalForCode(t, data);
     if (worded) return worded;
+    // A connector selection refused for its size, with the numbers.
+    const capped = ingestLimitMessage(t, data);
+    if (capped) return capped;
     return connectionErrorMessage(t, data, { status, fallback });
   } catch {
     // Not JSON (a proxy's error page): the generic line.

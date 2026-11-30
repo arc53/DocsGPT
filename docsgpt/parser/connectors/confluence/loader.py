@@ -189,6 +189,8 @@ class ConfluenceLoader(BaseConnectorLoader):
         listing filter leaves out (an excluded type, a size over the cap) is
         counted in ``self._filter`` and not listed. A page lists neither.
         """
+        # Outside the ``except`` below: a deadline ends the whole listing.
+        self._check_listing_deadline()
         page_id = str(page.get("id"))
         page_links = page.get("_links") if isinstance(page.get("_links"), dict) else {}
         entries.append(FileEntry(
@@ -257,6 +259,7 @@ class ConfluenceLoader(BaseConnectorLoader):
         self._listed_downloads = {}
         self._filter = ListingFilter.from_settings()
         for page_id in file_ids:
+            self._check_listing_deadline()
             try:
                 page = self._get_json(f"/pages/{page_id}")
             except requests.exceptions.HTTPError as e:
@@ -275,6 +278,7 @@ class ConfluenceLoader(BaseConnectorLoader):
         for space_id in folder_ids:
             cursor = None
             while True:
+                self._check_listing_deadline()
                 params: Dict[str, Any] = {"limit": 250}
                 if cursor:
                     params["cursor"] = cursor
