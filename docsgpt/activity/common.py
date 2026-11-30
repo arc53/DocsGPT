@@ -123,6 +123,24 @@ def call_waits_for_user_sql(pause: str = "p", call: str = "e") -> str:
     )
 
 
+def approval_tools(calls: Any) -> List[str]:
+    """The tools a paused turn waits to have approved, each once, in call order.
+
+    Args:
+        calls: The turn's ``pending_tool_calls`` (anything not a list of dicts reads as none).
+
+    Returns:
+        The tool names of its ``awaiting_approval`` calls.
+    """
+    tools: List[str] = []
+    for call in calls if isinstance(calls, list) else []:
+        if isinstance(call, dict) and call.get("pause_type") == "awaiting_approval":
+            name = call.get("tool_name") or call.get("name")
+            if name and name not in tools:
+                tools.append(name)
+    return tools
+
+
 def request_source(row: Dict[str, Any]) -> Dict[str, Any]:
     """``{kind, name, agent_id, workflow_id}`` of a request row read with its agent's and workflow's names.
 

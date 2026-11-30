@@ -19,25 +19,27 @@ frontend knows, and only for the active team.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from docsgpt.activity.common import call_waits_for_user_sql, query_rows, request_item, starter_conversation_sql
+from docsgpt.activity.common import (
+    approval_tools,
+    call_waits_for_user_sql,
+    query_rows,
+    request_item,
+    starter_conversation_sql,
+)
 from docsgpt.person_requests.notices import PERSONAL_NAME
-from docsgpt.storage.db.repositories.person_requests import answerable_sql
+from docsgpt.storage.db.repositories.person_requests import answerable_sql, team_member_sql
 from docsgpt.workspaces.context import PERSONAL
 
 #: Rows of each kind the toast's first load reads; nobody has more waiting at once.
 WAITING_LIMIT = 50
 
 # A team's chat counts while the person is still in the team (``c`` is the chat).
-_CHAT_IN_A_WORKSPACE_OF_THEIRS = """
-    (c.team_id IS NULL
-     OR EXISTS (SELECT 1 FROM teams t WHERE t.id = c.team_id AND t.owner_id = :user_id)
-     OR EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = c.team_id AND m.user_id = :user_id))
-"""
+_CHAT_IN_A_WORKSPACE_OF_THEIRS = team_member_sql("c", ":user_id")
 
 _COUNTS_SQL = f"""
     SELECT ws, SUM(requests)::int AS requests, SUM(turns)::int AS turns FROM (
@@ -137,12 +139,6 @@ def _turn(row: Dict[str, Any]) -> Dict[str, Any]:
     """A paused chat turn as a row: its approval (with the tools waiting) when it has one, else its questions."""
     calls = row.get("pending_tool_calls")
     calls = [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
-    tools: List[str] = []
-    for call in calls:
-        if call.get("pause_type") == "awaiting_approval":
-            name = call.get("tool_name") or call.get("name")
-            if name and name not in tools:
-                tools.append(name)
     approval = any(call.get("pause_type") == "awaiting_approval" for call in calls)
     kind = "approval" if approval else "question"
     item: Dict[str, Any] = {
@@ -157,7 +153,7 @@ def _turn(row: Dict[str, Any]) -> Dict[str, Any]:
         "expires_at": _iso(row.get("expires_at")),
     }
     if approval:
-        item["tools"] = tools
+        item["tools"] = approval_tools(calls)
     return item
 
 

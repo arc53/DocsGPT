@@ -41,7 +41,7 @@ def team_member_sql(alias: str, user_param: str) -> str:
     owner or a member of any role.
 
     Args:
-        alias: The SQL alias of the ``person_requests`` row.
+        alias: The SQL alias of the ``person_requests`` row, or of any row with a ``team_id`` (a chat).
         user_param: The bound parameter naming the person, with its colon (``:user_id``).
 
     Returns:

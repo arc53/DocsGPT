@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from docsgpt.activity.common import (
+    approval_tools,
     as_datetime,
     call_waits_for_user_sql,
     in_workspace_sql,
@@ -754,14 +755,7 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
             "expires_at": _iso(r.get("expires_at")),
         }
         if kind == "approval":
-            calls = r.get("pending_tool_calls") or []
-            tools: List[str] = []
-            for call in calls if isinstance(calls, list) else []:
-                if isinstance(call, dict) and call.get("pause_type") == pause_type:
-                    name = call.get("tool_name") or call.get("name")
-                    if name and name not in tools:
-                        tools.append(name)
-            item["tools"] = tools
+            item["tools"] = approval_tools(r.get("pending_tool_calls"))
         out.append(item)
     return out
 
