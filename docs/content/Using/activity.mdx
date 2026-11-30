@@ -66,7 +66,7 @@ The people asked see the request's message, its fields and, for a tool approval,
 - the title, where the request comes from, who started the run and when it asked;
 - the message;
 - for a tool approval, the **Tool**, the **Action** and the **Arguments** it would send;
-- the fields the step asks you to fill in: text, long text, a choice or a number. A field you leave empty keeps the value it starts with. A number takes a decimal comma or point but no thousands separators; when what you type reads as another number, the field says what it reads ("1.000" shows "= 1");
+- the fields the step asks you to fill in: text, long text, a choice or a number. A field you leave empty keeps the value it starts with. A number takes a decimal comma or point but no thousands separators, and one comma or point before exactly three digits is refused because it could be either ("1,000" or "2.375"): type 1000, or add a zero for three decimal places (2.3750). When what you type reads as another number, the field says what it reads ("1,5" shows "= 1.5" to a reader who writes decimals with a point);
 - **Comment (optional)**, up to 4,000 characters. The person who started the run sees it with your answer, and so do the others asked;
 - who else was asked ("Also asked: …. The first answer counts.") and **Answer by**, with the date, time and time zone;
 - one button per answer. The step's first answer is the main button; a tool approval has **Approve** and **Deny**.

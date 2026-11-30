@@ -3333,7 +3333,7 @@
     "nothingLeft": "No te queda nada por hacer.",
     "numberInvalid": "Introduce un número.",
     "numberReadAs": "= {{value}}",
-    "numberSeparator": "Introduce el número sin separadores de miles, por ejemplo 1000.",
+    "numberSeparator": "Introduce el número sin separadores de miles, por ejemplo 1000. Para tres decimales, añade un cero: 2,3750.",
     "quoted": "«{{text}}»",
     "request": "Solicitud",
     "setBy": "programada por {{name}}",

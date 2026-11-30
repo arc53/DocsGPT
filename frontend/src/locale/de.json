@@ -3220,7 +3220,7 @@
     "nothingLeft": "Für dich ist nichts mehr zu tun.",
     "numberInvalid": "Gib eine Zahl ein.",
     "numberReadAs": "= {{value}}",
-    "numberSeparator": "Gib die Zahl ohne Tausendertrennzeichen ein, z. B. 1000.",
+    "numberSeparator": "Gib die Zahl ohne Tausendertrennzeichen ein, z. B. 1000. Für drei Nachkommastellen hänge eine Null an: 2,3750.",
     "quoted": "„{{text}}“",
     "request": "Anfrage",
     "setBy": "eingerichtet von {{name}}",

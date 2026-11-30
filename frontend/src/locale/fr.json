@@ -3333,7 +3333,7 @@
     "nothingLeft": "Vous n’avez plus rien à faire.",
     "numberInvalid": "Saisissez un nombre.",
     "numberReadAs": "= {{value}}",
-    "numberSeparator": "Saisissez le nombre sans séparateur de milliers, par exemple 1000.",
+    "numberSeparator": "Saisissez le nombre sans séparateur de milliers, par exemple 1000. Pour trois décimales, ajoutez un zéro : 2,3750.",
     "quoted": "« {{text}} »",
     "request": "Demande",
     "setBy": "programmée par {{name}}",

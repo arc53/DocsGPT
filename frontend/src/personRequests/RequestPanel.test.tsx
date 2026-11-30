@@ -316,8 +316,8 @@ describe('RequestPanel', () => {
       const id = amount.getAttribute('aria-describedby');
       return id ? document.getElementById(id)?.textContent : undefined;
     };
-    await type('1.000');
-    expect(hint()).toBe('= 1');
+    await type('1,5');
+    expect(hint()).toBe('= 1.5');
     await type('1000');
     expect(hint()).toBeUndefined();
   });

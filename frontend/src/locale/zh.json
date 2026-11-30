@@ -3189,7 +3189,7 @@
     "nothingLeft": "你无需再做任何操作。",
     "numberInvalid": "请输入数字。",
     "numberReadAs": "= {{value}}",
-    "numberSeparator": "请输入不带千位分隔符的数字，例如 1000。",
+    "numberSeparator": "请输入不带千位分隔符的数字，例如 1000。小数点后有三位时，请在末尾加一个 0，例如 2.3750。",
     "quoted": "“{{text}}”",
     "request": "请求",
     "setBy": "由 {{name}} 设置",

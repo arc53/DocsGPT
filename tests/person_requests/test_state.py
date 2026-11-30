@@ -81,15 +81,18 @@ class TestCleanFieldValues:
 
     @pytest.mark.parametrize(
         ("typed", "number"),
-        [("1,5", 1.5), ("-2,25", -2.25), (",5", 0.5), ("0,125", 0.125), ("1.5", 1.5), ("2.375", 2.375),
-         ("1000", 1000), (" +7 ", 7), ("12,0", 12), (550, 550), (2.5, 2.5)],
+        [("1,5", 1.5), ("-2,25", -2.25), (",5", 0.5), ("0,125", 0.125), ("0.125", 0.125), ("1.5", 1.5),
+         ("2.3750", 2.375), ("2,3750", 2.375), ("1000", 1000), (" +7 ", 7), ("12,0", 12), (550, 550), (2.5, 2.5)],
     )
     def test_a_number_takes_a_decimal_comma_or_point(self, typed, number):
         values, errors = clean_field_values(FIELDS, {"amount": typed})
         assert errors == []
         assert values["amount"] == number
 
-    @pytest.mark.parametrize("typed", ["1,000", "12,500", "-1,000", "1,000,000", "1.000,50", "1,000.50"])
+    @pytest.mark.parametrize(
+        "typed",
+        ["1,000", "12,500", "-1,000", "1,000,000", "1.000,50", "1,000.50", "1.000", "12.500", "-1.000", "2.375"],
+    )
     def test_a_thousands_separator_is_refused_not_read_as_a_decimal(self, typed):
         _, errors = clean_field_values(FIELDS, {"amount": typed})
         assert errors == ["Refund amount must be a number without thousands separators"]
@@ -102,7 +105,7 @@ class TestCleanFieldValues:
     # The answer form shows what a number is read as (`numberReadAs` in answerForm.tsx): its tests repeat these.
     @pytest.mark.parametrize(
         ("typed", "number"),
-        [("1.000", 1), ("1.10", 1.1), ("007", 7), ("-0", 0), (".5", 0.5), ("+7", 7),
+        [("1.0000", 1), ("1.10", 1.1), ("007", 7), ("-0", 0), (".5", 0.5), ("+7", 7),
          ("١٢", 12), ("１２", 12), (" 1,5 ", 1.5), ("\x1c5\x1f", 5),
          ("1" * 30, 111111111111111105501764517888)],
     )

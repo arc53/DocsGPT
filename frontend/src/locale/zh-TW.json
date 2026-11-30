@@ -3190,7 +3190,7 @@
     "nothingLeft": "你無須再做任何操作。",
     "numberInvalid": "請輸入數字。",
     "numberReadAs": "= {{value}}",
-    "numberSeparator": "請輸入不含千分位符號的數字，例如 1000。",
+    "numberSeparator": "請輸入不含千分位符號的數字，例如 1000。小數點後有三位時，請在末尾加一個 0，例如 2.3750。",
     "quoted": "「{{text}}」",
     "request": "請求",
     "setBy": "由 {{name}} 設定",

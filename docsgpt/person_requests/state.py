@@ -93,8 +93,8 @@ def no_answer_output() -> dict:
 #: the same rule, Unicode digits and ``str.strip`` included, and shows what a value is read as; change both and
 #: their shared test cases together). No exponent, hex, ``inf`` or ``nan``.
 _DECIMAL_RE = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$")
-#: One comma before exactly three digits reads as a thousands separator as readily as a decimal comma.
-_COMMA_GROUP_RE = re.compile(r"^[+-]?[1-9]\d{0,2},\d{3}$")
+#: One comma or point before exactly three digits reads as a thousands separator as readily as a decimal one.
+_ONE_GROUP_RE = re.compile(r"^[+-]?[1-9]\d{0,2}[.,]\d{3}$")
 #: Digits in groups of three, with an optional decimal part: thousands separators.
 _GROUPED_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:[.,]\d{3})+(?:[.,]\d+)?$")
 
@@ -106,7 +106,7 @@ class _ThousandsSeparator(ValueError):
 def _number(value: Any) -> Optional[float | int]:
     """A filled-in number, or None when it isn't one.
 
-    A string takes a decimal comma or point. One that has a thousands separator ("1,000", "1.000,50") raises
+    A string takes a decimal comma or point. One that has a thousands separator ("1,000", "1.000", "1.000,50") raises
     rather than being read as a smaller number.
 
     Raises:
@@ -122,7 +122,7 @@ def _number(value: Any) -> Optional[float | int]:
             if _GROUPED_RE.match(text):
                 raise _ThousandsSeparator(text)
             return None
-        if _COMMA_GROUP_RE.match(text):
+        if _ONE_GROUP_RE.match(text):
             raise _ThousandsSeparator(text)
         number = float(text.replace(",", "."))
     if isinstance(number, float):

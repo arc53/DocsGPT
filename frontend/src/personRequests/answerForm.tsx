@@ -27,8 +27,8 @@ const COMMENT_MAX_CHARS = 4000;
 
 /** A typed number: digits with one decimal comma or point; no exponent, hex, Infinity or NaN. */
 const DECIMAL_RE = /^[+-]?(?:\p{Nd}+(?:[.,]\p{Nd}+)?|[.,]\p{Nd}+)$/u;
-/** One comma before exactly three digits reads as a thousands separator as readily as a decimal comma. */
-const COMMA_GROUP_RE = /^[+-]?[1-9]\p{Nd}{0,2},\p{Nd}{3}$/u;
+/** One comma or point before exactly three digits reads as a thousands separator as readily as a decimal one. */
+const ONE_GROUP_RE = /^[+-]?[1-9]\p{Nd}{0,2}[.,]\p{Nd}{3}$/u;
 /** Digits in groups of three, with an optional decimal part: thousands separators. */
 const GROUPED_RE = /^[+-]?[1-9]\p{Nd}{0,2}(?:[.,]\p{Nd}{3})+(?:[.,]\p{Nd}+)?$/u;
 /** Python's whitespace (`str.isspace`): category Zs, or bidi class WS, B or S. */
@@ -75,7 +75,7 @@ export function readNumber(typed: string): NumberReading {
   const text = pyStrip(typed);
   if (!DECIMAL_RE.test(text))
     return { problem: GROUPED_RE.test(text) ? 'separator' : 'invalid' };
-  if (COMMA_GROUP_RE.test(text)) return { problem: 'separator' };
+  if (ONE_GROUP_RE.test(text)) return { problem: 'separator' };
   const value = Number(
     text.replace(ANY_DIGIT_RE, asciiDigit).replace(',', '.'),
   );
@@ -99,7 +99,7 @@ export function numberProblem(value: string): 'separator' | 'invalid' | null {
 
 /**
  * What a typed number is read as, written for the person, when that isn't
- * what they typed ("1.000" is 1, "1,5" is 1.5): a whole number in full, as
+ * what they typed ("1.0000" is 1, "1,5" is 1.5): a whole number in full, as
  * the server keeps it, a fraction with the language's decimal separator.
  *
  * Args:

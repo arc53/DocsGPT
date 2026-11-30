@@ -7,8 +7,10 @@ describe('numberProblem', () => {
     '-2,25',
     ',5',
     '0,125',
+    '0.125',
     '1.5',
-    '2.375',
+    '2.3750',
+    '2,3750',
     '1000',
     ' +7 ',
     '12,0',
@@ -16,9 +18,19 @@ describe('numberProblem', () => {
     expect(numberProblem(typed)).toBeNull(),
   );
 
-  it.each(['1,000', '12,500', '-1,000', '1,000,000', '1.000,50', '1,000.50'])(
-    'refuses the thousands separator in %s',
-    (typed) => expect(numberProblem(typed)).toBe('separator'),
+  it.each([
+    '1,000',
+    '12,500',
+    '-1,000',
+    '1,000,000',
+    '1.000,50',
+    '1,000.50',
+    '1.000',
+    '12.500',
+    '-1.000',
+    '2.375',
+  ])('refuses the thousands separator in %s', (typed) =>
+    expect(numberProblem(typed)).toBe('separator'),
   );
 
   it.each([
@@ -42,11 +54,11 @@ describe('readNumber', () => {
     [',5', 0.5],
     ['0,125', 0.125],
     ['1.5', 1.5],
-    ['2.375', 2.375],
+    ['2.3750', 2.375],
     ['1000', 1000],
     [' +7 ', 7],
     ['12,0', 12],
-    ['1.000', 1],
+    ['1.0000', 1],
     ['1.10', 1.1],
     ['007', 7],
     ['-0', 0],
@@ -68,7 +80,7 @@ describe('readNumber', () => {
 
 describe('numberReadAs', () => {
   it.each([
-    ['1.000', '1'],
+    ['1.0000', '1'],
     ['1,5', '1.5'],
     ['.5', '0.5'],
     ['+7', '7'],
@@ -85,7 +97,7 @@ describe('numberReadAs', () => {
     (typed) => expect(numberReadAs(typed, '.')).toBeNull(),
   );
 
-  it.each(['lots', '1,000', '1e3'])(
+  it.each(['lots', '1,000', '1.000', '1e3'])(
     'says nothing for %j, which the form refuses instead',
     (typed) => expect(numberReadAs(typed, '.')).toBeNull(),
   );
@@ -93,7 +105,7 @@ describe('numberReadAs', () => {
   it("writes the value with the language's decimal comma", () => {
     expect(numberReadAs('1,5', ',')).toBeNull();
     expect(numberReadAs('1.5', ',')).toBe('1,5');
-    expect(numberReadAs('1.000', ',')).toBe('1');
+    expect(numberReadAs('1.0000', ',')).toBe('1');
     expect(numberReadAs(',5', ',')).toBe('0,5');
   });
 });
