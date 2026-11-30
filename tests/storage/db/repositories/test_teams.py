@@ -83,6 +83,10 @@ class TestTeamsRepository:
         assert teams.ids_at_least(team["id"], "editor") == ["ann", "ed", "olga", "two"]
         assert teams.ids_at_least(team["id"], "viewer") == ["ann", "ed", "leg", "olga", "two", "vic"]
         assert teams.ids_at_least(str(uuid.uuid4()), "viewer") == []
+        assert teams.admin_ids(team["id"]) == ["ann", "olga"]
+        assert teams.admin_ids(str(uuid.uuid4())) == []
+        with pytest.raises(ValueError, match="not an assignable team role"):
+            teams.ids_at_least(team["id"], "owner")
 
     def test_delete_cascades_members(self, pg_conn):
         teams = TeamsRepository(pg_conn)

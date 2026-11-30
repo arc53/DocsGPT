@@ -17,6 +17,7 @@ from sqlalchemy import Connection, text
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.workspaces.principal import principal_id
+from docsgpt.workspaces.roles import stored_roles_at_least
 
 #: The outside policies a team may have (``docsgpt/workspaces/outside.py::POLICIES``).
 _OUTSIDE_POLICIES = ("admins", "editors", "locked")
@@ -307,17 +308,7 @@ class TeamsRepository:
         Returns:
             The distinct person ids; empty for an unknown team.
         """
-        rows = self._conn.execute(
-            text(
-                """
-                SELECT owner_id FROM teams WHERE id = CAST(:id AS uuid)
-                UNION
-                SELECT user_id FROM team_members WHERE team_id = CAST(:id AS uuid) AND role = 'team_admin'
-                """
-            ),
-            {"id": team_id},
-        ).fetchall()
-        return sorted({str(r[0]) for r in rows if r[0]})
+        return self.ids_at_least(team_id, "admin")
 
     def ids_at_least(self, team_id: str, minimum: str) -> list[str]:
         """The team's owner and every member holding ``minimum`` or a stronger role (any grant source), sorted.
@@ -332,13 +323,7 @@ class TeamsRepository:
         Raises:
             ValueError: ``minimum`` is not one of the three.
         """
-        stored = {
-            "admin": ["team_admin"],
-            "editor": ["team_admin", "team_editor"],
-            "viewer": ["team_admin", "team_editor", "team_viewer", "team_member"],
-        }.get(minimum)
-        if stored is None:
-            raise ValueError(f"not an assignable team role: {minimum!r}")
+        # A member row never outlives its team (the foreign key cascades), so no check on ``teams`` here.
         rows = self._conn.execute(
             text(
                 """
@@ -346,10 +331,9 @@ class TeamsRepository:
                 UNION
                 SELECT m.user_id FROM team_members m
                 WHERE m.team_id = CAST(:id AS uuid) AND m.role = ANY(:roles)
-                  AND EXISTS (SELECT 1 FROM teams t WHERE t.id = m.team_id)
                 """
             ),
-            {"id": str(team_id), "roles": stored},
+            {"id": str(team_id), "roles": stored_roles_at_least(minimum)},
         ).fetchall()
         return sorted({str(r[0]) for r in rows if r[0]})
 
