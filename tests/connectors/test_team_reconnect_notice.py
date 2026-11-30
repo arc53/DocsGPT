@@ -114,6 +114,24 @@ class TestBrokenSince:
             service.mark_reconnect_needed(str(row["id"]), "revoked again")
         assert service.broken_since(_get(pg_conn, row)) == "2026-11-29T02:14:00+00:00"
 
+    def test_an_error_row_flagged_for_reconnect_keeps_when_it_broke(self, pg_conn, team):
+        stamped = _team_row(pg_conn, team, status="error")
+        pg_conn.execute(
+            text("UPDATE connector_sessions SET session_data = jsonb_build_object('reconnect', "
+                 "jsonb_build_object('since', '2026-11-29T02:14:00+00:00')) WHERE id = CAST(:id AS uuid)"),
+            {"id": str(stamped["id"])},
+        )
+        unstamped = _team_row(pg_conn, team, status="error")
+        before = service.broken_since(unstamped)
+        deliveries = _Deliveries()
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", side_effect=deliveries):
+            service.mark_reconnect_needed(str(stamped["id"]), "revoked")
+            service.mark_reconnect_needed(str(unstamped["id"]), "revoked")
+        assert service.broken_since(_get(pg_conn, stamped)) == "2026-11-29T02:14:00+00:00"
+        assert service.broken_since(_get(pg_conn, unstamped)) == before
+        # Going from error to needing a sign-in still tells those who can reconnect it.
+        assert len(deliveries.recipients()) == 6
+
     def test_a_working_connection_has_no_break(self, pg_conn, team):
         row = _team_row(pg_conn, team)
         assert service.broken_since(row) is None

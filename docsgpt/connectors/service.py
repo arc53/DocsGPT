@@ -758,6 +758,8 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
         if row is None:
             return
         already = normalize_status(row) == STATUS_RECONNECT
+        # An ``error`` row was broken already: its break keeps its time, read before the update moves it.
+        since = broken_since(row)
         counts = repo.resource_counts([connection_id]).get(str(connection_id), {})
         repo.update(connection_id, {"status": STATUS_RECONNECT, "last_error": error[:500]})
         if not already:
@@ -766,10 +768,10 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
                 text(
                     "UPDATE connector_sessions SET session_data = COALESCE(session_data, '{}'::jsonb) "
                     "|| jsonb_build_object('reconnect', COALESCE(session_data -> 'reconnect', '{}'::jsonb) "
-                    "|| jsonb_build_object('since', now())) "
+                    "|| jsonb_build_object('since', COALESCE(to_jsonb(CAST(:since AS text)), to_jsonb(now())))) "
                     "WHERE id = CAST(:id AS uuid)"
                 ),
-                {"id": connection_id},
+                {"id": connection_id, "since": since},
             )
         conn.execute(
             text(
