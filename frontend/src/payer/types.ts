@@ -83,6 +83,22 @@ export type SchedulePayerFields = {
 export type SourceSyncPaused = {
   reason: 'sync_no_payer' | PauseReason | string;
   since?: string | null;
+  /**
+   * For a sync paused after it failed in a way that would repeat
+   * (`too_many_files`, `too_many_tokens`, `too_big_estimated`,
+   * `nothing_fits`, `ocr_refused`) or too often (`repeated_failures`): the
+   * numbers that say why.
+   */
+  detail?: {
+    limit?: number;
+    count?: number;
+    tokens?: number;
+    files?: number;
+    bytes?: number;
+    file?: string;
+    ocr?: string;
+    error?: string;
+  } | null;
   /** ISO; for `payer_out_of_allowance`, the allowance's reset. */
   until?: string | null;
   /** For `payer_left`: true when whoever connected the account left the team. */

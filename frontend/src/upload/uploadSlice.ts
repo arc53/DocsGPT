@@ -55,6 +55,13 @@ export interface Attachment {
    * ``no_text`` for a scanned PDF kept for models that read it natively.
    */
   extractionStatus?: string;
+  /**
+   * ``metadata.ocr_refused`` of a completed attachment: OCR was not run for
+   * its scanned pages, because the usage quota is used up (``budget``) or
+   * nobody can be billed for it (``no_payer``). The file is kept, with the
+   * text it has without OCR.
+   */
+  ocrRefused?: string;
   /** Why a ``failed`` attachment failed, when known (server or client gate). */
   errorMessage?: string;
   /**
@@ -274,6 +281,9 @@ function applyAttachmentEvent(
       }
       if (typeof payload.extraction_status === 'string') {
         attachment.extractionStatus = payload.extraction_status;
+      }
+      if (typeof payload.ocr_refused === 'string' && payload.ocr_refused) {
+        attachment.ocrRefused = payload.ocr_refused;
       }
       break;
     }

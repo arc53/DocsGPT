@@ -147,6 +147,7 @@ import GraphSourceView from '../components/graph/GraphSourceView';
 import { buildPct } from '../components/graph/useGraphBuild';
 import { clearGraphBuild, selectGraphBuilds } from './graphBuildSlice';
 import { ocrUsageLine } from './ocrUsage';
+import { sourceStatusLine } from './sourceStatus';
 import {
   connectionLabel,
   sourceCardLine,
@@ -1248,6 +1249,9 @@ export default function Sources({
             language: pauseOptions.language,
           })
         : '');
+    // One status line, worst first: a paused sync, else a source that is
+    // indexed but not whole (its token limit, or files waiting for OCR).
+    const status = syncPaused ? null : sourceStatusLine(t, document);
     const tokens = Number(document.tokens) || 0;
     const graph = document.config?.kind === 'graphrag';
     const build = graph && document.id ? graphBuilds[document.id] : undefined;
@@ -1309,6 +1313,18 @@ export default function Sources({
               aria-hidden="true"
             />
             {syncPaused}
+          </p>
+        ) : status ? (
+          <p
+            data-source-status={status.kind}
+            title={status.hint}
+            className="text-warning flex items-start gap-1.5 text-xs"
+          >
+            <TriangleAlert
+              className="mt-0.5 size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            {status.text}
           </p>
         ) : null}
         {/* Pills are states only: the sign-in, the ingest, a graph build. */}
@@ -1466,6 +1482,10 @@ export default function Sources({
   const viewSyncPaused = documentToView
     ? syncPausedText(t, documentToView, pauseOptions)
     : '';
+  // Indexed, but not whole: shown when the sync isn't paused (the worse state).
+  const viewStatus = viewSyncPaused
+    ? null
+    : sourceStatusLine(t, documentToView);
   // What remote OCR of this source's scans was billed this period.
   const viewOcrUsage = ocrUsageLine(t, documentToView?.ocr);
 
@@ -1476,6 +1496,20 @@ export default function Sources({
           <Alert variant="warning" role="note" className="mb-4">
             <AlertDescription>
               <p>{viewSyncPaused}</p>
+            </AlertDescription>
+          </Alert>
+        ) : viewStatus ? (
+          <Alert
+            variant="warning"
+            role="note"
+            className="mb-4"
+            data-source-status={viewStatus.kind}
+          >
+            <AlertDescription>
+              <p>
+                {viewStatus.text}
+                {viewStatus.hint ? ` ${viewStatus.hint}` : ''}
+              </p>
             </AlertDescription>
           </Alert>
         ) : null}

@@ -75,30 +75,24 @@ def _budget_refusal(stop: BaseException) -> OcrRefusal:
 
 
 def _no_payer_refusal(run: Any) -> Optional[OcrRefusal]:
-    """The refusal for a run nobody pays for, unless OCR runs on the operator's own hardware."""
-    if run.payer:
+    """The refusal for a run nobody pays for, unless OCR is free (:func:`_ocr_is_free`)."""
+    if run.payer or _ocr_is_free():
         return None
-    from docsgpt.core.ocr_models import ocr_runs_on_own_hardware
-
-    try:
-        if ocr_runs_on_own_hardware():
-            return None
-    except Exception:  # noqa: BLE001 - an engine that cannot be resolved is not known to be free
-        logger.warning("Could not tell where OCR runs; treating it as billed", exc_info=True)
     return OcrRefusal(REFUSED_NO_PAYER, "OCR was not run: nobody can be billed for it here.")
 
 
 def _ocr_is_free() -> bool:
-    """Whether the live OCR model costs nothing: the operator's own hardware, with no price put on it.
+    """Whether the configured OCR costs nothing: the operator's own hardware, with no price put on it.
 
-    ``OCR_MODEL`` unset on a local Ollama or vLLM (``free_ocr_model_id``).
-    Such OCR is never held to a balance. An operator who names an entry
-    for their own GPU (``OCR_MODEL``) has put a price on it, and it is.
+    A local engine, or ``OCR_MODEL`` unset on a local Ollama or vLLM
+    (``ocr_models.ocr_is_free``). Such OCR is never gated: not for want of a
+    payer, not by a balance. An operator who names an entry for their own
+    GPU (``OCR_MODEL``) has put a price on it, and it is held to both.
     """
-    from docsgpt.core.ocr_models import free_ocr_model_id
+    from docsgpt.core.ocr_models import ocr_is_free
 
     try:
-        return free_ocr_model_id() is not None
+        return ocr_is_free()
     except Exception:  # noqa: BLE001 - an engine that cannot be resolved is not known to be free
         logger.warning("Could not tell whether OCR is free; treating it as billed", exc_info=True)
         return False
@@ -134,14 +128,14 @@ def ocr_refusal() -> Optional[OcrRefusal]:
     refuses, the run's limits stay stopped, so every later request is refused
     without another query.
 
-    A parse outside any run (the CLI, a test) is never refused. A run that
-    has billing but no payer (a team's source nobody can pay for) is refused
-    unless OCR runs on the operator's own hardware; a team's principal is
-    never billed instead. OCR that is free (the operator's own hardware with
-    no price put on it, :func:`_ocr_is_free`) is never held to a balance
-    either: the limits are not even asked, so a payer at a token quota still
-    gets it. A check that fails lets the request through, as it does for a
-    model call.
+    A parse outside any run (the CLI, a test) is never refused. OCR that is
+    free (the operator's own hardware with no price put on it,
+    :func:`_ocr_is_free`) is never refused either: a run nobody pays for
+    still gets it, and the limits are not even asked, so a payer at a token
+    quota does too. Priced OCR is held to both: a run that has billing but no
+    payer (a team's source nobody can pay for) is refused, a team's principal
+    never being billed instead, and so is a payer out of allowance. A check
+    that fails lets the request through, as it does for a model call.
 
     Returns:
         The refusal, or None when the request may be sent.

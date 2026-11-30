@@ -177,6 +177,26 @@ class TestOcrRefusal:
             assert ocr_usage.ocr_refusal().reason == "budget"
         assert limits.queries == 1
 
+    def test_priced_ocr_on_own_hardware_is_refused_for_a_run_nobody_pays_for(self, hosted, monkeypatch):
+        """One rule for both gates: free OCR is never gated, priced OCR needs a payer and a balance."""
+        monkeypatch.setattr(hosted, "OCR_DEEPSEEK_PROVIDER", "ollama")
+        with billed_to(None, kind="knowledge"):
+            assert ocr_usage.ocr_refusal() is None
+        monkeypatch.setattr(hosted, "OCR_MODEL", "our-gpu/deepseek-ocr")
+        with billed_to(None, kind="knowledge"):
+            assert ocr_usage.ocr_refusal().reason == "no_payer"
+            assert ocr_usage.standing_refusal().reason == "no_payer"
+
+    def test_a_local_engine_is_free(self, hosted, monkeypatch):
+        from docsgpt.core.ocr_models import ocr_is_free
+
+        monkeypatch.setattr(hosted, "OCR_ENGINE", "tesseract")
+        assert ocr_is_free() is True
+        with billed_to(None, kind="knowledge"):
+            assert ocr_usage.ocr_refusal() is None
+        monkeypatch.setattr(hosted, "OCR_ENGINE", "deepseek")
+        assert ocr_is_free() is False
+
     def test_a_limit_check_that_fails_lets_the_request_through(self, hosted):
         limits = MagicMock(reached=None)
         limits.check_call.side_effect = RuntimeError("the database is down")

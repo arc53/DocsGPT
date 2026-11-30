@@ -1,4 +1,8 @@
 import type { SourceOcr } from '../settings/ocrUsage';
+import type {
+  SourceIngestLimit,
+  SourceOcrSkipped,
+} from '../settings/sourceStatus';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
 
@@ -113,6 +117,11 @@ export type Doc = {
   // What the source's remote OCR was billed: its last ingest or sync, and
   // the current quota period (sources API); null when none was.
   ocr?: SourceOcr | null;
+  // Partly indexed: the files that fit under its token limit (sources API);
+  // null when everything fits.
+  ingest_limit?: SourceIngestLimit | null;
+  // Files waiting for OCR that may not run (sources API); null when none.
+  ocr_skipped?: SourceOcrSkipped | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;

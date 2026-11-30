@@ -119,20 +119,25 @@ def next_sync_times(load: Optional[Callable[[str], Any]] = None) -> Dict[str, da
 def _blocked(row: Dict[str, Any]) -> bool:
     """Whether the sync worker would skip this source (it needs a reconnect).
 
-    Mirrors ``sync_worker``: a connector source with no connection, a source
-    whose connection needs signing in again, a connection-only loader whose
-    connection was removed.
+    Mirrors ``sync_worker``: a source whose sync paused itself after failing
+    (``docsgpt/parser/sync_health.py``), a connector source with no
+    connection, a source whose connection needs signing in again, a
+    connection-only loader whose connection was removed.
     """
+    from docsgpt.parser.sync_health import PAUSED_KEY, is_failure_pause
+
     source_type = row.get("type") or ""
     has_connection = bool(row.get("connection_id"))
-    if source_type.startswith("connector"):
-        return not has_connection
     metadata = row.get("metadata")
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata)
         except ValueError:
             metadata = {}
+    if isinstance(metadata, dict) and is_failure_pause(metadata.get(PAUSED_KEY)):
+        return True
+    if source_type.startswith("connector"):
+        return not has_connection
     if has_connection and isinstance(metadata, dict) and metadata.get("sync_state") == "paused_reconnect":
         return True
     return source_type in CONNECTION_ONLY_LOADERS and not has_connection

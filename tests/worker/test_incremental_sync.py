@@ -516,6 +516,473 @@ class TestConnectorListingPreflight:
 
 
 # ---------------------------------------------------------------------------
+# A sync that fails the same way pauses its source; its owner is told once
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def notices(monkeypatch):
+    """Every notice a source's owner is sent, instead of the notification itself."""
+    from docsgpt.parser import sync_health
+
+    sent: List[Any] = []
+    monkeypatch.setattr(sync_health, "send_notice", sent.append)
+    return sent
+
+
+def _metadata(h) -> Dict[str, Any]:
+    return h.row()["metadata"] or {}
+
+
+def _too_many_files(monkeypatch, limit: int = 4) -> None:
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "INGEST_MAX_FILES", limit)
+
+
+@pytest.mark.unit
+class TestSyncPausesItself:
+
+    def test_a_failure_that_would_repeat_pauses_at_once(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+
+        metadata = _metadata(harness)
+        pause = metadata["sync_paused"]
+        assert (pause["reason"], pause["limit"], pause["count"]) == ("too_many_files", 4, 5)
+        assert pause["since"] and pause["selection"]
+        assert metadata["sync_failures"]["count"] == 1 and metadata["sync_failures"]["reason"] == "too_many_files"
+        (notice,) = notices
+        assert (notice.kind, notice.owner, notice.name, notice.source_id) == (
+            "source_paused", "dave", "drive", harness.source_id,
+        )
+        assert "more than 4 files" in notice.body and "Sync now" in notice.body
+
+    def test_a_selection_estimated_far_too_big_pauses_with_its_numbers(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _limit(monkeypatch, 1000)
+        _sized(harness, 40_000)
+
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+
+        pause = _metadata(harness)["sync_paused"]
+        assert (pause["reason"], pause["limit"], pause["tokens"], pause["files"]) == (
+            "too_big_estimated", 1000, 50_000, 5,
+        )
+        assert "about 50K tokens, limit 1K" in notices[0].body
+
+    def test_nothing_fitting_pauses_and_names_the_file(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        _limit(monkeypatch, each // 2)
+
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+
+        pause = _metadata(harness)["sync_paused"]
+        assert pause["reason"] == "nothing_fits" and pause["file"] == os.path.join("Docs", "doc0.md")
+        assert len(notices) == 1
+
+    def test_a_rebuild_of_nothing_but_scans_refused_ocr_pauses(self, harness, allowance, notices):
+        from docsgpt.parser.file.base_parser import OcrRefusedError
+
+        harness.parser.ocr_pages = {f"doc{i}.md": 2 for i in range(5)}
+        allowance.set(0.01)
+        allowance.spend(0.01)
+
+        with pytest.raises(OcrRefusedError):
+            harness.sync()
+
+        pause = _metadata(harness)["sync_paused"]
+        assert (pause["reason"], pause["ocr"]) == ("ocr_refused", "budget")
+        (notice,) = notices
+        assert notice.kind == "source_paused" and "usage quota is used up" in notice.body
+
+    def test_failures_that_might_pass_pause_after_three_in_a_row(self, harness, notices, monkeypatch):
+        def _down(source_config):
+            raise RuntimeError("the provider answered 503")
+
+        monkeypatch.setattr(harness.loader, "list_selection", _down)
+
+        for expected in (1, 2):
+            with pytest.raises(RuntimeError):
+                harness.sync()
+            metadata = _metadata(harness)
+            assert metadata["sync_failures"]["count"] == expected and "sync_paused" not in metadata
+        assert notices == []
+        with pytest.raises(RuntimeError):
+            harness.sync()
+
+        pause = _metadata(harness)["sync_paused"]
+        assert (pause["reason"], pause["count"]) == ("repeated_failures", 3)
+        assert "503" in pause["error"] and len(notices) == 1
+        assert "3 failed syncs in a row" in notices[0].body
+
+    def test_the_setting_moves_the_threshold_and_zero_turns_it_off(self, harness, notices, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(harness.loader, "list_selection", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
+        monkeypatch.setattr(settings, "SYNC_PAUSE_AFTER_FAILURES", 0)
+        for _ in range(5):
+            with pytest.raises(RuntimeError):
+                harness.sync()
+        assert "sync_paused" not in _metadata(harness) and _metadata(harness)["sync_failures"]["count"] == 5
+        monkeypatch.setattr(settings, "SYNC_PAUSE_AFTER_FAILURES", 6)
+        with pytest.raises(RuntimeError):
+            harness.sync()
+        assert _metadata(harness)["sync_paused"]["reason"] == "repeated_failures"
+
+    def test_an_attempt_celery_will_retry_is_not_counted(self, harness, notices, task_self, monkeypatch):
+        monkeypatch.setattr(harness.loader, "list_selection", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
+        task_self.max_retries = 3
+        task_self.dont_autoretry_for = ()
+        task_self.request.retries = 1
+
+        with pytest.raises(RuntimeError):
+            harness.sync()
+        assert "sync_failures" not in _metadata(harness)
+
+        task_self.request.retries = 3
+        with pytest.raises(RuntimeError):
+            harness.sync()
+        assert _metadata(harness)["sync_failures"]["count"] == 1
+
+    def test_a_sync_that_runs_through_forgets_the_failures(self, harness, notices, monkeypatch):
+        real = harness.loader.list_selection
+        monkeypatch.setattr(harness.loader, "list_selection", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                harness.sync()
+        monkeypatch.setattr(harness.loader, "list_selection", real)
+
+        assert harness.sync()["status"] == "complete"
+
+        assert "sync_failures" not in _metadata(harness)
+        # The count starts again: two more failures do not pause.
+        monkeypatch.setattr(harness.loader, "list_selection", lambda config: (_ for _ in ()).throw(RuntimeError("x")))
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                harness.sync()
+        assert "sync_paused" not in _metadata(harness)
+
+    def test_a_sync_someone_asked_for_that_runs_through_lifts_the_pause(self, harness, notices, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+        monkeypatch.setattr(settings, "INGEST_MAX_FILES", 10_000)
+
+        assert harness.sync()["status"] == "complete"
+
+        metadata = _metadata(harness)
+        assert "sync_paused" not in metadata and "sync_failures" not in metadata
+
+    def test_a_connection_that_needs_signing_in_again_is_not_counted(self, harness, notices, monkeypatch):
+        def _signed_out(source_config):
+            raise worker.ConnectorAuthError("sign in again")
+
+        monkeypatch.setattr(harness.loader, "list_selection", _signed_out)
+        for _ in range(4):
+            with pytest.raises(Exception):
+                harness.sync()
+        assert "sync_failures" not in _metadata(harness) and notices == []
+
+    def test_a_pause_for_want_of_a_payer_is_left_alone(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        no_payer = {"reason": "sync_no_payer", "since": "2026-11-01T00:00:00+00:00"}
+        SourcesRepository(harness.pg).set_metadata_key(harness.source_id, "dave", "sync_paused", no_payer)
+        _too_many_files(monkeypatch)
+
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+
+        assert _metadata(harness)["sync_paused"] == no_payer and notices == []
+        monkeypatch.undo()
+        harness.sync()
+        assert _metadata(harness)["sync_paused"] == no_payer
+
+
+def _paused_row(h) -> Dict[str, Any]:
+    return SourcesRepository(h.pg).get(h.source_id, "dave")
+
+
+@pytest.mark.unit
+class TestPausedSourceAndTheSchedule:
+
+    @pytest.fixture
+    def paused(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+        harness.reset()
+        return harness
+
+    def test_the_pause_holds_while_nothing_changed(self, paused):
+        row = _paused_row(paused)
+        assert worker._sync_pause_holds(row, row["metadata"]) is True
+        assert "sync_paused" in _metadata(paused)
+
+    def test_a_raised_cap_resumes_it(self, paused, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "INGEST_MAX_FILES", 5000)
+        row = _paused_row(paused)
+
+        assert worker._sync_pause_holds(row, row["metadata"]) is False
+
+        metadata = _metadata(paused)
+        assert "sync_paused" not in metadata and "sync_failures" not in metadata
+
+    def test_a_changed_selection_resumes_it(self, paused):
+        SourcesRepository(paused.pg).update(paused.source_id, "dave", {
+            "remote_data": {"provider": "google_drive", "folder_ids": ["a-subfolder"], "file_ids": []},
+        })
+        row = _paused_row(paused)
+        assert worker._sync_pause_holds(row, row["metadata"]) is False
+        assert "sync_paused" not in _metadata(paused)
+
+    def test_what_a_sync_writes_into_the_selection_does_not(self, paused):
+        row = _paused_row(paused)
+        row["remote_data"] = {**row["remote_data"], "sync_fingerprint": "abc", "failed_files": []}
+        assert worker._sync_pause_holds(row, row["metadata"]) is True
+
+    def test_a_source_that_is_not_paused_runs(self, harness):
+        row = _paused_row(harness)
+        assert worker._sync_pause_holds(row, row["metadata"]) is False
+        assert worker._sync_pause_holds(row, {"sync_paused": {"reason": "sync_no_payer"}}) is False
+
+    def test_an_ocr_pause_lifts_once_ocr_may_run(self, harness, allowance, notices):
+        from docsgpt.parser.file.base_parser import OcrRefusedError
+
+        harness.parser.ocr_pages = {f"doc{i}.md": 2 for i in range(5)}
+        allowance.set(0.01)
+        allowance.spend(0.01)
+        with pytest.raises(OcrRefusedError):
+            harness.sync()
+        row = _paused_row(harness)
+        assert worker._sync_pause_holds(row, row["metadata"]) is True
+
+        allowance.reset()
+
+        row = _paused_row(harness)
+        assert worker._sync_pause_holds(row, row["metadata"]) is False
+        assert "sync_paused" not in _metadata(harness)
+
+    def test_the_scheduled_connector_sync_does_not_run_a_paused_source(self, paused, task_self, monkeypatch):
+        from docsgpt.connectors import service
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        # The source syncs through a connected account of its owner's.
+        connection = {"id": "11111111-1111-4111-8111-111111111111", "user_id": "dave", "provider": "google_drive"}
+        monkeypatch.setattr(ConnectorSessionsRepository, "get", lambda self, connection_id: connection)
+        monkeypatch.setattr(service, "connector_enabled", lambda conn, row: True)
+        monkeypatch.setattr(service, "normalize_status", lambda row: "connected")
+        ran = []
+        monkeypatch.setattr(worker, "ingest_connector", lambda *args, **kwargs: ran.append(kwargs) or {})
+        row = {**_paused_row(paused), "connection_id": connection["id"]}
+        monkeypatch.setattr(worker, "db_readonly", _reading(row, paused.pg))
+
+        # A sync queued before the source paused finds the pause and stops.
+        assert worker.sync_connector_source(task_self, paused.source_id) == {"status": "paused"}
+        assert ran == []
+
+        # Once the pause is lifted the same task runs it.
+        monkeypatch.setattr(worker, "db_readonly", _reading({**row, "metadata": {}}, paused.pg))
+        assert worker.sync_connector_source(task_self, paused.source_id)["status"] == "success"
+        assert len(ran) == 1
+
+
+def _reading(source_row, pg):
+    """A ``db_readonly`` whose first query answers with ``source_row`` (a source that has a connection)."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    class _Conn:
+        def execute(self, statement, params=None):
+            if "FROM sources WHERE id" in str(statement):
+                return SimpleNamespace(fetchone=lambda: SimpleNamespace(_mapping=source_row))
+            return pg.execute(statement, params)
+
+        def __getattr__(self, name):
+            return getattr(pg, name)
+
+    @contextmanager
+    def _readonly():
+        yield _Conn()
+
+    return _readonly
+
+
+@pytest.mark.unit
+class TestScheduleSkipsPausedRemoteSources:
+
+    def _tick(self, remote, task_self, monkeypatch) -> List[str]:
+        dispatched: List[str] = []
+        monkeypatch.setattr(
+            worker, "_dispatch_scheduled_sync",
+            lambda key, **kwargs: dispatched.append(kwargs["doc_id"]) or "dispatched",
+        )
+        monkeypatch.setattr(worker, "_scheduled_sync_key", lambda task, doc_id: f"key-{doc_id}")
+        self.result = worker.sync_worker(task_self, "daily")
+        return dispatched
+
+    def test_a_source_over_the_token_cap_pauses_on_its_first_failed_sync(self, remote, notices, monkeypatch):
+        _limit(monkeypatch, 5)
+
+        with pytest.raises(Exception):
+            remote.sync()
+
+        assert "sync_paused" not in (remote.row()["metadata"] or {})
+        # The scheduled path: the sync task reports the error, and the source pauses at once.
+        result = worker.sync(
+            MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=str(remote.row()["id"]),
+        )
+
+        assert result["status"] == "error"
+        pause = remote.row()["metadata"]["sync_paused"]
+        assert pause["reason"] == "too_many_tokens" and pause["limit"] == 5
+        (notice,) = notices
+        assert notice.kind == "source_paused" and "smaller sources" in notice.body
+
+    def test_the_tick_does_not_dispatch_it_again(self, remote, notices, task_self, monkeypatch):
+        source_id = str(remote.row()["id"])
+        assert self._tick(remote, task_self, monkeypatch) == [source_id]
+        _limit(monkeypatch, 5)
+        worker.sync(MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id)
+
+        assert self._tick(remote, task_self, monkeypatch) == []
+        assert self.result["sync_skipped"] == 1 and self.result["sync_dispatched"] == 0
+
+    def test_a_raised_limit_lets_the_next_tick_dispatch_it(self, remote, notices, task_self, monkeypatch):
+        source_id = str(remote.row()["id"])
+        _limit(monkeypatch, 5)
+        worker.sync(MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id)
+        _limit(monkeypatch, 10_000_000)
+
+        assert self._tick(remote, task_self, monkeypatch) == [source_id]
+        assert "sync_paused" not in (remote.row()["metadata"] or {})
+
+    def test_a_remote_sync_that_keeps_failing_pauses_after_three(self, remote, notices, monkeypatch):
+        source_id = str(remote.row()["id"])
+        monkeypatch.setattr(remote.loader, "load_data", lambda inputs: (_ for _ in ()).throw(RuntimeError("timeout")))
+        for _ in range(3):
+            worker.sync(MagicMock(), "https://x", "crawl", "dave", "crawler", "daily", "classic", doc_id=source_id)
+        pause = remote.row()["metadata"]["sync_paused"]
+        assert (pause["reason"], pause["count"]) == ("repeated_failures", 3) and len(notices) == 1
+
+
+@pytest.mark.unit
+class TestOneNoticePerStateChange:
+
+    def test_a_source_that_stays_partial_is_announced_once(self, harness, notices, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        _limit(monkeypatch, each * 3 + each // 2)
+
+        harness.sync()
+        _rebuilt(harness)
+        for _ in range(3):
+            harness.sync()
+        harness.loader.files["id0"].update(version="v2", text="# Doc 0\n\nedited 0 " * 20)
+        harness.sync()
+
+        (notice,) = notices
+        assert notice.kind == "source_partial" and "3 of 5 files" in notice.body
+        assert notice.detail["state"] == "partial"
+
+    def test_partial_again_after_fitting_is_a_new_state(self, harness, notices, monkeypatch):
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        _limit(monkeypatch, each * 3 + each // 2)
+        harness.sync()
+        _rebuilt(harness)
+        _limit(monkeypatch, each * 10)
+        harness.sync()
+        assert "ingest_limit" not in _metadata(harness)
+        _limit(monkeypatch, each * 5 + each // 2)
+        harness.loader.files["new"] = {
+            "path": os.path.join("Docs", "new.md"), "version": "v1", "text": "# New\n\nbody " * 60,
+        }
+
+        harness.sync()
+
+        assert [notice.kind for notice in notices] == ["source_partial", "source_partial"]
+
+    def test_skipped_ocr_is_announced_once_a_period(self, harness, allowance, notices, monkeypatch):
+        _scans(harness)
+        allowance.set(0.01)
+        allowance.spend(0.01)
+
+        harness.sync()
+        for _ in range(3):
+            harness.sync()
+
+        (notice,) = notices
+        assert notice.kind == "source_ocr_skipped" and "2 files" in notice.body
+        # A new period, and the files still wait: the owner is told again, once.
+        from datetime import datetime, timezone
+
+        monkeypatch.setattr(ocr_usage, "_period_start", lambda now=None: datetime(2027, 1, 1, tzinfo=timezone.utc))
+        harness.loader.files["id0"].update(version="v2")
+        harness.sync()
+        harness.sync()
+        assert [n.kind for n in notices] == ["source_ocr_skipped", "source_ocr_skipped"]
+
+    def test_a_paused_source_is_announced_once_however_often_it_is_tried(self, harness, notices, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        for _ in range(3):
+            with pytest.raises(IngestTooLarge):
+                harness.sync()
+        assert [notice.kind for notice in notices] == ["source_paused"]
+        assert _metadata(harness)["sync_failures"]["count"] == 3
+
+    def test_the_person_who_asked_is_named_for_a_teams_source(self, harness, notices, task_self, monkeypatch):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        _too_many_files(monkeypatch)
+        with pytest.raises(IngestTooLarge):
+            worker.ingest_connector(
+                task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
+                operation_mode="sync", doc_id=harness.source_id, actor_id="erin",
+            )
+        assert notices[0].actor_id == "erin"
+
+
+@pytest.mark.unit
+class TestPartialListingReportsWhatWasSkipped:
+    def test_the_filters_counts_are_in_the_result_and_the_event(self, harness):
+        harness.sync()
+        harness.reset()
+        harness.loader.hidden = {"id4"}
+        harness.loader.skipped = {"excluded_dir": 2, "file_too_big": 1}
+
+        result = harness.sync()
+
+        assert result["status"] == "partial"
+        assert result["skipped"] == {"excluded_dir": 2, "file_too_big": 1}
+        kind, payload = harness.events[-1]
+        assert payload["skipped"] == {"excluded_dir": 2, "file_too_big": 1}
+
+
+# ---------------------------------------------------------------------------
 # No balance, no OCR: the files that need it wait, the rest are indexed
 # ---------------------------------------------------------------------------
 
@@ -538,6 +1005,8 @@ def allowance(harness, billed, monkeypatch):
 
     monkeypatch.setattr("docsgpt.quotas.run_limits.db_readonly", _readonly)
     monkeypatch.setattr("docsgpt.quotas.run_limits.settings.QUOTA_PERIOD", "month")
+    # A hosted engine, whose requests somebody pays for (the default engine is local, and free).
+    monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
 
     class Allowance:
         rows = staticmethod(billed)
@@ -737,7 +1206,7 @@ class TestOcrWithNobodyToPay:
         return harness
 
     def test_a_hosted_engine_is_not_used(self, unpaid, billed, monkeypatch):
-        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
 
         result = unpaid.sync()
 
@@ -746,14 +1215,14 @@ class TestOcrWithNobodyToPay:
         assert unpaid.row()["metadata"]["ocr_skipped"]["reason"] == "no_payer"
 
     def test_the_operators_own_hardware_still_ocrs(self, unpaid, monkeypatch):
-        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: True)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: True)
 
         result = unpaid.sync()
 
         assert "ocr_skipped" not in result and "skipped" not in unpaid.row()["remote_files"]
 
     def test_a_payer_turning_up_ocrs_what_waited(self, unpaid, billed, monkeypatch):
-        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
         unpaid.sync()
         unpaid.reset()
         monkeypatch.setattr(worker, "_ingest_payer", lambda *args, **kwargs: "dave")

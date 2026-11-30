@@ -237,6 +237,18 @@ class IngestionSettings(SettingsGroup):
         ),
     )
 
+    SYNC_PAUSE_AFTER_FAILURES: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "Failed syncs in a row after which a source's scheduled sync is paused, for failures that might "
+            "have passed (a provider outage, a timeout). A failure that would repeat pauses at the first one: a "
+            "source over a size cap (too_many_files, too_many_tokens, too_big_estimated, nothing_fits), or one "
+            "whose files all need OCR that may not run. A paused source keeps answering from its last index; "
+            "its owner is notified once, and Sync now, a changed selection or a raised cap resumes it. 0 never "
+            "pauses for failures that might pass."
+        ),
+    )
     INGEST_MAX_FILES: int = Field(
         default=10_000,
         ge=0,

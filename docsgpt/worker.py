@@ -31,7 +31,7 @@ from docsgpt.decisions.features import INJECTION_ATTACHMENT_PARSE
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.guardrails import injection_scoring
 from docsgpt.parser.chunking_creator import ChunkerCreator
-from docsgpt.parser import incremental
+from docsgpt.parser import incremental, sync_health
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
 from docsgpt.parser.connectors.listing_filter import skip_counts
@@ -1252,7 +1252,7 @@ def ingest_worker(
                 file_data["folder_id"] = folder_id
             upload_index(vector_store_path, file_data)
             _save_source_ocr(source_id_for_events, user, ocr_tally)
-            _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused())
+            _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
             # A file that could not be read or parsed was not indexed: without
             # a record the source's first sync uploads the files and indexes
             # them all.
@@ -1673,7 +1673,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             # the source's.
                             ocr_left_out, ocr_kept = _ocr_refused_files(reader_new, raw_docs_new, temp_dir)
                             unread |= set(ocr_left_out) | set(ocr_kept)
-                            _save_ocr_skipped(str(source_id), user, ocr_tally.refused())
+                            _save_ocr_skipped(str(source_id), user, ocr_tally.refused(), actor_id)
                             unsynced.update(unread)
                             scanned_all = scanned_all and not unread
                             if unread:
@@ -2312,18 +2312,28 @@ def _ocr_skipped_state(
     }
 
 
-def _save_ocr_skipped(source_id: str, owner: str, state: Optional[Dict[str, Any]]) -> None:
+def _save_ocr_skipped(
+    source_id: str, owner: str, state: Optional[Dict[str, Any]], actor_id: Optional[str] = None,
+) -> None:
     """Write (or, for ``None``, clear) a source's ``metadata.ocr_skipped``; best effort.
 
-    ``{reason, files, since}``: why OCR was not run (``budget`` or
-    ``no_payer``), for how many of the source's files, and since when. The
-    ``since`` of a state that goes on for the same reason is kept.
+    ``{reason, files, since, period_start}``: why OCR was not run (``budget``
+    or ``no_payer``), for how many of the source's files, since when, and
+    the quota period its owner was last told in. The ``since`` of a state
+    that goes on for the same reason is kept.
+
+    The owner is told the first time OCR is skipped for a reason in a quota
+    period (``sync_health.NOTICE_OCR_SKIPPED``): not on every sync that finds
+    the same files still waiting, and again once a new period has begun and
+    they still are.
 
     Args:
         source_id: The source.
         owner: Its owner.
         state: ``{reason, files}``, or None when no file waits for OCR.
+        actor_id: The person who started the ingest or sync, if any.
     """
+    notice: Optional[sync_health.SourceNotice] = None
     try:
         with db_session() as conn:
             repo = SourcesRepository(conn)
@@ -2335,17 +2345,27 @@ def _save_ocr_skipped(source_id: str, owner: str, state: Optional[Dict[str, Any]
                 if stored is not None:
                     repo.remove_metadata_key(str(row["id"]), owner, "ocr_skipped")
                 return
-            since = (
-                stored.get("since")
-                if isinstance(stored, dict) and stored.get("reason") == state["reason"] else None
-            )
-            repo.set_metadata_key(str(row["id"]), owner, "ocr_skipped", {
+            same = isinstance(stored, dict) and stored.get("reason") == state["reason"]
+            period = ocr_usage._period_start().isoformat()
+            new_state = {
                 "reason": state["reason"],
                 "files": int(state["files"]),
-                "since": since or datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            })
+                "since": (stored.get("since") if same else None)
+                or datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "period_start": period,
+            }
+            repo.set_metadata_key(str(row["id"]), owner, "ocr_skipped", new_state)
+            if not same or stored.get("period_start") != period:
+                notice = sync_health.SourceNotice(
+                    kind=sync_health.NOTICE_OCR_SKIPPED, source_id=str(row["id"]), owner=owner,
+                    name=str(row.get("name") or ""), body=sync_health.ocr_skipped_text(new_state),
+                    detail=new_state, actor_id=actor_id,
+                )
     except Exception:  # noqa: BLE001 - the files are marked in the manifest, or read again anyway
         logging.warning("Could not store the OCR state of source %s", source_id, exc_info=True)
+    if notice is not None:
+        # After the transaction: a notice must not hold the row's lock.
+        sync_health.send_notice(notice)
 
 
 def _ocr_skipped_fields(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -2746,7 +2766,9 @@ def remote_worker(
             _save_source_ocr(source_id_for_events, user, ocr_tally)
         # A loader that parses files (S3) reads them all on every sync, so
         # what this run counted is what waits for OCR.
-        _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None)
+        _save_ocr_skipped(
+            source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None, actor_id,
+        )
         if content_files is not None:
             try:
                 _save_source_sync_state(
@@ -3127,9 +3149,139 @@ def _ignore_redelivered_sync(doc_id: str, task_id: str, why: str) -> None:
     raise Ignore()
 
 
+def _sync_ocr_allowed(owner: str, source_id: str) -> bool:
+    """Whether OCR may run for a source's sync now: one limit check, no request."""
+    return _ocr_refused_now(owner, _ocr_run(owner, None, source_id)) is None
+
+
+def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
+    """Whether a source's scheduled sync stays paused for its failures (``sync_health``).
+
+    A pause that no longer holds (the selection changed, the cap it was over
+    went up, OCR may run again) is lifted here, with the count of failures,
+    and the sync goes ahead. A pause for want of a payer is not this
+    function's: it answers False.
+
+    Args:
+        row: The source row (``id``, ``user_id``, ``remote_data``).
+        metadata: Its parsed ``metadata``.
+
+    Returns:
+        True to skip this sync.
+    """
+    pause = metadata.get(sync_health.PAUSED_KEY) if isinstance(metadata, dict) else None
+    if not sync_health.is_failure_pause(pause):
+        return False
+    owner, source_id = row.get("user_id"), str(row.get("id"))
+    try:
+        lifted = sync_health.pause_lifted(
+            pause,
+            remote_data=row.get("remote_data"),
+            token_limit=int(token_limit_for(owner) or 0),
+            file_limit=int(settings.INGEST_MAX_FILES or 0),
+            ocr_allowed=lambda: _sync_ocr_allowed(owner, source_id),
+        )
+        if lifted:
+            with db_session() as conn:
+                sync_health.clear_failure_pause(conn, source_id, owner)
+            logging.info("Resuming the sync of source %s: its pause (%s) no longer holds", source_id, pause["reason"])
+        return not lifted
+    except Exception:  # noqa: BLE001 - one source must not stop the tick; a pause that can't be checked stays
+        logging.exception("Could not check the sync pause of source %s", source_id)
+        return True
+
+
+def _record_sync_failure(
+    task: Any, row: Mapping[str, Any], owner: str, error: BaseException, actor_id: Optional[str], *, final: bool,
+) -> None:
+    """Count a failed sync on its source, and pause its schedule when it is not worth running again.
+
+    Counted once per sync, on the attempt Celery will not retry. A failure
+    that would repeat (a size cap, nothing but scans refused OCR) pauses at
+    once; others after ``SYNC_PAUSE_AFTER_FAILURES`` in a row. The owner is
+    told when the source pauses, once. A connection that needs signing in
+    again is not counted: its own pause covers it. Never raises.
+
+    Args:
+        task: The bound Celery task.
+        row: The source row the sync ran on.
+        owner: The source's owner.
+        error: What the sync raised.
+        actor_id: The person who started the sync, if any.
+        final: The failure is final whatever the task's retry settings (a
+            sync that reports its error instead of raising it).
+    """
+    from docsgpt.connectors.service import ConnectionUnavailable
+
+    if isinstance(error, (ConnectorAuthError, ConnectionUnavailable)):
+        return
+    notice: Optional[sync_health.SourceNotice] = None
+    source_id = str(row.get("id"))
+    try:
+        if not final and not _is_final_attempt(task, error):
+            return
+        failure = sync_health.classify(error)
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            current = repo.get_for_update(source_id, owner)
+            if current is None:
+                return
+            metadata = _json_object(current.get("metadata"))
+            failures = sync_health.failures_after(metadata.get(sync_health.FAILURES_KEY), failure)
+            repo.set_metadata_key(source_id, owner, sync_health.FAILURES_KEY, failures)
+            stored = metadata.get(sync_health.PAUSED_KEY)
+            if stored is not None:
+                # Paused already (a sync queued before the pause, or one for want of a payer).
+                return
+            pause = sync_health.pause_after(
+                failure, failures, threshold=int(settings.SYNC_PAUSE_AFTER_FAILURES or 0),
+                remote_data=current.get("remote_data"),
+            )
+            if pause is None:
+                return
+            repo.set_metadata_key(source_id, owner, sync_health.PAUSED_KEY, pause)
+            notice = sync_health.SourceNotice(
+                kind=sync_health.NOTICE_PAUSED, source_id=source_id, owner=owner,
+                name=str(current.get("name") or ""), body=sync_health.pause_text(pause), detail=dict(pause),
+                actor_id=actor_id,
+            )
+        logging.warning("Paused the sync of source %s: %s", source_id, pause["reason"])
+    except Exception:  # noqa: BLE001 - the sync's own error is what matters
+        logging.exception("Could not record the failed sync of source %s", source_id)
+    if notice is not None:
+        sync_health.send_notice(notice)
+
+
+def _record_sync_success(row: Mapping[str, Any], owner: str, result: Any) -> None:
+    """Forget a source's failures, and lift a pause for them, once a sync of it ran through.
+
+    A sync that was skipped or could not start (``status`` ``skipped`` or
+    ``error``) proves nothing and changes nothing. Costs a write only for a
+    source that has failures or a failure pause recorded. Never raises.
+
+    Args:
+        row: The source row the sync ran on (its ``metadata`` as read under the lock).
+        owner: The source's owner.
+        result: What the sync returned.
+    """
+    if isinstance(result, dict) and result.get("status") in ("skipped", "error"):
+        return
+    metadata = _json_object(row.get("metadata"))
+    if sync_health.FAILURES_KEY not in metadata and not sync_health.is_failure_pause(
+        metadata.get(sync_health.PAUSED_KEY)
+    ):
+        return
+    try:
+        with db_session() as conn:
+            sync_health.clear_failure_pause(conn, str(row.get("id")), owner)
+    except Exception:  # noqa: BLE001 - the next success clears it
+        logging.exception("Could not clear the failures of source %s", row.get("id"))
+
+
 def _run_locked_sync(
     task: Any, user: str, doc_id: str, name: str, loader: str, run: Callable[[Dict[str, Any]], Dict[str, Any]],
     *, lock_wait_seconds: float = WORKER_WAIT_SECONDS, notify_skip: bool = True, actor_id: Optional[str] = None,
+    failures_final: bool = False,
 ) -> Dict[str, Any]:
     """Run a sync on its source's row, read holding the source's index lock.
 
@@ -3158,6 +3310,13 @@ def _run_locked_sync(
         notify_skip: Publish a ``source.ingest.failed`` event (with ``reason``)
             for a skip. Off for scheduled syncs: nobody waits on them.
         actor_id: The user who asked for the sync, if not the owner; told too.
+        failures_final: A failure of ``run`` is the sync's last word (its
+            caller reports the error instead of letting Celery retry), so it
+            is counted on the source whatever the task's retry settings.
+
+    The sync's outcome is recorded on the source: a failure is counted and
+    may pause its schedule (:func:`_record_sync_failure`), a sync that ran
+    through clears the count and any pause for failures.
 
     Returns:
         What ``run`` returned, ``{"status": "skipped", "reason": "busy" | "gone" | "wiki"}``,
@@ -3193,7 +3352,15 @@ def _run_locked_sync(
             if _is_wiki_config(row.get("config")):
                 # A sync would replace a wiki's pages with the remote content.
                 return _skipped("wiki")
-            result = run(row)
+            try:
+                result = run(row)
+            except Exception as error:
+                from celery.exceptions import Ignore
+
+                if not isinstance(error, Ignore):
+                    _record_sync_failure(task, row, user, error, actor_id, final=failures_final)
+                raise
+            _record_sync_success(row, user, result)
             record_job_finished(task_id)
             return result
     except SameJobRunning:
@@ -3279,6 +3446,8 @@ def sync(
         return _run_locked_sync(
             self, user, doc_id, name_job, loader, _run,
             lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
+            # The error is returned below, not raised: Celery never retries this sync.
+            failures_final=True,
         )
     except Ignore:
         # A redelivered copy of this sync: it records no result of its own.
@@ -3380,7 +3549,11 @@ def _scheduled_sync_payer(doc: Dict[str, Any], metadata: Any, checks: Optional[A
     """
     owner = doc.get("user_id")
     source_id = str(doc.get("id"))
-    flagged = isinstance(metadata, dict) and SYNC_PAUSED_KEY in metadata
+    # Its own flag only: a pause for failures (``sync_health``) shares the key.
+    flagged = (
+        isinstance(metadata, dict) and isinstance(metadata.get(SYNC_PAUSED_KEY), dict)
+        and metadata[SYNC_PAUSED_KEY].get("reason") == SYNC_NO_PAYER
+    )
     with db_session() as conn:
         payer = _team_payer(conn, owner, doc.get("created_by"), checks=checks)
         repo = SourcesRepository(conn)
@@ -3457,6 +3630,18 @@ def sync_worker(self, frequency):
             sync_counts["sync_skipped"] += 1
             continue
 
+        metadata = doc.get("metadata")
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                metadata = {}
+        if _sync_pause_holds(doc, metadata):
+            # It failed the same way before and would again: it keeps its
+            # last index until someone resumes it or what stopped it changes.
+            sync_counts["sync_skipped"] += 1
+            continue
+
         # Connector sources sync from their connection, whose token the
         # worker can refresh. Legacy ones with no connection still need the
         # browser, so they are skipped as before. A team's source waits while
@@ -3476,12 +3661,6 @@ def sync_worker(self, frequency):
                 sync_counts["sync_dispatched"] += 1
             continue
 
-        metadata = doc.get("metadata")
-        if isinstance(metadata, str):
-            try:
-                metadata = json.loads(metadata)
-            except ValueError:
-                metadata = {}
         if (
             doc.get("connection_id")
             and isinstance(metadata, dict)
@@ -4420,6 +4599,9 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 "token_count": token_count,
                 "mime_type": mime_type,
                 "extraction_status": extraction_status,
+                # Why OCR was not run for its scanned pages (``budget``,
+                # ``no_payer``), so the chip can say it; absent when it ran.
+                **({"ocr_refused": metadata["ocr_refused"]} if metadata.get("ocr_refused") else {}),
             },
             scope={"kind": "attachment", "id": str(attachment_id)},
         )
@@ -4675,10 +4857,11 @@ def _is_final_attempt(task: Any, exc: BaseException) -> bool:
     if no_retry and isinstance(exc, no_retry):
         return True
     max_retries = getattr(task, "max_retries", None)
-    if max_retries is None:
+    if not isinstance(max_retries, int) or isinstance(max_retries, bool):
+        # No retry settings (a stand-in, a task that retries forever is not ours): never retried.
         return True
     retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    return retries >= max_retries
+    return not isinstance(retries, int) or retries >= max_retries
 
 
 def _apply_archive_outcomes(
@@ -6504,23 +6687,43 @@ def _ingest_limit_state(
     }
 
 
-def _save_ingest_limit(source_id: str, user: str, state: Optional[Dict[str, Any]]) -> None:
+def _save_ingest_limit(
+    source_id: str, user: str, state: Optional[Dict[str, Any]], actor_id: Optional[str] = None,
+) -> None:
     """Write (or, for ``None``, clear) a source's ``metadata.ingest_limit``; best effort.
+
+    The owner is told when the source first becomes partly indexed
+    (``sync_health.NOTICE_PARTIAL``), not on each sync that leaves it so.
 
     Args:
         source_id: The source.
         user: Its owner.
         state: :func:`_ingest_limit_state`'s result.
+        actor_id: The person who started the ingest or sync, if any.
     """
+    notice: Optional[sync_health.SourceNotice] = None
     try:
         with db_session() as conn:
             repo = SourcesRepository(conn)
+            row = repo.get_for_update(str(source_id), user)
+            if row is None:
+                return
+            stored = _json_object(row.get("metadata")).get("ingest_limit")
             if state:
-                repo.set_metadata_key(str(source_id), user, "ingest_limit", state)
-            else:
-                repo.remove_metadata_key(str(source_id), user, "ingest_limit")
+                repo.set_metadata_key(str(row["id"]), user, "ingest_limit", state)
+                if not isinstance(stored, dict):
+                    notice = sync_health.SourceNotice(
+                        kind=sync_health.NOTICE_PARTIAL, source_id=str(row["id"]), owner=user,
+                        name=str(row.get("name") or ""), body=sync_health.partial_text(state), detail=dict(state),
+                        actor_id=actor_id,
+                    )
+            elif stored is not None:
+                repo.remove_metadata_key(str(row["id"]), user, "ingest_limit")
     except Exception:  # noqa: BLE001 - the manifest already holds the skipped files
         logging.warning("Could not store the limit state of source %s", source_id, exc_info=True)
+    if notice is not None:
+        # After the transaction: a notice must not hold the row's lock.
+        sync_health.send_notice(notice)
 
 
 def _limit_fields(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -6681,8 +6884,8 @@ def _sync_connector_changes(
                 plan.skipped, indexed_files=len(manifest), total_files=len(listing.entries),
                 indexed_tokens=sum(int(record.get("tokens") or 0) for record in manifest.values()),
                 limit=token_limit,
-            ))
-            _save_ocr_skipped(source_id, user, _ocr_skipped_state(plan.skipped))
+            ), actor_id)
+            _save_ocr_skipped(source_id, user, _ocr_skipped_state(plan.skipped), actor_id)
         if not listing.complete:
             # Part of the selection couldn't be read: the index is kept, but
             # this sync can't say nothing changed.
@@ -7076,9 +7279,9 @@ def _apply_connector_plan(
         new_skipped, indexed_files=len(new_manifest), total_files=len(listing.entries), indexed_tokens=tokens,
         limit=token_limit,
     )
-    _save_ingest_limit(source_id, user, limit_state)
+    _save_ingest_limit(source_id, user, limit_state, actor_id)
     ocr_state = _ocr_skipped_state(new_skipped)
-    _save_ocr_skipped(source_id, user, ocr_state)
+    _save_ocr_skipped(source_id, user, ocr_state, actor_id)
 
     counts = {
         "files_added": sum(1 for entry in plan.added if entry.id in read),
@@ -7157,7 +7360,7 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
 
         row = conn.execute(
             sql_text(
-                "SELECT id, name, user_id, remote_data, retriever, sync_frequency, config, connection_id "
+                "SELECT id, name, user_id, remote_data, retriever, sync_frequency, config, connection_id, metadata "
                 "FROM sources WHERE id = CAST(:id AS uuid)"
             ),
             {"id": str(source_id)},
@@ -7190,6 +7393,9 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
         return {"status": "paused"}
     if is_principal_id(source.get("user_id")) and payer is None:
         # Its account is paused, or whoever connected it is out of allowance.
+        return {"status": "paused"}
+    if _sync_pause_holds(source, _json_object(source.get("metadata"))):
+        # Paused for its failures since this sync was queued.
         return {"status": "paused"}
     remote_data = source.get("remote_data") or {}
     if isinstance(remote_data, str):
@@ -7886,8 +8092,8 @@ def _ingest_connector(
                 _save_source_ocr(source_id_for_events, user, ocr_tally)
             if listing is not None:
                 # Partial while files are left out as over the limit; cleared when everything fits.
-                _save_ingest_limit(source_id_for_events, user, limit_state)
-            _save_ocr_skipped(source_id_for_events, user, ocr_state)
+                _save_ingest_limit(source_id_for_events, user, limit_state, actor_id)
+            _save_ocr_skipped(source_id_for_events, user, ocr_state, actor_id)
             try:
                 _save_source_sync_state(
                     source_id_for_events, remote_files=remote_files, failed_files=failed_files,

@@ -100,6 +100,27 @@ class TestDueBatches:
         assert batch["sources"] == ["Carrier portal", "Team drive"]
         assert batch["blocked"] == ["Old drive folder", "Roadmap", "Shared drive"]
 
+    def test_a_source_whose_sync_paused_itself_is_blocked(self, pg_conn):
+        """Paused after failing the same way (``sync_health``): the worker skips it, so it is not "due"."""
+        _source(pg_conn, "Carrier portal")
+        too_big = _source(pg_conn, "Whole drive", type="connector:google_drive")
+        _connect(pg_conn, too_big)
+        flaky = _source(pg_conn, "Old wiki")
+        no_payer = _source(pg_conn, "Team crawl")
+        for source_id, reason in ((too_big, "too_big_estimated"), (flaky, "repeated_failures"),
+                                  (no_payer, "sync_no_payer")):
+            pg_conn.execute(
+                text(
+                    "UPDATE sources SET metadata = metadata || jsonb_build_object('sync_paused', "
+                    "jsonb_build_object('reason', CAST(:reason AS text))) WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": source_id, "reason": reason},
+            )
+        batch = syncs.due_batches(pg_conn, "u1", NOW, NOW + timedelta(hours=24), {"daily": NOW})[0]
+        # A pause for want of a payer is the scheduler's to decide at the tick, as before.
+        assert batch["sources"] == ["Carrier portal", "Team crawl"]
+        assert batch["blocked"] == ["Old wiki", "Whole drive"]
+
     def test_an_overdue_batch_is_listed(self, pg_conn):
         _source(pg_conn, "Carrier portal")
         batches = syncs.due_batches(pg_conn, "u1", NOW, NOW + timedelta(hours=24), {"daily": NOW - timedelta(days=2)})

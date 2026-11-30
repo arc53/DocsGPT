@@ -95,6 +95,23 @@ def ocr_runs_on_own_hardware(config: Optional[Any] = None) -> bool:
     return not endpoint.hosted and endpoint.provider != "custom"
 
 
+def ocr_is_free(config: Optional[Any] = None) -> bool:
+    """Whether the configured OCR costs nobody anything.
+
+    A local engine, or DeepSeek-OCR on the operator's own hardware, with no
+    price put on it (``OCR_MODEL`` unset). Free OCR is never refused for want
+    of a payer or of a balance. Naming an entry in ``OCR_MODEL`` puts a price
+    on the operator's own GPU, and that OCR is then held to both.
+
+    Args:
+        config: The settings to read; the process settings when left out.
+    """
+    settings = config if config is not None else _process_settings()
+    if str(getattr(settings, "OCR_MODEL", None) or "").strip():
+        return False
+    return ocr_runs_on_own_hardware(settings)
+
+
 def free_ocr_model_id(config: Optional[Any] = None) -> Optional[str]:
     """The id of the live OCR model when its requests cost nothing, else ``None``.
 

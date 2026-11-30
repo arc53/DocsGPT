@@ -29,8 +29,11 @@ export const WAKE_SOURCES = [
  * body) and `docs_gaps` (an agent's weekly docs-gap digest: the agent's name
  * as the title, the top gaps as the body) and `payer_left` (a team's admins:
  * a member who left or lost the role pays for schedules or outside access
- * that are now paused). Others read generically. Mirrors
- * `docsgpt/notifications/kinds.py`.
+ * that are now paused), and `source_paused` / `source_partial` /
+ * `source_ocr_skipped` (a source's owner, once each time its sync pauses
+ * itself, it first becomes partly indexed, or OCR is first skipped on it in
+ * a quota period: the source's name as the title, why and what to do as the
+ * body). Others read generically. Mirrors `docsgpt/notifications/kinds.py`.
  */
 export const NOTIFICATION_KINDS = [
   ...WAKE_SOURCES,
@@ -39,6 +42,9 @@ export const NOTIFICATION_KINDS = [
   'schedule_failed',
   'docs_gaps',
   'payer_left',
+  'source_paused',
+  'source_partial',
+  'source_ocr_skipped',
 ] as const;
 
 const isIn = (list: readonly string[], value: unknown): value is string =>

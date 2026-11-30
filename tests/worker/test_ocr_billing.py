@@ -381,7 +381,7 @@ class TestOcrRun:
         assert run is not None and run.payer is None and run.limits is None
 
     def test_asking_whether_ocr_may_run_sends_nothing(self, monkeypatch):
-        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
         assert worker._ocr_refused_now("alice", worker._OcrRun(payer="alice", limits=None)) is None
         refusal = worker._ocr_refused_now(principal_id(TEAM), worker._OcrRun(payer=None, limits=None))
         assert refusal.reason == "no_payer"
@@ -493,6 +493,8 @@ def chat_limits(monkeypatch):
         return _Limits(payer, kwargs) if payer else None
 
     monkeypatch.setattr(worker.RunLimits, "start", staticmethod(_start))
+    # A hosted engine, whose requests somebody pays for (the default engine is local, and free).
+    monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
     return SimpleNamespace(started=seen, state=seen_state)
 
 
@@ -525,11 +527,19 @@ class TestAttachmentAllowance:
 
         self._worker(monkeypatch, _parse)
 
+        events = []
+        monkeypatch.setattr(
+            worker, "publish_user_event", lambda user, kind, payload, **kwargs: events.append((kind, payload)),
+        )
+
         self._run(task_self)
 
         assert chat_limits.started == [("user1", {"bucket": "direct", "outside": False, "kind": "chat"})]
         (run,) = seen
         assert (run.payer, run.kind) == ("user1", "chat") and run.limits is not None
+        # A file read whole says nothing of OCR.
+        (completed,) = [payload for kind, payload in events if kind == "attachment.completed"]
+        assert "ocr_refused" not in completed
 
     def test_a_scan_whose_ocr_is_refused_is_kept_for_native_reading(self, pg_conn, patch_worker_db, task_self,
                                                                     monkeypatch, chat_limits):
@@ -542,12 +552,20 @@ class TestAttachmentAllowance:
         self._worker(monkeypatch, _parse)
         stored = {}
         monkeypatch.setattr(worker, "_upsert_attachment_row", lambda *args, **kwargs: stored.update(kwargs))
+        events = []
+        monkeypatch.setattr(
+            worker, "publish_user_event", lambda user, kind, payload, **kwargs: events.append((kind, payload)),
+        )
 
-        self._run(task_self)
+        result = self._run(task_self)
 
         assert stored["content"] == "" and stored["metadata"]["ocr_refused"] == "budget"
         extraction = stored["metadata"]["extraction"]
         assert extraction["status"] == "no_text" and "OCR was not run" in extraction["reason"]
+        # The chip is told why, in the event and in the task's result.
+        (completed,) = [payload for kind, payload in events if kind == "attachment.completed"]
+        assert completed["ocr_refused"] == "budget" and completed["extraction_status"] == "no_text"
+        assert result["metadata"]["ocr_refused"] == "budget"
 
     def test_a_file_that_kept_its_text_layer_is_stored_and_marked(self, pg_conn, patch_worker_db, task_self,
                                                                   monkeypatch, chat_limits):
@@ -605,7 +623,7 @@ class TestAttachmentAllowance:
     def test_an_agent_with_nobody_to_pay_gets_no_hosted_ocr(self, pg_conn, patch_worker_db, task_self, monkeypatch,
                                                             chat_limits):
         monkeypatch.setattr(worker, "agent_payer_and_team", lambda agent_id=None, api_key=None: (None, TEAM))
-        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
         refusals = []
 
         def _parse(*args, **kwargs):
@@ -740,7 +758,7 @@ class TestParseDocument:
         self, artifact, monkeypatch, per_page_model, usage_rows, chat_limits,
     ):
         """Never the user the tool runs as (a team's principal), and never a hosted OCR request."""
-        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
+        monkeypatch.setattr("docsgpt.core.ocr_models.ocr_is_free", lambda config=None: False)
         import docsgpt.parser.document_reader as reader
 
         refusals = []

@@ -538,6 +538,7 @@ export default function MessageInput({
         tokenCount?: number;
         mimeType?: string;
         extractionStatus?: string;
+        ocrRefused?: string;
       }) => {
         handled = true;
         dispatch(
@@ -553,6 +554,7 @@ export default function MessageInput({
               ...(details.extractionStatus
                 ? { extractionStatus: details.extractionStatus }
                 : {}),
+              ...(details.ocrRefused ? { ocrRefused: details.ocrRefused } : {}),
             },
           }),
         );
@@ -580,6 +582,10 @@ export default function MessageInput({
               extractionStatus:
                 typeof payload.extraction_status === 'string'
                   ? payload.extraction_status
+                  : undefined,
+              ocrRefused:
+                typeof payload.ocr_refused === 'string'
+                  ? payload.ocr_refused
                   : undefined,
             });
             return true;

@@ -230,3 +230,63 @@ describe('AttachmentChipList states', () => {
     ).toContain('Upload failed. The file could not be read.');
   });
 });
+
+describe('AttachmentChipList OCR that was not run', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  const render = async (attachments: Attachment[]) => {
+    await act(async () => {
+      root.render(
+        <AttachmentChipList
+          attachments={attachments}
+          draggingId={null}
+          onRemove={() => {}}
+          onDragStart={() => {}}
+          onDragOver={() => {}}
+          onDropOn={() => {}}
+        />,
+      );
+    });
+  };
+
+  const line = () =>
+    container.querySelector('[data-slot="attachment-ocr-skipped"]');
+
+  it.each([
+    ['budget', 'conversation.attachments.ocrSkippedBudget'],
+    ['no_payer', 'conversation.attachments.ocrSkippedNoPayer'],
+  ])(
+    'says why a stored file was read without OCR (%s)',
+    async (reason, key) => {
+      await render([
+        att({
+          status: 'completed',
+          errorMessage: undefined,
+          ocrRefused: reason,
+        }),
+      ]);
+      expect(line()?.textContent).toBe(key);
+      expect(line()?.getAttribute('role')).toBe('status');
+    },
+  );
+
+  it('says nothing for a file read whole, or one still processing', async () => {
+    await render([
+      att({ status: 'completed', errorMessage: undefined }),
+      att({ id: 'a2', status: 'processing', ocrRefused: 'budget' }),
+    ]);
+    expect(line()).toBeNull();
+  });
+});
