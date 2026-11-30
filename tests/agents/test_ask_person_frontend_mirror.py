@@ -60,7 +60,7 @@ def test_the_step_constants_match():
     assert wait_options == set(WAIT_SECONDS)
     field_types = _strings(_match(source, r"export const FIELD_TYPES: AskPersonFieldType\[\] = \[(.*?)\]", "FIELD_TYPES"))
     assert field_types == set(ASK_FIELD_TYPES)
-    modes = _strings(_match(source, r"const ASK_MODES: AskPersonAsk\['mode'\]\[\] = \[(.*?)\]", "ASK_MODES"))
+    modes = _strings(_match(source, r"export const ASK_MODES: AskPersonAsk\['mode'\]\[\] = \[(.*?)\]", "ASK_MODES"))
     assert modes == set(ASK_MODES)
     reserved = _strings(_match(source, r"export const ASK_PERSON_RESERVED_KEYS = \[(.*?)\]", "ASK_PERSON_RESERVED_KEYS"))
     assert reserved == set(ASK_PERSON_RESERVED_KEYS)
@@ -83,9 +83,8 @@ def test_the_step_types_match():
     assert _strings(_match(source, r"export type AskPersonWait = ([^;]+);", "AskPersonWait")) == set(WAIT_SECONDS)
     field_types = _strings(_match(source, r"export type AskPersonFieldType = ([^;]+);", "AskPersonFieldType"))
     assert field_types == set(ASK_FIELD_TYPES)
-    ask = _match(source, r"export interface AskPersonAsk \{(.*?)\}", "AskPersonAsk")
-    assert _strings(_match(ask, r"mode: ([^;]+);", "AskPersonAsk.mode")) == set(ASK_MODES)
-    assert _strings(_match(ask, r"role: ([^;]+);", "AskPersonAsk.role")) == set(ASK_ROLES)
+    assert _strings(_match(source, r"export type AskMode = ([^;]+);", "AskMode")) == set(ASK_MODES)
+    assert _strings(_match(source, r"export type AskRole = ([^;]+);", "AskRole")) == set(ASK_ROLES)
 
 
 @pytest.mark.unit
@@ -95,7 +94,5 @@ def test_the_approvals_setting_constants_match():
     # The frontend's '' is an unset type, which the backend reads as classic.
     agent_types = _strings(_match(source, r"const ASKING_AGENT_TYPES = new Set\(\[(.*?)\]\)", "ASKING_AGENT_TYPES"))
     assert agent_types - {""} == set(ASKING_AGENT_TYPES)
-    modes = _strings(_match(source, r"export const UNATTENDED_ASK_MODES: UnattendedAskMode\[\] = \[(.*?)\]", "modes"))
-    assert modes == set(ASK_MODES)
     people = int(_match(source, r"export const MAX_UNATTENDED_PEOPLE = (\d+)", "MAX_UNATTENDED_PEOPLE"))
     assert people == MAX_UNATTENDED_PEOPLE
