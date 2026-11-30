@@ -237,6 +237,53 @@ class TestApprovedCallRefusal:
 
         assert approved_call_refusal(_executor(), {"0": tool}, _pending("0")) is None
 
+    def test_a_builtin_tool_taken_off_the_agent_does_not_run(self, db):
+        # A scheduled code_executor call waits; an editor removes Code Executor from the agent.
+        from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
+        from docsgpt.agents.default_tools import default_tool_id, synthesize_tool_by_name
+
+        tool = synthesize_tool_by_name("code_executor")
+        tool_id = default_tool_id("code_executor")
+        agent_id = _agent_row(db, "alice", [tool_id])
+        executor = _executor(agent_id=agent_id)
+        assert approved_call_refusal(executor, {tool_id: tool}, _pending(tool_id)) is None
+
+        AgentsRepository(db).update_by_id(agent_id, {"tools": []})
+        assert approved_call_refusal(executor, {tool_id: tool}, _pending(tool_id)) == TOOL_NOT_ON_AGENT
+
+    def test_a_builtin_tool_on_a_deleted_agent_does_not_run(self, db):
+        from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
+        from docsgpt.agents.default_tools import default_tool_id, synthesize_tool_by_name
+
+        tool_id = default_tool_id("code_executor")
+        tool = synthesize_tool_by_name("code_executor")
+        executor = _executor(agent_id=AGENT)
+        assert approved_call_refusal(executor, {tool_id: tool}, _pending(tool_id)) == TOOL_NOT_ON_AGENT
+
+    def test_a_builtin_tool_taken_off_the_workflow_node_does_not_run(self, db):
+        from docsgpt.agents.approval_recheck import TOOL_NOT_ON_AGENT, approved_call_refusal
+        from docsgpt.agents.default_tools import default_tool_id, synthesize_tool_by_name
+
+        tool_id = default_tool_id("code_executor")
+        tool = synthesize_tool_by_name("code_executor")
+        node = SimpleNamespace(user="alice", agent_id=None, allowed_tool_ids=[tool_id])
+        assert approved_call_refusal(node, {tool_id: tool}, _pending(tool_id)) is None
+
+        node.allowed_tool_ids = []
+        assert approved_call_refusal(node, {tool_id: tool}, _pending(tool_id)) == TOOL_NOT_ON_AGENT
+
+    def test_a_default_tool_switched_off_in_an_agentless_chat_does_not_run(self, db):
+        from docsgpt.agents.approval_recheck import TOOL_SWITCHED_OFF, approved_call_refusal
+        from docsgpt.agents.default_tools import default_tool_id, synthesize_tool_by_name
+        from docsgpt.storage.db.repositories.users import UsersRepository
+
+        tool_id = default_tool_id("read_webpage")
+        tool = synthesize_tool_by_name("read_webpage") or {"name": "read_webpage", "id": tool_id}
+        assert approved_call_refusal(_executor(), {tool_id: tool}, _pending(tool_id)) is None
+
+        UsersRepository(db).set_default_tool_enabled("alice", "read_webpage", False)
+        assert approved_call_refusal(_executor(), {tool_id: tool}, _pending(tool_id)) == TOOL_SWITCHED_OFF
+
     def test_a_failed_read_does_not_run_the_call(self):
         from docsgpt.agents.approval_recheck import TOOL_NOT_CHECKED, approved_call_refusal
 

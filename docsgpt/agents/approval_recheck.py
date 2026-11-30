@@ -8,6 +8,10 @@ chat, the tool is still switched into the person's chats (its own ``status``
 for their own tool, their "In my chats" switch for a shared or team one). An
 agent runs the tools it lists whatever their chat switch, so for an agent only
 the row and the action are checked.
+
+A built-in tool (a synthesized id, such as Code Executor) has no row: only
+whether the run still has it is checked, the agent or workflow node still
+listing it, or the person not having switched it off for their chats.
 """
 
 from __future__ import annotations
@@ -15,13 +19,19 @@ from __future__ import annotations
 import logging
 from typing import Any, Mapping, Optional
 
-from docsgpt.agents.default_tools import is_synthesized_tool_id, resolve_tool_by_id
+from docsgpt.agents.default_tools import (
+    disabled_default_tools,
+    is_synthesized_tool_id,
+    resolve_tool_by_id,
+    synthesized_tool_name_for_id,
+)
 from docsgpt.connectors.permissions import PERMISSION_OFF, action_permission, tool_actions
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.user_tool_preferences import UserToolPreferencesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly
 
 logger = logging.getLogger(__name__)
@@ -83,12 +93,43 @@ def _agent_refusal(conn: Any, agent_id: str, row: Mapping[str, Any]) -> Optional
     return None if reached is not None and str(reached.get("id")) == str(row.get("id")) else TOOL_NO_ACCESS
 
 
+def _synthesized_refusal(executor: Any, tool_id: str) -> Optional[str]:
+    """Why a built-in tool (a synthesized id, no stored row) may no longer run, or None when it may.
+
+    An agent must still list the id and a workflow node must still have it
+    among its tools; in an agentless chat the person must not have switched
+    the default tool off for their chats since the call waited.
+
+    Args:
+        executor: The resumed turn's ``ToolExecutor``.
+        tool_id: The tool's synthesized id.
+
+    Returns:
+        The reason, or None when the run may still use the tool.
+    """
+    allowed = getattr(executor, "allowed_tool_ids", None)
+    agent_id = getattr(executor, "agent_id", None)
+    if not agent_id and allowed is not None:
+        return None if tool_id in {str(t).lower() for t in allowed} else TOOL_NOT_ON_AGENT
+    with db_readonly() as conn:
+        if agent_id:
+            agents = AgentsRepository(conn)
+            agent = agents.get_by_id(str(agent_id)) or agents.get_by_legacy_id(str(agent_id))
+            listed = {str(t).lower() for t in (agent or {}).get("tools") or []}
+            return None if tool_id in listed else TOOL_NOT_ON_AGENT
+        user = getattr(executor, "user", None)
+        user_doc = UsersRepository(conn).get(user) if user else None
+    name = synthesized_tool_name_for_id(tool_id)
+    return TOOL_SWITCHED_OFF if name in disabled_default_tools(user_doc) else None
+
+
 def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending: Mapping[str, Any]) -> Optional[str]:
     """Why an approved call must not run after all, or None when it may.
 
-    Only a tool with a stored row (a ``user_tools`` UUID) is checked: a
-    built-in or client-side tool has no switch to read here. A failed read
-    refuses the call rather than run it unchecked.
+    A tool with a stored row (a ``user_tools`` UUID) is checked in full; a
+    built-in one (a synthesized id) only for whether the run still has it;
+    a client-side tool has nothing to read here. A failed read refuses the
+    call rather than run it unchecked.
 
     Args:
         executor: The resumed turn's ``ToolExecutor`` (``user``, ``agent_id``,
@@ -103,8 +144,16 @@ def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending:
     if not isinstance(tool, Mapping) or tool.get("client_side"):
         return None
     row_id = str(tool.get("id") or "")
-    if not looks_like_uuid(row_id) or is_synthesized_tool_id(row_id):
+    if not looks_like_uuid(row_id):
         return None
+    if is_synthesized_tool_id(row_id):
+        try:
+            return _synthesized_refusal(executor, row_id.lower())
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.exception("re-reading built-in tool %s at approval failed", row_id)
+            return TOOL_NOT_CHECKED
     user = getattr(executor, "user", None)
     agent_id = getattr(executor, "agent_id", None)
     agentless = not agent_id and getattr(executor, "allowed_tool_ids", None) is None
