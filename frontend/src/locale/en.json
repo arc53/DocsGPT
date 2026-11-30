@@ -219,6 +219,8 @@
         "owner_inactive": "paused: the owner's account is deactivated",
         "payer_left": "paused: its payer left the team or lost the role",
         "payer_out_of_allowance": "its payer was out of allowance",
+        "request_cancelled": "its request was cancelled",
+        "request_expired": "nobody answered its request in time",
         "stream_error": "the answer stream broke",
         "timeout": "timed out",
         "tool_not_allowed": "a tool was not allowed"

@@ -219,6 +219,8 @@
         "owner_inactive": "一時停止中：所有者のアカウントが無効化されています",
         "payer_left": "一時停止中：支払う人がチームを離れたか、ロールを失いました",
         "payer_out_of_allowance": "支払う人の利用枠が尽きていました",
+        "request_cancelled": "依頼がキャンセルされました",
+        "request_expired": "依頼に期限内の回答がありませんでした",
         "stream_error": "回答のストリームが途切れた",
         "timeout": "タイムアウト",
         "tool_not_allowed": "許可されていないツール"

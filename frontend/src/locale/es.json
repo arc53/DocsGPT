@@ -230,6 +230,8 @@
         "owner_inactive": "en pausa: la cuenta del propietario está desactivada",
         "payer_left": "en pausa: quien lo paga dejó el equipo o perdió el rol",
         "payer_out_of_allowance": "quien lo paga había agotado su asignación",
+        "request_cancelled": "se canceló su solicitud",
+        "request_expired": "nadie respondió a su solicitud a tiempo",
         "stream_error": "se cortó la respuesta",
         "timeout": "se agotó el tiempo",
         "tool_not_allowed": "una herramienta no estaba permitida"

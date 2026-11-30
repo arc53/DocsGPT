@@ -190,7 +190,10 @@ class TestKinds:
 
 
 class TestRunsThatWaited:
-    """One row per webhook delivery, whose status is the run's own: a pause and its resume share the task id."""
+    """One row per webhook delivery, whose status is the run's own: a pause and its resume share the task id.
+
+    A run that ended at its Ask a Person step names why, webhook or scheduled.
+    """
 
     def _ended(self, conn, run, reason):
         conn.execute(
@@ -252,6 +255,14 @@ class TestRunsThatWaited:
         # Its pause gone with no rest recorded (the payer stopped it, the resume broke): it did not go on.
         pg_conn.execute(text("DELETE FROM agent_run_pauses"))
         assert [r["status"] for r in history.list_history(pg_conn, "u1")["runs"]] == ["failed"]
+
+    @pytest.mark.parametrize("reason, status", [("request_expired", "expired"), ("request_cancelled", "cancelled")])
+    def test_a_scheduled_run_ended_at_its_step_names_why(self, pg_conn, reason, status):
+        run = _schedule_run(pg_conn, status="failed")
+        ScheduleRunsRepository(pg_conn).update(str(run["id"]), {"error_type": reason})
+        [row] = history.list_history(pg_conn, "u1")["runs"]
+        assert (row["kind"], row["status"], row["error_type"]) == ("schedule", status, reason)
+        assert history.list_history(pg_conn, "u1", status="failed")["runs"] == []
 
     def test_separate_deliveries_stay_separate_rows(self, pg_conn):
         agent = _agent(pg_conn, "Onboarding")

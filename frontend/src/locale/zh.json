@@ -219,6 +219,8 @@
         "owner_inactive": "已暂停：所有者的账户已被禁用",
         "payer_left": "已暂停：付费人已离开团队或失去了角色",
         "payer_out_of_allowance": "付费人的额度已用完",
+        "request_cancelled": "请求已取消",
+        "request_expired": "无人按时回答请求",
         "stream_error": "回答流中断",
         "timeout": "超时",
         "tool_not_allowed": "工具未被允许"

@@ -98,7 +98,11 @@ class TestBigTableChecks:
 
     @pytest.mark.parametrize(
         "table, name",
-        [("tool_call_attempts", "tool_call_attempts_decision_chk"), ("workflow_runs", "workflow_runs_status_chk")],
+        [
+            ("tool_call_attempts", "tool_call_attempts_decision_chk"),
+            ("workflow_runs", "workflow_runs_status_chk"),
+            ("schedule_runs", "schedule_runs_error_type_chk"),
+        ],
     )
     def test_added_not_valid_then_validated_outside_the_transaction(self, pg_conn, table, name):
         statements: list = []
@@ -111,7 +115,7 @@ class TestBigTableChecks:
 
     def test_the_big_tables_are_locked_only_after_the_new_tables_exist(self, pg_conn):
         """The new tables' foreign keys wait for locks on other tables; no exclusive lock is held while they do."""
-        hot = ("tool_call_attempts", "workflow_runs")
+        hot = ("tool_call_attempts", "workflow_runs", "schedule_runs")
         held_at_create: dict = {}
         statements: list = []
         with _ops(pg_conn, statements) as migration:
@@ -127,7 +131,7 @@ class TestBigTableChecks:
                 migration.upgrade()
         assert held_at_create.keys() == {"person_requests", "agent_run_pauses"}
         assert held_at_create == {"person_requests": [], "agent_run_pauses": []}
-        # The exclusive locks come last: nothing but the two checks' tables between them and the commit.
+        # The exclusive locks come last: nothing but the checks' tables between them and the commit.
         in_tx = [sql for block, sql in statements if not block]
         first_hot = min(i for i, sql in enumerate(in_tx) if sql.startswith(tuple(f"ALTER TABLE {t} " for t in hot)))
         assert all(sql.startswith(tuple(f"ALTER TABLE {t} " for t in hot)) for sql in in_tx[first_hot:])
@@ -157,6 +161,7 @@ def test_alembic_runs_the_validation_outside_its_transaction(pg_engine):
     with pg_engine.connect() as conn:
         assert _validated(conn, "tool_call_attempts_decision_chk")
         assert _validated(conn, "workflow_runs_status_chk")
+        assert _validated(conn, "schedule_runs_error_type_chk")
 
 
 class TestToolCallDecisions:
@@ -427,3 +432,48 @@ def test_the_models_match_the_migrated_tables(pg_conn, table):
             assert pg_conn.execute(
                 text("SELECT count(*) FROM agent_run_pauses WHERE id = CAST(:i AS uuid)"), {"i": pause_id}
             ).scalar() == 0
+
+
+def _scheduled_run(conn, error_type: str | None = None) -> str:
+    schedule = conn.execute(
+        text(
+            "INSERT INTO schedules (user_id, trigger_type, instruction, cron) "
+            "VALUES ('alice', 'recurring', 'digest', '0 7 * * *') RETURNING id"
+        )
+    ).scalar()
+    return str(
+        conn.execute(
+            text(
+                "INSERT INTO schedule_runs (schedule_id, user_id, status, scheduled_for, error_type) "
+                "VALUES (:s, 'alice', 'failed', now(), :e) RETURNING id"
+            ),
+            {"s": schedule, "e": error_type},
+        ).scalar()
+    )
+
+
+class TestScheduledRunEndings:
+    """A scheduled workflow run that ended at its Ask a Person step names why."""
+
+    @pytest.mark.parametrize("reason", ["request_expired", "request_cancelled"])
+    def test_round_trip_allows_the_reason_then_records_it_as_an_agent_error(self, pg_conn, reason):
+        with _ops(pg_conn) as migration:
+            migration.upgrade()
+            migration.upgrade()
+            run_id = _scheduled_run(pg_conn, reason)
+            with pytest.raises(IntegrityError):
+                with pg_conn.begin_nested():
+                    _scheduled_run(pg_conn, "request_lost")
+
+            migration.downgrade()
+            migration.downgrade()
+            assert pg_conn.execute(
+                text("SELECT error_type FROM schedule_runs WHERE id = CAST(:id AS uuid)"), {"id": run_id}
+            ).scalar() == "agent_error"
+            with pytest.raises(IntegrityError):
+                with pg_conn.begin_nested():
+                    _scheduled_run(pg_conn, reason)
+            assert _validated(pg_conn, "schedule_runs_error_type_chk")
+
+            migration.upgrade()
+            _scheduled_run(pg_conn, reason)

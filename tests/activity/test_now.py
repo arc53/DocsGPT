@@ -683,6 +683,15 @@ class TestFailures:
         runs.update(str(run["id"]), {"status": "failed", "finished_at": _now()})
         assert activity_now.build_now(pg_conn, "u1")["stats"]["failed_24h"] == 1
 
+    def test_a_scheduled_run_whose_request_expired_or_was_cancelled_is_no_failure(self, pg_conn):
+        agent = _agent(pg_conn)
+        schedule = SchedulesRepository(pg_conn).create("u1", agent, "recurring", "x", cron="0 7 * * *")
+        runs = ScheduleRunsRepository(pg_conn)
+        for reason in ("request_expired", "request_cancelled"):
+            run = runs.record_pending(str(schedule["id"]), "u1", agent, scheduled_for=_now())
+            runs.update(str(run["id"]), {"status": "failed", "finished_at": _now(), "error_type": reason})
+        assert activity_now.build_now(pg_conn, "u1")["stats"]["failed_24h"] == 0
+
     def test_marks_unread_chats_whose_last_job_failed(self, pg_conn):
         conv = _chat(pg_conn)
         jobs = BackgroundJobsRepository(pg_conn)

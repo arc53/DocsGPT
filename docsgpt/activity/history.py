@@ -79,7 +79,11 @@ _SCHEDULE = f"""
            COALESCE(s.name, LEFT(s.instruction, 80)) AS title,
            s.agent_id::text AS agent_id, a.name AS agent_name,
            sr.conversation_id::text AS conversation_id, NULL::text AS conversation_name,
-           sr.trigger_source AS trigger, sr.status AS status,
+           sr.trigger_source AS trigger,
+           -- A scheduled workflow run that ended at its Ask a Person step names why, as a workflow run does.
+           CASE WHEN sr.status = 'failed' AND sr.error_type = 'request_expired' THEN 'expired'
+                WHEN sr.status = 'failed' AND sr.error_type = 'request_cancelled' THEN 'cancelled'
+                ELSE sr.status END AS status,
            COALESCE(sr.finished_at, sr.scheduled_for) AS at,
            (EXTRACT(EPOCH FROM (sr.finished_at - sr.started_at)) * 1000)::bigint AS duration_ms,
            (sr.prompt_tokens + sr.generated_tokens)::bigint AS tokens,

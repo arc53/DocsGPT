@@ -158,6 +158,28 @@ class TestWaysOut:
         assert _run(pg_conn, run_id)["result"]["failed_reason"] == "request_cancelled"
         assert headless.calls == []
 
+    @pytest.mark.parametrize("reason", ["request_expired", "request_cancelled"])
+    def test_a_scheduled_run_ended_at_its_step_names_why_on_its_row(self, pg_conn, headless, reason):
+        run_id, request = _pause(pg_conn, graph(no_answer=False))
+        pg_conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = checkpoint || jsonb_build_object("
+                "'trigger', 'schedule', 'schedule_run_id', '11111111-1111-1111-1111-111111111111') "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": run_id},
+        )
+        repo = PersonRequestsRepository(pg_conn)
+        if reason == "request_expired":
+            repo.expire_overdue(now=datetime.now(timezone.utc) + timedelta(days=2))
+        else:
+            repo.cancel(str(request["id"]), OWNER)
+        with patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            assert _resume(pg_conn, run_id, request)["ended"] == reason
+        assert finish.call_args.args[0] == "11111111-1111-1111-1111-111111111111"
+        assert finish.call_args.kwargs["error_type"] == reason
+        assert finish.call_args.kwargs["error_text"] == resume.END_SENTENCES[reason]
+
 
 class TestOnce:
     def test_a_second_enqueue_does_nothing(self, pg_conn, headless):

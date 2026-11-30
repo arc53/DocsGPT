@@ -26,7 +26,7 @@ Activity has these pages:
 - **Up next** lists the schedules and knowledge syncs due in the next 24 hours. An hourly schedule shows once, with how many times it runs. Syncs show as one row per frequency, such as "Daily sync · 4 sources", with the sources' names and how many need their connection reconnected before they can sync. A time already past shows as **Overdue**, which means the worker's scheduler (beat) is behind or not running.
 - **Watching** lists your active monitors.
 
-The cards on top count what is running, what needs you, the runs due in the next 24 hours, and the scheduled runs and background jobs that failed in the last 24 hours. **Running** says how many of its runs are waiting for an answer, such as "1 waiting for an answer". **Needs you** says when the first request, approval or question runs out ("A request expires …").
+The cards on top count what is running, what needs you, the runs due in the next 24 hours, and the scheduled runs and background jobs that failed in the last 24 hours (not counting a scheduled run that ended because its request expired or was cancelled). **Running** says how many of its runs are waiting for an answer, such as "1 waiting for an answer". **Needs you** says when the first request, approval or question runs out ("A request expires …").
 
 ### Stop a running answer
 
@@ -79,7 +79,7 @@ If someone else answers first, their answer appears in the open panel ("lena@exa
 
 Each request waits until its answer-by time: 1 hour, 1 day, 3 days, 7 days or 30 days after it asked, as the step or the agent setting says. Then nobody can answer it any more: it leaves **Needs you**, and its panel says "Nobody answered in time, so the request expired at …". The worker's scheduler (beat) closes overdue requests every minute, and the run moves on; without beat, it keeps waiting:
 
-- a workflow follows the step's **No answer** way out. When **No answer** leads nowhere, the run ends at the step, and History shows it as **Expired**.
+- a workflow follows the step's **No answer** way out. When **No answer** leads nowhere, the run ends at the step, and History shows it as **Expired**. A scheduled run's log names the reason, and it doesn't count as a failed run on the Now page.
 - a tool approval is denied, and the run goes on without the action.
 
 ### Cancel a request
@@ -144,7 +144,7 @@ The calendar shows times in your browser's time zone. A schedule's own time zone
 - A workflow agent's run started by a webhook or a schedule is listed once, as that webhook or scheduled run.
 - A webhook run that stopped to wait for an answer is one row, **Waiting** until it ends, then with how it ended: a success, a failure, or **Expired** or **Cancelled** when it ended at the step. Its time and tokens add up its parts before and after the wait.
 - A request is listed for each person asked and for the person who started the run, while they are in its workspace. Its row says whether it was a **Workflow step** or a **Tool approval**, and its status is the answer given: the request's first answer, such as **Approve**, in green, any other in grey. Under the title is who answered and their comment, such as "Approve by lena@example.com · “Duplicate confirmed.”", or, when nobody answered, how long it waited, such as "No answer in 3 days".
-- A workflow or webhook run that waited for answers says for how long, such as "waited 2 hours 5 minutes for an answer". A workflow run that ended because nobody answered in time is **Expired**, not failed, and the **Expired** filter lists it, not **Failed**; one whose request was cancelled is **Cancelled**.
+- A workflow or webhook run that waited for answers says for how long, such as "waited 2 hours 5 minutes for an answer". A workflow or scheduled run that ended because nobody answered in time is **Expired**, not failed, and the **Expired** filter lists it, not **Failed**; one whose request was cancelled is **Cancelled**.
 
 Pick the last 7, 30 (the default) or 90 days. How far back each kind goes depends on how long it is kept, by default:
 

@@ -230,6 +230,8 @@
         "owner_inactive": "en pause : le compte du propriétaire est désactivé",
         "payer_left": "en pause : la personne qui le paie a quitté l’équipe ou perdu son rôle",
         "payer_out_of_allowance": "la personne qui le paie avait épuisé son quota",
+        "request_cancelled": "sa demande a été annulée",
+        "request_expired": "personne n’a répondu à sa demande à temps",
         "stream_error": "le flux de la réponse s’est interrompu",
         "timeout": "délai dépassé",
         "tool_not_allowed": "un outil n’était pas autorisé"

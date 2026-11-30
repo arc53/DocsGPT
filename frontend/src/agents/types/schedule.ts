@@ -8,9 +8,11 @@ export type ScheduleRunStatus =
   'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'timeout';
 
 // Mirrors the schedule_runs.error_type CHECK constraint (migrations 0010, 0027,
-// 0063, 0065). The last four name a run skipped while the schedule is paused
-// for its payer; `payer_out_of_allowance` also names a run stopped mid-way at
-// the payer's allowance (failed, partial output kept).
+// 0063, 0065, 0069). `owner_inactive` and the payer three name a run skipped
+// while the schedule is paused for its payer; `payer_out_of_allowance` also
+// names a run stopped mid-way at the payer's allowance (failed, partial output
+// kept). The `request_*` two name a workflow run that ended at its Ask a
+// Person step.
 export type ScheduleRunErrorType =
   | 'auth_expired'
   | 'tool_not_allowed'
@@ -26,7 +28,9 @@ export type ScheduleRunErrorType =
   | 'owner_inactive'
   | 'payer_left'
   | 'no_payer'
-  | 'payer_out_of_allowance';
+  | 'payer_out_of_allowance'
+  | 'request_expired'
+  | 'request_cancelled';
 
 /**
  * A schedule as every read returns it. `paid_by` is who pays for its runs,

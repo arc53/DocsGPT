@@ -2,7 +2,7 @@
 
 One migration for the whole feature; each section has its own upgrade and
 downgrade helper. Upgrade creates the two new tables before it alters the
-two existing ones (see the last paragraph); downgrade undoes the sections
+three existing ones (see the last paragraph); downgrade undoes the sections
 in the order listed here, last first.
 
 * **Tool call decisions.** ``tool_call_attempts`` records who approved or
@@ -39,15 +39,19 @@ in the order listed here, last first.
   about; ``request_id`` that request (NULL for the moment between two calls
   of one turn), and the pause goes with it. ``status`` is ``waiting``, or
   ``resuming`` once a resume claimed it.
+* **Scheduled run endings.** ``schedule_runs.error_type`` may be
+  ``request_expired`` or ``request_cancelled``: a scheduled workflow run
+  that ended at its Ask a Person step says why. Downgrade records them as
+  ``agent_error``, as before.
 
 Idempotent both ways; downgrade drops what each section added.
 
-The checks on ``tool_call_attempts`` (written by every tool call) and
-``workflow_runs`` are added ``NOT VALID``, which scans nothing, then
-validated in an autocommit block, which scans the table under a lock that
-lets reads and writes go on (as 0016 intends, and 0018 does for its index).
-The ``ALTER`` still takes each table's ``ACCESS EXCLUSIVE`` lock, held until
-the block commits what the migration did before it, so those two sections
+The checks on ``tool_call_attempts`` (written by every tool call),
+``workflow_runs`` and ``schedule_runs`` are added ``NOT VALID``, which scans
+nothing, then validated in an autocommit block, which scans the table under a
+lock that lets reads and writes go on (as 0016 intends, and 0018 does for its
+index). The ``ALTER`` still takes each table's ``ACCESS EXCLUSIVE`` lock, held
+until the block commits what the migration did before it, so those sections
 run last: the new tables come first, and their foreign keys wait for their
 locks on ``teams``, ``conversations``, ``agents`` and ``workflow_runs``
 before any tool call or run is kept waiting. Every section is idempotent,
@@ -315,23 +319,60 @@ def _downgrade_agent_run_pauses() -> None:
     op.execute("DROP TABLE IF EXISTS agent_run_pauses")
 
 
+# --- Scheduled run endings ------------------------------------------------------
+
+#: ``schedule_runs.error_type`` as 0065 left it.
+_RUN_ERRORS = (
+    "'auth_expired', 'tool_not_allowed', 'budget_exceeded', 'timeout', 'agent_error', 'internal', 'missed', "
+    "'overlap', 'stream_error', 'empty_output', 'cannot_complete', 'owner_inactive', "
+    "'payer_out_of_allowance', 'payer_left', 'no_payer'"
+)
+#: A scheduled workflow run that ended at its Ask a Person step: nobody answered in time, or it was cancelled.
+_REQUEST_ENDINGS = "'request_expired', 'request_cancelled'"
+
+
+def _upgrade_schedule_run_errors() -> None:
+    """Let a scheduled run's ``error_type`` name an expired or cancelled request (checked by :func:`_validate`)."""
+    _add_constraint(
+        "schedule_runs",
+        "schedule_runs_error_type_chk",
+        f"CHECK (error_type IS NULL OR error_type IN ({_RUN_ERRORS}, {_REQUEST_ENDINGS}))",
+        not_valid=True,
+    )
+
+
+def _downgrade_schedule_run_errors() -> None:
+    """Record those endings as ``agent_error`` again, as before, and put the old check back."""
+    op.execute(f"UPDATE schedule_runs SET error_type = 'agent_error' WHERE error_type IN ({_REQUEST_ENDINGS})")
+    _add_constraint(
+        "schedule_runs",
+        "schedule_runs_error_type_chk",
+        f"CHECK (error_type IS NULL OR error_type IN ({_RUN_ERRORS}))",
+        not_valid=True,
+    )
+    _validate(("schedule_runs", "schedule_runs_error_type_chk"))
+
+
 # --- Apply ---------------------------------------------------------------------
 
 
 def upgrade() -> None:
-    """Apply every section: the new tables first, the two busy tables' exclusive locks last, just before the commit."""
+    """Apply every section: the new tables first, the busy tables' exclusive locks last, just before the commit."""
     _upgrade_person_requests()
     _upgrade_agent_run_pauses()
     _upgrade_tool_call_decisions()
     _upgrade_waiting_runs()
+    _upgrade_schedule_run_errors()
     _validate(
         ("tool_call_attempts", "tool_call_attempts_decision_chk"),
         ("workflow_runs", "workflow_runs_status_chk"),
+        ("schedule_runs", "schedule_runs_error_type_chk"),
     )
 
 
 def downgrade() -> None:
     """Undo every section, in reverse order."""
+    _downgrade_schedule_run_errors()
     _downgrade_agent_run_pauses()
     _downgrade_person_requests()
     _downgrade_waiting_runs()

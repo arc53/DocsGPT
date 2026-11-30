@@ -939,7 +939,12 @@ def _up_next(conn: Connection, user_id: str, now: datetime, team_id: Optional[st
 
 
 def _failed_last_day(conn: Connection, user_id: str, team_id: Optional[str] = None) -> int:
-    """How many scheduled runs and background jobs of one workspace failed in the last 24 hours."""
+    """How many scheduled runs and background jobs of one workspace failed in the last 24 hours.
+
+    A scheduled run that ended at an Ask a Person step because its request
+    expired or was cancelled is not counted: History shows it as such, not as
+    failed.
+    """
     scalar = conn.execute(
         text(
             """
@@ -948,6 +953,8 @@ def _failed_last_day(conn: Connection, user_id: str, team_id: Optional[str] = No
                JOIN schedules s ON s.id = sr.schedule_id
                LEFT JOIN agents a ON a.id = s.agent_id
                WHERE sr.user_id = :user_id AND sr.status IN ('failed', 'timeout')
+                 -- Ended because nobody answered its request in time, or it was cancelled: no failure.
+                 AND COALESCE(sr.error_type, '') NOT IN ('request_expired', 'request_cancelled')
                  AND COALESCE(sr.finished_at, sr.scheduled_for) > now() - interval '24 hours'
                  AND {schedule_in_workspace})
             + (SELECT COUNT(*) FROM background_jobs j
