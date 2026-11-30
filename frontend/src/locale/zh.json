@@ -4389,7 +4389,8 @@
         "system": "系统",
         "webhook": "Webhook",
         "workflow": "工作流"
-      }
+      },
+      "waiting": "等待回答"
     },
     "prompts": {
       "actions": "{{name}} 的操作",

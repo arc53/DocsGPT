@@ -4584,7 +4584,8 @@
         "system": "Système",
         "webhook": "Webhook",
         "workflow": "Workflow"
-      }
+      },
+      "waiting": "en attente d’une réponse"
     },
     "prompts": {
       "actions": "Actions pour {{name}}",

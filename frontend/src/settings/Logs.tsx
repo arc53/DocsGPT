@@ -387,7 +387,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     const pages = Math.max(
       1,
       ...Object.entries(loaded)
-        .filter(([, rows]) => rows.some((log) => log.running))
+        .filter(([, rows]) => rows.some((log) => log.running || log.waiting))
         .map(([n]) => Number(n)),
     );
     const rows = pages * PAGE_SIZE;
@@ -826,7 +826,8 @@ function Log({
   const { t } = useTranslation();
   const bodyId = useId();
   const clock = useClock(Boolean(log.running));
-  const step = log.running ? workflowStep(log.workflow_progress) : null;
+  const step =
+    log.running || log.waiting ? workflowStep(log.workflow_progress) : null;
   // A failed workflow run keeps the step it was on (0053): say where it stopped.
   const failedStep =
     log.event_type === 'workflow' && log.status === 'failed'
@@ -1016,12 +1017,18 @@ function Log({
               </span>
             )}
             <span className="text-warning text-xs">{`[${log.action}]`}</span>
-            {log.running && (
+            {(log.running || log.waiting) && (
               <>
-                <span className="text-info text-xs">
-                  {t('settings.logs.running')}
-                </span>
-                {log.started_at && (
+                {log.running ? (
+                  <span className="text-info text-xs">
+                    {t('settings.logs.running')}
+                  </span>
+                ) : (
+                  <span className="text-warning text-xs">
+                    {t('settings.logs.waiting')}
+                  </span>
+                )}
+                {log.running && log.started_at && (
                   <span className="text-muted-foreground text-xs tabular-nums">
                     {formatElapsed(log.started_at, clock)}
                   </span>

@@ -685,6 +685,37 @@ describe('Logs running rows', () => {
     }
   });
 
+  it('shows a run waiting for an answer as waiting, with no clock and no reload', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(NOW);
+    getLogs.mockResolvedValue(
+      page([
+        {
+          ...workflow,
+          running: false,
+          waiting: true,
+          status: 'waiting',
+          workflow_progress: {
+            done: 2,
+            total: 5,
+            current: { node_id: 'n3', title: 'Ask a manager', type: 'ask' },
+          },
+        },
+      ]),
+    );
+    await act(async () => root.render(<Logs />));
+    const [row] = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).filter((el) => el.textContent?.includes('['));
+    expect(row.textContent).toContain('settings.logs.waiting');
+    expect(row.textContent).not.toContain('settings.logs.running');
+    expect(row.textContent).not.toContain('1:05');
+    expect(row.textContent).toContain('Ask a manager');
+    getLogs.mockClear();
+    await act(async () => vi.advanceTimersByTime(90_000));
+    expect(getLogs).not.toHaveBeenCalled();
+  });
+
   // IN-17: the account's copy belongs to Settings › Logs; an agent's Logs
   // page names its own block.
   it("prints the account subtitle in Settings, not on an agent's page", async () => {

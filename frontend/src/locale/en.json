@@ -4449,7 +4449,8 @@
         "system": "System",
         "webhook": "Webhook",
         "workflow": "Workflow"
-      }
+      },
+      "waiting": "waiting for an answer"
     },
     "prompts": {
       "actions": "Actions for {{name}}",
