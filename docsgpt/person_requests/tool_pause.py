@@ -75,6 +75,9 @@ _RUN_NAMES = {"schedule": "a scheduled run", "webhook": "a webhook run", "api": 
 #: The longest argument value a request shows, in characters.
 _ARGUMENT_CHARS = 2000
 
+#: The most items a list argument shows; the rest are counted in a last "… +N" item.
+_ARGUMENT_ITEMS = 100
+
 
 def run_context(
     agent: Mapping[str, Any],
@@ -351,12 +354,26 @@ def _shown(arguments: Dict[str, Any], owner: str) -> Dict[str, Any]:
 
 
 def _cut(value: Any) -> Any:
+    """Shorten a shown argument value, visibly: a cut string ends in "…", a cut list in a "… +N" item.
+
+    Approving runs the full saved arguments, so what is left out must show.
+    The markers carry no words, so they read the same in every language.
+
+    Args:
+        value: The argument value.
+
+    Returns:
+        The value as the request shows it.
+    """
     if isinstance(value, str):
         return value if len(value) <= _ARGUMENT_CHARS else value[:_ARGUMENT_CHARS] + "…"
     if isinstance(value, dict):
         return {k: _cut(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_cut(v) for v in value[:100]]
+        shown = [_cut(v) for v in value[:_ARGUMENT_ITEMS]]
+        if len(value) > _ARGUMENT_ITEMS:
+            shown.append(f"… +{len(value) - _ARGUMENT_ITEMS}")
+        return shown
     return value
 
 

@@ -162,6 +162,19 @@ def _pauses(conn) -> list:
     return [dict(r._mapping) for r in conn.execute(text("SELECT * FROM agent_run_pauses")).fetchall()]
 
 
+class TestTheDetails:
+    def test_long_values_are_cut_visibly(self):
+        # The approver must see that something was left out: approving runs the full saved arguments.
+        call = {"call_id": "c1", "arguments": {"ids": list(range(150)), "body": "x" * 2500, "few": [1, 2]}}
+
+        shown = tool_pause.request_details(call, tool="GitHub", action="create_issue", pause_id="p", owner="")
+
+        args = shown["arguments"]
+        assert args["ids"] == [*range(100), "… +50"]
+        assert args["body"] == "x" * 2000 + "…"
+        assert args["few"] == [1, 2]
+
+
 class TestThePause:
     def test_a_team_schedule_asks_whoever_set_it_with_the_call_in_details(self, pg_conn):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
