@@ -1,5 +1,6 @@
 import logging
 import traceback
+from typing import Any, List, Optional
 
 from flask import request, Response
 from flask_restx import fields, Resource
@@ -26,9 +27,42 @@ from docsgpt.api.answer.services.stream_processor import (
     flush_trace_after_request,
 )
 from docsgpt.error import bounded_error_text
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+from docsgpt.storage.db.session import db_readonly
 from docsgpt.streaming.sse_keepalive import with_sse_keepalive
 
 logger = logging.getLogger(__name__)
+
+#: The code of a refused edit or retry that would delete a turn waiting for a person.
+REQUEST_OPEN_CODE = "request_open"
+
+
+def open_requests_an_edit_deletes(conversation_id: Optional[str], user_id: Optional[str], index: Any) -> List[str]:
+    """The open person requests an edit or retry at ``index`` would delete the turns of.
+
+    Such a request would stay open in Activity while its turn is gone, and its answer would land in a
+    rewritten chat. A lookup that fails finds nothing: the chat already refuses these edits.
+
+    Args:
+        conversation_id: The chat edited.
+        user_id: The caller; a chat they can't read finds nothing.
+        index: The first message position the edit replaces.
+
+    Returns:
+        The open requests' ids; empty when the edit may go ahead.
+    """
+    if not conversation_id or not user_id or not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        return []
+    try:
+        with db_readonly() as conn:
+            conversation = ConversationsRepository(conn).get_any(str(conversation_id), user_id)
+            if conversation is None:
+                return []
+            return PersonRequestsRepository(conn).open_in_conversation_from(str(conversation["id"]), index)
+    except Exception:
+        logger.warning("Could not check chat %s for open requests before an edit", conversation_id, exc_info=True)
+        return []
 
 
 @answer_ns.route("/stream")
@@ -189,6 +223,18 @@ class StreamResource(Resource, BaseAnswerResource):
                 return Response(
                     self.error_stream_generate("Unauthorized"),
                     status=401,
+                    mimetype="text/event-stream",
+                )
+            if open_requests_an_edit_deletes(
+                processor.conversation_id, processor.decoded_token.get("sub"), data.get("index")
+            ):
+                return Response(
+                    self.error_stream_generate(
+                        "This chat waits for a person's answer. Earlier messages can be edited once the "
+                        "request is answered or cancelled.",
+                        code=REQUEST_OPEN_CODE,
+                    ),
+                    status=409,
                     mimetype="text/event-stream",
                 )
 

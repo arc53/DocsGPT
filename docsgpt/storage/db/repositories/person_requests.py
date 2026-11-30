@@ -563,3 +563,29 @@ class PersonRequestsRepository:
             {"id": str(conversation_id)},
         ).fetchall()
         return [row_to_dict(r) for r in rows]
+
+    def open_in_conversation_from(self, conversation_id: str, position: int) -> list[str]:
+        """The open requests that a chat's turns at ``position`` or later wait on.
+
+        A turn waits on the request its message keeps (``message_metadata.person_request``). An edit or a
+        retry at ``position`` deletes those turns, so it must not go ahead while one of them is open.
+
+        Args:
+            conversation_id: The chat.
+            position: The first message position counted.
+
+        Returns:
+            The open requests' ids, in message order.
+        """
+        if not looks_like_uuid(conversation_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                "SELECT pr.id FROM conversation_messages m "
+                "JOIN person_requests pr ON pr.id::text = m.message_metadata->'person_request'->>'id' "
+                "WHERE m.conversation_id = CAST(:id AS uuid) AND m.position >= :position "
+                "AND pr.status = 'open' ORDER BY m.position"
+            ),
+            {"id": str(conversation_id), "position": int(position)},
+        ).fetchall()
+        return [str(r[0]) for r in rows]

@@ -233,6 +233,63 @@ class TestStreamResourcePost:
 
 
 @pytest.mark.unit
+class TestEditPastAnOpenRequest:
+    """An edit or retry at ``index`` deletes the turns from there: not while one waits for a person."""
+
+    def test_is_refused_before_the_stream_starts(self, stream_client, mock_stream_processor):
+        conv_id = str(uuid.uuid4())
+        mock_stream_processor.conversation_id = conv_id
+        with patch(
+            "docsgpt.api.answer.routes.stream.open_requests_an_edit_deletes", return_value=["r1"],
+        ) as lookup, patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.check_usage", return_value=None,
+        ), patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.complete_stream",
+        ) as complete:
+            resp = stream_client.post(
+                "/stream",
+                data=json.dumps({"question": "edited", "conversation_id": conv_id, "index": 1}),
+                content_type="application/json",
+            )
+        assert resp.status_code == 409
+        body = resp.get_data(as_text=True)
+        assert '"code": "request_open"' in body
+        lookup.assert_called_once_with(conv_id, "test_user", 1)
+        complete.assert_not_called()
+
+    def test_finds_the_open_request_only_in_the_callers_chat(self, pg_conn):
+        from contextlib import contextmanager
+        from datetime import datetime, timedelta, timezone
+
+        from docsgpt.api.answer.routes.stream import open_requests_an_edit_deletes
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+
+        chat = ConversationsRepository(pg_conn)
+        conv_id = str(chat.create("alice", "Refunds")["id"])
+        now = datetime.now(timezone.utc)
+        request = PersonRequestsRepository(pg_conn).create(
+            kind="tool", team_id=None, owner_id="alice", title="Approve", message="m",
+            answers=[{"label": "OK", "sourceHandle": "ok"}], asked_user_ids=["alice"], starter_id="alice",
+            conversation_id=conv_id, deadline=now + timedelta(days=1), created_at=now,
+        )
+        chat.append_message(conv_id, {"prompt": "hi", "response": "hello"})
+        chat.append_message(conv_id, {"prompt": "refund", "metadata": {"person_request": {"id": str(request["id"])}}})
+
+        @contextmanager
+        def _conn():
+            yield pg_conn
+
+        with patch("docsgpt.api.answer.routes.stream.db_readonly", _conn):
+            assert open_requests_an_edit_deletes(conv_id, "alice", 0) == [str(request["id"])]
+            assert open_requests_an_edit_deletes(conv_id, "alice", 1) == [str(request["id"])]
+            assert open_requests_an_edit_deletes(conv_id, "alice", 2) == []
+            assert open_requests_an_edit_deletes(conv_id, "mallory", 0) == []
+            assert open_requests_an_edit_deletes(conv_id, "alice", None) == []
+            assert open_requests_an_edit_deletes(None, "alice", 0) == []
+
+
+@pytest.mark.unit
 class TestStreamContextOverflow:
     """A turn too big for the window before streaming gets the curated error, not "Malformed"."""
 

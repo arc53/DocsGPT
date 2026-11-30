@@ -253,6 +253,27 @@ class TestLookups:
         assert repo.list_for_conversation(conversation_id, open_only=True)[0]["id"] == current["id"]
         assert repo.open_for_run("00000000-0000-0000-0000-000000000000") is None
 
+    def test_open_requests_a_chats_turns_wait_on_from_a_position(self, pg_conn, repo):
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+        conversation_id = str(
+            pg_conn.execute(text("INSERT INTO conversations (user_id) VALUES ('alice') RETURNING id")).scalar()
+        )
+        step = {"kind": "step", "node_id": "ask", "conversation_id": conversation_id}
+        settled = _create(repo, **step, workflow_run_id=_run(pg_conn))
+        repo.cancel(settled["id"], "alice")
+        waiting = _create(repo, **step, workflow_run_id=_run(pg_conn))
+        chat = ConversationsRepository(pg_conn)
+        chat.append_message(conversation_id, {"prompt": "hi", "response": "hello"})
+        chat.append_message(conversation_id, {"prompt": "a", "metadata": {"person_request": {"id": settled["id"]}}})
+        chat.append_message(conversation_id, {"prompt": "b", "metadata": {"person_request": {"id": waiting["id"]}}})
+        chat.append_message(conversation_id, {"prompt": "later", "response": "ok"})
+
+        assert repo.open_in_conversation_from(conversation_id, 0) == [waiting["id"]]
+        assert repo.open_in_conversation_from(conversation_id, 2) == [waiting["id"]]
+        assert repo.open_in_conversation_from(conversation_id, 3) == []
+        assert repo.open_in_conversation_from("not-a-uuid", 0) == []
+
 
 class TestOpenToolCount:
     def test_counts_an_agents_open_tool_requests_up_to_a_limit(self, pg_conn, repo):

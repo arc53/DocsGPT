@@ -186,6 +186,28 @@ describe('ConversationMessages', () => {
       expect(question().dataset.canEdit).toBe('false');
     });
 
+    it('keeps the questions before it from being edited: an edit would delete its turn', () => {
+      render([
+        { prompt: 'Hello', response: 'Hi' },
+        waiting,
+        { prompt: 'Meanwhile', response: 'Sure' },
+      ]);
+      const canEdit = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-type="QUESTION"]'),
+      ).map((el) => el.dataset.canEdit);
+      expect(canEdit).toEqual(['false', 'false', 'true']);
+    });
+
+    it('offers no retry on a failed turn before it: a retry would delete its turn', () => {
+      const failed: Query = { prompt: 'Hello', error: 'Something broke.' };
+      const retry = () =>
+        container.querySelector('[aria-label="conversation.retry"]');
+      render([failed, waiting]);
+      expect(retry()).toBeNull();
+      render([waiting, failed]);
+      expect(retry()).not.toBeNull();
+    });
+
     it('is edited again once the request is settled', () => {
       render([
         {
