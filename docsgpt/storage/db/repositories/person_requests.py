@@ -709,3 +709,33 @@ class PersonRequestsRepository:
             {"id": str(conversation_id), "position": int(position)},
         ).fetchall()
         return [str(r[0]) for r in rows]
+
+    def open_ids_for_schedule(self, schedule_id: str) -> list[str]:
+        """The open requests that runs a schedule started wait on.
+
+        The link is the schedule id the wait keeps: a step request's run
+        ``checkpoint``, or a tool request's pause ``state``. Read when the
+        schedule is deleted, so those runs end with it.
+
+        Args:
+            schedule_id: The schedule; a malformed id has none.
+
+        Returns:
+            The request ids, oldest first.
+        """
+        if not looks_like_uuid(schedule_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                """
+                SELECT pr.id FROM person_requests pr
+                LEFT JOIN workflow_runs r ON pr.kind = 'step' AND r.id = pr.workflow_run_id
+                LEFT JOIN agent_run_pauses p ON pr.kind = 'tool' AND p.id::text = pr.details ->> 'pause_id'
+                WHERE pr.status = 'open'
+                  AND (r.checkpoint ->> 'schedule_id' = :id OR p.state ->> 'schedule_id' = :id)
+                ORDER BY pr.created_at
+                """
+            ),
+            {"id": str(schedule_id)},
+        ).fetchall()
+        return [str(r[0]) for r in rows]

@@ -742,3 +742,96 @@ def _ctx(conn):
         yield conn
 
     return _conn()
+
+
+class TestADeletedSchedule:
+    """Deleting a schedule cancels the requests its waiting runs wait on and ends those runs."""
+
+    def _schedule(self, conn, agent_id=None) -> dict:
+        from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+        return SchedulesRepository(conn).create(OWNER, agent_id, "recurring", "Check filings", cron="0 9 * * *")
+
+    def _delete(self, conn, schedule_id: str, user: str = OWNER):
+        from flask import Flask
+
+        from docsgpt.api.user.schedules.routes import ScheduleResource
+
+        @contextmanager
+        def _conn():
+            yield conn
+
+        with routed(conn) as sent, patch("docsgpt.api.user.schedules.routes.db_session", _conn), patch(
+            "docsgpt.api.user.schedules.routes.db_readonly", _conn
+        ), patch("docsgpt.api.user.schedules.routes._publish_schedule_event"), Flask(
+            __name__
+        ).test_request_context(f"/api/schedules/{schedule_id}", method="DELETE"):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            response = ScheduleResource().delete(schedule_id)
+        assert response.status_code == 200
+        return sent
+
+    def _of_schedule(self, conn, schedule_id: str) -> None:
+        conn.execute(
+            text(
+                "UPDATE agent_run_pauses SET state = (state::jsonb || jsonb_build_object("
+                "'schedule_id', CAST(:s AS text)))::json"
+            ),
+            {"s": schedule_id},
+        )
+
+    def test_a_run_waiting_on_a_tool_approval_is_dropped_and_its_request_cancelled(self, pg_conn):
+        agent = _agent(pg_conn, OWNER)
+        schedule = self._schedule(pg_conn, str(agent["id"]))
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        self._of_schedule(pg_conn, str(schedule["id"]))
+        [request] = _open_tool_requests(pg_conn)
+
+        sent = self._delete(pg_conn, str(schedule["id"]))
+
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "cancelled"
+        assert _pauses(pg_conn) == []
+        assert any(e[1] == "request.cancelled" for e in sent["events"])
+        assert sent["enqueued"] == [], "nothing goes on: the run ended with its schedule"
+
+    def test_a_workflow_run_waiting_at_a_step_ends_cancelled_and_its_request_too(self, pg_conn):
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+        from tests.person_requests import flow
+
+        schedule = self._schedule(pg_conn)
+        built = flow.make_agent(flow.graph(), flow.saved_workflow(pg_conn, OWNER), owner=OWNER)
+        with flow.routed(pg_conn):
+            flow.run(built)
+        run_id = built._engine.workflow_run_id
+        pg_conn.execute(
+            text(
+                "UPDATE workflow_runs SET checkpoint = checkpoint || jsonb_build_object("
+                "'trigger', 'schedule', 'schedule_id', CAST(:s AS text)) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"s": str(schedule["id"]), "id": run_id},
+        )
+        request = PersonRequestsRepository(pg_conn).open_for_run(run_id)
+
+        self._delete(pg_conn, str(self._schedule(pg_conn)["id"]))
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "open", "another schedule's"
+
+        sent = self._delete(pg_conn, str(schedule["id"]))
+
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "cancelled"
+        assert any(e[1] == "request.cancelled" for e in sent["events"])
+        row = WorkflowRunsRepository(pg_conn).get(run_id)
+        assert row["status"] == "failed"
+        assert row["result"]["failed_reason"] == "request_cancelled"
+
+    def test_a_failure_to_settle_them_does_not_fail_the_delete(self, pg_conn):
+        from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+
+        agent = _agent(pg_conn, OWNER)
+        schedule = self._schedule(pg_conn, str(agent["id"]))
+        _pause(pg_conn, agent, request_id=str(uuid.uuid4()))
+        self._of_schedule(pg_conn, str(schedule["id"]))
+        with patch("docsgpt.person_requests.resume.stop_waiting", side_effect=RuntimeError("down")):
+            self._delete(pg_conn, str(schedule["id"]))
+        assert SchedulesRepository(pg_conn).get_internal(str(schedule["id"])) is None
