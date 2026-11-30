@@ -49,7 +49,10 @@ interface MultiSelectProps {
   id?: string;
   /** `pill` in a page toolbar beside pill searches and filters. */
   shape?: 'default' | 'pill';
-  /** Read only: the trigger shows the picks and does not open. */
+  /**
+   * Read only: the trigger shows the picks and does not open. Inside a
+   * FormField it defaults to the field's.
+   */
   disabled?: boolean;
 }
 
@@ -161,7 +164,7 @@ export function MultiSelect({
   modal = false,
   id,
   shape = 'default',
-  disabled = false,
+  disabled,
 }: MultiSelectProps) {
   const [open, setOpen] = React.useState(false);
 
