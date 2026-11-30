@@ -109,7 +109,7 @@ class TestImport:
         assert result["action"] == "updated"
         assert _row(pg_conn, agent_id)["config"]["unattended_approvals"]["ask"]["mode"] == "starter"
 
-    def test_a_team_keeps_the_mode_and_forgets_the_people(self, pg_conn):
+    def test_a_team_forgets_the_people_and_asks_its_admins(self, pg_conn):
         from docsgpt.api.user.agents.portability import apply_import
         from docsgpt.workspaces.context import Workspace
 
@@ -118,4 +118,4 @@ class TestImport:
         setting = {"mode": "ask", "ask": {"mode": "people", "people": [STRANGER]}, "wait": "1d"}
         result = apply_import(pg_conn, EDITOR, self._doc(setting), workspace=ws)
         stored = _row(pg_conn, result["agent_id"])["config"]["unattended_approvals"]
-        assert stored["ask"]["mode"] == "people" and stored["ask"]["people"] == []
+        assert stored["ask"] == {"mode": "roles", "role": "admin", "people": []}

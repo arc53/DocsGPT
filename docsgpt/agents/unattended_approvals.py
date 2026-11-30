@@ -117,17 +117,17 @@ def forget_named_people(config: Any, *, personal: bool = False) -> Any:
 
     Used when the agent leaves its workspace (export, a move to another
     workspace, a template adopted), as an Ask a Person step forgets its
-    ``ask.people``. In a team the mode is kept; until someone names people
-    again the run asks the team's Admins. In Personal (``personal``) it asks
-    the owner (``starter``): roles and people are refused there.
+    ``ask.people``. In a team, specific people become the team's Admins
+    (``roles``), whom the run would ask anyway. In Personal (``personal``) it
+    asks the owner (``starter``): roles and people are refused there.
 
     Args:
         config: A stored ``agents.config`` (or None).
         personal: The agent lands in Personal.
 
     Returns:
-        A copy with ``ask.people`` emptied (and the mode ``starter`` in Personal), or ``config`` itself when
-        nothing changes.
+        A copy with ``ask.people`` emptied (the mode ``roles`` with Admins in a team for ``people``, ``starter``
+        in Personal), or ``config`` itself when nothing changes.
     """
     from docsgpt.person_requests.asked import forget_ask_people
 

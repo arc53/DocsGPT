@@ -68,9 +68,9 @@ def retain_node_refs(node_type: str, config: dict, retention: NodeRetention) -> 
     ignores but which would carry raw ids along, are dropped. Kept refs keep their order.
 
     An Ask a Person step forgets the people it names (``ask.people``): they were people of the old
-    workspace. In a team its mode stays, so the builder shows an empty list to fill in, and until then the
-    run asks the new workspace's Admins (``docsgpt.person_requests.asked``). In Personal (``retention.personal``)
-    it asks whoever started the run: roles and people are refused there, and the builder can't change them.
+    workspace. In a team a step that asked specific people asks the new workspace's Admins instead, as its
+    run would (``docsgpt.person_requests.asked.forget_ask_people``). In Personal (``retention.personal``) it
+    asks whoever started the run: roles and people are refused there, and the builder can't change them.
 
     Args:
         node_type: The node's type.

@@ -961,8 +961,8 @@ def _serialize_workflow(
                 cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]))
             _strip_shadowed_ref_keys(config)
         elif n.get("node_type") == "ask_person":
-            # The people an Ask a Person step names are this workspace's users: their ids stay here.
-            # The mode stays (``personal=False``): where the file lands is not known yet.
+            # The people an Ask a Person step names are this workspace's users: their ids stay here, and
+            # the step asks Admins instead (``personal=False``: where the file lands is not known yet).
             forget_ask_people(_effective_node_config(config).get("ask"))
         nodes_out.append(
             {

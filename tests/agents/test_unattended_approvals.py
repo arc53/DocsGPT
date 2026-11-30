@@ -76,11 +76,15 @@ class TestAskingSetting:
 
 @pytest.mark.unit
 class TestForgetNamedPeople:
-    def test_named_people_are_left_behind_and_the_mode_kept(self):
+    def test_named_people_are_left_behind_and_the_admins_asked_instead(self):
         config = {"unattended_approvals": {"mode": "ask", "ask": {"mode": "people", "people": ["lena"]}, "wait": "7d"}}
         out = forget_named_people(config)
-        assert out["unattended_approvals"] == {"mode": "ask", "ask": {"mode": "people", "people": []}, "wait": "7d"}
+        assert out["unattended_approvals"] == {
+            "mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "7d",
+        }
         assert config["unattended_approvals"]["ask"]["people"] == ["lena"]
+        # A later save in the team accepts it as it is.
+        assert scope_errors(out, principal_id("11111111-1111-1111-1111-111111111111")) == []
 
     def test_in_personal_the_setting_asks_the_owner(self):
         for ask in ({"mode": "people", "people": ["lena"]}, {"mode": "roles", "role": "admin"}):

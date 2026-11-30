@@ -612,7 +612,7 @@ class TestLegacyNodeRefs:
 class TestUnattendedApprovals:
     """The people an agent names to approve its unattended tool calls belong to the workspace it leaves."""
 
-    def test_a_moved_agent_forgets_the_people_and_keeps_asking(self, pg_conn):
+    def test_a_moved_agent_forgets_the_people_and_asks_the_admins(self, pg_conn):
         tid, _ = team(pg_conn)
         ag = agent(pg_conn, "eddie")
         setting = {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}, "wait": "7d"}
@@ -622,7 +622,7 @@ class TestUnattendedApprovals:
         )
         apply(pg_conn, "eddie", body(tid, [("agent", ag)]))
         stored = _row(pg_conn, "agents", ag)["config"]["unattended_approvals"]
-        assert stored == {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": []}, "wait": "7d"}
+        assert stored == {"mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "7d"}
 
     def test_moved_to_personal_the_agent_and_its_steps_ask_whoever_started_the_run(self, pg_conn):
         import json

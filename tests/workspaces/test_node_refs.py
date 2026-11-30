@@ -22,7 +22,7 @@ class TestRetainNodeRefs:
     def test_an_ask_person_step_forgets_the_people_it_named(self):
         nested = {"config": {"message": "m", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}}}
         assert retain_node_refs("ask_person", nested, _retention()) == {
-            "config": {"message": "m", "ask": {"mode": "people", "role": "admin", "people": []}},
+            "config": {"message": "m", "ask": {"mode": "roles", "role": "admin", "people": []}},
         }
         flat = {"ask": {"mode": "roles", "role": "editor"}}
         assert retain_node_refs("ask_person", flat, _retention()) == {"ask": {"mode": "roles", "role": "editor"}}

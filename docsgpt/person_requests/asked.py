@@ -143,9 +143,10 @@ def forget_ask_people(ask: Any, personal: bool = False) -> bool:
     """Make an ``ask`` forget the people it names, in place: they are users of the workspace it leaves.
 
     Used when a workflow's Ask a Person step or an agent's tool approvals setting changes hands (export, a
-    move, a template adopted). In a team the mode stays, so the builder shows an empty list to fill in and
-    until then the run asks the team's Admins. In Personal (``personal``) ``roles`` and ``people`` become
-    ``starter``: nobody else is there to ask, and the builder can't change them.
+    move, a template adopted). In a team ``people`` becomes ``roles`` with Admins: whom a run asks when none
+    of the people named is left, and a setting a later save accepts (specific people naming nobody is
+    refused). In Personal (``personal``) ``roles`` and ``people`` become ``starter``: nobody else is there to
+    ask, and the builder can't change them.
 
     Args:
         ask: The ``ask`` mapping (anything else is left alone).
@@ -162,6 +163,9 @@ def forget_ask_people(ask: Any, personal: bool = False) -> bool:
         changed = True
     if personal and ask.get("mode") in ("roles", "people"):
         ask["mode"] = "starter"
+        changed = True
+    elif not personal and ask.get("mode") == "people":
+        ask["mode"], ask["role"] = "roles", "admin"
         changed = True
     return changed
 

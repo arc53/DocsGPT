@@ -220,10 +220,15 @@ class TestPeopleOutsideTeam:
 class TestForgetAskPeople:
     """An ask forgets the people it names when it leaves their workspace, in place."""
 
-    def test_empties_the_people_and_keeps_the_mode_in_a_team(self):
-        ask = {"mode": "people", "role": "admin", "people": ["lena"]}
+    def test_in_a_team_specific_people_become_the_admins(self):
+        # What the run asks anyway when nobody named is left, and what a later save accepts.
+        ask = {"mode": "people", "role": "editor", "people": ["lena"]}
         assert forget_ask_people(ask) is True
-        assert ask == {"mode": "people", "role": "admin", "people": []}
+        assert ask == {"mode": "roles", "role": "admin", "people": []}
+
+        nobody = {"mode": "people", "people": []}
+        assert forget_ask_people(nobody) is True
+        assert nobody == {"mode": "roles", "role": "admin", "people": []}
 
     def test_asks_the_starter_in_personal(self):
         for mode in ("roles", "people"):
