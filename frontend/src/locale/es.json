@@ -4716,7 +4716,7 @@
           "ocrFree": "Leer páginas escaneadas e imágenes",
           "ocrFreeHint": "Las páginas escaneadas y las imágenes se leen con OCR, lo que tarda más. Desactivado: solo se lee el texto que ya está en tus archivos, y los escaneos e imágenes se omiten.",
           "ocrPaid": "Leer páginas escaneadas e imágenes (consume tu saldo)",
-          "ocrPaidHint": "Las páginas escaneadas y las imágenes se leen con OCR, que se cobra por página a tu uso. Desactivado: solo se lee el texto que ya está en tus archivos, y los escaneos e imágenes se omiten.",
+          "ocrPaidHint": "Las páginas escaneadas y las imágenes se leen con OCR, que se cobra a tu uso. Desactivado: solo se lee el texto que ya está en tus archivos, y los escaneos e imágenes se omiten.",
           "tag": "se aplica en la próxima sincronización o reindexación",
           "title": "Escaneos e imágenes"
         },

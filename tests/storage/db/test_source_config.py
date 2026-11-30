@@ -344,7 +344,20 @@ class TestParsingConfig:
     def test_ocr_follows_the_deployment_by_default(self):
         assert SourceConfig().parsing.ocr == "auto"
         assert SourceConfig.parse({}).parsing.ocr == "auto"
-        assert SourceConfig().model_dump()["parsing"] == {"ocr": "auto"}
+
+    def test_the_default_is_left_out_of_what_is_stored_and_sent(self):
+        """A worker from before the setting refuses a config with a section it does not know, and reads defaults.
+
+        So a config says ``parsing`` only when it turns OCR off: every other
+        source's stored config, and the config its ingest task carries, stay
+        readable by the workers of the release before.
+        """
+        assert "parsing" not in SourceConfig().model_dump()
+        assert "parsing" not in SourceConfig.model_validate({"parsing": {"ocr": "auto"}}).model_dump()
+        assert "parsing" not in SourceConfig().model_dump(mode="json")
+        assert "parsing" not in SourceConfig().wiki_enabled() and "parsing" not in SourceConfig().graph_enabled()
+        assert set(SourceConfig().model_dump()) == {"kind", "chunking", "retrieval", "graph"}
+        assert SourceConfig.model_validate({"parsing": {"ocr": "off"}}).model_dump()["parsing"] == {"ocr": "off"}
 
     def test_off_round_trips(self):
         config = SourceConfig.model_validate({"parsing": {"ocr": "off"}})

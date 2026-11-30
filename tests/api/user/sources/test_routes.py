@@ -1779,7 +1779,9 @@ class TestSourceConfigResource:
         assert SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]["parsing"] == {"ocr": "off"}
 
         on = self._patch(app, pg_conn, src, user, {"parsing": {"ocr": "auto"}})
-        assert on.status_code == 200 and on.json["config"]["parsing"] == {"ocr": "auto"}
+        # Back to the default, which a config does not spell out.
+        assert on.status_code == 200 and "parsing" not in on.json["config"]
+        assert "parsing" not in SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]
         assert on.json["requires_reingest"] is False
 
     @pytest.mark.parametrize("bad", [{"ocr": "on"}, {"ocr": 1}, {"ocr": "off", "engine": "tesseract"}])

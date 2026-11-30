@@ -4549,7 +4549,7 @@
           "ocrFree": "Gescannte Seiten und Bilder lesen",
           "ocrFreeHint": "Gescannte Seiten und Bilder werden per OCR gelesen, was länger dauert. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
           "ocrPaid": "Gescannte Seiten und Bilder lesen (verbraucht dein Guthaben)",
-          "ocrPaidHint": "Gescannte Seiten und Bilder werden per OCR gelesen, das pro Seite auf deine Nutzung angerechnet wird. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
+          "ocrPaidHint": "Gescannte Seiten und Bilder werden per OCR gelesen, das auf deine Nutzung angerechnet wird. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
           "tag": "gilt ab der nächsten Synchronisierung oder Neuindexierung",
           "title": "Scans und Bilder"
         },

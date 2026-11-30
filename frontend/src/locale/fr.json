@@ -4716,7 +4716,7 @@
           "ocrFree": "Lire les pages numérisées et les images",
           "ocrFreeHint": "Les pages numérisées et les images sont lues par OCR, ce qui prend plus de temps. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
           "ocrPaid": "Lire les pages numérisées et les images (utilise votre solde)",
-          "ocrPaidHint": "Les pages numérisées et les images sont lues par OCR, facturé à la page sur votre utilisation. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
+          "ocrPaidHint": "Les pages numérisées et les images sont lues par OCR, facturé sur votre utilisation. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
           "tag": "s’applique à la prochaine synchronisation ou réindexation",
           "title": "Numérisations et images"
         },

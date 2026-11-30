@@ -323,7 +323,10 @@ class TestSeeding:
             assert error is None and config["parsing"] == {"ocr": "off"} and config["chunking"]["max_tokens"] == 800
             # A config that leaves it out reads scans and images, as before.
             config, error = _parse_source_config(json.dumps({"retrieval": {"chunks": 2}}))
-            assert error is None and config["parsing"] == {"ocr": "auto"}
+            assert error is None and "parsing" not in config
+            # Nor is the default stored when a form sends it.
+            config, error = _parse_source_config(json.dumps({"parsing": {"ocr": "auto"}}))
+            assert error is None and "parsing" not in config
 
     @pytest.mark.parametrize("parsing", [{"ocr": "on"}, {"ocr": True}, {"ocr": "off", "engine": "tesseract"}, "off"])
     def test_an_unknown_ocr_value_on_create_is_refused(self, db, parsing):

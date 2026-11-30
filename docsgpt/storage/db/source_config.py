@@ -12,9 +12,9 @@ reproduces today's chunking byte-for-byte.
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
 
 from docsgpt.parser.limits import MAX_CHUNK_TOKENS
 
@@ -325,6 +325,22 @@ class SourceConfig(BaseModel):
     retrieval: RetrievalConfig = RetrievalConfig()
     graph: GraphConfig = GraphConfig()
     parsing: ParsingConfig = ParsingConfig()
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: Any) -> dict:
+        """Dump the config without ``parsing`` while that is the default.
+
+        The config forbids keys it does not know, and ``parse`` falls back
+        to all defaults for one it cannot validate. A worker from before
+        ``parsing`` would so read a config that names it as an empty one,
+        and ingest with the default chunking. Leaving the default out keeps
+        every config that does not turn OCR off readable by such a worker:
+        the stored ones and the ones ingest tasks carry.
+        """
+        data = handler(self)
+        if self.parsing == ParsingConfig():
+            data.pop("parsing", None)
+        return data
 
     def wiki_enabled(self) -> dict:
         """Return a config dict flipped to wiki mode + browse-as-you-go exposure.

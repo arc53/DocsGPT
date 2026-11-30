@@ -1155,7 +1155,7 @@ class TestRepeatedFailuresBackOff:
             assert _metadata(h)["sync_failures"]["count"] == expected and "sync_paused" not in _metadata(h)
 
     def test_a_changed_selection_starts_over_not_a_retry(self, failing, notices, clock):
-        """Re-picking the folder is a fresh start: the old count and backoff must not re-pause it at the first failure."""
+        """Re-picking the folder is a fresh start: the old count and backoff must not pause it at its first failure."""
         h = failing
         for _ in range(3):
             self._tick(h)
@@ -1238,7 +1238,9 @@ def allowance(harness, billed, monkeypatch):
         limit_reads = reads
 
         def set(self, usd: float) -> None:
-            QuotaPoliciesRepository(harness.pg).upsert(scope="user", subject_id="dave", bucket="all", cost_limit_usd=usd)
+            QuotaPoliciesRepository(harness.pg).upsert(
+                scope="user", subject_id="dave", bucket="all", cost_limit_usd=usd,
+            )
 
         def spend(self, usd: float) -> None:
             from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository

@@ -89,7 +89,7 @@ A source reads scanned pages and images with [OCR](/Sources/ocr) when the deploy
 
 | Value | Behavior |
 | --- | --- |
-| `auto` (default) | Scanned pages and images are read with OCR when the deployment has it on. |
+| `auto` (default) | Scanned pages and images are read with OCR when the deployment has it on. A config that leaves `parsing` out means this, and the API leaves it out of a source's config while it is the default. |
 | `off` | No OCR runs for the source. Files are read from the text they already hold; an image, a scanned PDF and the scanned pages of a mixed PDF are left out. |
 
 In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown.

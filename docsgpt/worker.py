@@ -7976,7 +7976,9 @@ def _ingest_connector(
                 for path in over_paths:
                     chunks_by_path.pop(path, None)
                     partly.pop(path, None)
-                raw_docs = [doc for doc in raw_docs if str((doc.extra_info or {}).get("source") or "") in chunks_by_path]
+                raw_docs = [
+                    doc for doc in raw_docs if str((doc.extra_info or {}).get("source") or "") in chunks_by_path
+                ]
                 kept_files = {
                     path: entry for path, entry in incremental.structure_files(directory_structure).items()
                     if path not in over_paths

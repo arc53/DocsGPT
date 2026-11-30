@@ -331,7 +331,9 @@ class TestRecognisedPagesOfAnUnfinishedParse:
     @pytest.mark.parametrize("setting,value", [
         ("OCR_ENGINE", "deepseek"), ("OCR_RENDER_DPI", 300), ("OCR_DEEPSEEK_PROMPT", "Other prompt."),
     ])
-    def test_pages_recognised_under_other_ocr_settings_are_not_resumed_from(self, cache_db, monkeypatch, setting, value):
+    def test_pages_recognised_under_other_ocr_settings_are_not_resumed_from(
+        self, cache_db, monkeypatch, setting, value,
+    ):
         parse_cache.ParseCache("alice").store_pages(SHA, {0: "one"})
         monkeypatch.setattr(settings, setting, value)
         assert parse_cache.ParseCache("alice").load_pages(SHA) == {}

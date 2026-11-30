@@ -4570,7 +4570,7 @@
           "ocrFree": "Read scanned pages and images",
           "ocrFreeHint": "Scanned pages and images are read with OCR, which takes longer. Off: only the text already in your files is read, and scans and images are left out.",
           "ocrPaid": "Read scanned pages and images (uses your balance)",
-          "ocrPaidHint": "Scanned pages and images are read with OCR, which is billed per page to your usage. Off: only the text already in your files is read, and scans and images are left out.",
+          "ocrPaidHint": "Scanned pages and images are read with OCR, which is billed to your usage. Off: only the text already in your files is read, and scans and images are left out.",
           "tag": "applies on the next sync or re-ingest",
           "title": "Scans and images"
         },

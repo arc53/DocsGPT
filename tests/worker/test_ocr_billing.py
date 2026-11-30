@@ -247,7 +247,9 @@ class TestUploadIngest:
         """An uploader out of allowance: the scan is left out, the mixed file keeps its text layer, both wait."""
         docs = [Document(
             text="its text layer", doc_id="d1",
-            extra_info={"source": "mixed.pdf", "file_path": "mixed.pdf", "ocr_refused": "budget", "ocr_pages_refused": 2},
+            extra_info={
+                "source": "mixed.pdf", "file_path": "mixed.pdf", "ocr_refused": "budget", "ocr_pages_refused": 2,
+            },
         )]
         stored = {}
 
