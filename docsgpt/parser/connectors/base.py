@@ -29,8 +29,10 @@ class FileEntry:
             SharePoint ``cTag``/``eTag``...); changes when the content does.
             ``None`` when the provider gave none, which counts as changed on every sync.
         url: The file's link in the provider, or ``None``.
-        size: The file's size in bytes as the provider lists it, or ``None``
-            when it lists none (a native Google Doc, a Confluence page).
+        size: The bytes a download of the file fetches, as the provider lists
+            them, or ``None`` when the listing does not say: a Confluence
+            page, or a native Google Doc, Sheet or Slides file (Drive lists
+            its storage size, not the size of the export that is downloaded).
         mime_type: The MIME type the provider lists, or ``None``.
     """
 

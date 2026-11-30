@@ -701,6 +701,7 @@ class SharePointLoader(BaseConnectorLoader):
                 if 'folder' in item:
                     if recursive:
                         if self._filter.prunes_dir(name):
+                            logging.info(f"Skipping folder {name}: its name is excluded")
                             continue
                         try:
                             self._list_folder(item_ref, os.path.join(rel_dir, name), recursive, listing)

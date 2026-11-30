@@ -1542,6 +1542,9 @@ class TestListingFilter:
         "doc": {"name": "a.pdf", "mimeType": "application/pdf", "parent": "root", "size": "2048",
                 "modifiedTime": "2026-10-01T00:00:00Z"},
         "gdoc": {"name": "Notes", "mimeType": GDOC, "parent": "root"},
+        # Drive lists a size for a native file too: its storage bytes, not what the export weighs.
+        "gsheet": {"name": "Ledger", "mimeType": "application/vnd.google-apps.spreadsheet", "parent": "root",
+                   "size": str(80 * MB)},
         "nm": {"name": "node_modules", "mimeType": FOLDER, "parent": "root"},
         "pkg": {"name": "package.json", "mimeType": "application/json", "parent": "nm", "size": "10"},
         "deep": {"name": "lib", "mimeType": FOLDER, "parent": "nm"},
@@ -1566,9 +1569,31 @@ class TestListingFilter:
         listing = loader.list_selection(self.CONFIG)
         assert {e.id: (e.size, e.mime_type) for e in listing.entries} == {
             "doc": (2048, "application/pdf"),
-            # A native Google Doc has no size.
             "gdoc": (None, GDOC),
+            # Listed with its storage bytes, which say nothing about the exported file.
+            "gsheet": (None, "application/vnd.google-apps.spreadsheet"),
         }
+
+    @pytest.mark.unit
+    def test_a_native_file_is_never_skipped_by_its_storage_size(self, drive_loader, tmp_path):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert "gsheet" in {e.id for e in listing.entries}
+        assert listing.skipped["file_too_big"] == 1
+        loader.download_to_directory(str(tmp_path), self.CONFIG)
+        assert "gsheet" in drive.media_calls
+
+    @pytest.mark.unit
+    def test_an_excluded_folder_reached_twice_is_counted_once(self, drive_loader):
+        tree = copy.deepcopy(self.TREE)
+        tree["link"] = {
+            "name": "node_modules", "mimeType": SHORTCUT, "parent": "root",
+            "shortcutDetails": {"targetId": "nm", "targetMimeType": FOLDER},
+        }
+        loader, drive = drive_loader(tree)
+        listing = loader.list_selection(self.CONFIG)
+        assert listing.skipped["excluded_dir"] == 1
+        assert [call["parent"] for call in drive.list_calls] == ["root"]
 
     @pytest.mark.unit
     def test_an_excluded_folder_is_never_listed(self, drive_loader):
@@ -1586,8 +1611,8 @@ class TestListingFilter:
     def test_nothing_skipped_is_downloaded(self, drive_loader, tmp_path):
         loader, drive = drive_loader(copy.deepcopy(self.TREE))
         result = loader.download_to_directory(str(tmp_path), self.CONFIG)
-        assert sorted(drive.media_calls) == ["doc", "gdoc"]
-        assert _files(tmp_path) == ["Dump/Notes.docx", "Dump/a.pdf"]
+        assert sorted(drive.media_calls) == ["doc", "gdoc", "gsheet"]
+        assert _files(tmp_path) == ["Dump/Ledger.xlsx", "Dump/Notes.docx", "Dump/a.pdf"]
         assert result["skipped"] == {"excluded_dir": 1, "excluded_type": 2, "file_too_big": 1}
         # The folder, the two media files, the scan, and the type no parser reads.
         assert result["files_skipped"] == 5
@@ -1634,5 +1659,5 @@ class TestListingFilter:
         monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
         loader, _ = drive_loader(copy.deepcopy(self.TREE))
         listing = loader.list_selection(self.CONFIG)
-        assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "huge", "pkg", "readme"]
+        assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "gsheet", "huge", "pkg", "readme"]
         assert listing.skipped == {}

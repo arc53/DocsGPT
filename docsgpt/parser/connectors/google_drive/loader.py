@@ -21,9 +21,11 @@ from docsgpt.parser.schema.base import Document
 
 _FOLDER_MIME = 'application/vnd.google-apps.folder'
 _SHORTCUT_MIME = 'application/vnd.google-apps.shortcut'
+# Native Docs, Sheets and Slides (and folders and shortcuts) share this MIME prefix.
+_NATIVE_MIME_PREFIX = 'application/vnd.google-apps.'
 # Metadata read for every walked item; shortcutDetails says where a shortcut points,
 # inheritedPermissionsDisabled whether an item keeps its folder's sharing, and size
-# (absent for native Docs, Sheets and Slides) lets an oversized file be skipped unread.
+# lets an oversized file be skipped unread (see ``_listed_bytes`` for native files).
 _ITEM_FIELDS = (
     'id,name,mimeType,size,modifiedTime,driveId,webViewLink,inheritedPermissionsDisabled,'
     'shortcutDetails(targetId,targetMimeType)'
@@ -604,11 +606,12 @@ class GoogleDriveLoader(BaseConnectorLoader):
             if mime_type == _FOLDER_MIME:
                 if item_id in seen_folders or not (top_level or recursive):
                     return
+                # Seen once whatever the outcome, so a folder reached twice is counted once.
+                seen_folders.add(item_id)
                 if not top_level and listing_filter.prunes_dir(resolved.get('name')):
                     logging.info(f"Skipping Google Drive folder {resolved.get('name')!r}: its name is excluded")
                     stats.skipped += 1
                     return
-                seen_folders.add(item_id)
                 if top_level:
                     reader = self._top_level_folder_reader(resolved, stats)
                     if reader is None:
@@ -632,7 +635,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
                 return
             # Seen once whatever the outcome, so a file reached twice is counted once.
             seen_files.add(item_id)
-            if listing_filter.skips_file(resolved.get('name'), mime_type, resolved.get('size')):
+            if listing_filter.skips_file(resolved.get('name'), mime_type, _listed_bytes(resolved)):
                 stats.skipped += 1
                 return
             if mime_type not in self.SUPPORTED_MIME_TYPES:
@@ -753,7 +756,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
         """List the selection from file metadata alone; each file's version is its ``modifiedTime``.
 
         Entries carry the listed ``size`` (none for native Docs, Sheets and
-        Slides) and ``mimeType``; ``skipped`` counts what the listing filter left out.
+        Slides, see ``_listed_bytes``) and ``mimeType``; ``skipped`` counts what
+        the listing filter left out.
         """
         walked, complete = self._walk_cached(source_config)
         return SelectionListing(
@@ -764,7 +768,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
                     path=os.path.join(*parts),
                     version=meta.get('modifiedTime'),
                     url=meta.get('webViewLink'),
-                    size=listed_size(meta.get('size')),
+                    size=_listed_bytes(meta),
                     mime_type=meta.get('mimeType'),
                 )
                 for meta, parts, _ in walked
@@ -953,6 +957,23 @@ class _WalkStats:
         else:
             self.failed += 1
             logging.warning(f"Could not download Google Drive item {name!r}: {error}")
+
+
+def _listed_bytes(meta: Dict[str, Any]) -> Optional[int]:
+    """The bytes a download of this file would fetch, as far as the listing says; ``None`` when it doesn't.
+
+    Drive lists a ``size`` for native Docs, Sheets and Slides too, but it is
+    what the file takes in Drive's own format, not the size of the export
+    that is downloaded and parsed. So a native file has no listed size: it is
+    never skipped by ``INGEST_MAX_FILE_BYTES``, and a size estimate counts it
+    as unknown.
+
+    Args:
+        meta: The file's metadata.
+    """
+    if str(meta.get('mimeType') or '').startswith(_NATIVE_MIME_PREFIX):
+        return None
+    return listed_size(meta.get('size'))
 
 
 def _is_permanent_error(error: Exception) -> bool:

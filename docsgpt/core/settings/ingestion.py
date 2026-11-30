@@ -17,7 +17,8 @@ _EXCLUDED_DIRS = [
 # executables and disk images, by MIME family, MIME type or extension.
 _EXCLUDED_TYPES = [
     "video/*", "audio/*",
-    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".3gp", ".3g2", ".mpg", ".mpeg", ".mts",
+    # No .ts or .mts: they are TypeScript too.
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".3gp", ".3g2", ".mpg", ".mpeg",
     ".mp3", ".wav", ".flac", ".aac", ".ogg", ".oga", ".opus", ".m4a", ".wma", ".aiff",
     "application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip", "application/x-gzip",
     "application/x-bzip2", "application/x-xz", "application/x-7z-compressed", "application/vnd.rar",
@@ -284,9 +285,9 @@ class IngestionSettings(SettingsGroup):
         description=(
             "Largest file a connector source downloads, by the size its provider lists. A bigger one is left "
             "out before download and counted under file_too_big, not as a failure, and no sync retries it "
-            "until it shrinks. A file whose size the provider does not list (a native Google Doc, Sheet or "
-            "Slides file, a Confluence page) is never skipped by size. Uploads have their own cap, "
-            "UPLOAD_MAX_FILE_BYTES. 0 disables."
+            "until it shrinks. A file with no listed download size is never skipped by size: a Confluence "
+            "page, and a native Google Doc, Sheet or Slides file (Drive lists its storage size, not the size of "
+            "the export that is downloaded). Uploads have their own cap, UPLOAD_MAX_FILE_BYTES. 0 disables."
         ),
     )
     INGEST_MAX_CONCURRENT_PER_USER: int = Field(
