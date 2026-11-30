@@ -108,8 +108,10 @@ const waitingSlice = createSlice({
     /** A request made of the person (`request.created`), before the refetch. */
     waitingRequestAdded: (state, action: PayloadAction<WaitingRequest>) => {
       const item = action.payload;
+      // A request never reopens: a creation that arrives after its end
+      // (a reconnect delivers out of order) is old news.
+      if (item.id in state.settled) return;
       state.seq += 1;
-      delete state.settled[item.id];
       state.added[item.id] = { item, at: state.seq };
       if (!state.items.some((row) => row.id === item.id))
         state.items.unshift(item);
@@ -317,8 +319,12 @@ export const selectNeedsYouCounts = (
 
 const NO_DISMISSED: DismissedEntry[] = [];
 
-/** The {@link dismissKey}s closed on the toast. */
+/**
+ * The {@link dismissKey}s closed on the toast, each with when its closure
+ * lapses (ms): a row closed a day ago shows again, with no reload between.
+ */
 export const selectDismissedWaiting = createSelector(
   (state: WithWaiting) => state.waiting?.dismissed ?? NO_DISMISSED,
-  (entries): ReadonlySet<string> => new Set(entries.map((entry) => entry.id)),
+  (entries): ReadonlyMap<string, number> =>
+    new Map(entries.map((entry) => [entry.id, entry.at + DISMISSED_TTL_MS])),
 );

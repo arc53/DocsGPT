@@ -262,6 +262,24 @@ describe('waitingSlice: events', () => {
     expect(ids(store).sort()).toEqual(['request:r2', 'request:r3']);
   });
 
+  it('a request settled before its created event arrives stays out', async () => {
+    const store = makeStore();
+    let answer: (value: WaitingList) => void = () => {};
+    vi.mocked(activityService.waitingForYou).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const loading = store.dispatch(loadWaiting());
+    store.dispatch(sseEventReceived(settled('request.answered', 'r1')));
+    // A late copy of its creation (a reconnect delivers out of order).
+    store.dispatch(sseEventReceived(created('r1')));
+    expect(ids(store)).toEqual([]);
+    answer(listed(request('r1')));
+    await loading;
+    expect(ids(store)).toEqual([]);
+  });
+
   it('refetches the rows and the counts, in one request, once after a burst', async () => {
     const store = makeStore();
     store.dispatch(sseEventReceived(created('r1')));
@@ -330,6 +348,16 @@ describe('waitingSlice: dismissals', () => {
       created_at: '2026-11-29T11:00:00+00:00',
     });
     expect(closed.has(dismissKey(again))).toBe(false);
+  });
+
+  it('lets a closure lapse a day after it was made', () => {
+    const store = makeStore();
+    const row = turn('approval', 'c1');
+    store.dispatch(dismissWaiting([dismissKey(row)]));
+    const lapses = selectDismissedWaiting(store.getState()).get(
+      dismissKey(row),
+    );
+    expect(lapses).toBe(Date.now() + 24 * 60 * 60 * 1000);
   });
 
   it('another account starts empty but keeps what was closed', async () => {

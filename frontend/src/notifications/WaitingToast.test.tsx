@@ -332,6 +332,30 @@ describe('WaitingToast', () => {
     ]);
   });
 
+  it('shows a closed row again a day later, without a reload', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      load([refund]);
+      await renderAt('/');
+      await act(async () => {
+        (
+          container.querySelector(
+            'button[aria-label="Dismiss"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+      expect(rows()).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTime(23 * 60 * 60 * 1000));
+      expect(rows()).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTime(60 * 60 * 1000 + 1000));
+      expect(rows().map((row) => row.getAttribute('data-kind'))).toEqual([
+        'request',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('Review opens a request of the open workspace in its panel', async () => {
     store = makeStore('t1');
     load([refund]);

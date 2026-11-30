@@ -83,13 +83,19 @@ export default function WaitingToast() {
       ? new URLSearchParams(location.search).get(REQUEST_PARAM)
       : null;
 
-  // Read again when the soonest row runs out, so it leaves on time.
-  const now = useDeadlineClock(items.map(endsAt));
+  // When a row closed on the toast may show again.
+  const lapses = items.flatMap((item) => {
+    const until = dismissed.get(dismissKey(item));
+    return until === undefined ? [] : [new Date(until).toISOString()];
+  });
+  // Read again when the soonest row runs out, so it leaves on time, or when
+  // a closure lapses, so its row comes back.
+  const now = useDeadlineClock([...items.map(endsAt), ...lapses]);
   const shown: WaitingItem[] = [];
   const seen: string[] = [];
   for (const item of items) {
     const key = dismissKey(item);
-    if (dismissed.has(key)) continue;
+    if ((dismissed.get(key) ?? 0) > now) continue;
     const end = Date.parse(endsAt(item) ?? '');
     if (Number.isFinite(end) && end <= now) continue;
     if (item.kind === 'request' && item.request_id === openPanel) continue;
