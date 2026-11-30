@@ -233,7 +233,8 @@ class TestGet:
         assert run["id"] == run_id
         assert run["agent_id"] == AGENT_A
         assert run["status"] == "failed"
-        assert run["started_at"].startswith("2026-10-29T10:00:00")
+        # The same instant in whatever zone the database session reports it.
+        assert datetime.fromisoformat(run["started_at"]) == datetime(2026, 10, 29, 10, 0, tzinfo=timezone.utc)
         assert run["duration_ms"] == 12000
         assert run["error"] == "Extract: the selected documents take about 500,000 tokens"
         assert "steps" not in run and "state" not in run and "artifacts" not in run
