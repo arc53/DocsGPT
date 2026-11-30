@@ -238,3 +238,16 @@ def test_markdown_parse_file_attributes_a_body_to_the_header_above_it() -> None:
         result = parser.parse_file(Path("doc.md"))
 
     assert result == ["\n\nH2\nbody\n\n"]
+
+
+def test_markdown_without_headings_keeps_its_line_breaks():
+    content = "first line\nsecond line\n\nnext paragraph\n"
+    assert MarkdownParser().markdown_to_tups(content) == [(None, "first line\nsecond line\n\nnext paragraph")]
+
+
+def test_markdown_parse_file_without_headings_keeps_words_apart():
+    content = "- **What changed?**\n\n- **Why?**\n"
+    parser = MarkdownParser()
+    with patch("builtins.open", mock_open(read_data=content)):
+        result = parser.parse_file(Path("template.md"))
+    assert result == ["- **What changed?**\n\n- **Why?**"]

@@ -140,7 +140,8 @@ class MarkdownParser(BaseParser):
             ]
         else:
             markdown_tups = [
-                (key, re.sub("\n", "", value)) for key, value in markdown_tups
+                # Keep the line breaks, as the headed branch does. Only the trailing ones are dropped.
+                (key, value.rstrip("\n")) for key, value in markdown_tups
             ]
 
         return markdown_tups
