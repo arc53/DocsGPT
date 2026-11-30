@@ -229,3 +229,39 @@ class TestPeopleAreMembers:
         with patch("docsgpt.person_requests.asked.db_readonly", _conn):
             assert validate_workflow_structure(stored, edges, user_id=owner, stored_nodes=stored) == []
             assert validate_workflow_structure(stored, edges, user_id=owner)
+
+    def test_a_draft_save_checks_the_people_it_names_and_nothing_unfinished(self, pg_conn):
+        from docsgpt.api.user.workflows.routes import workflow_graph_errors
+
+        owner = self._team_with_lena(pg_conn)
+
+        @contextmanager
+        def _conn():
+            yield pg_conn
+
+        def draft_errors(ask, owner_id=owner, stored=None):
+            nodes, edges = _graph(_config(ask=ask))
+            return workflow_graph_errors(
+                {"nodes": nodes, "edges": edges}, draft=True, user_id=owner_id, stored_nodes=stored,
+            )
+
+        with patch("docsgpt.person_requests.asked.db_readonly", _conn):
+            errors = draft_errors({"mode": "people", "people": ["lena", "stranger"]})
+            assert len(errors) == 1 and "stranger" in errors[0] and "lena" not in errors[0]
+            assert draft_errors({"mode": "people", "people": ["lena"]}) == []
+            # Unfinished is fine in a draft: nobody named yet, or Personal asking others.
+            assert draft_errors({"mode": "people", "people": []}) == []
+            assert draft_errors({"mode": "people", "people": ["stranger"]}, owner_id="alice") == []
+            # Someone checked when named who has left since still saves.
+            stored, _edges = _graph(_config(ask={"mode": "people", "people": ["bob"]}))
+            assert draft_errors({"mode": "people", "people": ["bob"]}, stored=stored) == []
+
+    def test_a_name_stored_under_another_mode_was_never_checked(self, pg_conn):
+        owner = self._team_with_lena(pg_conn)
+        stored, _edges = _graph(_config(ask={"mode": "starter", "people": ["outsider"]}))
+        nodes = copy.deepcopy(stored)
+        nodes[1]["data"]["config"]["ask"]["mode"] = "people"
+        errors = ask_person_scope_errors(nodes, owner, pg_conn, stored=stored)
+        assert len(errors) == 1 and "outsider" in errors[0]
+        stored[1]["data"]["config"]["ask"]["mode"] = "roles"
+        assert ask_person_scope_errors(nodes, owner, pg_conn, stored=stored)

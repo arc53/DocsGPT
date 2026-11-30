@@ -764,3 +764,24 @@ class TestAskPersonSomeoneLeft:
         TeamMembersRepository(pg_conn).remove_member(tid, VIEWER)
         ok = _update(app, pg_conn, ADMIN, agent_id, **_PUBLISHED)
         assert _status(ok) == 200, _json(ok)
+
+    def test_a_draft_cannot_store_a_stranger_for_publishing_to_pass(self, app, pg_conn):
+        tid, _principal = _team(pg_conn)
+        refused = _create(app, pg_conn, ADMIN, tid, agent_type="workflow",
+                          workflow_graph=_ask_people_graph([STRANGER]))
+        assert _status(refused) == 400, _json(refused)
+        assert any(STRANGER in e for e in _json(refused)["errors"])
+        resp = _create(app, pg_conn, ADMIN, tid, agent_type="workflow", workflow_graph=_ask_people_graph([VIEWER]))
+        assert _status(resp) == 201, _json(resp)
+        agent_id = _json(resp)["id"]
+        refused = _update(app, pg_conn, ADMIN, agent_id, workflow_graph=_ask_people_graph([VIEWER, STRANGER]))
+        assert _status(refused) == 400, _json(refused)
+        assert any(STRANGER in e and VIEWER not in e for e in _json(refused)["errors"])
+
+    def test_a_draft_still_saves_an_unfinished_step(self, app, pg_conn):
+        tid, _principal = _team(pg_conn)
+        resp = _create(app, pg_conn, ADMIN, tid, agent_type="workflow", workflow_graph=_ask_people_graph([]))
+        assert _status(resp) == 201, _json(resp)
+        personal = _create(app, pg_conn, EDITOR, None, agent_type="workflow",
+                           workflow_graph=_ask_people_graph([STRANGER]))
+        assert _status(personal) == 201, _json(personal)

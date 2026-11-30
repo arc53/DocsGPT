@@ -1300,8 +1300,11 @@ class CreateAgent(Resource):
                 except WorkspaceError as err:
                     return err.response()
                 owner_id, created_by = workspace.owner_for_create(user)
-                if inline_graph is not None and is_published:
-                    scope_errors = ask_person_scope_errors(inline_graph["nodes"], owner_id, conn)
+                if inline_graph is not None:
+                    # A draft checks the people it names too: publishing it later won't.
+                    scope_errors = ask_person_scope_errors(
+                        inline_graph["nodes"], owner_id, conn, named_only=not is_published,
+                    )
                     if scope_errors:
                         return _graph_validation_failed(scope_errors)
                 approval_errors = unattended_scope_errors(data.get("config"), owner_id, conn, agent_type=agent_type)

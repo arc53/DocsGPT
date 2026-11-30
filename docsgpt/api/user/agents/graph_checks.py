@@ -72,7 +72,8 @@ def stored_graph_errors(conn, workflow_id, owner_id: str) -> list:
     if workflow is None:
         return []
     nodes, edges = stored_graph(conn, workflow)
-    # Everyone the stored steps name was checked when they were named; one who has left since is skipped at run time.
+    # Everyone the stored steps name in Specific people mode was checked when named, a draft save included
+    # (``workflow_graph_errors``); one who has left since is skipped at run time.
     return validate_workflow_structure(nodes, edges, user_id=owner_id, stored_nodes=nodes)
 
 

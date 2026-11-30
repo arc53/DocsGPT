@@ -522,11 +522,14 @@ def workflow_graph_errors(
     ask_scope: bool = True,
     stored_nodes: Optional[List[Dict]] = None,
 ) -> List[str]:
-    """Why a graph can't be saved: shape only for a draft, the full validation to publish.
+    """Why a graph can't be saved: the shape for a draft, the full validation to publish.
+
+    A draft also checks that the people its Ask a Person steps name are in the team: publishing exempts
+    every name the stored graph holds, so each one must have been checked when it was named.
 
     Args:
         graph: ``{nodes, edges, retry_defaults?}``.
-        draft: True to check the shape only.
+        draft: True to check the shape and the people named only.
         user_id: Whose models the nodes run with (the owner).
         editor_id: A team editor saving the owner's graph, if any.
         ask_scope: False when ``user_id`` is not yet the owner: the caller then runs
@@ -542,6 +545,8 @@ def workflow_graph_errors(
             graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id, ask_scope=ask_scope,
             stored_nodes=stored_nodes,
         )
+    elif not errors and ask_scope:
+        errors = ask_person_scope_errors(graph["nodes"], user_id, stored=stored_nodes, named_only=True)
     retry_error = retry_config_error(graph.get("retry_defaults"))
     if retry_error:
         errors.append(f"Workflow retry defaults {retry_error}")
@@ -1452,7 +1457,12 @@ def _ask_people(node: Dict) -> List[str]:
 
 
 def ask_person_scope_errors(
-    nodes: List[Dict], owner_id: Optional[str], conn=None, *, stored: Optional[List[Dict]] = None
+    nodes: List[Dict],
+    owner_id: Optional[str],
+    conn=None,
+    *,
+    stored: Optional[List[Dict]] = None,
+    named_only: bool = False,
 ) -> List[str]:
     """Whom the graph's Ask a Person steps may ask, given the workflow's owner.
 
@@ -1467,7 +1477,10 @@ def ask_person_scope_errors(
         owner_id: The workflow's owner: a person (Personal) or a team's principal.
         conn: An open connection to read the team with; one is opened when needed and not given.
         stored: The graph's nodes as stored before this save, if any (builder or stored shape); the
-            people each step already names are not checked again.
+            people a step already names in Specific people mode are not checked again. Names it kept
+            under another mode were never checked, so they are.
+        named_only: True for a draft: check only that named people are in the team, not that a step
+            is finished (names somebody) or that Personal asks only the starter.
 
     Returns:
         list: One message per problem.
@@ -1475,10 +1488,14 @@ def ask_person_scope_errors(
     if not owner_id:
         return []
     team_id = team_of_principal(owner_id)
+    if named_only and team_id is None:
+        return []
     known: Dict[str, set] = {}
     for old in stored or []:
         if isinstance(old, dict) and old.get("type") == NodeType.ASK_PERSON.value and old.get("id"):
-            known[str(old["id"])] = set(_ask_people(old))
+            old_ask = _node_settings(old).get("ask")
+            if isinstance(old_ask, dict) and old_ask.get("mode") == "people":
+                known[str(old["id"])] = set(_ask_people(old))
     errors: List[str] = []
     named: Dict[str, List[str]] = {}
     for node in nodes:
@@ -1499,7 +1516,8 @@ def ask_person_scope_errors(
         if mode == "people":
             people = _ask_people(node)
             if not people:
-                errors.append(f"Ask a Person step '{title}' asks specific people but names nobody")
+                if not named_only:
+                    errors.append(f"Ask a Person step '{title}' asks specific people but names nobody")
                 continue
             new = [p for p in people if p not in known.get(str(node.get("id")), set())]
             if new:
