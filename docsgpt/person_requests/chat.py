@@ -141,3 +141,90 @@ def settled_record(request: dict, labels: Optional[dict] = None) -> dict:
         "answered_at": request.get("answered_at"),
         "comment": request.get("comment") or None,
     }
+
+
+#: What anyone but the chat's owner learns of a request a turn stopped at: that the run waits, or no longer does.
+OUTSIDE_CARD_KEYS = ("status", "title", "deadline")
+
+#: ``wake.source`` of the turn that carries a run on after its request was settled.
+REQUEST_WAKE_SOURCE = "person_request"
+
+
+def outside_card(card: Any) -> Optional[dict]:
+    """A stored request card as anyone but the chat's owner reads it (a share's reader, a person it is shared with).
+
+    Never who was asked, the message, the answer, who gave it, the comment
+    or the request's id (CONTRACT §11.6).
+
+    Args:
+        card: The message's ``metadata.person_request``.
+
+    Returns:
+        ``{status, title, deadline}``, or None when ``card`` is not a card.
+    """
+    if not isinstance(card, dict):
+        return None
+    return {key: card.get(key) for key in OUTSIDE_CARD_KEYS}
+
+
+def is_request_event(entry: Any, source: Optional[str] = None) -> bool:
+    """Whether a wake entry is a settled request's: its ``detail`` names the answer and who gave it.
+
+    Args:
+        entry: One entry of ``metadata.wake`` / ``metadata.wakes``.
+        source: The turn's ``wake.source``, for an entry that carries none.
+
+    Returns:
+        bool: True for a request's event.
+    """
+    return isinstance(entry, dict) and (entry.get("source") or source) == REQUEST_WAKE_SOURCE
+
+
+def is_request_turn(metadata: Any) -> bool:
+    """Whether a message is the rest of a run after its request: its prompt names the answer and the comment.
+
+    Args:
+        metadata: The message's ``message_metadata``.
+
+    Returns:
+        bool: True when a settled request woke the turn.
+    """
+    if not isinstance(metadata, dict):
+        return False
+    wakes = metadata.get("wakes") if isinstance(metadata.get("wakes"), list) else []
+    return any(is_request_event(entry) for entry in [metadata.get("wake"), *wakes])
+
+
+def outside_metadata(metadata: Any) -> Any:
+    """A message's metadata as anyone but the chat's owner reads it.
+
+    The request card keeps only :data:`OUTSIDE_CARD_KEYS`, a request's wake
+    event loses its ``detail`` (the answer and who gave it), and
+    ``resumed_from`` (the settled record) is dropped; the rest is as stored.
+    The turn's prompt names the answer and the comment too: the caller blanks
+    it when :func:`is_request_turn`.
+
+    Args:
+        metadata: The message's ``message_metadata``.
+
+    Returns:
+        A redacted copy; ``metadata`` itself when it is not a dict.
+    """
+    if not isinstance(metadata, dict):
+        return metadata
+    redacted = {key: value for key, value in metadata.items() if key != "resumed_from"}
+    if "person_request" in redacted:
+        redacted["person_request"] = outside_card(redacted["person_request"])
+    wake = metadata.get("wake")
+    source = wake.get("source") if isinstance(wake, dict) else None
+
+    def _event(entry: Any) -> Any:
+        if not is_request_event(entry, source):
+            return entry
+        return {key: value for key, value in entry.items() if key != "detail"}
+
+    if isinstance(wake, dict):
+        redacted["wake"] = _event(wake)
+    if isinstance(metadata.get("wakes"), list):
+        redacted["wakes"] = [_event(entry) for entry in metadata["wakes"]]
+    return redacted

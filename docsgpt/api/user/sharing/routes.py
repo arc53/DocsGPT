@@ -11,6 +11,7 @@ from sqlalchemy import text as _sql_text
 from docsgpt.api import api
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.api.user.resource_access import borrowed_refs, borrowed_refusal
+from docsgpt.person_requests.chat import is_request_event, outside_card
 from docsgpt.storage.db import agent_defaults
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import STORED_PROMPT_PRESETS, AgentsRepository
@@ -465,12 +466,8 @@ def _shared_person_request(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]
     Returns:
         The keys to merge into the shared query.
     """
-    if not isinstance(metadata, dict):
-        return {}
-    card = metadata.get("person_request")
-    if not isinstance(card, dict):
-        return {}
-    return {"person_request": {key: card.get(key) for key in ("status", "title", "deadline")}}
+    card = outside_card(metadata.get("person_request")) if isinstance(metadata, dict) else None
+    return {"person_request": card} if card is not None else {}
 
 
 def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -504,7 +501,7 @@ def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             for key in ("label", "status", "detail")
             if isinstance(entry.get(key), str)
             and entry[key]
-            and not (key == "detail" and (entry.get("source") or source) == "person_request")
+            and not (key == "detail" and is_request_event(entry, source))
         }
         for entry in entries
         if isinstance(entry, dict)
