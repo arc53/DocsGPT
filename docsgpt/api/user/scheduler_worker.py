@@ -232,12 +232,19 @@ def _notify_failing(schedule: Dict[str, Any], kind: str, error_type: Optional[st
     )
 
 
+#: A run that ended because someone cancelled its Ask a Person request: a choice, not a failure, so the
+#: failure count neither grows nor resets. One whose request expired (``request_expired``) does count.
+_REQUEST_CANCELLED = "request_cancelled"
+
+
 def _counts_toward_autopause(run: Dict[str, Any], error_type: Optional[str] = None) -> bool:
     """Whether a failed run bumps the failure count.
 
     A Run now is watched by whoever started it, so it doesn't. Nor does a run
     stopped for its payer (out of allowance mid-run): that clears by itself,
-    and auto-pause would leave the schedule off after it had.
+    and auto-pause would leave the schedule off after it had. Nor does a run
+    whose Ask a Person request was cancelled: someone chose to stop it. A run
+    whose request expired with nobody answering does count.
 
     Args:
         run: The run.
@@ -246,7 +253,11 @@ def _counts_toward_autopause(run: Dict[str, Any], error_type: Optional[str] = No
     Returns:
         True when the failure counts.
     """
-    return run.get("trigger_source") != "manual" and error_type not in PAUSE_REASONS
+    return (
+        run.get("trigger_source") != "manual"
+        and error_type not in PAUSE_REASONS
+        and error_type != _REQUEST_CANCELLED
+    )
 
 
 def _autopause_if_due(schedules_repo: SchedulesRepository, schedule: Dict[str, Any], failures: int) -> bool:

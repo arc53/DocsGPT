@@ -1666,6 +1666,32 @@ class TestWaitingForAPerson:
         assert row["error_type"] == "payer_out_of_allowance"
         assert sched["consecutive_failure_count"] == 0, "a payer's stop is not a failure"
 
+    def _end_at_the_step(self, pg_engine, error_type):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        result = finish_resumed_scheduled_run(
+            str(run["id"]),
+            {"answer": "", "tool_calls": [], "sources": [], "thought": "", "steps_completed": 1},
+            error_type=error_type,
+            error_text="ended",
+        )
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            return SchedulesRepository(conn).get_internal(str(schedule["id"]))
+
+    def test_an_expired_request_counts_toward_auto_pause(self, pg_engine, patched_engine, stub_events):
+        sched = self._end_at_the_step(pg_engine, "request_expired")
+        assert sched["consecutive_failure_count"] == 2
+
+    def test_a_cancelled_request_neither_counts_nor_resets_the_streak(self, pg_engine, patched_engine, stub_events):
+        sched = self._end_at_the_step(pg_engine, "request_cancelled")
+        assert sched["consecutive_failure_count"] == 1
+
     def test_a_run_over_its_budget_does_not_go_on_waiting_and_counts_once(self, pg_engine, patched_engine, stub_events):
         with pg_engine.begin() as conn:
             schedule, run, _ = _make_pending_run(conn)

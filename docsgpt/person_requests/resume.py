@@ -349,8 +349,8 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
         if trigger == "schedule" and checkpoint.get("schedule_run_id"):
             from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
 
-            # A payer's stop never counts toward auto-pause (it is a pause reason); the rest do. An expiry or a
-            # cancel names itself, so the row reads apart from a failure (History: expired / cancelled).
+            # A payer's stop and a cancel never count toward auto-pause; the rest do, an expiry included. An expiry
+            # or a cancel names itself, so the row reads apart from a failure (History: expired / cancelled).
             named = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT, REQUEST_EXPIRED, REQUEST_CANCELLED)
             error_type = reason if reason in named else "agent_error"
             finish_resumed_scheduled_run(
