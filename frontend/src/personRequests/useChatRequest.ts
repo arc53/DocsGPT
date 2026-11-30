@@ -62,7 +62,8 @@ export function useChatRequest(
     cancel,
     /** Answered from this message. */
     answeredHere: Boolean(view?.id) && answeredFor === view?.id,
-    readerId: readerIdFromToken(token),
+    // Only a bubble with a request needs it: no JWT decode per stream chunk.
+    readerId: view ? readerIdFromToken(token) : undefined,
   };
 }
 

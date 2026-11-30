@@ -581,8 +581,6 @@ export const workflowPreviewSlice = createSlice({
       state.activeNodeId = initialState.activeNodeId;
       handleWorkflowPreviewAbort();
     },
-    // A retry reruns a query in place: its earlier run's steps (and a
-    // loop's item counts) start over.
     setPersonRequest(
       state,
       action: PayloadAction<{ index: number; request: unknown }>,
@@ -591,6 +589,8 @@ export const workflowPreviewSlice = createSlice({
       const view = readChatRequest(action.payload.request);
       if (query && view) query.personRequest = view;
     },
+    // A retry reruns a query in place: its earlier run's steps (and a
+    // loop's item counts) start over.
     clearQueryRun(state, action: PayloadAction<{ index: number }>) {
       const query = state.queries[action.payload.index];
       if (query) query.executionSteps = [];
