@@ -756,10 +756,7 @@ def finish_scheduled_run(
         and used_tokens > int(schedule["token_budget"])
     ):
         error_type = "budget_exceeded"
-        error_text = (
-            f"used {used_tokens} tokens exceeds budget "
-            f"{schedule['token_budget']}"
-        )
+        error_text = _over_budget_text(used_tokens, int(schedule["token_budget"]))
         waiting = outcome.get("waiting")
         if isinstance(waiting, dict) and waiting.get("id"):
             # Over its budget, the run may not go on waiting: it ends here, its request is cancelled (those asked
@@ -768,9 +765,17 @@ def finish_scheduled_run(
             try:
                 from docsgpt.person_requests.resume import stop_waiting
 
-                stop_waiting(str(waiting["id"]), "budget_exceeded", error_text)
+                stopped = stop_waiting(str(waiting["id"]), "budget_exceeded", error_text)
             except Exception:
                 logger.exception("scheduler: ending the waiting run over its budget failed run=%s", run_id)
+                stopped = False
+            if not stopped:
+                # The request was settled meanwhile, or a resume already took the run (or the stop failed and an
+                # answer will): that resume finds the budget spent before going on (``budget_spent``) and records
+                # the run's end, once. Recorded here as a wait, so that end adds this segment's tokens.
+                return _record_waiting(
+                    run_id, run, schedule, outcome, started=started, finished=finished, resumed=resumed
+                )
 
     # A workflow that stopped at an Ask a Person step waits for an answer; the
     # run is not over and not failed. It goes on in ``resume_workflow_run``.
@@ -896,6 +901,33 @@ def finish_scheduled_run(
         "run_id": run_id,
         "error_type": error_type,
     }
+
+
+def _over_budget_text(used_tokens: int, budget: int) -> str:
+    """The ``budget_exceeded`` failure's sentence."""
+    return f"used {used_tokens} tokens exceeds budget {budget}"
+
+
+def budget_spent(schedule_run_id: str) -> Optional[str]:
+    """Why a scheduled run waiting for an answer may not go on: its tokens so far are over its schedule's budget.
+
+    A resume checks this before it runs the rest (``person_requests.resume.budget_stop``): a run over its
+    budget is ended rather than resumed, whatever stopped it from being ended when it went over.
+
+    Args:
+        schedule_run_id: The ``schedule_runs`` row.
+
+    Returns:
+        The ``budget_exceeded`` sentence, or None when the run is within its budget (or has none, or is gone).
+    """
+    with get_engine().connect() as conn:
+        run = ScheduleRunsRepository(conn).get_internal(str(schedule_run_id))
+        schedule = SchedulesRepository(conn).get_internal(str(run["schedule_id"])) if run else None
+    if run is None or schedule is None:
+        return None
+    budget = int(schedule.get("token_budget") or 0)
+    used = int(run.get("prompt_tokens") or 0) + int(run.get("generated_tokens") or 0)
+    return _over_budget_text(used, budget) if budget > 0 and used > budget else None
 
 
 def _record_waiting(

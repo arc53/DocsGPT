@@ -77,6 +77,8 @@ RESUME_FAILED = "resume_failed"
 REQUEST_MISSING = "request_missing"
 #: The rest ran past its trigger's time limit (``tasks.resume_time_limits``).
 TIMED_OUT = "timeout"
+#: A scheduled run whose tokens so far are over its schedule's budget is not resumed (:func:`budget_stop`).
+BUDGET_EXCEEDED = "budget_exceeded"
 #: Why the stale sweep failed a run (``WorkflowRunsRepository.mark_stale_running_failed``).
 _STALE_REAPER = "stale_reaper"
 
@@ -237,6 +239,9 @@ def _go_on(claimed: dict, checkpoint: dict, request: dict) -> dict:
     stop = payer_stop(checkpoint, owner_id=checkpoint.get("workflow_owner_id"))
     if stop is not None:
         return _end_run(claimed, checkpoint, request, stop, output=output)
+    spent = budget_stop(checkpoint)
+    if spent is not None:
+        return _end_run(claimed, checkpoint, request, BUDGET_EXCEEDED, output=output, sentence=spent)
     return _carry_on(claimed, checkpoint, request, handle, output)
 
 
@@ -356,7 +361,7 @@ def _tell_ended(checkpoint: dict, request: dict, reason: str, sentence: str) -> 
 
             # A payer's stop and a cancel never count toward auto-pause; the rest do, an expiry included. An expiry
             # or a cancel names itself, so the row reads apart from a failure (History: expired / cancelled).
-            named = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT, REQUEST_EXPIRED, REQUEST_CANCELLED)
+            named = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT, REQUEST_EXPIRED, REQUEST_CANCELLED, BUDGET_EXCEEDED)
             error_type = reason if reason in named else "agent_error"
             finish_resumed_scheduled_run(
                 checkpoint["schedule_run_id"],
@@ -847,6 +852,31 @@ def payer_stop(checkpoint: dict, *, owner_id: Optional[str]) -> Optional[str]:
     if pause is None:
         return None
     return PAYER_OUT_OF_ALLOWANCE if pause.reason == PAYER_OUT_OF_ALLOWANCE else PAYER_LEFT
+
+
+def budget_stop(checkpoint: dict) -> Optional[str]:
+    """Why a scheduled run may not go on: its tokens so far are already over its schedule's budget; else None.
+
+    The run's end recorded it over budget, or should have: a request settled
+    (or a resume claimed) before ``stop_waiting`` could cancel it lets the
+    resume reach here, so the rest never spends more. Other triggers have no
+    budget. A failed read lets the run go on (its end checks the budget again).
+
+    Args:
+        checkpoint: A waiting workflow run's checkpoint, or a paused unattended run's state.
+
+    Returns:
+        The ``budget_exceeded`` sentence, or None.
+    """
+    if checkpoint.get("trigger") != "schedule" or not checkpoint.get("schedule_run_id"):
+        return None
+    try:
+        from docsgpt.api.user.scheduler_worker import budget_spent
+
+        return budget_spent(str(checkpoint["schedule_run_id"]))
+    except Exception:
+        logger.exception("reading the budget of scheduled run %s failed", checkpoint.get("schedule_run_id"))
+        return None
 
 
 def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = False) -> bool:

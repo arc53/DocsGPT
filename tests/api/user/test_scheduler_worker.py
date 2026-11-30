@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -1749,4 +1750,45 @@ class TestWaitingForAPerson:
             sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
         assert row["status"] == "failed" and row["error_type"] == "budget_exceeded"
         assert sched["consecutive_failure_count"] == 1
+
+    @pytest.mark.parametrize("stop", [False, RuntimeError("down")])
+    def test_a_run_over_its_budget_a_resume_already_took_is_left_to_that_resume(
+        self, pg_engine, patched_engine, stub_events, stop
+    ):
+        from docsgpt.api.user.scheduler_worker import budget_spent
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 10 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+        effect = {"side_effect": stop} if isinstance(stop, Exception) else {"return_value": stop}
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)), patch(
+            "docsgpt.person_requests.resume.stop_waiting", **effect
+        ):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-w")
+        # Recorded as a wait: the resume records the end, once, with these tokens added.
+        assert result["status"] == "waiting"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["prompt_tokens"] + row["generated_tokens"] == 15
+        assert sched["consecutive_failure_count"] == 0
+        # ... and that resume finds the budget spent before going on.
+        assert budget_spent(str(run["id"])) == "used 15 tokens exceeds budget 10"
+
+    def test_a_run_within_its_budget_or_with_none_may_go_on(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import budget_spent
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        assert budget_spent(str(run["id"])) is None
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 15 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+        assert budget_spent(str(run["id"])) is None
+        assert budget_spent(str(uuid.uuid4())) is None
 

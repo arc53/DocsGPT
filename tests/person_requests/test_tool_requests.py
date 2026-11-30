@@ -489,6 +489,22 @@ class TestTheAnswer:
         assert [c.kwargs.get("error_type") for c in finish.call_args_list] == ["payer_left"]
         assert _pauses(pg_conn) == []
 
+    def test_a_scheduled_run_already_over_its_budget_is_not_resumed(self, pg_conn, headless):
+        agent = _agent(pg_conn, OWNER)
+        run_id = str(uuid.uuid4())
+        _pause(pg_conn, agent, request_id=run_id)
+        [request] = _open_tool_requests(pg_conn)
+        with patch(
+            "docsgpt.api.user.scheduler_worker.budget_spent", return_value="used 15 tokens exceeds budget 10"
+        ) as spent, patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            sent = _answer(pg_conn, request["id"], OWNER)
+        assert spent.call_args.args == (run_id,)
+        assert sent["results"] == [{"resumed": False, "ended": "budget_exceeded"}]
+        assert headless.calls == []
+        assert finish.call_args.kwargs["error_type"] == "budget_exceeded"
+        assert finish.call_args.kwargs["error_text"] == "used 15 tokens exceeds budget 10"
+        assert _pauses(pg_conn) == []
+
     def test_a_payer_who_left_ends_the_run_and_its_scheduled_row(self, pg_conn, headless):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
         _pause(pg_conn, agent, request_id=str(uuid.uuid4()))

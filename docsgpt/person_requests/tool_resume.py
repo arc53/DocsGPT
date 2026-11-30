@@ -54,6 +54,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from docsgpt.person_requests import tool_pause
 from docsgpt.person_requests.resume import (
     AGENT_MOVED_BEFORE_ASKING,
+    BUDGET_EXCEEDED,
     END_SENTENCES,
     PAYER_LEFT,
     PAYER_OUT_OF_ALLOWANCE,
@@ -61,6 +62,7 @@ from docsgpt.person_requests.resume import (
     RESUME_FAILED,
     TIMED_OUT,
     agent_limit_sentence,
+    budget_stop,
     payer_stop,
 )
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -89,7 +91,7 @@ _SENTENCE = {
 }
 
 #: The endings a scheduled run's row records under their own name; the rest are ``agent_error``.
-_NAMED_ENDINGS = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT, REQUEST_CANCELLED)
+_NAMED_ENDINGS = (PAYER_LEFT, PAYER_OUT_OF_ALLOWANCE, TIMED_OUT, REQUEST_CANCELLED, BUDGET_EXCEEDED)
 
 #: A pause a resume claimed and never finished, and one whose request was never made, are deleted after these.
 #: The first is a floor: a resume may run as long as its trigger's time limit (:func:`stuck_resume_seconds`).
@@ -243,12 +245,17 @@ def _go_on(claimed: dict, request: dict) -> dict:
 
 
 def _carry_on(pause_id: str, state: dict) -> dict:
-    """Check the payer, run the rest of the turn with every decision, deliver it, drop the pause."""
+    """Check the payer and the schedule's budget, run the rest of the turn with every decision, deliver it."""
     stop = payer_stop(state, owner_id=state.get("owner_id"))
     if stop is not None:
         if _release(pause_id):
             _end(state, stop)
         return {"resumed": False, "ended": stop}
+    spent = budget_stop(state)
+    if spent is not None:
+        if _release(pause_id):
+            _end(state, BUDGET_EXCEEDED, sentence=spent)
+        return {"resumed": False, "ended": BUDGET_EXCEEDED}
     outcome = _run(state, pause_id)
     if outcome is None:
         return {"resumed": False, "ended": state.get("_ended") or RESUME_FAILED}
@@ -383,7 +390,7 @@ def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
     Args:
         state: The pause's saved state.
         reason: Why (``payer_left``, ``payer_out_of_allowance``, ``resume_failed``, ``timeout``,
-            ``request_cancelled``).
+            ``request_cancelled``, ``budget_exceeded``).
         sentence: Why, in place of the reason's own sentence: a ``resume_failed`` that knows its cause, or the
             cancel's own sentence.
     """

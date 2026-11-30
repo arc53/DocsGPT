@@ -403,6 +403,24 @@ class TestPayer:
         else:
             assert result["ended"] == ended and headless.calls == []
 
+    def test_a_scheduled_run_already_over_its_budget_ends_instead_of_going_on(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        self._with_payer(
+            pg_conn, run_id, payer=OWNER, trigger="schedule", schedule_id=None,
+            schedule_run_id="11111111-1111-1111-1111-111111111111",
+        )
+        _approve(pg_conn, request)
+        with patch(
+            "docsgpt.api.user.scheduler_worker.budget_spent", return_value="used 15 tokens exceeds budget 10"
+        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            result = _resume(pg_conn, run_id, request)
+        assert result["ended"] == "budget_exceeded"
+        assert headless.calls == []
+        row = _run(pg_conn, run_id)
+        assert row["result"]["failed_reason"] == "budget_exceeded"
+        assert row["result"]["error"] == "used 15 tokens exceeds budget 10"
+        assert finish.call_args.kwargs["error_type"] == "budget_exceeded"
+
     def test_a_scheduled_run_that_never_knew_its_schedule_checks_its_payer_as_a_person(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)
         self._with_payer(pg_conn, run_id, payer=OWNER, trigger="schedule", schedule_id=None)
