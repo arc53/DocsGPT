@@ -1154,6 +1154,32 @@ class TestRepeatedFailuresBackOff:
                 h.sync(scheduled=True)
             assert _metadata(h)["sync_failures"]["count"] == expected and "sync_paused" not in _metadata(h)
 
+    def test_a_changed_selection_starts_over_not_a_retry(self, failing, notices, clock):
+        """Re-picking the folder is a fresh start: the old count and backoff must not re-pause it at the first failure."""
+        h = failing
+        for _ in range(3):
+            self._tick(h)
+        clock.advance(days=1)
+        self._tick(h)
+        assert _metadata(h)["sync_paused"]["wait_days"] == 2
+        SourcesRepository(h.pg).update(h.source_id, "dave", {
+            "remote_data": {"provider": "google_drive", "folder_ids": ["another-folder"], "file_ids": []},
+        })
+
+        # The pause lifts at once (no wait), and the failures are forgotten with it.
+        row = _paused_row(h)
+        assert worker._sync_pause_holds(row, row["metadata"]) is False
+        metadata = _metadata(h)
+        assert "sync_paused" not in metadata and "sync_failures" not in metadata
+
+        # It takes three failures to pause again, for one day, and that is news.
+        for expected in (1, 2):
+            assert self._tick(h)
+            assert _metadata(h)["sync_failures"]["count"] == expected and "sync_paused" not in _metadata(h)
+        assert self._tick(h)
+        pause = _metadata(h)["sync_paused"]
+        assert pause["wait_days"] == 1 and not pause.get("renewed") and len(notices) == 2
+
     def test_a_deterministic_pause_does_not_wait_out_anything(self, harness, notices, clock, monkeypatch):
         from docsgpt.parser.ingest_limits import IngestTooLarge
 

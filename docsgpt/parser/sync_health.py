@@ -253,6 +253,20 @@ def pause_after(
     return None
 
 
+def selection_changed(pause: Any, remote_data: Any) -> bool:
+    """Whether a source's selection is not the one its pause was set for.
+
+    Args:
+        pause: The stored ``sync_paused``.
+        remote_data: The source's selection now.
+
+    Returns:
+        False for a pause that recorded no selection.
+    """
+    recorded = pause.get("selection") if isinstance(pause, Mapping) else None
+    return bool(recorded) and recorded != selection_key(remote_data)
+
+
 def is_failure_pause(pause: Any) -> bool:
     """Whether a stored ``sync_paused`` is one this module wrote (not a pause for want of a payer)."""
     return isinstance(pause, Mapping) and pause.get("reason") in FAILURE_PAUSE_REASONS
@@ -285,8 +299,7 @@ def pause_lifted(
     """
     if not is_failure_pause(pause):
         return False
-    recorded = pause.get("selection")
-    if recorded and recorded != selection_key(remote_data):
+    if selection_changed(pause, remote_data):
         return True
     reason = pause.get("reason")
     try:

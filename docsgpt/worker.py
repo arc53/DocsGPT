@@ -3184,10 +3184,13 @@ def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
         )
         if lifted:
             with db_session() as conn:
-                if pause["reason"] == sync_health.REPEATED_FAILURES:
+                if pause["reason"] == sync_health.REPEATED_FAILURES and not sync_health.selection_changed(
+                    pause, row.get("remote_data"),
+                ):
                     # Its wait is over: one sync is tried, and a failure pauses it again for longer.
                     sync_health.lift_for_retry(conn, source_id, owner)
                 else:
+                    # What stopped it changed (a re-picked selection included): a fresh start.
                     sync_health.clear_failure_pause(conn, source_id, owner)
             logging.info("Resuming the sync of source %s: its pause (%s) no longer holds", source_id, pause["reason"])
         return not lifted
