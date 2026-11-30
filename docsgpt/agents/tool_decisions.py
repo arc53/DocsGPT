@@ -169,7 +169,7 @@ def record_tool_decision(
     agent_id = _uuid_or_none(getattr(executor, "agent_id", None))
     tool_name = pending.get("tool_name") or "unknown"
     action_name = pending.get("action_name") or pending.get("llm_name") or pending.get("name") or ""
-    key = _journal_key(call_id, message_id)
+    key = _journal_key(call_id, message_id, getattr(executor, "journal_scope", None))
     try:
         from docsgpt.api.audit import record_event
 

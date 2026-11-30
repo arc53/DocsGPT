@@ -169,6 +169,31 @@ class TestRecordToolDecision:
         assert _attempt(db, f"{mid}:c3")["decision"] == "denied"
         assert _attempt(db, "c3") is None
 
+    def test_a_resumed_run_with_no_message_is_scoped_by_its_pause(self, db):
+        # A provider that reuses call ids: an older run journaled "c8" raw and nobody decided it.
+        scope = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        repo = ToolCallAttemptsRepository(db)
+        repo.record_proposed("c8", "github", "create_issue", {}, user_id="owner")
+        repo.record_proposed(f"{scope}:c8", "github", "create_issue", {}, user_id="owner")
+        executor = _executor(ToolDecider.for_resume(by_api_key=False, user_id="alice", at=AT))
+        executor.journal_scope = scope
+
+        record_tool_decision(executor, _pending("c8"), "approved")
+
+        assert _attempt(db, f"{scope}:c8")["decided_by"] == "alice"
+        assert _attempt(db, "c8")["decision"] is None
+
+    def test_a_resumed_runs_denial_is_journaled_beside_an_older_call_with_its_id(self, db):
+        scope = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        ToolCallAttemptsRepository(db).record_proposed("c9", "github", "create_issue", {}, user_id="owner")
+        executor = _executor(ToolDecider.for_resume(by_api_key=False, user_id="alice", at=AT))
+        executor.journal_scope = scope
+
+        record_tool_decision(executor, _pending("c9"), "denied", error="no")
+
+        assert _attempt(db, f"{scope}:c9")["decision"] == "denied"
+        assert _attempt(db, "c9")["decision"] is None
+
     def test_the_audit_event_survives_a_journal_write_that_fails(self, db):
         executor = _executor(ToolDecider.for_resume(by_api_key=False, user_id="alice", at=AT))
         # A message that is not there: the row's reference to it is refused.

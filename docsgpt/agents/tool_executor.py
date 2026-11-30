@@ -448,8 +448,8 @@ def _note_missing_parent(message_id: Optional[str], exc: BaseException) -> bool:
     return True
 
 
-def _journal_key(call_id: str, message_id: Optional[str]) -> str:
-    """Namespace the durability-journal key by the per-turn ``message_id``.
+def _journal_key(call_id: str, message_id: Optional[str], scope: Optional[str] = None) -> str:
+    """Namespace the durability-journal key by the per-turn ``message_id``, else by ``scope``.
 
     ``tool_call_attempts.call_id`` is a table-wide primary key, but providers
     reuse deterministic ids (e.g. ``functions.create_artifact:0``) across turns
@@ -458,10 +458,21 @@ def _journal_key(call_id: str, message_id: Optional[str]) -> str:
     ``message_id`` (unique per turn) gives each logical call its own row while a
     genuine retry of the same call within the same turn still dedupes. The raw
     ``call_id`` is left untouched for LLM tool-call/tool-result pairing and the
-    UI. Headless attempts with no ``message_id`` keep the raw key (unchanged
-    pre-existing behaviour).
+    UI. A turn with no message but a ``scope`` of its own (the rest of a paused
+    unattended run: its pause id, ``ToolExecutor.journal_scope``) is scoped by
+    that, so an approval stamps and a denial journals that run's row. Other
+    headless attempts keep the raw key (unchanged pre-existing behaviour).
+
+    Args:
+        call_id: The provider's call id.
+        message_id: The turn's message, when it has one.
+        scope: The turn's own namespace when it has no message.
+
+    Returns:
+        The journal key.
     """
-    return f"{message_id}:{call_id}" if message_id else call_id
+    prefix = message_id or scope
+    return f"{prefix}:{call_id}" if prefix else call_id
 
 
 def _record_proposed(
@@ -472,6 +483,7 @@ def _record_proposed(
     *,
     tool_id: Optional[str] = None,
     message_id: Optional[str] = None,
+    scope: Optional[str] = None,
     user_id: Optional[str] = None,
     agent_id: Optional[str] = None,
 ) -> bool:
@@ -487,7 +499,7 @@ def _record_proposed(
     try:
         with db_session() as conn:
             inserted = ToolCallAttemptsRepository(conn).record_proposed(
-                _journal_key(call_id, message_id),
+                _journal_key(call_id, message_id, scope),
                 tool_name,
                 action_name,
                 arguments,
@@ -533,6 +545,7 @@ def _mark_executed(
     result: Any,
     *,
     message_id: Optional[str] = None,
+    scope: Optional[str] = None,
     artifact_id: Optional[str] = None,
     proposed_ok: bool = True,
     tool_name: Optional[str] = None,
@@ -551,7 +564,7 @@ def _mark_executed(
     ``app_result`` is the MCP App view's screened result, kept for
     ``/api/mcp_apps/result`` when the conversation is reopened.
     """
-    key = _journal_key(call_id, message_id)
+    key = _journal_key(call_id, message_id, scope)
     try:
         with db_session() as conn:
             repo = ToolCallAttemptsRepository(conn)
@@ -601,12 +614,13 @@ def _mark_failed(
     error: str,
     *,
     message_id: Optional[str] = None,
+    scope: Optional[str] = None,
     user_id: Optional[str] = None,
 ) -> None:
     try:
         with db_session() as conn:
             ToolCallAttemptsRepository(conn).mark_failed(
-                _journal_key(call_id, message_id), error, user_id=user_id
+                _journal_key(call_id, message_id, scope), error, user_id=user_id
             )
     except Exception as exc:
         if is_budget_exhausted(exc):
@@ -633,6 +647,7 @@ def journal_refused_call(executor: Any, pause_info: Dict, error: str) -> None:
         pause_info.get("arguments") or {},
         tool_id=pause_info.get("tool_id"),
         message_id=getattr(executor, "message_id", None),
+        scope=getattr(executor, "journal_scope", None),
         user_id=getattr(executor, "user", None),
         agent_id=getattr(executor, "agent_id", None),
     ):
@@ -640,6 +655,7 @@ def journal_refused_call(executor: Any, pause_info: Dict, error: str) -> None:
             pause_info["call_id"],
             error,
             message_id=getattr(executor, "message_id", None),
+            scope=getattr(executor, "journal_scope", None),
             user_id=getattr(executor, "user", None),
         )
 
@@ -773,6 +789,9 @@ class ToolExecutor:
         # conversation, so code_executor still gets a sandbox for the run.
         self.run_scope_id: Optional[str] = None
         self.message_id: Optional[str] = None
+        # The journal's namespace for a turn with no message: the rest of a
+        # paused unattended run sets its pause id (``_journal_key``).
+        self.journal_scope: Optional[str] = None
         # The request's own (already user-scoped) chat attachments, stamped onto
         # sandbox tools so a referenced attachment can be lazily bridged to a
         # conversation-scoped artifact at tool-use time.
@@ -2329,6 +2348,7 @@ class ToolExecutor:
                     llm_name or "unknown",
                     call_args if isinstance(call_args, dict) else {},
                     message_id=self.message_id,
+                    scope=self.journal_scope,
                     user_id=self.user,
                     agent_id=self.agent_id,
                 ):
@@ -2336,6 +2356,7 @@ class ToolExecutor:
                         call_id,
                         repeated,
                         message_id=self.message_id,
+                        scope=self.journal_scope,
                         user_id=self.user,
                     )
                 yield {"type": "tool_call", "data": {**tool_call_data, "status": "error"}}
@@ -2379,6 +2400,7 @@ class ToolExecutor:
                 llm_name or "unknown",
                 call_args if isinstance(call_args, dict) else {},
                 message_id=self.message_id,
+                scope=self.journal_scope,
                 user_id=self.user,
                 agent_id=self.agent_id,
             ):
@@ -2386,6 +2408,7 @@ class ToolExecutor:
                     call_id,
                     tool_call_data["result"],
                     message_id=self.message_id,
+                    scope=self.journal_scope,
                     user_id=self.user,
                 )
             yield {"type": "tool_call", "data": {**tool_call_data, "status": "error"}}
@@ -2421,6 +2444,7 @@ class ToolExecutor:
                 llm_name or "unknown",
                 call_args if isinstance(call_args, dict) else {},
                 message_id=self.message_id,
+                scope=self.journal_scope,
                 user_id=self.user,
                 agent_id=self.agent_id,
             ):
@@ -2428,6 +2452,7 @@ class ToolExecutor:
                     call_id,
                     tool_call_data["result"],
                     message_id=self.message_id,
+                    scope=self.journal_scope,
                     user_id=self.user,
                 )
             yield {"type": "tool_call", "data": {**tool_call_data, "status": "error"}}
@@ -2455,10 +2480,11 @@ class ToolExecutor:
                 call_args if isinstance(call_args, dict) else {},
                 tool_id=tool_data.get("id"),
                 message_id=self.message_id,
+                scope=self.journal_scope,
                 user_id=self.user,
                 agent_id=self.agent_id,
             ):
-                _mark_failed(call_id, refused, message_id=self.message_id, user_id=self.user)
+                _mark_failed(call_id, refused, message_id=self.message_id, scope=self.journal_scope, user_id=self.user)
             yield {"type": "tool_call", "data": {**tool_call_data}}
             self.tool_calls.append(tool_call_data)
             return refused, call_id
@@ -2483,6 +2509,7 @@ class ToolExecutor:
             call_args if isinstance(call_args, dict) else {},
             tool_id=tool_data.get("id"),
             message_id=self.message_id,
+            scope=self.journal_scope,
             user_id=self.user,
             agent_id=self.agent_id,
         )
@@ -2498,7 +2525,7 @@ class ToolExecutor:
             tool_call_data["status"] = "error"
             if proposed_ok:
                 _mark_failed(
-                    call_id, error_message, message_id=self.message_id, user_id=self.user
+                    call_id, error_message, message_id=self.message_id, scope=self.journal_scope, user_id=self.user
                 )
             yield {
                 "type": "tool_call",
@@ -2574,7 +2601,7 @@ class ToolExecutor:
             tool_call_data["status"] = "error"
             if proposed_ok:
                 _mark_failed(
-                    call_id, error_message, message_id=self.message_id, user_id=self.user
+                    call_id, error_message, message_id=self.message_id, scope=self.journal_scope, user_id=self.user
                 )
             yield {"type": "tool_call", "data": {**tool_call_data}}
             self.tool_calls.append(tool_call_data)
@@ -2625,7 +2652,13 @@ class ToolExecutor:
                 tool_call_data["result"] = refused
                 tool_call_data["status"] = "error"
                 if proposed_ok:
-                    _mark_failed(call_id, refused, message_id=self.message_id, user_id=self.user)
+                    _mark_failed(
+                        call_id,
+                        refused,
+                        message_id=self.message_id,
+                        scope=self.journal_scope,
+                        user_id=self.user,
+                    )
                 yield {"type": "tool_call", "data": {**tool_call_data}}
                 self.tool_calls.append(tool_call_data)
                 return refused, call_id
@@ -2664,7 +2697,7 @@ class ToolExecutor:
                     handoff.CallSpec(
                         tool_name=tool_data["name"],
                         action_name=action_name,
-                        journal_key=_journal_key(call_id, self.message_id),
+                        journal_key=_journal_key(call_id, self.message_id, self.journal_scope),
                         arguments=tool_args,
                         parameters=parameters,
                         controls=controls,
@@ -2681,7 +2714,11 @@ class ToolExecutor:
             if proposed_ok:
                 # A time limit too: the call may have had side effects, so it must not read as never run.
                 _mark_failed(
-                    call_id, str(exc) or type(exc).__name__, message_id=self.message_id, user_id=self.user
+                    call_id,
+                    str(exc) or type(exc).__name__,
+                    message_id=self.message_id,
+                    scope=self.journal_scope,
+                    user_id=self.user,
                 )
             raise
 
@@ -2707,6 +2744,7 @@ class ToolExecutor:
                 call_id,
                 result_full,
                 message_id=self.message_id,
+                scope=self.journal_scope,
                 artifact_id=artifact_id,
                 proposed_ok=proposed_ok,
                 tool_name=tool_data["name"],
@@ -2739,7 +2777,11 @@ class ToolExecutor:
                     keep_interrupted(stored=_RESULT_WITHHELD, call_status=result_status(result))
                 elif proposed_ok:
                     _mark_failed(
-                        call_id, str(exc) or type(exc).__name__, message_id=self.message_id, user_id=self.user
+                        call_id,
+                        str(exc) or type(exc).__name__,
+                        message_id=self.message_id,
+                        scope=self.journal_scope,
+                        user_id=self.user,
                     )
                 raise
 

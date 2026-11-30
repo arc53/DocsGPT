@@ -168,6 +168,22 @@ class TestTheRestOfARun:
         # A later gated call of the rest asks again, as the run did.
         assert built["tool_executor"].asks_for_approval is True
 
+    def test_the_rests_calls_are_journaled_under_the_pause(self, pg_conn, monkeypatch):
+        # No message to namespace the journal by: the pause does, so a reused provider call id
+        # never takes another run's row (``record_tool_decision`` stamps and denies under it too).
+        pause_id = "abababab-abab-abab-abab-abababababab"
+        state = {"trigger": "schedule", "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING],
+                 "caller": {}, "_pause_id": pause_id}
+        resume = {"state": state, "actions": [{"call_id": "call-1", "decision": "denied"}],
+                  "deciders": {}, "denials": {}}
+        built = _run(pg_conn, monkeypatch, tool_resume=resume)
+        assert built["tool_executor"].journal_scope == pause_id
+        assert built["tool_executor"].message_id is None
+
+    def test_a_run_that_never_paused_keeps_the_raw_key(self, pg_conn, monkeypatch):
+        built = _run(pg_conn, monkeypatch, events=[{"answer": "ok"}])
+        assert built["tool_executor"].journal_scope is None
+
 
     def test_a_team_agents_decision_is_audited_in_its_team(self, pg_conn, monkeypatch):
         import uuid
