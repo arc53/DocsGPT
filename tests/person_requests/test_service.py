@@ -166,6 +166,30 @@ class TestCreateRequest:
             request = _step(team, run_id, agent_id, conversation_id)
         assert PersonRequestsRepository(pg_conn).open_for_run(run_id)["id"] == request["id"]
 
+    def test_a_request_answered_before_it_is_announced_is_not_announced(self, pg_conn, team, sent):
+        run_id, agent_id, conversation_id = _team_run(pg_conn, team)
+        with patch.object(service, "announce_created"):
+            request = _step(team, run_id, agent_id, conversation_id)
+        payload = notices.event_payload(pg_conn, request)
+        assert PersonRequestsRepository(pg_conn).claim_answer(request["id"], "ann", answer="approve", now=NOW).won
+
+        notices.announce_created(request, payload)
+
+        assert sent["events"] == [] and sent["notes"] == []
+
+    def test_nobody_is_notified_once_the_request_was_answered(self, pg_conn, team, sent):
+        run_id, agent_id, conversation_id = _team_run(pg_conn, team)
+        notes: list = []
+
+        def _notify(**kw):
+            # The first person notified answers at once; the second is not told about an open request.
+            notes.append(kw)
+            PersonRequestsRepository(pg_conn).claim_answer(kw["request_id"], kw["user_id"], answer="approve", now=NOW)
+
+        with patch.object(notices, "notify_user", _notify):
+            _step(team, run_id, agent_id, conversation_id)
+        assert len(notes) == 1
+
     def test_personal_tool_request(self, pg_conn, sent):
         request = service.create_request(
             kind="tool", owner_id="alice", title="Send email", message="", answers=ANSWERS,

@@ -244,20 +244,39 @@ def publish_request_event(
     return people
 
 
+def _still_open(request: dict) -> bool:
+    """Whether the request is still open as it stands now; True when it cannot be read (telling beats silence)."""
+    try:
+        with db_readonly() as conn:
+            status = conn.execute(
+                text("SELECT status FROM person_requests WHERE id = CAST(:id AS uuid)"), {"id": str(request["id"])}
+            ).scalar()
+    except Exception:
+        logger.exception("reading request %s before announcing it failed; announcing it anyway", request.get("id"))
+        return True
+    return status == "open"
+
+
 def announce_created(request: dict, payload: dict) -> None:
     """Tell everyone about a new request: the event to each recipient, a notification to each person asked.
 
-    Call it after the request is committed. Never raises.
+    Call it after the request is committed. Never raises. A request someone already answered (or that
+    closed otherwise) is not announced, and each notification first checks it is still open: a late
+    ``request.created`` or "you are asked" never re-shows a settled request.
 
     Args:
         request: The new row.
         payload: Its :func:`event_payload`, read in the transaction that made it.
     """
+    if not _still_open(request):
+        return
     told = set(publish_request_event(REQUEST_CREATED, request, payload))
     body = " · ".join(p for p in (payload["workspace"]["name"], payload["source"]["name"]) if p)
     for person in request.get("asked_user_ids") or []:
         if is_principal_id(person) or person not in told:
             continue
+        if not _still_open(request):
+            return
         # The starter's own chat shows the request as a card: nothing while they watch it, else Open goes
         # there. Anyone else has no chat to open, only Activity.
         conversation_id = request.get("conversation_id") if person == request.get("starter_id") else None
