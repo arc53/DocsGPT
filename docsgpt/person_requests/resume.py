@@ -473,44 +473,71 @@ def _run(
 def _deliver_in_chat(
     claimed: dict, checkpoint: dict, request: dict, agent_config: dict, resume: dict, conversation: dict
 ) -> dict:
-    """Run the rest as a new assistant message in the chat the run started from, then tell the person."""
+    """Run the rest as a new assistant message in the chat the run started from, then tell the person.
+
+    The message is written while the rest runs (``LiveTurn``). When its row
+    can't be reserved, the rest is appended at the end, its calls journaled
+    under the message's id meanwhile and linked once it is written, as a
+    continuation's are. When the row is gone by the end (the user retried or
+    edited an earlier message, or deleted the chat), nothing points at it and
+    nobody is told; when its save failed, the rest is appended instead.
+    """
+    from docsgpt.agents.tool_executor import defer_journal_parent, release_journal_parent
     from docsgpt.background.live_turn import LiveTurn
     from docsgpt.notifications.kinds import plain_preview
+    from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
 
     message_id = str(uuid.uuid4())
     record = settled_record(request)
     metadata = _turn_metadata(request, claimed, record)
     prompt = _turn_prompt(request, record)
     live = LiveTurn.open(conversation, message_id, prompt=prompt, metadata=metadata)
+    if live is None:
+        defer_journal_parent(message_id)
     try:
-        outcome = _run(
-            claimed,
-            checkpoint,
-            request,
-            agent_config,
-            resume,
-            message_id=message_id,
-            on_event=live.event if live is not None else None,
-            should_stop=live.stopped if live is not None else None,
-        )
-    except Exception:
+        try:
+            outcome = _run(
+                claimed,
+                checkpoint,
+                request,
+                agent_config,
+                resume,
+                message_id=message_id,
+                on_event=live.event if live is not None else None,
+                should_stop=live.stopped if live is not None else None,
+            )
+        except Exception:
+            if live is not None:
+                live.discard()
+            raise
+        if outcome is None:
+            if live is not None:
+                live.discard()
+            return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
+        if isinstance(outcome.get("waiting"), dict):
+            # Stopped again at a later step: this message shows that request's card.
+            metadata = {**metadata, "person_request": outcome["waiting"]}
+        failed = bool(outcome.get("error")) and not (outcome.get("answer") or "").strip()
+        if failed:
+            metadata = {**metadata, "error": outcome.get("error")}
         if live is not None:
-            live.discard()
-        raise
-    if outcome is None:
-        if live is not None:
-            live.discard()
-        return {"resumed": False, "ended": _ended_reason(claimed), "run_id": str(claimed["id"])}
-    if isinstance(outcome.get("waiting"), dict):
-        # Stopped again at a later step: this message shows that request's card.
-        metadata = {**metadata, "person_request": outcome["waiting"]}
-    failed = bool(outcome.get("error")) and not (outcome.get("answer") or "").strip()
-    if failed:
-        metadata = {**metadata, "error": outcome.get("error")}
-    if live is not None:
-        live.finish(outcome, metadata=metadata, stopped=bool(outcome.get("stopped")))
-    else:
-        _append_message(conversation, message_id, prompt, outcome, metadata)
+            saved = live.finish(outcome, metadata=metadata, stopped=bool(outcome.get("stopped")))
+            if saved is MessageUpdateOutcome.NOT_FOUND:
+                if checkpoint.get("message_id"):
+                    _record_on_message(checkpoint["message_id"], request, {})
+                return {**_resumed(claimed, outcome), "message_id": None}
+            if saved is not MessageUpdateOutcome.UPDATED:
+                # Take the half-written row out (the reconciler fails it if this can't) and append the rest
+                # under an id of its own, so the answer is not lost.
+                live.discard()
+                message_id = str(uuid.uuid4())
+                _append_message(conversation, message_id, prompt, outcome, metadata)
+        else:
+            _append_message(conversation, message_id, prompt, outcome, metadata)
+            _link_journal(message_id, outcome)
+    finally:
+        if live is None:
+            release_journal_parent(message_id)
     if failed:
         with db_session() as conn:
             from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -603,6 +630,24 @@ def _append_message(conversation: dict, message_id: str, prompt: str, outcome: d
                 "metadata": metadata,
             },
         )
+
+
+def _link_journal(message_id: str, outcome: dict) -> None:
+    """Link the calls journaled before the appended message existed to it, and confirm them; never raises."""
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+    from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
+
+    keys = [
+        f"{message_id}:{call['call_id']}"
+        for call in outcome.get("tool_calls") or []
+        if isinstance(call, dict) and call.get("call_id")
+    ]
+    try:
+        with db_session() as conn:
+            ToolCallAttemptsRepository(conn).attach_message(keys, message_id)
+            ConversationsRepository(conn).confirm_executed_tool_calls(message_id)
+    except Exception:
+        logger.exception("Linking the tool calls of resumed message %s failed", message_id)
 
 
 def _record_on_message(message_id: str, request: dict, extra: dict) -> Optional[dict]:

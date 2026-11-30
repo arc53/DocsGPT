@@ -12,6 +12,7 @@ from sqlalchemy import text
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.person_requests import resume
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 from tests.person_requests.flow import OWNER, graph, make_agent, of_type, routed, run, saved_workflow
@@ -495,6 +496,8 @@ class FakeLiveTurn:
     """Records what a chat's new message would stream and store."""
 
     opened: list = []
+    #: What ``finish`` returns: the row was saved, unless a test says otherwise.
+    finish_result = MessageUpdateOutcome.UPDATED
 
     def __init__(self, conversation, message_id, prompt, metadata):
         self.conversation, self.message_id, self.prompt, self.metadata = conversation, message_id, prompt, metadata
@@ -515,6 +518,7 @@ class FakeLiveTurn:
 
     def finish(self, outcome, *, metadata, stopped=False):
         self.finished = {"outcome": outcome, "metadata": metadata}
+        return self.finish_result
 
     def discard(self):
         self.finished = "discarded"
@@ -706,6 +710,94 @@ class TestChat:
         assert "Refunded after Approve" in row[0]
         assert row[1] == "complete"
         assert row[2]["resumed_from"]["answer"]["label"] == "Approve"
+
+    def test_without_a_live_row_the_runs_journal_is_linked_to_the_appended_message(self, pg_conn, headless):
+        # With no row to reference, the run's calls are journaled with no message, then linked once it is written.
+        from docsgpt.agents.tool_executor import _parent_column
+
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        _approve(pg_conn, request)
+        seen: dict = {}
+        drive = FakeHeadless.__call__
+
+        def _with_a_call(agent_config, query, *, message_id=None, **kw):
+            seen["parent"] = _parent_column(message_id)
+            pg_conn.execute(
+                text(
+                    "INSERT INTO tool_call_attempts (call_id, tool_name, action_name, arguments, status, message_id) "
+                    "VALUES (:cid, 'github', 'create_issue', '{}'::jsonb, 'executed', CAST(:mid AS uuid))"
+                ),
+                {"cid": f"{message_id}:c1", "mid": seen["parent"]},
+            )
+            outcome = drive(headless, agent_config, query, message_id=message_id, **kw)
+            return {**outcome, "tool_calls": [{"call_id": "c1", "tool_name": "github", "status": "success"}]}
+
+        with (
+            patch("docsgpt.agents.headless_runner.run_agent_headless", _with_a_call),
+            patch("docsgpt.background.live_turn.LiveTurn.open", return_value=None),
+        ):
+            result = _resume(pg_conn, run_id, request)
+
+        assert seen["parent"] is None, "the calls wait for the message to be written"
+        row = pg_conn.execute(
+            text("SELECT message_id, status FROM tool_call_attempts WHERE call_id = :cid"),
+            {"cid": f"{result['message_id']}:c1"},
+        ).fetchone()
+        assert (str(row[0]), row[1]) == (result["message_id"], "confirmed")
+        assert _parent_column(result["message_id"]) == result["message_id"], "no longer deferred"
+
+    def test_a_message_deleted_while_the_rest_ran_is_not_announced(self, pg_conn, headless):
+        # The user retried or edited an earlier message meanwhile: the row is gone, and nothing points at it.
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        self._store_card(pg_conn, chat, run_id)
+        _approve(pg_conn, request)
+        FakeLiveTurn.opened = []
+        sent: dict = {}
+        with (
+            patch("docsgpt.background.live_turn.LiveTurn", FakeLiveTurn),
+            patch.object(FakeLiveTurn, "finish_result", MessageUpdateOutcome.NOT_FOUND),
+        ):
+            result = _resume(pg_conn, run_id, request, sent)
+
+        assert result["status"] == "completed"
+        assert result["message_id"] is None
+        assert not any(n["kind"] == "continuation" for n in sent["notes"])
+        card = pg_conn.execute(
+            text("SELECT message_metadata->'person_request' FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": chat["message_id"]},
+        ).scalar()
+        assert card["status"] == "answered"
+        assert "continued_in" not in card
+
+    def test_a_failed_save_appends_the_rest_so_it_is_not_lost(self, pg_conn, headless):
+        chat = self._chat(pg_conn)
+        run_id, request = _pause(pg_conn, chat=chat)
+        self._store_card(pg_conn, chat, run_id)
+        _approve(pg_conn, request)
+        FakeLiveTurn.opened = []
+        sent: dict = {}
+        with (
+            patch("docsgpt.background.live_turn.LiveTurn", FakeLiveTurn),
+            patch.object(FakeLiveTurn, "finish_result", MessageUpdateOutcome.INVALID),
+        ):
+            result = _resume(pg_conn, run_id, request, sent)
+
+        (turn,) = FakeLiveTurn.opened
+        assert turn.finished == "discarded"
+        row = pg_conn.execute(
+            text("SELECT response, status, conversation_id FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": result["message_id"]},
+        ).fetchone()
+        assert "Refunded after Approve" in row[0]
+        assert (row[1], str(row[2])) == ("complete", chat["conversation_id"])
+        card = pg_conn.execute(
+            text("SELECT message_metadata->'person_request' FROM conversation_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": chat["message_id"]},
+        ).scalar()
+        assert card["continued_in"] == result["message_id"]
+        assert any(n["kind"] == "continuation" for n in sent["notes"])
 
     def test_a_deleted_chat_keeps_the_request_and_the_rest_runs_without_it(self, pg_conn, headless):
         chat = self._chat(pg_conn)
