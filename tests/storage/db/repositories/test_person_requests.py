@@ -1,4 +1,4 @@
-"""PersonRequestsRepository against a real Postgres: create, the reads Activity makes, the claims."""
+"""PersonRequestsRepository against a real Postgres: create, the lookups, the claims."""
 
 from __future__ import annotations
 
@@ -13,23 +13,6 @@ from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 
 NOW = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
 ANSWERS = [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}]
-
-
-def _team(conn, owner: str = "olga", slug: str = "refunds") -> str:
-    team_id = str(
-        conn.execute(
-            text("INSERT INTO teams (name, slug, owner_id) VALUES ('Refunds', :s, :o) RETURNING id"),
-            {"s": slug, "o": owner},
-        ).scalar()
-    )
-    return team_id
-
-
-def _member(conn, team_id: str, user_id: str, role: str) -> None:
-    conn.execute(
-        text("INSERT INTO team_members (team_id, user_id, role) VALUES (CAST(:t AS uuid), :u, :r)"),
-        {"t": team_id, "u": user_id, "r": role},
-    )
 
 
 def _run(conn, owner: str = "alice", runner: str = "alice") -> str:
@@ -52,10 +35,6 @@ def _create(repo: PersonRequestsRepository, **overrides) -> dict:
         **overrides,
     }
     return repo.create(**values)
-
-
-def _in_team(team_id: str, **overrides) -> dict:
-    return {"team_id": team_id, "owner_id": f"__team__{team_id}", **overrides}
 
 
 @pytest.fixture
@@ -88,90 +67,6 @@ class TestCreate:
     def test_get_of_an_unknown_or_malformed_id_is_none(self, repo):
         assert repo.get("not-a-uuid") is None
         assert repo.get("00000000-0000-0000-0000-000000000000") is None
-
-
-class TestOpenForPerson:
-    def test_lists_open_requests_that_ask_the_person_in_the_workspace(self, pg_conn, repo):
-        team_id = _team(pg_conn)
-        _member(pg_conn, team_id, "bob", "team_admin")
-        personal = _create(repo)
-        team = _create(
-            repo, **_in_team(team_id, asked_user_ids=["bob", "olga"], ask={"mode": "roles", "role": "admin"})
-        )
-        _create(repo, asked_user_ids=["carol"], owner_id="carol", starter_id="carol")
-
-        assert [r["id"] for r in repo.list_open_for_person("alice", None)] == [personal["id"]]
-        assert [r["id"] for r in repo.list_open_for_person("bob", team_id)] == [team["id"]]
-        assert repo.list_open_for_person("bob", None) == []
-        assert [r["id"] for r in repo.list_open_for_person("olga", team_id)] == [team["id"]]
-
-    def test_soonest_deadline_first_and_closed_rows_left_out(self, pg_conn, repo):
-        later = _create(repo, deadline=NOW + timedelta(days=7))
-        sooner = _create(repo, deadline=NOW + timedelta(hours=1))
-        done = _create(repo)
-        repo.cancel(done["id"], "alice", now=NOW)
-        assert [r["id"] for r in repo.list_open_for_person("alice", None)] == [sooner["id"], later["id"]]
-
-    def test_someone_who_left_the_team_or_lost_the_role_no_longer_sees_it(self, pg_conn, repo):
-        team_id = _team(pg_conn)
-        _member(pg_conn, team_id, "bob", "team_editor")
-        _member(pg_conn, team_id, "dan", "team_viewer")
-        admins = _create(
-            repo, **_in_team(team_id, asked_user_ids=["bob", "gone"], ask={"mode": "roles", "role": "admin"})
-        )
-        editors = _create(repo, **_in_team(team_id, asked_user_ids=["bob"], ask={"mode": "roles", "role": "editor"}))
-        named = _create(
-            repo, **_in_team(team_id, asked_user_ids=["dan", "gone"], ask={"mode": "people", "people": ["dan"]})
-        )
-        # bob was an admin when asked and is an editor now.
-        assert [r["id"] for r in repo.list_open_for_person("bob", team_id)] == [editors["id"]]
-        assert repo.list_open_for_person("gone", team_id) == []
-        assert [r["id"] for r in repo.list_open_for_person("dan", team_id)] == [named["id"]]
-        assert admins["id"]
-
-    def test_open_counts_across_workspaces_in_one_query(self, pg_conn, repo):
-        team_a = _team(pg_conn, slug="a")
-        team_b = _team(pg_conn, slug="b")
-        _member(pg_conn, team_a, "alice", "team_admin")
-        _create(repo)
-        _create(repo)
-        _create(repo, **_in_team(team_a, asked_user_ids=["alice"]))
-        # Not a member of team b (any more): not counted.
-        _create(repo, **_in_team(team_b, asked_user_ids=["alice"]))
-        assert repo.open_counts_for_person("alice") == {None: 2, team_a: 1}
-        assert repo.open_counts_for_person("nobody") == {}
-
-
-class TestStartedBy:
-    def test_lists_a_starters_open_requests_in_the_workspace(self, pg_conn, repo):
-        team_id = _team(pg_conn)
-        _member(pg_conn, team_id, "julia", "team_editor")
-        waiting = _create(repo, **_in_team(team_id, starter_id="julia", asked_user_ids=["olga"]))
-        _create(repo, **_in_team(team_id, starter_id="olga", asked_user_ids=["olga"]))
-        assert [r["id"] for r in repo.list_open_started_by("julia", team_id)] == [waiting["id"]]
-        assert repo.list_open_started_by("julia", None) == []
-
-
-class TestHistory:
-    def test_lists_closed_requests_the_person_was_asked_or_started_newest_first(self, pg_conn, repo):
-        team_id = _team(pg_conn)
-        _member(pg_conn, team_id, "julia", "team_editor")
-        _member(pg_conn, team_id, "dana", "team_admin")
-        first = _create(repo, **_in_team(team_id, starter_id="julia", asked_user_ids=["dana"]))
-        second = _create(repo, **_in_team(team_id, starter_id="julia", asked_user_ids=["dana"]))
-        _create(  # still open
-            repo, **_in_team(team_id, starter_id="julia", asked_user_ids=["dana"]), deadline=NOW + timedelta(days=7)
-        )
-        repo.claim_answer(first["id"], "dana", answer="approve", comment="Duplicate confirmed.", now=NOW)
-        repo.expire_overdue(now=NOW + timedelta(days=4))
-
-        for person in ("julia", "dana"):
-            rows = repo.list_history(person, team_id)
-            assert [r["status"] for r in rows] == ["expired", "answered"], person
-        assert repo.list_history("julia", team_id, statuses=["answered"])[0]["id"] == first["id"]
-        assert repo.list_history("julia", team_id, since=NOW + timedelta(days=1))[0]["id"] == second["id"]
-        assert repo.list_history("olga", team_id) == []
-        assert repo.list_history("julia", None) == []
 
 
 class TestClaimAnswer:
@@ -237,20 +132,15 @@ class TestExpireOverdue:
 
 
 class TestLookups:
-    def test_by_run_and_by_conversation(self, pg_conn, repo):
+    def test_the_open_request_of_a_run(self, pg_conn, repo):
         run_id = _run(pg_conn)
-        conversation_id = str(
-            pg_conn.execute(text("INSERT INTO conversations (user_id) VALUES ('alice') RETURNING id")).scalar()
-        )
-        step = {"kind": "step", "workflow_run_id": run_id, "node_id": "ask", "conversation_id": conversation_id}
+        step = {"kind": "step", "workflow_run_id": run_id, "node_id": "ask"}
         old = _create(repo, **step)
         repo.expire_overdue(now=NOW + timedelta(days=4))
         current = _create(repo, **step, created_at=NOW + timedelta(days=5), deadline=NOW + timedelta(days=8))
 
-        assert [r["id"] for r in repo.list_for_run(run_id)] == [old["id"], current["id"]]
+        assert repo.get(old["id"])["status"] == "expired"
         assert repo.open_for_run(run_id)["id"] == current["id"]
-        assert [r["id"] for r in repo.list_for_conversation(conversation_id)] == [old["id"], current["id"]]
-        assert repo.list_for_conversation(conversation_id, open_only=True)[0]["id"] == current["id"]
         assert repo.open_for_run("00000000-0000-0000-0000-000000000000") is None
 
     def test_open_requests_a_chats_turns_wait_on_from_a_position(self, pg_conn, repo):

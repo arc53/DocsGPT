@@ -29,9 +29,6 @@ from docsgpt.storage.db.repositories.team_scope import live_grant_sql
 #: Request kinds: a workflow's Ask a Person step, a tool call waiting for approval.
 KINDS = ("step", "tool")
 
-#: Request statuses; only ``open`` changes.
-STATUSES = ("open", "answered", "expired", "cancelled")
-
 #: What started the run: a person in the app, a schedule, a webhook, or an agent key / widget / public link.
 TRIGGERS = ("app", "schedule", "webhook", "api")
 
@@ -121,11 +118,6 @@ def starter_uses_agent_sql(alias: str, user_param: str) -> str:
         f" AND (pru_t.owner_id = {user_param} OR EXISTS (SELECT 1 FROM team_members pru_tm"
         f" WHERE pru_tm.team_id = pru_t.id AND pru_tm.user_id = {user_param}))))))"
     )
-
-
-def _workspace_sql(alias: str) -> str:
-    """SQL matching the ``:team_id`` workspace (NULL for Personal)."""
-    return f"({alias}.team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid))"
 
 
 def _limit(limit: Optional[int]) -> int:
@@ -275,45 +267,6 @@ class PersonRequestsRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
-    def list_open_for_person(self, user_id: str, team_id: Optional[str], *, limit: int = _DEFAULT_LIMIT) -> list[dict]:
-        """Open requests a person may answer in one workspace, soonest deadline first ("Needs you").
-
-        Args:
-            user_id: The person.
-            team_id: The workspace's team, or None for Personal.
-            limit: Most rows (capped at 200).
-
-        Returns:
-            The rows.
-        """
-        rows = self._conn.execute(
-            text(
-                "SELECT pr.* FROM person_requests pr "
-                f"WHERE pr.status = 'open' AND {_workspace_sql('pr')} AND {may_answer_sql('pr', ':user_id')} "
-                "ORDER BY pr.deadline ASC, pr.id ASC LIMIT :limit"
-            ),
-            {"user_id": user_id, "team_id": str(team_id) if team_id else None, "limit": _limit(limit)},
-        ).fetchall()
-        return [row_to_dict(r) for r in rows]
-
-    def open_counts_for_person(self, user_id: str) -> dict[Optional[str], int]:
-        """How many open requests wait for a person in each workspace, in one query (the workspace switcher).
-
-        Args:
-            user_id: The person.
-
-        Returns:
-            ``{team_id or None (Personal): count}``; workspaces with none are absent.
-        """
-        rows = self._conn.execute(
-            text(
-                "SELECT pr.team_id, count(*) FROM person_requests pr "
-                f"WHERE pr.status = 'open' AND {may_answer_sql('pr', ':user_id')} GROUP BY pr.team_id"
-            ),
-            {"user_id": user_id},
-        ).fetchall()
-        return {(str(team) if team else None): int(count) for team, count in rows}
-
     def count_open_tool_for_agent(self, agent_id: str, *, limit: int) -> int:
         """How many ``tool`` requests of an agent are open, counted up to ``limit`` (the cap on asking).
 
@@ -422,78 +375,6 @@ class PersonRequestsRepository:
             text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
             {"key": f"person_requests:tool:{str(agent_id).lower()}"},
         )
-
-    def list_open_started_by(
-        self, starter_id: str, team_id: Optional[str], *, limit: int = _DEFAULT_LIMIT
-    ) -> list[dict]:
-        """Open requests a person's runs wait on in one workspace, oldest first ("Waiting for {name}").
-
-        Args:
-            starter_id: The person who started the runs.
-            team_id: The workspace's team, or None for Personal.
-            limit: Most rows (capped at 200).
-
-        Returns:
-            The rows, while the starter is still in the workspace.
-        """
-        rows = self._conn.execute(
-            text(
-                "SELECT pr.* FROM person_requests pr "
-                f"WHERE pr.status = 'open' AND pr.starter_id = :user_id AND {_workspace_sql('pr')} "
-                f"AND {team_member_sql('pr', ':user_id')} "
-                "ORDER BY pr.created_at ASC, pr.id ASC LIMIT :limit"
-            ),
-            {"user_id": starter_id, "team_id": str(team_id) if team_id else None, "limit": _limit(limit)},
-        ).fetchall()
-        return [row_to_dict(r) for r in rows]
-
-    def list_history(
-        self,
-        user_id: str,
-        team_id: Optional[str],
-        *,
-        since: Optional[datetime] = None,
-        statuses: Optional[Iterable[str]] = None,
-        limit: int = _DEFAULT_LIMIT,
-    ) -> list[dict]:
-        """Closed requests a person was asked or started in one workspace, newest closed first (History).
-
-        Args:
-            user_id: The person.
-            team_id: The workspace's team, or None for Personal.
-            since: Only requests closed at or after this moment.
-            statuses: Only these of ``answered``, ``expired``, ``cancelled``; all three by default.
-            limit: Most rows (capped at 200).
-
-        Returns:
-            The rows, while the person is still in the workspace.
-        """
-        closed = [s for s in (statuses or STATUSES) if s != "open" and s in STATUSES]
-        if not closed:
-            return []
-        clauses = [
-            "pr.status = ANY(:statuses)",
-            _workspace_sql("pr"),
-            "(pr.asked_user_ids @> ARRAY[CAST(:user_id AS text)] OR pr.starter_id = :user_id)",
-            team_member_sql("pr", ":user_id"),
-        ]
-        params: dict[str, Any] = {
-            "user_id": user_id,
-            "team_id": str(team_id) if team_id else None,
-            "statuses": closed,
-            "limit": _limit(limit),
-        }
-        if since is not None:
-            clauses.append("pr.closed_at >= :since")
-            params["since"] = since
-        rows = self._conn.execute(
-            text(
-                f"SELECT pr.* FROM person_requests pr WHERE {' AND '.join(clauses)} "
-                "ORDER BY pr.closed_at DESC, pr.id DESC LIMIT :limit"
-            ),
-            params,
-        ).fetchall()
-        return [row_to_dict(r) for r in rows]
 
     def claim_answer(
         self,
@@ -639,19 +520,6 @@ class PersonRequestsRepository:
         ).fetchall()
         return [row_to_dict(r) for r in rows]
 
-    def list_for_run(self, run_id: str) -> list[dict]:
-        """Every request of a run, oldest first."""
-        if not looks_like_uuid(run_id):
-            return []
-        rows = self._conn.execute(
-            text(
-                "SELECT * FROM person_requests WHERE workflow_run_id = CAST(:id AS uuid) "
-                "ORDER BY created_at ASC, id ASC"
-            ),
-            {"id": str(run_id)},
-        ).fetchall()
-        return [row_to_dict(r) for r in rows]
-
     def open_for_run(self, run_id: str) -> Optional[dict]:
         """The request a run waits on, or None (a run waits on one at a time)."""
         if not looks_like_uuid(run_id):
@@ -661,28 +529,6 @@ class PersonRequestsRepository:
             {"id": str(run_id)},
         ).fetchone()
         return row_to_dict(row) if row is not None else None
-
-    def list_for_conversation(self, conversation_id: str, *, open_only: bool = False) -> list[dict]:
-        """The requests made from a chat, oldest first.
-
-        Args:
-            conversation_id: The chat.
-            open_only: Only the open ones.
-
-        Returns:
-            The rows.
-        """
-        if not looks_like_uuid(conversation_id):
-            return []
-        status = " AND status = 'open'" if open_only else ""
-        rows = self._conn.execute(
-            text(
-                f"SELECT * FROM person_requests WHERE conversation_id = CAST(:id AS uuid){status} "
-                "ORDER BY created_at ASC, id ASC"
-            ),
-            {"id": str(conversation_id)},
-        ).fetchall()
-        return [row_to_dict(r) for r in rows]
 
     def open_in_conversation_from(self, conversation_id: str, position: int) -> list[str]:
         """The open requests that a chat's turns at ``position`` or later wait on.
