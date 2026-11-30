@@ -200,6 +200,36 @@ class ScheduleRunsRepository:
         ).first()
         return scalar is not None
 
+    def has_waiting_run(self, schedule_id: str) -> bool:
+        """True iff a run the schedule started waits for someone's answer, or is carrying on after one.
+
+        Such a run's ``schedule_runs`` row has already ended (``success`` with
+        what it said so far), so :meth:`has_active_run` does not see it. The
+        link is the schedule id the wait keeps: a workflow run's
+        ``checkpoint`` (``waiting``, or ``running`` once a resume claimed it;
+        a finished run's checkpoint is cleared), or a paused agent run's
+        ``state`` in ``agent_run_pauses`` (a tool call waiting for approval).
+
+        Args:
+            schedule_id: The schedule.
+
+        Returns:
+            True when one waits.
+        """
+        scalar = self._conn.execute(
+            text(
+                """
+                SELECT 1 FROM workflow_runs
+                WHERE status IN ('waiting', 'running') AND checkpoint ->> 'schedule_id' = :id
+                UNION ALL
+                SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_id' = :id
+                LIMIT 1
+                """
+            ),
+            {"id": str(schedule_id)},
+        ).first()
+        return scalar is not None
+
     def list_runs(
         self,
         schedule_id: str,

@@ -121,15 +121,18 @@ def dispatch_due_runs() -> Dict[str, int]:
             ):
                 continue
 
-            # Overlap guard: never enqueue while a previous run is active.
-            if runs_repo.has_active_run(str(schedule["id"])):
+            # Overlap guard: never enqueue while a previous run is active, nor,
+            # for a recurring schedule, while an earlier run waits for someone's
+            # answer (each fire would otherwise ask again while the first waits).
+            active = runs_repo.has_active_run(str(schedule["id"]))
+            if active or (trigger_type == "recurring" and runs_repo.has_waiting_run(str(schedule["id"]))):
                 runs_repo.record_skipped(
                     str(schedule["id"]),
                     schedule["user_id"],
                     agent_id,
                     scheduled_for,
                     error_type="overlap",
-                    error="previous run still active",
+                    error="previous run still active" if active else "previous run still waiting for an answer",
                 )
                 counts["skipped"] += 1
                 if trigger_type == "recurring":
