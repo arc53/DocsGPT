@@ -339,6 +339,46 @@ describe('RequestPanel', () => {
     expect(service.get).toHaveBeenCalledTimes(2);
   });
 
+  it('does not read it again when the event only says what its own answer did', async () => {
+    service.get.mockResolvedValue(OPEN);
+    service.answer.mockResolvedValue({
+      ...ANSWERED_BY_LENA,
+      answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+    });
+    await render();
+    await act(async () => button('Approve').click());
+    await act(async () => {
+      store.dispatch(
+        sseEventReceived({
+          id: 'e1',
+          type: 'request.answered',
+          payload: { request_id: 'r1', status: 'answered' },
+        }),
+      );
+    });
+    expect(service.get).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('You answered “Approve”');
+  });
+
+  it('reads it again on its request.created event, a retry after a failed first read', async () => {
+    service.get
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(OPEN);
+    await render();
+    expect(text()).toContain('Couldn’t load the request');
+    await act(async () => {
+      store.dispatch(
+        sseEventReceived({
+          id: 'e1',
+          type: 'request.created',
+          payload: { request_id: 'r1', status: 'open' },
+        }),
+      );
+    });
+    expect(service.get).toHaveBeenCalledTimes(2);
+    expect(buttons()).toHaveLength(2);
+  });
+
   it('marks the fields the server refused', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockRejectedValue(

@@ -112,7 +112,9 @@ export function usePersonRequest(id: string | null) {
   }, [reload]);
 
   // An event about it moves it on; the one already there when it opened
-  // is what the first load read.
+  // is what the first load read. One that says the status already loaded
+  // (the event of the reader's own answer) changes nothing; `request.created`
+  // reads again all the same, a retry after a failed first load.
   const latest = useSelector((root: RootState) =>
     latestRequestEvent(root.notifications?.recentEvents ?? [], id),
   );
@@ -120,6 +122,11 @@ export function usePersonRequest(id: string | null) {
     id,
     event: latest,
   });
+  const loadedStatus = useRef<string | null>(null);
+  useEffect(() => {
+    loadedStatus.current =
+      state.id === id && state.request ? state.request.status : null;
+  }, [id, state]);
   useEffect(() => {
     if (seen.current.id !== id) {
       seen.current = { id, event: latest };
@@ -127,6 +134,14 @@ export function usePersonRequest(id: string | null) {
     }
     if (latest && latest !== seen.current.event) {
       seen.current.event = latest;
+      const status = (latest.payload as { status?: string } | undefined)
+        ?.status;
+      if (
+        latest.type !== 'request.created' &&
+        status &&
+        status === loadedStatus.current
+      )
+        return;
       void reload();
     }
   }, [id, latest, reload]);
