@@ -99,10 +99,10 @@ const ANSWERED_BY_LENA: PersonRequest = {
 // A token whose subject is dana: the panel tells her own answer from others'.
 const TOKEN = `x.${btoa(JSON.stringify({ sub: 'dana' }))}.y`;
 
-const makeStore = () =>
+const makeStore = (token: string | null = TOKEN) =>
   configureStore({
     reducer: {
-      preference: () => ({ token: TOKEN }),
+      preference: () => ({ token }),
       notifications: notificationsReducer,
     },
   });
@@ -174,6 +174,15 @@ describe('RequestPanel', () => {
     expect(buttons().map((b) => b.textContent)).toEqual(['Reject', 'Approve']);
     expect(buttons()[1].dataset.variant).toBe('default');
     expect(buttons()[0].dataset.variant).toBe('outline');
+  });
+
+  it('lists everyone asked under "Also asked" only when it knows who is reading', async () => {
+    // Auth off: no token, so no reader id to leave out.
+    store = makeStore(null);
+    service.get.mockResolvedValue(OPEN);
+    await render();
+    expect(text()).not.toContain('Also asked');
+    expect(text()).not.toContain('lena@meridian.test');
   });
 
   it('sends the answer with the details and the comment, then says it was yours', async () => {

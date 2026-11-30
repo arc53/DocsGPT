@@ -172,8 +172,9 @@ function RequestPanelContent({
       (Boolean(readerId) && request.answered_by?.user_id === readerId));
   const canAnswer = status === 'open' && request.you.can_answer;
   const canCancel = status === 'open' && request.you.can_cancel;
+  // With no reader id (auth off) nobody can be told apart from the reader.
   const others = request.asked.filter(
-    (person) => !(readerId && person.user_id === readerId),
+    (person) => Boolean(readerId) && person.user_id !== readerId,
   );
   const listNames = (names: string[]) =>
     new Intl.ListFormat(intlLocale(i18n.language), {
