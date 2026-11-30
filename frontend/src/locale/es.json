@@ -147,7 +147,8 @@
         "failed": "Fallida",
         "skipped": "Omitida",
         "success": "Correcta",
-        "timeout": "Tiempo agotado"
+        "timeout": "Tiempo agotado",
+        "waiting": "En espera"
       },
       "statusFilter": "Estado",
       "statusFilters": {

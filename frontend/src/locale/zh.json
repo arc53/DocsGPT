@@ -139,7 +139,8 @@
         "failed": "失败",
         "skipped": "已跳过",
         "success": "成功",
-        "timeout": "超时"
+        "timeout": "超时",
+        "waiting": "等待中"
       },
       "statusFilter": "状态",
       "statusFilters": {

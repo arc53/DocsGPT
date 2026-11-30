@@ -139,7 +139,8 @@
         "failed": "失敗",
         "skipped": "スキップ",
         "success": "成功",
-        "timeout": "タイムアウト"
+        "timeout": "タイムアウト",
+        "waiting": "待機中"
       },
       "statusFilter": "ステータス",
       "statusFilters": {

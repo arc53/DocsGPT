@@ -155,7 +155,8 @@
         "failed": "Сбой",
         "skipped": "Пропущено",
         "success": "Успешно",
-        "timeout": "Превышено время"
+        "timeout": "Превышено время",
+        "waiting": "Ожидает"
       },
       "statusFilter": "Статус",
       "statusFilters": {

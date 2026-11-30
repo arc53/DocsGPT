@@ -48,17 +48,20 @@ def _schedule_run(conn, status="success", minutes_ago=10, name="Daily digest", a
     return run
 
 
-def _trace(conn, source="webhook", status="ok", agent=None, workflow_run_id=None, minutes_ago=5):
-    conn.execute(
-        text(
-            "INSERT INTO request_traces (id, user_id, agent_id, source, name, status, started_at, duration_ms, summary, "
-            "workflow_run_id) VALUES (gen_random_uuid(), 'u1', CAST(:a AS uuid), :s, :s, :st, :t, 3100, CAST(:sum AS jsonb), "
-            "CAST(:w AS uuid))"
-        ),
-        {
-            "a": agent, "s": source, "st": status, "t": _now() - timedelta(minutes=minutes_ago),
-            "sum": json.dumps({"input_tokens": 300, "output_tokens": 112}), "w": workflow_run_id,
-        },
+def _trace(conn, source="webhook", status="ok", agent=None, workflow_run_id=None, minutes_ago=5, request_id=None):
+    return str(
+        conn.execute(
+            text(
+                "INSERT INTO request_traces (id, user_id, agent_id, source, name, status, started_at, duration_ms, "
+                "summary, workflow_run_id, request_id) VALUES (gen_random_uuid(), 'u1', CAST(:a AS uuid), :s, :s, :st, "
+                ":t, 3100, CAST(:sum AS jsonb), CAST(:w AS uuid), :rid) RETURNING id"
+            ),
+            {
+                "a": agent, "s": source, "st": status, "t": _now() - timedelta(minutes=minutes_ago),
+                "sum": json.dumps({"input_tokens": 300, "output_tokens": 112}), "w": workflow_run_id,
+                "rid": request_id,
+            },
+        ).scalar()
     )
 
 
@@ -184,6 +187,78 @@ class TestKinds:
             ("", "Renewal"),
             (agents["Shared desk"], "Shared desk"),
         ]
+
+
+class TestRunsThatWaited:
+    """One row per webhook delivery, whose status is the run's own: a pause and its resume share the task id."""
+
+    def _ended(self, conn, run, reason):
+        conn.execute(
+            text("UPDATE workflow_runs SET result = jsonb_build_object('failed_reason', CAST(:r AS text)) "
+                 "WHERE id = CAST(:id AS uuid)"),
+            {"r": reason, "id": run},
+        )
+
+    def _webhooks(self, conn, **kwargs):
+        return [r for r in history.list_history(conn, "u1", **kwargs)["runs"] if r["kind"] == "webhook"]
+
+    def test_a_run_still_waiting_reads_waiting(self, pg_conn):
+        agent, run = _workflow_run(pg_conn, status="waiting", minutes_ago=30)
+        pause = _trace(pg_conn, status="paused", agent=agent, workflow_run_id=run, minutes_ago=30, request_id="task-1")
+        [row] = history.list_history(pg_conn, "u1")["runs"]
+        assert (row["kind"], row["status"], row["id"], row["workflow_run_id"]) == ("webhook", "waiting", pause, run)
+
+    def test_a_resumed_run_is_one_row_with_its_final_status(self, pg_conn):
+        agent, run = _workflow_run(pg_conn, status="completed", minutes_ago=1)
+        pause = _trace(pg_conn, status="paused", agent=agent, workflow_run_id=run, minutes_ago=30, request_id="task-1")
+        rest = _trace(pg_conn, status="ok", agent=agent, workflow_run_id=run, minutes_ago=2, request_id="task-1")
+        [row] = history.list_history(pg_conn, "u1")["runs"]
+        assert (row["kind"], row["status"], row["error_type"]) == ("webhook", "success", None)
+        # The row keeps the delivery's first trace as its id and opens the latest one.
+        assert (row["id"], row["trace_id"]) == (pause, rest)
+        assert row["tokens"] == 2 * 412
+        assert row["duration_ms"] == 2 * 3100
+
+    @pytest.mark.parametrize(
+        "reason, status", [("request_expired", "expired"), ("request_cancelled", "cancelled"), (None, "failed")],
+    )
+    def test_a_run_ended_at_its_step_names_why(self, pg_conn, reason, status):
+        agent, run = _workflow_run(pg_conn, status="failed", minutes_ago=1)
+        self._ended(pg_conn, run, reason)
+        _trace(pg_conn, status="paused", agent=agent, workflow_run_id=run, minutes_ago=30, request_id="task-1")
+        [row] = history.list_history(pg_conn, "u1")["runs"]
+        assert (row["kind"], row["status"], row["error_type"]) == ("webhook", status, reason)
+        assert [r["id"] for r in self._webhooks(pg_conn, status=status)] == [row["id"]]
+        if status != "failed":
+            assert self._webhooks(pg_conn, status="failed") == []
+
+    def test_a_tool_approval_run_is_one_row_with_its_final_status(self, pg_conn):
+        # No workflow run: the resume's own trace is the delivery's outcome.
+        agent = _agent(pg_conn, "Vendor Due Diligence")
+        _trace(pg_conn, status="paused", agent=agent, minutes_ago=30, request_id="task-2")
+        _trace(pg_conn, status="error", agent=agent, minutes_ago=2, request_id="task-2")
+        [row] = history.list_history(pg_conn, "u1")["runs"]
+        assert (row["kind"], row["status"]) == ("webhook", "failed")
+
+    def test_a_tool_approval_run_waits_while_its_pause_does(self, pg_conn):
+        agent = _agent(pg_conn, "Vendor Due Diligence")
+        _trace(pg_conn, status="paused", agent=agent, minutes_ago=30, request_id="task-3")
+        pg_conn.execute(
+            text("INSERT INTO agent_run_pauses (trigger, current_call_id, state) "
+                 "VALUES ('webhook', 'call-1', CAST(:s AS json))"),
+            {"s": json.dumps({"webhook_task_id": "task-3", "messages": []})},
+        )
+        assert [r["status"] for r in history.list_history(pg_conn, "u1")["runs"]] == ["waiting"]
+        # Its pause gone with no rest recorded (the payer stopped it, the resume broke): it did not go on.
+        pg_conn.execute(text("DELETE FROM agent_run_pauses"))
+        assert [r["status"] for r in history.list_history(pg_conn, "u1")["runs"]] == ["failed"]
+
+    def test_separate_deliveries_stay_separate_rows(self, pg_conn):
+        agent = _agent(pg_conn, "Onboarding")
+        _trace(pg_conn, agent=agent, minutes_ago=3, request_id="task-a")
+        _trace(pg_conn, agent=agent, minutes_ago=2, request_id="task-b")
+        _trace(pg_conn, agent=agent, minutes_ago=1)
+        assert len(self._webhooks(pg_conn)) == 3
 
 
 class TestFilters:

@@ -332,6 +332,9 @@ def run_agent_headless(
             )
             if outcome.get("error"):
                 status = tracing.STATUS_ERROR
+            elif outcome.get("waiting") is not None:
+                # Stopped to wait for a person's answer: not over, so not ``ok`` (History reads it as waiting).
+                status = tracing.STATUS_PAUSED
             return outcome
         except BaseException:
             status = tracing.STATUS_ERROR

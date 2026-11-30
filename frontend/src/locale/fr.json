@@ -147,7 +147,8 @@
         "failed": "Échec",
         "skipped": "Ignorée",
         "success": "Réussite",
-        "timeout": "Délai dépassé"
+        "timeout": "Délai dépassé",
+        "waiting": "En attente"
       },
       "statusFilter": "Statut",
       "statusFilters": {

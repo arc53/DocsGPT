@@ -2,11 +2,13 @@
 
 Six sources are folded into one row shape with one status vocabulary
 (``success``, ``failed``, ``timeout``, ``skipped``, ``cancelled``; a request
-has ``answered``, ``expired`` or ``cancelled``):
+has ``answered``, ``expired`` or ``cancelled``; a webhook run still waiting
+for an answer is ``waiting``):
 
 - **schedule**: ``schedule_runs`` that ended.
-- **webhook**: webhook runs, from their ``request_traces`` row (a webhook run
-  has no table of its own).
+- **webhook**: webhook runs, from their ``request_traces`` rows (a webhook run
+  has no table of its own), one row per delivery: a run that waited for an
+  answer and its resume are one row, ``waiting`` until it ends.
 - **workflow**: ``workflow_runs`` that ended, except those a webhook or
   scheduled run already lists (its trace names the workflow run, and a
   scheduled one is also named by the run's ``started_by``). A run lists in
@@ -93,27 +95,64 @@ _SCHEDULE = f"""
       AND COALESCE(sr.finished_at, sr.scheduled_for) > now() - make_interval(days => :days)
 """
 
+# One row per webhook delivery. A run that stopped to ask a person flushed a
+# ``paused`` trace, and its resume another under the same task id
+# (``request_id``), so a delivery's traces fold into one row: the first trace
+# names the row, the latest is the one it opens, and their time and tokens add
+# up (the wait is ``waited_ms``). Its status is the run's own: a workflow
+# run's from its row (``request_expired`` reads ``expired``,
+# ``request_cancelled`` ``cancelled``), else the latest trace's, ``waiting``
+# while paused. A paused agent run whose pause is gone with no later trace
+# ended without going on (its payer stopped it, or its resume broke).
 _WEBHOOK = f"""
-    SELECT 'webhook' AS kind, t.id::text AS id,
-           COALESCE(a.name, t.name) AS title,
-           t.agent_id::text AS agent_id, a.name AS agent_name,
-           t.conversation_id::text AS conversation_id, NULL::text AS conversation_name,
+    SELECT 'webhook' AS kind, d.first_id::text AS id,
+           COALESCE(a.name, d.name) AS title,
+           d.agent_id::text AS agent_id, a.name AS agent_name,
+           d.conversation_id::text AS conversation_id, NULL::text AS conversation_name,
            'webhook' AS trigger,
-           CASE t.status WHEN 'ok' THEN 'success' WHEN 'cancelled' THEN 'cancelled' ELSE 'failed' END AS status,
-           t.started_at + make_interval(secs => COALESCE(t.duration_ms, 0) / 1000.0) AS at,
-           t.duration_ms::bigint AS duration_ms,
-           (COALESCE((t.summary ->> 'input_tokens')::bigint, 0)
-            + COALESCE((t.summary ->> 'output_tokens')::bigint, 0)) AS tokens,
-           NULL::text AS schedule_id, t.id::text AS trace_id,
-           t.workflow_run_id::text AS workflow_run_id,
-           NULL::text AS error_type, NULL::text AS error,
+           CASE WHEN r.status = 'completed' THEN 'success'
+                WHEN r.status = 'failed' THEN
+                    CASE r.result ->> 'failed_reason'
+                        WHEN 'request_cancelled' THEN 'cancelled'
+                        WHEN 'request_expired' THEN 'expired'
+                        ELSE 'failed' END
+                WHEN d.last_status = 'ok' THEN 'success'
+                WHEN d.last_status = 'cancelled' THEN 'cancelled'
+                WHEN d.last_status = 'paused' AND (r.id IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM agent_run_pauses p WHERE p.state ->> 'webhook_task_id' = d.delivery
+                )) THEN 'waiting'
+                ELSE 'failed' END AS status,
+           d.ended AS at,
+           d.duration_ms, d.tokens,
+           NULL::text AS schedule_id, d.last_id::text AS trace_id,
+           d.workflow_run_id::text AS workflow_run_id,
+           CASE WHEN r.status = 'failed' THEN r.result ->> 'failed_reason' END AS error_type,
+           NULL::text AS error,
            {owner_team_sql("a.user_id")} AS ws_team
-    FROM request_traces t
-    LEFT JOIN agents a ON a.id = t.agent_id
-    WHERE t.user_id = :user_id
-      AND t.source = 'webhook'
-      AND t.status IN ('ok', 'error', 'cancelled')
-      AND t.started_at > now() - make_interval(days => :days)
+    FROM (
+        SELECT COALESCE(t.request_id, t.id::text) AS delivery,
+               (ARRAY_AGG(t.id ORDER BY t.started_at, t.id))[1] AS first_id,
+               (ARRAY_AGG(t.id ORDER BY t.started_at DESC, t.id DESC))[1] AS last_id,
+               (ARRAY_AGG(t.status ORDER BY t.started_at DESC, t.id DESC))[1] AS last_status,
+               (ARRAY_AGG(t.name ORDER BY t.started_at, t.id))[1] AS name,
+               (ARRAY_AGG(t.agent_id ORDER BY t.started_at, t.id))[1] AS agent_id,
+               (ARRAY_AGG(t.conversation_id ORDER BY t.started_at, t.id)
+                   FILTER (WHERE t.conversation_id IS NOT NULL))[1] AS conversation_id,
+               (ARRAY_AGG(t.workflow_run_id ORDER BY t.started_at, t.id)
+                   FILTER (WHERE t.workflow_run_id IS NOT NULL))[1] AS workflow_run_id,
+               MAX(t.started_at + make_interval(secs => COALESCE(t.duration_ms, 0) / 1000.0)) AS ended,
+               SUM(t.duration_ms)::bigint AS duration_ms,
+               SUM(COALESCE((t.summary ->> 'input_tokens')::bigint, 0)
+                   + COALESCE((t.summary ->> 'output_tokens')::bigint, 0))::bigint AS tokens
+        FROM request_traces t
+        WHERE t.user_id = :user_id
+          AND t.source = 'webhook'
+          AND t.status IN ('ok', 'error', 'cancelled', 'paused')
+          AND t.started_at > now() - make_interval(days => :days)
+        GROUP BY COALESCE(t.request_id, t.id::text)
+    ) d
+    LEFT JOIN agents a ON a.id = d.agent_id
+    LEFT JOIN workflow_runs r ON r.id = d.workflow_run_id
 """
 
 _WORKFLOW = f"""

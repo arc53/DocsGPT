@@ -544,6 +544,28 @@ describe('History requests', () => {
     expect(badgeOf(cancelled).dataset.variant).toBe('neutral');
   });
 
+  it('says a webhook run still waiting for an answer is waiting, not a success', async () => {
+    await render([
+      run({
+        kind: 'webhook',
+        id: 't2',
+        title: 'Refund Desk',
+        trigger: 'webhook',
+        schedule_id: null,
+        trace_id: 't2',
+        workflow_run_id: 'w4',
+        status: 'waiting',
+        waited_ms: 600_000,
+      }),
+    ]);
+    const [waiting] = rows();
+    expect(badgeOf(waiting).textContent).toBe(
+      'activity.history.status.waiting',
+    );
+    expect(badgeOf(waiting).dataset.variant).toBe('warning');
+    expect(waiting.textContent).toContain('activity.history.waited');
+  });
+
   it('asks for requests only under their filter', async () => {
     await render([REQUEST]);
     await act(async () =>

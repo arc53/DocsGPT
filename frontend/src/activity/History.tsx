@@ -85,6 +85,8 @@ const STATUS_BADGE: Record<
   cancelled: 'neutral',
   answered: 'neutral',
   expired: 'neutral',
+  // Paused until someone answers: not over yet.
+  waiting: 'warning',
 };
 
 const KIND_FILTERS = [

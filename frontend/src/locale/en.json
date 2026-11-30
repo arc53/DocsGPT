@@ -139,7 +139,8 @@
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Success",
-        "timeout": "Timed out"
+        "timeout": "Timed out",
+        "waiting": "Waiting"
       },
       "statusFilter": "Status",
       "statusFilters": {
