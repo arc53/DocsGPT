@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
+from sqlalchemy import text
 
 from docsgpt.person_requests.asked import may_answer, may_view, resolve_asked
+from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.person_requests import may_answer_sql
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 
 
@@ -105,3 +110,81 @@ class TestMayAnswer:
         assert not may_view(pg_conn, request, "ed")
         gone = {**request, "starter_id": "gone"}
         assert not may_view(pg_conn, gone, "gone")
+
+
+class TestSharedPersonalAgent:
+    """A Personal agent shared with a teammate asks them when they start a run; answering re-checks the share.
+
+    Each case is checked with ``may_answer`` and with ``may_answer_sql`` (the lists' and counts' copy of the rule).
+    """
+
+    @pytest.fixture
+    def shared(self, pg_conn) -> dict:
+        """Alice's Personal agent, shared with her team Ops, where Bob is a Viewer."""
+        team = TeamsRepository(pg_conn).create(name="Ops", slug=f"o-{uuid.uuid4().hex[:6]}", owner_id="alice")
+        tid = str(team["id"])
+        TeamMembersRepository(pg_conn).add_member(tid, "bob", role="team_viewer")
+        agent = str(AgentsRepository(pg_conn).create("alice", "Refund Desk", "published", agent_type="workflow")["id"])
+        TeamResourceGrantsRepository(pg_conn).grant(tid, "agent", agent, "alice", "alice")
+        return {"team": tid, "agent": agent}
+
+    @staticmethod
+    def _request(agent: str | None, *, starter: str | None = "bob", asked=("bob",)) -> dict:
+        return {
+            "team_id": None, "owner_id": "alice", "asked_user_ids": list(asked), "starter_id": starter,
+            "agent_id": agent, "ask": {"mode": "starter", "configured_mode": "starter"},
+        }
+
+    @staticmethod
+    def _sql(conn, request: dict, user: str) -> bool:
+        return bool(
+            conn.execute(
+                text(
+                    f"SELECT {may_answer_sql('pr', ':user_id')} FROM (SELECT CAST(:team AS uuid) AS team_id, "
+                    "CAST(:asked AS text[]) AS asked_user_ids, CAST(:starter AS text) AS starter_id, "
+                    "CAST(:owner AS text) AS owner_id, CAST(:agent AS uuid) AS agent_id, "
+                    "CAST(:ask AS jsonb) AS ask) pr"
+                ),
+                {
+                    "user_id": user, "team": request["team_id"], "asked": request["asked_user_ids"],
+                    "starter": request["starter_id"], "owner": request["owner_id"], "agent": request["agent_id"],
+                    "ask": json.dumps(request["ask"]),
+                },
+            ).scalar()
+        )
+
+    def _both(self, conn, request: dict, user: str) -> tuple[bool, bool]:
+        return may_answer(conn, request, user), self._sql(conn, request, user)
+
+    def test_the_starter_answers_while_the_agent_is_shared_with_them(self, pg_conn, shared):
+        assert self._both(pg_conn, self._request(shared["agent"]), "bob") == (True, True)
+
+    def test_not_once_the_agent_is_unshared_from_them(self, pg_conn, shared):
+        TeamResourceGrantsRepository(pg_conn).revoke(shared["team"], "agent", shared["agent"])
+        assert self._both(pg_conn, self._request(shared["agent"]), "bob") == (False, False)
+
+    def test_not_once_they_left_the_team_it_is_shared_with(self, pg_conn, shared):
+        pg_conn.execute(
+            text("DELETE FROM team_members WHERE team_id = CAST(:t AS uuid) AND user_id = 'bob'"), {"t": shared["team"]}
+        )
+        assert self._both(pg_conn, self._request(shared["agent"]), "bob") == (False, False)
+
+    def test_not_once_the_agent_moved_to_a_team_they_are_not_in(self, pg_conn, shared):
+        other = str(TeamsRepository(pg_conn).create(name="Sales", slug=f"s-{uuid.uuid4().hex[:6]}", owner_id="olga")["id"])
+        pg_conn.execute(
+            text("UPDATE agents SET user_id = :p WHERE id = CAST(:a AS uuid)"),
+            {"p": f"__team__{other}", "a": shared["agent"]},
+        )
+        assert self._both(pg_conn, self._request(shared["agent"]), "bob") == (False, False)
+        TeamMembersRepository(pg_conn).add_member(other, "bob", role="team_viewer")
+        assert self._both(pg_conn, self._request(shared["agent"]), "bob") == (True, True)
+
+    def test_the_owner_and_a_request_with_no_agent_or_no_starter_are_not_rechecked(self, pg_conn, shared):
+        TeamResourceGrantsRepository(pg_conn).revoke(shared["team"], "agent", shared["agent"])
+        owner = self._request(shared["agent"], starter="alice", asked=("alice",))
+        assert self._both(pg_conn, owner, "alice") == (True, True)
+        # Nobody started it in the app: the owner is asked.
+        outside = self._request(shared["agent"], starter=None, asked=("alice",))
+        assert self._both(pg_conn, outside, "alice") == (True, True)
+        # The agent was deleted (``agent_id`` set to NULL): the resume ends the run, as for anyone.
+        assert self._both(pg_conn, self._request(None), "bob") == (True, True)

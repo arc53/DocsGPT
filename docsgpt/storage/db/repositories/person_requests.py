@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import person_requests_table
+from docsgpt.storage.db.repositories.team_scope import live_grant_sql
 
 #: Request kinds: a workflow's Ask a Person step, a tool call waiting for approval.
 KINDS = ("step", "tool")
@@ -61,7 +62,9 @@ def may_answer_sql(alias: str, user_param: str) -> str:
     """SQL that holds while a person may answer a request: asked, and still allowed.
 
     Asked: in ``asked_user_ids`` (the GIN index serves the ``@>``). Still
-    allowed: any request in Personal; in a team, its owner, or a member who
+    allowed: in Personal, any request, except that a starter who is not the
+    owner must still be able to use its agent (:func:`starter_uses_agent_sql`);
+    in a team, its owner, or a member who
     still holds the role the request asked for (``ask.mode = 'roles'``:
     ``team_admin``, or for ``ask.role = 'editor'`` also ``team_editor``) or
     any role for the other modes. The same rule as
@@ -76,12 +79,47 @@ def may_answer_sql(alias: str, user_param: str) -> str:
     """
     return (
         f"({alias}.asked_user_ids @> ARRAY[CAST({user_param} AS text)]"
-        f" AND ({alias}.team_id IS NULL"
+        f" AND (({alias}.team_id IS NULL AND {starter_uses_agent_sql(alias, user_param)})"
         f" OR EXISTS (SELECT 1 FROM teams pra_t WHERE pra_t.id = {alias}.team_id AND pra_t.owner_id = {user_param})"
         f" OR EXISTS (SELECT 1 FROM team_members pra_m WHERE pra_m.team_id = {alias}.team_id"
         f" AND pra_m.user_id = {user_param}"
         f" AND ({alias}.ask ->> 'mode' IS DISTINCT FROM 'roles' OR pra_m.role = 'team_admin'"
         f" OR ({alias}.ask ->> 'role' = 'editor' AND pra_m.role = 'team_editor')))))"
+    )
+
+
+def starter_uses_agent_sql(alias: str, user_param: str) -> str:
+    """SQL that holds unless the person is a Personal request's starter who can no longer use its agent.
+
+    Checked only when the person is the starter, not the owner, and the
+    request has an agent. They may use it while they own it, a live grant
+    reaches them (``team_scope.live_grant_sql``, as ``effective_access``
+    reads it), or, for an agent since moved to a team, while they are in
+    that team. The same rule as
+    ``docsgpt.person_requests.asked.starter_still_uses_agent``, which asks
+    ``resource_access.resolve``; a share of a moved agent into another team
+    is not followed here.
+
+    Args:
+        alias: The SQL alias of the ``person_requests`` row.
+        user_param: The bound parameter naming the person, with its colon (``:user_id``).
+
+    Returns:
+        str: A parenthesized boolean SQL expression.
+    """
+    return (
+        f"({alias}.agent_id IS NULL OR {alias}.starter_id IS DISTINCT FROM {user_param}"
+        f" OR {alias}.owner_id = {user_param}"
+        f" OR EXISTS (SELECT 1 FROM agents pru_a WHERE pru_a.id = {alias}.agent_id AND (pru_a.user_id = {user_param}"
+        " OR EXISTS (SELECT 1 FROM team_resource_grants pru_g"
+        " JOIN team_members pru_gm ON pru_gm.team_id = pru_g.team_id"
+        f" WHERE pru_gm.user_id = {user_param} AND pru_g.resource_type = 'agent'"
+        f" AND pru_g.resource_id = pru_a.id"
+        f" AND (pru_g.target_user_id IS NULL OR pru_g.target_user_id = {user_param})"
+        f" AND {live_grant_sql('agent', 'pru_g')})"
+        " OR EXISTS (SELECT 1 FROM teams pru_t WHERE pru_a.user_id = '__team__' || pru_t.id::text"
+        f" AND (pru_t.owner_id = {user_param} OR EXISTS (SELECT 1 FROM team_members pru_tm"
+        f" WHERE pru_tm.team_id = pru_t.id AND pru_tm.user_id = {user_param}))))))"
     )
 
 

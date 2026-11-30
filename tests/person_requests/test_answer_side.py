@@ -228,6 +228,31 @@ class TestAnswer:
         )
         assert service.answer_request(request["id"], "ann", answer="approve").error == "not_found"
 
+    def test_the_starter_of_a_shared_personal_agent_may_not_answer_once_it_is_unshared(self, pg_conn, world):
+        from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+
+        ops = str(TeamsRepository(pg_conn).create(name="Ops", slug=f"o-{uuid.uuid4().hex[:6]}", owner_id="alice")["id"])
+        TeamMembersRepository(pg_conn).add_member(ops, "bob", role="team_viewer")
+        workflow = WorkflowsRepository(pg_conn).create("alice", "Refund flow")
+        agent = str(
+            AgentsRepository(pg_conn).create(
+                "alice", "Refund Desk", "published", agent_type="workflow", workflow_id=str(workflow["id"])
+            )["id"]
+        )
+        TeamResourceGrantsRepository(pg_conn).grant(ops, "agent", agent, "alice", "alice")
+        run = {"run_id": str(WorkflowRunsRepository(pg_conn).create(str(workflow["id"]), "alice", "running")["id"]),
+               "agent_id": agent, "conversation_id": None}
+        request = _fresh(world, _ask({"owner": "alice"}, run, ask={"mode": "starter"}, starter_id="bob"))
+        assert request["asked_user_ids"] == ["bob"]
+        TeamResourceGrantsRepository(pg_conn).revoke(ops, "agent", agent)
+
+        outcome = service.answer_request(request["id"], "bob", answer="approve")
+
+        assert outcome.error == "not_allowed"
+        assert outcome.request["you"]["can_answer"] is False
+        assert PersonRequestsRepository(pg_conn).get(request["id"])["status"] == "open"
+        assert world["enqueued"] == [] and world["events"] == []
+
     def test_the_starter_who_is_not_asked_may_not_answer(self, pg_conn, team, world):
         request = _fresh(world, _ask(team, _run(pg_conn, team)))
         assert service.answer_request(request["id"], "julia", answer="approve").error == "not_allowed"

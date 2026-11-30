@@ -18,7 +18,8 @@ ids, in the workspace the workflow or agent lives in:
 When a rule finds nobody (everyone named has left) the team's Admins are
 asked, so a request never waits on nobody. The rule as applied is stored on
 the request (``ask``) and re-checked at answer time (:func:`may_answer`):
-still in the team, and for ``roles`` still holding the role.
+still in the team, and for ``roles`` still holding the role; in Personal, a
+starter the agent was shared with must still be able to use it.
 """
 
 from __future__ import annotations
@@ -111,11 +112,14 @@ def resolve_asked(
 def may_answer(conn: Connection, request: dict, user_id: Optional[str]) -> bool:
     """Whether a person may answer a request now: asked, and still allowed.
 
-    Asked means in ``asked_user_ids``. Still allowed: any request in Personal;
-    in a team, still in it (its owner, or a member), and for a ``roles``
-    request still holding that role or a stronger one. Whether the request is
-    still open is the claim's business (``PersonRequestsRepository.claim_answer``).
-    The same rule as ``person_requests.may_answer_sql``.
+    Asked means in ``asked_user_ids``. Still allowed: in Personal, any
+    request, except that one asking its starter, who is not the owner (an
+    agent shared with them), needs them to still be able to use its agent
+    (:func:`starter_still_uses_agent`); in a team, still in it (its owner, or
+    a member), and for a ``roles`` request still holding that role or a
+    stronger one. Whether the request is still open is the claim's business
+    (``PersonRequestsRepository.claim_answer``). The same rule as
+    ``person_requests.may_answer_sql``.
 
     Args:
         conn: Open connection.
@@ -129,7 +133,7 @@ def may_answer(conn: Connection, request: dict, user_id: Optional[str]) -> bool:
         return False
     team_id = request.get("team_id")
     if not team_id:
-        return True
+        return starter_still_uses_agent(conn, request, user_id)
     role = team_role_for(conn, user_id, team_id)
     if role is None:
         return False
@@ -137,6 +141,34 @@ def may_answer(conn: Connection, request: dict, user_id: Optional[str]) -> bool:
     if ask.get("mode") == "roles":
         return role_at_least(role, ask.get("role") or "admin")
     return True
+
+
+def starter_still_uses_agent(conn: Connection, request: dict, user_id: str) -> bool:
+    """Whether a Personal request's starter may still use its agent, when that is who answers.
+
+    In Personal a request asks whoever started the run, so someone chatting
+    with an agent another person shared with them answers its steps. They may
+    only while the agent still reaches them (``resource_access.resolve``
+    gives them ``use``): unsharing it, or their leaving the team it is shared
+    with, stops them. Anyone else answering, the owner, and a request with no
+    agent (the builder's Preview, or an agent since deleted) are not checked
+    here. The same rule as ``person_requests.starter_uses_agent_sql``.
+
+    Args:
+        conn: Open connection.
+        request: The ``person_requests`` row.
+        user_id: Who answers.
+
+    Returns:
+        bool: False only when ``user_id`` is the starter and can no longer use the agent.
+    """
+    agent_id = request.get("agent_id")
+    if not agent_id or user_id != request.get("starter_id") or user_id == request.get("owner_id"):
+        return True
+    from docsgpt.api.user.resource_access import resolve
+
+    access = resolve(conn, "agent", str(agent_id), user_id)
+    return access is not None and access.can("use")
 
 
 def may_view(conn: Connection, request: dict, user_id: Optional[str]) -> bool:
