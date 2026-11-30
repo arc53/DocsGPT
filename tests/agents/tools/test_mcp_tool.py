@@ -3169,6 +3169,10 @@ class TestDocsGPTOAuthExtended:
         oauth.auth_url = "https://auth.example.com/authorize"
         with pytest.raises(Exception, match="OAuth error: access_denied"):
             asyncio.run(oauth.callback_handler())
+        assert [c.args[0] for c in mock_redis.get.call_args_list] == [
+            "mcp_oauth:code:mystate",
+            "mcp_oauth:error:mystate",
+        ]
 
 
 # =====================================================================
