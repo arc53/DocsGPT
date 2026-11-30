@@ -30,29 +30,22 @@ describe('activityService across workspaces', () => {
       json: async () => body,
     }) as unknown as Response;
 
-  it('reads the counts of every workspace', async () => {
-    const counts = {
-      workspaces: { personal: { requests: 1, turns: 0, total: 1 } },
-      total: 1,
-    };
-    const get = vi.spyOn(apiClient, 'get').mockResolvedValue(answer(counts));
-    await expect(activityService.needsYouCounts('t')).resolves.toEqual(counts);
-    expect(get).toHaveBeenCalledWith('/api/activity/needs_you_counts', 't');
-  });
-
-  it('reads the rows of every workspace', async () => {
-    const get = vi
-      .spyOn(apiClient, 'get')
-      .mockResolvedValue(answer({ items: [] }));
-    await expect(activityService.waitingForYou('t')).resolves.toEqual({
+  it('reads the rows and the counts of every workspace in one request', async () => {
+    const body = {
       items: [],
-    });
+      counts: {
+        workspaces: { personal: { requests: 1, turns: 0, total: 1 } },
+        total: 1,
+      },
+    };
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue(answer(body));
+    await expect(activityService.waitingForYou('t')).resolves.toEqual(body);
+    expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith('/api/activity/waiting_for_you', 't');
   });
 
   it('throws on a failed answer', async () => {
     vi.spyOn(apiClient, 'get').mockResolvedValue(answer({}, false));
     await expect(activityService.waitingForYou('t')).rejects.toThrow();
-    await expect(activityService.needsYouCounts('t')).rejects.toThrow();
   });
 });

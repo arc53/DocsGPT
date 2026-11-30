@@ -2,7 +2,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../api/services/activityService', () => ({
-  default: { waitingForYou: vi.fn(), needsYouCounts: vi.fn() },
+  default: { waitingForYou: vi.fn() },
 }));
 
 import activityService from '../api/services/activityService';
@@ -16,14 +16,19 @@ import reducer, {
   changesWaiting,
   dismissKey,
   dismissWaiting,
-  loadNeedsYouCounts,
   loadWaiting,
   resetWaiting,
   selectDismissedWaiting,
   WAITING_REFRESH_MS,
   waitingListenerMiddleware,
 } from './waitingSlice';
-import type { WaitingItem, WaitingRequest, WaitingTurn } from './waitingTypes';
+import type {
+  NeedsYouCounts,
+  WaitingItem,
+  WaitingList,
+  WaitingRequest,
+  WaitingTurn,
+} from './waitingTypes';
 
 const SUPPORT = { id: 't1', name: 'Customer Support' };
 const PERSONAL = { id: null, name: 'Personal' };
@@ -125,18 +130,15 @@ const makeStore = () =>
 const ids = (store: ReturnType<typeof makeStore>) =>
   store.getState().waiting.items.map((item) => item.id);
 
-const listed = (...items: WaitingItem[]) => ({ items });
+const NO_COUNTS: NeedsYouCounts = { workspaces: {}, total: 0 };
+
+const listed = (...items: WaitingItem[]) => ({ items, counts: NO_COUNTS });
 
 beforeEach(() => {
   localStorage.clear();
   vi.useFakeTimers();
   vi.mocked(activityService.waitingForYou).mockReset();
-  vi.mocked(activityService.needsYouCounts).mockReset();
   vi.mocked(activityService.waitingForYou).mockResolvedValue(listed());
-  vi.mocked(activityService.needsYouCounts).mockResolvedValue({
-    workspaces: {},
-    total: 0,
-  });
 });
 
 afterEach(() => {
@@ -155,15 +157,41 @@ describe('waitingSlice: the first load', () => {
     expect(activityService.waitingForYou).toHaveBeenCalledWith('tok');
   });
 
-  it('keeps the counts of every workspace', async () => {
+  it('keeps the counts of every workspace from the same answer', async () => {
     const counts = {
       workspaces: { t1: { requests: 2, turns: 0, total: 2 } },
       total: 2,
     };
-    vi.mocked(activityService.needsYouCounts).mockResolvedValue(counts);
+    vi.mocked(activityService.waitingForYou).mockResolvedValue({
+      items: [request('r1')],
+      counts,
+    });
     const store = makeStore();
-    await store.dispatch(loadNeedsYouCounts());
+    await store.dispatch(loadWaiting());
     expect(store.getState().waiting.counts).toEqual(counts);
+    expect(activityService.waitingForYou).toHaveBeenCalledTimes(1);
+  });
+
+  it('a list asked for before another keeps neither its rows nor its counts', async () => {
+    const stale = {
+      workspaces: { t1: { requests: 1, turns: 0, total: 1 } },
+      total: 1,
+    };
+    let answerFirst: (value: WaitingList) => void = () => {};
+    vi.mocked(activityService.waitingForYou)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(listed());
+    const store = makeStore();
+    const first = store.dispatch(loadWaiting());
+    await store.dispatch(loadWaiting());
+    answerFirst({ items: [request('r1')], counts: stale });
+    await first;
+    expect(ids(store)).toEqual([]);
+    expect(store.getState().waiting.counts).toEqual(NO_COUNTS);
   });
 });
 
@@ -219,7 +247,7 @@ describe('waitingSlice: events', () => {
 
   it('a list asked for before a change keeps the change', async () => {
     const store = makeStore();
-    let answer: (value: { items: WaitingItem[] }) => void = () => {};
+    let answer: (value: WaitingList) => void = () => {};
     vi.mocked(activityService.waitingForYou).mockReturnValue(
       new Promise((resolve) => {
         answer = resolve;
@@ -234,7 +262,7 @@ describe('waitingSlice: events', () => {
     expect(ids(store).sort()).toEqual(['request:r2', 'request:r3']);
   });
 
-  it('refetches the rows and the counts once after a burst', async () => {
+  it('refetches the rows and the counts, in one request, once after a burst', async () => {
     const store = makeStore();
     store.dispatch(sseEventReceived(created('r1')));
     store.dispatch(
@@ -254,7 +282,6 @@ describe('waitingSlice: events', () => {
     expect(activityService.waitingForYou).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(WAITING_REFRESH_MS + 10);
     expect(activityService.waitingForYou).toHaveBeenCalledTimes(1);
-    expect(activityService.needsYouCounts).toHaveBeenCalledTimes(1);
   });
 
   it('ignores what changes nothing that waits', async () => {
@@ -368,7 +395,6 @@ describe('waitingSlice: workspace changes', () => {
     expect(ids(store as never)).toEqual(['request:r2']);
     await vi.advanceTimersByTimeAsync(10);
     expect(activityService.waitingForYou).toHaveBeenCalledTimes(2);
-    expect(activityService.needsYouCounts).toHaveBeenCalledTimes(1);
   });
 
   it('refetches when the role in a team changes', async () => {
@@ -377,7 +403,6 @@ describe('waitingSlice: workspace changes', () => {
     workspacesLoaded(store, [team('t1', 'editor')]);
     await vi.advanceTimersByTimeAsync(10);
     expect(activityService.waitingForYou).toHaveBeenCalledTimes(1);
-    expect(activityService.needsYouCounts).toHaveBeenCalledTimes(1);
   });
 
   it('refetches nothing when the list is unchanged', async () => {

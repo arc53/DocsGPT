@@ -4,12 +4,12 @@ import { useDispatch, useSelector } from 'react-redux';
 import { usePageVisible } from '../backgroundJobs/usePageVisible';
 import { selectToken } from '../preferences/preferenceSlice';
 import type { AppDispatch } from '../store';
-import { loadNeedsYouCounts, loadWaiting, resetWaiting } from './waitingSlice';
+import { loadWaiting, resetWaiting } from './waitingSlice';
 
 /**
  * Keeps what waits for the person loaded for the whole app: the "Waiting
- * for you" toast's rows and the workspace switcher's counts, across every
- * workspace (a switch keeps them). Loads per token and each time the tab
+ * for you" toast's rows and the workspace switcher's counts (one fetch), across
+ * every workspace (a switch keeps them). Loads per token and each time the tab
  * comes back into view, which also catches a pause that ran out unseen;
  * `waitingListenerMiddleware` refetches after the events that change them,
  * and when the workspace list says a team was left or a role changed (it
@@ -31,6 +31,5 @@ export default function useWaitingLoader(): void {
   useEffect(() => {
     if (!visible) return;
     void dispatch(loadWaiting());
-    void dispatch(loadNeedsYouCounts());
   }, [dispatch, token, visible]);
 }

@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from docsgpt.activity import history
 from docsgpt.activity import now as activity_now
-from docsgpt.activity.waiting import needs_you_counts, waiting_for_you
+from docsgpt.activity.waiting import waiting_for_you
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
@@ -429,7 +429,7 @@ class TestCountsAcrossWorkspaces:
                         pending_tool_calls=[{"call_id": "c", "tool_name": "x", "pause_type": "awaiting_approval"}])
         _set_role(pg_conn, left, "lena", None)
 
-        counts = needs_you_counts(pg_conn, "lena")
+        counts = waiting_for_you(pg_conn, "lena")["counts"]
         assert counts == {
             "workspaces": {
                 "personal": {"requests": 1, "turns": 1, "total": 2},
@@ -438,7 +438,18 @@ class TestCountsAcrossWorkspaces:
             },
             "total": 6,
         }
-        assert needs_you_counts(pg_conn, "nobody") == {"workspaces": {}, "total": 0}
+        assert waiting_for_you(pg_conn, "nobody")["counts"] == {"workspaces": {}, "total": 0}
+
+    def test_the_counts_stay_exact_past_the_rows_listed(self, pg_conn):
+        """The rows stop at ``limit`` of each kind; the switcher's counts do not."""
+        _emails(pg_conn)
+        support = _team(pg_conn)
+        workflow, _ = _workflow(pg_conn, principal_id(support))
+        for _ in range(3):
+            _request(pg_conn, team_id=support, run_id=_run(pg_conn, workflow, "julia"))
+        waiting = waiting_for_you(pg_conn, "lena", limit=1)
+        assert len(waiting["items"]) == 1
+        assert waiting["counts"] == {"workspaces": {support: {"requests": 3, "turns": 0, "total": 3}}, "total": 3}
 
 
 class TestWaitingForYou:
@@ -529,9 +540,9 @@ class TestWaitingForYou:
         for item in items.values():
             ws = item["workspace"]["id"] or "personal"
             per_workspace[ws] = per_workspace.get(ws, 0) + 1
-        counts = needs_you_counts(pg_conn, "lena")
+        counts = waiting_for_you(pg_conn, "lena")["counts"]
         assert per_workspace == {ws: entry["total"] for ws, entry in counts["workspaces"].items()}
-        assert waiting_for_you(pg_conn, "nobody") == {"items": []}
+        assert waiting_for_you(pg_conn, "nobody") == {"items": [], "counts": {"workspaces": {}, "total": 0}}
 
 
     def test_a_visitors_question_waits_for_the_visitor_not_the_owner(self, pg_conn):
@@ -556,7 +567,7 @@ class TestWaitingForYou:
 
         items = {item["id"] for item in waiting_for_you(pg_conn, "lena")["items"]}
         assert items == {f"approval:{approve}", f"question:{own}"}
-        assert needs_you_counts(pg_conn, "lena") == {
+        assert waiting_for_you(pg_conn, "lena")["counts"] == {
             "workspaces": {"personal": {"requests": 0, "turns": 2, "total": 2}},
             "total": 2,
         }

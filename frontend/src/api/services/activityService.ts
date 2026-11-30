@@ -1,10 +1,7 @@
 import type { PlannedWindow } from '../../activity/calendar/types';
 import type { HistoryPage, HistoryQuery } from '../../activity/historyTypes';
 import type { NowSnapshot } from '../../activity/types';
-import type {
-  NeedsYouCounts,
-  WaitingList,
-} from '../../notifications/waitingTypes';
+import type { WaitingList } from '../../notifications/waitingTypes';
 import apiClient from '../client';
 import endpoints from '../endpoints';
 
@@ -20,22 +17,11 @@ const activityService = {
   },
 
   /**
-   * How many things wait for the user in each workspace they belong to
-   * (requests they may answer, chat turns paused for them), whichever
-   * workspace is open: the switcher's marks.
-   */
-  needsYouCounts: async (token: string | null): Promise<NeedsYouCounts> => {
-    const r = (await apiClient.get(
-      endpoints.USER.ACTIVITY_NEEDS_YOU_COUNTS,
-      token,
-    )) as Response;
-    if (!r.ok) throw new Error(`Needs you counts failed: ${r.status}`);
-    return (await r.json()) as NeedsYouCounts;
-  },
-
-  /**
-   * The same things as rows, each naming its workspace: the "Waiting for
-   * you" toast's first load, and its source of truth after events.
+   * What waits for the user in every workspace they belong to (requests
+   * they may answer, chat turns paused for them), whichever workspace is
+   * open: rows naming their workspace, for the "Waiting for you" toast's
+   * first load and its source of truth after events, and how many wait in
+   * each workspace, for the switcher's marks.
    */
   waitingForYou: async (token: string | null): Promise<WaitingList> => {
     const r = (await apiClient.get(

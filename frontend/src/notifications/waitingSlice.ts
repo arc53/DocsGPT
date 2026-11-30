@@ -44,12 +44,12 @@ export const WAITING_REFRESH_MS = 800;
  * What waits for the person in every workspace: the "Waiting for you"
  * toast's rows and the workspace switcher's counts.
  *
- * The server's list (`GET /api/activity/waiting_for_you`) is the truth: it
- * loads at start, so the rows survive a reload whatever the event backlog
+ * The server's list (`GET /api/activity/waiting_for_you`, which carries the
+ * counts too) is the truth: it loads at start, so the rows survive a reload whatever the event backlog
  * still holds (a request can wait 30 days; a question told while no tab was
  * open never reached the stream). Events change the rows at once (a request
  * made of the person is added, a settled one or a cleared pause leaves) and
- * then refetch both, debounced. A list that was asked for before such a
+ * then refetch it, debounced. A list that was asked for before such a
  * change keeps it: `seq` counts the changes, and `added` / `settled` say at
  * which one each row came or went.
  */
@@ -57,6 +57,7 @@ export type WaitingState = {
   items: WaitingItem[];
   /** The list has answered at least once. */
   loaded: boolean;
+  /** Per workspace, from the same answer; exact past the rows listed. */
   counts: NeedsYouCounts | null;
   seq: number;
   /** Requests an event added, by row id, with the change they came at. */
@@ -65,7 +66,6 @@ export type WaitingState = {
   settled: Record<string, number>;
   /** The list fetch started last, and the change it started after. */
   listRequest: { id: string; seq: number } | null;
-  countsRequestId: string | null;
   /** Rows closed on the toast, by {@link dismissKey}. */
   dismissed: DismissedEntry[];
 };
@@ -78,7 +78,6 @@ const initialState = (): WaitingState => ({
   added: {},
   settled: {},
   listRequest: null,
-  countsRequestId: null,
   dismissed: loadDismissed(DISMISSED_STORAGE_KEY, DISMISSED_TTL_MS),
 });
 
@@ -100,14 +99,6 @@ export const loadWaiting = createAsyncThunk<
   { state: TokenState }
 >('waiting/load', (_arg, { getState }) =>
   activityService.waitingForYou(getState().preference.token),
-);
-
-export const loadNeedsYouCounts = createAsyncThunk<
-  NeedsYouCounts,
-  void,
-  { state: TokenState }
->('waiting/loadCounts', (_arg, { getState }) =>
-  activityService.needsYouCounts(getState().preference.token),
 );
 
 const waitingSlice = createSlice({
@@ -171,6 +162,7 @@ const waitingSlice = createSlice({
           if (at > since && !listed.has(id)) items.unshift(item);
         }
         state.items = items;
+        state.counts = action.payload.counts ?? null;
         state.loaded = true;
         state.listRequest = null;
         // What the list already reflects needs no remembering.
@@ -182,18 +174,6 @@ const waitingSlice = createSlice({
       .addCase(loadWaiting.rejected, (state, action) => {
         if (state.listRequest?.id === action.meta.requestId)
           state.listRequest = null;
-      })
-      .addCase(loadNeedsYouCounts.pending, (state, action) => {
-        state.countsRequestId = action.meta.requestId;
-      })
-      .addCase(loadNeedsYouCounts.fulfilled, (state, action) => {
-        if (state.countsRequestId !== action.meta.requestId) return;
-        state.counts = action.payload;
-        state.countsRequestId = null;
-      })
-      .addCase(loadNeedsYouCounts.rejected, (state, action) => {
-        if (state.countsRequestId === action.meta.requestId)
-          state.countsRequestId = null;
       });
   },
 });
@@ -257,8 +237,8 @@ export function changesWaiting(event: SSEEvent): boolean {
 }
 
 /**
- * Applies what an event says at once, then refetches the rows and the
- * counts once the burst is over.
+ * Applies what an event says at once, then refetches the rows (and with
+ * them the counts) once the burst is over.
  */
 export const waitingListenerMiddleware = createListenerMiddleware();
 
@@ -287,10 +267,7 @@ waitingListenerMiddleware.startListening({
     }
     api.cancelActiveListeners();
     await api.delay(WAITING_REFRESH_MS);
-    await Promise.all([
-      api.dispatch(loadWaiting() as never),
-      api.dispatch(loadNeedsYouCounts() as never),
-    ]);
+    await api.dispatch(loadWaiting() as never);
   },
 });
 
@@ -307,8 +284,8 @@ const memberships = (rows: WorkspaceRow[]): string =>
 /**
  * A team left or a changed role shows in the workspace list (reloaded on
  * `team.membership_changed` when someone else made the change): when it
- * says so, the rows of a team the person left go at once, and the rows and
- * the counts refetch (a role asked may no longer be theirs).
+ * says so, the rows of a team the person left go at once, and the rows
+ * refetch with the counts (a role asked may no longer be theirs).
  */
 waitingListenerMiddleware.startListening({
   actionCreator: loadWorkspaces.fulfilled,
@@ -323,10 +300,7 @@ waitingListenerMiddleware.startListening({
       .filter((item) => item.workspace?.id && !teams.has(item.workspace.id))
       .map((item) => item.id);
     if (gone.length) api.dispatch(waitingSettled(gone));
-    await Promise.all([
-      api.dispatch(loadWaiting() as never),
-      api.dispatch(loadNeedsYouCounts() as never),
-    ]);
+    await api.dispatch(loadWaiting() as never);
   },
 });
 

@@ -1,8 +1,8 @@
 /**
- * What waits for the person across their workspaces: the rows of the
- * "Waiting for you" toast (`GET /api/activity/waiting_for_you`) and the
- * workspace switcher's counts (`GET /api/activity/needs_you_counts`).
- * Mirrors `docsgpt/activity/waiting.py`.
+ * What waits for the person across their workspaces
+ * (`GET /api/activity/waiting_for_you`): the rows of the "Waiting for you"
+ * toast and the workspace switcher's counts. Mirrors
+ * `docsgpt/activity/waiting.py`.
  */
 
 import type {
@@ -50,7 +50,7 @@ export type WaitingTurn = {
 export type WaitingItem = WaitingRequest | WaitingTurn;
 
 /** `GET /api/activity/waiting_for_you`. */
-export type WaitingList = { items: WaitingItem[] };
+export type WaitingList = { items: WaitingItem[]; counts: NeedsYouCounts };
 
 /** One workspace's count: requests, paused chat turns, and both. */
 export type WorkspaceWaitingCount = {
@@ -60,8 +60,9 @@ export type WorkspaceWaitingCount = {
 };
 
 /**
- * `GET /api/activity/needs_you_counts`: by workspace id (`personal` or a
- * team id); a workspace with nothing waiting is absent.
+ * The `counts` of `GET /api/activity/waiting_for_you`: by workspace id
+ * (`personal` or a team id); a workspace with nothing waiting is absent.
+ * Exact, where the rows stop at 50 of each kind.
  */
 export type NeedsYouCounts = {
   workspaces: Record<string, WorkspaceWaitingCount>;

@@ -8,8 +8,9 @@ before their deadline) and their chat turns paused on a tool approval or on
 clarifying questions (one per turn, as Now lists them). A question an outside
 caller's turn asks (an agent key, the widget) is that caller's to answer, not
 the owner's the turn is saved under, so it is left out, as its notice is.
-:func:`needs_you_counts` counts them in one query; :func:`waiting_for_you`
-lists them with the names a row shows.
+:func:`waiting_for_you` lists them with the names a row shows, and counts
+them per workspace (:func:`needs_you_counts`, one query, exact where the
+rows stop at :data:`WAITING_LIMIT` of each kind).
 
 Left out: schedules paused after failures (a failure to look at, not a
 question for the person), and team connections to reconnect, which only the
@@ -71,7 +72,8 @@ def needs_you_counts(conn: Connection, user_id: str) -> Dict[str, Any]:
 
     Returns:
         ``{workspaces: {<"personal" | team id>: {requests, turns, total}}, total}``; a workspace with
-        nothing waiting is absent. The ids are those of ``GET /api/workspaces``.
+        nothing waiting is absent. The ids are those of ``GET /api/workspaces``. :func:`waiting_for_you`
+        returns it as ``counts``.
     """
     workspaces: Dict[str, Dict[str, int]] = {}
     for ws, requests, turns in conn.execute(text(_COUNTS_SQL), {"user_id": user_id}).fetchall():
@@ -165,6 +167,8 @@ def waiting_for_you(conn: Connection, user_id: str, *, limit: int = WAITING_LIMI
     The same rule as :func:`needs_you_counts`: open requests the person may answer before their deadline, and
     their chat turns paused on a tool approval or on questions, one row per turn (a turn paused on both is its
     approval). Each row names its workspace, so the toast can say where it is and Review can switch there.
+    ``counts`` (:func:`needs_you_counts`) are what the workspace switcher marks: exact, where the rows stop
+    at ``limit`` of each kind.
 
     Args:
         conn: A read-only connection.
@@ -172,7 +176,8 @@ def waiting_for_you(conn: Connection, user_id: str, *, limit: int = WAITING_LIMI
         limit: Rows of each kind, newest first.
 
     Returns:
-        ``{items: [...]}``, requests first, each newest first. A ``request`` row: ``{kind, id ("request:<id>"),
+        ``{items: [...], counts: {workspaces: {<"personal" | team id>: {requests, turns, total}}, total}}``.
+        ``items``: requests first, each newest first. A ``request`` row: ``{kind, id ("request:<id>"),
         request_id, request_kind, title, trigger, workspace {id, name}, source {kind, name, agent_id,
         workflow_id}, conversation_id (only when the person started the run), created_at, deadline}``. An
         ``approval`` or ``question`` row: ``{kind, id ("<kind>:<conversation id>"), conversation_id,
@@ -199,4 +204,4 @@ def waiting_for_you(conn: Connection, user_id: str, *, limit: int = WAITING_LIMI
     turns: Dict[str, Dict[str, Any]] = {}
     for row in query_rows(conn, _PAUSED_TURNS_SQL, params):
         turns.setdefault(str(row["conversation_id"]), _turn(row))
-    return {"items": requests + list(turns.values())}
+    return {"items": requests + list(turns.values()), "counts": needs_you_counts(conn, user_id)}
