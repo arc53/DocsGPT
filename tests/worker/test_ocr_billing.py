@@ -561,27 +561,50 @@ class TestAttachmentAllowance:
         assert stored["content"] == "the text layer"
         assert (stored["metadata"]["ocr_refused"], stored["metadata"]["ocr_pages_refused"]) == ("budget", 3)
 
-    def test_an_attachment_sent_through_an_agent_bills_the_agents_payer(self, pg_conn, patch_worker_db, task_self,
-                                                                        monkeypatch, chat_limits):
+    def test_an_attachment_bills_as_the_stream_it_came_with(self, pg_conn, patch_worker_db, task_self,
+                                                            monkeypatch, chat_limits):
+        """``/v1`` sends the billing its stream will open: same payer, same kind, same workspace."""
+        seen: List[Any] = []
+        monkeypatch.setattr(worker, "payer_for", lambda *a, **k: pytest.fail("the uploader was asked instead"))
+        self._worker(monkeypatch, lambda *a, **k: seen.append(current_run_billing()) or Document(text="t"))
+
+        self._run(
+            task_self, agent_id="agent-7", billing={"payer": "publisher", "kind": "published", "team_id": TEAM},
+        )
+
+        assert (seen[0].payer, seen[0].kind, seen[0].team_id) == ("publisher", "published", TEAM)
+        assert chat_limits.started == [("publisher", {"bucket": "direct", "outside": True, "kind": "published"})]
+
+    def test_a_carried_kind_is_used_as_it_is(self, pg_conn, patch_worker_db, task_self, monkeypatch, chat_limits):
+        seen: List[Any] = []
+        self._worker(monkeypatch, lambda *a, **k: seen.append(current_run_billing()) or Document(text="t"))
+
+        self._run(task_self, billing={"payer": "alice", "kind": "chat", "team_id": None})
+
+        assert (seen[0].payer, seen[0].kind) == ("alice", "chat")
+        assert chat_limits.started == [("alice", {"bucket": "direct", "outside": False, "kind": "chat"})]
+
+    def test_an_agent_alone_names_its_published_access_payer(self, pg_conn, patch_worker_db, task_self,
+                                                             monkeypatch, chat_limits):
+        """A task queued with the agent but no billing: outside traffic on that agent, as its stream is."""
         seen: List[Any] = []
         asked = []
 
-        def _payer_for(identity, agent_id=None):
-            asked.append((identity, agent_id))
-            return "publisher"
+        def _payer_and_team(agent_id=None, api_key=None):
+            asked.append(agent_id)
+            return "publisher", TEAM
 
-        monkeypatch.setattr(worker, "payer_for", _payer_for)
+        monkeypatch.setattr(worker, "agent_payer_and_team", _payer_and_team)
         self._worker(monkeypatch, lambda *a, **k: seen.append(current_run_billing()) or Document(text="t"))
 
         self._run(task_self, agent_id="agent-7")
 
-        assert asked == [("user1", "agent-7")]
-        assert (seen[0].payer, seen[0].kind) == ("publisher", "published")
-        assert chat_limits.started == [("publisher", {"bucket": "direct", "outside": True, "kind": "published"})]
+        assert asked == ["agent-7"]
+        assert (seen[0].payer, seen[0].kind, seen[0].team_id) == ("publisher", "published", TEAM)
 
     def test_an_agent_with_nobody_to_pay_gets_no_hosted_ocr(self, pg_conn, patch_worker_db, task_self, monkeypatch,
                                                             chat_limits):
-        monkeypatch.setattr(worker, "payer_for", lambda identity, agent_id=None: None)
+        monkeypatch.setattr(worker, "agent_payer_and_team", lambda agent_id=None, api_key=None: (None, TEAM))
         monkeypatch.setattr("docsgpt.core.ocr_models.ocr_runs_on_own_hardware", lambda config=None: False)
         refusals = []
 

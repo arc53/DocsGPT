@@ -816,7 +816,16 @@ class SimpleDirectoryReader(BaseReader):
                 return hit
         if not parser.parser_config_set:
             parser.init_parser()
-        data = parser.parse_file(input_file, errors=self.errors)
+        if content_sha256 is not None:
+            from docsgpt.parser.parse_cache import keeping_pages
+
+            # An OCR parser resumes from the pages an earlier, unfinished parse
+            # of these bytes recognised, and keeps what it recognises if it
+            # stops part way too: no page is paid for twice.
+            with keeping_pages(cache, content_sha256):
+                data = parser.parse_file(input_file, errors=self.errors)
+        else:
+            data = parser.parse_file(input_file, errors=self.errors)
         parser_metadata = parser.get_file_metadata(input_file)
         if content_sha256 is not None:
             cache.store(content_sha256, parser, data, parser_metadata)

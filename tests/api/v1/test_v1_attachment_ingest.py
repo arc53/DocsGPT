@@ -261,11 +261,18 @@ class TestOcrBilling:
             ingest.ingest_inline_files([pdf], "owner", agent_id="agent-7")
         assert task.call_args.args[0]["agent_id"] == "agent-7"
 
+    def test_the_streams_billing_rides_to_the_parse_task(self, storage, task):
+        pdf = _file(b"%PDF-1.4 a scan")
+        billing = {"payer": "publisher", "kind": "published", "team_id": "team-1"}
+        with patch.object(ingest, "_find_parsed", return_value=None):
+            ingest.ingest_inline_files([pdf], "owner", agent_id="agent-7", billing=billing)
+        assert task.call_args.args[0]["billing"] == billing
+
     def test_without_an_agent_nothing_is_added(self, storage, task):
         pdf = _file(b"%PDF-1.4 a scan")
         with patch.object(ingest, "_find_parsed", return_value=None):
             ingest.ingest_inline_files([pdf], "owner")
-        assert "agent_id" not in task.call_args.args[0]
+        assert "agent_id" not in task.call_args.args[0] and "billing" not in task.call_args.args[0]
 
     def test_a_row_read_without_the_ocr_it_needs_is_parsed_again(self, storage, task):
         pdf = _file(b"%PDF-1.4 a scan read while the allowance was out")

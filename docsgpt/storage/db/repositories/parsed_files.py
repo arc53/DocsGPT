@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import Connection, text
 
@@ -124,6 +124,27 @@ class ParsedFilesRepository:
             },
         )
         return previous if previous and previous != storage_path else None
+
+    def delete(self, user_id: str, content_sha256: str, parser_key: str) -> Tuple[bool, Optional[str]]:
+        """Delete the row stored under this user, content and parser key, if there is one.
+
+        Args:
+            user_id: The owner.
+            content_sha256: SHA-256 of the file's bytes.
+            parser_key: The parser key.
+
+        Returns:
+            ``(deleted, storage_path)``: whether a row went, and the file it
+            referred to (``None`` for an inline row), for the caller to remove.
+        """
+        row = self._conn.execute(
+            text(
+                "DELETE FROM parsed_files "
+                "WHERE user_id = :user_id AND content_sha256 = :sha AND parser_key = :key RETURNING storage_path"
+            ),
+            {"user_id": user_id, "sha": content_sha256, "key": parser_key},
+        ).fetchone()
+        return (row is not None, row[0] if row is not None else None)
 
     def delete_stale(self, days: int) -> List[Optional[str]]:
         """Delete rows unused for ``days`` days.

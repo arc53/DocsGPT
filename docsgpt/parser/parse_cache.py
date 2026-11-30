@@ -21,6 +21,18 @@ Rules:
 * Nothing here raises into an ingest: a database or storage failure is
   logged, and the reader parses as if there were no cache.
 
+A file whose OCR stopped part way (its payer ran out of allowance, the
+endpoint kept rate limiting) is not a complete parse, but the pages it did
+recognise were paid for. They are kept as a record of their own, beside the
+whole parses and under the same rules (one user's, by content hash and OCR
+settings), and the next parse of the same bytes resumes from them instead
+of sending page 1 again: :meth:`ParseCache.store_pages`,
+:meth:`ParseCache.load_pages`, and :func:`keeping_pages`, which hands them
+to the parser at work. Such a record is never returned as a whole parse: it
+is stored under :func:`pages_key`, which no parser's key equals. It is read
+and written inside the reader's parse of that one file (``_parse_one``), so
+whatever serialises two parses of the same file serialises it too.
+
 The table is ``parsed_files`` (migration 0067). Rows unused for
 ``PARSE_CACHE_TTL_DAYS`` are deleted by the ``cleanup_parsed_files`` beat task.
 """
@@ -32,8 +44,10 @@ import io
 import json
 import logging
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.session import db_session
@@ -173,6 +187,20 @@ def parser_key(parser: Any) -> str:
     }
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def pages_key() -> str:
+    """The key the recognised pages of an unfinished OCR parse are stored under.
+
+    A hash of the OCR stack and the other parse settings
+    (:func:`settings_key`), in a namespace of its own: a change of engine,
+    model, prompt or render DPI starts the file again, and no parser's
+    :func:`parser_key` can equal it.
+
+    Returns:
+        A hex SHA-256.
+    """
+    return hashlib.sha256(f"ocr-pages:{settings_key()}".encode("utf-8")).hexdigest()
 
 
 def _storage():
@@ -341,6 +369,162 @@ class ParseCache:
             return False
         self.stored += 1
         return True
+
+    def load_pages(self, content_sha256: str) -> Dict[int, str]:
+        """The pages an unfinished OCR parse of this content recognised, under the OCR settings of now.
+
+        Args:
+            content_sha256: SHA-256 of the file's bytes.
+
+        Returns:
+            Page index -> recognised text; empty when there is no such
+            record, or it cannot be read (the file is then parsed from page 1).
+        """
+        if self._broken:
+            return {}
+        try:
+            from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+            with db_session() as conn:
+                row = ParsedFilesRepository(conn).find(self.user_id, content_sha256, pages_key())
+        except Exception as exc:  # noqa: BLE001 - the parse starts from page 1
+            self._fail("page lookup", exc)
+            return {}
+        if row is None:
+            return {}
+        content = row.get("content")
+        if row.get("storage_path"):
+            content = self._read_stored(row["storage_path"])
+        pages = content.get("pages") if isinstance(content, dict) else None
+        if not isinstance(pages, dict):
+            return {}
+        out: Dict[int, str] = {}
+        for index, page_text in pages.items():
+            try:
+                out[int(index)] = str(page_text)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def store_pages(self, content_sha256: str, pages: Dict[int, str]) -> bool:
+        """Keep the pages an unfinished OCR parse recognised, replacing what was kept for this content.
+
+        Args:
+            content_sha256: SHA-256 of the file's bytes.
+            pages: Page index -> recognised text; every page recognised so far.
+
+        Returns:
+            Whether they were stored.
+        """
+        if self._broken or not pages:
+            return False
+        # A dict, which ``lookup`` never returns: this is not a whole parse.
+        content = strip_null_bytes({"pages": {str(int(index)): str(page) for index, page in pages.items()}})
+        try:
+            from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+            key = pages_key()
+            encoded = json.dumps(content).encode("utf-8")
+            storage_path = None
+            inline: Any = content
+            if len(encoded) > INLINE_MAX_BYTES:
+                storage_path = storage_path_for(self.user_id, content_sha256, key)
+                _storage().save_file(io.BytesIO(encoded), storage_path)
+                inline = None
+            try:
+                with db_session() as conn:
+                    replaced = ParsedFilesRepository(conn).store(
+                        self.user_id, content_sha256, key, content=inline,
+                        parser_metadata={"partial": "ocr_pages", "ocr_pages": len(pages)},
+                        storage_path=storage_path,
+                    )
+            except Exception:
+                remove_stored_files([storage_path])
+                raise
+            remove_stored_files([replaced])
+        except Exception as exc:  # noqa: BLE001 - only the resume is lost
+            self._fail("page store", exc)
+            return False
+        return True
+
+    def drop_pages(self, content_sha256: str) -> None:
+        """Forget the pages kept for this content: its parse finished, and is stored whole.
+
+        Args:
+            content_sha256: SHA-256 of the file's bytes.
+        """
+        if self._broken:
+            return
+        try:
+            from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+            with db_session() as conn:
+                _, storage_path = ParsedFilesRepository(conn).delete(self.user_id, content_sha256, pages_key())
+            remove_stored_files([storage_path])
+        except Exception as exc:  # noqa: BLE001 - a record nothing reads again expires on its own
+            self._fail("page cleanup", exc)
+
+
+class KeptPages:
+    """The recognised pages of the file a reader is parsing, kept across runs.
+
+    Attributes:
+        cache: The user's parse cache.
+        content_sha256: SHA-256 of the file's bytes.
+    """
+
+    def __init__(self, cache: "ParseCache", content_sha256: str) -> None:
+        self.cache = cache
+        self.content_sha256 = content_sha256
+        self._pages: Optional[Dict[int, str]] = None
+
+    def load(self) -> Dict[int, str]:
+        """The pages an earlier, unfinished parse of these bytes recognised; read once."""
+        if self._pages is None:
+            self._pages = self.cache.load_pages(self.content_sha256)
+        return dict(self._pages)
+
+    def save(self, pages: Dict[int, str]) -> None:
+        """Keep the pages recognised so far, or, with none, forget the record: the parse finished.
+
+        Args:
+            pages: Page index -> recognised text.
+        """
+        if pages:
+            if self.cache.store_pages(self.content_sha256, pages):
+                self._pages = dict(pages)
+        elif self._pages is None or self._pages:
+            # Nothing was ever stored when ``load`` found nothing: no query for that.
+            self.cache.drop_pages(self.content_sha256)
+            self._pages = {}
+
+
+# Not carried into other threads: a parser reads and writes it on the reader's own.
+_kept_pages: ContextVar[Optional[KeptPages]] = ContextVar("docsgpt_kept_ocr_pages", default=None)
+
+
+def current_kept_pages() -> Optional[KeptPages]:
+    """The kept pages of the file being parsed, or None outside :func:`keeping_pages`."""
+    return _kept_pages.get()
+
+
+@contextmanager
+def keeping_pages(cache: "ParseCache", content_sha256: str) -> Iterator[KeptPages]:
+    """Let the parser at work resume from, and add to, the recognised pages of this file.
+
+    Args:
+        cache: The user's parse cache.
+        content_sha256: SHA-256 of the file's bytes.
+
+    Yields:
+        The file's :class:`KeptPages`.
+    """
+    kept = KeptPages(cache, content_sha256)
+    token = _kept_pages.set(kept)
+    try:
+        yield kept
+    finally:
+        _kept_pages.reset(token)
 
 
 def remove_stored_files(paths: List[Optional[str]]) -> None:

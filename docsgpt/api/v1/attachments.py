@@ -110,7 +110,9 @@ def _parse_timeout(size: int) -> float:
     return float(parse_timeout_for_size(size))
 
 
-def _store_original(inline: InlineFile, user: str, agent_id: Optional[str] = None) -> Dict[str, Any]:
+def _store_original(
+    inline: InlineFile, user: str, agent_id: Optional[str] = None, billing: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Save the bytes where an upload would go; return the task's file info.
 
     Args:
@@ -118,6 +120,8 @@ def _store_original(inline: InlineFile, user: str, agent_id: Optional[str] = Non
         user: The owner of the row.
         agent_id: The published agent the request came through, carried to
             the parse task: OCR of the file bills that agent's payer.
+        billing: The billing the request's stream opens (payer, kind,
+            workspace), carried too, so the parse lands in the same budget.
 
     Raises:
         UnsupportedUploadTypeError: A binary file no parser reads.
@@ -143,6 +147,7 @@ def _store_original(inline: InlineFile, user: str, agent_id: Optional[str] = Non
         "path": relative_path,
         "metadata": metadata,
         **({"agent_id": str(agent_id)} if agent_id else {}),
+        **({"billing": dict(billing)} if billing else {}),
     }
 
 
@@ -246,7 +251,9 @@ class InlineIngest:
         return finished
 
 
-def start_inline_files(files: List[InlineFile], user: str, agent_id: Optional[str] = None) -> InlineIngest:
+def start_inline_files(
+    files: List[InlineFile], user: str, agent_id: Optional[str] = None, billing: Optional[Dict[str, Any]] = None,
+) -> InlineIngest:
     """Reuse, store and queue a request's inline files, without waiting on a parse.
 
     Args:
@@ -255,6 +262,9 @@ def start_inline_files(files: List[InlineFile], user: str, agent_id: Optional[st
         agent_id: The agent the request runs. A team agent's owner is its
             principal, which never pays: with the agent's id the parse task
             bills the agent's published-access payer for any OCR.
+        billing: The billing the request's stream opens (``payer``, ``kind``,
+            ``team_id``): the parse task bills OCR to it, so a file and the
+            chat it came with count toward the same budget.
 
     Returns:
         The ingest; ``wait`` it for the parses.
@@ -276,7 +286,7 @@ def start_inline_files(files: List[InlineFile], user: str, agent_id: Optional[st
             ingest.converted[inline.content_hash] = str(row["id"])
             continue
         try:
-            file_info = _store_original(inline, user, agent_id)
+            file_info = _store_original(inline, user, agent_id, billing)
             timeout = _parse_timeout(len(inline.data))
             ingest.pending.append((inline, file_info["attachment_id"], _dispatch_parse(file_info, user), timeout))
         except UnsupportedUploadTypeError as exc:
@@ -290,6 +300,7 @@ def start_inline_files(files: List[InlineFile], user: str, agent_id: Optional[st
 
 def ingest_inline_files(
     files: List[InlineFile], user: str, skipped: Optional[Dict[str, str]] = None, agent_id: Optional[str] = None,
+    billing: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """Turn a request's inline files into attachment ids, waiting for their parses.
 
@@ -304,7 +315,7 @@ def ingest_inline_files(
         ``content_hash`` to attachment id, in request order, for every file
         that is now a parsed attachment.
     """
-    ingest = start_inline_files(files, user, agent_id)
+    ingest = start_inline_files(files, user, agent_id, billing)
     converted = ingest.wait()
     if skipped is not None:
         skipped.update(ingest.skipped)

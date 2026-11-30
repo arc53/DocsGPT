@@ -14,7 +14,7 @@ import threading
 import traceback
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import uuid
 from collections import Counter
@@ -95,7 +95,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     _content_hash,
     rebuild_wiki_directory_structure,
 )
-from docsgpt.quotas.payer import billed_to, carried_billing, current_run_billing, payer_for
+from docsgpt.quotas.payer import agent_payer_and_team, billed_to, carried_billing, current_run_billing, payer_for
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
@@ -2131,6 +2131,42 @@ def _chat_ocr_billed(
     limits = RunLimits.start(payer, bucket="direct", outside=kind == "published", kind=kind)
     with billed_to(payer, request_id, kind=kind, team_id=team_id, limits=limits):
         yield
+
+
+#: What a ``/v1`` attachment's task payload carries about who pays for its OCR;
+#: a zip hands the same to each of its members.
+_ATTACHMENT_BILLING_KEYS = ("agent_id", "billing")
+
+
+def _attachment_billing(file_info: Mapping[str, Any], user: str) -> Tuple[Optional[str], str, Optional[str]]:
+    """Who pays for an attachment's OCR, as what kind of run, in which workspace.
+
+    An attachment sent with a ``/v1`` request carries the billing that
+    request's stream opens (``file_info["billing"]``): it is used as it is,
+    so the file and the chat it came with count toward the same budget. One
+    that carries only its agent is outside traffic on that agent, paid for by
+    its published-access payer. Any other attachment is part of the
+    uploader's own chat.
+
+    Args:
+        file_info: The task's payload.
+        user: The uploader (on ``/v1``, the agent's owner).
+
+    Returns:
+        ``(payer, kind, team_id)``; the payer is None when nobody can be billed.
+    """
+    carried = carried_billing(file_info.get("billing"))
+    if carried is not None:
+        return carried.payer, carried.kind or "chat", carried.team_id
+    agent_id = file_info.get("agent_id") or None
+    if agent_id:
+        try:
+            payer, team_id = agent_payer_and_team(str(agent_id))
+        except Exception:  # noqa: BLE001 - nobody is billed rather than the wrong person
+            logging.warning("Could not read who pays for agent %s", agent_id, exc_info=True)
+            payer, team_id = None, None
+        return payer, "published", team_id
+    return payer_for(user), "chat", None
 
 
 @dataclass
@@ -4244,14 +4280,13 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
 
         extraction_status = "ok"
         no_text_reason = None
-        # An attachment sent through a published agent (``/v1``) is that
-        # agent's traffic: its published-access payer pays, as for its chat.
-        agent_id = file_info.get("agent_id") or None
         try:
             # OCR of a scanned attachment is part of the chat it was added to:
-            # billed to whoever uploaded it, as a chat's model calls are, and
-            # refused once their allowance is used up.
-            with _chat_ocr_billed(payer_for(user, agent_id), kind="published" if agent_id else "chat"):
+            # billed to whoever pays for that chat, as its model calls are
+            # (:func:`_attachment_billing`), and refused once their allowance
+            # is used up.
+            payer, run_kind, billing_team = _attachment_billing(file_info, user)
+            with _chat_ocr_billed(payer, kind=run_kind, team_id=billing_team):
                 attachment_document = storage.process_file(relative_path, _parse_local_file)
         except (NoTextLayerError, OcrRefusedError) as exc:
             # A PDF with no text layer is still a usable attachment: models
@@ -5213,6 +5248,8 @@ def _archive_attachment_worker(self, file_info, user):
                         "archive_path": member.archive_path,
                         "archive_index": index,
                     },
+                    # Whoever pays for the zip's OCR pays for each member's.
+                    **{key: file_info[key] for key in _ATTACHMENT_BILLING_KEYS if file_info.get(key)},
                 }
             )
 

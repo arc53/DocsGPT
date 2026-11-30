@@ -88,6 +88,22 @@ def _no_payer_refusal(run: Any) -> Optional[OcrRefusal]:
     return OcrRefusal(REFUSED_NO_PAYER, "OCR was not run: nobody can be billed for it here.")
 
 
+def _ocr_is_free() -> bool:
+    """Whether the live OCR model costs nothing: the operator's own hardware, with no price put on it.
+
+    ``OCR_MODEL`` unset on a local Ollama or vLLM (``free_ocr_model_id``).
+    Such OCR is never held to a balance. An operator who names an entry
+    for their own GPU (``OCR_MODEL``) has put a price on it, and it is.
+    """
+    from docsgpt.core.ocr_models import free_ocr_model_id
+
+    try:
+        return free_ocr_model_id() is not None
+    except Exception:  # noqa: BLE001 - an engine that cannot be resolved is not known to be free
+        logger.warning("Could not tell whether OCR is free; treating it as billed", exc_info=True)
+        return False
+
+
 def standing_refusal() -> Optional[OcrRefusal]:
     """The refusal the run in progress already has, found without any query.
 
@@ -105,7 +121,9 @@ def standing_refusal() -> Optional[OcrRefusal]:
     if refusal is not None:
         return refusal
     reached = getattr(run.limits, "reached", None) if run.limits is not None else None
-    return _budget_refusal(reached) if reached is not None else None
+    if reached is None or _ocr_is_free():
+        return None
+    return _budget_refusal(reached)
 
 
 def ocr_refusal() -> Optional[OcrRefusal]:
@@ -119,8 +137,11 @@ def ocr_refusal() -> Optional[OcrRefusal]:
     A parse outside any run (the CLI, a test) is never refused. A run that
     has billing but no payer (a team's source nobody can pay for) is refused
     unless OCR runs on the operator's own hardware; a team's principal is
-    never billed instead. A check that fails lets the request through, as it
-    does for a model call.
+    never billed instead. OCR that is free (the operator's own hardware with
+    no price put on it, :func:`_ocr_is_free`) is never held to a balance
+    either: the limits are not even asked, so a payer at a token quota still
+    gets it. A check that fails lets the request through, as it does for a
+    model call.
 
     Returns:
         The refusal, or None when the request may be sent.
@@ -132,7 +153,7 @@ def ocr_refusal() -> Optional[OcrRefusal]:
     if refusal is not None:
         return refusal
     limits = run.limits
-    if limits is None:
+    if limits is None or _ocr_is_free():
         return None
     from docsgpt.quotas.run_limits import RunLimitReached
 

@@ -151,6 +151,32 @@ class TestOcrRefusal:
         with billed_to(None, kind="knowledge"):
             assert ocr_usage.ocr_refusal() is None
 
+    @pytest.mark.parametrize("provider", ["ollama", "vllm"])
+    def test_free_ocr_on_the_operators_own_hardware_is_never_held_to_a_balance(self, hosted, monkeypatch, provider):
+        """A token quota at its limit must not stop OCR that costs nobody anything."""
+        monkeypatch.setattr(hosted, "OCR_DEEPSEEK_PROVIDER", provider)
+        limits = _Limits()
+        with billed_to("alice", kind="knowledge", limits=limits):
+            assert ocr_usage.ocr_refusal() is None and ocr_usage.standing_refusal() is None
+            ocr_usage.check_ocr_allowed()
+        assert limits.queries == 0 and limits.reached is None
+
+    def test_a_run_already_stopped_still_ocrs_for_free(self, hosted, monkeypatch):
+        monkeypatch.setattr(hosted, "OCR_DEEPSEEK_PROVIDER", "ollama")
+        limits = _Limits()
+        with billed_to("alice", kind="chat", limits=limits):
+            with pytest.raises(RunLimitReached):
+                limits.check_call()
+            assert ocr_usage.standing_refusal() is None and ocr_usage.ocr_refusal() is None
+
+    def test_an_operator_who_prices_their_own_gpu_is_still_gated(self, hosted, monkeypatch):
+        monkeypatch.setattr(hosted, "OCR_DEEPSEEK_PROVIDER", "ollama")
+        monkeypatch.setattr(hosted, "OCR_MODEL", "our-gpu/deepseek-ocr")
+        limits = _Limits()
+        with billed_to("alice", kind="knowledge", limits=limits):
+            assert ocr_usage.ocr_refusal().reason == "budget"
+        assert limits.queries == 1
+
     def test_a_limit_check_that_fails_lets_the_request_through(self, hosted):
         limits = MagicMock(reached=None)
         limits.check_call.side_effect = RuntimeError("the database is down")
@@ -186,6 +212,17 @@ class TestTheEngineAsksFirst:
                     with pytest.raises(op.OcrRefusedError):
                         engine.ocr_image(Image.new("RGB", (8, 8)))
         assert post.call_count == 2 and limits.queries == 3
+
+    def test_a_token_quota_at_its_limit_and_local_ollama_still_ocrs(self, hosted, monkeypatch):
+        monkeypatch.setattr(hosted, "OCR_DEEPSEEK_PROVIDER", "ollama")
+        monkeypatch.setattr(hosted, "OCR_DEEPSEEK_API_KEY", None)
+        engine = op.DeepseekOcrEngine()
+        limits = _Limits()
+        with patch("requests.post", return_value=_answer()) as post:
+            with billed_to("alice", kind="knowledge", limits=limits):
+                for _ in range(3):
+                    assert engine.ocr_image(Image.new("RGB", (8, 8))) == "recognised words on this page"
+        assert post.call_count == 3 and limits.queries == 0
 
     def test_nobody_to_pay_sends_nothing(self, hosted):
         engine = op.DeepseekOcrEngine()
@@ -464,3 +501,156 @@ class TestReaderWhenOcrIsRefused:
         reader.load_data()
 
         assert stored == [False]
+
+
+# ---------------------------------------------------------------------------
+# Across runs: a file larger than one period's allowance is finished, not restarted
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stored_pages(pg_conn, monkeypatch):
+    """The parse cache on, in the test's database."""
+    from tests.parser.test_parse_cache import MemoryStorage
+
+    @contextmanager
+    def _use_pg_conn():
+        yield pg_conn
+
+    from docsgpt.core.settings import settings
+
+    storage = MemoryStorage()
+    monkeypatch.setattr(parse_cache, "db_session", _use_pg_conn)
+    monkeypatch.setattr(parse_cache, "_storage", lambda: storage)
+    monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
+    monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://test")
+    monkeypatch.setattr(settings, "OCR_RENDER_DPI", 72)
+    return pg_conn
+
+
+def _run(tmp_path, name: str, engine, user: str = "alice"):
+    """One task's parse: its own download directory, its own parser and reader."""
+    import shutil
+
+    folder = tmp_path / name
+    folder.mkdir()
+    shutil.copy(tmp_path / "scan.pdf", folder / "scan.pdf")
+    parser = op.NativeOcrPdfParser(engine=engine)
+    reader = SimpleDirectoryReader(
+        input_dir=str(folder), file_extractor={".pdf": parser}, file_metadata=lambda name: {},
+        parse_cache_user=user,
+    )
+    return reader, parser
+
+
+@pytest.mark.unit
+class TestResumeAcrossRuns:
+    def _refused(self):
+        return op.OcrRefusedError("budget", "OCR was not run: Usage quota reached.")
+
+    def test_a_file_refused_at_page_n_sends_only_the_rest_in_the_next_run(self, stored_pages, tmp_path, monkeypatch):
+        _image_pdf(tmp_path / "scan.pdf", 6)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(range(6)))
+        first = ScriptedEngine(fail={3: self._refused()})
+        reader, _ = _run(tmp_path, "task-1", first)
+
+        (doc,) = reader.load_data()
+
+        assert first.sent == [0, 1, 2, 3]
+        assert doc.extra_info["ocr_refused"] == "budget" and doc.extra_info["ocr_pages_refused"] == 3
+
+        # Another task, another download directory, another parser: only pages 4 to 6 are sent.
+        monkeypatch.setattr(op, "_render_page", _tagging_render({3, 4, 5}))
+        second = ScriptedEngine()
+        reader, parser = _run(tmp_path, "task-2", second)
+
+        (doc,) = reader.load_data()
+
+        assert second.sent == [3, 4, 5]
+        assert doc.text == "\n\n".join(f"page {i} recognised words" for i in range(6))
+        assert "ocr_refused" not in doc.extra_info and doc.extra_info["ocr_pages"] == 6
+
+    def test_period_after_period_the_file_gets_done(self, stored_pages, tmp_path, monkeypatch):
+        """An allowance of two pages a period and a six-page scan: three periods, each page paid for once."""
+        _image_pdf(tmp_path / "scan.pdf", 6)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(range(6)))
+        sent: List[int] = []
+        for period, stop_at in enumerate([2, 4, None]):
+            engine = ScriptedEngine(fail={stop_at: self._refused()} if stop_at is not None else None)
+            reader, _ = _run(tmp_path, f"period-{period}", engine)
+            (doc,) = reader.load_data()
+            sent.extend(index for index in engine.sent if index != stop_at)
+
+        assert sorted(sent) == [0, 1, 2, 3, 4, 5]
+        assert "ocr_refused" not in doc.extra_info
+
+    def test_once_whole_it_is_a_cache_hit_and_the_partial_record_is_gone(self, stored_pages, tmp_path, monkeypatch):
+        from sqlalchemy import text
+
+        _image_pdf(tmp_path / "scan.pdf", 3)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(range(3)))
+        reader, _ = _run(tmp_path, "task-1", ScriptedEngine(fail={1: self._refused()}))
+        reader.load_data()
+        assert stored_pages.execute(text("SELECT count(*) FROM parsed_files")).scalar() == 1
+        reader, _ = _run(tmp_path, "task-2", ScriptedEngine())
+        reader.load_data()
+
+        # One row: the whole parse. A third run sends nothing at all.
+        assert stored_pages.execute(text("SELECT count(*) FROM parsed_files")).scalar() == 1
+        third = ScriptedEngine()
+        reader, _ = _run(tmp_path, "task-3", third)
+        (doc,) = reader.load_data()
+        assert third.sent == [] and reader.cache_hits == 1 and "page 2 recognised words" in doc.text
+
+    def test_a_rate_limited_file_resumes_too(self, stored_pages, tmp_path, monkeypatch):
+        from docsgpt.parser.file import bulk
+
+        monkeypatch.setattr(bulk, "_sleep", lambda seconds: None)
+        _image_pdf(tmp_path / "scan.pdf", 4)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(range(4)))
+        # Rate limited on the first try and again on the reader's retry.
+        first = ScriptedEngine(fail={2: op.OcrRateLimitedError("rate limited")})
+        reader, parser = _run(tmp_path, "task-1", first)
+        first_retry_fail = {2: op.OcrRateLimitedError("still rate limited")}
+        original = first.ocr_image
+
+        def _ocr(image):
+            if not first.fail and first_retry_fail and image.info["page"] == 2:
+                first.fail.update(first_retry_fail)
+                first_retry_fail.clear()
+            return original(image)
+
+        first.ocr_image = _ocr
+        with pytest.raises(DocumentParseError):
+            reader.load_data()
+
+        monkeypatch.setattr(op, "_render_page", _tagging_render({2, 3}))
+        second = ScriptedEngine()
+        reader, _ = _run(tmp_path, "task-2", second)
+        reader.load_data()
+        assert second.sent == [2, 3]
+
+    def test_another_users_identical_file_starts_from_page_one(self, stored_pages, tmp_path, monkeypatch):
+        _image_pdf(tmp_path / "scan.pdf", 3)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(range(3)))
+        reader, _ = _run(tmp_path, "task-1", ScriptedEngine(fail={1: self._refused()}))
+        reader.load_data()
+
+        other = ScriptedEngine()
+        reader, _ = _run(tmp_path, "task-2", other, user="bob")
+        reader.load_data()
+        assert other.sent == [0, 1, 2]
+
+    def test_without_a_cache_the_parse_is_as_before(self, tmp_path, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "OCR_RENDER_DPI", 72)
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", False)
+        _image_pdf(tmp_path / "scan.pdf", 3)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(range(3)))
+        reader, _ = _run(tmp_path, "task-1", ScriptedEngine(fail={1: self._refused()}))
+        reader.load_data()
+        again = ScriptedEngine()
+        reader, _ = _run(tmp_path, "task-2", again)
+        reader.load_data()
+        assert again.sent == [0, 1, 2]

@@ -274,6 +274,24 @@ class TestZipMemberFanOut:
             assert member_info["metadata"]["parent_attachment_id"] == str(parent["id"])
             assert (storage_dir / member_info["path"]).is_file()
 
+    def test_every_member_carries_who_pays_for_its_ocr(self, storage_dir, events, dispatched):
+        """A zip sent through a published agent: each member bills as the zip would, the later ones too."""
+        billing = {"payer": "publisher", "kind": "published", "team_id": None}
+        info = {**_upload(storage_dir, _zip(ENTRIES)), "agent_id": "agent-7", "billing": billing}
+
+        _run(info)
+        seen = []
+        while dispatched:
+            member_info, _ = dispatched.pop(0)
+            seen.append((member_info.get("agent_id"), member_info.get("billing")))
+            _run_member(member_info)
+
+        assert seen == [("agent-7", billing)] * 3
+
+    def test_a_zip_uploaded_in_the_app_adds_nothing_to_its_members(self, storage_dir, events, dispatched):
+        _run(_upload(storage_dir, _zip(ENTRIES)))
+        assert all("agent_id" not in member and "billing" not in member for member, _ in dispatched)
+
     def test_at_most_the_window_of_members_is_in_flight(self, storage_dir, events, dispatched):
         info = _upload(storage_dir, _zip(ENTRIES))
         peak = []

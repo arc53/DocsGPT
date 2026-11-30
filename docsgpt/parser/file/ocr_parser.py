@@ -1004,6 +1004,16 @@ def ocr_images(
     return {key: results[key] for key in order if key in results}
 
 
+def _stored_pages():
+    """The reader's store of this file's recognised pages (``parse_cache.KeptPages``), or None without one."""
+    try:
+        from docsgpt.parser.parse_cache import current_kept_pages
+
+        return current_kept_pages()
+    except Exception:  # noqa: BLE001 - a parse never fails for want of its resume
+        return None
+
+
 def _standing_refusal(engine: OcrEngine) -> Optional[OcrRefusedError]:
     """The refusal a billed engine's run already has, so a parser renders nothing it could not send.
 
@@ -1316,6 +1326,9 @@ class NativeOcrPdfParser(BaseParser):
         self._last_metadata: Dict = {}
         # Pages recognised before a parse failed, so a retry of the same file
         # (same bytes, engine and resolution) sends only the missing ones.
+        # Within one process they are held here; across runs (another task,
+        # another download of the file) in the reader's parse cache
+        # (``parse_cache.keeping_pages``), when it has one.
         self._kept_pages: "OrderedDict[Tuple, Dict[int, str]]" = OrderedDict()
         self._kept_lock = threading.Lock()
 
@@ -1332,12 +1345,21 @@ class NativeOcrPdfParser(BaseParser):
             return None
 
     def _kept(self, key: Optional[Tuple]) -> Dict[int, str]:
-        if key is None:
-            return {}
-        with self._kept_lock:
-            return dict(self._kept_pages.get(key) or {})
+        """The pages of this file recognised already: by an earlier run (stored), then by this process."""
+        pages: Dict[int, str] = {}
+        stored = _stored_pages()
+        if stored is not None:
+            pages.update(stored.load())
+        if key is not None:
+            with self._kept_lock:
+                pages.update(self._kept_pages.get(key) or {})
+        return pages
 
     def _keep(self, key: Optional[Tuple], pages: Dict[int, str]) -> None:
+        """Keep the pages recognised so far for a later parse; with none, forget them (the parse finished)."""
+        stored = _stored_pages()
+        if stored is not None:
+            stored.save(pages)
         if key is None:
             return
         with self._kept_lock:
