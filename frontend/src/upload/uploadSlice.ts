@@ -423,6 +423,19 @@ export const uploadSlice = createSlice({
         (att) => att.status === 'uploading' || att.status === 'processing',
       );
     },
+    // Opening a chat: its saved draft's files replace the last chat's. Files
+    // still uploading stay, since their upload is still running. Running it
+    // twice gives the same list, so a remount does not duplicate chips.
+    restoreDraftAttachments: (state, action: PayloadAction<Attachment[]>) => {
+      const inFlight = state.attachments.filter(
+        (att) => att.status === 'uploading' || att.status === 'processing',
+      );
+      const inFlightIds = new Set(inFlight.map((att) => att.id));
+      state.attachments = [
+        ...inFlight,
+        ...action.payload.filter((att) => !inFlightIds.has(att.id)),
+      ];
+    },
     addUploadTask: (state, action: PayloadAction<UploadTask>) => {
       state.tasks.unshift(action.payload);
     },
@@ -635,6 +648,7 @@ export const {
   removeAttachment,
   reorderAttachments,
   clearAttachments,
+  restoreDraftAttachments,
   addUploadTask,
   updateUploadTask,
   dismissUploadTask,

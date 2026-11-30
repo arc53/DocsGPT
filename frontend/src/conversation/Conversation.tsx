@@ -53,6 +53,7 @@ import {
   updateQuery,
 } from './conversationSlice';
 import { getSendReadiness } from '../components/message-input/armedSend';
+import { composerDraftKey } from '../components/message-input/composerDraft';
 import {
   clearAttachments,
   selectAttachments,
@@ -668,6 +669,11 @@ export default function Conversation() {
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
                 key={conversationMountKey}
+                draftKey={composerDraftKey({
+                  token,
+                  conversationId,
+                  agentId: urlAgentId,
+                })}
                 onSubmit={(text) => {
                   handleQuestionSubmission(text);
                 }}

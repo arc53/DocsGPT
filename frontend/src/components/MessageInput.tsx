@@ -24,12 +24,19 @@ import {
   addAttachment,
   attachmentFailureReason,
   removeAttachment,
+  restoreDraftAttachments,
   selectAttachments,
   toSendableAttachments,
   updateAttachment,
   reorderAttachments,
 } from '../upload/uploadSlice';
 import { useAddToKnowledge } from '../upload/useAddToKnowledge';
+import {
+  loadComposerDraft,
+  pruneComposerDrafts,
+  removeComposerDraft,
+  saveComposerDraft,
+} from './message-input/composerDraft';
 
 import AddToolModal from '../modals/AddToolModal';
 import { ActiveState, Doc } from '../models/misc';
@@ -374,6 +381,12 @@ type MessageInputProps = {
    * someone else pays for (a public link) leaves it out.
    */
   usageNotice?: boolean;
+  /**
+   * Where this chat's unsent text and uploaded files are kept (a key from
+   * ``composerDraftKey``), so they survive switching chats and reloading.
+   * Left out, the composer keeps nothing.
+   */
+  draftKey?: string;
 };
 
 export default function MessageInput({
@@ -388,9 +401,12 @@ export default function MessageInput({
   sendBlocked = false,
   placeholder,
   usageNotice = false,
+  draftKey,
 }: MessageInputProps) {
   const { t } = useTranslation();
-  const [value, setValue] = useState('');
+  const [value, setValue] = useState(() =>
+    draftKey ? (loadComposerDraft(draftKey)?.text ?? '') : '',
+  );
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // The toast stack sits above the composer rather than over its controls.
   const composerRef = useRef<HTMLDivElement>(null);
@@ -451,6 +467,29 @@ export default function MessageInput({
   const knowledge = useAddToKnowledge();
 
   const dispatch = useDispatch();
+
+  // The draft's files replace the last chat's once, before anything is
+  // saved, so that chat's files are never stored under this one.
+  const [draftRestored, setDraftRestored] = useState(!draftKey);
+  const savedDraftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    if (!draftKey || draftRestored) return;
+    pruneComposerDrafts();
+    dispatch(
+      restoreDraftAttachments(loadComposerDraft(draftKey)?.attachments ?? []),
+    );
+    setDraftRestored(true);
+  }, [draftKey, draftRestored, dispatch]);
+  useEffect(() => {
+    if (!draftKey || !draftRestored) return;
+    // A new chat keeps its composer when the server assigns its id, so the
+    // draft moves to the chat's own key.
+    const previousKey = savedDraftKeyRef.current;
+    if (previousKey && previousKey !== draftKey)
+      removeComposerDraft(previousKey);
+    savedDraftKeyRef.current = draftKey;
+    saveComposerDraft(draftKey, value, attachments);
+  }, [draftKey, draftRestored, value, attachments]);
   const store = useStore<RootState>();
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
