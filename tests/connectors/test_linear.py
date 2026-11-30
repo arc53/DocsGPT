@@ -14,6 +14,9 @@ import docsgpt.api.user  # noqa: F401  (loads mcp_tool without the circular impo
 from docsgpt.connectors import catalog, linear, service
 from docsgpt.security.encryption import encrypt_json
 
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
+
 
 @pytest.fixture
 def app():
@@ -203,7 +206,8 @@ class TestWorker:
         def _yield():
             yield conn
 
-        with patch.object(worker, "db_readonly", _yield):
+        # The scheduler writes too: its claim on a due source's slot.
+        with patch.object(worker, "db_readonly", _yield), patch.object(worker, "db_session", _yield):
             yield worker
 
     def test_the_loader_gets_the_connection_not_its_tokens(self, pg_conn):
@@ -224,10 +228,10 @@ class TestWorker:
             "VALUES ('alice', 'Linear · Engineering', 'linear', 'daily', CAST(:c AS uuid), "
             "'{\"teams\": [{\"id\": \"t1\"}]}')"
         ), {"c": cid})
-        with self._readonly(pg_conn) as worker, patch.object(worker, "db_session", worker.db_readonly), patch(
+        with self._readonly(pg_conn) as worker, patch(
             "docsgpt.api.user.tasks.sync_source.apply_async"
         ) as apply_async:
-            counts = worker.sync_worker(MagicMock(), "daily")
+            counts = worker.sync_worker(MagicMock())
         assert counts["sync_dispatched"] == 1
         queued = apply_async.call_args.kwargs["kwargs"]
         assert queued["source_data"] == {"teams": [{"id": "t1"}]}
@@ -242,7 +246,7 @@ class TestWorker:
             "'{\"sync_state\": \"paused_reconnect\"}')"
         ), {"c": cid})
         with self._readonly(pg_conn) as worker, patch.object(worker, "sync") as sync:
-            counts = worker.sync_worker(MagicMock(), "daily")
+            counts = worker.sync_worker(MagicMock())
         sync.assert_not_called()
         assert counts["sync_skipped"] == 1
 
@@ -252,7 +256,7 @@ class TestWorker:
             "VALUES ('alice', 'Linear', 'linear', 'daily', '{\"teams\": [{\"id\": \"t1\"}]}')"
         ))
         with self._readonly(pg_conn) as worker, patch.object(worker, "sync") as sync:
-            counts = worker.sync_worker(MagicMock(), "daily")
+            counts = worker.sync_worker(MagicMock())
         sync.assert_not_called()
         assert counts["sync_skipped"] == 1
 

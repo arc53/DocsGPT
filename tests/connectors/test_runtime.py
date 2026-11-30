@@ -13,6 +13,9 @@ from sqlalchemy import text
 
 from docsgpt.security.encryption import encrypt_json
 
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
+
 
 @contextmanager
 def _service_db(conn):
@@ -476,10 +479,10 @@ class TestScheduledSync:
         def _yield():
             yield pg_conn
 
-        with patch.object(worker, "db_readonly", _yield), patch(
+        with patch.object(worker, "db_readonly", _yield), patch.object(worker, "db_session", _yield), patch(
             "docsgpt.api.user.tasks.sync_connector_source.delay"
         ) as delay:
-            counts = worker.sync_worker(MagicMock(), "weekly")
+            counts = worker.sync_worker(MagicMock())
         assert delay.call_count == 1
         assert counts["sync_dispatched"] == 1
         assert counts["sync_skipped"] == 1
@@ -500,8 +503,10 @@ class TestScheduledSync:
         def _yield():
             yield pg_conn
 
-        with patch.object(worker, "db_readonly", _yield), patch.object(worker, "sync") as sync:
-            counts = worker.sync_worker(MagicMock(), "daily")
+        with patch.object(worker, "db_readonly", _yield), patch.object(worker, "db_session", _yield), patch.object(
+            worker, "sync"
+        ) as sync:
+            counts = worker.sync_worker(MagicMock())
         sync.assert_not_called()
         assert counts["sync_skipped"] == 1
 

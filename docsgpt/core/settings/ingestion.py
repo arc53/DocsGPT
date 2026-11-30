@@ -237,6 +237,16 @@ class IngestionSettings(SettingsGroup):
         ),
     )
 
+    SYNC_MAX_PER_TICK: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "Most scheduled source syncs queued by one run of the scheduler, which runs every five minutes. "
+            "Each source syncs at its own time of its day, week or 30 days, so a run normally finds only a few "
+            "due; the cap matters after beat was down or when many sources fall due together, and the rest then "
+            "wait for the next run, the longest overdue first. 0 queues every due source."
+        ),
+    )
     SYNC_PAUSE_AFTER_FAILURES: int = Field(
         default=3,
         ge=0,

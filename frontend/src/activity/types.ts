@@ -118,7 +118,10 @@ export type ScheduleUpNext = {
   runs_in_window: number;
 };
 
-/** One sync frequency's batch of sources due in the next day (docsgpt/activity/syncs.py). */
+/**
+ * The sources of one sync frequency due in the same hour of the next day
+ * (docsgpt/activity/syncs.py); each source syncs at a time of its own.
+ */
 export type SyncUpNext = {
   kind: 'sync';
   id: string;

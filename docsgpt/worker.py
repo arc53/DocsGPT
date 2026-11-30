@@ -31,7 +31,7 @@ from docsgpt.decisions.features import INJECTION_ATTACHMENT_PARSE
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.guardrails import injection_scoring
 from docsgpt.parser.chunking_creator import ChunkerCreator
-from docsgpt.parser import incremental, sync_health
+from docsgpt.parser import incremental, sync_health, sync_schedule
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
 from docsgpt.parser.connectors.listing_filter import skip_counts
@@ -3514,17 +3514,14 @@ def sync(
 _CONNECTION_ONLY_LOADERS = frozenset({"linear"})
 
 
-def _scheduled_sync_key(task: Any, doc_id: str) -> str:
-    """The idempotency key of one source's sync in this beat tick.
+def _scheduled_sync_key(doc_id: str, slot: datetime.datetime) -> str:
+    """The idempotency key of a source's scheduled sync for one of its slots.
 
-    A redelivered ``schedule_syncs`` keeps its task id, so it maps each source
+    The same for every tick that finds the source due for that slot, so a
+    tick delivered again, or one that runs beside another, maps the source
     to the key it was already queued under.
     """
-    request = getattr(task, "request", None)
-    tick = getattr(request, "id", None) if request is not None else None
-    if not isinstance(tick, str) or not tick:
-        tick = str(uuid.uuid4())
-    return f"scheduled-sync:{tick}:{doc_id}"
+    return f"scheduled-sync:{doc_id}:{int(slot.timestamp())}"
 
 
 def _dispatch_scheduled_sync(key: str, **sync_kwargs: Any) -> str:
@@ -3649,130 +3646,265 @@ def _connection_sync_actor(
         return True, None
 
 
-def sync_worker(self, frequency):
+@dataclass(frozen=True)
+class _DueSync:
+    """A source whose scheduled sync is due.
+
+    Attributes:
+        source_id: The source.
+        frequency: Its ``sync_frequency`` when it was found due.
+        due_at: When it came due (``sync_schedule.next_due``).
+        scheduled: Its stored ``metadata.sync_scheduled_at`` as read, for the claim.
+    """
+
+    source_id: str
+    frequency: str
+    due_at: datetime.datetime
+    scheduled: Optional[str]
+
+
+#: Full rows read at a time for the due sources: a tick stops at its cap, and reads no more than it needs.
+_DUE_SYNC_BATCH = 100
+
+
+def _due_syncs(now: datetime.datetime) -> List[_DueSync]:
+    """The scheduled sources whose sync is due at ``now``, the longest overdue first."""
+    from sqlalchemy import text as sql_text
+
+    with db_readonly() as conn:
+        rows = conn.execute(
+            sql_text(
+                "SELECT id, sync_frequency, date, metadata->>CAST(:key AS text) AS scheduled FROM sources "
+                "WHERE sync_frequency = ANY(:frequencies)"
+            ),
+            {"key": sync_schedule.SCHEDULED_KEY, "frequencies": list(sync_schedule.PERIODS)},
+        ).fetchall()
+    due: List[_DueSync] = []
+    for row in rows:
+        source_id, frequency = str(row.id), row.sync_frequency
+        at = sync_schedule.next_due(
+            source_id, frequency, scheduled_at=sync_schedule.parse_time(row.scheduled), synced_at=row.date,
+        )
+        if at is not None and at <= now:
+            due.append(_DueSync(source_id, frequency, at, row.scheduled))
+    due.sort(key=lambda item: (item.due_at, item.source_id))
+    return due
+
+
+def _move_sync_slot(source_id: str, slot: Optional[str], previous: Optional[str]) -> bool:
+    """Set a source's ``metadata.sync_scheduled_at`` to ``slot`` if it still is ``previous``.
+
+    Returns:
+        Whether it was set. False when another tick got there first, the
+        source is gone, or the write failed: the source is then left to it,
+        or to the next tick.
+    """
+    try:
+        with db_session() as conn:
+            return SourcesRepository(conn).move_sync_slot(source_id, slot, previous)
+    except Exception:  # noqa: BLE001 - one source must not stop the tick
+        logging.exception("Could not record the scheduled sync of source %s", source_id)
+        return False
+
+
+def _queue_scheduled_sync(
+    doc: Dict[str, Any],
+    slot: datetime.datetime,
+    checks: Any,
+    connections: Dict[str, Any],
+) -> str:
+    """Queue one due source's sync, or pass it over, with the checks every scheduled sync gets.
+
+    Args:
+        doc: The source row.
+        slot: The slot it is queued for.
+        checks: The tick's ``PayerChecks``, so each person is asked about once.
+        connections: The tick's team connection rows by id.
+
+    Returns:
+        ``dispatched``; ``skipped`` (a wiki, a sync paused for its failures, a
+        connection gone or waiting to be reconnected, nothing left to sync);
+        ``no_payer`` (a team's source nobody can pay for); ``already_queued``
+        (queued for this slot before); or ``failed`` (the broker refused it).
+    """
+    name = doc.get("name")
+    user = doc.get("user_id")
+    source_type = doc.get("type")
+    doc_id = str(doc.get("id"))
+
+    if _is_wiki_config(doc.get("config")):
+        # A sync would replace a wiki's pages with the remote content.
+        return "skipped"
+
+    metadata = doc.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = {}
+    if _sync_pause_holds(doc, metadata):
+        # It failed the same way before and would again: it keeps its
+        # last index until someone resumes it or what stopped it changes.
+        return "skipped"
+
+    # Connector sources sync from their connection, whose token the
+    # worker can refresh. Legacy ones with no connection still need the
+    # browser, so they are skipped as before. A team's source waits while
+    # the person who connected the team's account can't pay for it.
+    if source_type and source_type.startswith("connector"):
+        through_connection, payer = (
+            _connection_sync_actor(doc, checks, connections) if is_principal_id(user) else (False, user)
+        )
+        if not doc.get("connection_id") or payer is None:
+            return "no_payer" if through_connection else "skipped"
+        from docsgpt.api.user.tasks import sync_connector_source as sync_task
+
+        try:
+            sync_task.delay(doc_id)
+        except Exception:  # noqa: BLE001 - one source the broker refused must not stop the rest
+            logging.exception("Could not queue the scheduled sync of source %s", doc_id)
+            return "failed"
+        return "dispatched"
+
+    if (
+        doc.get("connection_id")
+        and isinstance(metadata, dict)
+        and metadata.get("sync_state") == "paused_reconnect"
+    ):
+        # An S3 or GitHub source whose connection needs reconnecting:
+        # it resumes when the owner reconnects, rather than failing (and
+        # notifying) on every schedule until then.
+        return "skipped"
+    if source_type in _CONNECTION_ONLY_LOADERS and not doc.get("connection_id"):
+        # Linear is read only with a connection's sign-in; its
+        # connection was removed and the content kept.
+        return "skipped"
+
+    source_data = normalize_remote_data(source_type, doc.get("remote_data"))
+    if not source_data:
+        # No syncable URL/config — skip instead of dispatching a sync
+        # that can only fail (and emit a spurious failed event).
+        return "skipped"
+
+    # A team's source runs as its principal, which never pays: the sync bills
+    # (and tells) the person who connected the team's account it reads
+    # through, else the person who added it, or doesn't run.
+    actor = None
+    if is_principal_id(user):
+        try:
+            through_connection, actor = _connection_sync_actor(doc, checks, connections)
+            if not through_connection:
+                actor = _scheduled_sync_payer(doc, metadata, checks)
+        except Exception:  # noqa: BLE001 - one source must not stop the tick
+            actor = None
+            logging.exception("Could not find who pays for the sync of source %s", doc_id)
+        if actor is None:
+            return "no_payer"
+
+    return _dispatch_scheduled_sync(
+        _scheduled_sync_key(doc_id, slot),
+        source_data=source_data,
+        job_name=name,
+        user=user,
+        loader=source_type,
+        sync_frequency=doc.get("sync_frequency"),
+        retriever=doc.get("retriever"),
+        doc_id=doc_id,
+        connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
+        **_actor_kwargs(actor),
+    )
+
+
+def sync_worker(self, now: Optional[datetime.datetime] = None) -> Dict[str, int]:
+    """Queue the scheduled sources whose sync is due: one tick of ``schedule_due_syncs``.
+
+    Each source syncs at its own slot of its period (``sync_schedule``), so a
+    tick finds a few sources due, not every source of a frequency. They are
+    taken the longest overdue first, and at most ``SYNC_MAX_PER_TICK`` are
+    queued; the rest wait for the next tick, five minutes later.
+
+    A source is claimed for its slot before it is queued
+    (``metadata.sync_scheduled_at``, set only if no other tick has), so two
+    ticks never queue one source for the same slot; a source the broker
+    refused gives its claim back and is queued by the next tick. A source
+    passed over (paused, a wiki, nobody to pay) keeps its claim: it is
+    looked at again at its next slot, not every five minutes.
+
+    Args:
+        self: The Celery task.
+        now: The time of the tick; the current time by default.
+
+    Returns:
+        Counts: ``total_sync_count`` (sources due), ``sync_dispatched``,
+        ``sync_skipped``, ``sync_failure``, ``sync_no_payer`` (among the
+        skipped) and ``sync_deferred`` (due, left to the next tick by the cap).
+    """
     from sqlalchemy import text as sql_text
 
     from docsgpt.quotas.pause import PayerChecks
 
-    sync_counts = Counter()
-    with db_readonly() as conn:
-        result = conn.execute(
-            sql_text(
-                "SELECT id, name, user_id, type, remote_data, retriever, connection_id, metadata, config, "
-                "created_by FROM sources WHERE sync_frequency = :freq"
-            ),
-            {"freq": frequency},
-        )
-        rows = result.fetchall()
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    due = _due_syncs(current)
+    cap = max(0, int(settings.SYNC_MAX_PER_TICK or 0))
+    sync_counts: Counter = Counter(total_sync_count=len(due))
 
     # One tick asks about each person (role, account, allowance) and reads each team connection once.
     checks = PayerChecks()
     connections: Dict[str, Any] = {}
-    for row in rows:
-        doc = dict(row._mapping)
-        name = doc.get("name")
-        user = doc.get("user_id")
-        source_type = doc.get("type")
-        retriever = doc.get("retriever")
-        doc_id = str(doc.get("id"))
-
-        sync_counts["total_sync_count"] += 1
-
-        if _is_wiki_config(doc.get("config")):
-            # A sync would replace a wiki's pages with the remote content.
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        metadata = doc.get("metadata")
-        if isinstance(metadata, str):
-            try:
-                metadata = json.loads(metadata)
-            except ValueError:
-                metadata = {}
-        if _sync_pause_holds(doc, metadata):
-            # It failed the same way before and would again: it keeps its
-            # last index until someone resumes it or what stopped it changes.
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        # Connector sources sync from their connection, whose token the
-        # worker can refresh. Legacy ones with no connection still need the
-        # browser, so they are skipped as before. A team's source waits while
-        # the person who connected the team's account can't pay for it.
-        if source_type and source_type.startswith("connector"):
-            through_connection, payer = (
-                _connection_sync_actor(doc, checks, connections) if is_principal_id(user) else (False, user)
+    handled = 0
+    for start in range(0, len(due), _DUE_SYNC_BATCH):
+        if cap and sync_counts["sync_dispatched"] >= cap:
+            break
+        batch = due[start:start + _DUE_SYNC_BATCH]
+        with db_readonly() as conn:
+            result = conn.execute(
+                sql_text(
+                    "SELECT id, name, user_id, type, remote_data, retriever, connection_id, metadata, config, "
+                    "created_by, sync_frequency FROM sources WHERE id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"ids": [item.source_id for item in batch]},
             )
-            if not doc.get("connection_id") or payer is None:
+            docs = {str(row._mapping["id"]): dict(row._mapping) for row in result.fetchall()}
+        for item in batch:
+            if cap and sync_counts["sync_dispatched"] >= cap:
+                break
+            handled += 1
+            doc = docs.get(item.source_id)
+            if doc is None or doc.get("sync_frequency") != item.frequency:
+                # Deleted, or its schedule changed since it was found due: the next tick decides.
                 sync_counts["sync_skipped"] += 1
-                if through_connection:
-                    sync_counts[SYNC_NO_PAYER] += 1
-            else:
-                from docsgpt.api.user.tasks import sync_connector_source as sync_task
-
-                sync_task.delay(doc_id)
-                sync_counts["sync_dispatched"] += 1
-            continue
-
-        if (
-            doc.get("connection_id")
-            and isinstance(metadata, dict)
-            and metadata.get("sync_state") == "paused_reconnect"
-        ):
-            # An S3 or GitHub source whose connection needs reconnecting:
-            # it resumes when the owner reconnects, rather than failing (and
-            # notifying) on every schedule until then.
-            sync_counts["sync_skipped"] += 1
-            continue
-        if source_type in _CONNECTION_ONLY_LOADERS and not doc.get("connection_id"):
-            # Linear is read only with a connection's sign-in; its
-            # connection was removed and the content kept.
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        source_data = normalize_remote_data(source_type, doc.get("remote_data"))
-        if not source_data:
-            # No syncable URL/config — skip instead of dispatching a sync
-            # that can only fail (and emit a spurious failed event).
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        # A team's source runs as its principal, which never pays: the sync bills
-        # (and tells) the person who connected the team's account it reads
-        # through, else the person who added it, or doesn't run.
-        actor = None
-        if is_principal_id(user):
-            try:
-                through_connection, actor = _connection_sync_actor(doc, checks, connections)
-                if not through_connection:
-                    actor = _scheduled_sync_payer(doc, metadata, checks)
-            except Exception:  # noqa: BLE001 - one source must not stop the tick
-                actor = None
-                logging.exception("Could not find who pays for the sync of source %s", doc_id)
-            if actor is None:
-                sync_counts["sync_skipped"] += 1
-                sync_counts[SYNC_NO_PAYER] += 1
                 continue
-
-        outcome = _dispatch_scheduled_sync(
-            _scheduled_sync_key(self, doc_id),
-            source_data=source_data,
-            job_name=name,
-            user=user,
-            loader=source_type,
-            sync_frequency=frequency,
-            retriever=retriever,
-            doc_id=doc_id,
-            connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
-            **_actor_kwargs(actor),
+            slot = sync_schedule.slot_at_or_before(item.source_id, item.frequency, current)
+            if not _move_sync_slot(item.source_id, slot.isoformat(), item.scheduled):
+                # Another tick took it for this slot.
+                sync_counts["sync_skipped"] += 1
+                continue
+            try:
+                outcome = _queue_scheduled_sync(doc, slot, checks, connections)
+            except Exception:  # noqa: BLE001 - one source must not stop the tick
+                logging.exception("Could not schedule the sync of source %s", item.source_id)
+                outcome = "failed"
+            if outcome == "failed":
+                # Not queued: the claim goes back, and the next tick queues it.
+                _move_sync_slot(item.source_id, item.scheduled, slot.isoformat())
+                sync_counts["sync_failure"] += 1
+            elif outcome == "dispatched":
+                sync_counts["sync_dispatched"] += 1
+            else:
+                sync_counts["sync_skipped"] += 1
+                if outcome == "no_payer":
+                    sync_counts[SYNC_NO_PAYER] += 1
+    sync_counts["sync_deferred"] = len(due) - handled
+    if sync_counts["sync_deferred"]:
+        logging.info(
+            "Scheduled syncs: %d queued (SYNC_MAX_PER_TICK), %d more due and left to the next tick",
+            sync_counts["sync_dispatched"], sync_counts["sync_deferred"],
         )
-        sync_counts[
-            {"dispatched": "sync_dispatched", "already_queued": "sync_skipped"}.get(outcome, "sync_failure")
-        ] += 1
     return {
         key: sync_counts[key]
         for key in [
             "total_sync_count", "sync_success", "sync_failure", "sync_skipped", "sync_dispatched", SYNC_NO_PAYER,
+            "sync_deferred",
         ]
     }
 

@@ -6,6 +6,7 @@ the reader, the chunker and the ``sources`` row are real.
 
 from __future__ import annotations
 
+import datetime
 import functools
 import json
 import os
@@ -837,16 +838,19 @@ def _scheduled_remote_sync(source_id: str, **kwargs) -> Dict[str, Any]:
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("syncs_due")
 class TestScheduleSkipsPausedRemoteSources:
 
-    def _tick(self, remote, task_self, monkeypatch) -> List[str]:
+    def _tick(self, remote, task_self, monkeypatch, days_later: int = 0) -> List[str]:
+        """One tick of the scheduler; ``days_later`` puts it at a later slot of the (daily) source."""
         dispatched: List[str] = []
         monkeypatch.setattr(
             worker, "_dispatch_scheduled_sync",
             lambda key, **kwargs: dispatched.append(kwargs["doc_id"]) or "dispatched",
         )
-        monkeypatch.setattr(worker, "_scheduled_sync_key", lambda task, doc_id: f"key-{doc_id}")
-        self.result = worker.sync_worker(task_self, "daily")
+        monkeypatch.setattr(worker, "_scheduled_sync_key", lambda doc_id, slot: f"key-{doc_id}")
+        now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days_later)
+        self.result = worker.sync_worker(task_self, now=now)
         return dispatched
 
     def test_a_source_over_the_token_cap_pauses_on_its_first_failed_sync(self, remote, notices, monkeypatch):
@@ -871,7 +875,7 @@ class TestScheduleSkipsPausedRemoteSources:
         _limit(monkeypatch, 5)
         _scheduled_remote_sync(source_id)
 
-        assert self._tick(remote, task_self, monkeypatch) == []
+        assert self._tick(remote, task_self, monkeypatch, days_later=1) == []
         assert self.result["sync_skipped"] == 1 and self.result["sync_dispatched"] == 0
 
     def test_a_raised_limit_lets_the_next_tick_dispatch_it(self, remote, notices, task_self, monkeypatch):
