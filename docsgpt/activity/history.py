@@ -21,8 +21,8 @@ has ``answered``, ``expired`` or ``cancelled``):
 
 A workflow run that waited for answers says for how long in all
 (``waited_ms``); one that ended because its request expired or was
-cancelled names that reason (``error_type``), so it reads apart from a
-failure.
+cancelled names that reason (``error_type``) and is ``expired`` or
+``cancelled``, so it reads, and filters, apart from a failure.
 
 Settings › Logs stays the raw, technical log; this is the readable "what did
 my automations do" view.
@@ -122,9 +122,11 @@ _WORKFLOW = f"""
            ag.id::text AS agent_id, ag.name AS agent_name,
            NULL::text AS conversation_id, NULL::text AS conversation_name,
            NULL::text AS trigger,
-           -- A run whose starter cancelled its request was cancelled, not failed.
+           -- A run whose request was cancelled was cancelled, and one nobody answered in time expired:
+           -- neither failed.
            CASE WHEN r.status = 'completed' THEN 'success'
                 WHEN r.result ->> 'failed_reason' = 'request_cancelled' THEN 'cancelled'
+                WHEN r.result ->> 'failed_reason' = 'request_expired' THEN 'expired'
                 ELSE 'failed' END AS status,
            COALESCE(r.ended_at, r.started_at) AS at,
            (EXTRACT(EPOCH FROM (r.ended_at - r.started_at)) * 1000)::bigint AS duration_ms,
@@ -377,7 +379,8 @@ def list_history(
         user_id: Whose runs.
         kind: One of ``KINDS``, or None for every kind.
         status: ``failed`` (failed or timed out), another of ``STATUSES``
-            (``answered`` and ``expired`` are a request's), or None for all.
+            (``answered`` is a request's; ``expired`` a request's or a run's
+            that ended because its request expired), or None for all.
         query: Case-insensitive text matched against the run's title (a
             job's as shown), agent and conversation names.
         days: How far back to look (clamped to ``1..MAX_DAYS``).

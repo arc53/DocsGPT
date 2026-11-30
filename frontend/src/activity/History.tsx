@@ -109,8 +109,8 @@ const STATUS_FILTERS = [
 /**
  * A row's status badge. A request's answer is a free label: the request's
  * first answer reads as the positive one (success), any other neutral. A run
- * that ended because its request expired reads Expired, neutral: nobody
- * answering is not a failure.
+ * that ended because its request expired is `expired` (Expired, neutral, and
+ * under the Expired filter): nobody answering is not a failure.
  */
 function statusBadge(run: HistoryRun): {
   variant: (typeof STATUS_BADGE)[HistoryStatus];
@@ -123,8 +123,6 @@ function statusBadge(run: HistoryRun): {
       label: answer?.label ?? answer?.id ?? undefined,
     };
   }
-  if (run.status === 'failed' && run.error_type === 'request_expired')
-    return { variant: 'neutral', label: undefined };
   return { variant: STATUS_BADGE[run.status] };
 }
 /** Look-back choices, in days (scheduled runs are kept 90 days by default). */
@@ -479,14 +477,7 @@ export default function History() {
             title={badge.label}
           >
             <span className="truncate">
-              {badge.label ??
-                t(
-                  `activity.history.status.${
-                    run.error_type === 'request_expired'
-                      ? 'expired'
-                      : run.status
-                  }`,
-                )}
+              {badge.label ?? t(`activity.history.status.${run.status}`)}
             </span>
           </Badge>
         </TableCell>

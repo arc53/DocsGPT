@@ -611,7 +611,7 @@ class TestHistory:
 
     @pytest.mark.parametrize(
         "reason, status",
-        [("request_expired", "failed"), ("request_cancelled", "cancelled"), (None, "failed")],
+        [("request_expired", "expired"), ("request_cancelled", "cancelled"), (None, "failed")],
     )
     def test_a_run_ended_by_its_request_is_told_apart(self, pg_conn, desk, reason, status):
         result = {"error": "Nobody answered in time.", "failed_reason": reason} if reason else {"error": "boom"}
@@ -621,6 +621,10 @@ class TestHistory:
         assert row["id"] == run
         assert row["status"] == status
         assert row["error_type"] == reason
+        # The status filter finds it under the status it shows, and under no other.
+        for wanted in ("failed", "expired", "cancelled"):
+            found = history.list_history(pg_conn, "julia", team_id=desk["tid"], status=wanted)["runs"]
+            assert [r["id"] for r in found] == ([run] if wanted == status else [])
 
 
 def _paused_tool_run(conn, tid: str, *, starter="julia", asked=("lena",), schedule_run_id=None) -> dict:

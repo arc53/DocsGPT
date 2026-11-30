@@ -11,7 +11,10 @@ import type {
 export type HistoryKind =
   'schedule' | 'webhook' | 'workflow' | 'job' | 'monitor' | 'request';
 
-/** A run's; `answered` and `expired` are a request's (with `cancelled`). */
+/**
+ * A run's; `answered` is a request's. `expired` is a request's, or a run's
+ * that ended because its request expired; `cancelled` likewise.
+ */
 export type HistoryStatus =
   | 'success'
   | 'failed'

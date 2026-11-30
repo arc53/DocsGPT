@@ -519,7 +519,7 @@ describe('History requests', () => {
         id: 'w2',
         title: 'Refund Desk',
         workflow_run_id: 'w2',
-        status: 'failed',
+        status: 'expired',
         error_type: 'request_expired',
       }),
       run({
