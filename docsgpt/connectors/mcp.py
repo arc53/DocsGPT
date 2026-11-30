@@ -10,14 +10,16 @@ it, signed in with the connection's own OAuth tokens.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 from docsgpt.agents.tool_pins import carry_pins
 from docsgpt.connectors import catalog, service
 from docsgpt.connectors.catalog import ConnectorDefinition
 from docsgpt.connectors.permissions import ACCESS_READ, ACCESS_WRITE, apply_default_permissions
+from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.guardrails import tool_descriptions
 from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
@@ -392,7 +394,7 @@ def _needs_sign_in(exc: BaseException) -> bool:
 
 
 def _is_transient(exc: BaseException) -> bool:
-    """Identify transport failures in an exception chain.
+    """Identify retryable transport failures in an exception chain.
 
     Args:
         exc: An exception that may wrap an underlying transport error.
@@ -400,35 +402,26 @@ def _is_transient(exc: BaseException) -> bool:
     Returns:
         Whether the exception contains a transient connection failure.
     """
-    import httpx
-    import httpx2
-
     return any(
-        isinstance(
-            error,
-            (
-                ConnectionError,
-                TimeoutError,
-                httpx.TransportError,
-                httpx2.TransportError,
-            ),
-        )
+        isinstance(error, (ConnectionError, TimeoutError) + RETRYABLE_TRANSPORT_ERRORS)
         for error in _errors(exc)
     )
 
-
 def _run_coroutine(coroutine: Awaitable[T]) -> T:
-    """Run ``coroutine`` to the end, on a thread of its own when this one already runs an event loop."""
+    """Run a coroutine without inheriting the caller's exception state."""
+    has_active_exception = sys.exception() is not None
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        has_running_loop = False
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        has_running_loop = True
+    # Isolate active caller exceptions from the coroutine's exception chain.
+    if has_running_loop or has_active_exception:
+        with ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(asyncio.run, coroutine).result()
 
-    # Run outside the exception handler to preserve implicit
-    # exception chaining from the coroutine.
     return asyncio.run(coroutine)
 
 
@@ -467,17 +460,17 @@ def run_connection_session(
         raise service.ConnectionUnavailable("Reconnect to continue", connection_id=connection_id)
 
     async def session_work() -> T:
-        async with _client_for(connection, server_url, timeout) as client:
-            return await work(MCPSession(client))
+        try:
+            async with _client_for(connection, server_url, timeout) as client:
+                return await work(MCPSession(client))
+        except (MCPToolError, service.TransientConnectionError, service.ConnectionUnavailable):
+            raise
+        except Exception as exc:
+            if _needs_sign_in(exc):
+                service.mark_reconnect_needed(connection_id, SIGN_IN_EXPIRED)
+                raise service.ConnectionUnavailable(SIGN_IN_EXPIRED, connection_id=connection_id) from exc
+            if _is_transient(exc):
+                raise service.TransientConnectionError(f"The MCP server did not answer: {type(exc).__name__}") from exc
+            raise
 
-    try:
-        return _run_coroutine(session_work())
-    except (MCPToolError, service.TransientConnectionError, service.ConnectionUnavailable):
-        raise
-    except Exception as exc:
-        if _needs_sign_in(exc):
-            service.mark_reconnect_needed(connection_id, SIGN_IN_EXPIRED)
-            raise service.ConnectionUnavailable(SIGN_IN_EXPIRED, connection_id=connection_id) from exc
-        if _is_transient(exc):
-            raise service.TransientConnectionError(f"The MCP server did not answer: {type(exc).__name__}") from exc
-        raise
+    return _run_coroutine(session_work())

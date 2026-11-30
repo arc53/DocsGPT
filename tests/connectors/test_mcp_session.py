@@ -415,3 +415,128 @@ class TestRunConnectionSession:
             return _run(client, work)[0]
 
         assert asyncio.run(caller()) == []
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        httpx.UnsupportedProtocol,
+        httpx.ProxyError,
+        httpx.LocalProtocolError,
+        httpx2.UnsupportedProtocol,
+        httpx2.ProxyError,
+        httpx2.LocalProtocolError,
+        httpx2.SSEError,
+    ],
+)
+def test_permanent_transport_errors_are_not_retryable(error_type):
+    error = error_type("Permanent transport failure")
+    client = FakeClient(enter_error=error)
+
+    async def work(session):
+        pytest.fail("The session should not open")
+
+    with (
+        patch.object(service, "mark_reconnect_needed") as flag,
+        pytest.raises(error_type) as caught,
+    ):
+        _run(client, work)
+
+    assert caught.value is error
+    flag.assert_not_called()
+    assert not client.open
+
+
+@pytest.mark.parametrize(
+    "running_loop",
+    [False, True],
+    ids=["sync-caller", "async-caller"],
+)
+@pytest.mark.parametrize(
+    "error_type",
+    [httpx.ConnectError, httpx2.ConnectError],
+    ids=["httpx", "httpx2"],
+)
+def test_wrapped_transport_error_inside_caller_exception(
+    running_loop, error_type
+):
+    import asyncio
+
+    class WrappedErrorClient(FakeClient):
+        async def __aenter__(self):
+            try:
+                raise error_type("Network failure")
+            except error_type:
+                raise RuntimeError("Wrapped failure")
+
+    client = WrappedErrorClient()
+
+    async def work(session):
+        pytest.fail("The session should not open")
+
+    def caller():
+        try:
+            raise ValueError("Unrelated caller error")
+        except ValueError:
+            return _run(client, work)
+
+    async def async_caller():
+        return caller()
+
+    with (
+        patch.object(service, "mark_reconnect_needed") as flag,
+        pytest.raises(service.TransientConnectionError) as caught,
+    ):
+        if running_loop:
+            asyncio.run(async_caller())
+        else:
+            caller()
+
+    wrapped_error = caught.value.__cause__
+    assert isinstance(wrapped_error, RuntimeError)
+    assert isinstance(wrapped_error.__context__, error_type)
+    flag.assert_not_called()
+    assert not client.open
+
+@pytest.mark.parametrize(
+    "running_loop",
+    [False, True],
+    ids=["sync-caller", "async-caller"],
+)
+@pytest.mark.parametrize(
+    "error_type",
+    [httpx.ConnectError, httpx2.ConnectError],
+    ids=["httpx", "httpx2"],
+)
+def test_unrelated_caller_transport_error_does_not_trigger_retry(
+    running_loop, error_type
+):
+    import asyncio
+
+    error = ValueError("Permanent session failure")
+    client = FakeClient(enter_error=error)
+
+    async def work(session):
+        pytest.fail("The session should not open")
+
+    def caller():
+        try:
+            raise error_type("Unrelated caller network failure")
+        except error_type:
+            return _run(client, work)
+
+    async def async_caller():
+        return caller()
+
+    with (
+        patch.object(service, "mark_reconnect_needed") as flag,
+        pytest.raises(ValueError) as caught,
+    ):
+        if running_loop:
+            asyncio.run(async_caller())
+        else:
+            caller()
+
+    assert caught.value is error
+    flag.assert_not_called()
+    assert not client.open
