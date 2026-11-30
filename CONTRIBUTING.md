@@ -32,7 +32,7 @@ Before creating issues, please check out how the latest version of our app looks
 
 ### 👨‍💻 If you're interested in contributing code, here are some important things to know:
 
-For instructions on setting up a development environment, please refer to our [Development Deployment Guide](https://docs.docsgpt.cloud/Deploying/Development-Environment).
+For instructions on setting up a development environment, please refer to our [Development Deployment Guide](https://docs.docsgpt.cloud/Deploying/Development-Environment) or check our [Troubleshooting Common Setup Issues](#-troubleshooting-common-setup-issues) section below.
 
 **Prerequisites:**
 
@@ -160,6 +160,20 @@ The app applies pending revisions on start (`AUTO_MIGRATE`, on by default); `doc
 **Files you leave out of a pull request.** A few files are rebuilt on `main` after every merge by the "Generated docs" workflow, which opens its own pull request: `docs/data/swagger.json`, `docs/data/mcp-presets.json`, `docs/content/Deploying/Settings-Reference.mdx`, `docs/public/llms.txt`, and the `lastUpdated` date of every docs page that already exists. CI fails a pull request that changes one. If yours does, restore it from the base branch: `git checkout origin/main -- <file>`. A docs page whose text you changed is dated with the day your change merged; if a reader would not notice the change (a typo, wording polish), put `[keep-date]` in the pull request title or in the subject line of every commit that changes the page, and it keeps its date (see [`docs/AGENTS.md`](docs/AGENTS.md)).
 
 **End-to-end tests.** The Playwright suite in [`tests/e2e/`](tests/e2e/README.md) drives the whole app, with a mock LLM, against a disposable `docsgpt_e2e` database. `scripts/e2e/up.sh` starts the stack natively (mock LLM, API, worker and Vite on their own ports), `scripts/e2e/down.sh` stops it, and `scripts/e2e/bake_template.sh` builds the template database that `reset_db.sh` clones before each run. The scripts expect PostgreSQL on `127.0.0.1:5432` with a `postgres` superuser (set `PG_SUPERUSER` to use another) and a `docsgpt` role (password `docsgpt`), Redis on `127.0.0.1:6379` with `redis-cli` on `PATH`, and `PG_BIN` pointing at the PostgreSQL `bin` directory (the default is a macOS DBngin path). Set `INTERNAL_KEY` (exported, or in `.env`) as well, or uploads fail. `up.sh` serves the ASGI app under uvicorn, as `docsgpt api` does, so the [ASGI-only routes](https://docs.docsgpt.cloud/Deploying/Development-Environment#asgi-only-features) (live notifications, stream resume, device streams, artifact downloads) work in that stack. `scripts/qa/durability_e2e.py` is a separate check of the chat write-ahead log, the reconciler and task redelivery; it uses the Postgres and Redis in your `.env`.
+
+### 🩺 Troubleshooting Common Setup Issues
+
+If you encounter unexpected errors while setting up your local environment, check these common causes and fixes first before opening an issue:
+
+| Issue / Error Symptom | Likely Cause | Recommended Fix |
+|---|---|---|
+| **Port Bind Clash (`5432` or `6379` already in use)** | A local system service (PostgreSQL or Redis daemon) is already running and binding default ports. | Stop conflicting background services (`brew services stop postgresql@16` on macOS or `sudo systemctl stop postgresql` on Linux), or configure alternative exposed ports in `deployment/docker-compose-dev.yaml`. |
+| **Ingestion hangs on "Processing" or query hangs for ~60s** | Celery worker is not running, or is running without the required queues. | Start the worker with required queues: `docsgpt worker` or `celery -A docsgpt.worker worker -l info -Q celery,embeddings,ingest`. Verify API and worker share the same `INTERNAL_KEY`. |
+| **Missing Tables / `alembic.util.exc.CommandError`** | Database schema is out-of-date or migrations were not run. | Ensure `AUTO_MIGRATE=true` in your `.env` or run manual migration via `python -m docsgpt migrate` (or `python scripts/db/init_postgres.py`). |
+| **`OMP: Error #15` on macOS** | Conflict between OpenMP runtimes loaded by `torch` and `faiss-cpu`. | Export the environment variable in your terminal: `export KMP_DUPLICATE_LIB_OK=TRUE` (or add it to your `.env` / test runner prefix). |
+| **Frontend Network Error / CORS failure** | Frontend cannot communicate with the backend API on the configured host or port. | Set `VITE_API_HOST=http://localhost:7091` (or your custom backend port) in `frontend/.env`. Verify the backend is serving ASGI routes via `docsgpt api` or uvicorn. |
+
+For deep-dive diagnostic checks, run `docsgpt doctor` in your development environment to automatically audit database connectivity, Redis, API ports, and Celery queues. For advanced deployment diagnostics, refer to the full [Troubleshooting Guide](https://docs.docsgpt.cloud/Deploying/Troubleshooting) and [Development Environment Guide](https://docs.docsgpt.cloud/Deploying/Development-Environment#troubleshooting).
 
 ## Workflow 📈
 
