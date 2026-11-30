@@ -446,6 +446,30 @@ class TestHousekeeping:
         assert finish.call_args.kwargs["error_type"] == "agent_error"
         assert len(_pauses(pg_conn)) == 1
 
+    def test_a_resume_is_stuck_only_past_the_longest_time_limit_a_resume_runs_under(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        # At the defaults (all well under an hour) the hour stands.
+        assert tool_resume.stuck_resume_seconds() == 3600
+        monkeypatch.setattr(settings, "SCHEDULE_RUN_TIMEOUT", 7200)
+        # The hard limit (soft + 60) and a margin past it: a resume still running is never taken for dead.
+        assert tool_resume.stuck_resume_seconds() == 7200 + 60 + tool_resume.STUCK_RESUME_MARGIN_SECONDS
+        monkeypatch.setattr(settings, "CONTINUATION_RUN_TIMEOUT", 10800)
+        assert tool_resume.stuck_resume_seconds() == 10800 + 60 + tool_resume.STUCK_RESUME_MARGIN_SECONDS
+
+    def test_a_resuming_pause_within_its_time_limit_is_not_reaped(self, pg_conn, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "WEBHOOK_RUN_TIMEOUT", 3 * 3600)
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [pause] = _pauses(pg_conn)
+        with routed(pg_conn), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run"):
+            AgentRunPausesRepository(pg_conn).claim(str(pause["id"]), "call-1")
+            assert tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=2)) == []
+            gone = tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(hours=4))
+        assert [str(g["id"]) for g in gone] == [str(pause["id"])]
+
     def test_a_missed_resume_is_enqueued_again(self, pg_conn):
         agent = _agent(pg_conn, OWNER)
         _pause(pg_conn, agent)

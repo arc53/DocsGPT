@@ -31,7 +31,8 @@ order:
 Crash safety: the task is ``acks_late`` with no retries and the claim makes it
 at most once. A worker that dies after the claim leaves the pause
 ``resuming``: a redelivered task loses the claim, and the minute sweep deletes
-the pause an hour later (``reap_pauses``), ending a scheduled run's row as
+the pause an hour later, or once the longest time limit a resume runs under has
+passed (``reap_pauses``, ``stuck_resume_seconds``), ending a scheduled run's row as
 failed. An approved tool may or may not have run by then; its
 ``tool_call_attempts`` row says which. Nothing runs twice.
 """
@@ -75,8 +76,30 @@ _SENTENCE = {
 }
 
 #: A pause a resume claimed and never finished, and one whose request was never made, are deleted after these.
+#: The first is a floor: a resume may run as long as its trigger's time limit (:func:`stuck_resume_seconds`).
 STUCK_RESUME_SECONDS = 3600
 ORPHAN_PAUSE_SECONDS = 3600
+#: How long past the longest hard time limit a resume runs under its pause is left before it counts as stuck.
+STUCK_RESUME_MARGIN_SECONDS = 600
+#: The triggers a resume's time limit is chosen by (``tasks.resume_time_limits``).
+_TRIGGERS = ("app", "schedule", "webhook", "api")
+
+
+def stuck_resume_seconds() -> int:
+    """How long a ``resuming`` pause is left untouched before its resume counts as dead.
+
+    A resume runs under its trigger's time limit (``tasks.resume_time_limits``),
+    which the settings can raise past an hour. A pause is only taken for dead
+    once the longest of them, hard limit included, has passed with a margin;
+    never sooner than :data:`STUCK_RESUME_SECONDS`.
+
+    Returns:
+        Seconds.
+    """
+    from docsgpt.api.user.tasks import resume_time_limits
+
+    longest = max(resume_time_limits(trigger)["time_limit"] for trigger in _TRIGGERS)
+    return max(STUCK_RESUME_SECONDS, longest + STUCK_RESUME_MARGIN_SECONDS)
 
 
 def _skipped(reason: str, **extra: Any) -> dict:
@@ -362,7 +385,7 @@ def _release(pause_id: str) -> bool:
 def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
     """Delete pauses nothing will carry on, ending a scheduled run's row as failed.
 
-    A ``resuming`` pause untouched for :data:`STUCK_RESUME_SECONDS` belongs
+    A ``resuming`` pause untouched for :func:`stuck_resume_seconds` belongs
     to a resume whose worker died (at most once: it is not run again); a
     ``waiting`` pause no request about its current call points at, for
     :data:`ORPHAN_PAUSE_SECONDS`, is one whose request was never made.
@@ -376,7 +399,7 @@ def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
     moment = now or datetime.now(timezone.utc)
     with db_session() as conn:
         gone = AgentRunPausesRepository(conn).reap(
-            resuming_before=moment - timedelta(seconds=STUCK_RESUME_SECONDS),
+            resuming_before=moment - timedelta(seconds=stuck_resume_seconds()),
             orphaned_before=moment - timedelta(seconds=ORPHAN_PAUSE_SECONDS),
         )
     for pause in gone:
