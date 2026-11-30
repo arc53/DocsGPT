@@ -12,6 +12,7 @@ import {
 } from '../askPersonConfig';
 import { AskPersonWorkspaceContext } from '../AskPersonWorkspaceContext';
 import { nodeToneClass } from '../nodeTones';
+import { handleTop, nodeHeight, ROW_HEIGHT } from './branchRows';
 
 type AskPersonNodeData = {
   label?: string;
@@ -22,12 +23,6 @@ type AskPersonNodeData = {
 // The If / Else node's rows, so the two read as one family; wider (270px)
 // because a request's title is longer than a branch's.
 const NODE_WIDTH = 270;
-const ROW_HEIGHT = 18;
-const HEADER_HEIGHT = 52;
-const PADDING_BOTTOM = 8;
-
-const handleTop = (index: number): string =>
-  `${HEADER_HEIGHT + ROW_HEIGHT * index + ROW_HEIGHT / 2}px`;
 
 /**
  * An Ask a Person step on the canvas: the warning tile, the title, who is
@@ -41,8 +36,7 @@ const AskPersonNode = ({ data, selected }: NodeProps<AskPersonNodeData>) => {
     data.title || data.label || t('agents.workflow.nodes.askPerson');
   const config = normalizeAskPersonConfig(data.config);
   const meta = askPersonMeta(t, config, personal);
-  const height =
-    HEADER_HEIGHT + (config.answers.length + 1) * ROW_HEIGHT + PADDING_BOTTOM;
+  const height = nodeHeight(config.answers.length + 1);
 
   return (
     <div
