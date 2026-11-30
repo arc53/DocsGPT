@@ -373,6 +373,22 @@ class TestWorkflowRuns:
         assert by_kind["webhook"]["workflow_progress"] == _PROGRESS
         assert by_kind["chat"]["workflow"] is False
 
+    def test_waiting_runs_never_push_running_ones_out(self, pg_conn):
+        # More waiting runs than the list holds, all older than the one run going on.
+        workflow = self._workflow(pg_conn)
+        pg_conn.execute(
+            text(
+                "INSERT INTO workflow_runs (workflow_id, user_id, status, started_at) "
+                "SELECT CAST(:w AS uuid), 'u1', 'waiting', now() - make_interval(hours => g) "
+                "FROM generate_series(1, :n) g"
+            ),
+            {"w": workflow, "n": activity_now.PER_KIND_LIMIT + 10},
+        )
+        self._run(pg_conn, workflow)
+        flows = [item for item in activity_now.build_now(pg_conn, "u1")["running"] if item["kind"] == "workflow"]
+        assert len(flows) == activity_now.PER_KIND_LIMIT
+        assert [item["status"] for item in flows].count("running") == 1
+
 
 class TestIngest:
     def test_lists_a_source_that_is_embedding(self, pg_conn):

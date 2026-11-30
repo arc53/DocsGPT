@@ -284,7 +284,8 @@ def _running_schedule_runs(conn: Connection, user_id: str, team_id: Optional[str
 def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Workflow runs still going in one workspace (the one each was started in), with the step they are on.
 
-    A run waiting for a person's answer is still going: it lists with ``status`` ``waiting``.
+    A run waiting for a person's answer is still going: it lists with ``status`` ``waiting``, after
+    the runs going on, so runs that wait (up to days) never push a running one out of the list.
     Most are folded into the chat, scheduled run or webhook that started them
     (``_fold_workflows``); the agent is the one that ran it (several can share
     a workflow).
@@ -314,7 +315,7 @@ def _running_workflows(conn: Connection, user_id: str, team_id: Optional[str] = 
         WHERE r.user_id = :user_id AND r.status IN ('running', 'waiting')
           AND {workflow_in_workspace}
           AND {in_reach}
-        ORDER BY r.started_at ASC
+        ORDER BY r.status = 'waiting', r.started_at ASC
         LIMIT :limit
         """.format(
             workflow_in_workspace=in_workspace_sql(workflow_run_team_sql("r", "w")),
