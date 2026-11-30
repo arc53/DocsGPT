@@ -234,11 +234,13 @@ def _upgrade_person_requests() -> None:
         """,
         "person_requests_asked_chk": "CHECK (cardinality(asked_user_ids) > 0)",
         "person_requests_deadline_chk": "CHECK (deadline > created_at)",
-        # The answer is whole exactly when answered; comment and values only with an answer.
+        # Answered: the answer is whole. Not answered: no part of one, nor a comment or values.
         "person_requests_answer_chk": """
             CHECK (
-                (status = 'answered') = (answer IS NOT NULL AND answered_by IS NOT NULL AND answered_at IS NOT NULL)
-                AND (status = 'answered' OR (comment IS NULL AND field_values IS NULL))
+                CASE WHEN status = 'answered'
+                    THEN num_nulls(answer, answered_by, answered_at) = 0
+                    ELSE num_nonnulls(answer, answered_by, answered_at, comment, field_values) = 0
+                END
             )
         """,
         "person_requests_closed_chk": "CHECK ((status = 'open') = (closed_at IS NULL))",
@@ -266,6 +268,9 @@ def _upgrade_person_requests() -> None:
         "WHERE closed_at IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS person_requests_team_idx ON person_requests (team_id) WHERE team_id IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS person_requests_agent_idx ON person_requests (agent_id) WHERE agent_id IS NOT NULL",
+        # The cap on an agent's open tool requests (``count_open_tool_for_agent``).
+        "CREATE INDEX IF NOT EXISTS person_requests_open_tool_agent_idx ON person_requests (agent_id) "
+        "WHERE status = 'open' AND kind = 'tool'",
         # The tool requests about a paused run (the reconcile and the pause sweep start from the pause).
         "CREATE INDEX IF NOT EXISTS person_requests_pause_idx ON person_requests ((details ->> 'pause_id')) "
         "WHERE kind = 'tool'",

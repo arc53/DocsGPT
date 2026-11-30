@@ -331,6 +331,10 @@ class TestPersonRequests:
                 # Answered means a whole answer, and a closing time.
                 {"status": "answered", "closed_at": _AT},
                 {"status": "answered", "answer": "approve", "answered_by": "alice", "answered_at": _AT},
+                # Not answered means no part of an answer either.
+                {"answer": "approve"},
+                {"answered_by": "alice"},
+                {"status": "cancelled", "answered_at": _AT, "closed_at": _AT},
                 {"comment": "too early"},
                 {"status": "expired"},
                 {"closed_at": _AT},

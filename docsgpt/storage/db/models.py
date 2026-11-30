@@ -1554,6 +1554,12 @@ Index(
     person_requests_table.c.agent_id,
     postgresql_where=person_requests_table.c.agent_id.isnot(None),
 )
+# The cap on an agent's open tool requests.
+Index(
+    "person_requests_open_tool_agent_idx",
+    person_requests_table.c.agent_id,
+    postgresql_where=text("status = 'open' AND kind = 'tool'"),
+)
 # The tool requests about a paused run (the reconcile and the pause sweep start from the pause).
 Index(
     "person_requests_pause_idx",

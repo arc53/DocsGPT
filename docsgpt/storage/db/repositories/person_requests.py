@@ -284,7 +284,7 @@ class PersonRequestsRepository:
     def count_open_tool_for_agent(self, agent_id: str, *, limit: int) -> int:
         """How many ``tool`` requests of an agent are open, counted up to ``limit`` (the cap on asking).
 
-        One query on ``person_requests_agent_idx``; the count stops at
+        One query on ``person_requests_open_tool_agent_idx``; the count stops at
         ``limit``, so an agent with many waiting costs no more than one at the cap.
 
         Args:
