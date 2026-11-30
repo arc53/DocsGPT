@@ -87,12 +87,18 @@ export function createDefaultAskPersonConfig(labels: {
 const asString = (value: unknown): string =>
   typeof value === 'string' ? value : '';
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 /**
  * A saved config read into the shape the builder edits: every key present,
  * unknown values replaced by the defaults, other keys kept. Answers and
  * fields keep their order, handles and keys as saved, so the edges that leave
  * them survive. In Personal the step asks whoever started the run, whatever
  * was saved (a workflow moved from a team, a template adopted into Personal).
+ * A config saved nested under `config` (an imported or hand-written
+ * workflow) is read from there first, as the engine reads it, and comes out
+ * flat.
  *
  * Args:
  *   raw: The node's data as the API returned it.
@@ -105,10 +111,9 @@ export function normalizeAskPersonConfig(
   raw: unknown,
   personal = false,
 ): AskPersonNodeConfig {
-  const data = (raw && typeof raw === 'object' ? raw : {}) as Record<
-    string,
-    unknown
-  >;
+  const outer = isObject(raw) ? raw : {};
+  const { config: nested, ...flat } = outer;
+  const data = isObject(nested) ? nested : flat;
   const answers = Array.isArray(data.answers)
     ? (data.answers as Record<string, unknown>[])
         .filter((answer) => answer && typeof answer === 'object')
@@ -128,7 +133,11 @@ export function normalizeAskPersonConfig(
             key: asString(field.key),
             label: asString(field.label),
             type,
-            default: asString(field.default),
+            // A number reads as its text, as the backend's schema takes it.
+            default:
+              typeof field.default === 'number'
+                ? String(field.default)
+                : asString(field.default),
             options:
               type === 'choice' && Array.isArray(field.options)
                 ? field.options.map(String)

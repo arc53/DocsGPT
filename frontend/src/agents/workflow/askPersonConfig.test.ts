@@ -127,6 +127,40 @@ describe('normalizeAskPersonConfig', () => {
     expect(normalizeAskPersonConfig(saved).ask.mode).toBe('roles');
   });
 
+  it('reads a config saved nested under config first, as the engine does, and keeps it flat', () => {
+    const config = normalizeAskPersonConfig({
+      message: 'outer',
+      config: {
+        message: 'Refund {{ agent.amount }}',
+        ask: { mode: 'roles', role: 'editor' },
+        wait: '7d',
+      },
+    });
+    expect(config.message).toBe('Refund {{ agent.amount }}');
+    expect(config.ask.mode).toBe('roles');
+    expect(config.wait).toBe('7d');
+    expect('config' in config).toBe(false);
+    // Not an object: the flat keys are read.
+    expect(
+      normalizeAskPersonConfig({ message: 'flat', config: 'x' }).message,
+    ).toBe('flat');
+  });
+
+  it('reads a number saved as a field default as text, not a boolean', () => {
+    const config = normalizeAskPersonConfig({
+      fields: [
+        { key: 'amount', label: 'Amount', type: 'number', default: 500 },
+        { key: 'rate', label: 'Rate', type: 'number', default: 0.5 },
+        { key: 'ok', label: 'OK', default: true },
+      ],
+    });
+    expect(config.fields.map((field) => field.default)).toEqual([
+      '500',
+      '0.5',
+      '',
+    ]);
+  });
+
   it('reads an unknown wait or mode as the default', () => {
     const config = normalizeAskPersonConfig({
       wait: '2w',
