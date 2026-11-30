@@ -370,6 +370,7 @@ def _run(state: dict, pause_id: str) -> Optional[dict]:
             run_kind=state.get("run_kind") or ("published" if trigger in ("webhook", "api") else None),
             team_id=state.get("team_id"),
             tool_resume=tool_resume_of(state, pause_id),
+            run_scope_id=state.get("run_scope_id"),
         )
     except NoPayerError:
         reason, sentence = PAYER_LEFT, None

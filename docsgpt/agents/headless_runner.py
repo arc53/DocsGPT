@@ -196,6 +196,7 @@ def run_agent_headless(
     team_id: Any = _AGENT_TEAM,
     workflow_resume: Optional[Dict[str, Any]] = None,
     tool_resume: Optional[Dict[str, Any]] = None,
+    run_scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run an agent with no live client; returns a structured outcome dict.
 
@@ -266,7 +267,10 @@ def run_agent_headless(
     such a run on once the request is settled (``person_requests.tool_resume``):
     ``{state, actions, deciders, denials}`` -- the saved pause, the decision
     for each paused call, who decided each, and the sentence the model reads
-    for a call nobody approved in time.
+    for a call nobody approved in time. A run with no conversation scopes its
+    tools' sandbox to the run (a new ``run_scope_id``); the pause keeps it and
+    the rest passes it back as ``run_scope_id``, so the rest's code runs in
+    the sandbox the run left.
 
     The run's usage rows record ``run_kind`` (by default ``schedule`` for the
     ``schedule`` endpoint and ``published`` for ``webhook``; a continuation
@@ -329,6 +333,7 @@ def run_agent_headless(
                 run_kind=run_kind,
                 team_id=team_id,
                 trace_user_id=trace_user_id,
+                run_scope_id=run_scope_id,
             )
             if outcome.get("error"):
                 status = tracing.STATUS_ERROR
@@ -367,6 +372,7 @@ def _run_agent_headless(
     run_kind: Optional[str] = None,
     team_id: Optional[str] = None,
     trace_user_id: Optional[str] = None,
+    run_scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     from docsgpt.core.model_utils import (
         get_api_key_for_provider,
@@ -519,7 +525,8 @@ def _run_agent_headless(
     if conversation_id:
         tool_executor.conversation_id = str(conversation_id)
     else:
-        tool_executor.run_scope_id = f"agent-run-{uuid.uuid4().hex}"
+        # A paused run's rest keeps the scope it ran in (its sandbox); a new run gets its own.
+        tool_executor.run_scope_id = run_scope_id or f"agent-run-{uuid.uuid4().hex}"
     if message_id:
         tool_executor.message_id = str(message_id)
     if background is not None:
@@ -742,7 +749,11 @@ def _run_agent_headless(
             from docsgpt.person_requests.tool_pause import pause_for_approval, run_context
 
             if resumed_state is not None:
-                fixed = {**resumed_state, "setting": approval_setting.model_dump(mode="json")}
+                fixed = {
+                    **resumed_state,
+                    "setting": approval_setting.model_dump(mode="json"),
+                    "run_scope_id": getattr(tool_executor, "run_scope_id", None),
+                }
             else:
                 fixed = run_context(
                     agent_config,
@@ -760,6 +771,7 @@ def _run_agent_headless(
                     external_caller=external_caller,
                     public_link_caller=public_link_caller,
                     tool_allowlist=tool_allowlist,
+                    run_scope_id=getattr(tool_executor, "run_scope_id", None),
                 )
             from docsgpt.person_requests.service import RequestOwnerMoved
 

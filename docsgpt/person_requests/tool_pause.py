@@ -68,6 +68,7 @@ FIXED_KEYS = (
     "model_id",
     "caller",
     "setting",
+    "run_scope_id",
 )
 
 #: How a trigger is named in the request's message.
@@ -97,6 +98,7 @@ def run_context(
     external_caller: bool = False,
     public_link_caller: bool = False,
     tool_allowlist: Any = None,
+    run_scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """What a paused run keeps of how it started (the state's :data:`FIXED_KEYS`).
 
@@ -120,6 +122,7 @@ def run_context(
         external_caller: An API-key caller's rules apply.
         public_link_caller: A public-link caller's rules apply.
         tool_allowlist: The schedule's tools that run unasked.
+        run_scope_id: The sandbox scope of a run with no conversation; the rest runs in the same sandbox.
 
     Returns:
         dict: The fixed keys.
@@ -152,6 +155,7 @@ def run_context(
             "tool_allowlist": sorted(str(t) for t in tool_allowlist or ()),
         },
         "setting": setting.model_dump(mode="json") if hasattr(setting, "model_dump") else dict(setting or {}),
+        "run_scope_id": run_scope_id,
     }
 
 

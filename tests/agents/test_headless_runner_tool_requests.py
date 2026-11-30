@@ -96,6 +96,12 @@ class TestTheRunStopsToAsk:
         assert fixed["setting"]["wait"] == "7d" and fixed["query"] == "Check filings"
         assert fixed["run_kind"] == "schedule"
 
+    def test_the_pause_keeps_the_runs_sandbox_scope(self, pg_conn, monkeypatch):
+        built = _run(pg_conn, monkeypatch, pause_view=VIEW, request_id="run-9", run_kind="schedule")
+        scope = built["tool_executor"].run_scope_id
+        assert scope and scope.startswith("agent-run-")
+        assert built["pauses"][0]["run_scope_id"] == scope
+
     def test_a_webhook_run_asks_too(self, pg_conn, monkeypatch):
         built = _run(pg_conn, monkeypatch, endpoint="webhook", pause_view=VIEW, request_id="task-1")
         assert built["tool_executor"].asks_for_approval is True
@@ -178,6 +184,18 @@ class TestTheRestOfARun:
         assert built["outcome"]["answer"] == "Sent."
         # A later gated call of the rest asks again, as the run did.
         assert built["tool_executor"].asks_for_approval is True
+
+    def test_the_rest_runs_in_the_runs_own_sandbox_scope(self, pg_conn, monkeypatch):
+        state = {"trigger": "schedule", "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING],
+                 "caller": {}, "run_scope_id": "agent-run-first"}
+        resume = {"state": state, "actions": [{"call_id": "call-1", "decision": "approved"}],
+                  "deciders": {}, "denials": {}}
+        built = _run(pg_conn, monkeypatch, tool_resume=resume, run_scope_id="agent-run-first")
+        assert built["tool_executor"].run_scope_id == "agent-run-first"
+
+    def test_a_given_run_scope_is_used(self, pg_conn, monkeypatch):
+        built = _run(pg_conn, monkeypatch, events=[{"answer": "ok"}], run_scope_id="agent-run-given")
+        assert built["tool_executor"].run_scope_id == "agent-run-given"
 
     def test_the_rests_calls_are_journaled_under_the_pause(self, pg_conn, monkeypatch):
         # No message to namespace the journal by: the pause does, so a reused provider call id

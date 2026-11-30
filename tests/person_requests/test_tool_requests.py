@@ -142,7 +142,7 @@ def _fixed(agent: dict, *, trigger="schedule", payer=SETTER, request_id=None) ->
         agent, trigger=trigger, endpoint=trigger, setting=unattended_approvals_of(agent["config"]),
         payer=payer, run_kind="schedule" if trigger == "schedule" else "published",
         team_id=agent.get("team_id"), query="Check this week's vendor filings", model_id="gpt-4o-mini",
-        request_id=request_id,
+        request_id=request_id, run_scope_id="agent-run-paused",
     )
 
 
@@ -295,6 +295,8 @@ class TestTheAnswer:
         assert resumed["state"]["messages"][1]["content"] == "Check filings"
         assert call["endpoint"] == "schedule" and call["payer"] == SETTER and call["run_kind"] == "schedule"
         assert call["query"] == "Check this week's vendor filings" and call["model_id_override"] == "gpt-4o-mini"
+        # The rest runs in the sandbox the run used before it paused.
+        assert call["run_scope_id"] == "agent-run-paused"
         assert str(call["agent_config"]["id"]) == str(agent["id"])
         assert _pauses(pg_conn) == []
 
