@@ -154,6 +154,26 @@ def _pause(conn, agent, *calls, **fixed):
     return view
 
 
+@contextmanager
+def _spied(*names):
+    """Record, in order, the calls to these ``PersonRequestsRepository`` methods; each still runs."""
+    order: list = []
+
+    def _spy(name):
+        original = getattr(PersonRequestsRepository, name)
+
+        def _wrapper(self, *args, **kwargs):
+            order.append(name)
+            return original(self, *args, **kwargs)
+
+        return patch.object(PersonRequestsRepository, name, _wrapper)
+
+    with ExitStack() as stack:
+        for name in names:
+            stack.enter_context(_spy(name))
+        yield order
+
+
 def _open_tool_requests(conn) -> list:
     rows = conn.execute(text("SELECT * FROM person_requests WHERE kind = 'tool' AND status = 'open'")).fetchall()
     return [dict(r._mapping) for r in rows]
@@ -216,7 +236,10 @@ class TestTheCap:
 
     def test_the_count_and_the_insert_share_a_lock_on_the_agent(self, pg_conn):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
-        _pause(pg_conn, agent)
+        with _spied("lock_tool_requests_of", "count_open_tool_for_agent", "create") as order:
+            _pause(pg_conn, agent)
+
+        assert order == ["lock_tool_requests_of", "count_open_tool_for_agent", "create"]
 
         # The agent's own lock; the owner's items lock (held against a workspace move) is another.
         held = pg_conn.execute(
@@ -545,7 +568,6 @@ class TestTheAnswer:
         assert _pauses(pg_conn) == []
 
     def test_an_agent_at_its_request_limit_ends_the_run_and_its_scheduled_row_saying_so(self, pg_conn):
-        from docsgpt.person_requests import resume
         from docsgpt.quotas.agent_limits import AgentLimitExceeded, AgentLimitExceededError
 
         agent = _agent(pg_conn, OWNER)
@@ -558,7 +580,10 @@ class TestTheAnswer:
             sent = _answer(pg_conn, request["id"], OWNER)
         assert sent["results"] == [{"resumed": False, "ended": "resume_failed"}]
         assert finish.call_args.kwargs["error_type"] == "agent_error"
-        assert finish.call_args.kwargs["error_text"] == resume.agent_limit_sentence(hit)
+        assert finish.call_args.kwargs["error_text"] == (
+            "This agent's request limit is reached (50 of 50 requests in the last 24 hours), "
+            "so the run stopped after the answer."
+        )
         assert _pauses(pg_conn) == []
 
     @staticmethod
