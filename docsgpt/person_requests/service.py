@@ -151,7 +151,8 @@ def create_request(
     (a team's principal: that team; a person: Personal), sets the deadline
     from ``wait``, inserts the row in its own short transaction, then, once
     committed, sends ``request.created`` to everyone asked and the starter and
-    a notification to everyone asked (``notices.announce_created``).
+    a notification to everyone asked (``notices.announce_created``). A failure
+    to tell them is logged, never raised: the committed request is returned.
 
     The message and the fields' defaults arrive rendered: the caller renders
     them with the run's state.
@@ -222,7 +223,10 @@ def create_request(
         )
         payload = event_payload(conn, request)
         _audit(conn, REQUEST_CREATED, request, actor=_creator(request), source=payload["source"])
-    announce_created(request, payload)
+    try:
+        announce_created(request, payload)
+    except Exception:  # noqa: BLE001 - the request is committed: the caller must see it made, told or not
+        logger.exception("announcing request %s failed; it stays open in Activity", request.get("id"))
     return request
 
 

@@ -159,6 +159,13 @@ class TestCreateRequest:
             _step(team, run_id, agent_id, conversation_id, wait="2d")
         assert sent["events"] == []
 
+    def test_a_committed_request_is_returned_though_announcing_it_fails(self, pg_conn, team, sent):
+        """The caller must not treat a committed request as never made (a run would stop waiting on it)."""
+        run_id, agent_id, conversation_id = _team_run(pg_conn, team)
+        with patch.object(service, "announce_created", side_effect=RuntimeError("redis down")):
+            request = _step(team, run_id, agent_id, conversation_id)
+        assert PersonRequestsRepository(pg_conn).open_for_run(run_id)["id"] == request["id"]
+
     def test_personal_tool_request(self, pg_conn, sent):
         request = service.create_request(
             kind="tool", owner_id="alice", title="Send email", message="", answers=ANSWERS,
