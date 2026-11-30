@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
@@ -462,10 +462,16 @@ def load_model_yamls(directories: Sequence[Path]) -> List[ProviderCatalog]:
     When the same model ``id`` appears in more than one YAML across the
     directory list, a warning is logged. Order in the returned list
     preserves load order, so the registry's "later wins" merge gives the
-    later directory's definition.
+    later directory's definition. Chat and OCR models are separate lists
+    with separate winners, but usage is recorded by id alone, so one id may
+    not name a model of each kind.
+
+    Raises:
+        ModelYAMLError: A file is invalid, or an id is declared both as a
+            chat model and as an OCR model.
     """
     catalogs: List[ProviderCatalog] = []
-    seen_ids: Dict[str, Path] = {}
+    seen_ids: Dict[str, Tuple[Path, str]] = {}
 
     aliases: Dict[str, List[str]] = {}
     for d in directories:
@@ -485,13 +491,21 @@ def load_model_yamls(directories: Sequence[Path]) -> List[ProviderCatalog]:
             catalogs.append(catalog)
             for m in catalog.models:
                 prior = seen_ids.get(m.id)
-                if prior is not None and prior != path:
+                if prior is not None and prior[1] != m.kind:
+                    chat_path, ocr_path = (prior[0], path) if m.kind == "ocr" else (path, prior[0])
+                    raise ModelYAMLError(
+                        f"Model id {m.id!r} is declared both as a chat model ({chat_path}) and as an OCR "
+                        f"model ({ocr_path}). Usage is recorded by model id, so give the OCR model an id of "
+                        "its own (upstream_model_id can still name the same upstream model)."
+                    )
+                if prior is not None and prior[0] != path:
                     logger.warning(
-                        "Model id %r redefined: %s overrides %s (later wins)",
+                        "%s id %r redefined: %s overrides %s (later wins)",
+                        "OCR model" if m.kind == "ocr" else "Model",
                         m.id,
                         path,
-                        prior,
+                        prior[0],
                     )
-                seen_ids[m.id] = path
+                seen_ids[m.id] = (path, m.kind)
 
     return catalogs

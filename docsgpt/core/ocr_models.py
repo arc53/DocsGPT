@@ -13,11 +13,22 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+#: Engines that run inside the worker, on the operator's own machine: no
+#: request leaves it, so none is billed. Every other engine is a remote one,
+#: and a remote engine this module cannot name a model for (a fork's) must be
+#: given one with ``OCR_MODEL``.
+LOCAL_OCR_ENGINES = frozenset({"tesseract", "auto", "ocrmac", "rapidocr"})
+
 
 def _process_settings() -> Any:
     from docsgpt.core.settings import settings
 
     return settings
+
+
+def _engine(settings: Any) -> str:
+    """``OCR_ENGINE`` as the engines spell it."""
+    return str(getattr(settings, "OCR_ENGINE", "") or "tesseract").strip().lower()
 
 
 def deepseek_ocr_model_id(provider: str, model: str) -> str:
@@ -51,7 +62,7 @@ def configured_ocr_model_id(config: Optional[Any] = None) -> Optional[str]:
     explicit = str(getattr(settings, "OCR_MODEL", None) or "").strip()
     if explicit:
         return explicit
-    if str(getattr(settings, "OCR_ENGINE", "") or "").strip().lower() != "deepseek":
+    if _engine(settings) != "deepseek":
         return None
     from docsgpt.parser.file.ocr_parser import resolve_deepseek_endpoint
 
@@ -64,17 +75,40 @@ def configured_ocr_model_id(config: Optional[Any] = None) -> Optional[str]:
 def ocr_runs_on_own_hardware(config: Optional[Any] = None) -> bool:
     """Whether the configured OCR engine is known to run on the operator's own machines.
 
-    True for a local engine and for DeepSeek-OCR on the ``ollama`` and
-    ``vllm`` presets. A hosted preset and a ``custom`` endpoint, which may
-    be anyone's, answer False: their requests need a rate to have a cost.
+    True for a local engine (:data:`LOCAL_OCR_ENGINES`) and for DeepSeek-OCR
+    on the ``ollama`` and ``vllm`` presets. A hosted preset, a ``custom``
+    endpoint, which may be anyone's, and any engine this build does not know
+    answer False: their requests need a rate to have a cost.
 
     Args:
         config: The settings to read; the process settings when left out.
     """
     settings = config if config is not None else _process_settings()
-    if str(getattr(settings, "OCR_ENGINE", "") or "").strip().lower() != "deepseek":
+    engine = _engine(settings)
+    if engine in LOCAL_OCR_ENGINES:
         return True
+    if engine != "deepseek":
+        return False
     from docsgpt.parser.file.ocr_parser import resolve_deepseek_endpoint
 
     endpoint = resolve_deepseek_endpoint(settings)
     return not endpoint.hosted and endpoint.provider != "custom"
+
+
+def free_ocr_model_id(config: Optional[Any] = None) -> Optional[str]:
+    """The id of the live OCR model when its requests cost nothing, else ``None``.
+
+    That is the model ``OCR_ENGINE`` implies (``OCR_MODEL`` unset) on the
+    operator's own hardware: DeepSeek-OCR on a local Ollama or vLLM. Its
+    requests are recorded, with their pages and tokens, at cost 0: the
+    fallback rate for unpriced models is for endpoints that may bill, and
+    must never charge a user for the operator's own GPU. Naming an entry
+    with ``OCR_MODEL`` prices own hardware as that entry says.
+
+    Args:
+        config: The settings to read; the process settings when left out.
+    """
+    settings = config if config is not None else _process_settings()
+    if str(getattr(settings, "OCR_MODEL", None) or "").strip() or not ocr_runs_on_own_hardware(settings):
+        return None
+    return configured_ocr_model_id(settings)

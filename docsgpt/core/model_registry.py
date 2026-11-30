@@ -707,6 +707,8 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
     ``OCR_ATTACHMENTS_ENABLED``):
 
     * ``OCR_MODEL`` names an id that is not an OCR model in the catalogs.
+    * ``OCR_ENGINE`` is a remote engine with no model of its own to derive
+      (one this build does not know) and ``OCR_MODEL`` is unset.
     * The OCR model the engine settings imply has no entry, or an entry with
       no rate, and the engine is a hosted or custom endpoint. A local engine,
       or DeepSeek-OCR on a local Ollama or vLLM, costs nothing and is not
@@ -724,12 +726,23 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
     if not (settings.OCR_ENABLED or settings.OCR_ATTACHMENTS_ENABLED):
         return []
     model_id = configured_ocr_model_id(settings)
-    if model_id is None:
-        return []
     how_to_price = (
         "Add it to a MODELS_CONFIG_DIR YAML with provider: ocr and its rates (cost_per_page, or "
         "input_cost_per_million and output_cost_per_million; 0 for an endpoint that costs nothing)."
     )
+    if model_id is None:
+        if ocr_runs_on_own_hardware(settings):
+            return []
+        return [
+            ModelSetupProblem(
+                level=logging.WARNING,
+                message=(
+                    f"OCR_ENGINE={settings.OCR_ENGINE} sends pages to a remote engine, but no OCR model prices "
+                    "it, so OCR requests are recorded at cost 0 and count toward no spending limit. Set "
+                    "OCR_MODEL to the id of its entry (kind: ocr) in the model catalogs."
+                ),
+            )
+        ]
     entry = ocr_models.get(model_id)
     if settings.OCR_MODEL and entry is None:
         return [

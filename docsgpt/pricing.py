@@ -80,10 +80,13 @@ def resolve_ocr_rates(model: Optional[str]) -> Optional[OcrRates]:
     Returns:
         The rates its entry declares: ``cost_per_page``, and the per-token
         rates when it declares both. For an id with no entry, or an entry
-        with no rate, the ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as
-        per-token rates, or ``None`` when there is no fallback either.
+        with no rate: zero rates when it is the live model of an OCR engine
+        on the operator's own hardware (``free_ocr_model_id``), else the
+        ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as per-token rates, or
+        ``None`` when there is no fallback either.
     """
     from docsgpt.core.model_registry import ModelRegistry
+    from docsgpt.core.ocr_models import free_ocr_model_id
 
     ocr_models = getattr(ModelRegistry.get_instance(), "ocr_models", None) or {}
     entry = ocr_models.get(str(model)) if model else None
@@ -96,6 +99,9 @@ def resolve_ocr_rates(model: Optional[str]) -> Optional[OcrRates]:
                 prompt=float(caps.input_cost_per_million) if by_token else None,
                 generated=float(caps.output_cost_per_million) if by_token else None,
             )
+    if model and str(model) == free_ocr_model_id():
+        # A local Ollama or vLLM: recorded, never charged, whatever the fallback.
+        return OcrRates(per_page=0.0, prompt=0.0, generated=0.0)
     fallback = _unpriced_rates()
     if fallback is None:
         return None
