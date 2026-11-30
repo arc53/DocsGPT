@@ -460,13 +460,19 @@ export default function AskPersonPanel({
                         </div>
                       )}
                       {mode === 'people' && ask.mode === 'people' && (
-                        <div className="pt-1">
+                        <FormField
+                          label={t(
+                            'agents.form.advanced.unattended.who.peopleLabel',
+                          )}
+                          labelSurface="background"
+                          className="mt-2"
+                        >
                           <TeamPeoplePicker
                             teamId={workspace.teamId}
                             selected={ask.people}
                             onChange={(people) => updateAsk({ people })}
                           />
-                        </div>
+                        </FormField>
                       )}
                     </div>
                   </div>

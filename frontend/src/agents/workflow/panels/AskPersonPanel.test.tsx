@@ -357,6 +357,18 @@ describe('AskPersonPanel', () => {
     expect(container.textContent).toContain('dana@example.com');
   });
 
+  it('labels the people picker as a field', async () => {
+    render(
+      makeNode({ ask: { mode: 'people', role: 'admin', people: ['u2'] } }),
+    );
+    await act(async () => {});
+    const [trigger] = labelled(
+      'agents.form.advanced.unattended.who.peopleLabel',
+    );
+    expect(trigger).toBeTruthy();
+    expect(trigger.textContent).toContain('dana@example.com');
+  });
+
   it('does not load members until Specific people is picked', () => {
     render();
     expect(listMembers).not.toHaveBeenCalled();
