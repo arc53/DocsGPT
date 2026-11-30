@@ -73,6 +73,12 @@ import { AgentTopic, LogData, TraceRef } from './types';
  * shared agent send their events to them, not to the owner. */
 const RUNNING_POLL_MS = 30_000;
 
+/** A refresh an activity change asked for that failed is tried again this
+ * many times, after 2, 4 and 8 seconds: a page showing only runs that wait
+ * for an answer has no poll to catch up. */
+const EVENT_REFRESH_RETRIES = 3;
+const EVENT_REFRESH_RETRY_MS = 2_000;
+
 /** Rows per page. */
 const PAGE_SIZE = 10;
 /** A log's own keys that its Copy leaves out; the rest is the record. */
@@ -380,7 +386,9 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   // The latest refresh. The poll and an activity change can each start one;
   // an older one answering last would put back runs that have ended.
   const refreshSeqRef = useRef(0);
-  const refreshLoadedPages = async () => {
+  // Resolves false when the pages could not be read (a failed status or a
+  // throw), true otherwise: read, or left to a newer refresh or filter.
+  const refreshLoadedPages = async (): Promise<boolean> => {
     const issuedKey = filterKey;
     const seq = ++refreshSeqRef.current;
     const loaded = logsByPageRef.current;
@@ -399,7 +407,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
               requestPage(i + 1, MAX_REQUEST_ROWS),
             ),
       );
-      if (responses.some((response) => !response.ok)) return;
+      if (responses.some((response) => !response.ok)) return false;
       const parts = await Promise.all(
         responses.map((response) => response.json()),
       );
@@ -421,11 +429,11 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
         logs: parts.length > 1 ? newestFirst(joined) : joined,
         has_more: last.has_more || last.logs.length > keep,
       };
-      if (issuedKey !== filterKeyRef.current) return;
+      if (issuedKey !== filterKeyRef.current) return true;
       parts.forEach((part) => addTagNames(part.tag_names));
-      if (seq !== refreshSeqRef.current) return;
+      if (seq !== refreshSeqRef.current) return true;
       const previous = logsByPageRef.current;
-      if (!previous[1]) return;
+      if (!previous[1]) return true;
       const merged = mergeLoadedPages(
         previous,
         data.logs,
@@ -439,18 +447,35 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
         setLogsByPage(merged.pages);
         setPage(pages);
         setHasMore(true);
-        return;
+        return true;
       }
       // Merged against the latest state: a page may have landed meanwhile.
       setLogsByPage(
         (prev) =>
           mergeLoadedPages(prev, data.logs, pages, PAGE_SIZE, false).pages,
       );
+      return true;
     } catch (error) {
-      // The next event or poll tries again.
+      // The next event or poll, or the event's retry, tries again.
       console.error(error);
+      return false;
     }
   };
+
+  // The poll and the retries call this render's refresh, not the one they
+  // started with: that one's token may have been renewed since.
+  const refreshRef = useRef(refreshLoadedPages);
+  refreshRef.current = refreshLoadedPages;
+
+  // An event's failed refresh is tried again, a few times with growing
+  // waits; a newer event, another filter or leaving the page ends the tries.
+  const retryChainRef = useRef(0);
+  const retryTimerRef = useRef<number | undefined>(undefined);
+  const stopRetrying = () => {
+    retryChainRef.current += 1;
+    window.clearTimeout(retryTimerRef.current);
+  };
+  useEffect(() => stopRetrying, [filterKey]);
 
   // The cue to refresh: the activity revision moves when a run ends (or a
   // poll found news), the running key when a run starts or ends. A run that
@@ -460,13 +485,20 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     const now = `${activityRevision}#${runningKey}`;
     if (seen.current === now) return;
     seen.current = now;
-    void refreshLoadedPages();
+    stopRetrying();
+    const chain = retryChainRef.current;
+    const attempt = async (tries: number) => {
+      if (await refreshRef.current()) return;
+      if (chain !== retryChainRef.current || tries >= EVENT_REFRESH_RETRIES) {
+        return;
+      }
+      retryTimerRef.current = window.setTimeout(
+        () => void attempt(tries + 1),
+        EVENT_REFRESH_RETRY_MS * 2 ** tries,
+      );
+    };
+    void attempt(0);
   }, [activityRevision, runningKey]);
-
-  // The poll calls this render's refresh, not the one it started with: that
-  // one's token may have been renewed since.
-  const refreshRef = useRef(refreshLoadedPages);
-  refreshRef.current = refreshLoadedPages;
   const showsRunning = logs.some((log) => log.running);
   useEffect(() => {
     if (!showsRunning) return;

@@ -716,6 +716,78 @@ describe('Logs running rows', () => {
     expect(getLogs).not.toHaveBeenCalled();
   });
 
+  it('tries a failed refresh of a waiting run again a few times, then stops', async () => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    vi.setSystemTime(NOW);
+    const waiting = {
+      ...workflow,
+      running: false,
+      waiting: true,
+      status: 'waiting',
+    };
+    getLogs.mockResolvedValue(page([waiting]));
+    await act(async () => root.render(<Logs />));
+
+    // The request was answered: the event's refresh fails, once by status
+    // and once by throwing, and nothing polls a waiting run.
+    getLogs.mockReset();
+    getLogs
+      .mockResolvedValueOnce({ ok: false, json: () => Promise.resolve({}) })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        page([{ ...waiting, waiting: false, status: 'completed' }]),
+      );
+    store.state.activity.revision += 1;
+    await act(async () => root.render(<Logs />));
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('settings.logs.waiting');
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(getLogs).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain('settings.logs.waiting');
+
+    // Bounded: a refresh that keeps failing is tried a few times, no more.
+    getLogs.mockReset();
+    getLogs.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
+    store.state.activity.revision += 1;
+    await act(async () => root.render(<Logs />));
+    await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(getLogs).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops trying a failed refresh again once the page goes', async () => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    vi.setSystemTime(NOW);
+    getLogs.mockResolvedValue(
+      page([{ ...workflow, running: false, waiting: true, status: 'waiting' }]),
+    );
+    await act(async () => root.render(<Logs />));
+    getLogs.mockReset();
+    getLogs.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
+    store.state.activity.revision += 1;
+    await act(async () => root.render(<Logs />));
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    root = createRoot(container);
+  });
+
   // IN-17: the account's copy belongs to Settings › Logs; an agent's Logs
   // page names its own block.
   it("prints the account subtitle in Settings, not on an agent's page", async () => {
