@@ -222,6 +222,19 @@ class TestRunsThatWaited:
         assert row["tokens"] == 2 * 412
         assert row["duration_ms"] == 2 * 3100
 
+    def test_a_run_paused_before_the_lookback_keeps_its_first_trace_and_totals(self, pg_conn):
+        agent, run = _workflow_run(pg_conn, status="completed", minutes_ago=1)
+        pause = _trace(pg_conn, status="paused", agent=agent, workflow_run_id=run, minutes_ago=8 * 24 * 60,
+                       request_id="task-1")
+        rest = _trace(pg_conn, status="ok", agent=agent, workflow_run_id=run, minutes_ago=2, request_id="task-1")
+        [row] = history.list_history(pg_conn, "u1", days=7)["runs"]
+        assert (row["id"], row["trace_id"], row["status"]) == (pause, rest, "success")
+        assert row["tokens"] == 2 * 412
+        assert row["duration_ms"] == 2 * 3100
+        # A delivery with no trace in the window is not listed.
+        _trace(pg_conn, status="ok", agent=agent, minutes_ago=8 * 24 * 60, request_id="task-old")
+        assert len(history.list_history(pg_conn, "u1", days=7)["runs"]) == 1
+
     @pytest.mark.parametrize(
         "reason, status", [("request_expired", "expired"), ("request_cancelled", "cancelled"), (None, "failed")],
     )

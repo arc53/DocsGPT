@@ -151,7 +151,16 @@ _WEBHOOK = f"""
         WHERE t.user_id = :user_id
           AND t.source = 'webhook'
           AND t.status IN ('ok', 'error', 'cancelled', 'paused')
-          AND t.started_at > now() - make_interval(days => :days)
+          -- A delivery with any trace in the window counts whole: a pause from
+          -- before it still names the row and adds its time and tokens.
+          AND (t.started_at > now() - make_interval(days => :days)
+               OR t.request_id IN (
+                   SELECT w.request_id FROM request_traces w
+                   WHERE w.user_id = :user_id
+                     AND w.source = 'webhook'
+                     AND w.status IN ('ok', 'error', 'cancelled', 'paused')
+                     AND w.request_id IS NOT NULL
+                     AND w.started_at > now() - make_interval(days => :days)))
         GROUP BY COALESCE(t.request_id, t.id::text)
     ) d
     LEFT JOIN agents a ON a.id = d.agent_id
