@@ -1,4 +1,4 @@
-"""USD cost of LLM calls, from the per-model rates in the model catalogs."""
+"""USD cost of LLM calls and OCR requests, from the per-model rates in the model catalogs."""
 
 from __future__ import annotations
 
@@ -56,9 +56,85 @@ def resolve_model_rates(model: Optional[str]) -> Optional[ModelRates]:
     )
 
 
+@dataclass(frozen=True)
+class OcrRates:
+    """What an OCR model charges: by the page, by the token, or both; ``None`` is "no such rate".
+
+    Attributes:
+        per_page: USD per page.
+        prompt: USD per 1M prompt tokens.
+        generated: USD per 1M generated tokens.
+    """
+
+    per_page: Optional[float] = None
+    prompt: Optional[float] = None
+    generated: Optional[float] = None
+
+
+def resolve_ocr_rates(model: Optional[str]) -> Optional[OcrRates]:
+    """Return the rates of an OCR model (``kind: ocr``) by its registry id.
+
+    Args:
+        model: The OCR model's registry id (``docsgpt.core.ocr_models.configured_ocr_model_id``).
+
+    Returns:
+        The rates its entry declares: ``cost_per_page``, and the per-token
+        rates when it declares both. For an id with no entry, or an entry
+        with no rate, the ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as
+        per-token rates, or ``None`` when there is no fallback either.
+    """
+    from docsgpt.core.model_registry import ModelRegistry
+
+    ocr_models = getattr(ModelRegistry.get_instance(), "ocr_models", None) or {}
+    entry = ocr_models.get(str(model)) if model else None
+    if entry is not None:
+        caps = entry.capabilities
+        by_token = caps.input_cost_per_million is not None and caps.output_cost_per_million is not None
+        if caps.cost_per_page is not None or by_token:
+            return OcrRates(
+                per_page=float(caps.cost_per_page) if caps.cost_per_page is not None else None,
+                prompt=float(caps.input_cost_per_million) if by_token else None,
+                generated=float(caps.output_cost_per_million) if by_token else None,
+            )
+    fallback = _unpriced_rates()
+    if fallback is None:
+        return None
+    return OcrRates(prompt=fallback.prompt, generated=fallback.generated)
+
+
+def compute_ocr_cost_usd(
+    model: Optional[str],
+    *,
+    pages: int = 0,
+    prompt_tokens: int = 0,
+    generated_tokens: int = 0,
+) -> float:
+    """Return the USD cost of one OCR request to ``model``; ``0.0`` when it has no rates.
+
+    Args:
+        model: The OCR model's registry id.
+        pages: Pages the request was billed for.
+        prompt_tokens: Prompt tokens the engine reported.
+        generated_tokens: Generated tokens the engine reported.
+
+    Returns:
+        ``pages`` at the per-page rate plus the tokens at the per-token
+        rates, each only where the model declares that rate.
+    """
+    rates = resolve_ocr_rates(model)
+    if rates is None:
+        return 0.0
+    cost = max(int(pages or 0), 0) * rates.per_page if rates.per_page is not None else 0.0
+    if rates.prompt is not None and rates.generated is not None:
+        cost += (
+            max(int(prompt_tokens or 0), 0) * rates.prompt + max(int(generated_tokens or 0), 0) * rates.generated
+        ) / 1_000_000.0
+    return cost
+
+
 def is_priced(model: Optional[str]) -> bool:
-    """Return whether calls to ``model`` are recorded with a cost."""
-    return resolve_model_rates(model) is not None
+    """Return whether calls to ``model``, a chat or an OCR model, are recorded with a cost."""
+    return resolve_model_rates(model) is not None or resolve_ocr_rates(model) is not None
 
 
 def cost_from_rates(

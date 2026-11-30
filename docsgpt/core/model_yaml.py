@@ -21,6 +21,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from docsgpt.core.model_settings import (
+    MODEL_KINDS,
     AvailableModel,
     ModelCapabilities,
     ModelProvider,
@@ -72,6 +73,7 @@ class _CapabilityFields(BaseModel):
     output_cost_per_million: Optional[float] = Field(default=None, ge=0)
     cached_input_cost_per_million: Optional[float] = Field(default=None, ge=0)
     cache_write_cost_per_million: Optional[float] = Field(default=None, ge=0)
+    cost_per_page: Optional[float] = Field(default=None, ge=0)
     first_token_timeout: Optional[float] = Field(default=None, gt=0)
     stall_timeout: Optional[float] = Field(default=None, gt=0)
     answer_timeout: Optional[float] = Field(default=None, gt=0)
@@ -140,6 +142,15 @@ class _ModelEntry(_CapabilityFields):
     base_url: Optional[str] = None
     upstream_model_id: Optional[str] = None
     aliases: List[str] = Field(default_factory=list)
+    # ``chat`` or ``ocr``. Unset: ``ocr`` in a ``provider: ocr`` catalog, ``chat`` in any other.
+    kind: Optional[str] = None
+
+    @field_validator("kind")
+    @classmethod
+    def _valid_kind(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in MODEL_KINDS:
+            raise ValueError(f"kind must be one of [{', '.join(MODEL_KINDS)}], got {v!r}")
+        return v
 
     @field_validator("id")
     @classmethod
@@ -259,7 +270,18 @@ def _build_model(
     source: Path,
     display_provider: Optional[str] = None,
 ) -> AvailableModel:
-    """Merge defaults + per-model overrides into a final ``AvailableModel``."""
+    """Merge defaults + per-model overrides into a final ``AvailableModel``.
+
+    Raises:
+        ModelYAMLError: An attachment alias is unknown, or a model of a
+            ``provider: ocr`` catalog is declared ``kind: chat``.
+    """
+    kind = entry.kind or ("ocr" if provider is ModelProvider.OCR else "chat")
+    if provider is ModelProvider.OCR and kind != "ocr":
+        raise ModelYAMLError(
+            f"{source} [model={entry.id}]: kind must be ocr in a provider: ocr catalog; "
+            "a chat model belongs in its provider's own YAML."
+        )
 
     def pick(field_name: str, fallback):
         v = getattr(entry, field_name)
@@ -290,6 +312,7 @@ def _build_model(
         output_cost_per_million=pick("output_cost_per_million", None),
         cached_input_cost_per_million=pick("cached_input_cost_per_million", None),
         cache_write_cost_per_million=pick("cache_write_cost_per_million", None),
+        cost_per_page=pick("cost_per_page", None),
         first_token_timeout=pick("first_token_timeout", None),
         stall_timeout=pick("stall_timeout", None),
         answer_timeout=pick("answer_timeout", None),
@@ -310,6 +333,7 @@ def _build_model(
         base_url=entry.base_url,
         upstream_model_id=entry.upstream_model_id,
         display_provider=display_provider,
+        kind=kind,
     )
 
 

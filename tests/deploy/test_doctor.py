@@ -279,6 +279,14 @@ class TestChecks:
         assert check.level == "warn"
         assert "gpt-4o" in check.detail
 
+    def test_a_hosted_ocr_endpoint_without_a_rate_is_a_warning(self):
+        ocr = {"OCR_ENABLED": "true", "OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_API_KEY": "k"}
+        unpriced = commands._check_model({"LLM_PROVIDER": "docsgpt", **ocr, "OCR_DEEPSEEK_PROVIDER": "deepinfra"})
+        assert unpriced.level == "warn"
+        assert "deepinfra/deepseek-ai/DeepSeek-OCR" in unpriced.detail and "cost 0" in unpriced.detail
+        priced = commands._check_model({"LLM_PROVIDER": "docsgpt", **ocr, "OCR_DEEPSEEK_PROVIDER": "novita"})
+        assert priced.level == "ok"
+
     def test_no_model_at_all_fails(self):
         check = commands._check_model({"LLM_PROVIDER": "openai", "OPENAI_BASE_URL": "http://localhost:11434/v1"})
         assert check.level == "fail"

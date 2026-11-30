@@ -1077,12 +1077,15 @@ def _check_model(env: Mapping[str, str]) -> Check:
 
     Fails when the settings do not load, when ``LLM_PROVIDER`` names a provider but the default model is served
     by the hosted DocsGPT API (a missing key, an unknown provider), or when no model is registered at all.
+    Warns when a hosted OCR endpoint's requests would be recorded at cost 0 (no rate in the model catalogs).
     """
     try:
         with _service_environment(env):
             from docsgpt.core.model_registry import (
                 diagnose_model_setup,
+                diagnose_ocr_setup,
                 load_catalog_models,
+                load_ocr_models,
                 resolve_default_model_id,
             )
             from docsgpt.core.settings import Settings
@@ -1092,6 +1095,7 @@ def _check_model(env: Mapping[str, str]) -> Check:
             models = load_catalog_models(settings)
             default = resolve_default_model_id(settings, models)
             problems = diagnose_model_setup(settings, models, default)
+            problems += diagnose_ocr_setup(settings, load_ocr_models(settings))
     except Exception as exc:  # noqa: BLE001 - doctor reports a broken setup rather than tracing back on it
         return Check("model", "fail", f"the settings do not load: {_first_error(exc)}")
     failing = [p for p in problems if p.hosted_fallback or not models]

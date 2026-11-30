@@ -36,7 +36,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
-from docsgpt.core.model_settings import AvailableModel
+from docsgpt.core.model_settings import AvailableModel, ModelProvider
 from docsgpt.core.model_yaml import (
     BUILTIN_MODELS_DIR,
     ProviderCatalog,
@@ -53,6 +53,15 @@ _USER_VERSION_KEY_PREFIX = "byom:registry_version:"
 
 #: Sources of models whose endpoint and key someone typed in (a person's or a team's).
 CUSTOM_MODEL_SOURCES = frozenset({"user", "team"})
+
+#: The ``provider:`` of a catalog of OCR models. It has no LLM plugin: its
+#: models are price records for the OCR engine, registered without any key.
+OCR_PROVIDER = ModelProvider.OCR.value
+
+
+def _is_ocr(model: object) -> bool:
+    """Whether a catalog model is an OCR model (``kind: ocr``) rather than one to chat with."""
+    return getattr(model, "kind", "chat") == "ocr"
 
 
 def is_custom_source(model: object) -> bool:
@@ -103,6 +112,9 @@ class ModelRegistry:
     def _setup(self) -> None:
         """Initialise the per-instance state and load the catalog."""
         self.models: Dict[str, AvailableModel] = {}
+        # OCR models (``kind: ocr``), kept apart from ``models`` so that no
+        # listing, lookup or default of models to chat with can return one.
+        self.ocr_models: Dict[str, AvailableModel] = {}
         self.default_model_id: Optional[str] = None
         # Per-user BYOM cache. Each entry is
         # ``(layer, version_at_load, loaded_at_monotonic)``:
@@ -188,12 +200,15 @@ class ModelRegistry:
         # Build first, then publish: the catalog and its default always
         # describe the same load.
         models = load_catalog_models(settings)
+        ocr_models = load_ocr_models(settings)
         self.default_model_id = resolve_default_model_id(settings, models)
         self.models = models
+        self.ocr_models = ocr_models
 
         logger.info(
-            "ModelRegistry loaded %d models, default: %s",
+            "ModelRegistry loaded %d models and %d OCR models, default: %s",
             len(self.models),
+            len(self.ocr_models),
             self.default_model_id,
         )
 
@@ -378,6 +393,25 @@ class ModelRegistry:
             return True
         return model_id in self.models
 
+    # OCR models. Every method above is about models to chat with and never
+    # returns one of these.
+
+    def get_ocr_model(self, model_id: Optional[str]) -> Optional[AvailableModel]:
+        """The OCR model registered under ``model_id``, or ``None``.
+
+        Args:
+            model_id: A registry id, such as ``novita/deepseek/deepseek-ocr-2``.
+        """
+        return self.ocr_models.get(str(model_id)) if model_id else None
+
+    def is_ocr_model(self, model_id: Optional[str]) -> bool:
+        """Whether ``model_id`` names an OCR model and no model to chat with.
+
+        Args:
+            model_id: A registry id.
+        """
+        return bool(model_id) and str(model_id) in self.ocr_models and str(model_id) not in self.models
+
 
 def _parse_model_names(llm_name: Optional[str]) -> List[str]:
     """Split a comma-separated ``LLM_NAME`` into model ids."""
@@ -387,11 +421,11 @@ def _parse_model_names(llm_name: Optional[str]) -> List[str]:
 
 
 def load_catalog_models(settings: "Settings") -> Dict[str, AvailableModel]:
-    """Build the deployment-wide model catalog for ``settings``.
+    """Build the deployment-wide catalog of models to chat with for ``settings``.
 
     Loads the built-in YAMLs plus ``MODELS_CONFIG_DIR``, then asks each enabled
     provider plugin which models it contributes. Per-user (BYOM) models are not
-    included.
+    included, and neither are OCR models (:func:`load_ocr_models`).
 
     Args:
         settings: The settings to build the catalog from.
@@ -403,9 +437,35 @@ def load_catalog_models(settings: "Settings") -> Dict[str, AvailableModel]:
     Raises:
         ValueError: A YAML names a provider no plugin is registered under.
     """
-    from pathlib import Path
+    return _chat_models(settings, _load_catalogs(settings))
 
-    from docsgpt.llm.providers import ALL_PROVIDERS
+
+def load_ocr_models(settings: "Settings") -> Dict[str, AvailableModel]:
+    """Build the catalog of OCR models (``kind: ocr``) for ``settings``.
+
+    They come from the same YAMLs as the chat catalog: every model of a
+    ``provider: ocr`` file, and any model another provider's file declares
+    ``kind: ocr``. An OCR model is a price record for the OCR engine, which
+    holds its own endpoint and key (``OCR_*``), so it registers whether or not
+    its provider has a key.
+
+    Args:
+        settings: The settings to build the catalog from.
+
+    Returns:
+        OCR models keyed by id; a later file wins on a duplicate id.
+    """
+    return _ocr_models(_load_catalogs(settings))
+
+
+def _ocr_models(catalogs: List[ProviderCatalog]) -> Dict[str, AvailableModel]:
+    """The ``kind: ocr`` models of ``catalogs``, keyed by id (later wins)."""
+    return {model.id: model for catalog in catalogs for model in catalog.models if _is_ocr(model)}
+
+
+def _load_catalogs(settings: "Settings") -> List[ProviderCatalog]:
+    """Parse the built-in model YAMLs and those of ``MODELS_CONFIG_DIR``, in that order."""
+    from pathlib import Path
 
     directories = [BUILTIN_MODELS_DIR]
     operator_dir = settings.MODELS_CONFIG_DIR
@@ -426,7 +486,27 @@ def load_catalog_models(settings: "Settings") -> Dict[str, AvailableModel]:
         else:
             directories.append(op_path)
 
-    catalogs = load_model_yamls(directories)
+    return load_model_yamls(directories)
+
+
+def _chat_models(settings: "Settings", catalogs: List[ProviderCatalog]) -> Dict[str, AvailableModel]:
+    """The models to chat with that the enabled provider plugins make of ``catalogs``.
+
+    Raises:
+        ValueError: A YAML names a provider no plugin is registered under.
+    """
+    from docsgpt.llm.providers import ALL_PROVIDERS
+
+    # OCR models are not a plugin's to offer: an ``ocr`` catalog has no
+    # plugin, and a ``kind: ocr`` model in another catalog is left out of it.
+    chat_catalogs: List[ProviderCatalog] = []
+    for c in catalogs:
+        if c.provider == OCR_PROVIDER:
+            continue
+        if any(_is_ocr(m) for m in c.models):
+            c = c.model_copy(update={"models": [m for m in c.models if not _is_ocr(m)]})
+        chat_catalogs.append(c)
+    catalogs = chat_catalogs
 
     # Validate every catalog targets a known plugin before doing any
     # registry work, so an unknown provider name in YAML aborts boot
@@ -620,8 +700,70 @@ def diagnose_model_setup(
     return problems
 
 
+def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableModel]) -> List[ModelSetupProblem]:
+    """Find an OCR setup whose requests would be recorded as costing nothing.
+
+    Reports, as a WARNING and only while OCR is on (``OCR_ENABLED`` or
+    ``OCR_ATTACHMENTS_ENABLED``):
+
+    * ``OCR_MODEL`` names an id that is not an OCR model in the catalogs.
+    * The OCR model the engine settings imply has no entry, or an entry with
+      no rate, and the engine is a hosted or custom endpoint. A local engine,
+      or DeepSeek-OCR on a local Ollama or vLLM, costs nothing and is not
+      reported.
+
+    Args:
+        settings: The settings the catalog was built from.
+        ocr_models: The catalog from :func:`load_ocr_models`.
+
+    Returns:
+        The problems found; empty when OCR is off, local or priced.
+    """
+    from docsgpt.core.ocr_models import configured_ocr_model_id, ocr_runs_on_own_hardware
+
+    if not (settings.OCR_ENABLED or settings.OCR_ATTACHMENTS_ENABLED):
+        return []
+    model_id = configured_ocr_model_id(settings)
+    if model_id is None:
+        return []
+    how_to_price = (
+        "Add it to a MODELS_CONFIG_DIR YAML with provider: ocr and its rates (cost_per_page, or "
+        "input_cost_per_million and output_cost_per_million; 0 for an endpoint that costs nothing)."
+    )
+    entry = ocr_models.get(model_id)
+    if settings.OCR_MODEL and entry is None:
+        return [
+            ModelSetupProblem(
+                level=logging.WARNING,
+                message=(
+                    f"OCR_MODEL={settings.OCR_MODEL} is not an OCR model (kind: ocr) in the model catalogs, so "
+                    f"OCR requests are recorded at cost 0 and count toward no spending limit. {how_to_price}"
+                ),
+            )
+        ]
+    caps = entry.capabilities if entry is not None else None
+    priced = caps is not None and (
+        caps.cost_per_page is not None
+        or (caps.input_cost_per_million is not None and caps.output_cost_per_million is not None)
+    )
+    if priced or (entry is None and ocr_runs_on_own_hardware(settings)):
+        return []
+    missing = "has no rate in the model catalogs" if entry is not None else "is not in the model catalogs"
+    return [
+        ModelSetupProblem(
+            level=logging.WARNING,
+            message=(
+                f"The OCR model {model_id} {missing}, so OCR requests are recorded at cost 0 and count toward "
+                f"no spending limit. {how_to_price}"
+            ),
+        )
+    ]
+
+
 def check_model_setup(settings: Optional["Settings"] = None) -> List[ModelSetupProblem]:
-    """Log the problems :func:`diagnose_model_setup` finds; called at API and worker startup.
+    """Log the problems :func:`diagnose_model_setup` and :func:`diagnose_ocr_setup` find.
+
+    Called at API and worker startup.
 
     Builds its own catalog rather than the :class:`ModelRegistry` singleton, so
     it has no effect on later lookups. It never raises: a catalog that fails to
@@ -640,6 +782,7 @@ def check_model_setup(settings: Optional["Settings"] = None) -> List[ModelSetupP
     try:
         models = load_catalog_models(settings)
         problems = diagnose_model_setup(settings, models, resolve_default_model_id(settings, models))
+        problems += diagnose_ocr_setup(settings, load_ocr_models(settings))
     except Exception as exc:  # noqa: BLE001 - a startup check must not stop the app from booting
         logger.error("Could not check the model setup: %s", exc)
         return []

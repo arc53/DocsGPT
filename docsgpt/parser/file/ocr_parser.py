@@ -472,15 +472,20 @@ class DeepseekEndpoint:
         )
 
 
-def resolve_deepseek_endpoint() -> DeepseekEndpoint:
+def resolve_deepseek_endpoint(config: Optional[Any] = None) -> DeepseekEndpoint:
     """Resolve ``OCR_DEEPSEEK_*`` into an endpoint: the provider preset, overridden by explicit values.
 
     Never raises: a configuration that cannot work (a hosted preset without a
     key, ``custom`` without a URL or model) comes back with ``problem`` set,
     and the engine raises it only when a page actually needs OCR — so
     text-layer documents keep parsing, as with a missing tesseract binary.
+
+    Args:
+        config: The settings to read; the process settings when left out.
     """
-    from docsgpt.core.settings import settings
+    if config is None:
+        from docsgpt.core.settings import settings as config
+    settings = config
 
     provider = str(settings.OCR_DEEPSEEK_PROVIDER or "ollama").strip().lower()
     if provider not in DEEPSEEK_PROVIDERS:

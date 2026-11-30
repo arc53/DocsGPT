@@ -55,6 +55,18 @@ class OCRSettings(SettingsGroup):
             "a warning instead of failing the parse."
         ),
     )
+    OCR_MODEL: Optional[str] = Field(
+        default=None,
+        description=(
+            "Id of the model-catalog entry (kind: ocr) that prices OCR requests: its per-page or per-token rates "
+            "are what each request is recorded as costing. Unset, the entry follows from OCR_ENGINE: for "
+            "deepseek it is <OCR_DEEPSEEK_PROVIDER>/<model>, such as novita/deepseek/deepseek-ocr-2, and a local "
+            "engine (tesseract, ocrmac, rapidocr) has none and costs nothing. Set it to price a custom endpoint, "
+            "or to share one entry between providers; add entries in a MODELS_CONFIG_DIR YAML with provider: "
+            "ocr. A hosted or custom endpoint whose entry is missing, or has no rate, is recorded at cost 0 and "
+            "logged as a warning at startup."
+        ),
+    )
     OCR_LANGS: str = Field(
         default="eng",
         description=(

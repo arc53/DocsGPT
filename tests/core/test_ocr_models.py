@@ -1,0 +1,437 @@
+"""OCR models in the model registry: priced like any model, and never offered for chat."""
+
+from __future__ import annotations
+
+import logging
+from textwrap import dedent
+
+import pytest
+
+from docsgpt import pricing
+from docsgpt.core.model_registry import (
+    ModelRegistry,
+    check_model_setup,
+    diagnose_ocr_setup,
+    load_catalog_models,
+    load_ocr_models,
+    resolve_default_model_id,
+)
+from docsgpt.core.model_utils import (
+    get_all_available_models,
+    get_model_capabilities,
+    model_is_usable,
+    validate_model_id,
+)
+from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, ModelYAMLError, load_model_yamls
+from docsgpt.core.ocr_models import configured_ocr_model_id
+from docsgpt.core.settings import Settings
+
+NOVITA_OCR = "novita/deepseek/deepseek-ocr-2"
+DEEPINFRA_OCR = "deepinfra/deepseek-ai/DeepSeek-OCR"
+
+
+@pytest.fixture(autouse=True)
+def _clean_environment(monkeypatch):
+    """Build every ``Settings`` from the test's own values only."""
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name, raising=False)
+    for catalog in load_model_yamls([BUILTIN_MODELS_DIR]):
+        if catalog.api_key_env:
+            monkeypatch.delenv(catalog.api_key_env, raising=False)
+    ModelRegistry.reset()
+    yield
+    ModelRegistry.reset()
+
+
+def _settings(monkeypatch, **values: str) -> Settings:
+    """Settings as the app would read them from a ``.env`` holding ``values``."""
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    return Settings(_env_file=None)
+
+
+@pytest.fixture
+def registry(monkeypatch):
+    """Build the process registry from the given ``.env`` values."""
+
+    def build(**values: str) -> ModelRegistry:
+        settings = _settings(monkeypatch, **values)
+        monkeypatch.setattr("docsgpt.core.settings.settings", settings)
+        # ``pricing`` holds its own reference, for the fallback rate.
+        monkeypatch.setattr(pricing, "settings", settings)
+        ModelRegistry.reset()
+        return ModelRegistry()
+
+    return build
+
+
+def _write(directory, name: str, body: str):
+    (directory / name).write_text(dedent(body))
+    return directory
+
+
+# ── The catalog ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+class TestBuiltInOcrCatalog:
+    def test_the_hosted_deepseek_ocr_providers_have_an_entry(self, monkeypatch):
+        models = load_ocr_models(_settings(monkeypatch))
+        assert {NOVITA_OCR, DEEPINFRA_OCR} <= set(models)
+        assert all(model.kind == "ocr" for model in models.values())
+
+    def test_an_entry_names_the_model_its_endpoint_is_sent(self, monkeypatch):
+        models = load_ocr_models(_settings(monkeypatch))
+        assert models[NOVITA_OCR].upstream_model_id == "deepseek/deepseek-ocr-2"
+        assert models[DEEPINFRA_OCR].upstream_model_id == "deepseek-ai/DeepSeek-OCR"
+
+    def test_novita_is_priced_per_token_from_its_published_rate(self, monkeypatch):
+        caps = load_ocr_models(_settings(monkeypatch))[NOVITA_OCR].capabilities
+        assert (caps.input_cost_per_million, caps.output_cost_per_million) == (0.03, 0.03)
+        assert caps.cost_per_page is None
+
+    def test_a_rate_that_could_not_be_confirmed_is_left_out(self, monkeypatch):
+        caps = load_ocr_models(_settings(monkeypatch))[DEEPINFRA_OCR].capabilities
+        assert caps.input_cost_per_million is None and caps.output_cost_per_million is None
+        assert caps.cost_per_page is None
+
+    def test_no_key_is_needed_for_an_entry_to_register(self, monkeypatch):
+        settings = _settings(monkeypatch)
+        assert NOVITA_OCR in load_ocr_models(settings)
+        # The chat catalog of a deployment without any key is the hosted model alone.
+        assert set(load_catalog_models(settings)) == {"docsgpt-local"}
+
+
+@pytest.mark.unit
+class TestOcrYaml:
+    def test_a_model_of_an_ocr_catalog_is_an_ocr_model(self, tmp_path, monkeypatch):
+        _write(tmp_path, "my-ocr.yaml", """
+            provider: ocr
+            models:
+              - id: mistral-ocr-4-0
+                display_name: Mistral OCR
+                cost_per_page: 0.004
+        """)
+        models = load_ocr_models(_settings(monkeypatch, MODELS_CONFIG_DIR=str(tmp_path)))
+        entry = models["mistral-ocr-4-0"]
+        assert entry.kind == "ocr" and entry.provider.value == "ocr"
+        assert entry.capabilities.cost_per_page == 0.004
+
+    def test_kind_ocr_may_be_spelled_out(self, tmp_path, monkeypatch):
+        _write(tmp_path, "my-ocr.yaml", """
+            provider: ocr
+            models:
+              - id: page-reader
+                kind: ocr
+                cost_per_page: 0.001
+        """)
+        models = load_ocr_models(_settings(monkeypatch, MODELS_CONFIG_DIR=str(tmp_path)))
+        assert models["page-reader"].kind == "ocr"
+
+    def test_an_ocr_model_in_a_chat_providers_catalog_stays_out_of_chat(self, tmp_path, monkeypatch):
+        _write(tmp_path, "novita-extra.yaml", """
+            provider: novita
+            models:
+              - id: some/chat-model
+                display_name: A chat model
+              - id: some/ocr-model
+                kind: ocr
+                input_cost_per_million: 0.5
+                output_cost_per_million: 0.5
+        """)
+        settings = _settings(monkeypatch, MODELS_CONFIG_DIR=str(tmp_path), NOVITA_API_KEY="n-key")
+        chat = load_catalog_models(settings)
+        assert "some/chat-model" in chat and "some/ocr-model" not in chat
+        # ...and registers as an OCR model with or without that provider's key.
+        assert "some/ocr-model" in load_ocr_models(settings)
+        assert "some/ocr-model" in load_ocr_models(_settings(monkeypatch, NOVITA_API_KEY=""))
+
+    def test_an_operator_file_overrides_a_built_in_rate(self, tmp_path, monkeypatch):
+        _write(tmp_path, "ocr-rates.yaml", f"""
+            provider: ocr
+            models:
+              - id: {DEEPINFRA_OCR}
+                upstream_model_id: deepseek-ai/DeepSeek-OCR
+                input_cost_per_million: 0.05
+                output_cost_per_million: 0.2
+        """)
+        caps = load_ocr_models(_settings(monkeypatch, MODELS_CONFIG_DIR=str(tmp_path)))[DEEPINFRA_OCR].capabilities
+        assert (caps.input_cost_per_million, caps.output_cost_per_million) == (0.05, 0.2)
+
+    @pytest.mark.parametrize("body, problem", [
+        ("provider: ocr\nmodels:\n  - id: x\n    kind: chat\n", "kind"),
+        ("provider: ocr\nmodels:\n  - id: x\n    kind: vision\n", "kind"),
+        ("provider: ocr\nmodels:\n  - id: x\n    cost_per_page: -1\n", "cost_per_page"),
+    ])
+    def test_a_bad_entry_stops_the_load(self, tmp_path, body, problem):
+        (tmp_path / "bad.yaml").write_text(body)
+        with pytest.raises(ModelYAMLError, match=problem):
+            load_model_yamls([tmp_path])
+
+
+# ── Hidden from chat ─────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+class TestOcrModelsAreNotChatModels:
+    def test_no_listing_returns_one(self, registry):
+        reg = registry(NOVITA_API_KEY="n-key")
+        assert reg.get_ocr_model(NOVITA_OCR) is not None
+        chat_ids = {"deepseek/deepseek-v4-pro", "moonshotai/kimi-k2.6", "zai-org/glm-5", "docsgpt-local"}
+        assert {m.id for m in reg.get_all_models()} == chat_ids
+        assert {m.id for m in reg.get_enabled_models()} == chat_ids
+        assert set(reg.models) == chat_ids
+        assert all(m.kind == "chat" for m in reg.get_all_models())
+        assert set(get_all_available_models()) == chat_ids
+
+    def test_none_resolves_as_a_model_to_chat_with(self, registry):
+        reg = registry(NOVITA_API_KEY="n-key")
+        for ocr_id in (NOVITA_OCR, DEEPINFRA_OCR):
+            assert reg.is_ocr_model(ocr_id)
+            assert reg.get_model(ocr_id) is None
+            assert not reg.model_exists(ocr_id)
+            assert not validate_model_id(ocr_id)
+            assert not model_is_usable(ocr_id)
+            assert get_model_capabilities(ocr_id) is None
+        assert not reg.is_ocr_model("deepseek/deepseek-v4-pro")
+        assert not reg.is_ocr_model(None)
+
+    def test_none_is_ever_the_default_model(self, monkeypatch):
+        settings = _settings(monkeypatch, LLM_NAME=NOVITA_OCR)
+        models = load_catalog_models(settings)
+        assert resolve_default_model_id(settings, models) == "docsgpt-local"
+        assert resolve_default_model_id(settings, {}) is None
+
+    def test_api_models_lists_none(self, registry):
+        from flask import Flask
+
+        from docsgpt.api.user.models.routes import ModelsListResource
+
+        registry(NOVITA_API_KEY="n-key")
+        with Flask(__name__).test_request_context("/api/models"):
+            body = ModelsListResource().get().get_json()
+        ids = {model["id"] for model in body["models"]}
+        assert "deepseek/deepseek-v4-pro" in ids
+        assert not ids & {NOVITA_OCR, DEEPINFRA_OCR}
+        assert body["default_model_id"] not in (NOVITA_OCR, DEEPINFRA_OCR)
+
+    def test_the_admin_and_drafter_pickers_list_none(self, registry):
+        from docsgpt.api.admin.defaults import _builtin_models
+        from docsgpt.drafter.catalog import Workspace, load_models
+
+        registry(NOVITA_API_KEY="n-key")
+        workspace = Workspace()
+        load_models("alice", workspace)
+        for offered in ({m["id"] for m in _builtin_models()}, {m["id"] for m in workspace.models}):
+            assert "deepseek/deepseek-v4-pro" in offered
+            assert not offered & {NOVITA_OCR, DEEPINFRA_OCR}
+
+    def test_a_chat_request_naming_one_is_refused(self, registry):
+        from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
+
+        registry(NOVITA_API_KEY="n-key")
+        with pytest.raises(ModelNotAvailableError, match="OCR model"):
+            LLMCreator.create_llm("novita", "n-key", None, {"sub": "alice"}, model_id=NOVITA_OCR)
+
+    def test_a_request_that_picks_one_is_an_invalid_model(self, registry):
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+        registry(NOVITA_API_KEY="n-key")
+        processor = StreamProcessor.__new__(StreamProcessor)
+        processor.data = {"model_id": NOVITA_OCR}
+        processor.initial_user_id = "alice"
+        processor.agent_config = {}
+        processor._agent_data = None
+        with pytest.raises(ValueError, match="Invalid model_id"):
+            processor._validate_and_set_model()
+
+
+# ── Which entry is the live OCR model ────────────────────────────────────
+
+
+@pytest.mark.unit
+class TestConfiguredOcrModel:
+    @pytest.mark.parametrize("values, expected", [
+        ({"OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_PROVIDER": "novita"}, NOVITA_OCR),
+        ({"OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_PROVIDER": "deepinfra"}, DEEPINFRA_OCR),
+        ({"OCR_ENGINE": "deepseek"}, "ollama/deepseek-ocr:3b"),
+        ({"OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_PROVIDER": "vllm"}, "vllm/deepseek-ai/DeepSeek-OCR"),
+        (
+            {"OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_PROVIDER": "novita", "OCR_DEEPSEEK_MODEL": "deepseek/next"},
+            "novita/deepseek/next",
+        ),
+        (
+            {"OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_PROVIDER": "custom", "OCR_DEEPSEEK_MODEL": "my-ocr",
+             "OCR_DEEPSEEK_URL": "https://ocr.example.com/v1/chat/completions"},
+            "custom/my-ocr",
+        ),
+    ])
+    def test_unset_it_is_what_the_engine_settings_imply(self, monkeypatch, values, expected):
+        assert configured_ocr_model_id(_settings(monkeypatch, **values)) == expected
+
+    @pytest.mark.parametrize("engine", ["tesseract", "auto", "ocrmac", "rapidocr"])
+    def test_a_local_engine_has_no_model(self, monkeypatch, engine):
+        assert configured_ocr_model_id(_settings(monkeypatch, OCR_ENGINE=engine)) is None
+
+    def test_ocr_model_names_the_entry_outright(self, monkeypatch):
+        settings = _settings(
+            monkeypatch, OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="custom", OCR_MODEL="mistral-ocr-4-0",
+        )
+        assert configured_ocr_model_id(settings) == "mistral-ocr-4-0"
+
+    def test_the_process_settings_are_the_default(self, monkeypatch):
+        monkeypatch.setattr(
+            "docsgpt.core.settings.settings",
+            _settings(monkeypatch, OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita"),
+        )
+        assert configured_ocr_model_id() == NOVITA_OCR
+
+
+# ── What a request costs ─────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+class TestOcrPricing:
+    @pytest.fixture
+    def priced(self, tmp_path, registry):
+        _write(tmp_path, "ocr.yaml", """
+            provider: ocr
+            models:
+              - id: per-page
+                cost_per_page: 0.004
+              - id: per-token
+                input_cost_per_million: 0.03
+                output_cost_per_million: 0.10
+              - id: both
+                cost_per_page: 0.001
+                input_cost_per_million: 1.0
+                output_cost_per_million: 2.0
+              - id: free
+                cost_per_page: 0
+              - id: no-price
+        """)
+
+        def build(**values: str) -> ModelRegistry:
+            return registry(MODELS_CONFIG_DIR=str(tmp_path), **values)
+
+        return build
+
+    def test_per_page(self, priced):
+        priced()
+        assert pricing.compute_ocr_cost_usd("per-page", pages=30) == pytest.approx(0.12)
+        # Tokens an engine reports are not billed again when only pages have a rate.
+        assert pricing.compute_ocr_cost_usd("per-page", pages=30, prompt_tokens=10**6) == pytest.approx(0.12)
+
+    def test_per_token(self, priced):
+        priced()
+        cost = pricing.compute_ocr_cost_usd("per-token", pages=1, prompt_tokens=950, generated_tokens=400)
+        assert cost == pytest.approx((950 * 0.03 + 400 * 0.10) / 1_000_000)
+
+    def test_both_rates_add_up(self, priced):
+        priced()
+        cost = pricing.compute_ocr_cost_usd("both", pages=2, prompt_tokens=1000, generated_tokens=500)
+        assert cost == pytest.approx(0.002 + (1000 * 1.0 + 500 * 2.0) / 1_000_000)
+
+    @pytest.mark.parametrize("model", ["no-price", "not-in-the-catalog", None])
+    def test_unpriced_is_recorded_at_zero(self, priced, model):
+        priced()
+        assert pricing.compute_ocr_cost_usd(model, pages=30, prompt_tokens=10**6, generated_tokens=10**6) == 0.0
+        assert pricing.resolve_ocr_rates(model) is None
+        assert not pricing.is_priced(model)
+
+    def test_a_rate_of_zero_is_a_price(self, priced):
+        priced()
+        assert pricing.compute_ocr_cost_usd("free", pages=30) == 0.0
+        assert pricing.is_priced("free") and pricing.is_priced("per-page") and pricing.is_priced("per-token")
+
+    def test_the_operators_fallback_rate_prices_an_unpriced_models_tokens(self, priced):
+        priced(QUOTA_UNPRICED_RATE_PER_MILLION="2,4")
+        cost = pricing.compute_ocr_cost_usd("no-price", pages=5, prompt_tokens=1000, generated_tokens=500)
+        assert cost == pytest.approx((1000 * 2 + 500 * 4) / 1_000_000)
+        assert pricing.compute_ocr_cost_usd("per-page", pages=5, prompt_tokens=1000) == pytest.approx(0.02)
+
+    def test_a_chat_model_is_not_priced_as_an_ocr_model(self, priced):
+        priced(NOVITA_API_KEY="n-key")
+        assert pricing.resolve_ocr_rates("deepseek/deepseek-v4-pro") is None
+        assert pricing.compute_ocr_cost_usd("deepseek/deepseek-v4-pro", pages=3, prompt_tokens=10**6) == 0.0
+        # ...and an OCR model's rates never price a chat call.
+        assert pricing.compute_cost_usd("per-token", 10**6, 10**6) == 0.0
+
+    def test_the_built_in_novita_rate(self, registry):
+        registry()
+        cost = pricing.compute_ocr_cost_usd(NOVITA_OCR, pages=1, prompt_tokens=950, generated_tokens=400)
+        assert cost == pytest.approx(1350 * 0.03 / 1_000_000)
+
+
+# ── The boot warning ─────────────────────────────────────────────────────
+
+
+def _problems(monkeypatch, **values: str):
+    settings = _settings(monkeypatch, **values)
+    return diagnose_ocr_setup(settings, load_ocr_models(settings))
+
+
+@pytest.mark.unit
+class TestUnpricedOcrWarning:
+    def test_a_hosted_provider_without_a_rate_is_reported(self, monkeypatch):
+        (problem,) = _problems(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra",
+        )
+        assert problem.level == logging.WARNING
+        assert DEEPINFRA_OCR in problem.message and "cost 0" in problem.message
+
+    def test_a_priced_provider_is_not(self, monkeypatch):
+        assert _problems(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita",
+        ) == []
+
+    def test_a_model_the_catalog_does_not_know_is_reported(self, monkeypatch):
+        (problem,) = _problems(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita",
+            OCR_DEEPSEEK_MODEL="deepseek/deepseek-ocr-9",
+        )
+        assert "novita/deepseek/deepseek-ocr-9" in problem.message
+
+    @pytest.mark.parametrize("provider", ["ollama", "vllm"])
+    def test_a_local_server_costs_nothing_and_is_not_reported(self, monkeypatch, provider):
+        assert _problems(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER=provider,
+        ) == []
+
+    def test_a_custom_endpoint_is_reported_until_it_has_a_rate(self, monkeypatch, tmp_path):
+        values = {
+            "OCR_ATTACHMENTS_ENABLED": "true", "OCR_ENGINE": "deepseek", "OCR_DEEPSEEK_PROVIDER": "custom",
+            "OCR_DEEPSEEK_MODEL": "my-ocr", "OCR_DEEPSEEK_URL": "https://ocr.example.com/v1/chat/completions",
+        }
+        (problem,) = _problems(monkeypatch, **values)
+        assert "custom/my-ocr" in problem.message
+        _write(tmp_path, "ocr.yaml", """
+            provider: ocr
+            models:
+              - id: custom/my-ocr
+                cost_per_page: 0
+        """)
+        assert _problems(monkeypatch, MODELS_CONFIG_DIR=str(tmp_path), **values) == []
+
+    def test_a_local_engine_is_not_reported(self, monkeypatch):
+        assert _problems(monkeypatch, OCR_ENABLED="true", OCR_ENGINE="tesseract") == []
+
+    def test_nothing_is_reported_while_ocr_is_off(self, monkeypatch):
+        assert _problems(monkeypatch, OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra") == []
+
+    def test_ocr_model_naming_no_ocr_entry_is_reported(self, monkeypatch):
+        (problem,) = _problems(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita",
+            OCR_MODEL="deepseek/deepseek-v4-pro",
+        )
+        assert "OCR_MODEL=deepseek/deepseek-v4-pro" in problem.message
+
+    def test_the_startup_check_logs_it_once(self, monkeypatch, caplog):
+        settings = _settings(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra",
+        )
+        with caplog.at_level(logging.WARNING, logger="docsgpt.core.model_registry"):
+            problems = check_model_setup(settings)
+        unpriced = [record for record in caplog.records if DEEPINFRA_OCR in record.getMessage()]
+        assert len(unpriced) == 1 and unpriced[0].levelno == logging.WARNING
+        assert any(DEEPINFRA_OCR in problem.message for problem in problems)
