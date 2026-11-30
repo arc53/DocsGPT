@@ -1402,6 +1402,100 @@ def _remote_credentials(user, source, config, team_owner=None):
     return public, str(row["id"]), None
 
 
+def task_claimed(key: Optional[str]) -> bool:
+    """Whether an idempotency key already names a task: a repeat of a request that was taken.
+
+    Args:
+        key: The request's scoped idempotency key, or ``None`` when it sent none.
+    """
+    if not key:
+        return False
+    with db_readonly() as conn:
+        return IdempotencyRepository(conn).get_task(key) is not None
+
+
+def _new_source_connection(
+    user: str, owner: str, workspace: Any, source: str, config: dict,
+) -> tuple[Optional[dict], Optional[Response]]:
+    """The connection a new connector source will read through.
+
+    A team's source reads only through the team's own connection, a personal
+    one never through a team's.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner (the caller, or the team's principal).
+        workspace: The workspace the request creates in.
+        source: The connector (``google_drive``...).
+        config: The request's ``data``, naming a ``connection_id`` or a legacy ``session_token``.
+
+    Returns:
+        ``(row, None)``; ``(None, refusal)`` for a team connection the caller
+        may not build from; ``(None, None)`` when the request names no
+        connection of the owner's.
+    """
+    from docsgpt.connectors import service as connection_service
+
+    if workspace.is_team:
+        with db_readonly() as conn:
+            return team_connection_for_new_source(conn, user, owner, config.get("connection_id"), source)
+    row = connection_service.resolve_request_connection(user, source, config)
+    if row is not None and str(row.get("user_id")) != owner:
+        row = None
+    return row, None
+
+
+def _selection_ids(value: Any) -> list:
+    """A request's ``file_ids`` or ``folder_ids`` as a list; a comma-separated string is split.
+
+    Args:
+        value: What the request sent; anything but a list or a string reads as none.
+    """
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value if isinstance(value, list) else []
+
+
+def _oversized_connector_selection(user: str, owner: str, workspace: Any, data: Any) -> Optional[Response]:
+    """Size the selection a request asks to ingest, before the request claims its idempotency key.
+
+    Claimed first, the key would answer a duplicate request arriving while
+    the selection is listed with a task that, after a refusal, never runs.
+    Only a request the route would otherwise accept is listed: whatever else
+    is wrong with it, the route says so itself.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner.
+        workspace: The workspace the request creates in.
+        data: The request's form.
+
+    Returns:
+        The 413 for a selection over a size cap, else ``None``.
+    """
+    try:
+        config = json.loads(data["data"])
+        if not isinstance(config, dict) or not (config.get("connection_id") or config.get("session_token")):
+            return None
+        connection, _ = _new_source_connection(user, owner, workspace, data["source"], config)
+        if connection is None:
+            return None
+        preflight_selection(
+            data["source"], str(connection["id"]),
+            {
+                "file_ids": _selection_ids(config.get("file_ids", [])),
+                "folder_ids": _selection_ids(config.get("folder_ids", [])),
+                "recursive": config.get("recursive", False),
+            },
+            owner,
+        )
+    except IngestTooLarge as too_large:
+        return ingest_too_large_response(too_large)
+    except Exception:  # noqa: BLE001 - not this check's to report
+        return None
+    return None
+
+
 def ingest_too_large_response(error: IngestTooLarge) -> Response:
     """The 413 a request gets when the selection it asks to ingest is over a size cap.
 
@@ -1489,6 +1583,14 @@ class UploadRemote(Resource):
             if data.get("source") in ConnectorCreator.get_supported_connectors()
             else "ingest_remote"
         )
+        # A connector selection is sized from its listing before anything is
+        # queued, and before the key is claimed: one over a cap is refused
+        # here, with the numbers, instead of failing hours into its download.
+        # A repeat of a request already taken is answered from its key below.
+        if task_name_for_dedup == "ingest_connector_task" and not task_claimed(scoped_key):
+            too_large = _oversized_connector_selection(user, owner, workspace, data)
+            if too_large is not None:
+                return too_large
         predetermined_task_id = None
         if scoped_key:
             predetermined_task_id, cached = _claim_task_or_get_cached(
@@ -1549,23 +1651,11 @@ class UploadRemote(Resource):
                         ),
                         400,
                     )
-                from docsgpt.connectors import service as connection_service
-
-                if workspace.is_team:
-                    # A team's source reads only through the team's own connection.
-                    with db_readonly() as conn:
-                        connector_session, refusal = team_connection_for_new_source(
-                            conn, user, owner, config.get("connection_id"), data["source"],
-                        )
-                    if refusal is not None:
-                        if scoped_key:
-                            _release_claim(scoped_key)
-                        return refusal
-                else:
-                    connector_session = connection_service.resolve_request_connection(user, data["source"], config)
-                    if connector_session is not None and str(connector_session.get("user_id")) != owner:
-                        # A personal source never reads through a team's connection.
-                        connector_session = None
+                connector_session, refusal = _new_source_connection(user, owner, workspace, data["source"], config)
+                if refusal is not None:
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    return refusal
                 if connector_session is None:
                     if scoped_key:
                         _release_claim(scoped_key)
@@ -1573,38 +1663,10 @@ class UploadRemote(Resource):
                         jsonify({"success": False, "error": "Invalid or unauthorized session"}),
                         401,
                     )
-                # Process file_ids
-
-                file_ids = config.get("file_ids", [])
-                if isinstance(file_ids, str):
-                    file_ids = [id.strip() for id in file_ids.split(",") if id.strip()]
-                elif not isinstance(file_ids, list):
-                    file_ids = []
-                # Process folder_ids
-
-                folder_ids = config.get("folder_ids", [])
-                if isinstance(folder_ids, str):
-                    folder_ids = [
-                        id.strip() for id in folder_ids.split(",") if id.strip()
-                    ]
-                elif not isinstance(folder_ids, list):
-                    folder_ids = []
+                file_ids = _selection_ids(config.get("file_ids", []))
+                folder_ids = _selection_ids(config.get("folder_ids", []))
                 config["file_ids"] = file_ids
                 config["folder_ids"] = folder_ids
-
-                # Sized from the listing before anything is queued: a selection
-                # over a cap is refused here, with the numbers, instead of
-                # failing hours into its download.
-                try:
-                    preflight_selection(
-                        data["source"], str(connector_session["id"]),
-                        {"file_ids": file_ids, "folder_ids": folder_ids, "recursive": config.get("recursive", False)},
-                        owner,
-                    )
-                except IngestTooLarge as too_large:
-                    if scoped_key:
-                        _release_claim(scoped_key)
-                    return ingest_too_large_response(too_large)
 
                 connector_kwargs = {
                     "kwargs": {

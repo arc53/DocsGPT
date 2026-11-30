@@ -1,13 +1,40 @@
-import type { TFunction } from 'i18next';
+import i18next, { type TFunction } from 'i18next';
 
-import { formatBytes } from '../components/artifactViewUtils';
 import { abbreviateCount } from '../components/chunkUtils';
-import { formatCount } from '../utils/dateTimeUtils';
+import { formatCount, intlLocale } from '../utils/dateTimeUtils';
 
 const PROGRESS = 'modals.uploadDoc.progress';
 
 const asNumber = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+const BYTE_UNITS = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
+
+/**
+ * A size in decimal units (1 GB is 1,000 MB), as the server's own message
+ * and the storage services word it: "7.6 GB", "200 kB".
+ *
+ * @param bytes The size in bytes.
+ * @param language An app language code; defaults to the current one.
+ * @returns The formatted size.
+ */
+export function decimalBytes(
+  bytes: number,
+  language: string = i18next.language,
+): string {
+  let value = Math.max(0, bytes);
+  let unit = 0;
+  while (value >= 1000 && unit < BYTE_UNITS.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return new Intl.NumberFormat(intlLocale(language), {
+    style: 'unit',
+    unit: BYTE_UNITS[unit],
+    unitDisplay: 'short',
+    maximumFractionDigits: unit === 0 || value >= 100 ? 0 : 1,
+  }).format(value);
+}
 
 /**
  * A source over a size cap, said in the UI language: the server's own
@@ -44,7 +71,7 @@ export function ingestLimitMessage(t: TFunction, data: unknown): string | null {
     tokens: abbreviateCount(tokens),
     limit: abbreviateCount(limit),
     files: formatCount(asNumber(estimate.files) ?? 0),
-    size: formatBytes(asNumber(estimate.bytes) ?? 0),
+    size: decimalBytes(asNumber(estimate.bytes) ?? 0),
     interpolation: { escapeValue: false },
   });
 }

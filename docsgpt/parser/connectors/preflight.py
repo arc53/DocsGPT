@@ -11,6 +11,7 @@ listing, before it downloads anything.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -27,6 +28,12 @@ from docsgpt.parser.ingest_limits import (
 
 logger = logging.getLogger(__name__)
 
+#: Listings one API process runs at a time. Each holds a request thread for up
+#: to ``INGEST_PREFLIGHT_TIMEOUT``, and those threads are shared with every
+#: other request; a request that finds them all busy is not checked here.
+MAX_CONCURRENT = 4
+_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT)
+
 
 def preflight_selection(
     source_type: str, connection_id: str, selection: Dict[str, Any], owner: Optional[str],
@@ -40,8 +47,10 @@ def preflight_selection(
         owner: The new source's owner, whose token limit applies.
 
     Returns:
-        The selection's estimate, or ``None`` when it could not be listed
-        here (the worker then checks it).
+        The selection's estimate, or ``None`` when it was not listed here
+        (the check is off, ``MAX_CONCURRENT`` listings are already running in
+        this process, or the listing failed or ran out of time); the worker
+        then checks it.
 
     Raises:
         IngestTooLarge: The listing has more files than ``INGEST_MAX_FILES``
@@ -51,11 +60,14 @@ def preflight_selection(
     timeout = int(settings.INGEST_PREFLIGHT_TIMEOUT)
     if timeout <= 0:
         return None
+    if not _SLOTS.acquire(blocking=False):
+        logger.info("Too many %s selections are being listed; this one's size is checked by the worker", source_type)
+        return None
     try:
         loader = ConnectorCreator.create_connector(source_type, None, connection_id=connection_id)
         if getattr(type(loader), "list_selection", None) in (None, BaseConnectorLoader.list_selection):
             return None
-        loader.listing_deadline = time.monotonic() + timeout
+        loader.set_listing_deadline(time.monotonic() + timeout)
         listing = loader.list_selection(selection)
     except ListingDeadlineExceeded:
         logger.info("Listing a %s selection took over %ss; its size is checked by the worker", source_type, timeout)
@@ -63,6 +75,8 @@ def preflight_selection(
     except Exception:  # noqa: BLE001 - the worker lists again and reports what is wrong
         logger.warning("Could not list a %s selection before queueing its ingest", source_type, exc_info=True)
         return None
+    finally:
+        _SLOTS.release()
     if listing is None:
         return None
     check_file_count(len(listing.entries))

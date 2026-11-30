@@ -5846,6 +5846,33 @@ def _save_source_estimate(source_id: str, user: str, estimate: Optional[ListingE
         logging.warning("Could not store the size estimate of source %s", source_id, exc_info=True)
 
 
+def _indexed_within_limit(source_id: str, user: str, limit: int) -> bool:
+    """Whether the index a source already has was counted at no more than ``limit`` tokens.
+
+    A count made by parsing beats an estimate made from file sizes: a source
+    that fitted when it was last indexed is rebuilt (after a change of
+    embedding model or chunking, say) whatever its listing estimates to, and
+    the exact count made while parsing still stops one that has outgrown the
+    cap since.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        limit: The owner's token cap.
+
+    Returns:
+        False for a source never indexed, one indexed over the cap, or a row
+        that can't be read: the estimate then decides.
+    """
+    try:
+        with db_readonly() as conn:
+            row = SourcesRepository(conn).get_any(source_id, user)
+        tokens = int((row or {}).get("tokens") or 0)
+    except Exception:  # noqa: BLE001 - unreadable or not a number: the estimate decides
+        return False
+    return 0 < tokens <= limit
+
+
 def _sync_connector_changes(
     task: Any,
     *,
@@ -6596,11 +6623,16 @@ def _ingest_connector(
             # ingest, or a sync that rebuilds the index). A selection over the
             # file cap, or clearly over the token cap by its listed sizes,
             # stops before that work; one near the cap goes on to the exact
-            # count. An incremental sync never comes here.
+            # count. An incremental sync never comes here, and a rebuild of a
+            # source whose index was counted within the cap is not refused on
+            # an estimate.
             if listing is not None:
                 check_file_count(len(listing.entries))
             if estimate is not None:
-                check_listing(estimate, token_limit_for(user))
+                token_limit = token_limit_for(user)
+                rebuild = operation_mode == "sync" and doc_id
+                if not (rebuild and _indexed_within_limit(source_id_for_events, user, token_limit)):
+                    check_listing(estimate, token_limit)
 
             # Step 2: Download files to temp directory
             self.update_state(

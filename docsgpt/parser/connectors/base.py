@@ -206,8 +206,20 @@ class BaseConnectorLoader(ABC):
     connection_id: Optional[str] = None
     #: ``time.monotonic()`` after which :meth:`list_selection` gives up with
     #: :class:`ListingDeadlineExceeded`; ``None`` (the default) lists to the end.
-    #: Set by a caller that needs the listing within a time, such as a request.
+    #: Set through :meth:`set_listing_deadline`.
     listing_deadline: Optional[float] = None
+
+    def set_listing_deadline(self, deadline: Optional[float]) -> None:
+        """Give this loader's listings a deadline, for a caller that needs one within a time (a request).
+
+        The deadline is checked between a listing's requests. A loader whose
+        client would wait longer on one request than the time allowed
+        overrides this to bound its requests as well.
+
+        Args:
+            deadline: A ``time.monotonic()`` value, or ``None`` for no deadline.
+        """
+        self.listing_deadline = deadline
 
     def _check_listing_deadline(self) -> None:
         """Stop a listing whose deadline has passed; called between a listing's requests.

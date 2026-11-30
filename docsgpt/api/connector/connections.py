@@ -484,6 +484,7 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         _read_idempotency_key,
         _scoped_idempotency_key,
         ingest_too_large_response,
+        task_claimed,
     )
     from docsgpt.parser.connectors.preflight import preflight_selection
     from docsgpt.parser.ingest_limits import IngestTooLarge
@@ -528,6 +529,8 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             return (str(err), 400)
         name = name or linear.selection_name(items)
     name = name or definition.name
+    idempotency_key, _ = _read_idempotency_key()
+    scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
     # Validate before claiming the idempotency key: a rejected request must
     # leave the key free for the corrected retry.
     if definition.auth_kind == "oauth":
@@ -537,14 +540,16 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             return ("Pick at least one file or folder", 400)
         # Sized from the listing before the idempotency key is claimed or
         # anything queued: a selection over a cap is refused with the numbers.
-        try:
-            preflight_selection(
-                definition.sync_ingestor, str(row["id"]),
-                {"file_ids": file_ids, "folder_ids": folder_ids, "recursive": bool(items.get("recursive", True))},
-                user_id,
-            )
-        except IngestTooLarge as too_large:
-            return ingest_too_large_response(too_large)
+        # A repeat of a request already taken is answered from its key below.
+        if not task_claimed(scoped_key):
+            try:
+                preflight_selection(
+                    definition.sync_ingestor, str(row["id"]),
+                    {"file_ids": file_ids, "folder_ids": folder_ids, "recursive": bool(items.get("recursive", True))},
+                    user_id,
+                )
+            except IngestTooLarge as too_large:
+                return ingest_too_large_response(too_large)
         task_fn = ingest_connector_task
         kwargs = {
             "job_name": name,
@@ -579,8 +584,6 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         }
     if actor and actor != user_id:
         kwargs["actor_id"] = actor
-    idempotency_key, _ = _read_idempotency_key()
-    scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
     task_id = None
     if scoped_key:
         task_id, cached = _claim_task_or_get_cached(scoped_key, "connection_setup_sync")

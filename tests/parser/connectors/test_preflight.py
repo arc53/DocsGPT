@@ -23,6 +23,11 @@ class _Loader(BaseConnectorLoader):
         self.error = error
         self.listed = []
         self.downloads = 0
+        self.deadlines_set = []
+
+    def set_listing_deadline(self, deadline):
+        self.deadlines_set.append(deadline)
+        super().set_listing_deadline(deadline)
 
     def load_data(self, inputs):
         return []
@@ -140,6 +145,38 @@ class TestPreflightSelection:
         before = time.monotonic()
         preflight.preflight_selection("google_drive", "conn-1", SELECTION, "alice")
         assert before + 6 < loader.listing_deadline <= time.monotonic() + 7
+        # Through the loader's own hook, where a connector bounds its requests too.
+        assert loader.deadlines_set == [loader.listing_deadline]
+
+    def test_only_a_few_listings_run_at_once_in_one_process(self, connector):
+        loader = _Loader(_text(1, 10))
+        created = connector(loader)
+        held = [preflight._SLOTS.acquire(blocking=False) for _ in range(preflight.MAX_CONCURRENT)]
+        try:
+            assert all(held)
+            # Busy: not checked here, and no connection opened; the worker checks.
+            assert preflight.preflight_selection("google_drive", "conn-1", SELECTION, "alice") is None
+            assert created == []
+        finally:
+            for _ in held:
+                preflight._SLOTS.release()
+        assert preflight.preflight_selection("google_drive", "conn-1", SELECTION, "alice") is not None
+
+    @pytest.mark.parametrize("outcome", ["refused", "failed", "listed"])
+    def test_a_listing_gives_its_slot_back_however_it_ends(self, connector, monkeypatch, outcome):
+        if outcome == "refused":
+            monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1)
+        connector(_Loader(_text(4, 4000), error=RuntimeError("down") if outcome == "failed" else None))
+        for _ in range(preflight.MAX_CONCURRENT + 1):
+            try:
+                preflight.preflight_selection("google_drive", "conn-1", SELECTION, "alice")
+            except IngestTooLarge:
+                pass
+        held = [preflight._SLOTS.acquire(blocking=False) for _ in range(preflight.MAX_CONCURRENT)]
+        for got in held:
+            if got:
+                preflight._SLOTS.release()
+        assert all(held)
 
     @pytest.mark.parametrize("error", [
         ListingDeadlineExceeded("too slow"), RuntimeError("provider down"), ValueError("needs reconnecting"),

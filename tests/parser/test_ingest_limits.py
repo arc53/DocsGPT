@@ -32,7 +32,6 @@ class TestEstimateFactors:
     @pytest.mark.parametrize("path, mime", [
         ("notes.txt", "text/plain"),
         ("README.md", "text/markdown"),
-        ("page.html", "text/html"),
         ("data.csv", "text/csv"),
         ("data.json", "application/json"),
         ("script.py", None),
@@ -41,14 +40,47 @@ class TestEstimateFactors:
     def test_text_is_a_token_per_four_bytes(self, path, mime):
         assert _tokens(path, 4000, mime) == 1000
 
+    @pytest.mark.parametrize("path, mime", [
+        ("page.html", "text/html"), ("page.htm", None), ("page.xhtml", "application/xhtml+xml"),
+    ])
+    def test_html_is_half_markup(self, path, mime):
+        assert _tokens(path, 4000, mime) == 4000 // ingest_limits.BYTES_PER_TOKEN["html"] == 500
+
     def test_office_files_weigh_less_per_byte_than_text(self):
         text = _tokens("a.txt", 400_000)
         word = _tokens("a.docx", 400_000)
         sheet = _tokens("a.xlsx", 400_000)
         slides = _tokens("a.pptx", 400_000)
-        assert text > sheet >= word > slides > 0
+        assert text > sheet > word > slides > 0
         assert word == 400_000 // ingest_limits.BYTES_PER_TOKEN["word"]
         assert slides == 400_000 // ingest_limits.BYTES_PER_TOKEN["slides"]
+
+    def test_a_word_file_is_mostly_pictures_and_markup(self):
+        # Measured on 384 real DOCX files: 30 bytes a token on average, 76 at the median.
+        estimate = _tokens("report.docx", 1_000_000)
+        assert 1_000_000 // 76 <= estimate <= 1_000_000 // 30
+
+    def test_a_deck_is_almost_all_pictures(self):
+        # Measured on real PPTX files: 175 to 689 bytes a token, 273 at the median.
+        estimate = _tokens("deck.pptx", 1_000_000)
+        assert 1_000_000 // 689 <= estimate <= 1_000_000 // 175
+
+    @pytest.mark.parametrize("path, count, size", [
+        # Folders of these sizes really hold 4-10M and about 6M tokens.
+        ("{}.docx", 1000, 300_000),
+        ("{}.pptx", 400, 3_000_000),
+    ])
+    def test_a_real_office_folder_is_not_refused(self, path, count, size):
+        entries = [_entry(path.format(i), size) for i in range(count)]
+        estimate = estimate_listing(entries)
+        assert estimate.tokens < 20_000_000
+        check_listing(estimate, 20_000_000)
+
+    @pytest.mark.parametrize("path, kind", [("big.docx", "word"), ("big.pptx", "slides"), ("big.pdf", "pdf")])
+    def test_one_file_never_counts_for_more_than_its_kinds_cap(self, path, kind):
+        cap = ingest_limits.MAX_FILE_TOKENS[kind]
+        assert _tokens(path, 10**12) == cap
+        assert _tokens(path, cap * ingest_limits.BYTES_PER_TOKEN[kind] // 2) == cap // 2
 
     def test_office_files_are_told_by_mime_type_too(self):
         mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -61,6 +93,7 @@ class TestEstimateFactors:
 
     def test_a_pdf_is_capped_by_a_page_count_guess(self):
         cap = ingest_limits.PDF_MAX_PAGES_GUESS * ingest_limits.PDF_TOKENS_PER_PAGE
+        assert ingest_limits.MAX_FILE_TOKENS["pdf"] == cap
         assert _tokens("huge.pdf", 5000 * MB, "application/pdf") == cap
         assert _tokens("big.pdf", 40 * MB, "application/pdf") < cap
 

@@ -385,6 +385,56 @@ class TestConnectorListingPreflight:
 
         assert harness.sync()["status"] == "complete"
 
+    def _rebuild_with_another_model(self, harness, monkeypatch, limit: int):
+        """Index the source, then make its next sync a full rebuild whose estimate is clearly over ``limit``."""
+        from docsgpt.core.settings import settings
+
+        harness.sync()
+        assert 0 < int(harness.row()["tokens"]) < limit
+        # Built with another embedding model: the next sync rebuilds the whole index.
+        SourcesRepository(harness.pg).update(harness.source_id, "dave", {"model": "an-older-model"})
+        _sized(harness, 40_000)
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", limit)
+        harness.reset()
+
+    def test_a_rebuild_of_a_source_that_measured_within_the_cap_is_not_refused_on_the_estimate(
+        self, harness, monkeypatch,
+    ):
+        # Estimated at 50,000 tokens against a cap of 20,000, but the index
+        # this source already has was counted, and it fits.
+        self._rebuild_with_another_model(harness, monkeypatch, limit=20_000)
+
+        result = harness.sync()
+
+        assert result["status"] == "complete" and "incremental" not in result
+        assert harness.loader.full_downloads == 1
+
+    def test_a_rebuild_of_a_source_that_measured_over_the_cap_is_refused_on_the_estimate(
+        self, harness, monkeypatch,
+    ):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        self._rebuild_with_another_model(harness, monkeypatch, limit=20_000)
+        SourcesRepository(harness.pg).update(harness.source_id, "dave", {"tokens": "25000"})
+
+        with pytest.raises(IngestTooLarge) as caught:
+            harness.sync()
+
+        assert caught.value.reason == "too_big_estimated"
+        assert harness.loader.full_downloads == 0
+
+    @pytest.mark.parametrize("tokens", [None, "", "0", "not a number"])
+    def test_a_source_never_measured_is_decided_by_the_estimate(self, harness, monkeypatch, tokens):
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        self._rebuild_with_another_model(harness, monkeypatch, limit=20_000)
+        SourcesRepository(harness.pg).update(harness.source_id, "dave", {"tokens": tokens})
+
+        with pytest.raises(IngestTooLarge):
+            harness.sync()
+
+        assert harness.loader.full_downloads == 0
+
     def test_a_listing_that_read_nothing_keeps_the_stored_estimate(self, harness):
         _sized(harness, 400)
         harness.sync()

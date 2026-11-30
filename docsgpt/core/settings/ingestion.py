@@ -309,10 +309,13 @@ class IngestionSettings(SettingsGroup):
         default=20,
         ge=0,
         description=(
-            "Seconds a request that creates a connector source may spend listing the selection to estimate its "
-            "size before the ingest is queued. A listing that takes longer, or fails, is not held against the "
-            "request: the ingest is queued and the worker makes the same check after its own listing, before "
-            "it downloads. 0 skips the check in the request."
+            "Seconds a request that creates a connector source aims to spend listing the selection to estimate "
+            "its size before the ingest is queued. It is not a hard limit: the time is checked between the "
+            "listing's requests, and a request already sent to the provider is given up to the same time "
+            "again (30 seconds for Confluence), so the request can take about twice this. A listing that runs "
+            "out of time or fails is not held against the request, and neither is one that finds four other "
+            "listings already running in the API process: the ingest is queued, and the worker makes the same "
+            "check after its own listing, before it downloads. 0 skips the check in the request."
         ),
     )
     INGEST_MAX_CONCURRENT_PER_USER: int = Field(

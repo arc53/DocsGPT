@@ -30,6 +30,8 @@ _ITEM_FIELDS = (
     'id,name,mimeType,size,modifiedTime,driveId,webViewLink,inheritedPermissionsDisabled,'
     'shortcutDetails(targetId,targetMimeType)'
 )
+# What Google's client waits on a connection unless told otherwise.
+_HTTP_TIMEOUT_SECONDS = 60
 # Retries after the first attempt. Google's client retries 5xx, 429, rate-limit
 # 403s and dropped connections with exponential backoff and jitter (1s, 2s, 4s...).
 _NUM_RETRIES = 5
@@ -85,6 +87,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
         self.credentials = self.auth.create_credentials_from_token_info(token_info)
         # The client that reads a picked folder's contents, chosen on first use.
         self._folder_reader = None
+        # Seconds a request of the clients may wait; None is the library's own (see ``set_listing_deadline``).
+        self._client_timeout: Optional[float] = None
 
         try:
             self.service = self.auth.build_drive_service(self.credentials)
@@ -460,7 +464,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
     def _ensure_service(self):
         if not self.service:
             try:
-                self.service = self.auth.build_drive_service(self.credentials)
+                self.service = self.auth.build_drive_service(self.credentials, **self._client_options())
             except Exception as e:
                 raise ValueError(f"Cannot access Google Drive: {e}")
 
@@ -479,7 +483,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
             if self.auth.reads_whole_drive(self._token_info):
                 self._folder_reader = self.service
             else:
-                reader = self.auth.build_service_account_service()
+                reader = self.auth.build_service_account_service(**self._client_options())
                 if reader is None:
                     raise ValueError(
                         "Reading a Google Drive folder needs GOOGLE_SERVICE_ACCOUNT_KEY "
@@ -505,9 +509,34 @@ class GoogleDriveLoader(BaseConnectorLoader):
         """Retries of one request of a selection walk.
 
         The client's own backoff over ``_NUM_RETRIES`` can take a minute, so a
-        walk with a deadline (a request sizing a selection) retries once.
+        walk with a deadline (a request sizing a selection) does not retry:
+        what it could not read, the worker's own listing reads.
         """
-        return 1 if self.listing_deadline is not None else _NUM_RETRIES
+        return 0 if self.listing_deadline is not None else _NUM_RETRIES
+
+    def set_listing_deadline(self, deadline: Optional[float]) -> None:
+        """Give listings a deadline, and rebuild the Drive clients so no request of one outlasts it.
+
+        Google's client waits 60 seconds on a connection by default, and the
+        deadline is only checked between requests. The clients built here
+        give up after the time the deadline leaves when it is set.
+
+        Args:
+            deadline: A ``time.monotonic()`` value, or ``None`` for no deadline.
+        """
+        super().set_listing_deadline(deadline)
+        self._client_timeout = None if deadline is None else self._listing_timeout(_HTTP_TIMEOUT_SECONDS)
+        self._folder_reader = None
+        self._listing_key = None
+        try:
+            self.service = self.auth.build_drive_service(self.credentials, **self._client_options())
+        except Exception as e:
+            logging.warning(f"Could not build Google Drive service: {e}")
+            self.service = None
+
+    def _client_options(self) -> Dict[str, Any]:
+        """The arguments a Drive client is built with: its request timeout, under a deadline."""
+        return {} if self._client_timeout is None else {"timeout": self._client_timeout}
 
     def _list_children(self, folder: Dict[str, Any], service=None) -> Iterator[Dict[str, Any]]:
         """Yield every untrashed child of ``folder``, page by page.

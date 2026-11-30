@@ -23,39 +23,54 @@ TOO_MANY_TOKENS = "too_many_tokens"
 TOO_BIG_ESTIMATED = "too_big_estimated"
 
 # Bytes of a listed file per token of text it parses to, by kind of file. The
-# estimate gates, it does not bill: it errs high for plain text and low for
-# scans, and ``INGEST_PREFLIGHT_MARGIN`` leaves the cases near the cap to the
-# exact count made while parsing.
+# estimate gates, it does not bill, and a refusal on it stops a source that
+# may well have fitted: so only plain text, where bytes are the text, errs
+# high. Every format that wraps its text in pictures and markup errs low, and
+# ``INGEST_PREFLIGHT_MARGIN`` and the exact count made while parsing decide
+# what the estimate lets through.
 BYTES_PER_TOKEN: Dict[str, int] = {
-    # Plain text, Markdown, code, HTML, CSV, JSON: about four bytes a token.
+    # Plain text, Markdown, code, CSV, JSON: about four bytes a token.
     "text": 4,
-    # Spreadsheets: zipped XML of mostly cell values.
+    # HTML: about half markup.
+    "html": 8,
+    # Spreadsheets: zipped XML of mostly cell values (measured at 1 to 3; errs low).
     "sheet": 8,
-    # Word-like documents (DOCX, DOC, ODT, RTF, EPUB): markup and embedded media around the text.
-    "word": 10,
-    # Decks: mostly pictures.
-    "slides": 40,
+    # Word-like documents (DOCX, DOC, ODT, RTF, EPUB): embedded pictures and
+    # themes outweigh the text. 384 real DOCX files measured 30 bytes a token
+    # on average and 76 at the median.
+    "word": 50,
+    # Decks are almost all pictures: real PPTX files measured 175 to 689, 273 at the median.
+    "slides": 250,
     # PDFs and images: calibrated on scans, the bulk of the big sources seen
     # (4,048 PDFs, 7.6 GB, parsed to 21.7M tokens). A PDF with a text layer
     # holds more text per byte, so it is underestimated and left to the exact count.
     "pdf": 350,
     # Anything else a connector lists.
-    "other": 10,
+    "other": 50,
 }
 #: Most text one page is taken to hold; an image is one page.
 PDF_TOKENS_PER_PAGE = 800
 #: Most pages one PDF is taken to have, whatever its size.
 PDF_MAX_PAGES_GUESS = 2_000
+#: Most tokens one file of a kind counts for, whatever its size: past a point
+#: a bigger file means bigger pictures, not more text. A PDF by its page
+#: guess, a Word-like document as half of one, a deck as 500 slides of 300 tokens.
+MAX_FILE_TOKENS: Dict[str, int] = {
+    "pdf": PDF_MAX_PAGES_GUESS * PDF_TOKENS_PER_PAGE,
+    "word": PDF_MAX_PAGES_GUESS * PDF_TOKENS_PER_PAGE // 2,
+    "slides": 150_000,
+}
 #: Tokens counted for a file whose size the listing does not give (a native Google Doc, a Confluence page).
 UNKNOWN_SIZE_TOKENS = 1_500
 
 _TEXT_EXTENSIONS = frozenset({
-    ".txt", ".md", ".mdx", ".rst", ".csv", ".tsv", ".json", ".html", ".htm", ".xhtml", ".xml", ".yaml", ".yml",
+    ".txt", ".md", ".mdx", ".rst", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml",
     ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".cs", ".rb", ".php", ".sh",
     ".sql", ".css", ".toml", ".ini", ".log", ".tex", ".adoc",
 })
 _KIND_BY_EXTENSION: Dict[str, str] = {
     **{extension: "text" for extension in _TEXT_EXTENSIONS},
+    ".html": "html", ".htm": "html", ".xhtml": "html",
     ".pdf": "pdf",
     ".docx": "word", ".doc": "word", ".docm": "word", ".odt": "word", ".rtf": "word", ".epub": "word",
     ".xlsx": "sheet", ".xls": "sheet", ".xlsm": "sheet", ".ods": "sheet",
@@ -66,7 +81,8 @@ _KIND_BY_MIME: Dict[str, str] = {
     "application/pdf": "pdf",
     "application/json": "text",
     "application/xml": "text",
-    "application/xhtml+xml": "text",
+    "application/xhtml+xml": "html",
+    "text/html": "html",
     "application/rtf": "word",
     "application/epub+zip": "word",
     "application/msword": "word",
@@ -200,8 +216,8 @@ def estimate_file_tokens(size: Optional[int], mime_type: Optional[str] = None, p
 
     Returns:
         ``UNKNOWN_SIZE_TOKENS`` without a size. Else the size over its kind's
-        ``BYTES_PER_TOKEN``: a PDF at most ``PDF_MAX_PAGES_GUESS`` pages'
-        worth, an image at most one page's.
+        ``BYTES_PER_TOKEN``, at most the kind's ``MAX_FILE_TOKENS`` (a PDF
+        ``PDF_MAX_PAGES_GUESS`` pages' worth); an image at most one page's.
     """
     if size is None or size < 0:
         return UNKNOWN_SIZE_TOKENS
@@ -209,9 +225,7 @@ def estimate_file_tokens(size: Optional[int], mime_type: Optional[str] = None, p
     if kind == "image":
         return min(size // BYTES_PER_TOKEN["pdf"], PDF_TOKENS_PER_PAGE)
     tokens = size // BYTES_PER_TOKEN[kind]
-    if kind == "pdf":
-        return min(tokens, PDF_MAX_PAGES_GUESS * PDF_TOKENS_PER_PAGE)
-    return tokens
+    return min(tokens, MAX_FILE_TOKENS[kind]) if kind in MAX_FILE_TOKENS else tokens
 
 
 def estimate_listing(entries: Iterable["FileEntry"]) -> ListingEstimate:
@@ -255,9 +269,9 @@ def compact_count(count: int) -> str:
 
 
 def _compact_bytes(count: int) -> str:
-    """A byte count worded shortly, in decimal units: ``7.6 GB``, ``512 MB``."""
+    """A byte count worded shortly, in decimal units as the UI words it: ``7.6 GB``, ``200 kB``."""
     value = float(max(0, int(count)))
-    for suffix in ("bytes", "KB", "MB", "GB"):
+    for suffix in ("bytes", "kB", "MB", "GB"):
         if value < 1000:
             break
         value /= 1000

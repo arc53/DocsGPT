@@ -1682,7 +1682,7 @@ class TestListingDeadline:
         assert len(loader.list_selection(TestListSelection.CONFIG).entries) == 2
 
     @pytest.mark.unit
-    def test_a_listing_with_a_deadline_retries_each_request_once_at_most(self, drive_loader):
+    def test_a_listing_with_a_deadline_retries_no_request(self, drive_loader):
         import time
 
         loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
@@ -1690,7 +1690,31 @@ class TestListingDeadline:
         assert set(drive.retries) == {5}
 
         loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
-        loader.listing_deadline = time.monotonic() + 60
+        loader.set_listing_deadline(time.monotonic() + 60)
         loader.list_selection(TestListSelection.CONFIG)
         # The client's own backoff (up to a minute over five retries) would outlast any deadline.
-        assert set(drive.retries) == {1}
+        assert set(drive.retries) == {0}
+
+    @pytest.mark.unit
+    def test_a_deadline_rebuilds_the_clients_so_no_request_outlasts_it(self, scoped_loader):
+        import time
+
+        loader, _, _ = scoped_loader(copy.deepcopy(REPORTS), sa_items=copy.deepcopy(REPORTS))
+        loader.auth.build_drive_service.reset_mock()
+
+        loader.set_listing_deadline(time.monotonic() + 20)
+
+        # Google's client waits 60 seconds on a socket by default.
+        (credentials,), kwargs = loader.auth.build_drive_service.call_args
+        assert credentials is loader.credentials and 19 < kwargs["timeout"] <= 20
+        assert loader.service is loader.auth.build_drive_service.return_value
+        # The service account's client, built on first use, gets the same timeout.
+        loader.list_selection({"folder_ids": ["root"]})
+        assert 19 < loader.auth.build_service_account_service.call_args.kwargs["timeout"] <= 20
+
+    @pytest.mark.unit
+    def test_without_a_deadline_the_clients_keep_the_librarys_timeout(self, scoped_loader):
+        loader, _, _ = scoped_loader(copy.deepcopy(REPORTS), sa_items=copy.deepcopy(REPORTS))
+        loader.list_selection({"folder_ids": ["root"]})
+        loader.auth.build_drive_service.assert_called_once_with(loader.credentials)
+        loader.auth.build_service_account_service.assert_called_once_with()

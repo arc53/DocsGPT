@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
-import { ingestLimitMessage } from './ingestLimits';
+import { decimalBytes, ingestLimitMessage } from './ingestLimits';
 
 /** Echoes the key and its values, so a test sees both. */
 const t = ((key: string, values?: Record<string, unknown>) => {
@@ -24,7 +24,8 @@ describe('ingestLimitMessage', () => {
     expect(message).toContain('"tokens":"84M"');
     expect(message).toContain('"limit":"20M"');
     expect(message).toContain('"files":"4,048"');
-    expect(message).toContain('"size":"7.1 GB"');
+    // Decimal units, as the server's own sentence has them.
+    expect(message?.replace(/\s/gu, ' ')).toContain('"size":"7.6 GB"');
   });
 
   it('reads the cap from a failed event as from a refused request', () => {
@@ -56,5 +57,26 @@ describe('ingestLimitMessage', () => {
     ['text', 'too_big_estimated'],
   ])('leaves %s to the caller', (_, data) => {
     expect(ingestLimitMessage(t, data)).toBeNull();
+  });
+});
+
+describe('decimalBytes', () => {
+  // Intl separates the number from its unit with a space of the locale's choosing.
+  const spaced = (text: string) => text.replace(/\s/gu, ' ');
+
+  it.each([
+    [0, '0 byte'],
+    [999, '999 byte'],
+    [200_000, '200 kB'],
+    [1_500_000, '1.5 MB'],
+    [512_000_000, '512 MB'],
+    [7_600_000_000, '7.6 GB'],
+    [3_000_000_000_000, '3 TB'],
+  ])('words %d bytes in decimal units', (bytes, text) => {
+    expect(spaced(decimalBytes(bytes, 'en'))).toBe(text);
+  });
+
+  it('follows the language', () => {
+    expect(spaced(decimalBytes(7_600_000_000, 'de'))).toBe('7,6 GB');
   });
 });

@@ -145,6 +145,63 @@ class TestRemoteUploadPreflight:
 
         assert response.status_code == 200 and apply.call_count == 1
 
+    def test_the_key_is_not_claimed_while_the_selection_is_listed(self, app, pg_conn, lists, monkeypatch):
+        """A duplicate request arriving during the listing must not be told a task is running."""
+        monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1000)
+        loader = lists(_Loader(count=4, size=4000))
+        seen = []
+        listing = loader.list_selection
+
+        def list_and_look(source_config):
+            seen.append(pg_conn.execute(text("SELECT count(*) FROM task_dedup")).scalar())
+            return listing(source_config)
+
+        loader.list_selection = list_and_look
+        apply = _queued()
+
+        response = _post_remote(app, pg_conn, apply, headers={"Idempotency-Key": "listed-first"})
+
+        assert response.status_code == 413
+        assert seen == [0]
+        assert pg_conn.execute(text("SELECT count(*) FROM task_dedup")).scalar() == 0
+
+    def test_a_repeat_of_an_accepted_request_is_answered_from_its_key_without_listing_again(
+        self, app, pg_conn, lists,
+    ):
+        loader = lists(_Loader(count=4, size=4000))
+        apply = _queued()
+        headers = {"Idempotency-Key": "accepted-once"}
+
+        first = _post_remote(app, pg_conn, apply, headers=headers)
+        # The folder has grown past the cap since: the task already queued is still the answer.
+        loader.size = 10**9
+        again = _post_remote(app, pg_conn, apply, headers=headers)
+
+        assert first.status_code == again.status_code == 200
+        assert again.get_json()["task_id"] == first.get_json()["task_id"]
+        assert apply.call_count == 1 and len(loader.listed) == 1
+
+    def test_a_request_the_route_refuses_anyway_is_not_listed(self, app, pg_conn, lists):
+        from docsgpt.api.user.sources.upload import UploadRemote
+
+        loader = lists(_Loader(count=4, size=4000))
+        apply = _queued()
+        with _upload_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.ingest_connector_task.apply_async", apply,
+        ), app.test_request_context(
+            "/api/remote", method="POST",
+            data={
+                "user": "u", "source": "google_drive", "name": "Dump",
+                "data": json.dumps({"connection_id": "00000000-0000-0000-0000-000000000000", "folder_ids": ["x"]}),
+            },
+            content_type="multipart/form-data",
+        ):
+            request.decoded_token = {"sub": "u"}
+            response = UploadRemote().post()
+
+        assert response.status_code == 401
+        assert loader.listed == [] and apply.call_count == 0
+
     def test_a_refusal_leaves_the_idempotency_key_free_for_a_smaller_pick(self, app, pg_conn, lists, monkeypatch):
         monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1000)
         loader = lists(_Loader(count=4, size=4000))
@@ -220,6 +277,29 @@ class TestConnectionSetupPreflight:
 
         assert response.status_code == 200
         assert apply.call_args.kwargs["kwargs"]["connection_id"] == cid
+
+    def test_a_repeat_of_an_accepted_setup_is_answered_from_its_key_without_listing_again(
+        self, app, pg_conn, lists, monkeypatch,
+    ):
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        loader = lists(_Loader(count=4, size=4000))
+        apply = _queued()
+        headers = {"Idempotency-Key": "setup-accepted-once"}
+
+        cid, first = _setup(app, pg_conn, apply, headers=headers)
+        loader.size = 10**9
+        with _connections_db(pg_conn), patch("docsgpt.api.user.tasks.ingest_connector_task.apply_async", apply), \
+                app.test_request_context(
+                    f"/api/connections/{cid}/setup", method="POST", headers=headers,
+                    json={"sync": {"items": {"folder_ids": ["f1"]}, "frequency": "weekly", "name": "Handbook"}},
+                ):
+            request.decoded_token = {"sub": "alice"}
+            again = ConnectionSetup().post(cid)
+
+        assert first.status_code == again.status_code == 200
+        assert again.get_json()["sources"][0]["task_id"] == first.get_json()["sources"][0]["task_id"]
+        assert apply.call_count == 1 and len(loader.listed) == 1
 
     def test_a_refusal_claims_no_idempotency_key(self, app, pg_conn, lists, monkeypatch):
         monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 1000)
