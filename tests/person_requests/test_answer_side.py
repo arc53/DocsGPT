@@ -408,6 +408,27 @@ class TestExpire:
         assert world["notes"][0]["request_id"] == request["id"]
         assert chat["id"] not in world["notes"][0]["url"]
 
+    def test_one_notice_that_cannot_be_read_leaves_the_rest_of_the_batch_told(self, pg_conn, team, world):
+        past = datetime.now(timezone.utc) - timedelta(days=2)
+        broken = _ask(team, _run(pg_conn, team), now=past)
+        fine = _ask(team, _run(pg_conn, team), now=past)
+        _fresh(world, None)
+        read = service.event_payload
+
+        def _payload(conn, request):
+            if str(request["id"]) == broken["id"]:
+                raise RuntimeError("names unreadable")
+            return read(conn, request)
+
+        with patch.object(service, "event_payload", _payload):
+            expired = service.expire_overdue_requests()
+
+        assert sorted(r["id"] for r in expired) == sorted([broken["id"], fine["id"]])
+        told = {e["payload"]["request_id"] for e in world["events"] if e["kind"] == "request.expired"}
+        assert told == {fine["id"]}
+        assert {r["metadata"]["request_id"] for r in _audit(pg_conn, "request.expired")} == {broken["id"], fine["id"]}
+        assert sorted(e["request_id"] for e in world["enqueued"]) == sorted([broken["id"], fine["id"]])
+
     def test_a_bounded_batch(self, pg_conn, team, world):
         past = datetime.now(timezone.utc) - timedelta(days=2)
         for _ in range(3):

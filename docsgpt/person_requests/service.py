@@ -415,7 +415,9 @@ def answer_request(
         settled = claim.request
         payload = event_payload(conn, settled)
         _audit(conn, REQUEST_ANSWERED, settled, actor=user_id, source=payload["source"])
-        detail = serialize_request(conn, settled, user_id, now=moment)
+        detail = serialize_request(
+            conn, settled, user_id, now=moment, workspace=payload["workspace"], source=payload["source"]
+        )
     _resume(settled)
     announce_answered(settled, payload)
     return Outcome(None, detail)
@@ -456,7 +458,9 @@ def cancel_request(request_id: str, user_id: str, *, now: Optional[datetime] = N
             return Outcome(_closed_error(row, moment) or NOT_STARTER, serialize_request(conn, row, user_id, now=moment))
         payload = event_payload(conn, settled)
         _audit(conn, REQUEST_CANCELLED, settled, actor=user_id, source=payload["source"])
-        detail = serialize_request(conn, settled, user_id, now=moment)
+        detail = serialize_request(
+            conn, settled, user_id, now=moment, workspace=payload["workspace"], source=payload["source"]
+        )
     _resume(settled)
     announce_cancelled(settled, payload)
     return Outcome(None, detail)
@@ -534,24 +538,26 @@ def expire_overdue_requests(*, now: Optional[datetime] = None, limit: int = EXPI
     Returns:
         The rows it expired.
     """
+    payloads: dict[str, dict] = {}
     with db_session() as conn:
         expired = PersonRequestsRepository(conn).expire_overdue(now=now, limit=limit)
         for request in expired:
-            _audit(conn, REQUEST_EXPIRED, request, actor=SYSTEM_ACTOR_EXPIRY)
+            # Read in the expiring transaction, as the other settles read theirs; a row whose names can't be
+            # read is expired and audited all the same, only not announced.
+            try:
+                with conn.begin_nested():
+                    payloads[str(request["id"])] = event_payload(conn, request)
+            except Exception:
+                logger.exception("reading the notice of expired request %s failed", request.get("id"))
+            payload = payloads.get(str(request["id"]))
+            source = payload["source"] if payload is not None else None
+            _audit(conn, REQUEST_EXPIRED, request, actor=SYSTEM_ACTOR_EXPIRY, source=source)
     for request in expired:
         _resume(request)
-    if expired:
-        payloads: dict[str, Optional[dict]] = {}
-        try:
-            with db_readonly() as conn:
-                for request in expired:
-                    payloads[str(request["id"])] = event_payload(conn, request)
-        except Exception:
-            logger.exception("reading the notices of %d expired requests failed", len(expired))
-        for request in expired:
-            payload = payloads.get(str(request["id"]))
-            if payload is not None:
-                announce_expired(request, payload)
+    for request in expired:
+        payload = payloads.get(str(request["id"]))
+        if payload is not None:
+            announce_expired(request, payload)
     return expired
 
 

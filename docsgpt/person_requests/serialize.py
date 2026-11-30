@@ -21,7 +21,13 @@ from docsgpt.person_requests.state import answer_ref, deadline_passed
 
 
 def serialize_request(
-    conn: Connection, request: dict, viewer_id: Optional[str], *, now: Optional[datetime] = None
+    conn: Connection,
+    request: dict,
+    viewer_id: Optional[str],
+    *,
+    now: Optional[datetime] = None,
+    workspace: Optional[dict] = None,
+    source: Optional[dict] = None,
 ) -> dict:
     """The API detail of a request, for ``viewer_id`` (who must be allowed to see it: ``asked.may_view``).
 
@@ -30,6 +36,8 @@ def serialize_request(
         request: The ``person_requests`` row.
         viewer_id: Who reads it.
         now: The time its deadline is checked against (an answer's or a cancel's own); now otherwise.
+        workspace: Its ``workspace_ref``, when the caller has it (an event payload's); read here otherwise.
+        source: Its ``source_ref``, likewise.
 
     Returns:
         dict: The detail JSON (see ``CONTRACT.md``).
@@ -54,8 +62,8 @@ def serialize_request(
         ],
         "fields": list(request.get("fields") or []),
         "details": dict(request.get("details") or {}),
-        "workspace": workspace_ref(conn, request),
-        "source": source_ref(conn, request),
+        "workspace": workspace if workspace is not None else workspace_ref(conn, request),
+        "source": source if source is not None else source_ref(conn, request),
         "asked": [person_ref(u, labels) for u in asked_ids],
         # The rule as applied, for "Waiting for an Admin of {team}"; who it named is ``asked``.
         "ask": {"mode": ask.get("mode"), "role": ask.get("role")},

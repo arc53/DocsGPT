@@ -809,7 +809,9 @@ class ConnectionTellAdmins(Resource):
                 if service.broken_since(row) is None:
                     return _refusal(409, "connection_working", "This connection works; nobody needs telling")
                 told, told_at = service.tell_admins(conn, row, user_id)
-                counts = ConnectorSessionsRepository(conn).resource_counts([connection_id]).get(connection_id) or {}
+                if told:
+                    sessions = ConnectorSessionsRepository(conn)
+                    counts = sessions.resource_counts([connection_id]).get(connection_id) or {}
         except Exception as err:
             current_app.logger.error(f"Error telling a team's admins: {err}", exc_info=True)
             return _error("Failed to tell the admins", 500)
