@@ -208,22 +208,15 @@ def publish_request_event(
     return people
 
 
-def announce_created(request: dict, payload: Optional[dict] = None) -> None:
+def announce_created(request: dict, payload: dict) -> None:
     """Tell everyone about a new request: the event to each recipient, a notification to each person asked.
 
     Call it after the request is committed. Never raises.
 
     Args:
         request: The new row.
-        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+        payload: Its :func:`event_payload`, read in the transaction that made it.
     """
-    try:
-        if payload is None:
-            with db_readonly() as conn:
-                payload = event_payload(conn, request)
-    except Exception:
-        logger.exception("reading the notice for request %s failed", request.get("id"))
-        return
     told = set(publish_request_event(REQUEST_CREATED, request, payload))
     body = " · ".join(p for p in (payload["workspace"]["name"], payload["source"]["name"]) if p)
     for person in request.get("asked_user_ids") or []:
@@ -241,18 +234,6 @@ def announce_created(request: dict, payload: Optional[dict] = None) -> None:
             url=f"/c/{conversation_id}" if conversation_id else request_url(request),
             request_id=str(request["id"]),
         )
-
-
-def _payload(request: dict, payload: Optional[dict]) -> Optional[dict]:
-    """``payload``, or :func:`event_payload` read now; None when it cannot be read."""
-    if payload is not None:
-        return payload
-    try:
-        with db_readonly() as conn:
-            return event_payload(conn, request)
-    except Exception:
-        logger.exception("reading the notice for request %s failed", request.get("id"))
-        return None
 
 
 def _tell_starter(request: dict, told: list[str], *, kind: str, body: str) -> None:
@@ -277,48 +258,39 @@ def _tell_starter(request: dict, told: list[str], *, kind: str, body: str) -> No
     )
 
 
-def announce_answered(request: dict, payload: Optional[dict] = None) -> None:
+def announce_answered(request: dict, payload: dict) -> None:
     """Tell everyone a request was answered; the starter of a run without a chat is notified too.
 
     Call it after the answer is committed. Never raises.
 
     Args:
         request: The answered row.
-        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+        payload: Its :func:`event_payload`, read in the transaction that settled it.
     """
-    payload = _payload(request, payload)
-    if payload is None:
-        return
     told = publish_request_event(REQUEST_ANSWERED, request, payload)
     answer = (payload.get("answer") or {}).get("label") or request.get("answer") or ""
     by = (payload.get("answered_by") or {}).get("label") or request.get("answered_by") or ""
     _tell_starter(request, told, kind=NOTIFY_KIND_ANSWERED, body=" · ".join(p for p in (answer, by) if p))
 
 
-def announce_expired(request: dict, payload: Optional[dict] = None) -> None:
+def announce_expired(request: dict, payload: dict) -> None:
     """Tell everyone a request expired; the starter of a run without a chat is notified too.
 
     Call it after the expiry is committed. Never raises.
 
     Args:
         request: The expired row.
-        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+        payload: Its :func:`event_payload`, read in the transaction that settled it.
     """
-    payload = _payload(request, payload)
-    if payload is None:
-        return
     told = publish_request_event(REQUEST_EXPIRED, request, payload)
     _tell_starter(request, told, kind=NOTIFY_KIND_EXPIRED, body=EXPIRED_BODY)
 
 
-def announce_cancelled(request: dict, payload: Optional[dict] = None) -> None:
+def announce_cancelled(request: dict, payload: dict) -> None:
     """Tell everyone a request was cancelled (the event only: the starter cancelled it). Never raises.
 
     Args:
         request: The cancelled row.
-        payload: Its :func:`event_payload`, when the caller has it; read here otherwise.
+        payload: Its :func:`event_payload`, read in the transaction that settled it.
     """
-    payload = _payload(request, payload)
-    if payload is None:
-        return
     publish_request_event(REQUEST_CANCELLED, request, payload)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from docsgpt.agents.workflows.schemas import NO_ANSWER_HANDLE
@@ -24,6 +25,29 @@ LONG_TEXT_MAX_CHARS = 10000
 
 #: Longest comment kept with an answer.
 COMMENT_MAX_CHARS = 4000
+
+
+def deadline_passed(request: dict, moment: datetime) -> bool:
+    """Whether a request's deadline is at or before ``moment``; an unreadable deadline counts as passed.
+
+    Args:
+        request: The ``person_requests`` row (its ``deadline``: a datetime, or ISO text from JSON).
+        moment: The time to compare with (timezone-aware).
+
+    Returns:
+        bool: True when it may no longer be answered or cancelled.
+    """
+    deadline = request.get("deadline")
+    if isinstance(deadline, str):
+        try:
+            deadline = datetime.fromisoformat(deadline)
+        except ValueError:
+            return True
+    if not isinstance(deadline, datetime):
+        return True
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return deadline <= moment
 
 
 def answer_label(request: dict, handle: Optional[str]) -> Optional[str]:

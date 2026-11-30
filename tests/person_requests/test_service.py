@@ -231,7 +231,8 @@ class TestPeopleWhoLeft:
         sent["events"].clear()
         sent["notes"].clear()
 
-        announce({**request, "status": event.split(".")[1], "answered_by": "olga", "answer": "approve"})
+        settled = {**request, "status": event.split(".")[1], "answered_by": "olga", "answer": "approve"}
+        announce(settled, notices.event_payload(pg_conn, settled))
 
         assert {user for user, kind, *_ in sent["events"] if kind == event} == {"olga"}
         assert sent["notes"] == []
@@ -246,7 +247,8 @@ class TestPeopleWhoLeft:
         run_id, agent_id, _ = _team_run(pg_conn, team)
         request = _step(team, run_id, agent_id, None)
         sent["notes"].clear()
-        notices.announce_expired({**request, "status": "expired"})
+        expired = {**request, "status": "expired"}
+        notices.announce_expired(expired, notices.event_payload(pg_conn, expired))
         assert [n["user_id"] for n in sent["notes"]] == ["julia"]
 
     def test_nobody_is_told_when_the_team_cannot_be_read(self, pg_conn, team, sent):
@@ -254,6 +256,8 @@ class TestPeopleWhoLeft:
         request = _step(team, run_id, agent_id, None)
         sent["events"].clear()
         sent["notes"].clear()
+        expired = {**request, "status": "expired"}
+        payload = notices.event_payload(pg_conn, expired)
         with patch.object(notices.TeamsRepository, "ids_at_least", side_effect=RuntimeError("db down")):
-            notices.announce_expired({**request, "status": "expired"})
+            notices.announce_expired(expired, payload)
         assert sent["events"] == [] and sent["notes"] == []

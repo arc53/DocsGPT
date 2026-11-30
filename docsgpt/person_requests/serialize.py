@@ -11,39 +11,30 @@ person who started them).
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Optional
 
 from sqlalchemy import Connection
 
 from docsgpt.person_requests.asked import may_answer
 from docsgpt.person_requests.notices import person_labels, person_ref, source_ref, workspace_ref
-from docsgpt.person_requests.state import answer_ref
+from docsgpt.person_requests.state import answer_ref, deadline_passed
 
 
-def _before_deadline(deadline: Any) -> bool:
-    if isinstance(deadline, str):
-        try:
-            deadline = datetime.fromisoformat(deadline)
-        except ValueError:
-            return False
-    if not isinstance(deadline, datetime):
-        return False
-    if deadline.tzinfo is None:
-        deadline = deadline.replace(tzinfo=timezone.utc)
-    return deadline > datetime.now(timezone.utc)
-
-
-def serialize_request(conn: Connection, request: dict, viewer_id: Optional[str]) -> dict:
+def serialize_request(
+    conn: Connection, request: dict, viewer_id: Optional[str], *, now: Optional[datetime] = None
+) -> dict:
     """The API detail of a request, for ``viewer_id`` (who must be allowed to see it: ``asked.may_view``).
 
     Args:
         conn: Open connection, to read names and the viewer's role.
         request: The ``person_requests`` row.
         viewer_id: Who reads it.
+        now: The time its deadline is checked against (an answer's or a cancel's own); now otherwise.
 
     Returns:
         dict: The detail JSON (see ``CONTRACT.md``).
     """
+    open_now = request.get("status") == "open" and not deadline_passed(request, now or datetime.now(timezone.utc))
     asked_ids = list(request.get("asked_user_ids") or [])
     labels = person_labels(conn, [*asked_ids, request.get("starter_id"), request.get("answered_by")])
     is_starter = bool(viewer_id) and viewer_id == request.get("starter_id")
@@ -81,15 +72,8 @@ def serialize_request(conn: Connection, request: dict, viewer_id: Optional[str])
         "you": {
             "asked": is_asked,
             "is_starter": is_starter,
-            "can_answer": (
-                request.get("status") == "open"
-                and is_asked
-                and _before_deadline(request.get("deadline"))
-                and may_answer(conn, request, viewer_id)
-            ),
-            "can_cancel": (
-                request.get("status") == "open" and is_starter and _before_deadline(request.get("deadline"))
-            ),
+            "can_answer": open_now and is_asked and may_answer(conn, request, viewer_id),
+            "can_cancel": open_now and is_starter,
         },
     }
     if is_starter:

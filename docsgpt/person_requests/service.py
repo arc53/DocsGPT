@@ -37,7 +37,7 @@ from docsgpt.person_requests.notices import (
     source_ref,
 )
 from docsgpt.person_requests.serialize import serialize_request
-from docsgpt.person_requests.state import COMMENT_MAX_CHARS, clean_field_values
+from docsgpt.person_requests.state import COMMENT_MAX_CHARS, clean_field_values, deadline_passed
 from docsgpt.storage.db.repositories.auth_events import SYSTEM_ACTOR_API_KEY
 from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -331,23 +331,12 @@ def _resume(request: dict) -> None:
         logger.exception("enqueuing the resume of request %s failed", request_id)
 
 
-def _deadline_passed(request: dict, moment: datetime) -> bool:
-    deadline = request.get("deadline")
-    if isinstance(deadline, str):
-        deadline = datetime.fromisoformat(deadline)
-    if not isinstance(deadline, datetime):
-        return False
-    if deadline.tzinfo is None:
-        deadline = deadline.replace(tzinfo=timezone.utc)
-    return deadline <= moment
-
-
 def _closed_error(request: dict, moment: datetime) -> Optional[str]:
     """The error a request that cannot be settled now answers with: closed, or past its deadline."""
     status = request.get("status")
     if status in _CLOSED_ERRORS:
         return _CLOSED_ERRORS[status]
-    if _deadline_passed(request, moment):
+    if deadline_passed(request, moment):
         return EXPIRED
     return None
 
@@ -398,7 +387,7 @@ def answer_request(
             return Outcome(NOT_FOUND)
 
         def refuse(error: str, row: dict = request, **extra: Any) -> Outcome:
-            return Outcome(error, serialize_request(conn, row, user_id), **extra)
+            return Outcome(error, serialize_request(conn, row, user_id, now=moment), **extra)
 
         closed = _closed_error(request, moment)
         if closed:
@@ -426,7 +415,7 @@ def answer_request(
         settled = claim.request
         payload = event_payload(conn, settled)
         _audit(conn, REQUEST_ANSWERED, settled, actor=user_id, source=payload["source"])
-        detail = serialize_request(conn, settled, user_id)
+        detail = serialize_request(conn, settled, user_id, now=moment)
     _resume(settled)
     announce_answered(settled, payload)
     return Outcome(None, detail)
@@ -457,17 +446,17 @@ def cancel_request(request_id: str, user_id: str, *, now: Optional[datetime] = N
         if request is None or not may_view(conn, request, user_id):
             return Outcome(NOT_FOUND)
         if request.get("starter_id") != user_id:
-            return Outcome(NOT_STARTER, serialize_request(conn, request, user_id))
+            return Outcome(NOT_STARTER, serialize_request(conn, request, user_id, now=moment))
         closed = _closed_error(request, moment)
         if closed:
-            return Outcome(closed, serialize_request(conn, request, user_id))
+            return Outcome(closed, serialize_request(conn, request, user_id, now=moment))
         settled = repo.cancel(request_id, user_id, now=moment)
         if settled is None:
             row = repo.get(request_id) or request
-            return Outcome(_closed_error(row, moment) or NOT_STARTER, serialize_request(conn, row, user_id))
+            return Outcome(_closed_error(row, moment) or NOT_STARTER, serialize_request(conn, row, user_id, now=moment))
         payload = event_payload(conn, settled)
         _audit(conn, REQUEST_CANCELLED, settled, actor=user_id, source=payload["source"])
-        detail = serialize_request(conn, settled, user_id)
+        detail = serialize_request(conn, settled, user_id, now=moment)
     _resume(settled)
     announce_cancelled(settled, payload)
     return Outcome(None, detail)
