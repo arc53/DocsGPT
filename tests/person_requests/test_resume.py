@@ -525,9 +525,9 @@ class FakeLiveTurn:
 
 
 class TestChat:
-    def _chat(self, conn) -> dict:
+    def _chat(self, conn, owner: str = OWNER) -> dict:
         conversation_id = str(
-            conn.execute(text("INSERT INTO conversations (user_id) VALUES (:u) RETURNING id"), {"u": OWNER}).scalar()
+            conn.execute(text("INSERT INTO conversations (user_id) VALUES (:u) RETURNING id"), {"u": owner}).scalar()
         )
         message_id = str(uuid.uuid4())
         conn.execute(
@@ -1112,7 +1112,7 @@ class TestAWorkflowAgentMoved:
         from tests.workspaces.move_support import team
 
         team_id, principal = team(pg_conn)
-        chat = TestChat()._chat(pg_conn)
+        chat = TestChat()._chat(pg_conn, owner="eddie")
         agent, run_id, request = TestAWorkflowAgentDeleted._waiting(pg_conn, chat, owner="eddie")
         sent: dict = {}
 
