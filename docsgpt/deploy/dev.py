@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -534,7 +535,7 @@ def run(
             restore()
 
 
-def leave(code: int, writers: list[threading.Thread]) -> int:
+def leave(code: int, writers: list[threading.Thread], error: str = "") -> int:
     """The code to exit with; or, while a thread that wrote the session's output is still alive, exit now.
 
     A thread blocked writing to a full or paused stdout holds the lock of its buffer. The interpreter flushes
@@ -550,6 +551,7 @@ def leave(code: int, writers: list[threading.Thread]) -> int:
     Args:
         code: What ``run`` returned.
         writers: The threads ``run`` wrote to the output with.
+        error: Written to stderr before leaving early, as the interpreter would report what ended the session.
 
     Returns:
         ``code``, when no writer is left; otherwise it does not return.
@@ -558,6 +560,9 @@ def leave(code: int, writers: list[threading.Thread]) -> int:
         return code
 
     def flush() -> None:
+        # stderr may share the blocked pipe (``2>&1``), so the error is written here, where giving up is possible.
+        if error:
+            _write(sys.stderr, error)
         for stream in (sys.stdout, sys.stderr):
             try:
                 stream.flush()
@@ -568,3 +573,26 @@ def leave(code: int, writers: list[threading.Thread]) -> int:
     flusher.start()
     flusher.join(SAY_TIMEOUT)
     os._exit(code)
+
+
+def session(children: list[Child]) -> int:
+    """Run the children for ``docsgpt dev`` and leave through :func:`leave`, whether :func:`run` returns or raises.
+
+    A child that cannot start raises out of ``run`` after the others are stopped, and their readers can still be
+    blocked on stdout then, as on any other way out.
+
+    Args:
+        children: What to run, in start order.
+
+    Returns:
+        What ``run`` returned. Raises what it raised, when no reader is left blocked; otherwise the error is
+        reported on stderr and the process exits 1, as an uncaught exception does.
+    """
+    writers: list[threading.Thread] = []
+    try:
+        code = run(children, writers=writers)
+    except Exception:
+        if any(writer.is_alive() for writer in writers):
+            leave(1, writers, error=traceback.format_exc())
+        raise
+    return leave(code, writers)

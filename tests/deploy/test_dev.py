@@ -960,6 +960,44 @@ class TestLeave:
             release.set()
         assert left == [0]
 
+    def test_a_child_that_cannot_start_still_leaves_early_with_the_error_reported(self, monkeypatch, capsys):
+        """``run`` raises after stopping the children it started; their readers can still be blocked on stdout."""
+        left = []
+
+        class Left(Exception):
+            pass
+
+        def fake_exit(code):
+            left.append(code)
+            raise Left
+
+        release = threading.Event()
+
+        def fake_run(children, writers):
+            blocked = threading.Thread(target=release.wait, args=(30,), daemon=True)
+            blocked.start()
+            writers.append(blocked)
+            raise FileNotFoundError("npm")
+
+        monkeypatch.setattr(dev.os, "_exit", fake_exit)
+        monkeypatch.setattr(dev, "run", fake_run)
+        try:
+            with pytest.raises(Left):
+                dev.session([])
+        finally:
+            release.set()
+        assert left == [1]
+        assert "FileNotFoundError: npm" in capsys.readouterr().err
+
+    def test_an_error_with_no_writer_left_is_raised_as_it_was(self, monkeypatch):
+        def fake_run(children, writers):
+            raise FileNotFoundError("npm")
+
+        monkeypatch.setattr(dev.os, "_exit", lambda code: pytest.fail("left early"))
+        monkeypatch.setattr(dev, "run", fake_run)
+        with pytest.raises(FileNotFoundError):
+            dev.session([])
+
     def test_run_reports_every_thread_it_wrote_with(self, tmp_path):
         writers = []
         children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("api", "worker")]
