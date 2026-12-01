@@ -85,7 +85,8 @@ function WaitingDot({ className }: { className?: string }) {
  * chats included.
  *
  * What waits for the person shows here too (decision H6): the button carries
- * a warning dot while another workspace than the open one has something
+ * a warning dot on its mark's corner (the name keeps its width) while
+ * another workspace than the open one has something
  * waiting (the open one's is the Activity row's dot), and each workspace row
  * with something waiting ends in a dot and its count, "2 need you" in its
  * tooltip and for a screen reader. The counts are `waitingSlice`'s (requests
@@ -180,6 +181,14 @@ export default function TeamSwitcher({
       alt={t('teams.switcher.logoAlt')}
     />
   );
+  // The mark with the waiting dot on its corner, on the rail and in the open
+  // sidebar alike, so the dot never takes width from the name.
+  const markedLogo = (
+    <span className="relative flex shrink-0">
+      {logo}
+      {waitingElsewhere && <WaitingDot className="absolute -top-0.5 right-0" />}
+    </span>
+  );
 
   const goToManage = () => {
     navigate('/teams');
@@ -213,12 +222,9 @@ export default function TeamSwitcher({
             aria-label={t('teams.switcher.ariaLabel')}
             aria-describedby={describedBy}
             title={currentName}
-            className={`${focusRing} hover:bg-sidebar-accent relative flex items-center justify-center rounded-full p-1 transition-colors outline-none`}
+            className={`${focusRing} hover:bg-sidebar-accent flex items-center justify-center rounded-full p-1 transition-colors outline-none`}
           >
-            {logo}
-            {waitingElsewhere && (
-              <WaitingDot className="absolute top-0.5 right-0.5" />
-            )}
+            {markedLogo}
             {elsewhere}
           </button>
         ) : (
@@ -230,7 +236,7 @@ export default function TeamSwitcher({
             aria-describedby={describedBy}
             className="w-full"
           >
-            {logo}
+            {markedLogo}
             <span className="min-w-0 flex-1 text-left">
               <span
                 className="text-foreground block truncate text-sm leading-tight font-semibold"
@@ -242,7 +248,6 @@ export default function TeamSwitcher({
                 {currentSubtitle}
               </span>
             </span>
-            {waitingElsewhere && <WaitingDot />}
             {elsewhere}
             {/* sidebar-item rows carry no right padding, so the chevron's
                 margin keeps it clear of the pill's end. */}

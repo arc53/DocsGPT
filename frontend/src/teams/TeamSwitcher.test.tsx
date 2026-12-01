@@ -313,6 +313,18 @@ describe('TeamSwitcher marks', () => {
     expect(described()).toBe('workspace.switcher.waitingElsewhere');
   });
 
+  it('puts the dot on the mark’s corner, open or collapsed, so the name keeps its width', () => {
+    setWorkspaces('personal', [PERSONAL, OPS, SALES]);
+    setCounts({ t1: 2 });
+    for (const collapsed of [false, true]) {
+      render(collapsed);
+      const mark = dot(trigger())!.parentElement!;
+      expect(mark.className).toContain('relative');
+      expect(mark.querySelector('img')).not.toBeNull();
+      expect(dot(trigger())!.className).toContain('absolute');
+    }
+  });
+
   it('not for what waits in the workspace already open (Activity shows it)', () => {
     setWorkspaces('t1', [PERSONAL, OPS, SALES]);
     setCounts({ t1: 2 });
