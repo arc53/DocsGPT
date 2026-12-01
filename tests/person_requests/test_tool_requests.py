@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import json
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,6 +28,8 @@ from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.workspaces.principal import principal_id
 
 OWNER, ADMIN, SETTER = "t-owner", "t-admin", "t-setter"
+_DB_READONLY = "docsgpt.storage.db.session.db_readonly"
+_LIST_EXPOSED = "docsgpt.storage.db.repositories.trigger_links.TriggerLinksRepository.list_exposed"
 
 _ROUTED = (
     "docsgpt.person_requests.tool_pause.db_session",
@@ -201,10 +203,7 @@ class TestTheDetails:
         secret = "whsec_" + "r" * 32
         call = {"call_id": "c1", "arguments": {"token": secret, "title": "Bug"}}
 
-        with patch(
-            "docsgpt.storage.db.repositories.trigger_links.TriggerLinksRepository.list_exposed",
-            side_effect=RuntimeError("db down"),
-        ):
+        with patch(_DB_READONLY, lambda: nullcontext(None)), patch(_LIST_EXPOSED, side_effect=RuntimeError("db down")):
             shown = tool_pause.request_details(call, tool="GitHub", action="create_issue", pause_id="p", owner="alice")
 
         assert secret not in json.dumps(shown)
@@ -212,10 +211,13 @@ class TestTheDetails:
         assert shown["tool"] == "GitHub" and shown["action"] == "create_issue" and shown["call_id"] == "c1"
 
     def test_arguments_read_with_the_lookup_working_are_not_marked_withheld(self):
+        # The control for the case above: the same owner's lookup ran and found nothing shown.
         call = {"call_id": "c1", "arguments": {"title": "Bug"}}
 
-        shown = tool_pause.request_details(call, tool="GitHub", action="create_issue", pause_id="p", owner="")
+        with patch(_DB_READONLY, lambda: nullcontext(None)), patch(_LIST_EXPOSED, return_value=[]) as listed:
+            shown = tool_pause.request_details(call, tool="GitHub", action="create_issue", pause_id="p", owner="alice")
 
+        listed.assert_called_once_with("alice")
         assert shown["arguments"] == {"title": "Bug"} and "arguments_withheld" not in shown
 
 
