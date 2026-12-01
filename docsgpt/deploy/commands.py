@@ -895,7 +895,11 @@ def _migration_script() -> Optional[Any]:
 
 
 def _migration_head() -> Optional[str]:
-    """The newest revision shipped with this package, or None when alembic cannot say."""
+    """The newest revision shipped with this package, or None when alembic cannot say.
+
+    It cannot when the migrations are unreadable, or when they have several heads (two branches that each
+    added a migration of the same number); :func:`_no_single_head` says which.
+    """
     script = _migration_script()
     if script is None:
         return None
@@ -903,6 +907,27 @@ def _migration_head() -> Optional[str]:
         return script.get_current_head()
     except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
         return None
+
+
+def _no_single_head() -> str:
+    """Why :func:`_migration_head` has no answer, and what to do about it, for a doctor finding.
+
+    Startup migrates to that head with the same scripts, so it cannot migrate either.
+
+    Returns:
+        The reason and its remedy, such as "this installation cannot read its migrations; reinstall ...".
+    """
+    script = _migration_script()
+    heads: list[str] = []
+    if script is not None:
+        try:
+            heads = sorted(script.get_heads())
+        except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
+            heads = []
+    if len(heads) > 1:
+        return (f"this checkout's migrations have several migration heads ({', '.join(heads)}); merge or "
+                "renumber them, then run `docsgpt migrate`")
+    return "this installation cannot read its migrations; reinstall DocsGPT, then run `docsgpt migrate`"
 
 
 def _revision_known(revision: str) -> bool:
@@ -1002,8 +1027,7 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
                                          "or grant the role CREATEDB")
     if _migration_head() is None:
         # Startup would create it, then fail to migrate it with the same scripts.
-        return Check("postgres", "fail", f"{missing}, and this installation cannot read its migrations; "
-                                         "reinstall DocsGPT, then run `docsgpt migrate`")
+        return Check("postgres", "fail", f"{missing}, and {_no_single_head()}")
     return Check("postgres", "warn", f"{missing} yet; DocsGPT creates it on first start, or run "
                                      "`docsgpt migrate` now")
 
@@ -1083,12 +1107,12 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
             return not_created
         return Check("postgres", "fail", f"cannot connect to {_endpoint(uri)}: {_scrub(str(exc).strip(), uri)}")
     head = _migration_head()
-    if not current and not head:
-        # Startup migrates with the same scripts, so it cannot either.
-        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and this installation cannot read "
-                                         "its migrations; reinstall DocsGPT, then run `docsgpt migrate`")
-    if not current or (head and current != head):
-        return _schema_not_at_head(version, current or None, head or "the newest revision", env)
+    if not head:
+        # Startup migrates with the same scripts, so it cannot either, whatever revision the database is at.
+        state = f"at {current}" if current else "no schema yet"
+        return Check("postgres", "fail", f"PostgreSQL {version}, {state}, and {_no_single_head()}")
+    if current != head:
+        return _schema_not_at_head(version, current or None, head, env)
     return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")
 
 

@@ -835,6 +835,66 @@ class TestMigrationHead:
         assert head[0].isdigit(), head
 
 
+def _two_heads(tmp_path, monkeypatch):
+    """Point doctor at a migrations directory with two heads, as two branches each adding the same number leave.
+
+    Returns:
+        The two head revisions.
+    """
+    versions = tmp_path / "alembic" / "versions"
+    versions.mkdir(parents=True)
+    (tmp_path / "alembic.ini").write_text("[alembic]\n")
+    for revision, down in (("0001_base", None), ("0002_ours", "0001_base"), ("0002_theirs", "0001_base")):
+        (versions / f"{revision}.py").write_text(
+            f"revision = {revision!r}\ndown_revision = {down!r}\nbranch_labels = None\ndepends_on = None\n"
+        )
+    monkeypatch.setattr(commands, "_alembic_ini", lambda: tmp_path / "alembic.ini")
+    return "0002_ours", "0002_theirs"
+
+
+class TestSeveralMigrationHeads:
+    """A checkout with two migrations of the same number (before one is renumbered) has no single head.
+
+    Startup cannot migrate it either, but the installation is not broken: reinstalling would not help.
+    """
+
+    def test_there_is_no_head(self, tmp_path, monkeypatch):
+        _two_heads(tmp_path, monkeypatch)
+
+        assert commands._migration_head() is None
+
+    def test_a_missing_database_names_the_heads(self, tmp_path, monkeypatch):
+        ours, theirs = _two_heads(tmp_path, monkeypatch)
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres("postgresql://docsgpt@localhost:5432/docsgpt", {})
+
+        assert check.level == "fail"
+        assert ours in check.detail and theirs in check.detail and "several migration heads" in check.detail
+        assert "reinstall" not in check.detail
+
+    def test_an_empty_schema_names_the_heads(self, tmp_path, monkeypatch):
+        ours, theirs = _two_heads(tmp_path, monkeypatch)
+        _postgres_answering(monkeypatch, table=None, revision=None, head=None)
+
+        check = commands._check_postgres("postgresql://localhost/d", {})
+
+        assert check.level == "fail"
+        assert "no schema yet" in check.detail and "several migration heads" in check.detail
+        assert "reinstall" not in check.detail
+
+    def test_a_schema_at_one_of_the_heads_fails_rather_than_counting_as_behind(self, tmp_path, monkeypatch):
+        """Migrating cannot pick a head either, so nothing the backend does on start would bring it up."""
+        ours, theirs = _two_heads(tmp_path, monkeypatch)
+        _postgres_answering(monkeypatch, revision=ours, head=None, known=(ours, theirs))
+
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+
+        assert check.level == "fail", check.detail
+        assert f"at {ours}" in check.detail and "several migration heads" in check.detail
+        assert "behind" not in check.detail
+
+
 class TestRedisSelection:
     def test_redis_url_replaces_every_endpoint(self):
         """Overriding only the broker would still ping a stale backend, and one failure fails all."""
