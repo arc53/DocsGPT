@@ -2711,6 +2711,13 @@ def remote_worker(
                 remote_loader=remote_loader, fetched_at=fetched_at,
             )
             if outcome is not None:
+                if outcome.get("incremental"):
+                    # As for a rebuild below: what this load counted is what
+                    # waits for OCR now, newly refused or read at last.
+                    _save_ocr_skipped(
+                        source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None,
+                        actor_id,
+                    )
                 return outcome
 
         staged = None

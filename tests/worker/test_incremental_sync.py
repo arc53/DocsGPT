@@ -3044,6 +3044,28 @@ class TestRemoteIncrementalSync:
         assert result["files_changed"] == 0
         assert remote.events[-1][1]["no_changes"] is True
 
+    def test_an_incremental_sync_keeps_the_ocr_state_of_the_source_current(self, remote, monkeypatch):
+        """A loader that parses files reads them all on every sync: what it counted is what waits for OCR."""
+        monkeypatch.setattr(sync_health, "send_notice", lambda notice: None)
+        remote.sync()
+        load = remote.loader.load_data
+
+        def _refused(inputs):
+            ocr_usage.note_refused_file("budget")
+            ocr_usage.note_refused_file("budget")
+            return load(inputs)
+
+        remote.loader.load_data = _refused
+        result = remote.sync()
+
+        assert result["incremental"] is True
+        waiting = remote.row()["metadata"]["ocr_skipped"]
+        assert (waiting["reason"], waiting["files"]) == ("budget", 2)
+        # OCR ran for the next sync: nothing waits any more.
+        remote.loader.load_data = load
+        assert remote.sync()["incremental"] is True
+        assert "ocr_skipped" not in remote.row()["metadata"]
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()
