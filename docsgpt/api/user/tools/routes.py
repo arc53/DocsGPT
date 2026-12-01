@@ -41,6 +41,7 @@ from docsgpt.api.user.resource_access import (
 from docsgpt.api.user.received_shares import received_into
 from docsgpt.api.user.resource_usage import attach_used_by, deletable_ids_of
 from docsgpt.api.user.team_sharing import visible_with_access
+from docsgpt.api.user.tools.permission_audit import record_permission_changes
 from docsgpt.connectors.catalog import (
     UrlParametersRequired,
     base_url,
@@ -1849,8 +1850,10 @@ class UpdateTool(Resource):
                         tree_owner, "tool", str(tool_doc["id"]), filing_folder(conn, tree_owner, data["folder_id"]),
                     )
                 if update_data:
-                    UserToolsRepository(conn).update(
-                        str(tool_doc["id"]), ra.owner_id, _api_to_update_fields(update_data),
+                    fields_out = _api_to_update_fields(update_data)
+                    UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, fields_out)
+                    record_permission_changes(
+                        conn, actor=user, before={**tool_doc, "actions": _stored_actions(tool_doc)}, after=fields_out,
                     )
         except AccessDenied as err:
             return denied_response(err)
@@ -1973,6 +1976,8 @@ class UpdateToolConfig(Resource):
                 final_config = _prepare_tool_config(tool_doc, config, config_requirements)
 
                 repo.update(str(tool_doc["id"]), ra.owner_id, {"config": final_config})
+                # An API tool's actions, and any tool's own approval switch, live in its config.
+                record_permission_changes(conn, actor=user, before=tool_doc, after={"config": final_config})
         except AccessDenied as err:
             return denied_response(err)
         except (CredentialsRequired, StoredCredentialsUnreadable) as err:
@@ -2044,6 +2049,10 @@ class UpdateToolActions(Resource):
                 except ValueError as err:
                     return make_response(jsonify({"success": False, "message": str(err)}), 400)
                 UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, {"actions": actions})
+                record_permission_changes(
+                    conn, actor=user, before={**tool_doc, "actions": _stored_actions(tool_doc)},
+                    after={"actions": actions},
+                )
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:

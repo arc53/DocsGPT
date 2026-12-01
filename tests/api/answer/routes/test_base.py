@@ -469,69 +469,62 @@ class TestCompleteStreamMethod:
             )
         )
 
-    def test_paused_skips_notification_for_client_execution(
+    def test_paused_turn_notifies_through_notify_paused_turn(
         self, mock_mongo_db, flask_app
     ):
-        """A pure ``requires_client_execution`` pause must NOT publish a
-        ``tool.approval.required`` event — the client resolves it, so the
-        notification would be non-actionable noise."""
+        """A saved pause hands its calls to ``notify_paused_turn``, which
+        tells the person (approval event, toast or push, unread mark); a
+        client tool pause is filtered there."""
         from docsgpt.api.answer.routes import base as base_mod
 
+        calls = [
+            {
+                "call_id": "a1",
+                "name": "delete_thing",
+                "tool_name": "api_tool",
+                "action_name": "delete_thing",
+                "pause_type": "awaiting_approval",
+            },
+            {
+                "call_id": "q1",
+                "name": "ask_user",
+                "tool_name": "ask_user",
+                "action_name": "ask_user",
+                "pause_type": "awaiting_answer",
+            },
+        ]
         with flask_app.app_context(), patch.object(
+            base_mod, "notify_paused_turn"
+        ) as notified, patch.object(
             base_mod, "publish_user_event"
         ) as published, patch.object(
             base_mod, "ContinuationService", MagicMock
         ):
-            self._run_paused(
-                base_mod.BaseAnswerResource(),
-                [
-                    {
-                        "call_id": "c1",
-                        "name": "create_file",
-                        "tool_name": "create_file",
-                        "action_name": "create_file",
-                        "pause_type": "requires_client_execution",
-                    }
-                ],
-            )
+            self._run_paused(base_mod.BaseAnswerResource(), calls)
+        notified.assert_called_once()
+        kwargs = notified.call_args.kwargs
+        assert kwargs["user_id"] == "user123"
+        assert kwargs["conversation_id"] == "conv-1"
+        assert kwargs["pending_tool_calls"] == calls
+        assert kwargs["outside_caller"] is False
+        # The approval event goes out from notify_paused_turn, not from here.
         published.assert_not_called()
 
-    def test_paused_publishes_notification_only_for_awaiting_approval(
+    def test_paused_turn_is_not_notified_when_the_state_was_not_saved(
         self, mock_mongo_db, flask_app
     ):
-        """A pause with an ``awaiting_approval`` call publishes once, and the
-        payload surfaces only the approval call (not the client-side one)."""
         from docsgpt.api.answer.routes import base as base_mod
 
+        failing = MagicMock()
+        failing.return_value.save_state.side_effect = RuntimeError("PG outage")
         with flask_app.app_context(), patch.object(
-            base_mod, "publish_user_event"
-        ) as published, patch.object(
-            base_mod, "ContinuationService", MagicMock
-        ):
+            base_mod, "notify_paused_turn"
+        ) as notified, patch.object(base_mod, "ContinuationService", failing):
             self._run_paused(
                 base_mod.BaseAnswerResource(),
-                [
-                    {
-                        "call_id": "a1",
-                        "name": "delete_thing",
-                        "tool_name": "api_tool",
-                        "action_name": "delete_thing",
-                        "pause_type": "awaiting_approval",
-                    },
-                    {
-                        "call_id": "c1",
-                        "name": "create_file",
-                        "tool_name": "create_file",
-                        "action_name": "create_file",
-                        "pause_type": "requires_client_execution",
-                    },
-                ],
+                [{"call_id": "a1", "name": "x", "tool_name": "t", "pause_type": "awaiting_approval"}],
             )
-        published.assert_called_once()
-        args, _ = published.call_args
-        assert args[1] == "tool.approval.required"
-        summaries = args[2]["pending_tool_calls"]
-        assert [s["call_id"] for s in summaries] == ["a1"]
+        notified.assert_not_called()
 
 
 @pytest.mark.unit

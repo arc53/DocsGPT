@@ -17,8 +17,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-def _run(agent_config, monkeypatch, events=None, run_usage=None):
-    """Drive ``run_agent_headless`` and capture the agent-factory kwargs."""
+def _run(agent_config, monkeypatch, events=None, run_usage=None, setup=None):
+    """Drive ``run_agent_headless`` and capture the agent-factory kwargs; ``setup`` gets the agent to shape."""
     from docsgpt.agents import headless_runner as hr
 
     agent = MagicMock(name="agent")
@@ -26,6 +26,8 @@ def _run(agent_config, monkeypatch, events=None, run_usage=None):
     agent.llm.token_usage = {"prompt_tokens": 1, "generated_tokens": 1}
     if run_usage is not None:
         agent.token_usage = run_usage
+    if setup is not None:
+        setup(agent)
 
     captured = {}
 
@@ -178,6 +180,74 @@ class TestHeadlessWorkflowBinding:
 
         assert outcome["steps_completed"] == 0
         assert outcome["error_type"] == "stream_error"
+
+
+WORKFLOW = {"user_id": "u1", "id": "agent-1", "agent_type": "workflow", "workflow_id": "wf-1", "default_model_id": "m"}
+
+
+def _moved_before_asking(error_event: dict):
+    """The events of a workflow whose Ask a Person step found its agent moved, and the reason its agent keeps."""
+    from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING, REQUEST_CANCELLED
+
+    ended = {"failed_reason": REQUEST_CANCELLED, "error": AGENT_MOVED_BEFORE_ASKING}
+
+    def _wrap(agent):
+        def _events():
+            yield {"type": "workflow_step", "node_id": "n1", "status": "completed"}
+            # The agent sets its reason before the engine reports the step's error.
+            agent._ended_reason = ended
+            yield error_event
+
+        agent.gen.return_value = _events()
+
+    return _wrap
+
+
+@pytest.mark.unit
+class TestHeadlessWorkflowEndedReason:
+    def test_a_step_that_found_its_agent_moved_ends_as_a_cancel(self, monkeypatch):
+        from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING
+
+        _, outcome = _run(
+            WORKFLOW, monkeypatch,
+            setup=_moved_before_asking({"type": "error", "error": f"Approve refund: {AGENT_MOVED_BEFORE_ASKING}"}),
+        )
+
+        assert outcome["error_type"] == "request_cancelled"
+        assert outcome["error"] == AGENT_MOVED_BEFORE_ASKING
+
+    def test_a_guardrail_block_stays_the_block(self, monkeypatch):
+        _, outcome = _run(
+            WORKFLOW, monkeypatch,
+            setup=_moved_before_asking({"type": "error", "error": "Blocked.", "guardrail": True}),
+        )
+
+        assert outcome["error_type"] == "stream_error"
+        assert outcome["error"] == "Blocked."
+
+    def test_a_limit_stop_stays_the_limit_stop(self, monkeypatch):
+        from docsgpt.agents import headless_runner as hr
+
+        class _Stop(Exception):
+            error_type = "budget_exceeded"
+
+        monkeypatch.setattr(hr, "limits_stop", lambda: _Stop("Out of budget."))
+        _, outcome = _run(
+            WORKFLOW, monkeypatch, setup=_moved_before_asking({"type": "error", "error": "Approve refund: moved"}),
+        )
+
+        assert outcome["error_type"] == "budget_exceeded"
+        assert outcome["error"] == "Out of budget."
+
+    def test_an_agent_without_a_reason_still_reports_a_stream_error(self, monkeypatch):
+        def _no_reason(agent):
+            agent._ended_reason = None
+            agent.gen.return_value = iter([{"type": "error", "error": "Node http_1: connection refused"}])
+
+        _, outcome = _run(WORKFLOW, monkeypatch, setup=_no_reason)
+
+        assert outcome["error_type"] == "stream_error"
+        assert outcome["error"] == "Node http_1: connection refused"
 
 
 @pytest.mark.unit

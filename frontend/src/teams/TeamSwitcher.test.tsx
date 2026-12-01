@@ -29,8 +29,17 @@ const SALES: MockRow = {
   member_count: 8,
 };
 
+type Counts = {
+  workspaces: Record<
+    string,
+    { requests: number; turns: number; total: number }
+  >;
+  total: number;
+} | null;
+
 const initialState = {
   preference: { token: 'tok' },
+  waiting: { counts: null as Counts },
   workspace: {
     current: 'personal',
     workspaces: [PERSONAL] as MockRow[],
@@ -110,6 +119,23 @@ const setWorkspaces = (current: string, rows: MockRow[]) => {
   };
 };
 
+const setCounts = (totals: Record<string, number> | null) => {
+  mock.state = {
+    ...mock.state,
+    waiting: {
+      counts: totals && {
+        workspaces: Object.fromEntries(
+          Object.entries(totals).map(([id, total]) => [
+            id,
+            { requests: total, turns: 0, total },
+          ]),
+        ),
+        total: Object.values(totals).reduce((a, b) => a + b, 0),
+      },
+    },
+  };
+};
+
 const render = (collapsed = false) => {
   act(() => {
     root.render(<TeamSwitcher collapsed={collapsed} />);
@@ -123,6 +149,7 @@ const item = (text: string) =>
   items().find((el) => el.textContent?.includes(text))!;
 
 beforeEach(() => {
+  setCounts(null);
   navigate.mockReset();
   dispatch.mockReset();
   location.pathname = '/agents/manage';
@@ -260,5 +287,74 @@ describe('TeamSwitcher switching', () => {
     act(() => item('Operations').click());
     expect(navigate).not.toHaveBeenCalled();
     expect(dispatch).toHaveBeenCalled();
+  });
+});
+
+describe('TeamSwitcher marks', () => {
+  const trigger = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[aria-label="teams.switcher.ariaLabel"]',
+    )!;
+  const dot = (el: Element) => el.querySelector('.bg-warning');
+  const described = () => {
+    const id = trigger().getAttribute('aria-describedby');
+    return id ? document.getElementById(id)?.textContent : null;
+  };
+
+  it('marks the button when another workspace has something waiting', () => {
+    setWorkspaces('personal', [PERSONAL, OPS, SALES]);
+    setCounts({ t1: 2 });
+    render();
+    expect(dot(trigger())).not.toBeNull();
+    expect(dot(trigger())?.getAttribute('aria-hidden')).toBe('true');
+    expect(described()).toBe('workspace.switcher.waitingElsewhere');
+    render(true);
+    expect(dot(trigger())).not.toBeNull();
+    expect(described()).toBe('workspace.switcher.waitingElsewhere');
+  });
+
+  it('puts the dot on the mark’s corner, open or collapsed, so the name keeps its width', () => {
+    setWorkspaces('personal', [PERSONAL, OPS, SALES]);
+    setCounts({ t1: 2 });
+    for (const collapsed of [false, true]) {
+      render(collapsed);
+      const mark = dot(trigger())!.parentElement!;
+      expect(mark.className).toContain('relative');
+      expect(mark.querySelector('img')).not.toBeNull();
+      expect(dot(trigger())!.className).toContain('absolute');
+    }
+  });
+
+  it('not for what waits in the workspace already open (Activity shows it)', () => {
+    setWorkspaces('t1', [PERSONAL, OPS, SALES]);
+    setCounts({ t1: 2 });
+    render();
+    expect(dot(trigger())).toBeNull();
+    expect(trigger().hasAttribute('aria-describedby')).toBe(false);
+    setCounts(null);
+    render();
+    expect(dot(trigger())).toBeNull();
+  });
+
+  it('puts a dot and the count on each workspace row with something waiting', () => {
+    setWorkspaces('t1', [PERSONAL, OPS, SALES]);
+    setCounts({ personal: 1, t1: 3 });
+    render();
+    const personal = item('workspace.switcher.personal');
+    const ops = item('Operations');
+    const sales = item('Sales');
+    expect(dot(personal)).not.toBeNull();
+    expect(dot(ops)).not.toBeNull();
+    expect(dot(sales)).toBeNull();
+    // The count, and the words a screen reader reads with the row.
+    expect(ops.textContent).toContain('3');
+    expect(ops.querySelector('.sr-only')?.textContent).toBe(
+      'activity.nav.needsYou(count=3,formatted=3)',
+    );
+    expect(personal.querySelector('.sr-only')?.textContent).toBe(
+      'activity.nav.needsYou(count=1,formatted=1)',
+    );
+    // The open workspace keeps its check after its mark.
+    expect(ops.querySelector('.lucide-check')).not.toBeNull();
   });
 });

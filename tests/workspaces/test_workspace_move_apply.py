@@ -607,3 +607,52 @@ class TestLegacyNodeRefs:
         assert cannot[("source", theirs)]["effect"] == "removed_from_holder"
         assert owner_of(pg_conn, "source", theirs) == "olga"
         assert self._node(pg_conn, wid)["sources"] == []
+
+
+class TestUnattendedApprovals:
+    """The people an agent names to approve its unattended tool calls belong to the workspace it leaves."""
+
+    def test_a_moved_agent_forgets_the_people_and_asks_the_admins(self, pg_conn):
+        tid, _ = team(pg_conn)
+        ag = agent(pg_conn, "eddie")
+        setting = {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}, "wait": "7d"}
+        pg_conn.execute(
+            text("UPDATE agents SET config = CAST(:c AS jsonb) WHERE id = CAST(:i AS uuid)"),
+            {"c": __import__("json").dumps({"unattended_approvals": setting}), "i": ag},
+        )
+        apply(pg_conn, "eddie", body(tid, [("agent", ag)]))
+        stored = _row(pg_conn, "agents", ag)["config"]["unattended_approvals"]
+        assert stored == {"mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "7d"}
+
+    def test_moved_to_personal_the_agent_and_its_steps_ask_whoever_started_the_run(self, pg_conn):
+        import json
+
+        from docsgpt.agents.unattended_approvals import scope_errors
+        from docsgpt.api.user.workflows.routes import ask_person_scope_errors
+        from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
+
+        tid, principal = team(pg_conn)
+        wid = workflow(pg_conn, principal)
+        WorkflowNodesRepository(pg_conn).bulk_create(wid, 1, [{
+            "node_id": "ask", "node_type": "ask_person", "title": "Approve", "position": {"x": 0, "y": 0},
+            "config": {"config": {"message": "m", "ask": {"mode": "roles", "role": "admin", "people": []}}},
+        }])
+        ag = agent(pg_conn, principal, agent_type="workflow", workflow_id=wid)
+        setting = {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}, "wait": "7d"}
+        pg_conn.execute(
+            text("UPDATE agents SET config = CAST(:c AS jsonb) WHERE id = CAST(:i AS uuid)"),
+            {"c": json.dumps({"unattended_approvals": setting}), "i": ag},
+        )
+        apply(pg_conn, "adam", body("personal", [("agent", ag)]))
+
+        stored = _row(pg_conn, "agents", ag)["config"]
+        assert stored["unattended_approvals"]["ask"]["mode"] == "starter"
+        assert scope_errors(stored, "adam") == []
+        node = pg_conn.execute(
+            text("SELECT config FROM workflow_nodes WHERE workflow_id = CAST(:w AS uuid) AND node_id = 'ask'"),
+            {"w": wid},
+        ).scalar()
+        assert node["config"]["ask"]["mode"] == "starter"
+        nodes = [{"id": "ask", "type": "ask_person", "title": "Approve", "data": node["config"]}]
+        assert ask_person_scope_errors(nodes, "adam", pg_conn) == []
+

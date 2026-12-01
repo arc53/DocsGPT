@@ -315,20 +315,24 @@ function ToastFooter({ className, ...props }: React.ComponentProps<'div'>) {
 
 /**
  * One row: optional icon, label and optional meta on the left, status or
- * actions on the right. A `ToastMessage` right after it belongs to the row,
- * so the divider moves below the message.
+ * actions on the right. The label keeps to one line with an ellipsis; `wrap`
+ * lets a long one (a request's title) wrap instead, like `ToastTitle wrap`.
+ * A `ToastMessage` right after it belongs to the row, so the divider moves
+ * below the message.
  */
 function ToastItem({
   className,
   label,
   meta,
   icon,
+  wrap = false,
   children,
   ...props
 }: React.ComponentProps<'div'> & {
   label: React.ReactNode;
   meta?: React.ReactNode;
   icon?: React.ReactNode;
+  wrap?: boolean;
 }) {
   return (
     <div
@@ -342,7 +346,14 @@ function ToastItem({
       <div className="flex min-w-0 items-center gap-2">
         {icon}
         <div className="flex min-w-0 flex-col">
-          <span className="text-foreground truncate text-sm">{label}</span>
+          <span
+            className={cn(
+              'text-foreground text-sm',
+              wrap ? 'min-w-0 break-words' : 'truncate',
+            )}
+          >
+            {label}
+          </span>
           {meta ? (
             <span className="text-muted-foreground mt-0.5 text-xs">{meta}</span>
           ) : null}

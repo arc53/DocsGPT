@@ -71,6 +71,12 @@ import {
   ResearchState,
   WorkflowProgress,
 } from './conversationModels';
+import type { ChatRequestView } from '../personRequests/chatRequest';
+import { useChatRequest } from '../personRequests/useChatRequest';
+import PersonRequestCard, {
+  requestStepDetail,
+  shownStatus,
+} from './PersonRequestCard';
 import ResearchProgress from './ResearchProgress';
 import WorkflowRunProgress from './WorkflowRunProgress';
 import SourcesPanel from './SourcesPanel';
@@ -110,6 +116,13 @@ const ConversationBubble = forwardRef<
     workflowRunId?: string;
     /** A workflow agent's steps; shown above the answer while they run. */
     workflow?: WorkflowProgress;
+    /** The request the workflow run stopped at (an Ask a Person step). */
+    personRequest?: ChatRequestView;
+    /**
+     * `chat` (the default): the request's card, kept current and answered
+     * here. `outside`: only that the run waits (a share, a preview).
+     */
+    personRequestMode?: 'chat' | 'outside';
     research?: ResearchState;
     retryBtn?: React.ReactElement;
     /**
@@ -130,6 +143,8 @@ const ConversationBubble = forwardRef<
       index?: number,
     ) => void;
     filesAttached?: { id: string; fileName: string }[];
+    /** A question may be edited (default); see ConversationMessages. */
+    canEdit?: boolean;
     /**
      * Every artifact in the conversation, for resolving inline links. Refs
      * are conversation-scoped, so a link may point at an earlier turn's file.
@@ -167,6 +182,8 @@ const ConversationBubble = forwardRef<
     segments,
     workflowRunId,
     workflow,
+    personRequest,
+    personRequestMode = 'chat',
     research,
     retryBtn,
     errorCode,
@@ -175,6 +192,7 @@ const ConversationBubble = forwardRef<
     isStreaming,
     handleUpdatedQuestionSubmission,
     filesAttached,
+    canEdit = true,
     conversationArtifacts,
     jobArtifacts,
     onOpenArtifact,
@@ -185,11 +203,19 @@ const ConversationBubble = forwardRef<
   },
   ref,
 ) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  // The request the run stopped at, kept current; its card and its step
+  // in the run's list read the same state.
+  const chatRequest = useChatRequest(
+    personRequest,
+    personRequestMode === 'chat',
+  );
   // const bubbleRef = useRef<HTMLDivElement | null>(null);
   const selectedDocs = useSelector(selectSelectedDocs);
   const ttsAvailable = useSelector(selectTtsAvailable);
   const [isEditClicked, setIsEditClicked] = useState(false);
+  // A question that gets locked (an answer started) closes its open editor.
+  if (isEditClicked && !canEdit) setIsEditClicked(false);
   const [editInputBox, setEditInputBox] = useState<string>('');
   const messageRef = useRef<HTMLDivElement>(null);
   const [shouldShowToggle, setShouldShowToggle] = useState(false);
@@ -247,7 +273,11 @@ const ConversationBubble = forwardRef<
   }, [message]);
 
   const handleEditClick = () => {
-    if (!editInputBox.trim() || editInputBox.trim() === (message ?? '').trim())
+    if (
+      !canEdit ||
+      !editInputBox.trim() ||
+      editInputBox.trim() === (message ?? '').trim()
+    )
       return;
     setIsEditClicked(false);
     handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
@@ -265,6 +295,7 @@ const ConversationBubble = forwardRef<
     !toolCalls?.length &&
     !segments?.length &&
     !sources?.length &&
+    !personRequest &&
     artifactCards.length === 0 &&
     !runArtifacts.failed
   )
@@ -341,18 +372,20 @@ const ConversationBubble = forwardRef<
                     )}
                   </div>
                 </div>
-                <IconButton
-                  label={t('conversation.edit.label')}
-                  icon={Pencil}
-                  variant="ghost"
-                  size="icon-xs"
-                  shape="pill"
-                  onClick={() => {
-                    setIsEditClicked(true);
-                    setEditInputBox(message ?? '');
-                  }}
-                  className="invisible mt-3 shrink-0 cursor-pointer group-hover:visible"
-                />
+                {canEdit && (
+                  <IconButton
+                    label={t('conversation.edit.label')}
+                    icon={Pencil}
+                    variant="ghost"
+                    size="icon-xs"
+                    shape="pill"
+                    onClick={() => {
+                      setIsEditClicked(true);
+                      setEditInputBox(message ?? '');
+                    }}
+                    className="invisible mt-3 shrink-0 cursor-pointer group-hover:visible"
+                  />
+                )}
               </>
             )}
           </div>
@@ -559,6 +592,17 @@ const ConversationBubble = forwardRef<
             workflow={workflow}
             isStreaming={isStreaming}
             hasAnswerText={Boolean(message)}
+            requestStep={
+              chatRequest.view
+                ? {
+                    status: shownStatus(chatRequest),
+                    detail:
+                      personRequestMode === 'chat'
+                        ? requestStepDetail(t, chatRequest, i18n.language)
+                        : undefined,
+                  }
+                : undefined
+            }
           />
         )}
         {type === 'ERROR' ? (
@@ -656,6 +700,17 @@ const ConversationBubble = forwardRef<
               <WikiWriteToolCallCard toolCall={toolCall} isLive={isLive} />
             )}
           />
+        )}
+        {type === 'ANSWER' && chatRequest.view && (
+          // Stretched to the column, as the approval cards are.
+          <div className="w-full min-w-0">
+            <div className="animate-in fade-in mt-4 mr-5 ml-6 duration-160 ease-out motion-reduce:animate-none">
+              <PersonRequestCard
+                chat={chatRequest}
+                outside={personRequestMode === 'outside'}
+              />
+            </div>
+          </div>
         )}
         {onOpenArtifact && (
           <ArtifactCardList

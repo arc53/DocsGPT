@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from docsgpt.agents.tool_executor import ToolExecutor
+
+
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
 
 
 def _call(name: str, args: dict | None = None, call_id: str = "c1"):
@@ -208,3 +216,130 @@ class TestHeadlessSchedulerExclusion:
         )
         tools_headless = ex_headless._get_tools_by_api_key("k")
         assert sched_id not in tools_headless
+
+
+class TestTeamPrincipalCaller:
+    """A team agent's API key runs as the team itself: nobody can be asked.
+
+    The call is refused with a reason the caller reads (the model answers
+    with it), so no pause is saved under the team where nobody would see it.
+    """
+
+    TEAM_ID = "3f1d2c4b-5a69-4e7f-8a1b-2c3d4e5f6a7b"
+
+    def _team_executor(self, **kwargs):
+        from docsgpt.workspaces.principal import principal_id
+
+        ex = ToolExecutor(user=principal_id(self.TEAM_ID), **kwargs)
+        ex._name_to_tool = {
+            "send": ("tool-a", "send"),
+            "freecall": ("tool-b", "freecall"),
+            "client_only": ("ct0", "client_only"),
+        }
+        return ex
+
+    def test_an_approval_is_refused_not_paused(self):
+        ex = self._team_executor(external_caller=True)
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "headless_denied"
+        assert result["error_type"] == "tool_not_allowed"
+        assert "team agent's API key" in result["deny_reason"]
+        assert result["call_id"] == "c1"
+
+    def test_a_tool_without_approval_still_runs(self):
+        ex = self._team_executor(external_caller=True)
+        assert ex.check_pause(_tools_dict(), _call("freecall"), "MockLLM") is None
+
+    def test_a_client_tool_is_still_the_callers(self):
+        ex = self._team_executor(external_caller=True)
+        result = ex.check_pause(_tools_dict(), _call("client_only"), "MockLLM")
+        assert result["pause_type"] == "requires_client_execution"
+
+    def test_a_person_still_gets_the_approval(self):
+        ex = ToolExecutor(user="alice", external_caller=True)
+        ex._name_to_tool = {"send": ("tool-a", "send")}
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "awaiting_approval"
+
+
+class TestAskingForApproval:
+    """With the agent's ``unattended_approvals`` on ``ask`` the gated call pauses instead of being denied."""
+
+    def test_a_headless_gated_call_waits_for_approval(self):
+        ex = _executor(headless=True, allowlist=[])
+        ex.asks_for_approval = True
+        result = ex.check_pause(_tools_dict(), _call("send", {"text": "hi"}), "MockLLM")
+        assert result["pause_type"] == "awaiting_approval"
+        assert result["tool_id"] == "tool-a" and result["action_name"] == "send"
+        assert result["arguments"] == {"text": "hi"}
+
+    def test_a_ticked_tool_still_runs_unasked(self):
+        ex = _executor(headless=True, allowlist=["tool-a"])
+        ex.asks_for_approval = True
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM") is None
+
+    def test_a_client_side_tool_is_still_denied(self):
+        ex = _executor(headless=True)
+        ex.asks_for_approval = True
+        assert ex.check_pause(_tools_dict(), _call("client_only"), "MockLLM")["pause_type"] == "headless_denied"
+
+    def test_off_by_default(self):
+        assert _executor(headless=True).asks_for_approval is False
+
+    def test_a_team_agents_key_asks_instead_of_refusing(self):
+        ex = _executor(headless=False)
+        ex.user = "__team__5b0e0000-0000-0000-0000-000000000000"
+        refused = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert refused["pause_type"] == "headless_denied"
+        ex.asks_for_approval = True
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM")["pause_type"] == "awaiting_approval"
+
+
+class TestAskingAtTheCap:
+    """Past the cap of an agent's open tool requests a gated call is refused as with the setting off."""
+
+    AGENT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+    def _asking(self, ex):
+        ex.asks_for_approval = True
+        ex.agent_id = self.AGENT
+        return ex
+
+    def test_a_headless_call_is_refused_with_a_reason_the_caller_reads(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        counted = []
+        monkeypatch.setattr(ua, "tool_requests_full", lambda agent_id: counted.append(agent_id) or True)
+        ex = self._asking(_executor(headless=True, allowlist=[]))
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "headless_denied"
+        assert result["error_type"] == "tool_not_allowed"
+        assert result["deny_reason"] == ua.TOO_MANY_WAITING
+        assert counted == [self.AGENT]
+
+    def test_a_team_key_call_is_refused_with_a_reason_the_caller_reads(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        monkeypatch.setattr(ua, "tool_requests_full", lambda agent_id: True)
+        ex = self._asking(_executor(headless=False))
+        ex.user = "__team__5b0e0000-0000-0000-0000-000000000000"
+        result = ex.check_pause(_tools_dict(), _call("send"), "MockLLM")
+        assert result["pause_type"] == "headless_denied"
+        assert result["deny_reason"] == ua.TOO_MANY_WAITING
+
+    def test_under_the_cap_the_call_still_waits(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        monkeypatch.setattr(ua, "tool_requests_full", lambda agent_id: False)
+        ex = self._asking(_executor(headless=True, allowlist=[]))
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM")["pause_type"] == "awaiting_approval"
+
+    def test_a_ticked_tool_is_never_counted(self, monkeypatch):
+        from docsgpt.agents import unattended_approvals as ua
+
+        def _never(agent_id):
+            raise AssertionError("counted")
+
+        monkeypatch.setattr(ua, "tool_requests_full", _never)
+        ex = self._asking(_executor(headless=True, allowlist=["tool-a"]))
+        assert ex.check_pause(_tools_dict(), _call("send"), "MockLLM") is None

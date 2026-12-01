@@ -18,6 +18,7 @@ vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
 }));
 
+import type { UserTool } from '../workflowHelpers';
 import AgentPanel from './AgentPanel';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -56,7 +57,11 @@ describe('AgentPanel', () => {
     document.body.innerHTML = '';
   });
 
-  const render = (node: Node, jsonSchemaText = '') => {
+  const render = (
+    node: Node,
+    jsonSchemaText = '',
+    availableTools: UserTool[] = [],
+  ) => {
     const onUpdate = vi.fn();
     act(() => {
       root.render(
@@ -66,7 +71,7 @@ describe('AgentPanel', () => {
           nodes={[node]}
           edges={[]}
           availableModels={[]}
-          availableTools={[]}
+          availableTools={availableTools}
           documentOptions={[]}
           jsonSchemaText={jsonSchemaText}
           jsonSchemaError={null}
@@ -180,5 +185,37 @@ describe('AgentPanel', () => {
       (b) => b.textContent === 'agents.workflow.retry.onChoice.transient',
     ) as HTMLButtonElement;
     expect(chip.disabled).toBe(true);
+  });
+
+  const refundTool = (requireApproval: boolean): UserTool => ({
+    id: 'tool_1',
+    name: 'refunds',
+    displayName: 'Refunds',
+    actions: [
+      { name: 'look_up', active: true, require_approval: false },
+      { name: 'issue_refund', active: true, require_approval: requireApproval },
+    ],
+  });
+
+  const approvalWarning = () =>
+    Array.from(container.querySelectorAll('[data-slot="alert"]')).find((a) =>
+      a.textContent?.includes('agents.workflow.builder.approvalToolWarning'),
+    );
+
+  it('warns when a picked tool has an action that asks for approval', () => {
+    render(makeNode({ tools: ['tool_1'] }), '', [refundTool(true)]);
+    const alert = approvalWarning();
+    expect(alert).toBeDefined();
+    expect(alert!.getAttribute('data-variant')).toBe('warning');
+  });
+
+  it('does not warn when the picked tools never ask', () => {
+    render(makeNode({ tools: ['tool_1'] }), '', [refundTool(false)]);
+    expect(approvalWarning()).toBeUndefined();
+  });
+
+  it('does not warn about a gated tool the step does not use', () => {
+    render(makeNode({ tools: [] }), '', [refundTool(true)]);
+    expect(approvalWarning()).toBeUndefined();
   });
 });

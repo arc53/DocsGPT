@@ -36,6 +36,10 @@ HEARTBEAT_SECONDS = 30
 #: Seconds between checks for the user's Stop.
 STOP_POLL_SECONDS = 1.0
 
+#: A workflow run's own events, journaled as the chat stream sends them: its run, its steps, its loop items,
+#: and the request it stops at (``person_request``). They mean the turn is doing something, as a tool call does.
+WORKFLOW_EVENT_TYPES = frozenset({"workflow_run", "workflow_step", "workflow_loop_item", "person_request"})
+
 
 def _could_be_silent(text: str) -> bool:
     """Whether answer text seen so far could still be the whole of a ``NO_REPLY``."""
@@ -133,6 +137,9 @@ class LiveTurn:
             # A call means the turn is doing something: the text before it is not a silent reply.
             self._release()
             self._emit({**event, "data": self._describer.tool_call(event.get("data"))})
+        elif event.get("type") in WORKFLOW_EVENT_TYPES:
+            self._release()
+            self._emit(dict(event))
         elif "thought" in event:
             self._emit({"type": "thought", "thought": event["thought"]})
         elif "sources" in event:

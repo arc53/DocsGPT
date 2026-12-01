@@ -400,7 +400,7 @@ class TestSetupPeriodicTasks:
 
         setup_periodic_tasks(sender)
 
-        assert sender.add_periodic_task.call_count == 26
+        assert sender.add_periodic_task.call_count == 27
 
         calls = sender.add_periodic_task.call_args_list
 
@@ -465,17 +465,21 @@ class TestSetupPeriodicTasks:
         # stored parses unused for PARSE_CACHE_TTL_DAYS (24h)
         assert calls[22][0][0] == timedelta(hours=24)
         assert calls[22][1].get("name") == "cleanup-parsed-files"
+        # person requests past their deadline (60s)
+        assert calls[23][0][0] == timedelta(seconds=60)
+        assert calls[23][1].get("name") == "expire-person-requests"
+        assert calls[23][1].get("expires") == 60
         # conversation analytics: the sweep (5 min), retention (24h), the digest (weekly)
-        assert calls[23][0][0] == timedelta(seconds=300)
-        assert calls[23][1].get("name") == "analytics-sweep"
-        assert calls[24][0][0] == timedelta(hours=24)
-        assert calls[24][1].get("name") == "cleanup-conversation-labels"
-        assert calls[25][0][0] == timedelta(weeks=1)
-        assert calls[25][1].get("name") == "analytics-gap-digest"
+        assert calls[24][0][0] == timedelta(seconds=300)
+        assert calls[24][1].get("name") == "analytics-sweep"
+        assert calls[25][0][0] == timedelta(hours=24)
+        assert calls[25][1].get("name") == "cleanup-conversation-labels"
+        assert calls[26][0][0] == timedelta(weeks=1)
+        assert calls[26][1].get("name") == "analytics-gap-digest"
         # A sweep or digest a worker receives after its interval is dropped rather than run late, back to back.
-        assert calls[23][1].get("expires") == 300
-        assert calls[24][1].get("expires") == 24 * 3600
-        assert calls[25][1].get("expires") == 6 * 3600
+        assert calls[24][1].get("expires") == 300
+        assert calls[25][1].get("expires") == 24 * 3600
+        assert calls[26][1].get("expires") == 6 * 3600
 
     @pytest.mark.unit
     def test_the_analytics_queue_gets_nothing_while_analytics_is_off(self, monkeypatch):
@@ -493,7 +497,7 @@ class TestSetupPeriodicTasks:
         assert "analytics-sweep" not in names
         assert "analytics-gap-digest" not in names
         assert "cleanup-conversation-labels" in names
-        assert sender.add_periodic_task.call_count == 24
+        assert sender.add_periodic_task.call_count == 25
 
 
 class TestMcpOauthTask:
@@ -1098,6 +1102,49 @@ class TestCleanupTracesTask:
         assert result == {"deleted": 1, "ttl_days": 30}
         remaining = pg_conn.execute(_text("SELECT request_id FROM request_traces")).scalars().all()
         assert remaining == ["fresh"]
+
+
+class TestReapStaleWorkflowRuns:
+    """The stale-run reaper never fails a run its time limit still lets run."""
+
+    @staticmethod
+    def _cutoff_age(monkeypatch) -> float:
+        from datetime import datetime, timezone
+
+        from docsgpt.api.user.tasks import reap_stale_workflow_runs
+
+        @contextmanager
+        def _fake_begin():
+            yield MagicMock()
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+        with (
+            patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine),
+            patch(
+                "docsgpt.storage.db.repositories.workflow_runs.WorkflowRunsRepository.mark_stale_running_failed",
+                return_value=0,
+            ) as mark,
+        ):
+            assert reap_stale_workflow_runs.run() == {"reaped": 0}
+        return (datetime.now(timezone.utc) - mark.call_args.args[0]).total_seconds()
+
+    @pytest.mark.unit
+    def test_the_setting_stands_while_it_is_the_larger(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        assert 3600 <= self._cutoff_age(monkeypatch) < 3660
+
+    @pytest.mark.unit
+    def test_a_run_time_limit_above_the_setting_raises_the_threshold(self, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.person_requests import tool_resume
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        monkeypatch.setattr(settings, "SCHEDULE_RUN_TIMEOUT", 7200)
+        expected = 7200 + 60 + tool_resume.STUCK_RESUME_MARGIN_SECONDS
+        assert expected <= self._cutoff_age(monkeypatch) < expected + 60
 
 
 class TestCleanupOrphanMemoriesTask:

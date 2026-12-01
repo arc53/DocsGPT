@@ -80,7 +80,17 @@
       "watching": "Watching",
       "when": "When"
     },
+    "duration": {
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "underMinute": "under a minute"
+    },
     "history": {
+      "answeredBy": "{{answer}} by {{name}}",
       "columns": {
         "duration": "Duration",
         "kind": "Kind",
@@ -96,6 +106,7 @@
       "kind": {
         "job": "Background",
         "monitor": "Monitor",
+        "request": "Request",
         "schedule": "Schedule",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -105,6 +116,7 @@
         "all": "All",
         "job": "Background",
         "monitor": "Monitor wakes",
+        "request": "Requests",
         "schedule": "Schedules",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -112,6 +124,7 @@
       "label": "History",
       "loadError": "Couldn't load the history",
       "loadMore": "Load more",
+      "noAnswerIn": "No answer in {{time}}",
       "noMatches": "No runs match these filters",
       "periodFilter": "Period",
       "period_one": "Last {{formatted}} day",
@@ -120,16 +133,23 @@
       "runLoadError": "Couldn't open the run. Try again.",
       "search": "Search runs",
       "status": {
+        "answered": "Answered",
         "cancelled": "Cancelled",
+        "denied": "Denied",
+        "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Success",
-        "timeout": "Timed out"
+        "timeout": "Timed out",
+        "waiting": "Waiting"
       },
       "statusFilter": "Status",
       "statusFilters": {
         "all": "All statuses",
+        "answered": "Answered",
         "cancelled": "Cancelled",
+        "denied": "Denied",
+        "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Succeeded"
@@ -143,9 +163,12 @@
         "monitor": "Change found",
         "monitor_expired": "Monitor expired",
         "monitor_paused": "Monitor paused",
+        "step": "Workflow step",
+        "tool": "Tool approval",
         "trigger": "Webhook link",
         "webhook": "Webhook"
       },
+      "waited": "waited {{time}} for an answer",
       "yesterday": "Yesterday"
     },
     "kind": {
@@ -198,11 +221,16 @@
         "owner_inactive": "paused: the owner's account is deactivated",
         "payer_left": "paused: its payer left the team or lost the role",
         "payer_out_of_allowance": "its payer was out of allowance",
+        "request_cancelled": "its request was cancelled",
+        "request_denied": "a tool call was denied",
+        "request_expired": "nobody answered its request in time",
         "stream_error": "the answer stream broke",
         "timeout": "timed out",
         "tool_not_allowed": "a tool was not allowed"
       },
       "expires": "expires {{time}}",
+      "feedsSources_one": "feeds {{formatted}} source",
+      "feedsSources_other": "feeds {{formatted}} sources",
       "filter": "Show",
       "filters": {
         "all": "All",
@@ -235,6 +263,7 @@
       "review": "Review",
       "running": "Running",
       "runningTitle": "Running",
+      "since": "since {{time}}",
       "stats": {
         "approvalExpires": "An approval expires {{time}}",
         "background_one": "{{formatted}} in the background",
@@ -243,8 +272,12 @@
         "needsYou": "Needs you",
         "next24h": "Next 24 hours",
         "nextAt": "Next at {{time}}, {{name}}",
+        "questionExpires": "A question expires {{time}}",
+        "requestExpires": "A request expires {{time}}",
         "running": "Running",
-        "viewInHistory": "View in History"
+        "viewInHistory": "View in History",
+        "waiting_one": "{{formatted}} waiting for an answer",
+        "waiting_other": "{{formatted}} waiting for an answer"
       },
       "step": "step {{step}}",
       "stepOf": "step {{step}} of {{total}}",
@@ -260,10 +293,12 @@
       "syncBlocked_other": "{{formatted}} need reconnecting",
       "syncSources_one": "{{formatted}} source",
       "syncSources_other": "{{formatted}} sources",
+      "teamConnection": "Team connection",
       "thinking": "thinking",
       "timesToday_one": "{{formatted}} run in the next 24 hours",
       "timesToday_other": "{{formatted}} runs in the next 24 hours",
       "upNext": "Up next",
+      "viewRequest": "View request",
       "viewRuns": "View runs",
       "waitingForAnswer": "Waiting for your answer",
       "watching": "Watching",
@@ -378,6 +413,28 @@
         "tokenLimit": "Token limit",
         "tokenLimiting": "Token limiting",
         "tokenLimitingDescription": "Limit daily total tokens that can be used by this agent",
+        "unattended": {
+          "ask": "Ask in Activity and wait",
+          "askHint": "The run pauses until someone approves or denies it.",
+          "deny": "Deny the action",
+          "denyHint": "The agent is told it can't and carries on without it.",
+          "errors": {
+            "noPeople": "Pick at least one person",
+            "tooManyPeople": "You can pick at most {{max}} people"
+          },
+          "hint": "Applies to scheduled, webhook and API runs.",
+          "title": "When a tool needs approval and nobody is in the chat",
+          "wait": "Wait up to",
+          "waitHint": "With no answer by then, the action is denied and the run goes on.",
+          "who": {
+            "admins": "Admins",
+            "label": "Who is asked",
+            "people": "Specific people",
+            "peopleLabel": "People asked",
+            "personal": "You are asked, as the agent's owner.",
+            "starter": "Whoever set the schedule, else Admins"
+          }
+        },
         "validJson": "Valid JSON"
       },
       "agentTypes": {
@@ -1016,6 +1073,72 @@
         "loadListFailed": "Failed to load artifacts",
         "untitled": "Artifact {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "Add an answer",
+        "addField": "Add a field",
+        "answerRow": "Answer {{index}}",
+        "answers": "Answers",
+        "answersDescription": "Each answer is a button and its own way out of the step.",
+        "answersHint": "Up to {{max}} answers. No answer is always there.",
+        "approve": "Approve",
+        "details": "Details to ask for",
+        "detailsDescription": "Optional. Fields the person fills in before answering.",
+        "fieldDefault": "Starts as",
+        "fieldName": "Name",
+        "fieldOptions": "Choices",
+        "fieldOptionsHint": "Separate them with commas.",
+        "fieldRow": "Field {{index}}",
+        "fieldType": "Type",
+        "fieldTypes": {
+          "choice": "Choice",
+          "long_text": "Long text",
+          "number": "Number",
+          "text": "Text"
+        },
+        "fieldVariableHint": "Read it as <code>{{example}}</code>.",
+        "ifNobody": "If nobody answers",
+        "intro": "The run stops here until someone answers or the wait runs out.",
+        "message": "Message",
+        "meta": "{{who}} · up to {{wait}}",
+        "noAnswer": "No answer",
+        "noAnswerWhen": "· when the wait runs out",
+        "reject": "Reject",
+        "removeAnswer": "Remove answer {{index}}",
+        "removeField": "Remove field {{index}}",
+        "savedAs": "Saved as",
+        "savedAsHint": "Read the answer as <code>{{example}}</code>, with <code>.comment</code>, <code>.by</code> and each field.",
+        "wait": {
+          "1d": "1 day",
+          "1h": "1 hour",
+          "30d": "30 days",
+          "3d": "3 days",
+          "7d": "7 days"
+        },
+        "waitHint": "Then the run follows No answer. If No answer leads nowhere, the run ends as expired.",
+        "waitLabel": "Wait up to",
+        "who": {
+          "admins": "Admins",
+          "editors": "Editors and Admins",
+          "hint": "The person who started the run can answer too, when they hold the role asked. A run nobody started in the app (a schedule, webhook or API key) asks whoever set the schedule, or else the team's Admins.",
+          "people": "Specific people",
+          "peopleCount_one": "{{count}} person",
+          "peopleCount_other": "{{count}} people",
+          "peopleEmpty": "No members found",
+          "peopleHint": "Pick members of {{team}}.",
+          "peopleHintTeam": "Pick members of the team.",
+          "peoplePlaceholder": "Pick people",
+          "peopleSearch": "Search members",
+          "personLeft": "{{id}} (no longer in the team)",
+          "personal": "You are asked. Move the workflow to a team to ask other people.",
+          "roleLabel": "Role asked",
+          "roles": "Team roles",
+          "rolesHint": "Anyone with the role in {{team}}. The first answer counts.",
+          "rolesHintTeam": "Anyone with the role in the team. The first answer counts.",
+          "starter": "Whoever started the run",
+          "starterHint": "In a chat, the person chatting. The request shows in the chat."
+        },
+        "whoTitle": "Who is asked"
+      },
       "builder": {
         "addAssignment": "Add assignment",
         "addCondition": "Add condition",
@@ -1023,6 +1146,8 @@
         "agentType": "Agent Type",
         "agentTypePlaceholder": "Select agent type",
         "aiAgent": "AI Agent",
+        "approvalToolWarning": "Some actions of {{tools}} are set to Ask first, and a workflow step can't wait for an approval yet: the run stops if this step uses one. Set those actions to Allow in the tool's settings.",
+        "askPersonHint": "Pause for an approval or an answer",
         "assignValue": "Assign value",
         "assignment": "Assignment {{index}}",
         "branchName": "Branch name",
@@ -1155,6 +1280,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Ask a Person",
         "code": "Code",
         "condition": "If / Else",
         "else": "Else",
@@ -1244,6 +1370,24 @@
         "agentModel": "Agent \"{{name}}\" must have a model selected",
         "agentSchema": "Agent \"{{name}}\" JSON schema {{error}}",
         "agentStructuredOutput": "Agent \"{{name}}\" selected model does not support structured output",
+        "askPerson": {
+          "answerConnections": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" has more than one connection: keep one",
+          "answerHandle": "Ask a Person \"{{name}}\" has an answer that can't be connected: remove it and add it again",
+          "answerLabel": "Answer {{index}} of Ask a Person \"{{name}}\" needs a label",
+          "answerNoConnection": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" isn't connected to a next step",
+          "choiceOptions": "Field \"{{field}}\" of Ask a Person \"{{name}}\" needs at least one choice",
+          "fieldKey": "Two fields of Ask a Person \"{{name}}\" are saved as \"{{key}}\"",
+          "fieldLabel": "Field {{index}} of Ask a Person \"{{name}}\" needs a name",
+          "fieldVariable": "Field \"{{field}}\" of Ask a Person \"{{name}}\" can't be saved as \"{{key}}\": the answer itself uses that name, or it isn't a variable name. Rename the field",
+          "inLoop": "Ask a Person \"{{name}}\" can't be inside a loop",
+          "message": "Ask a Person \"{{name}}\" needs a message",
+          "noAnswerConnections": "No answer of Ask a Person \"{{name}}\" has more than one connection: keep one",
+          "noAnswers": "Ask a Person \"{{name}}\" needs at least one answer",
+          "noPeople": "Ask a Person \"{{name}}\" asks specific people but names nobody",
+          "reachEnd": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" must eventually reach an end node",
+          "tooManyAnswers": "Ask a Person \"{{name}}\" can have at most {{max}} answers",
+          "unknownBranch": "Ask a Person \"{{name}}\" has a connection from \"{{handle}}\", which is not one of its answers"
+        },
         "branchReachEnd": "Branch \"{{handle}}\" of condition \"{{name}}\" must eventually reach an end node",
         "caseNoConnection": "Condition \"{{name}}\" case \"{{handle}}\" has an expression but no branch connection",
         "caseNoExpression": "Condition \"{{name}}\" case \"{{handle}}\" has a branch connection but no expression",
@@ -1356,10 +1500,16 @@
         "monitor_expired": "Monitor expired",
         "monitor_paused": "Monitor paused",
         "payer_left": "Paused until someone takes over",
+        "question": "A question for you",
+        "request": "Waiting for you",
+        "request_answered": "Request answered",
+        "request_expired": "Request expired",
         "schedule": "Scheduled task finished",
         "schedule_failed": "Scheduled task failed",
         "schedule_paused": "Scheduled task paused",
-        "trigger": "Webhook received"
+        "tool_approval": "Tool approval needed",
+        "trigger": "Webhook received",
+        "workflow_stopped": "Workflow stopped"
       }
     },
     "push": {
@@ -1381,6 +1531,8 @@
       "monitor_expired": "Monitor expired",
       "monitor_paused": "Monitor paused",
       "more": "+{{count}} more",
+      "person_request": "Request answered",
+      "person_request_expired": "Request expired",
       "trigger": "Webhook received"
     }
   },
@@ -1525,6 +1677,8 @@
       "contextLengthSized": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files.",
       "contextLengthSizedKnowledge": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "noAnswer": "The model kept reasoning without starting an answer, so it was stopped. Try again, or choose a different model.",
+      "requestCheckFailed": "Couldn't check whether this chat is waiting for a person's answer, so nothing was changed. Try again.",
+      "requestOpen": "This chat is waiting for a person's answer. Earlier messages can be edited once the request is answered or cancelled.",
       "serverError": "Please try again later. We apologize for any inconvenience.",
       "stopped": "You stopped this answer before it wrote anything. Try again to get one.",
       "timeLimit": "Stopped: time limit. Progress so far is saved."
@@ -1568,6 +1722,24 @@
     },
     "openFile": "Open file",
     "opensInNewTab": "Opens in a new tab",
+    "personRequest": {
+      "alsoAsked": "Also asked: {{names}}",
+      "askedAt": "asked {{time}}",
+      "cancelConfirm": "Cancel \"{{title}}\"?",
+      "cancelConsequence": "The run stops at this step, and the people asked can no longer answer.",
+      "cancelledAt": "Cancelled at {{time}}",
+      "keepWaiting": "Keep waiting",
+      "needsYourAnswer": "Needs your answer",
+      "noAnswer": "Nobody answered in time",
+      "outside": "This run is waiting for a person’s answer.",
+      "runEnded": {
+        "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
+        "payer_out_of_allowance": "The person who pays for this run is out of allowance, so the run stopped after the answer.",
+        "resume_failed": "The run couldn’t go on after the answer.",
+        "stopped": "The run stopped at this step."
+      },
+      "waitingForTeam": "Waiting for {{who}} of {{team}}"
+    },
     "question": {
       "collapse": "Show less",
       "expand": "Show full message"
@@ -1687,6 +1859,7 @@
       "wikiRead": "Reading wiki page {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Admins were told at {{time}}",
       "approve": "Approve",
       "approveAll": "Approve all ({{formatted}})",
       "approveAlways": "Approve, don't ask again",
@@ -1711,6 +1884,8 @@
         "denied": "Denied",
         "notConnected": "Not connected"
       },
+      "tellAdmins": "Tell the Admins",
+      "tellAdminsFailed": "Couldn’t tell the Admins. Try again.",
       "title": "{{name}} · {{action}}",
       "undo": "Undo",
       "waitingForOthers": "Sent once the other requests in this answer are decided."
@@ -1839,7 +2014,8 @@
           "jsonSchema": "a valid JSON response schema",
           "name": "a name",
           "origins": "its allowed origins",
-          "prompt": "a prompt"
+          "prompt": "a prompt",
+          "unattendedApprovals": "someone named to approve its tool calls"
         },
         "next": "Next: {{step}}",
         "nextShort": "Next",
@@ -2814,9 +2990,9 @@
     "sharedBody": "{{type}} shared with your team: {{name}} ({{access}})",
     "sharedBodyNoName": "{{type}} shared with your team ({{access}})",
     "sharedTitle": "Shared with you",
-    "toolApprovalFallbackName": "Conversation",
-    "toolApprovalReview": "Review",
-    "toolApprovalTitle": "Tool approval needed"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_one": "+{{formatted}} more in Activity",
+    "waitingMore_other": "+{{formatted}} more in Activity"
   },
   "pageNotFound": {
     "goHome": "Go home",
@@ -3027,6 +3203,64 @@
       "tokens_one": "{{formatted}} token",
       "tokens_other": "{{formatted}} tokens"
     }
+  },
+  "personRequests": {
+    "alsoAsked": "Also asked: {{names}}. The first answer counts.",
+    "alsoAskedRole": "Also asked: the other {{who}} of {{team}} ({{names}}). The first answer counts.",
+    "andMore_one": "{{name}} and {{formatted}} more",
+    "andMore_other": "{{name}} and {{formatted}} more",
+    "answerBy": "answer by {{time}}",
+    "answerByLong": "Answer by {{time}}",
+    "answeredBy": "{{name}} answered “{{answer}}” at {{time}}",
+    "answeredByYou": "You answered “{{answer}}” at {{time}}",
+    "asked": "Asked: {{names}}",
+    "askedRole": "Asked: {{who}} of {{team}} ({{names}}). The first answer counts.",
+    "askedSeveral": "Asked: {{names}}. The first answer counts.",
+    "cancel": "Cancel request",
+    "cancelled": "This request was cancelled at {{time}}.",
+    "cancelledNoTime": "This request was cancelled.",
+    "cannotAnswer": "You can no longer answer this request.",
+    "choose": "Choose one",
+    "comment": "Comment (optional)",
+    "commentHint": "{{name}} sees it with your answer.",
+    "details": {
+      "action": "Action",
+      "arguments": "Arguments",
+      "argumentsWithheld": "Not shown: they could not be checked for secrets.",
+      "tool": "Tool"
+    },
+    "errors": {
+      "already_answered": "Someone answered this request first.",
+      "bad_answer": "That answer isn’t one of this request’s. Reload and try again.",
+      "bad_field_values": "Some details aren’t valid. Check the marked fields.",
+      "bad_request": "The answer couldn’t be read. Try again.",
+      "cancelled": "This request was cancelled.",
+      "comment_too_long": "The comment is too long.",
+      "expired": "This request expired before it was answered.",
+      "internal_error": "Something went wrong. Try again.",
+      "network": "Couldn’t reach the server. Try again.",
+      "not_allowed": "You aren’t among the people who may answer this request.",
+      "not_found": "This request isn’t there, or isn’t yours to see.",
+      "not_starter": "Only the person who started the run can cancel this request.",
+      "unauthorized": "Sign in to answer requests."
+    },
+    "expired": "Nobody answered in time, so the request expired at {{time}}.",
+    "fieldInvalid": "Check this value.",
+    "loadError": "Couldn’t load the request",
+    "morePeople_one": "{{formatted}} more",
+    "morePeople_other": "{{formatted}} more",
+    "notFound": "This request isn’t there, or isn’t yours to see.",
+    "nothingLeft": "Nothing is left for you to do.",
+    "numberInvalid": "Enter a number.",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "Enter the number without thousands separators, like 1000. For three decimal places, add a zero: 2.3750.",
+    "quoted": "“{{text}}”",
+    "refreshFailed": "Couldn’t refresh the request, so it may be out of date.",
+    "request": "Request",
+    "setBy": "set by {{name}}",
+    "startedBy": "started by {{name}}",
+    "waitingFor": "Waiting for {{name}}",
+    "waitingUntil": "Waiting for an answer until {{time}}"
   },
   "prompts": {
     "checks": {
@@ -4229,7 +4463,8 @@
         "system": "System",
         "webhook": "Webhook",
         "workflow": "Workflow"
-      }
+      },
+      "waiting": "waiting for an answer"
     },
     "prompts": {
       "actions": "Actions for {{name}}",
@@ -5858,7 +6093,8 @@
       "teamMeta_one": "{{count}} person · {{role}}",
       "teamMeta_other": "{{count}} people · {{role}}",
       "teamRole": "Team · {{role}}",
-      "teams": "Teams"
+      "teams": "Teams",
+      "waitingElsewhere": "Something is waiting for you in another workspace"
     },
     "team": {
       "navEntry": "Team"

@@ -707,11 +707,20 @@ _RESPONSES_METADATA_KEYS = ("response_id", "response_chain_key", "responses_stat
 
 
 def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
-    """The Responses continuity a headless turn reported, for its message's metadata."""
+    """The Responses continuity a headless turn reported, for its message's metadata.
+
+    A workflow turn that stopped at an Ask a Person step also keeps the
+    request it waits on (``person_request``), so the chat draws its card on reload.
+    """
     reported = outcome.get("metadata")
-    if not isinstance(reported, dict):
-        return {}
-    return {key: reported[key] for key in _RESPONSES_METADATA_KEYS if reported.get(key) is not None}
+    kept = (
+        {key: reported[key] for key in _RESPONSES_METADATA_KEYS if reported.get(key) is not None}
+        if isinstance(reported, dict)
+        else {}
+    )
+    if isinstance(outcome.get("waiting"), dict):
+        kept["person_request"] = outcome["waiting"]
+    return kept
 
 
 def _append(
