@@ -24,7 +24,7 @@ from docsgpt.storage.db.base_repository import row_to_dict
 
 logger = logging.getLogger(__name__)
 
-#: Sync frequencies, each with its beat entry in ``setup_periodic_tasks``.
+#: Sync frequencies, each with its beat entry in ``docsgpt/periodic_tasks.py``.
 FREQUENCIES = ("daily", "weekly", "monthly")
 
 #: Sync slots one frequency may add to a calendar window.
