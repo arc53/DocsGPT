@@ -916,6 +916,60 @@ def _gone(pid: int, within: float) -> bool:
     return False
 
 
+_CHATTY_SUPERVISOR = '''
+import signal, sys
+from pathlib import Path
+
+from docsgpt.deploy import dev
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+child = "import sys\\nwhile True:\\n    sys.stdout.write('x' * 200 + '\\\\n')\\n"
+writers = []
+code = dev.run([dev.Child("api", [sys.executable, "-c", child], Path.cwd())], grace=1.0, colour=False,
+               writers=writers)
+sys.exit(dev.leave(code, writers))
+'''
+
+
+class TestLeave:
+    def test_with_every_writer_done_it_returns_the_code(self, monkeypatch):
+        monkeypatch.setattr(dev.os, "_exit", lambda code: pytest.fail("left early"))
+        done = threading.Thread(target=lambda: None)
+        done.start()
+        done.join()
+        assert dev.leave(3, [done]) == 3
+
+    def test_a_writer_still_blocked_leaves_without_the_exit_flush(self, monkeypatch):
+        left = []
+
+        class Left(Exception):
+            pass
+
+        def fake_exit(code):
+            left.append(code)
+            raise Left
+
+        monkeypatch.setattr(dev.os, "_exit", fake_exit)
+        release = threading.Event()
+        blocked = threading.Thread(target=release.wait, args=(30,), daemon=True)
+        blocked.start()
+        try:
+            with pytest.raises(Left):
+                dev.leave(0, [blocked])
+        finally:
+            release.set()
+        assert left == [0]
+
+    def test_run_reports_every_thread_it_wrote_with(self, tmp_path):
+        writers = []
+        children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("api", "worker")]
+        made = iter([FakeProcess(["a\n"]), FakeProcess(["b\n"], code=1)])
+        dev.run(children, out=io.StringIO(), spawn=lambda command, **kwargs: next(made), sleep=lambda _: None,
+                colour=False, grace=5, writers=writers)
+        names = [writer.name for writer in writers]
+        assert names == ["docsgpt-dev-output", "docsgpt-dev-output", "docsgpt-dev-notice"]
+
+
 @posix_only
 class TestRealProcesses:
     """The supervisor as a real process, with a child that has a child of its own (a reloader, a beat)."""
@@ -968,6 +1022,32 @@ class TestRealProcesses:
                 supervisor.wait()
             if not terminal_gone and supervisor.stdout and not supervisor.stdout.closed:
                 supervisor.stdout.close()
+
+    def test_a_full_stdout_pipe_does_not_abort_the_exit(self):
+        """Nobody reads the output (``docsgpt dev | less``, paused): a reader blocks on stdout holding its lock.
+
+        The interpreter's flush of stdout at shutdown then aborts with SIGABRT (exit 134) unless the
+        supervisor leaves without it.
+        """
+        root = Path(dev.__file__).resolve().parents[2]
+        supervisor = subprocess.Popen(
+            [sys.executable, "-c", _CHATTY_SUPERVISOR], cwd=root,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        )
+        try:
+            time.sleep(1.5)  # the chatty child fills the pipe long before this
+            os.kill(supervisor.pid, signal.SIGTERM)
+            supervisor.wait(timeout=20)
+            errors = supervisor.stderr.read().decode(errors="replace")
+            assert supervisor.returncode == 0, errors[-2000:]
+            assert "Fatal Python error" not in errors
+        finally:
+            _kill_what_is_left([supervisor.pid])
+            if supervisor.poll() is None:
+                supervisor.kill()
+                supervisor.wait()
+            supervisor.stdout.close()
+            supervisor.stderr.close()
 
     def test_nohup_outlives_the_hangup_and_stops_on_sigterm(self):
         root = Path(dev.__file__).resolve().parents[2]

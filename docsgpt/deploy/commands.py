@@ -856,7 +856,8 @@ def dev(args, context: Optional[Context] = None) -> int:
     if getattr(args, "ui", False):
         print(f"UI      http://localhost:{dev_module.UI_PORT}")
     print("Ctrl-C, or closing this terminal, stops everything.\n")
-    return dev_module.run(children)
+    writers: list = []
+    return dev_module.leave(dev_module.run(children, writers=writers), writers)
 
 
 @dataclass

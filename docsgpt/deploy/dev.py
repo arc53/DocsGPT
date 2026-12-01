@@ -272,7 +272,7 @@ def _write(out: TextIO, text: str) -> bool:
     return True
 
 
-def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIMEOUT) -> None:
+def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIMEOUT) -> threading.Thread:
     """Print a notice of the supervisor's own, waiting at most ``timeout`` seconds for the output to take it.
 
     A pump blocked on a paused terminal (Ctrl-S) holds the lock, and a full stdout pipe blocks the write
@@ -282,6 +282,9 @@ def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIME
     A notice given up on before its write began is never written: the writer can get the lock just after the
     supervisor stopped waiting, and a "Stopping" or "exited" line written then would land after the lines that
     followed it. One whose write had begun (blocked on a full pipe) cannot be taken back.
+
+    Returns:
+        The writer thread, still alive when the output did not take the notice in time.
     """
     decided = threading.Lock()
     abandoned = threading.Event()
@@ -306,6 +309,7 @@ def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIME
         with decided:
             if not writing.is_set():
                 abandoned.set()
+    return writer
 
 
 def _pump(child: Child, process, out: TextIO, lock: threading.Lock, colour: bool) -> None:
@@ -447,6 +451,7 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     grace: float = STOP_GRACE,
     colour: Optional[bool] = None,
+    writers: Optional[list[threading.Thread]] = None,
 ) -> int:
     """Start the children and keep them running until one exits or the session is stopped.
 
@@ -461,6 +466,8 @@ def run(
         sleep: Waits between checks; ``time.sleep`` unless a test replaces it.
         grace: Seconds the children have to exit after the interrupt.
         colour: Whether to colour the prefixes; on when ``out`` is a terminal.
+        writers: Given, every thread that writes to ``out`` (the readers and the notices) is added to it, so
+            the caller can tell whether one is still blocked on the output (:func:`leave`).
 
     Returns:
         0 when stopped, or the code of the child whose exit ended the session (1 for a clean exit).
@@ -469,6 +476,7 @@ def run(
     lock = threading.Lock()
     running: list[tuple[Child, object]] = []
     pumps: list[threading.Thread] = []
+    writers = writers if writers is not None else []
     requests = _StopRequests()
     restore = _on_stop_signals(requests, names=("SIGINT", *STOP_SIGNALS))
     ignore_interrupts_again = _children_take_interrupts(requests)
@@ -489,9 +497,12 @@ def run(
                     start_new_session=os.name != "nt",
                 )
                 running.append((child, process))
-                pump = threading.Thread(target=_pump, args=(child, process, out, lock, colour), daemon=True)
+                pump = threading.Thread(
+                    target=_pump, args=(child, process, out, lock, colour), name="docsgpt-dev-output", daemon=True
+                )
                 pump.start()
                 pumps.append(pump)
+                writers.append(pump)
         ignore_interrupts_again()
 
         while True:
@@ -499,13 +510,13 @@ def run(
                 code = process.poll()
                 if code is not None:
                     requests.stopping = True
-                    _say(out, lock, _line(child.name, f"exited with {code}", colour) + "\n")
+                    writers.append(_say(out, lock, _line(child.name, f"exited with {code}", colour) + "\n"))
                     return code or 1
             sleep(0.2)
     except KeyboardInterrupt as exc:
         requests.stopping = True
         reason = f" on {signal.Signals(exc.number).name}" if isinstance(exc, Terminated) else ""
-        _say(out, lock, f"\nStopping{reason} ...\n")
+        writers.append(_say(out, lock, f"\nStopping{reason} ...\n"))
         return 0
     finally:
         # From here on a stop signal only hurries the shutdown; one that raised would skip it.
@@ -521,3 +532,35 @@ def run(
         finally:
             ignore_interrupts_again()
             restore()
+
+
+def leave(code: int, writers: list[threading.Thread]) -> int:
+    """The code to exit with; or, while a thread that wrote the session's output is still alive, exit now.
+
+    Such a thread is blocked: on stdout, or reading a pipe a grandchild still holds open. A thread blocked writing to a full or paused stdout holds the lock of its buffer. The interpreter flushes
+    stdout as it shuts down, cannot get that lock, and aborts (``Fatal Python error: _enter_buffered_busy``,
+    exit 134). The children are stopped by then, and everything the output could take has been written, so
+    this process leaves without that last flush. stdout and stderr are flushed first where they still take
+    writes, on a thread that is given up on as a notice is.
+
+    Args:
+        code: What ``run`` returned.
+        writers: The threads ``run`` wrote to the output with.
+
+    Returns:
+        ``code``, when no writer is left; otherwise it does not return.
+    """
+    if not any(writer.is_alive() for writer in writers):
+        return code
+
+    def flush() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+
+    flusher = threading.Thread(target=flush, name="docsgpt-dev-flush", daemon=True)
+    flusher.start()
+    flusher.join(SAY_TIMEOUT)
+    os._exit(code)
