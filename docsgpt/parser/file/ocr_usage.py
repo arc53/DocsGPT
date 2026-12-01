@@ -14,6 +14,9 @@ one batch of pages for an engine billed by the page) goes through
 
 Rows are written per request, not per file: a limit check sees spend as it
 happens, and a worker that is killed has already recorded what it spent.
+A request to free OCR (the operator's own hardware with no price put on it)
+is still a row, with its pages, at cost 0 and with no tokens: a local OCR
+ingest uses up nothing of its payer's token quota.
 Outside any run with a payer (a CLI parse, a test) nothing is written, as
 for a model call nobody pays for. A parse reused from the parse cache sends
 no request, so it records nothing.
@@ -337,6 +340,11 @@ def record_ocr_request(
     Never raises: a request that was sent is already spent, and failing to
     record it must not cost the page it paid for.
 
+    The row of a request to free OCR (:func:`_sent_for_free`) carries its
+    pages and no tokens, so it counts toward no token quota. The tally, and
+    the engine's own counts for the file's metadata and usage log line, keep
+    the tokens the engine reported.
+
     Args:
         model_id: The OCR model's registry id (``docsgpt.core.ocr_models``).
         pages: Pages the request was billed for.
@@ -363,11 +371,37 @@ def record_ocr_request(
     tally = _tally.get()
     if tally is not None:
         tally.add(pages=pages, prompt_tokens=prompt_tokens, generated_tokens=generated_tokens, cost_usd=cost)
+    if _sent_for_free(model_id, cost):
+        # Nobody is charged for it, in dollars or in a token quota's tokens.
+        prompt_tokens = generated_tokens = 0
     try:
         _write_usage_row(model_id, pages, prompt_tokens, generated_tokens, cost)
     except Exception:  # noqa: BLE001 - see the docstring
         logger.exception("OCR usage persist failed")
     return cost
+
+
+def _sent_for_free(model_id: Optional[str], cost: float) -> bool:
+    """Whether a request went to free OCR: the operator's own hardware, with no price put on it.
+
+    That is the live model of a local Ollama or vLLM while ``OCR_MODEL`` is
+    unset (``ocr_models.free_ocr_model_id``), which is also what prices it at
+    0. A hosted engine, an entry named with ``OCR_MODEL`` and any request that
+    was given a cost are not free, and record the tokens they reported.
+
+    Args:
+        model_id: The registry id the request is recorded under.
+        cost: What the request was priced at.
+    """
+    if cost or not model_id:
+        return False
+    from docsgpt.core.ocr_models import free_ocr_model_id
+
+    try:
+        return str(model_id) == free_ocr_model_id()
+    except Exception:  # noqa: BLE001 - an engine that cannot be resolved is not known to be free
+        logger.warning("Could not tell whether OCR is free; recording its tokens", exc_info=True)
+        return False
 
 
 def _write_usage_row(

@@ -117,9 +117,10 @@ def free_ocr_model_id(config: Optional[Any] = None) -> Optional[str]:
 
     That is the model ``OCR_ENGINE`` implies (``OCR_MODEL`` unset) on the
     operator's own hardware: DeepSeek-OCR on a local Ollama or vLLM. Its
-    requests are recorded, with their pages and tokens, at cost 0: the
-    fallback rate for unpriced models is for endpoints that may bill, and
-    must never charge a user for the operator's own GPU. Naming an entry
+    requests are recorded, with their pages, at cost 0 and with no tokens
+    (``ocr_usage.record_ocr_request``): the fallback rate for unpriced models
+    is for endpoints that may bill, and must never charge a user, in dollars
+    or against a token quota, for the operator's own GPU. Naming an entry
     with ``OCR_MODEL`` prices own hardware as that entry says.
 
     Args:

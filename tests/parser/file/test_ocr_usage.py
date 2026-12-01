@@ -24,9 +24,13 @@ from docsgpt.parser.file import ocr_parser, ocr_usage
 from docsgpt.parser.file.base_parser import BaseParser
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
 from docsgpt.quotas.payer import billed_to
+from docsgpt.quotas.run_limits import RunLimitReached, RunLimits
+from docsgpt.storage.db.repositories.quota_policies import QuotaPoliciesRepository
+from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 
 TEAM = "11111111-1111-4111-8111-111111111111"
 NOVITA_OCR = "novita/deepseek/deepseek-ocr-2"
+_LONG_AGO = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -253,15 +257,59 @@ class TestDeepseekEngine:
         (row,) = _rows(usage_db)
         assert row["model_id"] == "per-page" and float(row["cost"]) == pytest.approx(0.004)
 
-    def test_a_local_server_is_recorded_at_no_cost(self, ocr_catalog, usage_db, monkeypatch):
+    @pytest.mark.parametrize("provider, model_id", [
+        ("ollama", "ollama/deepseek-ocr:3b"), ("vllm", "vllm/deepseek-ai/DeepSeek-OCR"),
+    ])
+    def test_a_local_server_is_recorded_with_its_pages_at_no_cost_and_no_tokens(
+        self, ocr_catalog, usage_db, monkeypatch, provider, model_id,
+    ):
+        """Free OCR spends nothing: not dollars, and not the tokens a token quota counts."""
         monkeypatch.setattr(ocr_catalog, "OCR_ENGINE", "deepseek")
+        monkeypatch.setattr(ocr_catalog, "OCR_DEEPSEEK_PROVIDER", provider)
         monkeypatch.setattr(ocr_catalog, "QUOTA_UNPRICED_RATE_PER_MILLION", [1.0, 2.0])
         engine = ocr_parser.DeepseekOcrEngine()
-        assert engine.registry_model_id == "ollama/deepseek-ocr:3b"
+        assert engine.registry_model_id == model_id
+        with patch("requests.post", side_effect=[_answer(950, 400), _answer(940, 10)]):
+            with billed_to("alice", kind="knowledge", team_id=TEAM), ocr_usage.tallied() as tally:
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+
+        rows = _rows(usage_db)
+        assert [(row["source"], row["model_id"], row["billed_pages"]) for row in rows] == [("ocr", model_id, 1)] * 2
+        assert [(row["user_id"], row["run_kind"], row["team_id"]) for row in rows] == [("alice", "knowledge", TEAM)] * 2
+        assert [(row["prompt_tokens"], row["generated_tokens"]) for row in rows] == [(0, 0)] * 2
+        assert [float(row["cost"]) for row in rows] == [0.0, 0.0]
+        # The source's page totals are unchanged, and nothing was spent.
+        assert (tally.requests, tally.pages, tally.cost_usd) == (2, 2, 0.0)
+        # What the engine reported is still in the file's own counts (its metadata, its usage log line).
+        assert engine.usage() == {"requests": 2, "prompt_tokens": 1890, "completion_tokens": 410}
+        assert TokenUsageRepository(usage_db).usage_totals(user_id="alice", start=_LONG_AGO) == (0, 0.0)
+
+    def test_a_local_server_given_a_price_records_its_tokens(self, ocr_catalog, usage_db, monkeypatch):
+        """``OCR_MODEL`` puts a price on the operator's own GPU; its requests then count like a hosted engine's."""
+        monkeypatch.setattr(ocr_catalog, "OCR_ENGINE", "deepseek")
+        monkeypatch.setattr(ocr_catalog, "OCR_MODEL", NOVITA_OCR)
+        engine = ocr_parser.DeepseekOcrEngine()
         with patch("requests.post", return_value=_answer(950, 400)), billed_to("alice", kind="knowledge"):
             engine.ocr_image(Image.new("RGB", (8, 8)))
         (row,) = _rows(usage_db)
-        assert float(row["cost"]) == 0.0 and row["billed_pages"] == 1 and row["prompt_tokens"] == 950
+        assert (row["prompt_tokens"], row["generated_tokens"], row["billed_pages"]) == (950, 400, 1)
+        assert float(row["cost"]) == pytest.approx(1350 * 0.03 / 1_000_000)
+
+    def test_the_usage_line_of_a_free_parse_keeps_the_tokens_the_engine_reported(
+        self, ocr_catalog, usage_db, monkeypatch, caplog,
+    ):
+        """They size a local GPU's work; only the usage row leaves them out."""
+        monkeypatch.setattr(ocr_catalog, "OCR_ENGINE", "deepseek")
+        engine = ocr_parser.DeepseekOcrEngine()
+        with patch("requests.post", return_value=_answer(950, 400)), billed_to("alice", kind="knowledge"):
+            engine.ocr_image(Image.new("RGB", (8, 8)))
+            with caplog.at_level(logging.INFO, logger="docsgpt.parser.file.ocr_parser"):
+                ocr_parser._log_usage("scan.pdf", engine, ocr_parser.usage_metadata(engine))
+        (record,) = [r for r in caplog.records if r.getMessage().startswith("OCR of scan.pdf")]
+        line = record.getMessage()
+        assert "950 prompt token(s), 400 completion token(s)" in line and "cost_usd=0.000000" in line
+        assert ocr_parser.usage_metadata(engine)["ocr_prompt_tokens"] == 950
 
     def test_the_usage_line_names_the_payer_the_source_and_the_cost(self, novita, usage_db, caplog):
         engine = ocr_parser.DeepseekOcrEngine()
@@ -276,6 +324,59 @@ class TestDeepseekEngine:
         assert "user_id=alice" in line and "source_id=source-9" in line and line.endswith("cached=false")
         assert (record.user_id, record.source_id, record.ocr_cached) == ("alice", "source-9", False)
         assert record.cost_usd == pytest.approx(1350 * 0.03 / 1_000_000)
+
+
+@pytest.mark.unit
+class TestTokenQuota:
+    """OCR on the operator's own hardware uses up none of a token quota; hosted OCR counts its tokens."""
+
+    @pytest.fixture
+    def quota(self, ocr_catalog, usage_db, monkeypatch):
+        """Alice may spend 1000 tokens this month; each OCR page reports 1350."""
+
+        @contextmanager
+        def _use_pg_conn():
+            yield usage_db
+
+        monkeypatch.setattr("docsgpt.quotas.run_limits.db_readonly", _use_pg_conn)
+        monkeypatch.setattr("docsgpt.quotas.run_limits.settings.QUOTA_PERIOD", "month")
+        monkeypatch.setattr(ocr_catalog, "OCR_ENGINE", "deepseek")
+        QuotaPoliciesRepository(usage_db).upsert(scope="user", subject_id="alice", bucket="all", token_limit=1000)
+        return ocr_catalog
+
+    def _ocr_a_big_scan(self, pages: int = 4) -> int:
+        """OCR ``pages`` pages as an ingest alice pays for; returns the requests that were sent."""
+        engine = ocr_parser.DeepseekOcrEngine()
+        with patch("requests.post", return_value=_answer(950, 400)) as post:
+            with billed_to("alice", kind="knowledge", limits=RunLimits.start("alice", bucket="direct")):
+                for _ in range(pages):
+                    try:
+                        engine.ocr_image(Image.new("RGB", (8, 8)))
+                    except ocr_parser.OcrRefusedError:
+                        break
+        return post.call_count
+
+    def test_local_ocr_leaves_the_quota_for_chat(self, quota, usage_db):
+        assert self._ocr_a_big_scan(pages=4) == 4
+
+        rows = _rows(usage_db)
+        assert [row["billed_pages"] for row in rows] == [1, 1, 1, 1]
+        assert sum(row["prompt_tokens"] + row["generated_tokens"] for row in rows) == 0
+        # The next chat call of hers is let through: 5400 tokens of OCR were never counted.
+        RunLimits.start("alice", bucket="direct").check_call()
+
+    def test_hosted_ocr_counts_its_tokens(self, quota, usage_db, monkeypatch):
+        monkeypatch.setattr(quota, "OCR_DEEPSEEK_PROVIDER", "novita")
+        monkeypatch.setattr(quota, "OCR_DEEPSEEK_API_KEY", "key")
+
+        # The first page crosses the 1000 tokens; the second is never sent.
+        assert self._ocr_a_big_scan(pages=4) == 1
+
+        (row,) = _rows(usage_db)
+        assert (row["prompt_tokens"], row["generated_tokens"], row["model_id"]) == (950, 400, NOVITA_OCR)
+        with pytest.raises(RunLimitReached) as stopped:
+            RunLimits.start("alice", bucket="direct").check_call()
+        assert (stopped.value.exceeded.budget, stopped.value.exceeded.usage) == ("tokens", 1350)
 
 
 class _PagedParser(BaseParser):

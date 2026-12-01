@@ -349,7 +349,10 @@ request(s), 1 rate limited (429), 2.0s waited, 3 page(s) billed, 2853 prompt
 token(s), 110 completion token(s)`; each retry is logged only at debug level. A
 file parsed again after the cool-down logs a second line that counts only that
 attempt, so add the two for the file's cost.
-These counts are not charged to user quotas.
+Requests to a hosted endpoint, or to one given a price with `OCR_MODEL`, are also
+recorded as usage and count toward the payer's [usage quota](/Deploying/Usage-Quotas).
+A local Ollama or vLLM with `OCR_MODEL` unset is free: its pages are recorded at $0
+and 0 tokens, so the counts above use up no quota.
 
 ### Checking the endpoint
 

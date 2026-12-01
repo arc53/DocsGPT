@@ -12,7 +12,7 @@ Responses never include tokens or secrets.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Union
 
 from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
@@ -421,6 +421,18 @@ class ConnectionSetup(Resource):
                               code="writes_forbidden")
             if disabled:
                 return _error("This connector is turned off by an admin", 403, code="disabled")
+            queue_sync = None
+            if body.get("sync"):
+                # Checked before any tool is made: a sync that is refused (a bad
+                # request, a copy, a selection over a size cap) answers without
+                # the tools, so it must not leave any behind.
+                checked = _prepare_sync(access.owner_id, row, body["sync"], actor=user_id)
+                if isinstance(checked, Response):
+                    return checked
+                if isinstance(checked, tuple):
+                    message, status, *code = checked
+                    return _error(message, status, **({"code": code[0]} if code else {}))
+                queue_sync = checked
             if discover:
                 # GitHub's tool is its MCP server, and so is an MCP preset's
                 # (rebuilt after it was deleted): read its actions before the
@@ -451,23 +463,21 @@ class ConnectionSetup(Resource):
                     )
                 account_parameters = service.connection_parameters(row)
                 tool_payload = [service.serialize_tool(tool, account_parameters) for tool in tools]
-            sources = []
-            if body.get("sync"):
-                started = _start_sync(access.owner_id, row, body["sync"], actor=user_id)
-                if isinstance(started, Response):
-                    return started
-                if isinstance(started, tuple):
-                    message, status, *code = started
-                    return _error(message, status, **({"code": code[0]} if code else {}))
-                sources.append(started)
+            sources = [queue_sync()] if queue_sync is not None else []
         except Exception as err:
             current_app.logger.error(f"Error setting up connection: {err}", exc_info=True)
             return _error("Failed to set up connection", 500)
         return make_response(jsonify({"success": True, "tools": tool_payload, "sources": sources}), 200)
 
 
-def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None):
-    """Queue the first ingest of a source synced from ``row``.
+def _prepare_sync(
+    user_id: str, row: dict, sync: dict, *, actor: str | None = None,
+) -> Union[Response, tuple, Callable[[], dict]]:
+    """Check the first ingest of a source synced from ``row``, and return what queues it.
+
+    Everything that can refuse the sync runs here, before the caller makes
+    the connection's tools; nothing is claimed or queued until the returned
+    function is called.
 
     Args:
         user_id: The connection's owner, and so the new source's: the person, or a team's principal.
@@ -480,11 +490,12 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             who added it, they pay for it and hear its events.
 
     Returns:
-        The source summary (of the ingest already in flight, when the same
-        selection is still in its first one), ``(message, status)`` on a bad
-        request, the 409 response naming the source the owner already has of
-        this selection, or the 413 response for a connector selection over a
-        size cap. Nothing is queued for either refusal.
+        ``(message, status)`` or ``(message, status, code)`` on a bad request,
+        the 409 response naming the source the owner already has of this
+        selection, or the 413 response for a connector selection over a size
+        cap. Otherwise a function that queues the ingest and returns the
+        source summary (of the ingest already in flight, when the same
+        selection is still in its first one).
     """
     from docsgpt.api.user.sources import duplicates
     from docsgpt.api.user.sources.upload import (
@@ -619,33 +630,38 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         }
     if actor and actor != user_id:
         kwargs["actor_id"] = actor
-    task_id = None
-    if scoped_key:
-        task_id, cached = _claim_task_or_get_cached(scoped_key, "connection_setup_sync")
-        if cached is not None:
-            return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": name}
-    source_id = str(_derive_source_id(scoped_key)) if scoped_key else str(uuid.uuid4())
-    claimed_key = scoped_key
-    if not allow_copy:
-        # The same selection still in its first ingest has no source row to
-        # be found by: that ingest is joined, not started again.
-        claimed_key, task_id, joined = join_in_flight_selection(
-            user_id, duplicates.selection_identity(definition.sync_ingestor, selection, str(row["id"])),
-            "ingest_connector_task" if task_fn is ingest_connector_task else "ingest_remote",
-            claimed_key, task_id, source_id,
+
+    def _queue() -> dict:
+        """Claim the request's key, join the same selection's first ingest or queue this one."""
+        task_id = None
+        if scoped_key:
+            task_id, cached = _claim_task_or_get_cached(scoped_key, "connection_setup_sync")
+            if cached is not None:
+                return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": name}
+        source_id = str(_derive_source_id(scoped_key)) if scoped_key else str(uuid.uuid4())
+        claimed_key = scoped_key
+        if not allow_copy:
+            # The same selection still in its first ingest has no source row to
+            # be found by: that ingest is joined, not started again.
+            claimed_key, task_id, joined = join_in_flight_selection(
+                user_id, duplicates.selection_identity(definition.sync_ingestor, selection, str(row["id"])),
+                "ingest_connector_task" if task_fn is ingest_connector_task else "ingest_remote",
+                claimed_key, task_id, source_id,
+            )
+            if joined is not None:
+                _release_claim(claimed_key)
+                return {
+                    "id": joined["source_id"], "task_id": joined["task_id"], "name": name, "sync_frequency": frequency,
+                }
+        options = {"task_id": task_id} if task_id else {}
+        if folder_id:
+            kwargs["folder_id"] = folder_id
+        task = task_fn.apply_async(
+            kwargs={**kwargs, "idempotency_key": scoped_key, "source_id": source_id}, **options,
         )
-        if joined is not None:
-            _release_claim(claimed_key)
-            return {
-                "id": joined["source_id"], "task_id": joined["task_id"], "name": name, "sync_frequency": frequency,
-            }
-    options = {"task_id": task_id} if task_id else {}
-    if folder_id:
-        kwargs["folder_id"] = folder_id
-    task = task_fn.apply_async(
-        kwargs={**kwargs, "idempotency_key": scoped_key, "source_id": source_id}, **options,
-    )
-    return {"id": source_id, "task_id": task_id or task.id, "name": name, "sync_frequency": frequency}
+        return {"id": source_id, "task_id": task_id or task.id, "name": name, "sync_frequency": frequency}
+
+    return _queue
 
 
 @connections_ns.route("/connections/<string:connection_id>/repositories")
