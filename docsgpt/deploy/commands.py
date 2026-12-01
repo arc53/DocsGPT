@@ -926,6 +926,10 @@ def _revision_known(revision: str) -> bool:
         return False
 
 
+#: The settings that say what the backend does to its database on start.
+_SETUP_SETTINGS = ("AUTO_CREATE_DB", "AUTO_MIGRATE")
+
+
 class _NotABoolean(ValueError):
     """A boolean setting the backend cannot read, so it does not start."""
 
@@ -970,7 +974,7 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
 
     Args:
         uri: The ``POSTGRES_URI`` whose database is missing.
-        env: The stack's settings file.
+        env: The stack's settings file, its AUTO_CREATE_DB and AUTO_MIGRATE already checked by ``_check_postgres``.
 
     Returns:
         The check, or None when the server could not be asked and the connection error should stand.
@@ -990,13 +994,8 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
     except (psycopg.Error, OSError, ValueError, TypeError):
         return None
     missing = f'PostgreSQL {version}, database "{name}" does not exist'
-    for setting in ("AUTO_CREATE_DB", "AUTO_MIGRATE"):
-        try:
-            off = _setting_off(env, setting)
-        except _NotABoolean as exc:
-            return Check("postgres", "fail", f"{missing}, and {exc}, so the backend does not start; set it to "
-                                             "true or false")
-        if off:
+    for setting in _SETUP_SETTINGS:
+        if _setting_off(env, setting):
             return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
     if not may_create:
         return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
@@ -1017,7 +1016,7 @@ def _schema_not_at_head(version: str, current: Optional[str], head: str, env: Ma
         version: The server's version.
         current: The revision the database is at; None when nothing has been migrated into it.
         head: The revision this version wants.
-        env: The stack's settings file.
+        env: The stack's settings file, its AUTO_MIGRATE already checked by ``_check_postgres``.
 
     Returns:
         The ``postgres`` line of the report.
@@ -1030,12 +1029,7 @@ def _schema_not_at_head(version: str, current: Optional[str], head: str, env: Ma
         return Check("postgres", "fail", f"PostgreSQL {version} at {current}, which this version does not know "
                                          f"(a newer version or another branch migrated it) and cannot migrate to "
                                          f"{head}; run the version that migrated it")
-    try:
-        migrates = not _setting_off(env, "AUTO_MIGRATE")
-    except _NotABoolean as exc:
-        return Check("postgres", "fail", f"{state}, and {exc}, so the backend does not start; set it to true "
-                                         "or false")
-    if migrates:
+    if not _setting_off(env, "AUTO_MIGRATE"):
         return Check("postgres", "warn", f"{state}; DocsGPT migrates it on start, or run `docsgpt migrate` now")
     return Check("postgres", "fail", f"{state}, and AUTO_MIGRATE is off; run `docsgpt migrate`")
 
@@ -1052,6 +1046,13 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
     """
     if not uri:
         return Check("postgres", "fail", "POSTGRES_URI is not set")
+    env = env or {}
+    for setting in _SETUP_SETTINGS:
+        # Whatever state the database is in: the backend's settings reject the value, so it does not start.
+        try:
+            _setting_off(env, setting)
+        except _NotABoolean as exc:
+            return Check("postgres", "fail", f"{exc}, so the backend does not start; set it to true or false")
     try:
         import psycopg
     except ImportError:
@@ -1073,13 +1074,13 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
     except (psycopg.Error, OSError, ValueError) as exc:
         from docsgpt.storage.db.bootstrap import _is_missing_database
 
-        not_created = _database_not_created_yet(uri, env or {}) if _is_missing_database(exc) else None
+        not_created = _database_not_created_yet(uri, env) if _is_missing_database(exc) else None
         if not_created:
             return not_created
         return Check("postgres", "fail", f"cannot connect to {_endpoint(uri)}: {_scrub(str(exc).strip(), uri)}")
     head = _migration_head()
     if not current or (head and current != head):
-        return _schema_not_at_head(version, current or None, head or "the newest revision", env or {})
+        return _schema_not_at_head(version, current or None, head or "the newest revision", env)
     return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")
 
 

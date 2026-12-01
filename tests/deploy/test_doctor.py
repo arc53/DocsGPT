@@ -430,6 +430,15 @@ class TestPostgresCheck:
         assert check.level == "fail"
         assert f"AUTO_MIGRATE is not a boolean: {value!r}" in check.detail
 
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_a_database_at_head_still_fails_a_setting_the_backend_cannot_read(self, monkeypatch, setting, value):
+        """The schema is current, but the backend's settings reject the value, so it does not start."""
+        _postgres_answering(monkeypatch)
+        check = commands._check_postgres("postgresql://localhost/d", {setting: value})
+        assert check.level == "fail"
+        assert f"{setting} is not a boolean: {value!r}" in check.detail
+
     @pytest.mark.parametrize("value", ["yes", "on", "TRUE", "1"])
     def test_every_spelling_the_backend_reads_as_on_is_on(self, monkeypatch, value):
         _postgres_answering(monkeypatch, table=None, revision=None)
