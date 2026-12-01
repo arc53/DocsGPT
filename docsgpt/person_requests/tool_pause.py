@@ -257,7 +257,7 @@ def pause_for_approval(fixed: Mapping[str, Any], *, agent: Any, continuation: Ma
         logger.exception("asking about a tool call of agent %s failed", fixed.get("agent_id"))
         _forget(str(pause["id"]))
         return None
-    link(str(pause["id"]), str(request["id"]))
+    link(str(pause["id"]), str(request["id"]), str(pending[0]["call_id"]))
     return request_view(request, trigger=str(fixed.get("trigger")), starter_id=fixed.get("starter_id"))
 
 
@@ -269,10 +269,11 @@ def _forget(pause_id: str) -> None:
         logger.exception("deleting pause %s failed (the sweep takes it)", pause_id)
 
 
-def link(pause_id: str, request_id: str) -> None:
+def link(pause_id: str, request_id: str, call_id: str) -> None:
+    """Point the pause at the request just made about ``call_id``, unless it already waits on a later call."""
     try:
         with db_session() as conn:
-            AgentRunPausesRepository(conn).set_request(pause_id, request_id)
+            AgentRunPausesRepository(conn).set_request(pause_id, request_id, call_id)
     except Exception:
         # The resume finds the pause from the request's details; this is the record the reconcile reads.
         logger.exception("recording request %s on pause %s failed", request_id, pause_id)

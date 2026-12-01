@@ -454,6 +454,29 @@ class TestTheAnswer:
             {"call_id": "call-1", "decision": "approved"}, {"call_id": "call-2", "decision": "denied"},
         ]
 
+    def test_a_late_link_does_not_point_the_pause_back_at_a_settled_request(self, pg_conn, headless):
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        stalled: list = []
+        real_link = tool_pause.link
+
+        def stalls_first(*args):
+            if not stalled:
+                stalled.append(args)  # the worker that made the first request stalls before linking it
+                return
+            real_link(*args)
+
+        with patch.object(tool_pause, "link", stalls_first):
+            _pause(pg_conn, agent, _call("call-1"), _call("call-2", action="delete_message"))
+            [first] = _open_tool_requests(pg_conn)
+            _answer(pg_conn, first["id"], SETTER)  # the resume asks about call-2 and links that request
+        [second] = _open_tool_requests(pg_conn)
+        with patch("docsgpt.person_requests.tool_pause.db_session", lambda: _ctx(pg_conn)):
+            real_link(*stalled[0])
+        [pause] = _pauses(pg_conn)
+        assert (str(pause["request_id"]), pause["current_call_id"]) == (str(second["id"]), "call-2")
+        taken = PersonRequestsRepository(pg_conn).count_open_tool_for_agent(str(agent["id"]), limit=10)
+        assert taken == 1
+
     def test_a_next_call_after_the_agent_moved_asks_nobody_and_ends_the_run(self, pg_conn, headless):
         from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING
 

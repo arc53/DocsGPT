@@ -136,7 +136,7 @@ class TestRetention:
 
         pauses = AgentRunPausesRepository(conn)
         pause = pauses.create(trigger="schedule", current_call_id="call-1", state={})
-        assert pauses.set_request(str(pause["id"]), str(request["id"]))
+        assert pauses.set_request(str(pause["id"]), str(request["id"]), "call-1")
         return str(pause["id"])
 
     def _ids(self, conn, table: str) -> set:

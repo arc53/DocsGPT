@@ -71,14 +71,27 @@ class AgentRunPausesRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
-    def set_request(self, pause_id: str, request_id: str) -> bool:
-        """Record the request the pause now waits on."""
+    def set_request(self, pause_id: str, request_id: str, call_id: str) -> bool:
+        """Record the request the pause now waits on, while the pause still waits on the call it asks about.
+
+        The request can be answered and the pause rearmed on its turn's next
+        call before this write lands; a late write then matches nothing, so
+        the pause never points back at a settled request.
+
+        Args:
+            pause_id: The pause.
+            request_id: The request just made.
+            call_id: The call that request asks about.
+
+        Returns:
+            True when the pointer was written.
+        """
         result = self._conn.execute(
             text(
                 "UPDATE agent_run_pauses SET request_id = CAST(:r AS uuid), updated_at = clock_timestamp() "
-                "WHERE id = CAST(:id AS uuid)"
+                "WHERE id = CAST(:id AS uuid) AND current_call_id = :call"
             ),
-            {"id": str(pause_id), "r": str(request_id)},
+            {"id": str(pause_id), "r": str(request_id), "call": str(call_id)},
         )
         return result.rowcount > 0
 

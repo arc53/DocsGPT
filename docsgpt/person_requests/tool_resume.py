@@ -273,7 +273,7 @@ def _go_on(claimed: dict, request: dict) -> dict:
             for call in rest:
                 decisions[str(call["call_id"])] = {"decision": "denied", "status": "unasked", "denial": denial}
         else:
-            tool_pause.link(pause_id, str(asked["id"]))
+            tool_pause.link(pause_id, str(asked["id"]), following)
             return {"resumed": False, "waiting": str(asked["id"])}
     return _carry_on(pause_id, state)
 
