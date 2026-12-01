@@ -454,17 +454,20 @@ def pause_key_turn(
     With the agent's setting on ``ask`` the turn is saved here like an
     unattended run (trigger ``api``: outside traffic, so the team's Admins or
     the named people are asked) and its rest is billed as the key's traffic is
-    (the published-access payer).
+    (the published-access payer). An agent moved to another workspace while
+    the turn ran asks nobody, as a move ends a waiting run: its new workspace
+    would be asked, and billed, about a call made under the old one.
 
     Args:
-        agent: The paused turn's agent (its ``agent_id`` and executor are read).
+        agent: The paused turn's agent (its ``agent_id``, ``user`` (who the turn ran as) and executor are read).
         continuation: Its ``_pending_continuation``.
         conversation_id: The key's conversation, where the rest is added as a new message; None for none.
         query: The turn's question.
         model_id: The turn's model.
 
     Returns:
-        The request's view for the caller, or None when nothing could be saved or nobody asked.
+        The request's view for the caller, or None when nothing could be saved, nobody asked, or the agent
+        moved workspace.
     """
     from docsgpt.agents.unattended_approvals import asking_setting
     from docsgpt.quotas.payer import published_access_payer
@@ -481,6 +484,11 @@ def pause_key_turn(
         agent_row = dict(found) if found is not None else None
         setting = asking_setting(agent_row)
         if agent_row is None or setting is None:
+            return None
+        # The row is read after the turn; the turn ran as the owner it had then. ``create_request``
+        # checks the same owner again under its lock, for a move after this read.
+        if str(agent_row.get("user_id") or "") != str(getattr(agent, "user", None) or ""):
+            logger.info("agent %s moved workspace during its key turn; the turn asks nobody", agent_id)
             return None
         executor = getattr(agent, "tool_executor", None)
         fixed = run_context(

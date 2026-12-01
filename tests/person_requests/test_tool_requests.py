@@ -932,8 +932,11 @@ class TestATeamKeysTurn:
     """A team agent's key: its gated call asks the team's Admins (or the named people), never the key holder."""
 
     def _agent_obj(self, agent):
+        # The turn ran as the agent's owner then (``BaseAgent.user``: the team's principal on a team key).
         executor = SimpleNamespace(external_caller=True, public_link_caller=False)
-        return SimpleNamespace(agent_id=str(agent["id"]), tool_executor=executor, **vars(_paused_agent()))
+        return SimpleNamespace(
+            agent_id=str(agent["id"]), user=agent["user_id"], tool_executor=executor, **vars(_paused_agent())
+        )
 
     def test_it_asks_the_admins_and_its_rest_runs_as_the_keys_traffic(self, pg_conn, headless):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
@@ -955,6 +958,26 @@ class TestATeamKeysTurn:
         [call] = headless.calls
         assert call["endpoint"] == "tool_resume" and call["external_caller"] is True
         assert call["payer"] == ADMIN and call["run_kind"] == "published"
+
+    @pytest.mark.parametrize("to", ["personal", "another_team"])
+    def test_an_agent_moved_during_the_turn_asks_nobody(self, pg_conn, headless, to):
+        # The turn ran under team A; a request saved now would ask, and bill, the agent's new workspace.
+        agent = _agent(pg_conn, principal_id(_team(pg_conn)))
+        turn = self._agent_obj(agent)
+        moved_to = OWNER if to == "personal" else principal_id(_team(pg_conn))
+        pg_conn.execute(
+            text("UPDATE agents SET user_id = :owner WHERE id = CAST(:id AS uuid)"),
+            {"owner": moved_to, "id": str(agent["id"])},
+        )
+        with routed(pg_conn), patch("docsgpt.quotas.payer.published_access_payer", return_value=OWNER) as payer, patch(
+            "docsgpt.storage.db.session.db_readonly", lambda: _ctx(pg_conn)
+        ):
+            view = tool_pause.pause_key_turn(turn, _continuation(), conversation_id=None,
+                                             query="send the digest", model_id="gpt-4o-mini")
+        assert view is None
+        assert _open_tool_requests(pg_conn) == [] and _pauses(pg_conn) == []
+        payer.assert_not_called()
+        assert headless.calls == []
 
     def test_with_the_setting_off_nothing_is_saved(self, pg_conn):
         agent = AgentsRepository(pg_conn).create(principal_id(_team(pg_conn)), "Desk", "published")
