@@ -120,6 +120,26 @@ class TestReuse:
             {k: v for k, v in d.extra_info.items() if k not in strip} for d in second_docs
         ]
 
+    def test_a_scan_stored_as_its_pages_placeholders_is_parsed_again(self, tmp_path, cache_db):
+        """Stored before a parse told placeholders from text: reusing it would index them for good."""
+        old = CountingParser(output="<!-- image -->\n\n<!-- image -->\n\n<!-- image -->\n\n<!-- image -->")
+        _read(_folder(tmp_path, "one", {"scan.pdf": b"%PDF four scanned pages"}), old)
+        now = CountingParser(output=["page one, read at last"])
+
+        reader, docs = _read(_folder(tmp_path, "two", {"scan.pdf": b"%PDF four scanned pages"}), now)
+
+        assert (now.calls, reader.cache_hits) == (1, 0)
+        assert [d.text for d in docs] == ["page one, read at last"]
+        # What it read replaces the stored placeholders.
+        again, _ = _read(_folder(tmp_path, "three", {"scan.pdf": b"%PDF four scanned pages"}), now)
+        assert (now.calls, again.cache_hits) == (1, 1)
+
+    def test_text_beside_a_placeholder_is_a_parse_like_any_other(self, tmp_path, cache_db):
+        parser = CountingParser(output="<!-- image -->\n\nA caption under the picture.")
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), parser)
+        reader, _ = _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), parser)
+        assert (parser.calls, reader.cache_hits) == (1, 1)
+
     def test_a_hit_skips_the_parser_init_too(self, tmp_path, cache_db):
         _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), CountingParser())
         fresh = CountingParser()

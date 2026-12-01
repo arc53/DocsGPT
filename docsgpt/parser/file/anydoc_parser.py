@@ -16,7 +16,6 @@ otherwise the legacy parser for the suffix) delegates there; without one the
 file fails loudly as ``DocumentParseError`` rather than being stored empty.
 """
 import logging
-import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -27,6 +26,7 @@ from docsgpt.parser.file.base_parser import (
     NoTextLayerError,
     delegate_parse,
     module_available,
+    text_chars,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,15 +86,9 @@ def anydoc_available() -> bool:
     return module_available("anydoc")
 
 
-# What docling exports for a picture it did not read: with OCR off, one per
-# scanned page. A placeholder is not text, however many of them there are.
-_IMAGE_PLACEHOLDER_RE = re.compile(r"<!--\s*image\s*-->")
-
-
 def _result_chars(result: Union[str, List[str]]) -> int:
     """Stripped character count of a parser result (str or list of rows), image placeholders left out."""
-    parts = result if isinstance(result, list) else [result]
-    return sum(len(_IMAGE_PLACEHOLDER_RE.sub("", str(part)).strip()) for part in parts)
+    return text_chars(result)
 
 
 def _needs_ocr(exc: Exception) -> bool:

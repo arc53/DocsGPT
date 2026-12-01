@@ -316,6 +316,14 @@ class ParseCache:
         if not isinstance(content, (str, list)):
             # Unreadable side file or a malformed row: parse again, and the store replaces it.
             return None
+        from docsgpt.parser.file.base_parser import only_image_placeholders
+
+        if only_image_placeholders(content):
+            # A scan stored as the placeholders of its pages, before a parse
+            # told those from text: read again, so it is reported as needing
+            # OCR (or OCR'd) rather than indexed as placeholders for as long
+            # as the entry keeps being used.
+            return None
         metadata = row.get("parser_metadata")
         self.hits += 1
         return content, dict(metadata) if isinstance(metadata, dict) else {}

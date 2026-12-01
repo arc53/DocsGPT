@@ -2,12 +2,29 @@
 
 import importlib.util
 import logging
+import re
 import sys
 from abc import abstractmethod
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
 logger = logging.getLogger(__name__)
+
+#: What docling exports for a picture it did not read: with OCR off, one per
+#: scanned page. A placeholder is not text, however many of them there are.
+IMAGE_PLACEHOLDER_RE = re.compile(r"<!--\s*image\s*-->")
+
+
+def text_chars(result: Union[str, List[str]]) -> int:
+    """Stripped character count of a parser's output (text or a list of rows), image placeholders left out."""
+    parts = result if isinstance(result, list) else [result]
+    return sum(len(IMAGE_PLACEHOLDER_RE.sub("", str(part)).strip()) for part in parts)
+
+
+def only_image_placeholders(result: Union[str, List[str]]) -> bool:
+    """Whether a parser's output is image placeholders and nothing else: a scan that was not read."""
+    parts = result if isinstance(result, list) else [result]
+    return any(IMAGE_PLACEHOLDER_RE.search(str(part)) for part in parts) and text_chars(result) == 0
 
 
 class DocumentParseError(Exception):
