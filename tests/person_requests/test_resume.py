@@ -93,6 +93,21 @@ def _run(conn, run_id) -> dict:
     return WorkflowRunsRepository(conn).get(run_id)
 
 
+@contextmanager
+def _rolled_back_on_error(conn):
+    """As ``routed``, but each transaction is a savepoint that rolls back when it raises, as a real one does."""
+
+    @contextmanager
+    def _session():
+        with conn.begin_nested():
+            yield conn
+
+    with routed(conn), patch("docsgpt.person_requests.resume.db_session", _session), patch(
+        "docsgpt.person_requests.service.db_session", _session
+    ):
+        yield
+
+
 class TestWaysOut:
     def test_an_answer_walks_on_down_its_way_and_completes(self, pg_conn, headless):
         run_id, request = _pause(pg_conn)
@@ -1185,6 +1200,24 @@ class TestStopWaiting:
         run_id, request = _pause(pg_conn)
         _approve(pg_conn, request)
         with routed(pg_conn):
+            assert resume.stop_waiting(str(request["id"]), "budget_exceeded", "over") is False
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+
+    def test_a_stop_whose_cancel_fails_leaves_the_run_waiting_for_its_answer(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        with _rolled_back_on_error(pg_conn), patch.object(
+            PersonRequestsRepository, "cancel", side_effect=RuntimeError("db blip")
+        ):
+            with pytest.raises(RuntimeError):
+                resume.stop_waiting(str(request["id"]), "budget_exceeded", "over")
+        # Nothing committed: the run still waits on its open request, so an answer carries it on (and ends it).
+        assert _run(pg_conn, run_id)["status"] == "waiting"
+        assert PersonRequestsRepository(pg_conn).get(str(request["id"]))["status"] == "open"
+        assert _resume(pg_conn, run_id, _approve(pg_conn, request))["resumed"] is True
+
+    def test_a_request_settled_as_the_stop_runs_is_left_to_its_resume(self, pg_conn, headless):
+        run_id, request = _pause(pg_conn)
+        with _rolled_back_on_error(pg_conn), patch.object(PersonRequestsRepository, "cancel", return_value=None):
             assert resume.stop_waiting(str(request["id"]), "budget_exceeded", "over") is False
         assert _run(pg_conn, run_id)["status"] == "waiting"
 

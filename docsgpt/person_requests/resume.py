@@ -939,15 +939,18 @@ def budget_stop(checkpoint: dict) -> Optional[str]:
 
 
 def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = False) -> bool:
-    """End what waits on an open request without going on, then cancel the request and tell those asked.
+    """End what waits on an open request without going on, cancel the request in the same transaction, tell those asked.
 
     For a run that may not wait any longer (a scheduled run over its token
     budget, a deleted agent's): a ``step`` request's run is claimed and ended
-    ``failed`` with ``reason``; a ``tool`` request's pause is dropped. No
-    resume is enqueued. Unless ``tell``, the caller records the run's end on
-    its trigger (once); with it, a ``step`` run's chat card and scheduled row
-    are told here as a resume that ended it would (:func:`_tell_ended`), and
-    a paused tool run's scheduled row ends with ``reason`` and ``sentence``.
+    ``failed`` with ``reason``; a ``tool`` request's pause is dropped. The
+    request's cancel and its audit event commit with that end or not at all,
+    so a stop that raises left the run waiting on its open request, for its
+    answer to carry on. No resume is enqueued. Unless ``tell``, the caller
+    records the run's end on its trigger (once); with it, a ``step`` run's
+    chat card and scheduled row are told here as a resume that ended it would
+    (:func:`_tell_ended`), and a paused tool run's scheduled row ends with
+    ``reason`` and ``sentence``.
 
     Args:
         request_id: The open request the run waits on.
@@ -960,7 +963,9 @@ def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = Fa
         resume already took the run (that resume carries it on).
     """
     from docsgpt.agents.workflow_agent import settle_ask_step
-    from docsgpt.person_requests.service import cancel_by_system
+    from docsgpt.person_requests.notices import REQUEST_CANCELLED as CANCELLED_EVENT
+    from docsgpt.person_requests.notices import announce_cancelled, event_payload
+    from docsgpt.person_requests.service import SYSTEM_ACTOR, _audit
     from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
 
     with db_readonly() as conn:
@@ -969,38 +974,51 @@ def stop_waiting(request_id: str, reason: str, sentence: str, *, tell: bool = Fa
         return False
     checkpoint: dict = {}
     pause: Optional[dict] = None
-    with db_session() as conn:
-        if request.get("kind") == "step":
-            repo = WorkflowRunsRepository(conn)
-            claimed = repo.claim_resume(str(request["workflow_run_id"]), str(request["id"]))
-            if claimed is None:
-                return False
-            checkpoint = claimed.get("checkpoint") or {}
-            steps, _index = settle_ask_step(
-                claimed.get("steps") or [], checkpoint.get("node_id"), status="failed", error=sentence
-            )
-            repo.finalize(
-                str(claimed["id"]),
-                str(claimed["user_id"]),
-                "failed",
-                result={**(checkpoint.get("state") or {}), "error": sentence, "failed_reason": reason},
-                steps=steps,
-                ended_at=datetime.now(timezone.utc),
-            )
-        else:
-            details = request.get("details") or {}
-            pauses = AgentRunPausesRepository(conn)
-            pause = pauses.get(str(details.get("pause_id") or "")) if tell else None
-            if not pauses.drop_waiting(str(details.get("pause_id") or ""), str(details.get("call_id") or "")):
-                return False
-    settled = cancel_by_system(str(request["id"]))
+    try:
+        with db_session() as conn:
+            if request.get("kind") == "step":
+                repo = WorkflowRunsRepository(conn)
+                claimed = repo.claim_resume(str(request["workflow_run_id"]), str(request["id"]))
+                if claimed is None:
+                    return False
+                checkpoint = claimed.get("checkpoint") or {}
+                steps, _index = settle_ask_step(
+                    claimed.get("steps") or [], checkpoint.get("node_id"), status="failed", error=sentence
+                )
+                repo.finalize(
+                    str(claimed["id"]),
+                    str(claimed["user_id"]),
+                    "failed",
+                    result={**(checkpoint.get("state") or {}), "error": sentence, "failed_reason": reason},
+                    steps=steps,
+                    ended_at=datetime.now(timezone.utc),
+                )
+            else:
+                details = request.get("details") or {}
+                pauses = AgentRunPausesRepository(conn)
+                pause = pauses.get(str(details.get("pause_id") or "")) if tell else None
+                if not pauses.drop_waiting(str(details.get("pause_id") or ""), str(details.get("call_id") or "")):
+                    return False
+            settled = PersonRequestsRepository(conn).cancel(str(request["id"]), None)
+            if settled is None:
+                # Settled since it was read: its resume carries the run on, so the end above is undone.
+                raise _Unstopped()
+            payload = event_payload(conn, settled)
+            _audit(conn, CANCELLED_EVENT, settled, actor=SYSTEM_ACTOR, source=payload["source"])
+    except _Unstopped:
+        return False
+    announce_cancelled(settled, payload)
     if tell and request.get("kind") == "step":
-        _tell_ended(checkpoint, settled or request, reason, sentence)
+        _tell_ended(checkpoint, settled, reason, sentence)
     elif tell and pause is not None:
         from docsgpt.person_requests.tool_resume import _end
 
         _end(pause.get("state") or {}, reason, sentence=sentence)
     return True
+
+
+class _Unstopped(Exception):
+    """The request was settled as the stop ran: its transaction rolls back, and the answer's resume goes on."""
 
 
 def stop_for_agent(request_ids: list[str], sentence: str = AGENT_DELETED) -> int:

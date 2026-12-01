@@ -707,6 +707,26 @@ class TestStopWaiting:
         assert _open_tool_requests(pg_conn) == []
         assert sent["enqueued"] == []
 
+    def test_a_stop_whose_cancel_fails_keeps_the_pause_for_its_answer(self, pg_conn, headless):
+        from docsgpt.person_requests import resume
+
+        @contextmanager
+        def _session():
+            with pg_conn.begin_nested():
+                yield pg_conn
+
+        agent = _agent(pg_conn, OWNER)
+        _pause(pg_conn, agent)
+        [request] = _open_tool_requests(pg_conn)
+        with routed(pg_conn), patch("docsgpt.person_requests.resume.db_session", _session), patch(
+            "docsgpt.person_requests.service.db_session", _session
+        ), patch.object(PersonRequestsRepository, "cancel", side_effect=RuntimeError("db blip")):
+            with pytest.raises(RuntimeError):
+                resume.stop_waiting(str(request["id"]), "budget_exceeded", "over")
+        # Nothing committed: the pause still waits on its open request, and its answer carries the run on.
+        assert [p["status"] for p in _pauses(pg_conn)] == ["waiting"]
+        assert _answer(pg_conn, request["id"], OWNER)["results"] == [{"resumed": True, "status": "completed"}]
+
 
 class TestADeletedAgent:
     def _delete(self, conn, agent, user):
