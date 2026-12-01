@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from unittest.mock import MagicMock, patch
 
 import psycopg
@@ -69,7 +70,8 @@ class TestLosingTheCreateRace:
 def test_every_process_racing_to_create_the_database_gets_it(postgresql_proc, caplog):
     """Against a real server: none of the processes creating the database at once fails, and it exists."""
     proc = postgresql_proc
-    name = "docsgpt_create_race"
+    # A name of its own: a database left by an aborted run would turn every racer into a plain duplicate.
+    name = f"docsgpt_create_race_{uuid.uuid4().hex[:12]}"
     url = make_url(f"postgresql+psycopg://{proc.user}:{proc.password or ''}@{proc.host}:{proc.port}/{name}")
     racers = 4
     start = threading.Barrier(racers)
@@ -87,18 +89,20 @@ def test_every_process_racing_to_create_the_database_gets_it(postgresql_proc, ca
             host=proc.host, port=proc.port, user=proc.user, password=proc.password, dbname="postgres", autocommit=True
         )
 
-    threads = [threading.Thread(target=create) for _ in range(racers)]
+    threads = [threading.Thread(target=create, daemon=True) for _ in range(racers)]
     try:
         with caplog.at_level(logging.INFO):
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join(60)
+        hung = [thread for thread in threads if thread.is_alive()]
         with maintenance() as conn:
             exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone()
     finally:
         with maintenance() as conn:
             conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name)))
 
+    assert not hung
     assert failures == []
     assert exists
