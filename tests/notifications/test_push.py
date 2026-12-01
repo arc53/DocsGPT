@@ -15,6 +15,9 @@ from docsgpt.notifications import push
 from docsgpt.storage.db.repositories.push_subscriptions import PushSubscriptionsRepository
 
 
+pytestmark = pytest.mark.fresh_db
+
+
 def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -181,6 +184,34 @@ class TestBuildPayload:
         assert payload["tag"] == "docsgpt:c1"
         assert push.build_payload(kind="x", title="", body="", url="//evil", conversation_id=None)["url"] == "/"
         assert push.build_payload(kind="x", title="", body="", url="/c/1", conversation_id=None)["title"] == "DocsGPT"
+
+    def test_one_notice_per_schedule_on_the_device(self):
+        def tag(schedule_id):
+            return push.build_payload(
+                kind="schedule_paused", title="t", body="b", url="/", conversation_id=None, schedule_id=schedule_id,
+            )["tag"]
+
+        assert tag("s1") == "docsgpt:schedule:s1"
+        assert tag("s1") != tag("s2")
+        assert push.build_payload(kind="job", title="t", body="b", url="/", conversation_id=None)["tag"] == (
+            "docsgpt:job"
+        )
+
+    def test_one_push_per_request_on_the_device(self):
+        def tag(kind, request_id, conversation_id=None, schedule_id=None):
+            return push.build_payload(
+                kind=kind, title="t", body="b", url="/", conversation_id=conversation_id, schedule_id=schedule_id,
+                request_id=request_id,
+            )["tag"]
+
+        assert tag("request", "r1") == "docsgpt:request:r1"
+        # Two requests with no chat or schedule do not replace each other; the answer replaces its own request.
+        assert tag("request", "r1") != tag("request", "r2")
+        assert tag("request_answered", "r1") == tag("request", "r1")
+        assert tag("request_expired", "r1") != tag("request_expired", "r2")
+        # A chat or a schedule still keeps one push for itself.
+        assert tag("request", "r1", conversation_id="c1") == "docsgpt:c1"
+        assert tag("request", "r1", schedule_id="s1") == "docsgpt:schedule:s1"
 
     def test_fits_in_a_push_message(self):
         payload = push.build_payload(kind="monitor", title="é" * 500, body="日" * 2000, url="/c/x", conversation_id="x")

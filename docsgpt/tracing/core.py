@@ -76,7 +76,6 @@ _current: ContextVar[Optional["Trace"]] = ContextVar("docsgpt_trace", default=No
 
 #: Context variables :func:`wrap` hands to other threads along with the trace.
 _carried: List[ContextVar] = []
-_UNSET = object()
 
 
 def _new_id() -> str:
@@ -454,6 +453,12 @@ class Trace:
                     total += int(value)
             return total
 
+        cost = sum(
+            float(value)
+            for s in llm
+            if isinstance(value := s.attributes.get("docsgpt.cost_usd"), (int, float))
+            and not isinstance(value, bool)
+        )
         summary = {
             "llm_calls": len(llm),
             "tool_calls": len(tools),
@@ -461,6 +466,7 @@ class Trace:
             "retrieval_ms": round(sum(s.duration_ms or 0 for s in retrieval), 1),
             "input_tokens": _tokens("gen_ai.usage.input_tokens"),
             "output_tokens": _tokens("gen_ai.usage.output_tokens"),
+            "cost_usd": round(cost, 6),
             "errors": sum(1 for s in self.spans if s.status == STATUS_ERROR),
         }
         # Only traces that asked the decision model carry its counters. A call
@@ -655,11 +661,12 @@ def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     Use around work handed to a thread pool or ``threading.Thread``; those do
     not inherit context variables. The variables registered with :func:`carry`
-    are bound whether or not a trace is active. With neither a trace nor a
-    carried value set, ``fn`` is returned unchanged.
+    are bound whether or not a trace is active; one holding ``None`` (unset,
+    or reset after a finalized generator) carries nothing. With neither a
+    trace nor a carried value, ``fn`` is returned unchanged.
     """
     trace = _current.get()
-    values = [(var, value) for var in _carried if (value := var.get(_UNSET)) is not _UNSET]
+    values = [(var, value) for var in _carried if (value := var.get(None)) is not None]
     if trace is None and not values:
         return fn
     parent = trace.current_parent() if trace is not None else None

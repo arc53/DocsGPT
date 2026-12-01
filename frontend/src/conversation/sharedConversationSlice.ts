@@ -2,6 +2,7 @@ import { envVar } from '@/env';
 import { createSlice } from '@reduxjs/toolkit';
 import type { PayloadAction } from '@reduxjs/toolkit';
 import store from '../store';
+import { readChatRequest } from '../personRequests/chatRequest';
 import { hydrateSegments } from './answerSegments';
 import { Query, Status, Answer } from '../conversation/conversationModels';
 import {
@@ -84,6 +85,16 @@ export const fetchSharedAnswer = createAsyncThunk<Answer, { question: string }>(
                   query: { tool_calls: data.tool_calls },
                 }),
               );
+            } else if (data.type === 'person_request') {
+              // A workflow stopped to ask a person: the reader learns it waits.
+              const personRequest = readChatRequest(data.request);
+              if (personRequest)
+                dispatch(
+                  updateQuery({
+                    index: state.sharedConversation.queries.length - 1,
+                    query: { personRequest },
+                  }),
+                );
             } else if (data.type === 'guardrail') {
               // Shared conversations stream through the same route and so hit
               // the same output guard. Without this the event fell into the
@@ -123,17 +134,18 @@ export const fetchSharedAnswer = createAsyncThunk<Answer, { question: string }>(
           attachmentIds,
         );
         if (answer) {
-          let sourcesPrepped = [];
-          sourcesPrepped = answer.sources.map((source: { title: string }) => {
-            if (source && source.title) {
-              const titleParts = source.title.split('/');
-              return {
-                ...source,
-                title: titleParts[titleParts.length - 1],
-              };
-            }
-            return source;
-          });
+          const sourcesPrepped = answer.sources.map(
+            (source: { title: string }) => {
+              if (source && source.title) {
+                const titleParts = source.title.split('/');
+                return {
+                  ...source,
+                  title: titleParts[titleParts.length - 1],
+                };
+              }
+              return source;
+            },
+          );
 
           dispatch(
             updateQuery({
@@ -168,6 +180,10 @@ export const sharedConversationSlice = createSlice({
     setIdentifier(state, action: PayloadAction<string>) {
       state.identifier = action.payload;
     },
+    // Opening another share starts empty, not on the last one's chat.
+    resetSharedConversation() {
+      return initialState;
+    },
     setFetchedData(
       state,
       action: PayloadAction<{
@@ -183,14 +199,22 @@ export const sharedConversationSlice = createSlice({
         ? JSON.parse(previousQueriesStr)
         : [];
       // A share carries the saved order as lengths; the bubble needs the text.
-      const fetched = queries.map((query) => ({
-        ...query,
-        segments: hydrateSegments(
-          query.segments,
-          query.response,
-          query.thought,
-        ),
-      }));
+      const fetched = queries.map((query) => {
+        const { person_request: stored, ...rest } = query as Query & {
+          person_request?: unknown;
+        };
+        const personRequest = readChatRequest(stored);
+        return {
+          ...rest,
+          segments: hydrateSegments(
+            query.segments,
+            query.response,
+            query.thought,
+          ),
+          // Only that the turn waits (or no longer does) for a person.
+          ...(personRequest ? { personRequest } : {}),
+        };
+      });
       state.queries = [...fetched, ...localySavedQueries];
       state.title = title;
       state.date = date;
@@ -323,6 +347,7 @@ export const sharedConversationSlice = createSlice({
 export const {
   setStatus,
   setIdentifier,
+  resetSharedConversation,
   setFetchedData,
   setClientApiKey,
   raiseError,
@@ -347,5 +372,4 @@ export const selectDate = (state: RootState) => state.sharedConversation.date;
 
 type RootState = ReturnType<typeof store.getState>;
 
-sharedConversationSlice;
 export default sharedConversationSlice.reducer;

@@ -41,7 +41,7 @@ class FakeProcess:
 class TestPlan:
     def test_the_api_and_worker_run_from_the_checkout(self, tmp_path, monkeypatch):
         monkeypatch.delenv("DOCSGPT_HOME", raising=False)
-        children = dev.plan(_args(), tmp_path, watching=False)
+        children = dev.plan(_args(), tmp_path, watching=False, platform="linux")
         assert _named(children) == ["api", "worker"]
         api, worker = children
         assert api.command[-6:-1] == ["api", "--host", "127.0.0.1", "--port", "7091"]
@@ -58,6 +58,44 @@ class TestPlan:
         children = dev.plan(_args(), tmp_path, watching=False)
         for child in children:
             assert child.env["DOCSGPT_HOME"] == str(home)
+
+    def test_the_children_reach_the_api_on_the_port_it_was_given(self, tmp_path, monkeypatch):
+        """The worker posts FAISS indexes back to the API, and the UI talks to it, on the chosen port."""
+        monkeypatch.delenv("WORKER_API_URL", raising=False)
+        monkeypatch.delenv("VITE_API_HOST", raising=False)
+        (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+        monkeypatch.setattr(dev.shutil, "which", lambda name: f"/usr/bin/{name}")
+        children = dev.plan(_args(port=7291, ui=True), tmp_path, watching=False, platform="linux")
+        assert _named(children) == ["api", "worker", "ui"]
+        for child in children:
+            assert child.env["WORKER_API_URL"] == "http://127.0.0.1:7291"
+            assert child.env["VITE_API_HOST"] == "http://127.0.0.1:7291"
+
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("0.0.0.0", "http://127.0.0.1:7091"),
+            ("", "http://127.0.0.1:7091"),
+            ("::", "http://[::1]:7091"),
+            ("0:0::0", "http://[::1]:7091"),
+            ("localhost", "http://localhost:7091"),
+            ("192.168.1.5", "http://192.168.1.5:7091"),
+            ("::1", "http://[::1]:7091"),
+        ],
+    )
+    def test_the_api_address_follows_the_host_it_binds(self, tmp_path, monkeypatch, host, expected):
+        """A wildcard bind is reached on loopback; a specific interface only on that interface."""
+        monkeypatch.delenv("WORKER_API_URL", raising=False)
+        api = dev.plan(_args(host=host), tmp_path, watching=False)[0]
+        assert api.env["WORKER_API_URL"] == expected
+
+    def test_an_address_set_in_the_shell_is_kept(self, tmp_path, monkeypatch):
+        """The children inherit the shell; an explicit choice there is not overridden."""
+        monkeypatch.setenv("WORKER_API_URL", "http://api.internal:9000")
+        monkeypatch.setenv("VITE_API_HOST", "https://example.test")
+        for child in dev.plan(_args(port=7291), tmp_path, watching=False):
+            assert "WORKER_API_URL" not in child.env
+            assert "VITE_API_HOST" not in child.env
 
     def test_the_worker_restarts_on_save_when_watchfiles_is_there(self, tmp_path):
         """Celery has no reloader of its own, so it is wrapped in one."""
@@ -78,11 +116,82 @@ class TestPlan:
     def test_no_worker(self, tmp_path):
         assert _named(dev.plan(_args(worker=False), tmp_path, watching=False)) == ["api"]
 
+    @pytest.fixture
+    def analytics_on(self, monkeypatch):
+        monkeypatch.setattr(dev, "analytics_enabled", lambda home: True)
+
+    @pytest.fixture
+    def analytics_off(self, monkeypatch):
+        monkeypatch.setattr(dev, "analytics_enabled", lambda home: False)
+
+    def test_a_solo_pool_worker_gets_an_analytics_worker_next_to_it(self, tmp_path, analytics_on):
+        """macOS and Windows run the solo pool, which a minutes-long sweep would hold while searches time out."""
+        children = dev.plan(_args(), tmp_path, watching=False, platform="darwin")
+        assert _named(children) == ["api", "worker", "analytics"]
+        analytics = children[2]
+        assert analytics.command[-4:] == ["worker", "--analytics", "-l", "INFO"]
+        assert analytics.cwd == tmp_path
+        assert analytics.env == children[1].env
+
+    def test_the_analytics_worker_restarts_on_save_like_the_worker(self, tmp_path, analytics_on):
+        analytics = dev.plan(_args(), tmp_path, watching=True, platform="win32")[2]
+        assert "watchfiles" in analytics.command
+        assert "docsgpt worker --analytics" in " ".join(analytics.command)
+
+    @pytest.mark.parametrize("platform", ["darwin", "win32"])
+    def test_with_analytics_off_no_analytics_worker_idles(self, tmp_path, analytics_off, platform):
+        """Beat schedules no sweep while it is off, and turning it on means restarting ``docsgpt dev``."""
+        children = dev.plan(_args(), tmp_path, watching=False, platform=platform)
+        assert _named(children) == ["api", "worker"]
+
+    def test_the_switch_is_read_from_the_children_s_data_home(self, tmp_path, monkeypatch):
+        """Their DOCSGPT_HOME is the checkout unless the shell sets one, so its .env is theirs."""
+        monkeypatch.delenv("DOCSGPT_HOME", raising=False)
+        seen = []
+        monkeypatch.setattr(dev, "analytics_enabled", lambda home: seen.append(home) or True)
+        dev.plan(_args(), tmp_path, watching=False, platform="darwin")
+        assert seen == [tmp_path]
+
+    def test_the_switch_is_read_from_the_home_s_env_file(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("DOCSGPT_ENV_FILE", raising=False)
+        monkeypatch.delenv("DECISION_ANALYTICS_ENABLED", raising=False)
+        (tmp_path / ".env").write_text("DECISION_ANALYTICS_ENABLED=true\n")
+        assert dev.analytics_enabled(tmp_path) is True
+        (tmp_path / ".env").write_text("DECISION_ANALYTICS_ENABLED=false\n")
+        assert dev.analytics_enabled(tmp_path) is False
+
+    def test_the_switch_follows_an_env_file_and_the_shell_like_the_children(self, tmp_path, monkeypatch):
+        """They inherit DOCSGPT_ENV_FILE and every exported variable, which wins over the file."""
+        monkeypatch.delenv("DECISION_ANALYTICS_ENABLED", raising=False)
+        env_file = tmp_path / "custom.env"
+        env_file.write_text("DECISION_ANALYTICS_ENABLED=true\n")
+        monkeypatch.setenv("DOCSGPT_ENV_FILE", str(env_file))
+        assert dev.analytics_enabled(tmp_path / "home") is True
+        monkeypatch.setenv("DECISION_ANALYTICS_ENABLED", "false")
+        assert dev.analytics_enabled(tmp_path / "home") is False
+
+    def test_settings_that_do_not_load_still_start_the_analytics_worker(self, tmp_path, monkeypatch):
+        """As before the switch was read: the children report the broken settings themselves."""
+        monkeypatch.setenv("DOCSGPT_ENV_FILE", str(tmp_path / "missing.env"))
+        assert dev.analytics_enabled(tmp_path) is True
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_a_prefork_worker_keeps_the_analytics_queue(self, tmp_path, monkeypatch, enabled):
+        monkeypatch.setattr(dev, "analytics_enabled", lambda home: enabled)
+        assert _named(dev.plan(_args(), tmp_path, watching=False, platform="linux")) == ["api", "worker"]
+
+    def test_no_worker_means_no_analytics_worker(self, tmp_path, analytics_on):
+        assert _named(dev.plan(_args(worker=False), tmp_path, watching=False, platform="darwin")) == ["api"]
+
+    def test_every_label_lines_up(self):
+        lines = [dev._line(name, "x", colour=False) for name in ("api", "worker", "analytics", "ui", "llm")]
+        assert len({line.index("|") for line in lines}) == 1, lines
+
     def test_the_mock_llm_starts_first_and_the_others_are_pointed_at_it(self, tmp_path):
         """A dev loop that needs no API key: the mock has to be up before the API asks it anything."""
         (tmp_path / "scripts").mkdir()
         (tmp_path / "scripts" / "mock_llm.py").write_text("", encoding="utf-8")
-        children = dev.plan(_args(mock_llm=True), tmp_path, watching=False)
+        children = dev.plan(_args(mock_llm=True), tmp_path, watching=False, platform="linux")
         assert _named(children) == ["llm", "api", "worker"]
         api = children[1]
         assert api.env["LLM_PROVIDER"] == "openai"
@@ -129,7 +238,7 @@ class TestRun:
         children = [dev.Child(name="api", command=["true"], cwd=tmp_path)]
         code = dev.run(children, out=out, spawn=self._spawn([FakeProcess(["hello\n"], code=0)]),
                        sleep=lambda _: None, colour=False)
-        assert "api    | hello" in out.getvalue()
+        assert f"{'api'.ljust(dev.WIDTH)} | hello" in out.getvalue()
         assert code == 1, "a child that ends by itself ends the session, however it exited"
 
     def test_output_in_flight_is_not_lost_when_run_returns(self, tmp_path):

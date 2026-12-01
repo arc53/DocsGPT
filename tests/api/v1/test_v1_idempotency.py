@@ -50,6 +50,9 @@ from tests.api.v1.test_v1_tool_pause_finalization import (
 )
 
 
+pytestmark = pytest.mark.fresh_db
+
+
 # ---------------------------------------------------------------------------
 # Helper-contract tests (drive the real task_dedup row directly)
 # ---------------------------------------------------------------------------

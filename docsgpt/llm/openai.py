@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os.path
+from functools import partial
 from typing import Any, Callable, Optional
 
 from openai import BadRequestError, OpenAI
@@ -13,6 +14,7 @@ from docsgpt.core import log_context
 from docsgpt.core.settings import settings
 from docsgpt.llm.base import BaseLLM, optional_int
 from docsgpt.llm.credential_scope import OPENAI_DEFAULT_BASE_URL, check_credential_scope
+from docsgpt.llm.deadlines import provider_event, stream_commit
 from docsgpt.llm.tool_images import (
     IMAGES_KEY,
     data_url,
@@ -105,6 +107,19 @@ def _is_previous_response_not_found(error: Exception) -> bool:
         return True
     text = str(error).lower()
     return "previous response" in text and "not found" in text
+
+
+def _is_chain_rejection(error: Exception) -> bool:
+    """The provider refused a chained request because its stored transcript disagrees with it.
+
+    Either the response it chains onto is gone, or the request answers a call
+    that transcript does not hold (or misses one it does). The same input sent
+    unchained, as the full local history, is accepted.
+    """
+    if _is_previous_response_not_found(error):
+        return True
+    text = str(error)
+    return "No tool call found for function call output" in text or "No tool output found for function call" in text
 
 
 def _data_url_mime(value) -> Optional[str]:
@@ -288,6 +303,14 @@ class OpenAILLM(BaseLLM):
         # call_ids the most recent response emitted; the chained-request
         # coverage guard checks the next turn answers all of them.
         self._last_response_call_ids = set()
+        # True when ``_last_response_call_ids`` is known to list every call of
+        # the response the next request chains onto, even when it is empty (a
+        # finished answer). The guard then also drops outputs that response
+        # never asked for; while unknown it only runs on a non-empty set.
+        self._chain_call_ids_known = False
+        # Whether the request in flight went out chained, so a rejection of
+        # the chain can be retried unchained.
+        self._request_chained = False
         self._last_reasoning_items = []
         self._last_usage = None
         # One-shot guard consumed by ``_prefer_provider_usage``: fresh
@@ -390,6 +413,7 @@ class OpenAILLM(BaseLLM):
         # Tolerant of rows persisted before ``call_ids`` existed: an empty
         # set keeps the guard disabled rather than rejecting the state.
         self._last_response_call_ids = set(state.get("call_ids") or ())
+        self._chain_call_ids_known = "call_ids" in state
         self._last_reasoning_items = list(state.get("reasoning_items") or [])
         self._reasoning_for_calls = dict(state.get("reasoning_for_calls") or {})
         self._call_rounds = [list(r) for r in state.get("call_rounds") or [] if isinstance(r, list)]
@@ -524,6 +548,38 @@ class OpenAILLM(BaseLLM):
         else:
             self._chain_reset_hint = "previous_call_failed"
 
+    def _unchain_after_rejection(self, error: Exception, model: Any) -> bool:
+        """Drop the chain when the provider refused it, so the call can be retried unchained.
+
+        A chained request is checked only against what this process knows of
+        the stored transcript; a rejection means the two disagree. The full
+        local history is accepted, so the same model retries once with it
+        rather than the turn moving to the fallback model.
+
+        Args:
+            error: What the chained request raised.
+            model: The model it went to.
+
+        Returns:
+            True when the request was chained and the error is a chain
+            rejection; the caller then retries without ``previous_response_id``.
+        """
+        if not (self._request_chained and _is_chain_rejection(error)):
+            return False
+        # A read the consumer abandoned (a stalled first token) stops here
+        # instead of resetting chain state that later calls rely on.
+        with stream_commit():
+            logger.warning(
+                "Chained Responses request rejected; retrying unchained on %s: %s",
+                model,
+                str(error)[:300],
+            )
+            self._request_chained = False
+            self._last_response_id = None
+            self._imported_response_id = None
+            self._chain_reset_hint = "not_found" if _is_previous_response_not_found(error) else "chain_rejected"
+        return True
+
     def start_responses_turn(self, reason: Optional[str] = None) -> None:
         """Reset continuity accumulated during the preceding user turn.
 
@@ -537,6 +593,7 @@ class OpenAILLM(BaseLLM):
         self._last_reasoning_items = []
         self._last_response_id = None
         self._last_response_call_ids = set()
+        self._chain_call_ids_known = False
         self._imported_response_id = None
         self._chain_system_hash = None
         self._pending_system_hash = None
@@ -698,6 +755,10 @@ class OpenAILLM(BaseLLM):
         # ``tool_result_images`` overrides either way.
         responses = self._uses_responses_api()
         native = native_tool_images(self, responses)
+        # Reasoning round-trips for providers that demand it (DeepSeek
+        # thinking mode); most other OpenAI-compatible APIs ignore the extra
+        # field, but a model that refuses it (Mistral: 422) turns it off.
+        send_reasoning = getattr(self.capabilities, "send_reasoning_content", True) is not False
         follow_up = []
 
         def flush_follow_up():
@@ -719,10 +780,7 @@ class OpenAILLM(BaseLLM):
             content = message.get("content")
             if role != "tool":
                 flush_follow_up()
-            # Reasoning round-trips for providers that demand it
-            # (DeepSeek thinking mode). Other OpenAI-compatible APIs
-            # ignore the extra field.
-            reasoning_content = message.get("reasoning_content")
+            reasoning_content = message.get("reasoning_content") if send_reasoning else None
 
             if role == "model":
                 role = "assistant"
@@ -896,6 +954,34 @@ class OpenAILLM(BaseLLM):
                 return normalized
         return ""
 
+    @classmethod
+    def _split_content_parts(cls, parts: list) -> tuple[str, str]:
+        """Split a streamed ``delta.content`` given as typed parts.
+
+        Mistral reasoning models send their thinking as
+        ``{"type": "thinking", "thinking": [{"type": "text", ...}]}`` parts
+        in ``delta.content`` rather than a string, and the chunk that closes
+        the thinking can also carry the answer's first ``text`` part.
+
+        Args:
+            parts: The delta's content: a list of part dicts or objects.
+
+        Returns:
+            The joined thinking text and the joined answer text. Parts of any
+            other type are left out of both.
+        """
+        thoughts, texts = [], []
+        for part in parts:
+            if isinstance(part, dict):
+                kind, field = part.get("type"), part.get
+            else:
+                kind, field = getattr(part, "type", None), partial(getattr, part)
+            if kind == "thinking":
+                thoughts.append(cls._normalize_reasoning_value(field("thinking", None)))
+            elif kind == "text":
+                texts.append(field("text", None) or "")
+        return "".join(thoughts), "".join(texts)
+
     def _note_tools_rejected(self, model: str, error: Exception) -> None:
         """Record that this endpoint refuses tool calling, warning once."""
         if not self._tools_rejected:
@@ -991,6 +1077,7 @@ class OpenAILLM(BaseLLM):
         # Convert max_tokens to max_completion_tokens for newer models
         if "max_tokens" in kwargs:
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+        self._apply_output_token_cap(kwargs)
 
         # Defense-in-depth: drop tools / response_format if the
         # registry's capability flags deny them.
@@ -1012,6 +1099,14 @@ class OpenAILLM(BaseLLM):
                     response_format=response_format,
                     previous_response_id=previous_response_id,
                     **kwargs,
+                )
+            except Exception as error:
+                if not self._unchain_after_rejection(error, model):
+                    self._note_chain_failure(error, model)
+                    raise
+            try:
+                return self._responses_gen(
+                    model, messages, tools=tools, response_format=response_format, **kwargs
                 )
             except Exception as error:
                 self._note_chain_failure(error, model)
@@ -1037,10 +1132,13 @@ class OpenAILLM(BaseLLM):
         )
         logging.debug("OpenAI request completed")
         self._record_chat_usage(getattr(response, "usage", None))
+        if not response.choices:
+            raise ValueError("LLM returned empty or filtered response")
         if tools:
             return response.choices[0]
-        else:
-            return response.choices[0].message.content
+        if response.choices[0].message is None:
+            raise ValueError("LLM returned empty or filtered response")
+        return response.choices[0].message.content
 
     def _raw_gen_stream(
         self,
@@ -1063,6 +1161,7 @@ class OpenAILLM(BaseLLM):
         # Convert max_tokens to max_completion_tokens for newer models
         if "max_tokens" in kwargs:
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+        self._apply_output_token_cap(kwargs)
 
         # See _raw_gen for rationale — drop tools/response_format when the
         # registry-provided capabilities say the model doesn't support them.
@@ -1076,14 +1175,26 @@ class OpenAILLM(BaseLLM):
 
         previous_response_id = kwargs.pop("previous_response_id", None)
         if self._uses_responses_api():
+            yielded = False
             try:
-                yield from self._responses_gen_stream(
+                for chunk in self._responses_gen_stream(
                     model,
                     messages,
                     tools=tools,
                     response_format=response_format,
                     previous_response_id=previous_response_id,
                     **kwargs,
+                ):
+                    yielded = True
+                    yield chunk
+                return
+            except Exception as error:
+                if yielded or not self._unchain_after_rejection(error, model):
+                    self._note_chain_failure(error, model)
+                    raise
+            try:
+                yield from self._responses_gen_stream(
+                    model, messages, tools=tools, response_format=response_format, **kwargs
                 )
             except Exception as error:
                 self._note_chain_failure(error, model)
@@ -1115,12 +1226,12 @@ class OpenAILLM(BaseLLM):
         # The request is issued before the loop, so a tools-unsupported 400
         # lands here with nothing yielded yet — the retry inside
         # ``_create_with_tool_fallback`` can never duplicate delivered output.
-        response = self._create_with_tool_fallback(
-            self.client.chat.completions.create, request_params, model
-        )
+        create = partial(self.client.chat.completions.create, timeout=self._stream_transport_timeout())
+        response = self._create_with_tool_fallback(create, request_params, model)
 
         try:
             for line in response:
+                provider_event()
                 logging.debug(f"OpenAI stream line: {line}")
                 self._record_chat_usage(getattr(line, "usage", None))
                 if not getattr(line, "choices", None):
@@ -1133,6 +1244,16 @@ class OpenAILLM(BaseLLM):
                     yield {"type": "thought", "thought": reasoning_text}
 
                 content = getattr(delta, "content", None)
+                if isinstance(content, list):
+                    thought, text = self._split_content_parts(content)
+                    if thought:
+                        yield {"type": "thought", "thought": thought}
+                    if text:
+                        yield text
+                    # The handler reads a yielded choice's content as answer
+                    # text; what the parts held has been surfaced here, and
+                    # the chunk's tool calls and finish reason still follow.
+                    delta.content = content = None
                 if isinstance(content, str) and content:
                     yield content
                     continue
@@ -1347,14 +1468,24 @@ class OpenAILLM(BaseLLM):
         the earlier turns, so only system context plus the tool results
         answering the chained response's calls need to be sent again.
 
-        The cut is the last assistant message. Any ``tool`` message inside the
-        trailing assistant/tool run *before* that cut is carried over too: a
-        batch written as one assistant message per call — instead of one
-        message carrying the whole batch — would otherwise lose every result
-        but the last, and the provider then rejects the request with "No tool
-        output found for function call <first unpaired call>". The assistant
-        messages in that run are not carried: the server already holds those
-        calls, and chained mode accepts bare ``function_call_output`` items.
+        The cut is the last assistant message. When that message made tool
+        calls, any ``tool`` message inside the trailing assistant/tool run
+        *before* the cut is carried over too: a batch written as one assistant
+        message per call — instead of one message carrying the whole batch —
+        would otherwise lose every result but the last, and the provider then
+        rejects the request with "No tool output found for function call
+        <first unpaired call>". The assistant messages in that run are not
+        carried: the server already holds those calls, and chained mode
+        accepts bare ``function_call_output`` items.
+
+        When the cut is an answer without calls (the previous turn's final
+        answer, as a later turn replays it), nothing is carried: that response
+        waits on no output. Carrying the turn's tool rounds re-sent every
+        result as a bare output, and when the stored transcript behind the
+        answer no longer held those calls (a compression during that turn
+        restarted it, or a fallback model answered some rounds) the provider
+        rejected the request with "No tool call found for function call
+        output".
         """
         last_assistant = -1
         for i, message in enumerate(messages):
@@ -1363,7 +1494,7 @@ class OpenAILLM(BaseLLM):
         if last_assistant < 0:
             return messages
         carried = []
-        i = last_assistant - 1
+        i = last_assistant - 1 if messages[last_assistant].get("tool_calls") else -1
         while i >= 0:
             role = messages[i].get("role")
             if role == "tool":
@@ -1470,7 +1601,7 @@ class OpenAILLM(BaseLLM):
             self._pending_system_hash = head_hash or self._chain_system_hash
         input_items = self._to_responses_input(trimmed, chained=True)
         expected = set(self._last_response_call_ids or ())
-        if expected:
+        if expected or self._chain_call_ids_known:
             kept, dropped = [], []
             for item in input_items:
                 if (
@@ -1595,7 +1726,7 @@ class OpenAILLM(BaseLLM):
             if kwargs.get("parallel_tool_calls") is not None:
                 params["parallel_tool_calls"] = bool(kwargs["parallel_tool_calls"])
 
-        store = bool(settings.OPENAI_RESPONSES_STORE)
+        store = bool(settings.OPENAI_RESPONSES_STORE) and not self.stateless
         params["store"] = store
         if store and previous_response_id:
             params["previous_response_id"] = previous_response_id
@@ -1719,7 +1850,7 @@ class OpenAILLM(BaseLLM):
 
     def _record_responses_metadata(self, response):
         rid = getattr(response, "id", None)
-        if rid:
+        if rid and not self.stateless:
             self._last_response_id = rid
         # The provider recorded this request, so the head it carried (or
         # kept) is now the chain's head — including "no head at all", when
@@ -1732,6 +1863,7 @@ class OpenAILLM(BaseLLM):
             self._chain_tools_hash = self._pending_tools_hash
             self._pending_tools_hash = None
         self._last_response_call_ids = self._function_call_ids(response)
+        self._chain_call_ids_known = True
         usage = getattr(response, "usage", None)
         if usage is not None:
             prompt = int(getattr(usage, "input_tokens", 0) or 0)
@@ -1829,13 +1961,17 @@ class OpenAILLM(BaseLLM):
         previous_response_id=None,
         **kwargs,
     ):
-        wanted = self._last_response_id or previous_response_id or self._imported_response_id
+        wanted = None if self.stateless else (
+            self._last_response_id or previous_response_id or self._imported_response_id
+        )
         # Built before the per-turn state is cleared: the coverage guard reads
         # the call_ids the chained response emitted.
         input_items, previous_response_id = self._build_responses_input(messages, wanted)
         self._note_chain(wanted, previous_response_id, model)
+        self._request_chained = bool(previous_response_id)
         self._last_response_id = None
         self._last_response_call_ids = set()
+        self._chain_call_ids_known = False
         self._last_usage = None
         self._last_finish_reason = None
         params = self._build_responses_params(
@@ -1908,13 +2044,17 @@ class OpenAILLM(BaseLLM):
         previous_response_id=None,
         **kwargs,
     ):
-        wanted = self._last_response_id or previous_response_id or self._imported_response_id
+        wanted = None if self.stateless else (
+            self._last_response_id or previous_response_id or self._imported_response_id
+        )
         # Built before the per-turn state is cleared: the coverage guard reads
         # the call_ids the chained response emitted.
         input_items, previous_response_id = self._build_responses_input(messages, wanted)
         self._note_chain(wanted, previous_response_id, model)
+        self._request_chained = bool(previous_response_id)
         self._last_response_id = None
         self._last_response_call_ids = set()
+        self._chain_call_ids_known = False
         self._last_usage = None
         self._last_finish_reason = None
         self._stream_reached_finish = False
@@ -1930,15 +2070,15 @@ class OpenAILLM(BaseLLM):
         self._note_prefix(params, model)
         # Issued before the event loop below, so the tool-less retry cannot
         # duplicate output already yielded.
-        response = self._create_with_tool_fallback(
-            self.client.responses.create, params, model
-        )
+        create = partial(self.client.responses.create, timeout=self._stream_transport_timeout())
+        response = self._create_with_tool_fallback(create, params, model)
 
         func_calls = {}
         reasoning_items = []
         refusal_delta_seen = False
         try:
             for event in response:
+                provider_event()
                 etype = getattr(event, "type", "")
                 if etype == "response.output_text.delta":
                     delta = getattr(event, "delta", "")
@@ -1996,21 +2136,25 @@ class OpenAILLM(BaseLLM):
                     status_error = self._responses_status_error(completed_response)
                     if status_error:
                         raise RuntimeError(status_error)
-                    self._stream_reached_finish = True
-                    self._record_responses_metadata(completed_response)
-                    self._last_reasoning_items = reasoning_items
-                    self._last_finish_reason = "tool_calls" if func_calls else "stop"
-                    if func_calls:
-                        tool_calls = []
-                        for position, index in enumerate(sorted(func_calls)):
-                            entry = func_calls[index]
-                            tool_calls.append(_RespToolCall(
-                                id=entry["call_id"],
-                                index=position,
-                                name=entry["name"],
-                                arguments=entry["arguments"],
-                            ))
-                        self._remember_reasoning(tool_calls, reasoning_items)
+                    tool_calls = [
+                        _RespToolCall(
+                            id=func_calls[index]["call_id"],
+                            index=position,
+                            name=func_calls[index]["name"],
+                            arguments=func_calls[index]["arguments"],
+                        )
+                        for position, index in enumerate(sorted(func_calls))
+                    ]
+                    # An abandoned stream must not overwrite the chain state
+                    # the fallback or next call relies on.
+                    with stream_commit():
+                        self._stream_reached_finish = True
+                        self._record_responses_metadata(completed_response)
+                        self._last_reasoning_items = reasoning_items
+                        self._last_finish_reason = "tool_calls" if func_calls else "stop"
+                        if tool_calls:
+                            self._remember_reasoning(tool_calls, reasoning_items)
+                    if tool_calls:
                         yield _RespChoice(
                             finish_reason="tool_calls",
                             delta=_RespDelta(tool_calls=tool_calls),
@@ -2020,9 +2164,10 @@ class OpenAILLM(BaseLLM):
                     details = getattr(incomplete_response, "incomplete_details", None)
                     reason = getattr(details, "reason", None)
                     if reason == "max_output_tokens":
-                        self._record_responses_metadata(incomplete_response)
-                        self._last_reasoning_items = reasoning_items
-                        self._last_finish_reason = "length"
+                        with stream_commit():
+                            self._record_responses_metadata(incomplete_response)
+                            self._last_reasoning_items = reasoning_items
+                            self._last_finish_reason = "length"
                         yield _RespChoice(
                             finish_reason="length",
                             delta=_RespDelta(tool_calls=None),
@@ -2064,6 +2209,15 @@ class OpenAILLM(BaseLLM):
         if self.capabilities is not None:
             return bool(self.capabilities.supports_structured_output)
         return True
+
+    def _apply_output_token_cap(self, kwargs):
+        """Bound ``max_completion_tokens`` by the model's ``max_output_tokens``.
+
+        The Responses path sends the same value as ``max_output_tokens``.
+        """
+        limit = self._capped_output_tokens(kwargs.get("max_completion_tokens"))
+        if limit is not None:
+            kwargs["max_completion_tokens"] = limit
 
     def _apply_reasoning_effort(self, kwargs):
         """Inject the model's configured reasoning_effort into ``kwargs``.

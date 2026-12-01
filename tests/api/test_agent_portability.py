@@ -10,6 +10,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
+from flask import Flask
 
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.api.user.agents.portability import (
@@ -22,6 +23,7 @@ from docsgpt.api.user.agents.portability import (
     plan_import,
     serialize_agent,
 )
+from docsgpt.guardrails.config import AgentConfig
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -342,6 +344,114 @@ def test_parse_rejects_yaml_aliases():
         parse_agent_yaml(bomb)
 
 
+_RESTRICTED = {"restrict_origins": True, "allowed_origins": ["https://docs.example.com"]}
+
+
+_OMITTED = object()
+
+
+def _reimport_config(conn, user, config):
+    """Re-import a published, origin-restricted agent with ``config`` in the file (``_OMITTED``: none)."""
+    agent = AgentsRepository(conn).create(
+        user, "Keyed Bot", "published", retriever="classic", key=f"key-{user}", config=_RESTRICTED,
+    )
+    slug = ensure_agent_slug(conn, agent, user)
+    doc = _doc(name="Keyed Bot", _slug=slug, retriever="classic", config=config)
+    if config is _OMITTED:
+        del doc["spec"]["config"]
+    doc["metadata"]["id"] = str(agent["id"])
+    with Flask(__name__).app_context():
+        result = apply_import(conn, user, doc)
+    return result, AgentsRepository(conn).get(str(agent["id"]), user)
+
+
+@pytest.mark.parametrize("config", ["not json", '"a string"', ["https://evil.example.net"], 42])
+def test_unreadable_config_keeps_the_published_agents_origin_policy(pg_conn, config):
+    """A config that is not a mapping must not reset the key to accept any origin."""
+    result, updated = _reimport_config(pg_conn, "u_unreadable", config)
+
+    assert updated["status"] == "published"
+    assert updated["config"]["restrict_origins"] is True
+    assert updated["config"]["allowed_origins"] == ["https://docs.example.com"]
+    assert AgentConfig.parse(updated["config"]).origin_allowed("https://evil.example.net", []) is False
+    assert "Config is not a mapping; it was not imported" in result["warnings"]
+
+
+def test_invalid_config_mapping_keeps_the_restriction_on(pg_conn):
+    result, updated = _reimport_config(
+        pg_conn, "u_invalid_map", {"restrict_origins": None, "allowed_origins": ["https://docs.example.com"]},
+    )
+
+    assert AgentConfig.parse(updated["config"]).origin_allowed("https://evil.example.net", []) is False
+    assert any(w.startswith("Invalid config (") for w in result["warnings"])
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{"api_write_allowlist": ["no-colon"]}, {"restrict_origins": True, "api_write_allowlist": ["no-colon"]}],
+)
+def test_invalid_config_keeps_the_origin_settings_it_does_not_state(pg_conn, config):
+    _, updated = _reimport_config(pg_conn, "u_unstated", config)
+
+    assert updated["config"]["restrict_origins"] is True
+    assert updated["config"]["allowed_origins"] == ["https://docs.example.com"]
+    assert AgentConfig.parse(updated["config"]).origin_allowed("https://evil.example.net", []) is False
+
+
+
+@pytest.mark.parametrize(
+    "config",
+    [_OMITTED, None, {}, {"api_write_allowlist": []}, {"allowed_origins": ["https://docs.example.com"]}],
+    ids=["omitted", "null", "empty", "unrelated", "list-only"],
+)
+def test_a_valid_config_keeps_the_origin_settings_it_does_not_state(pg_conn, config):
+    """A file exported before origins existed must not open the agent's key."""
+    result, updated = _reimport_config(pg_conn, "u_valid_unstated", config)
+
+    assert updated["config"]["restrict_origins"] is True
+    assert updated["config"]["allowed_origins"] == ["https://docs.example.com"]
+    assert not any("config" in w.lower() for w in result["warnings"])
+
+def test_a_valid_config_that_lifts_the_restriction_is_applied(pg_conn):
+    """The file is authoritative when it is valid: lifting the restriction is the owner's call."""
+    result, updated = _reimport_config(pg_conn, "u_lift", {"restrict_origins": False})
+
+    assert updated["config"]["restrict_origins"] is False
+    assert not any("config" in w.lower() for w in result["warnings"])
+
+
+def test_unreadable_config_on_a_new_agent_is_left_out(pg_conn):
+    with Flask(__name__).app_context():
+        result = apply_import(pg_conn, "u_new_unreadable", _doc(name="New Bot", _slug="new-bot", config=42))
+
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "u_new_unreadable")
+    assert not AgentConfig.parse(created["config"]).restrict_origins
+    assert "Config is not a mapping; it was not imported" in result["warnings"]
+
+
+def test_invalid_config_on_a_new_agent_keeps_the_restriction_it_states(pg_conn):
+    config = {**_RESTRICTED, "api_write_allowlist": ["no-colon"]}
+    with Flask(__name__).app_context():
+        result = apply_import(pg_conn, "u_new_invalid", _doc(name="New Bot", _slug="new-bot", config=config))
+
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "u_new_invalid")
+    assert created["config"]["restrict_origins"] is True
+    assert created["config"]["allowed_origins"] == ["https://docs.example.com"]
+    assert not created["config"].get("api_write_allowlist")
+    assert len([w for w in result["warnings"] if w.startswith("Invalid config (")]) == 1
+
+
+def test_invalid_config_on_a_new_agent_keeps_its_valid_settings(pg_conn):
+    control = {"check": "secrets", "stage": "output", "action": "redact"}
+    config = {"guardrails": {"enabled": True, "controls": [control]}, "api_write_allowlist": ["no-colon"]}
+    with Flask(__name__).app_context():
+        result = apply_import(pg_conn, "u_new_partial", _doc(name="New Bot", _slug="new-bot", config=config))
+
+    created = AgentsRepository(pg_conn).get(result["agent_id"], "u_new_partial")
+    assert [c["check"] for c in created["config"]["guardrails"]["controls"]] == ["secrets"]
+    assert not created["config"].get("api_write_allowlist")
+
+
 def test_update_clears_removed_json_schema(pg_conn):
     """On update the YAML is authoritative — removing json_schema clears it."""
     user = "u_clear"
@@ -486,6 +596,141 @@ def test_update_clears_models_and_resets_prompt(pg_conn):
     assert updated["prompt_id"] is None  # reset to default
 
 
+def _agent_with_prompt(conn, user, name="Sys", content="Be terse", **kwargs):
+    prompt = PromptsRepository(conn).create(user, name, content)
+    agent = _make_agent(conn, user, prompt_id=str(prompt["id"]), **kwargs)
+    return agent, prompt, ensure_agent_slug(conn, agent, user)
+
+
+def _prompt_doc(slug, name, content):
+    return {
+        "apiVersion": API_VERSION,
+        "kind": "Agent",
+        "metadata": {"slug": slug},
+        "spec": {"name": "Bot", "retriever": "classic", "prompt": {"name": name, "content": content}},
+    }
+
+
+def test_an_edited_prompt_updates_the_agent_s_prompt_in_place(pg_conn):
+    """Re-applying a file with new prompt text edits the agent's prompt rather than adding a copy."""
+    user = "u_prompt_edit"
+    agent, prompt, slug = _agent_with_prompt(pg_conn, user)
+
+    assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "update"
+    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+
+    updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
+    assert str(updated["prompt_id"]) == str(prompt["id"])
+    prompts = PromptsRepository(pg_conn).list_for_user(user)
+    assert [(p["name"], p["content"]) for p in prompts] == [("Sys", "Be brief")]
+
+
+def test_a_prompt_another_agent_uses_is_left_alone(pg_conn):
+    """Editing it would change the other agent too, so the updated agent gets a new prompt."""
+    user = "u_prompt_shared"
+    agent, prompt, slug = _agent_with_prompt(pg_conn, user)
+    other = AgentsRepository(pg_conn).create(user, "Other", "published", prompt_id=str(prompt["id"]))
+
+    assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
+    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+
+    repo = PromptsRepository(pg_conn)
+    assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
+    assert str(AgentsRepository(pg_conn).get(str(other["id"]), user)["prompt_id"]) == str(prompt["id"])
+    moved = AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]
+    assert str(moved) != str(prompt["id"])
+    assert repo.get(str(moved), user)["content"] == "Be brief"
+
+
+def test_a_renamed_prompt_is_a_different_prompt(pg_conn):
+    """Only the same name is the same prompt; the old one stays for whoever picked it in chat."""
+    user = "u_prompt_rename"
+    agent, prompt, slug = _agent_with_prompt(pg_conn, user)
+
+    apply_import(pg_conn, user, _prompt_doc(slug, "Other name", "Be brief"))
+
+    assert PromptsRepository(pg_conn).get(str(prompt["id"]), user)["content"] == "Be terse"
+    assert str(AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]) != str(prompt["id"])
+
+
+def test_an_unchanged_prompt_is_reused(pg_conn):
+    user = "u_prompt_same"
+    agent, prompt, slug = _agent_with_prompt(pg_conn, user)
+
+    assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be terse"))["prompt"]["status"] == "reuse"
+    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be terse"))
+
+    assert len(PromptsRepository(pg_conn).list_for_user(user)) == 1
+    assert str(AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]) == str(prompt["id"])
+
+
+@pytest.mark.fresh_db
+def test_no_agent_can_take_the_prompt_while_an_import_edits_it(pg_engine):
+    """The import locks the prompt before counting its agents; an agent pointed at it waits for the edit."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    user = "u_prompt_lock"
+    with pg_engine.begin() as conn:
+        agent, prompt, slug = _agent_with_prompt(conn, user)
+        other = AgentsRepository(conn).create(user, "Other", "published")
+
+    with pg_engine.connect() as importer, pg_engine.connect() as writer:
+        importer.begin()
+        apply_import(importer, user, _prompt_doc(slug, "Sys", "Be brief"))
+        writer.execute(text("SET lock_timeout = '200ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            writer.execute(
+                text("UPDATE agents SET prompt_id = CAST(:p AS uuid) WHERE id = CAST(:a AS uuid)"),
+                {"p": str(prompt["id"]), "a": str(other["id"])},
+            )
+        writer.rollback()
+        importer.commit()
+
+    with pg_engine.connect() as conn:
+        assert PromptsRepository(conn).get(str(prompt["id"]), user)["content"] == "Be brief"
+
+
+@pytest.mark.fresh_db
+def test_a_prompt_an_import_reuses_cannot_be_edited_under_it(pg_engine, monkeypatch):
+    """Between finding a prompt and pointing its new agent at it, another import's edit of it waits."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    from docsgpt.api.user.agents import portability
+
+    user = "u_prompt_reuse_lock"
+    with pg_engine.begin() as conn:
+        _agent, prompt, slug = _agent_with_prompt(conn, user)
+
+    apply_sources = portability._apply_sources
+    edits = []
+
+    def edit_meanwhile(*args, **kwargs):
+        if edits:  # the editor's own import passes through here too
+            return apply_sources(*args, **kwargs)
+        edits.append("started")
+        with pg_engine.connect() as editor:
+            editor.execute(text("SET lock_timeout = '200ms'"))
+            try:
+                apply_import(editor, user, _prompt_doc(slug, "Sys", "Be brief"))
+                editor.commit()
+                edits.append("committed")
+            except OperationalError:
+                editor.rollback()
+                edits.append("waited")
+        return apply_sources(*args, **kwargs)
+
+    monkeypatch.setattr(portability, "_apply_sources", edit_meanwhile)
+    with pg_engine.begin() as reuser:
+        created = apply_import(reuser, user, _prompt_doc("another-bot", "Sys", "Be terse"))
+
+    assert edits == ["started", "waited"]
+    with pg_engine.connect() as conn:
+        new_agent = AgentsRepository(conn).get(created["agent_id"], user)
+        assert PromptsRepository(conn).get(str(new_agent["prompt_id"]), user)["content"] == "Be terse"
+
+
 def test_tool_skipped_when_encryption_fails(pg_conn, monkeypatch):
     user = "u_encfail"
     fake_tool = Mock()
@@ -499,7 +744,7 @@ def test_tool_skipped_when_encryption_fails(pg_conn, monkeypatch):
     )
     # Force credential encryption to fail (returns "").
     monkeypatch.setattr(
-        "docsgpt.api.user.tools.routes.encrypt_credentials",
+        "docsgpt.api.user.tools.routes.encrypt_tool_credentials",
         lambda creds, user_id: "",
     )
     doc = _doc(

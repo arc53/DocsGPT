@@ -6,6 +6,8 @@ import {
   Clock,
   FileUp,
   Globe,
+  Hourglass,
+  MessageCircleQuestion,
   MessageSquare,
   Plug,
   Radar,
@@ -35,18 +37,25 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Progress } from '@/components/ui/progress';
 import { SectionHeader } from '@/components/ui/section-header';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { cn } from '@/lib/utils';
 
 import { agentLogsPath, agentSchedulesPath } from '../agents/paths';
 import { setSchedulePaused } from '../agents/schedules/schedulesSlice';
 import activityService from '../api/services/activityService';
 import { cancelBackgroundJob } from '../backgroundJobs/backgroundSlice';
-import {
-  connectionNeedsSignIn,
-  selectConnections,
-} from '../connectors/connectorsSlice';
+import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { useClock } from '../hooks/useClock';
 import { selectMonitors } from '../monitors/monitorsSlice';
+import {
+  approvalTitle,
+  NO_ESCAPE,
+  requestOrigin,
+  requestStarterLine,
+  requestTime,
+  waitingForLabel,
+} from '../personRequests/format';
+import RequestPanel from '../personRequests/RequestPanel';
+import RequestTile from '../personRequests/RequestTile';
+import { useRequestParam } from '../personRequests/useRequestParam';
 import { selectToken } from '../preferences/preferenceSlice';
 import type { AppDispatch } from '../store';
 import {
@@ -60,6 +69,7 @@ import {
   selectActivityNow,
 } from './activitySlice';
 import { useActivitySummary } from './ActivityNavBadge';
+import ReconnectRows from './ReconnectRows';
 import { formatElapsed, formatRunTime, workflowStep } from './format';
 import {
   ACTIVITY_CALENDAR_PATH,
@@ -70,15 +80,14 @@ import {
 import type {
   ApprovalItem,
   PausedScheduleItem,
+  QuestionItem,
+  RequestItem,
   RunningItem,
   RunningKind,
   ScheduleUpNext,
   SyncUpNext,
   UpNextItem,
 } from './types';
-
-// Names and dates carry slashes: React escapes on render.
-const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
 
 type Filter = 'all' | 'chats' | 'automations' | 'knowledge';
 
@@ -87,6 +96,13 @@ const FILTER_KINDS: Record<Exclude<Filter, 'all'>, RunningKind[]> = {
   automations: ['api', 'schedule', 'workflow', 'webhook'],
   knowledge: ['ingest'],
 };
+
+/** The Needs you tile's sub-line, by the kind that runs out first. */
+const SOONEST_KEY = {
+  request: 'activity.now.stats.requestExpires',
+  approval: 'activity.now.stats.approvalExpires',
+  question: 'activity.now.stats.questionExpires',
+} as const;
 
 /** Rows of "Up next" and "Watching" before the "All …" link takes over. */
 const SIDE_LIST_LIMIT = 6;
@@ -109,24 +125,20 @@ function KindIcon({
   icon: LucideIcon;
   tone?: 'muted' | 'warning' | 'destructive';
 }) {
-  if (tone === 'muted') {
-    return (
-      <Avatar variant="icon" size="sm" shape="square">
-        <Icon aria-hidden className="size-4" />
-      </Avatar>
-    );
-  }
   return (
-    <span
-      className={cn(
-        'grid size-8 shrink-0 place-items-center rounded-md',
-        tone === 'warning'
-          ? 'bg-warning/10 text-warning'
-          : 'bg-destructive/10 text-destructive',
-      )}
-    >
+    <Avatar variant={tone === 'muted' ? 'icon' : tone} size="sm" shape="square">
       <Icon aria-hidden className="size-4" />
-    </span>
+    </Avatar>
+  );
+}
+
+/** A run that waits for someone's answer: neutral, with an hourglass. */
+function WaitingBadge({ label }: { label: string }) {
+  return (
+    <Badge variant="neutral" className="max-w-56" title={label}>
+      <Hourglass aria-hidden className="size-3" />
+      <span className="truncate">{label}</span>
+    </Badge>
   );
 }
 
@@ -147,6 +159,13 @@ const meta = (...parts: (string | null | undefined | false)[]) =>
   parts.filter(Boolean).join(' · ');
 
 /**
+ * Whether a run waits for an answer. One answered but not yet resumed is
+ * still `waiting`, with no `waiting_for` left to name.
+ */
+const isWaiting = (item: RunningItem) =>
+  item.status === 'waiting' || Boolean(item.waiting_for);
+
+/**
  * Activity › Now: what runs this minute, what waits for the user, what runs
  * in the next day and what the assistant is watching. The snapshot is kept
  * loaded app-wide (`useActivityLoader`) and refetched after the events that
@@ -159,12 +178,16 @@ export default function Now() {
   const token = useSelector(selectToken);
   const snapshot = useSelector(selectActivityNow);
   const failed = useSelector(selectActivityError);
-  const connections = useSelector(selectConnections);
+  const reconnects = useSelector(selectActivityReconnects);
   const monitors = useSelector(selectMonitors);
   const summary = useActivitySummary();
-  // Stopwatches need every second; with nothing running, the overdue marks
-  // and "in 5 min" only need the minute.
-  const clock = useClock(true, snapshot?.running.length ? 1000 : 30_000);
+  // Stopwatches need every second; with nothing running (a run that waits
+  // for an answer shows none), the overdue marks and "in 5 min" only need
+  // the minute.
+  const clock = useClock(
+    true,
+    snapshot?.running.some((item) => !isWaiting(item)) ? 1000 : 30_000,
+  );
   const listNames = (names: string[]) =>
     new Intl.ListFormat(intlLocale(i18n.language), {
       type: 'conjunction',
@@ -173,6 +196,16 @@ export default function Now() {
   // Rows whose Stop / Cancel / Resume is on its way.
   const [pending, setPending] = useState<Record<string, true>>({});
   const [stopError, setStopError] = useState<string | null>(null);
+  // The request whose panel is open (`?request=<id>`: a notification or the
+  // toast opens it too, in any workspace).
+  const { requestId, openRequest, closeRequest } = useRequestParam();
+  const panel = (
+    <RequestPanel
+      requestId={requestId}
+      onClose={closeRequest}
+      onSettled={() => void dispatch(loadActivityNow('event'))}
+    />
+  );
 
   const busy = (id: string) => Boolean(pending[id]);
   const withPending = async (id: string, work: () => Promise<unknown>) => {
@@ -189,18 +222,22 @@ export default function Now() {
   };
 
   if (!snapshot) {
-    return failed ? (
-      <EmptyState
-        tone="destructive"
-        title={t('activity.now.loadError')}
-        onRetry={() => dispatch(loadActivityNow())}
-      />
-    ) : (
-      <LoadingState fill="block" />
+    return (
+      <>
+        {failed ? (
+          <EmptyState
+            tone="destructive"
+            title={t('activity.now.loadError')}
+            onRetry={() => dispatch(loadActivityNow())}
+          />
+        ) : (
+          <LoadingState fill="block" />
+        )}
+        {panel}
+      </>
     );
   }
 
-  const reconnects = (connections ?? []).filter(connectionNeedsSignIn);
   const watching = monitors.filter((monitor) => monitor.status === 'active');
   const running =
     filter === 'all'
@@ -211,6 +248,15 @@ export default function Now() {
   const firstApproval = snapshot.needs_you.find(
     (item): item is ApprovalItem => item.kind === 'approval',
   );
+  // The item that runs out first, of any kind (an older server sends none:
+  // then the first approval's).
+  const soonest =
+    snapshot.stats.soonest_deadline !== undefined
+      ? snapshot.stats.soonest_deadline
+      : firstApproval?.expires_at
+        ? { kind: 'approval' as const, at: firstApproval.expires_at }
+        : null;
+
   const background = snapshot.running.filter(
     (item) => item.kind === 'job',
   ).length;
@@ -361,6 +407,23 @@ export default function Now() {
     </Button>
   );
 
+  const outlineButton = (
+    label: ReactNode,
+    onClick: () => void,
+    disabled = false,
+  ) => (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      shape="pill"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {label}
+    </Button>
+  );
+
   const runningRow = (item: RunningItem) => {
     const Icon =
       item.kind === 'job' && item.job_kind === 'code_exec'
@@ -371,9 +434,12 @@ export default function Now() {
         ? Math.round(item.progress * 100)
         : null;
     // A workflow's bar says which step it is on; the meta line already
-    // counts the steps, so it has no percentage beside it.
-    const progress =
-      percent ?? workflowStep(item.workflow_progress)?.percent ?? null;
+    // counts the steps, so it has no percentage beside it. A run waiting
+    // for an answer has neither bar nor stopwatch: it may wait for days.
+    const waiting = isWaiting(item);
+    const progress = waiting
+      ? null
+      : (percent ?? workflowStep(item.workflow_progress)?.percent ?? null);
     const tail =
       item.kind === 'job' && (item.status_message || item.output_tail);
     return (
@@ -410,13 +476,25 @@ export default function Now() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span className="text-muted-foreground hidden w-12 text-right text-xs tabular-nums sm:inline">
-            {formatElapsed(item.started_at, clock)}
-          </span>
+          {!waiting && (
+            <span className="text-muted-foreground hidden w-12 text-right text-xs tabular-nums sm:inline">
+              {formatElapsed(item.started_at, clock)}
+            </span>
+          )}
           {item.kind === 'job' ? (
             <Badge variant="neutral" className="hidden sm:inline-flex">
               {t('activity.now.background')}
             </Badge>
+          ) : waiting ? (
+            <span className="hidden min-w-0 sm:inline-flex">
+              <WaitingBadge
+                label={
+                  item.waiting_for
+                    ? waitingForLabel(t, item.waiting_for)
+                    : t('activity.history.status.waiting')
+                }
+              />
+            </span>
           ) : item.kind !== 'ingest' ? (
             <span className="hidden sm:inline-flex">
               <RunningBadge label={t('activity.now.running')} />
@@ -441,6 +519,19 @@ export default function Now() {
                 disabled: busy(item.id) || item.cancel_requested,
               },
             )}
+          {/* The request it waits on: Review when the caller may answer it,
+              else a quiet way to see who is asked and, for its starter,
+              to cancel it. An Admin who sees a team's webhook run without
+              being asked has neither. */}
+          {item.waiting_for &&
+            (item.waiting_for.you_can_answer
+              ? outlineButton(t('activity.now.review'), () =>
+                  openRequest(item.waiting_for?.request_id as string),
+                )
+              : item.waiting_for.you_can_view !== false &&
+                ghostButton(t('activity.now.viewRequest'), () =>
+                  openRequest(item.waiting_for?.request_id as string),
+                ))}
           {canOpen(item) &&
             ghostButton(t('activity.now.open'), () => openRunning(item))}
         </div>
@@ -448,35 +539,42 @@ export default function Now() {
     );
   };
 
-  const outlineButton = (
-    label: ReactNode,
-    onClick: () => void,
-    disabled = false,
-  ) => (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      shape="pill"
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {label}
-    </Button>
+  // A request the caller may answer: drawn like an approval, answered in
+  // the panel (H3, H4).
+  const requestRow = (item: RequestItem) => (
+    <ListRow
+      key={item.id}
+      data-request-id={item.request_id}
+      selected={requestId === item.request_id}
+      leading={<RequestTile />}
+      title={item.title || t('personRequests.request')}
+      description={meta(
+        requestOrigin(t, item),
+        item.source?.name || item.agent_name,
+        requestStarterLine(t, item.trigger, item.starter),
+        t('personRequests.answerBy', {
+          ...NO_ESCAPE,
+          time: requestTime(item.deadline, i18n.language, 'deadline'),
+        }),
+      )}
+      trailing={
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge variant="warning" className="hidden sm:inline-flex">
+            {t('personRequests.request')}
+          </Badge>
+          {outlineButton(t('activity.now.review'), () =>
+            openRequest(item.request_id),
+          )}
+        </div>
+      }
+    />
   );
 
   const approvalRow = (item: ApprovalItem) => (
     <ListRow
       key={item.id}
-      leading={<KindIcon icon={UserCheck} tone="warning" />}
-      title={
-        item.tools.length
-          ? t('activity.now.approve', {
-              ...NO_ESCAPE,
-              tools: listNames(item.tools),
-            })
-          : t('activity.now.approveAction')
-      }
+      leading={<RequestTile />}
+      title={approvalTitle(t, item.tools, i18n.language)}
       description={meta(
         item.title,
         item.agent_name,
@@ -492,6 +590,34 @@ export default function Now() {
             {t('activity.now.approval')}
           </Badge>
           {outlineButton(t('activity.now.review'), () =>
+            navigate(`/c/${item.conversation_id}`),
+          )}
+        </div>
+      }
+    />
+  );
+
+  // A chat paused on the assistant's questions: answered in the chat.
+  const questionRow = (item: QuestionItem) => (
+    <ListRow
+      key={item.id}
+      leading={<KindIcon icon={MessageCircleQuestion} tone="warning" />}
+      title={t('activity.now.waitingForAnswer')}
+      description={meta(
+        item.title,
+        item.agent_name,
+        item.expires_at &&
+          t('activity.now.expires', {
+            ...NO_ESCAPE,
+            time: formatRelative(item.expires_at, { future: true }),
+          }),
+      )}
+      trailing={
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge variant="warning" className="hidden sm:inline-flex">
+            {t('activity.now.question')}
+          </Badge>
+          {outlineButton(t('activity.now.answer'), () =>
             navigate(`/c/${item.conversation_id}`),
           )}
         </div>
@@ -665,12 +791,18 @@ export default function Now() {
             label={t('activity.now.stats.running')}
             value={summary.running}
             sub={
-              background > 0
-                ? t('activity.now.stats.background', {
+              meta(
+                background > 0 &&
+                  t('activity.now.stats.background', {
                     count: background,
                     formatted: formatCount(background),
-                  })
-                : undefined
+                  }),
+                summary.waiting > 0 &&
+                  t('activity.now.stats.waiting', {
+                    count: summary.waiting,
+                    formatted: formatCount(summary.waiting),
+                  }),
+              ) || undefined
             }
           />
           <StatCard
@@ -678,12 +810,10 @@ export default function Now() {
             value={summary.needsYou}
             valueTone={summary.needsYou > 0 ? 'warning' : undefined}
             sub={
-              firstApproval?.expires_at
-                ? t('activity.now.stats.approvalExpires', {
+              soonest
+                ? t(SOONEST_KEY[soonest.kind], {
                     ...NO_ESCAPE,
-                    time: formatRelative(firstApproval.expires_at, {
-                      future: true,
-                    }),
+                    time: formatRelative(soonest.at, { future: true }),
                   })
                 : undefined
             }
@@ -737,25 +867,18 @@ export default function Now() {
             <Card variant="subtle" padding="none" className="overflow-hidden">
               <ListRows>
                 {snapshot.needs_you.map((item) =>
-                  item.kind === 'approval'
-                    ? approvalRow(item)
-                    : pausedRow(item),
+                  item.kind === 'request'
+                    ? requestRow(item)
+                    : item.kind === 'approval'
+                      ? approvalRow(item)
+                      : item.kind === 'question'
+                        ? questionRow(item)
+                        : pausedRow(item),
                 )}
-                {reconnects.map((connection) => (
-                  <ListRow
-                    key={connection.id}
-                    leading={<KindIcon icon={Plug} tone="warning" />}
-                    title={t('activity.now.reconnect', {
-                      ...NO_ESCAPE,
-                      name: connection.display_name || connection.name,
-                    })}
-                    description={connection.account_label}
-                    trailing={outlineButton(
-                      t('activity.now.reconnectAction'),
-                      () => navigate('/settings/connectors'),
-                    )}
-                  />
-                ))}
+                <ReconnectRows
+                  connections={reconnects}
+                  leading={<KindIcon icon={Plug} tone="warning" />}
+                />
               </ListRows>
             </Card>
           </section>
@@ -887,6 +1010,7 @@ export default function Now() {
           </section>
         </div>
       </div>
+      {panel}
     </>
   );
 }

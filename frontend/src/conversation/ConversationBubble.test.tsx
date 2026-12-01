@@ -40,6 +40,10 @@ import { useState } from 'react';
 import type { ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
+import conversationReducer, {
+  setConversation,
+  setToolDecision,
+} from './conversationSlice';
 import { ToolCallsType } from './types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -57,7 +61,6 @@ const makeStore = () =>
   configureStore({
     reducer: {
       preference: () => ({
-        chunks: '2',
         selectedDocs: [],
         token: null,
         ttsAvailable: false,
@@ -347,6 +350,31 @@ describe('ConversationBubble', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  // A run that failed before it wrote anything still shows its steps.
+  it('shows a run with no answer when it has steps', async () => {
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        workflowRunId="run-1"
+        workflow={{
+          steps: [
+            {
+              nodeId: 'b',
+              nodeType: 'state',
+              title: 'Compute budget',
+              status: 'failed',
+              error: 'division by zero',
+            },
+          ],
+        }}
+        onOpenArtifact={() => {}}
+      />,
+    );
+    expect(
+      container.querySelector('button[aria-expanded]')?.textContent,
+    ).toContain(tr('conversation.workflow.title'));
+  });
+
   it('shows a run with no answer once it has files', async () => {
     runArtifactsMock.mockReturnValueOnce({
       items: [
@@ -373,6 +401,38 @@ describe('ConversationBubble', () => {
     expect(
       container.querySelectorAll('[data-slot="artifact-card"]'),
     ).toHaveLength(1);
+  });
+
+  it("renders a finished job's files under the reply that reports it", async () => {
+    const onOpenArtifact = vi.fn();
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        message="Your chart is ready."
+        onOpenArtifact={onOpenArtifact}
+        jobArtifacts={[
+          {
+            id: 'chart',
+            filename: 'chart.png',
+            ref: 'A1',
+            tool_name: 'code_executor',
+            job_id: 'j1',
+          },
+        ]}
+      />,
+    );
+    const cards = container.querySelectorAll('[data-slot="artifact-card"]');
+    expect(cards.length).toBe(1);
+    expect(cards[0].textContent).toContain('chart.png');
+    const open = cards[0].querySelector(
+      '[data-artifact-open]',
+    ) as HTMLButtonElement;
+    await act(async () => open.click());
+    expect(onOpenArtifact).toHaveBeenCalledWith({
+      id: 'chart',
+      toolName: 'code_executor',
+      version: undefined,
+    });
   });
 
   it('renders artifacts as cards under the answer and feedback as muted icon buttons', async () => {
@@ -451,6 +511,21 @@ describe('ConversationBubble', () => {
     }
   });
 
+  // An empty row's margins while streaming made the end of the stream a net
+  // shrink (the status line out, the buttons in), which jolts the chat scroll.
+  it('draws the action row only once the answer has finished streaming', async () => {
+    await render(
+      <ConversationBubble type="ANSWER" message="Partial" isStreaming />,
+    );
+    expect(container.querySelector('.my-2.ml-4')).toBeNull();
+
+    await render(<ConversationBubble type="ANSWER" message="Partial" />);
+    const copy = container.querySelector(
+      `button[aria-label="${en.conversation.copy}"]`,
+    );
+    expect(copy?.closest('.my-2.ml-4')).not.toBeNull();
+  });
+
   it('renders the question edit actions as pill buttons', async () => {
     await render(<ConversationBubble type="QUESTION" message="Hello" />);
 
@@ -468,6 +543,36 @@ describe('ConversationBubble', () => {
     expect(update.dataset.variant).toBe('default');
     expect(update.dataset.shape).toBe('pill');
     expect(update.disabled).toBe(true);
+  });
+
+  it('closes an open editor once the question may no longer be edited', async () => {
+    const submit = vi.fn();
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    const edit = container.querySelector(
+      `button[aria-label="${tr('conversation.edit.label')}"]`,
+    ) as HTMLButtonElement;
+    await act(async () => edit.click());
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+
+    // An answer starts: the question is locked while the editor is open.
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        canEdit={false}
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(buttonByText(en.conversation.edit.update)).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('renders the question on the secondary tint with a foreground chevron', async () => {
@@ -492,6 +597,100 @@ describe('ConversationBubble', () => {
     expect(toggle.querySelector('img')).toBeNull();
     expect(toggle.querySelector('svg')).not.toBeNull();
   });
+  describe('several approvals in one turn', () => {
+    const calls: ToolCallsType[] = [
+      { ...pendingCall, call_id: 'p1' },
+      { ...pendingCall, call_id: 'p2' },
+    ];
+    const chatStore = () => {
+      const store = configureStore({
+        reducer: {
+          conversation: conversationReducer,
+          preference: () => ({
+            chunks: '2',
+            selectedDocs: [],
+            token: null,
+            ttsAvailable: false,
+          }),
+        },
+      });
+      store.dispatch(setConversation([{ prompt: 'q', tool_calls: calls }]));
+      return store;
+    };
+    const renderTurn = async (store: ReturnType<typeof chatStore>) => {
+      await act(async () => {
+        root.render(
+          <Provider store={store}>
+            <ConversationBubble
+              type="ANSWER"
+              toolCalls={store.getState().conversation.queries[0].tool_calls}
+              onToolAction={() => {}}
+            />
+          </Provider>,
+        );
+      });
+    };
+
+    it('offers Approve all with the number of undecided calls', async () => {
+      await renderTurn(chatStore());
+      const approveAll = Array.from(
+        container.querySelectorAll('button'),
+      ).filter(
+        (b) =>
+          b.textContent?.trim() ===
+          tr('conversation.toolApproval.approveAll').replace(
+            '{{formatted}}',
+            '2',
+          ),
+      );
+      expect(approveAll).toHaveLength(2);
+    });
+
+    it('offers no Undo once the decisions are sent', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setToolDecision({
+          callId: 'p1',
+          decision: { decision: 'approved', sent: true },
+        }),
+      );
+      await renderTurn(store);
+
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.state.approved'),
+      );
+      expect(buttonByText(tr('conversation.toolApproval.undo'))).toBeFalsy();
+    });
+
+    it('shows a held decision with Undo, and Undo asks again', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setToolDecision({ callId: 'p1', decision: { decision: 'approved' } }),
+      );
+      await renderTurn(store);
+
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.state.approved'),
+      );
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.waitingForOthers'),
+      );
+      // The other card has one undecided call left: no Approve all.
+      expect(
+        Array.from(container.querySelectorAll('button')).some((b) =>
+          b.textContent?.startsWith('Approve all'),
+        ),
+      ).toBe(false);
+
+      await act(async () => {
+        buttonByText(tr('conversation.toolApproval.undo')).click();
+      });
+      expect(
+        store.getState().conversation.queries[0].tool_calls?.[0].local_decision,
+      ).toBeUndefined();
+    });
+  });
+
   describe('approval card', () => {
     const githubCall: ToolCallsType = {
       tool_name: 'github',
@@ -743,6 +942,26 @@ describe('ConversationBubble', () => {
       expect(icon.classList.contains('lucide-file-text')).toBe(false);
     });
 
+    it('says a withheld source was left out instead of showing its placeholder', async () => {
+      await render(
+        <ConversationBubble
+          type="ANSWER"
+          message="Hi"
+          sources={[
+            {
+              title: 'Planted.md',
+              text: '[Withheld by a content policy.]...',
+              source: 'local',
+              withheld: 'policy',
+            },
+          ]}
+        />,
+      );
+      expect(cardButton(0).textContent).toBe(
+        tr('conversation.sources.withheldNote'),
+      );
+    });
+
     it('keeps the file glyph on a plain link', async () => {
       await render(
         <ConversationBubble type="ANSWER" message="Hi" sources={sources} />,
@@ -822,7 +1041,7 @@ describe('ConversationBubble', () => {
     expect(buttonByText('retry')).toBeDefined();
   });
 
-  it('shows a curated error as readable text, with its action under it', async () => {
+  it('shows a curated error as readable text, with its fix at the end of it', async () => {
     const curated =
       'This message and its attached files are too large for the model.';
     await render(
@@ -839,7 +1058,12 @@ describe('ConversationBubble', () => {
     )!;
     expect(detail.textContent).toContain(curated);
     expect(detail.innerHTML).not.toContain('font-mono');
-    expect(buttonByText('add-knowledge')).toBeDefined();
+    const fix = buttonByText('add-knowledge')!;
+    // Not a <p>: a busy fix shows a block spinner, which a paragraph can't hold.
+    expect(fix.parentElement!.tagName).toBe('DIV');
+    expect(fix.parentElement!.className).toContain('leading-relaxed');
+    expect(fix.parentElement!.textContent).toBe(`${curated} add-knowledge`);
+    expect(detail.querySelector('p')).toBeNull();
   });
 
   it('shows an answer the user stopped as a note, not a failure', async () => {

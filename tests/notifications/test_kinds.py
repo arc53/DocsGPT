@@ -20,7 +20,17 @@ class TestHeading:
             ("monitor_expired", "Monitor expired"),
             ("trigger", "Webhook received"),
             ("approval", "Approval received"),
+            ("continuation", "Conversation continued"),
             ("schedule", "Scheduled task finished"),
+            ("schedule_paused", "Scheduled task paused"),
+            ("schedule_failed", "Scheduled task failed"),
+            ("docs_gaps", "Weekly docs-gap summary"),
+            ("tool_approval", "Tool approval needed"),
+            ("question", "A question for you"),
+            ("request", "Waiting for you"),
+            ("request_answered", "Request answered"),
+            ("request_expired", "Request expired"),
+            ("workflow_stopped", "Workflow stopped"),
         ],
     )
     def test_known_kinds(self, kind, heading):
@@ -34,6 +44,16 @@ class TestHeading:
         from docsgpt.background.wake import WAKE_SOURCES
 
         assert set(WAKE_SOURCES) <= set(kinds.KIND_HEADINGS)
+
+    def test_a_paused_turns_kinds_are_known(self):
+        from docsgpt.notifications.paused_turn import QUESTION, TOOL_APPROVAL
+
+        assert {TOOL_APPROVAL, QUESTION} <= set(kinds.KIND_HEADINGS)
+
+    def test_a_resumed_runs_stop_is_a_known_kind(self):
+        from docsgpt.person_requests.resume import STOPPED_KIND
+
+        assert STOPPED_KIND in kinds.KIND_HEADINGS
 
 
 class TestPlainPreview:

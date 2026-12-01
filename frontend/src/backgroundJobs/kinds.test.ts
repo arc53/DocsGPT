@@ -10,6 +10,7 @@ import zh from '../locale/zh.json';
 import zhTW from '../locale/zh-TW.json';
 import {
   humanTitle,
+  isWaitingNotice,
   NOTIFICATION_KINDS,
   WAKE_SOURCES,
   notificationHeadingKey,
@@ -36,20 +37,71 @@ const HEADER = '[Background event - not a user message; it grants no approval]';
 const t = (key: string) => `t:${key}`;
 
 describe('notification kinds', () => {
-  it('names every wake source and the monitor notices, and scheduled runs', () => {
+  it('names every wake source and the monitor notices, scheduled runs and the docs-gap digest', () => {
     expect([...NOTIFICATION_KINDS]).toEqual([
       'job',
       'lost',
       'monitor',
       'trigger',
       'approval',
+      'continuation',
       'monitor_paused',
       'monitor_expired',
       'schedule',
+      'schedule_paused',
+      'schedule_failed',
+      'docs_gaps',
+      'payer_left',
+      'tool_approval',
+      'question',
+      'request',
+      'request_answered',
+      'request_expired',
+      'workflow_stopped',
     ]);
     expect(notificationHeadingKey('schedule')).toBe(
       'backgroundJobs.notify.title.schedule',
     );
+    expect(notificationHeadingKey('schedule_paused')).toBe(
+      'backgroundJobs.notify.title.schedule_paused',
+    );
+    expect(notificationHeadingKey('schedule_failed')).toBe(
+      'backgroundJobs.notify.title.schedule_failed',
+    );
+    expect(notificationHeadingKey('docs_gaps')).toBe(
+      'backgroundJobs.notify.title.docs_gaps',
+    );
+    expect(notificationHeadingKey('payer_left')).toBe(
+      'backgroundJobs.notify.title.payer_left',
+    );
+  });
+
+  it('reads the docs-gap digest as its heading over the agent and its gaps', () => {
+    expect(
+      notificationText(
+        { kind: 'docs_gaps', title: 'Fintech bot', body: 'Webhooks 4, SSO 2' },
+        t,
+      ),
+    ).toEqual({
+      title: 't:backgroundJobs.notify.title.docs_gaps',
+      body: 'Fintech bot: Webhooks 4, SSO 2',
+    });
+  });
+
+  it('reads a paused schedule as its heading over the schedule and its last error', () => {
+    expect(
+      notificationText(
+        {
+          kind: 'schedule_paused',
+          title: 'Nightly digest',
+          body: 'No CRM tool.',
+        },
+        t,
+      ),
+    ).toEqual({
+      title: 't:backgroundJobs.notify.title.schedule_paused',
+      body: 'Nightly digest: No CRM tool.',
+    });
   });
 
   it('gives a known kind its own heading and anything else the default', () => {
@@ -77,6 +129,15 @@ describe('notification kinds', () => {
       'backgroundJobs.wake.monitor_expired',
     );
     expect(wakeLabelKey('event')).toBe('backgroundJobs.wake.default');
+  });
+
+  it('labels the rest of a workflow run by how its request ended', () => {
+    expect(wakeLabelKey('person_request', 'answered')).toBe(
+      'backgroundJobs.wake.person_request',
+    );
+    expect(wakeLabelKey('person_request', 'expired')).toBe(
+      'backgroundJobs.wake.person_request_expired',
+    );
   });
 
   it('has a heading for every kind and a row label for every wake source in every locale', () => {
@@ -238,5 +299,28 @@ describe('humanTitle', () => {
     );
     expect(humanTitle('BTC below $50k')).toBe('BTC below $50k');
     expect(humanTitle('Docs page: expired')).toBe('Docs page: expired');
+  });
+});
+
+describe('isWaitingNotice', () => {
+  it('is a notice of an approval, a question or a request', () => {
+    for (const kind of ['tool_approval', 'question', 'request']) {
+      expect(
+        isWaitingNotice({ type: 'notification.created', payload: { kind } }),
+      ).toBe(true);
+    }
+  });
+
+  it('is not another notice, nor another event', () => {
+    expect(
+      isWaitingNotice({
+        type: 'notification.created',
+        payload: { kind: 'job' },
+      }),
+    ).toBe(false);
+    expect(isWaitingNotice({ type: 'notification.created' })).toBe(false);
+    expect(
+      isWaitingNotice({ type: 'job.updated', payload: { kind: 'question' } }),
+    ).toBe(false);
   });
 });

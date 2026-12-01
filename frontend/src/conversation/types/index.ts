@@ -1,3 +1,5 @@
+import type { McpCallToolResult } from '../../api/services/mcpAppsService';
+
 export type ToolCallsType = {
   tool_name: string;
   action_name: string;
@@ -11,6 +13,22 @@ export type ToolCallsType = {
   /** Set on a refused call (``tool_not_allowed``, ``connection_required``). */
   error_type?: string;
   /**
+   * Client only: the user's decision on an approval, held until every other
+   * approval in the same turn is decided, since one resume settles them all.
+   */
+  local_decision?: {
+    decision: 'approved' | 'denied';
+    comment?: string;
+    /** Sent with the turn's other decisions; the request is still open. */
+    sent?: boolean;
+    /**
+     * Approve, don't ask again: the device learns the command once the
+     * server has taken the approval, not on the click, so an undone or
+     * refused one leaves nothing behind.
+     */
+    sticky?: boolean;
+  };
+  /**
    * A call its turn waited on that never ran: the user started a new message
    * instead of answering it, or the request expired. Its status is ``denied``.
    */
@@ -18,10 +36,19 @@ export type ToolCallsType = {
   status?:
     | 'pending'
     | 'completed'
+    | 'success'
     | 'error'
     | 'awaiting_approval'
+    | 'awaiting_answer'
+    | 'skipped'
     | 'denied'
     | 'requires_client_execution';
+  /**
+   * An `ask_user` call paused on `awaiting_answer`: the model's lead-in line
+   * and its questions, normalized. Once answered they are its `arguments`.
+   */
+  message?: string | null;
+  questions?: unknown;
   artifact_id?: string;
   // Every artifact this call produced, with display names. A single call can
   // write several files (``run_code``), and ``artifact_id`` names only the
@@ -56,6 +83,13 @@ export type ToolCallsType = {
     owner_account?: boolean;
     /** How to name that owner (their email); absent when unknown. */
     owner_name?: string;
+    /**
+     * A team's account, which only its Admins can reconnect: the card's
+     * "Tell the Admins" names it.
+     */
+    team_connection_id?: string;
+    /** When a member last told them, while that holds (a day). */
+    admins_told_at?: string | null;
   };
   // Which connection a tool call used (or, paused for approval, will use),
   // for the connector's logo and name on its chip and approval card (never
@@ -72,6 +106,17 @@ export type ToolCallsType = {
   job_finished_at?: string;
   /** What the job's card says beyond its status (patched on when it ends; absent on older calls). */
   job_notices?: { code: string; pid?: number }[];
+  /**
+   * The MCP App view the call renders inline (`docsgpt/agents/mcp_apps.py`):
+   * its `ui://` resource, the tool row to read it through, and the call's full
+   * `CallToolResult`, which the view is handed. `result` is on the live call
+   * only; a saved one reads it back from `/api/mcp_apps/result`.
+   */
+  ui?: {
+    resource_uri: string;
+    tool_id: string;
+    result?: McpCallToolResult;
+  };
 };
 
 /** The arguments to show for a call: what it sends, not what the model asked. */

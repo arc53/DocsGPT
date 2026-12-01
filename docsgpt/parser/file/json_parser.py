@@ -1,14 +1,16 @@
+import codecs
 import json
 from typing import Any, Dict, List, Union
 from pathlib import Path
 
-from docsgpt.parser.file.base_parser import BaseParser
+from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
 
 class JSONParser(BaseParser):
     r"""JSON (.json) parser.
 
     Parses JSON files into a list of strings or a concatenated document.
-    It handles both JSON objects (dictionaries) and arrays (lists).
+    It handles JSON objects (dictionaries), arrays (lists), and scalar values.
+    Objects and scalars are treated as one row; arrays retain their items as rows.
 
     Args:
         concat_rows (bool): Whether to concatenate all rows into one document.
@@ -43,12 +45,41 @@ class JSONParser(BaseParser):
         return {}
 
     def parse_file(self, file: Path, errors: str = "ignore") -> Union[str, List[str]]:
-        """Parse JSON file."""
-        
-        with open(file, 'r', encoding='utf-8') as f:
-                data = json.load(f, **self._json_config)
+        """Parse JSON file.
 
-        if isinstance(data, dict):
+        Args:
+            file (Path): Path to the .json file.
+            errors (str): Error handling policy. Unused because JSON uses strict UTF-8 decoding
+                unless a byte order mark selects UTF-16 or UTF-32.
+
+        Returns:
+            Union[str, List[str]]: Concatenated rows if ``concat_rows`` is
+            True, otherwise the parsed rows.
+
+        Raises:
+            DocumentParseError: When the file is not readable JSON. The raw
+                ``JSONDecodeError``/``UnicodeDecodeError`` used to escape
+                ``SimpleDirectoryReader.load_data``, which skips only
+                ``DocumentParseError``, so one malformed file aborted the
+                whole multi-file ingest; the attachment tasks autoretry every
+                exception except ``DocumentParseError``, so a poison file
+                also re-failed on every retry instead of failing once.
+        """
+        try:
+            raw = Path(file).read_bytes()
+            if raw.startswith((codecs.BOM_UTF32_BE, codecs.BOM_UTF32_LE)):
+                encoding = "utf-32"
+            elif raw.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
+                encoding = "utf-16"
+            else:
+                encoding = "utf-8-sig"
+            data = json.loads(raw.decode(encoding), **self._json_config)
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise DocumentParseError(
+                f"Failed to parse {Path(file).name}: not valid JSON ({exc})."
+            ) from exc
+
+        if not isinstance(data, list):
             data = [data]
 
         if self._concat_rows:

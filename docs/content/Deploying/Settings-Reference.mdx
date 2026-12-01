@@ -1,7 +1,8 @@
 ---
 title: Settings Reference
+sidebarTitle: 📖 Settings Reference
 description: Every DocsGPT setting, grouped by domain, with its type, default and purpose.
-lastUpdated: 2026-10-17
+lastUpdated: 2026-11-27
 ---
 
 {/* GENERATED FILE. Do not edit by hand: run `python -m docsgpt.core.settings.reference --write`. */}
@@ -169,6 +170,12 @@ Type `int`, default `25`, must be `> 0`.
 
 Maximum number of live personal access tokens per user.
 
+### `TEAM_CHAT_EXPORT_ENABLED`
+
+Type `bool`, default `false`.
+
+Lets a team's owner and admins export every chat of their team workspace as one file. Personal chats are never included.
+
 
 ## LLM providers
 
@@ -185,6 +192,24 @@ Provider whose first model is the default when LLM_NAME names none: docsgpt, ope
 Type `str`, default unset.
 
 Default model id. For a cloud provider it must be an id from docsgpt/core/models/*.yaml or a MODELS_CONFIG_DIR YAML, e.g. gpt-5.5; any other name is ignored with a warning. With OPENAI_BASE_URL it is required and names the model(s) the server serves, comma-separated.
+
+### `LLM_FIRST_TOKEN_TIMEOUT`
+
+Type `float`, default `300`, must be `> 0`.
+
+Seconds allowed for a stream's first chunk, overridden by the model YAML first_token_timeout.
+
+### `LLM_STREAM_STALL_TIMEOUT`
+
+Type `float`, default `120`, must be `> 0`.
+
+Maximum gap between stream chunks after the first, overridden by the model YAML stall_timeout. After a reasoning chunk the longer of this and the first-token timeout applies.
+
+### `LLM_ANSWER_TIMEOUT`
+
+Type `float`, default `600`, must be `>= 0`.
+
+Seconds from the start of a stream for the answer to begin; a model still only reasoning then hands off to the fallback model, or the turn fails. Overridden by the model YAML answer_timeout. Raised to the model's first-token timeout when that is longer. 0 turns it off.
 
 ### `API_KEY`
 
@@ -287,6 +312,12 @@ API key for the fallback LLM. Unset uses the fallback provider's own key (e.g. A
 Type `str`, default unset.
 
 Optional cheaper model for conversation titles; unset reuses the answer model.
+
+### `TASK_MODEL_ID`
+
+Type `str`, default unset.
+
+Built-in model for DocsGPT's own jobs (drafting forms, GraphRAG extraction, monitor judging) when neither the user (Settings > General) nor an admin (Admin > Defaults) picked one; unset uses the default model. Chats use the agent's model.
 
 ### `MODELS_CONFIG_DIR`
 
@@ -646,6 +677,18 @@ Type `int`, default `90`, must be `>= 1`.
 
 Days the per-day counts of decision-model calls (`decision_usage`) are kept before the cleanup task removes them.
 
+### `DECISION_INJECTION_ENABLED`
+
+Type `bool`, default `false`.
+
+Let the decision model score text for prompt injection: the `injection_model` guardrail check of agents and of the floor (Admin > Guardrails), chat attachments once uploaded, and MCP tool descriptions when Admin > Guardrails warns on them. While false nothing loads or calls the model for guardrails, those controls are not evaluated, and the UI marks the check unavailable. While true, the API process (or the decide server) loads the model at start.
+
+### `DECISION_ANALYTICS_ENABLED`
+
+Type `bool`, default `false`.
+
+Let the decision model label stored conversations in the background (answer status, docs gaps, reactions, frustration, requests for a person, goal met, topics and custom tags) for the Analytics and Logs pages. While false the sweep does nothing and the UI says how to turn it on. While true, the worker labels conversations without an agent and those of every agent whose analytics setting is on, calling the model at background priority, and the API process (or the decide server) loads the model at start.
+
 ### `DECISION_RELEVANCE_ENABLED`
 
 Type `bool`, default `false`.
@@ -689,6 +732,83 @@ Type `int`, default `256`, must be `>= 128` and `<= 2048`.
 Where the decision model runs on a CPU, each chunk is scored on its first 64 tokens plus the window sharing the most words with the query, this many tokens in all; GPU and API-mode servers score whole chunks.
 
 
+## Conversation analytics
+
+How the analytics sweep runs; none of these are shown in the UI.
+
+### `ANALYTICS_QUEUE`
+
+Type `str`, default `analytics`.
+
+Celery queue of the analytics sweep and the docs-gap digest. A sweep waits on decision-model calls for minutes: a bare prefork worker still consumes the queue and gives up one process to it during a backlog, `docsgpt worker` on the solo pool (macOS, Windows) leaves it to `docsgpt worker --analytics`, and a dedicated `-Q analytics -c 1` worker isolates it.
+
+### `ANALYTICS_SWEEP_SECONDS`
+
+Type `int`, default `300`, must be `>= 60`.
+
+Seconds between two analytics sweeps; new labels appear within about two intervals.
+
+### `ANALYTICS_SWEEP_BUDGET_SECONDS`
+
+Type `int`, default `240`, must be `>= 10`.
+
+Seconds one sweep may spend starting decision-model calls; shorter than the interval, so sweeps do not queue up. A call started near the end may still run to its background deadline.
+
+### `ANALYTICS_BATCH_STATES`
+
+Type `int`, default `16`, must be `>= 1` and `<= 64`.
+
+States per decision-model call, about four turns: around 25 s of compute on 4 vCPU, within the background deadline at the default share. Never more than DECISION_MAX_BATCH_STATES; below a message's states (up to four), a message is split across calls.
+
+### `ANALYTICS_TURN_SETTLE_SECONDS`
+
+Type `int`, default `60`, must be `>= 0`.
+
+Seconds a message must be unchanged before it is labelled, so a retry or edit finishes first.
+
+### `ANALYTICS_CONVERSATION_IDLE_MINUTES`
+
+Type `int`, default `30`, must be `>= 1`.
+
+Minutes after its last message before a conversation's own labels (goal met, tags) are asked.
+
+### `ANALYTICS_RESOLUTION_WINDOW_HOURS`
+
+Type `int`, default `24`, must be `>= 1`.
+
+Hours of silence after which a conversation's resolution is no longer pending.
+
+### `ANALYTICS_BACKFILL_DAYS`
+
+Type `int`, default `7`, must be `>= 1`.
+
+Days back the sweep labels, newest first; also how far rows from an older model are relabelled. A value past ANALYTICS_RETENTION_DAYS is cut to it, with a warning.
+
+### `ANALYTICS_RETENTION_DAYS`
+
+Type `int`, default `90`, must be `>= 1`.
+
+Days conversation labels are kept, by message time, before the cleanup task removes them; labels are also deleted with their conversation.
+
+### `ANALYTICS_MAX_TOPICS`
+
+Type `int`, default `15`, must be `>= 2` and `<= 15`.
+
+Most topics that don't overlap an agent's topic question offers: the decision model's 16 options less 'none of these'. The owner's own topics come first; the agent's source folders fill what is left, largest first.
+
+### `ANALYTICS_MAX_OVERLAPPING_TOPICS`
+
+Type `int`, default `20`, must be `>= 0` and `<= 50`.
+
+Most topics that can overlap per agent; each is one more question per conversation. 0 turns them off.
+
+### `ANALYTICS_FILTER_MIN_PROBABILITY`
+
+Type `float`, default `0.5`, must be `> 0.0` and `< 1.0`.
+
+Probability a label needs for the Logs label filter, its chips and the docs-gap examples. Rates never use it: they are sums of probabilities.
+
+
 ## Retrieval
 
 Which vector store answers searches and how retrieval fans out across sources.
@@ -721,7 +841,7 @@ Gates graph-aware ingestion and retrieval.
 
 Type `str`, default unset.
 
-Model for ingest-time graph extraction; unset reuses LLM_PROVIDER/LLM_NAME.
+Model for ingest-time graph extraction when the source sets none; unset, or a model the instance has disabled, uses the source owner's task model: their pick in Settings > General, else the instance's in Admin > Defaults, else TASK_MODEL_ID, else the default model.
 
 ### `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`
 
@@ -1115,6 +1235,18 @@ Type `int`, default `8000000`, must be `>= 0`.
 
 HTML/XHTML larger than this (bytes) are head-truncated before the markdownify parser runs (the anydoc engine's HTML path). The tree that path builds costs ~50x the input (30 MB of HTML measured at 1.6 GB RSS) and the upload cap is 100 MB, so the gate is what keeps one upload from taking the ingest worker down. 0 disables it.
 
+### `WEB_DEFAULT_PAGES`
+
+Type `int`, default `100`, must be `>= 1`.
+
+Page limit a whole-site Website source gets when it names none: the crawl or sitemap stops after this many pages.
+
+### `WEB_MAX_PAGES`
+
+Type `int`, default `100`, must be `>= 1`.
+
+Most pages one Website source may hold, across all its pages and sites: pages added by address count first, sites share what is left, and Add pages refuses to go past it. A site's own page limit is clamped to it. Each page is a fetch plus embedding, so this bounds how long one ingest or sync can run.
+
 ### `PDF_TRUST_CHECK`
 
 Type `bool`, default `true`.
@@ -1174,6 +1306,48 @@ Skip GitHub repo blobs larger than this (0 = no cap).
 Type `int`, default `8`, must be `>= 1`.
 
 Parallel file fetches per GitHub repo ingest.
+
+### `GITHUB_INGEST_MAX_ARCHIVE_BYTES`
+
+Type `int`, default `536870912`, must be `>= 0`.
+
+Largest repository tarball a GitHub ingest downloads (one API request for the whole repo); a bigger one falls back to per-file requests. 0 = always per-file.
+
+### `INGEST_QUEUE`
+
+Type `str`, default `ingest`.
+
+Celery queue for whole-source jobs (upload, remote and connector ingest, re-ingest, scheduled sync, graph build, wiki conversion). A worker started without -Q consumes it; run a separate -Q ingest worker so a long ingest cannot hold the slots that beat tasks and attachments need. The shipped Compose and Kubernetes worker commands name `ingest` in -Q: if you change this, put the new name in every worker's explicit -Q list, or nothing runs ingests.
+
+### `INGEST_MAX_FILES`
+
+Type `int`, default `10000`, must be `>= 0`.
+
+Most files one source ingest or sync may hold. Checked once the files are listed (a GitHub repo's tree, an S3 prefix, a connector's download, an upload's extracted files) and again after loading, before anything is embedded; a source over it fails with reason too_many_files. The default is the same number as UPLOAD_MAX_ARCHIVE_FILES's, but the two are separate: raise both to let a bigger zip through. 0 disables.
+
+### `INGEST_MAX_TOKENS`
+
+Type `int`, default `20000000`, must be `>= 0`.
+
+Most tokens of chunked text one source ingest or sync may embed, counted after parsing and before any embedding; a source over it fails with reason too_many_tokens. 20 million tokens is about 80 MB of plain text, several hours of embedding on a CPU model. 0 disables.
+
+### `INGEST_MAX_CONCURRENT_PER_USER`
+
+Type `int`, default `3`, must be `>= 0`.
+
+Whole-source ingests (upload, remote, connector, re-ingest, sync) one user may run at the same time. A task over it goes back on the queue for about 30 seconds without starting, so the other worker slots stay free for other users. Each running task holds a slot lease in Redis that it renews while it runs; a killed worker's slot frees itself within two minutes. 0 disables.
+
+### `INGEST_RESUME_MAX_ATTEMPTS`
+
+Type `int`, default `3`, must be `>= 0`.
+
+Times the reconciler queues an ingest again after a restart or crash killed it mid-embed. The new task resumes from the last embedded chunk when the files still chunk the same way. Past this many the ingest is marked failed. 0 turns resuming off.
+
+### `INGEST_ORPHAN_TTL_HOURS`
+
+Type `int`, default `72`, must be `>= 0`.
+
+Hours after its last progress that an ingest which ended without a source (failed, stalled past its resumes, or stopped before the source was saved) has its vectors deleted by the hourly cleanup-orphaned-ingests task. 0 keeps them.
 
 ### `DOCUMENT_PARSE_QUEUE`
 
@@ -1300,6 +1474,24 @@ Type `str`, default `Free OCR.`.
 
 Instruction sent with every page image. 'Free OCR.' kept 94-100% of the words on real pages in testing and returns tables as Markdown; 'Convert the document to markdown.' lost most of a table page on Ollama, whose server strips the HTML cell tags that prompt produces. '&lt;|grounding|>...' prompts add bounding boxes, which the output cleanup removes.
 
+### `OCR_MAX_IN_FLIGHT`
+
+Type `int`, default `8`, must be `>= 1` and `<= 256`.
+
+Most OCR page requests in flight to one OCR endpoint at once, across every worker process that shares the Redis at CACHE_REDIS_URL (per process without Redis). A rate limit (429) halves the allowed count and a run of clean responses raises it by one again, never above this cap. Size it from the deployment's quota: requests per minute x average seconds per page request / 60. OCR_DEEPSEEK_CONCURRENCY still caps the requests of one file beneath it.
+
+### `OCR_RATE_LIMIT_MAX_WAIT`
+
+Type `float`, default `300.0`, must be `>= 0`.
+
+Seconds one OCR page request keeps retrying rate limits (429) before its file is deferred. Each wait honours Retry-After (seconds or an HTTP date) and retry-after-ms, with exponential backoff and jitter when the server sends neither, capped at 60 s per wait. 5xx responses and refused connections are retried OCR_DEEPSEEK_MAX_RETRIES times instead.
+
+### `OCR_RATE_LIMIT_COOLDOWN`
+
+Type `float`, default `60.0`, must be `>= 0`.
+
+Seconds an ingest waits after reading every other file before it parses again, one at a time, the files whose OCR ran out of OCR_RATE_LIMIT_MAX_WAIT. Pages already recognised are kept, so only the missing ones are sent again. A file still rate limited then is listed as failed for now, and a connector sync tries it again later.
+
 ### `OCR_RENDER_DPI`
 
 Type `int`, default `200`.
@@ -1311,6 +1503,18 @@ Native backend only: resolution at which pages without a text layer are rendered
 Type `int`, default `20`, must be `>= 0`, also read from `DOCLING_OCR_MIN_CHARS_PER_PAGE`.
 
 Chars-per-page floor below which an OCR'd PDF/image parse is treated as an OCR dropout rather than as content (long-running docling workers were observed returning zero characters for every scanned page after a long scanned PDF, with no error). docling retries once on a fresh full-page-OCR converter; both backends then fail loudly instead of indexing an empty document. 0 disables the guard.
+
+### `PARSE_CACHE_ENABLED`
+
+Type `bool`, default `true`.
+
+Keep the text parsed (and OCR'd) from each source file, keyed by the file's SHA-256 and the parser settings, and reuse it when the same user ingests the same bytes again: the same file in another source, a retried or fully re-run sync, a moved file, or a chunking change. Only complete parses are kept, and never across users. Cheap text formats (Markdown, JSON, CSV, HTML...) are not cached.
+
+### `PARSE_CACHE_TTL_DAYS`
+
+Type `int`, default `90`, must be `>= 1`.
+
+Days a cached parse is kept after it was last used; a daily beat task deletes older ones.
 
 
 ## File storage
@@ -1406,6 +1610,18 @@ Type `str`, default unset.
 
 Google OAuth client secret.
 
+### `GOOGLE_DRIVE_ACCESS`
+
+Type `"file" | "readonly"`, default `file`.
+
+What the Google Drive sign-in asks for. `file`: only the files and folders a user picks in Google's picker (`drive.file`, which Google does not restrict); a folder's contents are read through `GOOGLE_SERVICE_ACCOUNT_KEY`. `readonly`: the whole Drive (`drive.readonly`, a restricted scope that needs Google's verification for an External app), so folders need no service account.
+
+### `GOOGLE_SERVICE_ACCOUNT_KEY`
+
+Type `str`, default unset.
+
+JSON key of a Google service account, or the path to the key file. With `GOOGLE_DRIVE_ACCESS=file`, users share a folder with the account's email to sync the whole folder.
+
 ### `CONNECTOR_REDIRECT_BASE_URI`
 
 Type `str`, default `http://127.0.0.1:7091/api/connectors/callback`.
@@ -1484,6 +1700,18 @@ Type `str`, default unset.
 
 Public callback URL for MCP OAuth; unset derives it from CONNECTOR_REDIRECT_BASE_URI.
 
+### `MCP_APPS_ENABLED`
+
+Type `bool`, default `true`.
+
+Render MCP Apps (interactive views an MCP server ships with its tools, such as Excalidraw's canvas) inline in chat. Needs a sandbox origin (MCP_APPS_SANDBOX_URL); without one the chat shows the ordinary tool step and app-only tools stay offered to the model, as with this off.
+
+### `MCP_APPS_SANDBOX_URL`
+
+Type `str`, default unset.
+
+Address of the MCP Apps sandbox page, &lt;origin>/api/mcp_apps/sandbox, on an origin other than the app's, e.g. a sandbox. subdomain pointed at this API. Unset on a loopback API_URL uses the other loopback name (localhost and 127.0.0.1 are different origins); unset elsewhere turns MCP Apps off.
+
 
 ## Server
 
@@ -1518,6 +1746,24 @@ Outbound version check for security advisories: the worker sends its version, a 
 Type `str`, default unset.
 
 Public base URL for user-facing endpoint references in prompts, and the prefix of the artifact download URLs API responses carry (relative paths when unset).
+
+### `SAFE_URL_ALLOWED_HOSTS`
+
+Type `list[str]`, default `[]`.
+
+Private-network hosts that user-supplied URLs (API and MCP tools, read_webpage, monitors, custom model base URLs, the API tool a personal access token makes) may reach, as a comma list or JSON list. An entry is an exact hostname (`wiki.corp.example`, not its subdomains), which passes for any private address it resolves to, or an IP or CIDR range (`10.16.0.0/16`), which passes the addresses inside it. Loopback passes only through an IP entry (`127.0.0.1`), never a name. Link-local and cloud metadata addresses (`169.254.0.0/16`, `fd00:ec2::254`, `fd20:ce::254`, `metadata.google.internal`) and `0.0.0.0` are refused whatever is listed. Empty, every private address is refused.
+
+### `TRUSTED_PROXIES`
+
+Type `list[str]`, default `["private"]`.
+
+Proxies whose X-Forwarded-For and X-Forwarded-Proto the API believes, as a comma list or JSON list of IPs and CIDR ranges plus two keywords: private (loopback, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7) and cloudflare (Cloudflare's published ranges). The client IP recorded in the audit log and access log is the rightmost X-Forwarded-For entry outside this list, so a client cannot spoof it. Add cloudflare, or your load balancer's range, when one sits in front of a private hop. * trusts every peer and takes the leftmost entry, which any client can forge. none trusts no one and records the peer's address.
+
+### `TRUST_CF_CONNECTING_IP`
+
+Type `bool`, default `false`.
+
+Take the client IP from Cloudflare's CF-Connecting-IP header when the request reaches the API from a Cloudflare address, directly or through TRUSTED_PROXIES. The header is ignored from any other address, so a request that bypasses Cloudflare cannot set it.
 
 ### `GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS`
 
@@ -1688,13 +1934,19 @@ Per-agent default quotas: tokens and requests.
 
 Type `list[str]`, default `["memory", "read_webpage", "scheduler", "monitor"]`.
 
-Config-free tools on by default in agentless chats, as a JSON list of tool names (["memory","scheduler"]) or comma-separated names. none (or []) turns them all off; an empty value keeps the default. scheduler is dual-registered in BUILTIN_AGENT_TOOLS so one synthetic id resolves via defaults or the agent picker. Add code_executor and artifact_generator once a sandbox runner is configured; both execute through it and would fail on every call without one. check_job is never listed or toggled (an entry is ignored): every turn that can hand calls off to a background job gets it. monitor is offered only while MONITORS_ENABLED is on.
+Config-free tools on by default in agentless chats, as a JSON list of tool names (["memory","scheduler"]) or comma-separated names. none (or []) turns them all off; an empty value keeps the default. scheduler is dual-registered in BUILTIN_AGENT_TOOLS so one synthetic id resolves via defaults or the agent picker. Add code_executor and artifact_generator once a sandbox runner is configured; both execute through it and would fail on every call without one. check_job is never listed or toggled (an entry is ignored): every turn that can hand calls off to a background job gets it; nor is ask_user, which every interactive chat turn from a client that draws question forms gets. monitor is offered only while MONITORS_ENABLED is on.
 
 ### `WEBHOOK_RUN_TIMEOUT`
 
 Type `int`, default `600`, must be `> 0`.
 
 Wall-clock cap on one agent webhook run, in seconds (at least 30). Past it the run stops and its task ends with a "timeout" result; the worker kills it 60 seconds later if it has not stopped by then.
+
+### `AGENT_TRUSTED_ORIGINS`
+
+Type `list[str]`, default `["https://app.docsgpt.cloud", "https://ent.docsgpt.cloud"]`.
+
+Browser origins every agent that restricts its origins accepts besides its own list, as a JSON list or comma-separated origins. This instance's own frontend is always accepted too: API_URL, OIDC_FRONTEND_URL, and localhost:5173 when API_URL is on loopback. none (or []) trusts no extra origin; an empty value keeps the default.
 
 ### `ENABLE_TOOL_PREFETCH`
 
@@ -1774,6 +2026,42 @@ Type `int`, default `900`.
 
 Wall clock one node may spend on blocking parses, shared across all of them. Without it a node could serialize WORKFLOW_NODE_EXTRACT_MAX_FILES full windows on a web threadpool slot.
 
+### `WORKFLOW_STREAM_MAX_EVENT_BYTES`
+
+Type `int`, default `32768`, must be `>= 1024`.
+
+Largest workflow step event a run streams, in bytes of JSON. A finished step whose output and state changes are larger is streamed as a summary (an output preview and the changed keys); the full values stay in the run's saved steps. A node set to stream_output: full is exempt.
+
+### `WORKFLOW_DOCUMENT_LINES_CACHE_TTL`
+
+Type `int`, default `86400`.
+
+Seconds the line-numbered text of a workflow input document (file_passing: lines) stays cached in Redis, keyed by the file's content hash, so a later run over the same file skips the parse. 0 disables the cache; a run still reads each document only once.
+
+### `WORKFLOW_LOOP_MAX_CONCURRENCY`
+
+Type `int`, default `4`, must be `>= 1`.
+
+Most items a loop node runs at once, whatever its own concurrency says. Each running item holds a thread and usually an LLM call.
+
+### `WORKFLOW_LOOP_MAX_ITEMS`
+
+Type `int`, default `100`, must be `>= 1`.
+
+Most items one loop node accepts, whatever its own max_items says; a longer list fails the node.
+
+### `WORKFLOW_RETRY_MAX_ATTEMPTS`
+
+Type `int`, default `5`, must be `>= 1`.
+
+Most attempts a workflow node's retry policy may ask for; 1 turns node retries off.
+
+### `WORKFLOW_RETRY_MAX_DELAY_SECONDS`
+
+Type `float`, default `300`, must be `>= 0`.
+
+Longest wait before one retry of a workflow node. A Retry-After longer than this fails the node instead of retrying early.
+
 ### `WORKFLOW_RUN_STALE_SECONDS`
 
 Type `int`, default `3600`.
@@ -1798,10 +2086,46 @@ Type `int`, default `5368709120`.
 
 Cap on a user's total stored artifact bytes (0 disables).
 
+### `DRAFTER_ENABLED`
+
+Type `bool`, default `true`.
+
+Offer "Draft with DocsGPT", which fills the agent form from a description. It never publishes or deletes anything and saves only a prompt it wrote, when the user picks "Use this prompt"; the agent is saved only by the user. It runs on the task model; with no model to run on it is hidden even while this is on.
+
+### `DRAFTER_RATE_LIMIT_PER_MINUTE`
+
+Type `int`, default `10`, must be `>= 0`.
+
+Drafts one user may start per minute (0 disables the limit). Counted in Redis; without Redis nothing is limited. Drafter calls also count against the user's usage quota.
+
+### `DRAFTER_MAX_RUNNING_TURNS`
+
+Type `int`, default `4`, must be `>= 0`.
+
+Draft turns one user may have running at once (0 disables the limit); a turn past it is refused as rate-limited. Counted in Redis; without Redis nothing is limited. A turn that never ended (a crashed worker) stops counting once its turn deadline has passed.
+
+### `DRAFTER_CALL_TIMEOUT_SECONDS`
+
+Type `float`, default `0.0`, must be `>= 0`.
+
+Longest one drafter model call may take, retries included, before the turn ends with a retryable error the panel offers to try again (0, the default: no limit of its own, so only the turn deadline applies). Off by default because a slow model's single call can take several minutes. A Stop ends a waiting call at once either way.
+
+### `DRAFTER_TURN_TIMEOUT_SECONDS`
+
+Type `float`, default `300.0`, must be `>= 0`.
+
+Longest one draft turn may take across all its model calls (reading included) before it ends with a retryable error the panel offers to try again (0: no limit).
+
+### `DRAFTER_MODEL_RETRIES`
+
+Type `int`, default `1`, must be `>= 0`.
+
+Retries of one drafter model call that failed before it answered with an error another try may fix (a 5xx, 429, timeout or dropped connection). A retry waits what the provider's Retry-After asks, up to 10 seconds, and starts only with at least 30 seconds of the deadline left; otherwise the turn ends at once with an error the panel offers to try again. A call that failed partway is never retried, and the provider SDK makes no retries of its own.
+
 
 ## Guardrails
 
-Input/output checks every agent runs, and the floor no agent may weaken.
+Input/output checks every agent runs; the floor no agent may weaken is edited in Admin > Guardrails.
 
 ### `GUARDRAILS_ENABLED`
 
@@ -1819,7 +2143,7 @@ Allowlist of GuardrailCreator.checks keys, as a JSON list or comma-separated nam
 
 Type `dict[str, Any]`, default `{}`.
 
-A GuardrailsConfig fragment every agent inherits and cannot weaken; agents may add controls or make an action stricter, never looser. "enabled" is required; without it the floor parses but applies to nothing. Example: \{"enabled": true, "mode": "scan_all", "controls": [\{"check": "secrets", "stage": "output", "action": "redact"\}]\}
+Deprecated: the rules every agent follows are edited in Admin > Guardrails and stored in the database. On the first start with this set and no stored floor, its value is imported once, with a warning; after that it is ignored. It is the same GuardrailsConfig fragment the page edits, e.g. \{"enabled": true, "mode": "scan_all", "controls": [\{"check": "secrets", "stage": "output", "action": "redact"\}]\}
 
 ### `GUARDRAILS_JUDGE_MODEL`
 
@@ -1839,29 +2163,41 @@ Type `int`, default `30`, must be `>= 1`.
 
 Days guardrail events are kept before the cleanup task removes them.
 
-### `GUARDRAILS_INJECTION_INPUT_MODE`
+### `GUARDRAILS_INJECTION_MAX_WINDOWS`
 
-Type `"off" | "monitor" | "on" | "auto"`, default `off`.
+Type `int`, default `24`, must be `>= 1` and `<= 64`.
 
-Give every agent an `injection_model` check on user input, scored by the decision model. `monitor` flags; `on` also blocks at GUARDRAILS_INJECTION_THRESHOLD, on agents that enforce (`scan_all`); `auto` flags while the check's predicted time on this machine fits GUARDRAILS_INJECTION_INPUT_BUDGET. An agent's own `injection_model` input control replaces it. The first mode other than `off` downloads the decision model (~0.5 GB).
+Windows (512 model tokens each) the `injection_model` check reads of one text at chat time: the user's message, a tool result, a retrieved document or an attached file. Past it the first window and the last ones are read, and a text that scored clean is not evaluated.
 
-### `GUARDRAILS_INJECTION_INPUT_BUDGET`
+### `GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS`
 
-Type `float`, default `0.5`, must be `> 0`.
+Type `int`, default `64`, must be `>= 1` and `<= 256`.
 
-Under GUARDRAILS_INJECTION_INPUT_MODE=auto, the longest predicted time, in seconds, the input check may add before an answer starts.
+Windows (512 model tokens each) read of a chat attachment's text when it is scored for prompt injection in the background after upload, about 30,000 tokens at the default. Past it the first window and the last ones are read.
 
-### `GUARDRAILS_INJECTION_THRESHOLD`
+### `GUARDRAILS_INJECTION_LIVE_ITEMS`
 
-Type `float`, default `0.9`, must be `>= 0.0` and `<= 1.0`.
+Type `int | "auto"`, default `auto`.
 
-Default `threshold` of an `injection_model` control: the probability from which the control's own action (such as block) applies.
+Retrieved documents or attached files the `injection_model` check scores with the model during a turn when no score is cached; the rest are scored in the background for the next turn that uses them. `auto` is 4 where the decision model is measured to score four full chunks within the stage deadline (a GPU), else 0; or a number from 0 to 40.
 
-### `GUARDRAILS_INJECTION_FLAG_THRESHOLD`
+### `GUARDRAILS_INJECTION_BATCH_STATES`
 
-Type `float`, default `0.5`, must be `>= 0.0` and `<= 1.0`.
+Type `int`, default `8`, must be `>= 1` and `<= 64`.
 
-Default `flag_threshold` of an `injection_model` control: from this probability up to the threshold a text is flagged as suspected, never blocked.
+Windows sent to the decision model per call when texts are scored in the background.
+
+### `GUARDRAILS_INJECTION_LAZY`
+
+Type `bool`, default `true`.
+
+Score in the background the retrieved documents and attached files a turn could not score in time, so the next turn finds their scores cached.
+
+### `GUARDRAILS_CONTENT_SCORES_RETENTION_DAYS`
+
+Type `int`, default `180`, must be `>= 1`.
+
+Days a cached prompt-injection score is kept after its text was last scored or seen.
 
 
 ## Execution traces
@@ -1962,6 +2298,12 @@ Type `int`, default `3`.
 
 Consecutive failures after which a schedule is paused automatically.
 
+### `SCHEDULE_NOTIFY_RECURRING_FAILURES`
+
+Type `bool`, default `false`.
+
+Also notify the owner of a recurring schedule on the first failed run in a row, not only when the schedule pauses itself.
+
 ### `SCHEDULE_ONCE_MAX_HORIZON`
 
 Type `int`, default `31536000`.
@@ -2039,6 +2381,12 @@ Type `int`, default `16`, must be `>= 1`.
 
 Threads per API or worker process that run tool calls a turn may hand off. A call that finds the pool full runs inline, as before.
 
+### `CONTINUATION_RUN_TIMEOUT`
+
+Type `int`, default `1200`, must be `>= 60`.
+
+Soft wall-clock backstop for a continuation task, in seconds; healthy rounds save before it.
+
 ### `AUTO_RESUME_ENABLED`
 
 Type `bool`, default `true`.
@@ -2072,7 +2420,7 @@ Offer the monitor tool: polled checks of a webpage or any tool, ingest events, w
 
 Type `str`, default unset.
 
-Model that judges a monitor's natural-language condition, only after its deterministic check passed (or on a change when it has none). Unset uses the deployment's default model.
+Model that judges a monitor's natural-language condition, only after its deterministic check passed (or on a change when it has none). Unset, or a model the instance has disabled, uses the monitor owner's task model: their pick in Settings > General, else the instance's in Admin > Defaults, else TASK_MODEL_ID, else the default model.
 
 ### `MONITOR_DEFAULT_INTERVAL_SECONDS`
 

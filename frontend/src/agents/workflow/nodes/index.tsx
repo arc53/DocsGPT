@@ -6,10 +6,12 @@ import { cn } from '@/lib/utils';
 
 import { nodeToneClass } from '../nodeTones';
 import { useModelDisplayName } from '../WorkflowModelsContext';
+import AskPersonNode from './AskPersonNode';
 import { BaseNode } from './BaseNode';
 import OutputVariableLine from './OutputVariableLine';
 import CodeNode from './CodeNode';
 import ConditionNode from './ConditionNode';
+import LoopNode from './LoopNode';
 import SetStateNode from './SetStateNode';
 
 export const StartNode = memo(function StartNode({
@@ -159,3 +161,5 @@ export const NoteNode = memo(function NoteNode({
 export { SetStateNode };
 export { ConditionNode };
 export { CodeNode };
+export { LoopNode };
+export { AskPersonNode };

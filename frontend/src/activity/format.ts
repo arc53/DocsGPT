@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next';
+
 import { formatClock, intlLocale } from '../utils/dateTimeUtils';
 import type { WorkflowProgress } from './types';
 
@@ -59,6 +61,39 @@ export function formatElapsed(
   return hours > 0
     ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}`
     : `${minutes}:${seconds}`;
+}
+
+/**
+ * How long something waited, coarsely: the largest of days, hours and
+ * minutes and the next one when it isn't zero ("3 days", "1 hour 30
+ * minutes", "1 day 2 hours"), in the reader's language with its plurals.
+ * A wait is a matter of minutes to days, so seconds never show.
+ *
+ * Args:
+ *   t: The translator.
+ *   ms: The wait in milliseconds.
+ *
+ * Returns:
+ *   The wait; empty when there is none.
+ */
+export function formatWait(
+  t: TFunction,
+  ms: number | null | undefined,
+): string {
+  if (!ms || ms <= 0) return '';
+  const total = Math.round(ms / 60_000);
+  if (total < 1) return t('activity.duration.underMinute');
+  const parts: [string, number][] = [
+    ['days', Math.floor(total / 1440)],
+    ['hours', Math.floor((total % 1440) / 60)],
+    ['minutes', total % 60],
+  ];
+  const first = parts.findIndex(([, count]) => count > 0);
+  return parts
+    .slice(first, first + 2)
+    .filter(([, count]) => count > 0)
+    .map(([unit, count]) => t(`activity.duration.${unit}`, { count }))
+    .join(' ');
 }
 
 /**

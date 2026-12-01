@@ -2,6 +2,7 @@
 
 import math
 import re
+from typing import Any, Dict, List, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -9,15 +10,27 @@ from flask_restx import fields, Namespace, Resource
 from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied
-from docsgpt.api.user.sources.access import denied_response, load_source
-from docsgpt.storage.db.session import db_readonly
+from docsgpt.api.user.sources.access import SOURCE_BUSY, denied_response, edit_lock, load_source
+from docsgpt.api.user.utils import error_response
+from docsgpt.core.settings import settings
+from docsgpt.guardrails import injection_scoring
+from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
+from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
+from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.utils import check_required_fields, num_tokens_from_string
-from docsgpt.vectorstore.base import InvalidChunkMetadataError
+from docsgpt.vectorstore.base import InvalidChunkMetadataError, ParentClearError
+from docsgpt.vectorstore.index_lock import SourceBusy
 
 sources_chunks_ns = Namespace(
     "sources", description="Source document management operations", path="/api"
 )
+
+#: Chunk texts one source's owner may mark safe from prompt-injection screening.
+INJECTION_REVIEW_MAX = 1000
+_CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
+
+_BUSY_NOTE = " 409 (code source_busy) while a sync or page change on the source runs."
 
 
 def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
@@ -47,10 +60,8 @@ def _remap_graph_chunk(doc: dict, old_chunk_id: str, new_chunk_id: str) -> None:
     """Move a graphrag source's links from an edited chunk's old id to its new one.
 
     Only needed when the store's ``update_chunk`` fell back to re-adding the
-    chunk under a new id (stores that update in place keep the id). Without
-    this the graph keeps pointing at the deleted row: the entity loses the
-    chunk and retrieval stops returning it. A failure is logged, not raised,
-    because the edit itself has already been saved.
+    chunk under a new id (stores that update in place keep the id). A failure
+    propagates so the caller can report incomplete graph maintenance.
 
     Args:
         doc: The resolved source row.
@@ -61,15 +72,12 @@ def _remap_graph_chunk(doc: dict, old_chunk_id: str, new_chunk_id: str) -> None:
 
     if SourceConfig.parse(doc.get("config")).kind != "graphrag":
         return
-    try:
-        from docsgpt.graphrag.store import GraphStore
+    from docsgpt.graphrag.store import GraphStore
 
-        GraphStore().remap_chunk(str(doc["id"]), old_chunk_id, new_chunk_id)
-    except Exception as e:
-        current_app.logger.error(
-            f"Failed to remap graph links from chunk {old_chunk_id} to {new_chunk_id}: {e}",
-            exc_info=True,
-        )
+    graph_store = GraphStore()
+    source_id = str(doc["id"])
+    graph_store.record_pending_chunk_remaps(source_id, {old_chunk_id: new_chunk_id})
+    graph_store.apply_pending_chunk_remaps(source_id)
 
 
 def _has_usable_token_count(metadata: dict) -> bool:
@@ -157,6 +165,47 @@ def _chunk_matches_path(metadata: dict, path: str) -> bool:
     return False
 
 
+def _injection_level(p) -> str | None:
+    """``high`` from the threshold a blocking control acts at, ``suspected`` from the flag threshold."""
+    if p is None:
+        return None
+    if p >= THRESHOLD:
+        return "high"
+    return "suspected" if p >= FLAG_THRESHOLD else None
+
+
+def _with_injection(chunks: list, doc: dict) -> list:
+    """Attach each chunk's prompt-injection score as ``injection``, from the score cache in one query.
+
+    ``{content_hash, p, level, allowed}``: the sha256 of the text (what
+    ``injection_review`` takes), the cached probability (``None`` before the
+    chunk was scored), ``high`` or ``suspected`` or ``None``, and whether the
+    owner marked it safe. ``None`` instead while the operator has not enabled
+    the model (``DECISION_INJECTION_ENABLED``).
+
+    Args:
+        chunks: The chunk dicts.
+        doc: The source row, for its owner allowlist.
+
+    Returns:
+        The same list.
+    """
+    if not settings.DECISION_INJECTION_ENABLED:
+        for chunk in chunks:
+            chunk["injection"] = None
+        return chunks
+    review = ((doc.get("metadata") or {}).get("injection_review") or {})
+    allowed = set(review.get("allowed") or []) if isinstance(review, dict) else set()
+    texts = [chunk.get("text") or "" for chunk in chunks]
+    for chunk, text, score in zip(chunks, texts, injection_scoring.lookup(texts)):
+        p = round(score.p, 4) if score is not None else None
+        digest = injection_scoring.content_hash(text)
+        chunk["injection"] = {
+            "content_hash": digest, "p": p, "level": _injection_level(p), "allowed": digest in allowed,
+        }
+    return chunks
+
+
 @sources_chunks_ns.route("/get_chunks")
 class GetChunks(Resource):
     @api.doc(
@@ -167,6 +216,10 @@ class GetChunks(Resource):
             "per_page": "Number of chunks per page",
             "path": "Optional: Filter chunks by relative file path",
             "search": "Optional: Search term to filter chunks by title or content",
+            "injection": (
+                "Optional: `flagged` keeps the chunks whose cached prompt-injection score is suspected or high "
+                "(marked safe ones included)"
+            ),
         },
     )
     def get(self):
@@ -179,6 +232,7 @@ class GetChunks(Resource):
         per_page = int(request.args.get("per_page", 10))
         path = request.args.get("path")
         search_term = request.args.get("search", "").strip().lower()
+        flagged_only = request.args.get("injection") == "flagged"
 
         if not doc_id:
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
@@ -208,11 +262,20 @@ class GetChunks(Resource):
                         continue
                 filtered_chunks.append(chunk)
             chunks = filtered_chunks
+            if flagged_only:
+                # Every chunk is scored up front so the page and the total
+                # count only the flagged ones.
+                chunks = [
+                    c for c in _with_injection(chunks, doc)
+                    if c["injection"] is not None and c["injection"]["level"] is not None
+                ]
 
             total_chunks = len(chunks)
             start = (page - 1) * per_page
             end = start + per_page
             paginated_chunks = _with_token_counts(chunks[start:end])
+            if not flagged_only:
+                _with_injection(paginated_chunks, doc)
 
             return make_response(
                 jsonify(
@@ -223,6 +286,7 @@ class GetChunks(Resource):
                         "chunks": paginated_chunks,
                         "path": path if path else None,
                         "search": search_term if search_term else None,
+                        "injection": "flagged" if flagged_only else None,
                     }
                 ),
                 200,
@@ -355,7 +419,7 @@ class AddChunk(Resource):
         )
     )
     @api.doc(
-        description="Adds a new chunk to the document",
+        description="Adds a new chunk to the document." + _BUSY_NOTE,
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -381,12 +445,15 @@ class AddChunk(Resource):
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
         try:
-            store = get_vector_store(str(doc["id"]))
-            chunk_id = store.add_chunk(text, metadata)
+            with edit_lock(str(doc["id"])):
+                store = get_vector_store(str(doc["id"]))
+                chunk_id = store.add_chunk(text, metadata)
             return make_response(
                 jsonify({"message": "Chunk added successfully", "chunk_id": chunk_id}),
                 201,
             )
+        except SourceBusy:
+            return error_response(SOURCE_BUSY, 409, code="source_busy")
         except Exception as e:
             current_app.logger.error(f"Error adding chunk: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 500)
@@ -395,7 +462,7 @@ class AddChunk(Resource):
 @sources_chunks_ns.route("/delete_chunk")
 class DeleteChunk(Resource):
     @api.doc(
-        description="Deletes a specific chunk from the document.",
+        description="Deletes a specific chunk from the document." + _BUSY_NOTE,
         params={"id": "The document ID", "chunk_id": "The ID of the chunk to delete"},
     )
     def delete(self):
@@ -414,8 +481,39 @@ class DeleteChunk(Resource):
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
         try:
-            store = get_vector_store(str(doc["id"]))
-            deleted = store.delete_chunk(chunk_id)
+            with edit_lock(str(doc["id"])):
+                remapped_ids = _resume_pending_graph_remaps(doc)
+                chunk_id = _resolve_remapped_id(chunk_id, remapped_ids)
+                store = get_vector_store(str(doc["id"]))
+                # Only a chunk this source lists is deleted, as an update
+                # checks: a store whose delete isn't scoped to the source
+                # would otherwise remove another source's chunk by its id.
+                if SourceConfig.parse(doc.get("config")).kind == "graphrag":
+                    # A lenient get_chunks() can turn a read failure into an
+                    # empty list. On GraphRAG that would look like a stale
+                    # vector id and tombstone still-live graph links.
+                    scan_chunks = getattr(store, "_scan_chunks", None)
+                    chunks = scan_chunks() if callable(scan_chunks) else store.get_chunks() or []
+                else:
+                    chunks = store.get_chunks() or []
+                target = next((c for c in chunks if c.get("doc_id") == chunk_id), None)
+                if target is not None:
+                    # Clear siblings before deleting the source of their parent
+                    # window. If clearing fails, the original chunk still
+                    # exists and the parent remains valid wherever it remains.
+                    _drop_sibling_parent_text(store, chunks, target, doc)
+                    deleted = store.delete_chunk(chunk_id)
+                    # Vector deletion is the commit point: a failed delete must
+                    # leave GraphRAG's links and tombstone untouched. If graph
+                    # cleanup fails after this point, a retry sees no vector
+                    # row and retries the idempotent graph cleanup below.
+                    if deleted:
+                        _delete_graph_chunk(doc, chunk_id)
+                else:
+                    deleted = False
+                    # Recover graph cleanup if the vector delete succeeded but
+                    # GraphStore.delete_chunks failed on the previous request.
+                    _delete_graph_chunk(doc, chunk_id)
             if deleted:
                 return make_response(
                     jsonify({"message": "Chunk deleted successfully"}), 200
@@ -425,6 +523,8 @@ class DeleteChunk(Resource):
                     jsonify({"message": "Chunk not found or could not be deleted"}),
                     404,
                 )
+        except SourceBusy:
+            return error_response(SOURCE_BUSY, 409, code="source_busy")
         except Exception as e:
             current_app.logger.error(f"Error deleting chunk: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 500)
@@ -451,7 +551,7 @@ class UpdateChunk(Resource):
         )
     )
     @api.doc(
-        description="Updates an existing chunk in the document.",
+        description="Updates an existing chunk in the document." + _BUSY_NOTE,
     )
     def put(self):
         decoded_token = request.decoded_token
@@ -481,47 +581,236 @@ class UpdateChunk(Resource):
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
         try:
-            store = get_vector_store(str(doc["id"]))
-
-            chunks = store.get_chunks()
-            existing_chunk = next((c for c in chunks if c["doc_id"] == chunk_id), None)
-            if not existing_chunk:
-                return make_response(jsonify({"error": "Chunk not found"}), 404)
-            new_text = text if text is not None else existing_chunk["text"]
-
-            if metadata is not None:
-                new_metadata = existing_chunk["metadata"].copy()
-                new_metadata.update(metadata)
-            else:
-                new_metadata = existing_chunk["metadata"].copy()
-            if text is not None:
-                new_metadata["token_count"] = num_tokens_from_string(new_text)
-            try:
-                # In place where the store supports it (same id, same list
-                # position); the base fallback re-adds under a new id.
-                new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
-                if new_chunk_id != chunk_id:
-                    _remap_graph_chunk(doc, chunk_id, new_chunk_id)
-                return make_response(
-                    jsonify(
-                        {
-                            "message": "Chunk updated successfully",
-                            "chunk_id": new_chunk_id,
-                            "original_chunk_id": chunk_id,
-                        }
-                    ),
-                    200,
-                )
-            except InvalidChunkMetadataError as meta_error:
-                current_app.logger.warning(
-                    f"Rejected metadata for chunk {chunk_id}: {meta_error}"
-                )
-                return make_response(jsonify({"error": "Invalid metadata"}), 400)
-            except Exception as add_error:
-                current_app.logger.error(f"Failed to update chunk {chunk_id}: {add_error}")
-                return make_response(
-                    jsonify({"error": "Failed to update chunk - addition failed"}), 500
-                )
+            with edit_lock(str(doc["id"])):
+                return _update_chunk(doc, chunk_id, text, metadata)
+        except SourceBusy:
+            return error_response(SOURCE_BUSY, 409, code="source_busy")
         except Exception as e:
             current_app.logger.error(f"Error updating chunk: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 500)
+
+
+def _update_chunk(doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict]):
+    """Change one chunk's text and metadata; the caller holds the source's index lock.
+
+    Args:
+        doc: The source row.
+        chunk_id: The chunk.
+        text: Its new text, or ``None`` to keep it.
+        metadata: Fields merged into its metadata, or ``None``.
+
+    Returns:
+        Response: 200 with the chunk's (possibly new) id, 404 when it is
+        gone, 400 for metadata the store refuses, 500 when the store fails.
+    """
+    original_chunk_id = chunk_id
+    pending_remaps = _resume_pending_graph_remaps(doc)
+    chunk_id = _resolve_remapped_id(chunk_id, pending_remaps)
+    store = get_vector_store(str(doc["id"]))
+
+    chunks = store.get_chunks()
+    existing_chunk = next((c for c in chunks if c["doc_id"] == chunk_id), None)
+    if not existing_chunk:
+        return make_response(jsonify({"error": "Chunk not found"}), 404)
+    new_text = text if text is not None else existing_chunk["text"]
+
+    if metadata is not None:
+        new_metadata = existing_chunk["metadata"].copy()
+        new_metadata.update(metadata)
+    else:
+        new_metadata = existing_chunk["metadata"].copy()
+    text_changed = text is not None and text != existing_chunk.get("text")
+    if text is not None:
+        new_metadata["token_count"] = num_tokens_from_string(new_text)
+    if text_changed:
+        # Invalidate the original parent group even if this edit also changes
+        # or removes parent_text in the supplied metadata.
+        parent_text = (existing_chunk.get("metadata") or {}).get("parent_text")
+        new_metadata.pop("parent_text", None)
+    else:
+        parent_text = None
+    try:
+        # In place where the store supports it (same id, same list
+        # position); the base fallback re-adds under a new id.
+        if parent_text:
+            # Invalidate siblings first. If a sibling update fails, leave the
+            # edited chunk unchanged so no stale parent can expose removed text.
+            _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
+        new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
+        if new_chunk_id != chunk_id:
+            _remap_graph_chunk(doc, chunk_id, new_chunk_id)
+        return make_response(
+            jsonify(
+                {
+                    "message": "Chunk updated successfully",
+                    "chunk_id": new_chunk_id,
+                    "original_chunk_id": original_chunk_id,
+                }
+            ),
+            200,
+        )
+    except InvalidChunkMetadataError as meta_error:
+        current_app.logger.warning(
+            f"Rejected metadata for chunk {chunk_id}: {meta_error}"
+        )
+        return make_response(jsonify({"error": "Invalid metadata"}), 400)
+    except ParentClearError as clear_error:
+        if isinstance(clear_error.__cause__, InvalidChunkMetadataError):
+            current_app.logger.warning("Rejected sibling metadata: %s", clear_error.__cause__)
+            return make_response(jsonify({"error": "Invalid metadata"}), 400)
+        current_app.logger.error("Failed to clear sibling parent metadata: %s", clear_error)
+        return make_response(jsonify({"error": "Failed to invalidate sibling parent metadata"}), 500)
+    except Exception as add_error:
+        current_app.logger.error(f"Failed to update chunk {chunk_id}: {add_error}")
+        return make_response(
+            jsonify({"error": "Failed to update chunk - addition failed"}), 500
+        )
+
+
+def _drop_sibling_parent_text(
+    store: Any,
+    chunks: List[Dict],
+    changed_chunk: Dict,
+    doc: Dict,
+    exclude_id: Optional[str] = None,
+) -> None:
+    """Clear a stale parent window from siblings after its child changes or disappears."""
+    metadata = changed_chunk.get("metadata") or {}
+    parent = metadata.get("parent_text")
+    if not isinstance(parent, str) or not parent:
+        return
+    changed_id = str(exclude_id or changed_chunk.get("doc_id"))
+    sibling_ids = [
+        str(chunk.get("doc_id"))
+        for chunk in chunks
+        if chunk.get("doc_id")
+        and str(chunk.get("doc_id")) != changed_id
+        and (chunk.get("metadata") or {}).get("parent_text") == parent
+    ]
+    try:
+        remaps = store.clear_parent_text(sibling_ids)
+    except ParentClearError as err:
+        _apply_graph_remaps(doc, err.remapped_ids)
+        raise
+    _apply_graph_remaps(doc, remaps)
+
+
+def _apply_graph_remaps(doc: Dict, remaps: List[tuple]) -> None:
+    """Apply every completed vector ID change before reporting remap failures."""
+    errors = []
+    for old_id, new_id in remaps:
+        if new_id == old_id:
+            continue
+        try:
+            _remap_graph_chunk(doc, old_id, new_id)
+        except Exception as err:
+            errors.append(err)
+    if errors:
+        raise RuntimeError(f"Failed to remap {len(errors)} GraphRAG chunk link(s)") from errors[0]
+
+
+def _resume_pending_graph_remaps(doc: Dict) -> Dict[str, str]:
+    """Finish durable GraphRAG ID remaps before a chunk route reads vector rows."""
+    if SourceConfig.parse(doc.get("config")).kind != "graphrag":
+        return {}
+    from docsgpt.graphrag.store import GraphStore
+
+    return GraphStore().apply_pending_chunk_remaps(str(doc["id"]))
+
+
+def _resolve_remapped_id(chunk_id: str, remaps: Dict[str, str]) -> str:
+    """Resolve an old request ID through completed pending remaps."""
+    seen = set()
+    while chunk_id in remaps and chunk_id not in seen:
+        seen.add(chunk_id)
+        chunk_id = remaps[chunk_id]
+    return chunk_id
+
+
+def _delete_graph_chunk(doc: Dict, chunk_id: str) -> None:
+    """Remove graph references before deleting a GraphRAG vector chunk."""
+    if SourceConfig.parse(doc.get("config")).kind != "graphrag":
+        return
+    from docsgpt.graphrag.store import GraphStore
+
+    GraphStore().delete_chunks(str(doc["id"]), [str(chunk_id)])
+
+
+@sources_chunks_ns.route("/sources/<string:source_id>/injection_review")
+class InjectionReview(Resource):
+    @api.expect(
+        api.model(
+            "InjectionReviewModel",
+            {
+                "content_hash": fields.String(
+                    required=True, description="The chunk's `injection.content_hash` (sha256 of its text)"
+                ),
+                "decision": fields.String(
+                    required=True, enum=["allow", "clear"],
+                    description="`allow` marks the chunk safe from prompt-injection screening; `clear` undoes it",
+                ),
+            },
+        )
+    )
+    @api.doc(
+        description=(
+            "Mark a flagged chunk safe from prompt-injection screening for agents using this source, or undo "
+            "that. Needs chunk-edit access. Keyed by the chunk text, so editing the chunk drops the mark. At most "
+            f"{INJECTION_REVIEW_MAX} chunks per source. Returns `{{success, content_hash, allowed, count}}`."
+        )
+    )
+    def post(self, source_id: str):
+        """Add a chunk text's hash to the source's owner allowlist, or remove it.
+
+        Args:
+            source_id: The source.
+
+        Returns:
+            Response: ``{"success", "content_hash", "allowed", "count"}``, a
+            400 for a bad body or a full allowlist, or the access error.
+        """
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        data = request.get_json(silent=True) or {}
+        digest = data.get("content_hash")
+        decision = data.get("decision")
+        if not isinstance(digest, str) or not _CONTENT_HASH.fullmatch(digest):
+            return make_response(
+                jsonify({"success": False, "message": "content_hash must be 64 lowercase hex characters"}), 400
+            )
+        if decision not in ("allow", "clear"):
+            return make_response(jsonify({"success": False, "message": "decision must be allow or clear"}), 400)
+        try:
+            with db_session() as conn:
+                doc, _ra = load_source(conn, source_id, user, "edit")
+                allowed = SourcesRepository(conn).review_injection(
+                    str(doc["id"]), digest, decision == "allow", INJECTION_REVIEW_MAX
+                )
+        except AccessDenied as err:
+            return denied_response(err)
+        except AllowlistFull:
+            return make_response(
+                jsonify(
+                    {
+                        "success": False,
+                        "message": f"At most {INJECTION_REVIEW_MAX} chunks of a source can be marked safe",
+                    }
+                ),
+                400,
+            )
+        except Exception as e:
+            current_app.logger.error(f"Error reviewing a chunk of source {source_id}: {e}", exc_info=True)
+            return make_response(jsonify({"success": False}), 500)
+        return make_response(
+            jsonify(
+                {
+                    "success": True,
+                    "content_hash": digest,
+                    "allowed": decision == "allow",
+                    "count": len(allowed or []),
+                }
+            ),
+            200,
+        )

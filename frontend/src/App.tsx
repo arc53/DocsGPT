@@ -38,6 +38,8 @@ import { outletBoundaryKey } from './navigation/outletBoundaryKey';
 import { getSectionForPath } from './navigation/sections';
 import { SidebarLevelProvider } from './navigation/SidebarLevelProvider';
 import PageNotFound from './PageNotFound';
+import useWorkspaceLanding from './workspace/useWorkspaceLanding';
+import { selectWorkspaceId } from './workspace/workspaceSlice';
 
 // Dev-only style guide (see frontend/DESIGN.md). The DEV guard around the
 // import lets the bundler drop the chunk from production builds entirely.
@@ -48,7 +50,7 @@ import Activity from './activity';
 import Setting from './settings';
 import Teams from './settings/Teams';
 import Notification from './components/Notification';
-import ToolApprovalToast from './notifications/ToolApprovalToast';
+import WaitingToast from './notifications/WaitingToast';
 import TeamNotificationToast from './notifications/TeamNotificationToast';
 import ActionToast from './notifications/ActionToast';
 import ConnectionHealthToast from './notifications/ConnectionHealthToast';
@@ -57,13 +59,14 @@ import BackgroundNotifications from './backgroundJobs/BackgroundNotifications';
 function AuthWrapper({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
+    authType,
     isAuthLoading,
     oidcFailed,
     oidcErrorCode,
     oidcProviderName,
     retryOidcLogin,
   } = useTokenAuth();
-  useDataInitializer(isAuthLoading);
+  useDataInitializer(isAuthLoading, authType);
   const [isDarkTheme] = useDarkTheme();
 
   if (oidcFailed) {
@@ -114,6 +117,10 @@ function MainLayout() {
   const previewOpen = useSelector(selectWorkflowPreviewOpen);
   // The composers the toast stack keeps clear of (see useAvoidToasts).
   const [toastAvoid] = useState(createToastAvoidRegistry);
+  // A switch remounts the page, so every page loads its lists again from the
+  // new workspace; the sidebar stays mounted and follows the id itself.
+  const workspaceId = useSelector(selectWorkspaceId);
+  useWorkspaceLanding();
 
   return (
     <SidebarLevelProvider>
@@ -133,13 +140,13 @@ function MainLayout() {
               key={outletBoundaryKey(location.pathname)}
               resetKey={location.pathname}
             >
-              <Outlet />
+              <Outlet key={workspaceId} />
             </ErrorBoundary>
           </div>
           {/* The one toast stack (and live region) for the app. Each toast
-          renders only its cards, top to bottom: team notifications, tool
-          approvals, uploads, action results. It rises above a composer it
-          would cover. */}
+          renders only its cards, top to bottom: team notifications, what
+          waits for the person (requests, approvals, questions), uploads,
+          action results. It rises above a composer it would cover. */}
           <ToastViewport
             className={cn(previewOpen && 'right-auto left-2')}
             onMouseDown={(e) => e.stopPropagation()}
@@ -147,7 +154,7 @@ function MainLayout() {
             <TeamNotificationToast />
             <BackgroundNotifications />
             <ConnectionHealthToast />
-            <ToolApprovalToast />
+            <WaitingToast />
             <UploadToast />
             <ActionToast />
           </ToastViewport>
@@ -209,7 +216,7 @@ export default function App() {
           />
           <Route path="/activity/*" element={<Activity />} />
           <Route path="/settings/*" element={<Setting />} />
-          <Route path="/teams" element={<Teams />} />
+          <Route path="/teams/*" element={<Teams />} />
           <Route path="/agents/*" element={<Agents />} />
           <Route
             path="/admin/*"

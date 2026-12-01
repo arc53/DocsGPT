@@ -20,6 +20,11 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 
+import {
+  ASK_PERSON_RECORD_KEYS,
+  normalizeAskPersonConfig,
+} from '../askPersonConfig';
+
 export interface WorkflowVariable {
   label: string;
   templatePath: string;
@@ -141,6 +146,23 @@ export function extractUpstreamVariables(
   ];
   const seen = new Set(variables.map((variable) => variable.templatePath));
   const upstreamIds = getUpstreamNodeIds(selectedNodeId, edges);
+  // A node inside a loop also sees everything before the loop, and the item.
+  const loop = nodes.find(
+    (node) =>
+      node.id === nodes.find((n) => n.id === selectedNodeId)?.parentNode,
+  );
+  if (loop) {
+    getUpstreamNodeIds(loop.id, edges).forEach((id) => upstreamIds.add(id));
+    const itemVariable =
+      String(loop.data?.config?.item_variable || '').trim() || 'item';
+    const templatePath = toAgentTemplatePath(itemVariable);
+    seen.add(templatePath);
+    variables.push({
+      label: templatePath,
+      templatePath,
+      section: loop.data.title || loop.data.label || 'Loop',
+    });
+  }
 
   const pushNodeOutput = (
     node: Node,
@@ -161,6 +183,14 @@ export function extractUpstreamVariables(
 
   for (const node of nodes) {
     if (!upstreamIds.has(node.id)) continue;
+
+    if (node.type === 'loop') {
+      pushNodeOutput(node, `node_${node.id}_output`, 'Loop', false);
+      const outputVariable = String(
+        node.data?.config?.output_variable || '',
+      ).trim();
+      if (outputVariable) pushNodeOutput(node, outputVariable, 'Loop', false);
+    }
 
     if (node.type === 'agent' || node.type === 'code') {
       // Agent and code nodes both expose `node_<id>_output` and an optional
@@ -183,6 +213,31 @@ export function extractUpstreamVariables(
       if (outputVariable) {
         pushNodeOutput(node, outputVariable, sectionFallback, producesArtifact);
       }
+    }
+
+    if (node.type === 'ask_person') {
+      // The answer is a record: offer it whole, then its answer, comment,
+      // who answered and each field.
+      const config = normalizeAskPersonConfig(node.data?.config);
+      const outputVariable = config.output_variable.trim();
+      const saved = outputVariable || `node_${node.id}_output`;
+      pushNodeOutput(node, `node_${node.id}_output`, 'Ask a Person', false);
+      if (outputVariable)
+        pushNodeOutput(node, outputVariable, 'Ask a Person', false);
+      const parts = [
+        ...ASK_PERSON_RECORD_KEYS,
+        ...config.fields.map((field) => field.key).filter(Boolean),
+      ];
+      parts.forEach((part) => {
+        const templatePath = `${toAgentTemplatePath(saved)}.${part}`;
+        if (seen.has(templatePath)) return;
+        seen.add(templatePath);
+        variables.push({
+          label: templatePath,
+          templatePath,
+          section: node.data.title || node.data.label || 'Ask a Person',
+        });
+      });
     }
 
     if (node.type === 'state') {
@@ -216,6 +271,8 @@ const SECTION_LABEL_KEYS: Record<string, string> = {
   'Workflow input': 'agents.workflow.variables.workflowInput',
   Agent: 'agents.workflow.nodes.agent',
   Code: 'agents.workflow.nodes.code',
+  Loop: 'agents.workflow.nodes.loop',
+  'Ask a Person': 'agents.workflow.nodes.askPerson',
   'Set State': 'agents.workflow.nodes.setState',
 };
 
@@ -488,35 +545,42 @@ export default function PromptTextArea({
               overlayRef.current.scrollTop = textareaRef.current.scrollTop;
             }
           }}
-          className="focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 pt-2 pb-8 text-sm text-transparent outline-none focus-visible:ring-3"
+          // The same padding as the overlay, so both scroll as far and the
+          // drawn text stays on the caret's line at the end of a long message.
+          className="focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 py-2 text-sm text-transparent outline-none focus-visible:ring-3"
           rows={rows}
           placeholder={placeholder}
           spellCheck={false}
         />
-
-        <div className="absolute right-4 bottom-1.5 z-10">
-          <Popover open={contextOpen} onOpenChange={setContextOpen}>
-            <PopoverTrigger asChild>
-              <Button type="button" variant="link" size="xs">
-                <Plus className="size-3" />
-                {t('agents.workflow.variables.addContext')}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              side="top"
-              className="w-60 p-0"
-              onOpenAutoFocus={(e) => e.preventDefault()}
-            >
-              <VariableListWithSearch
-                variables={variables}
-                onSelect={insertVariableFromButton}
-              />
-            </PopoverContent>
-          </Popover>
-        </div>
       </div>
     </PopoverAnchor>
+  );
+
+  // A standalone link under the field: nothing sits inside it.
+  const addContext = (
+    <Popover open={contextOpen} onOpenChange={setContextOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="link"
+          size="inline"
+          className="self-start"
+        >
+          <Plus className="size-4" />
+          {t('agents.workflow.variables.addContext')}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-60 p-0"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        <VariableListWithSearch
+          variables={variables}
+          onSelect={insertVariableFromButton}
+        />
+      </PopoverContent>
+    </Popover>
   );
 
   return (
@@ -526,13 +590,16 @@ export default function PromptTextArea({
         if (!open) setShowDropdown(false);
       }}
     >
-      {label ? (
-        <FormField label={label} id={textareaId} labelSurface={labelSurface}>
-          {field}
-        </FormField>
-      ) : (
-        field
-      )}
+      <div className="flex flex-col gap-1.5">
+        {label ? (
+          <FormField label={label} id={textareaId} labelSurface={labelSurface}>
+            {field}
+          </FormField>
+        ) : (
+          field
+        )}
+        {addContext}
+      </div>
       <PopoverContent
         align="start"
         className="w-64 p-0"

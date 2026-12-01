@@ -89,7 +89,9 @@ export default function CitationReader({
 
   const sourceId = source.source_id;
   const chunkKey = source.chunk_key;
-  const excerpt = sourceExcerpt(source);
+  // A withheld source's text is a placeholder: nothing to search or show.
+  const withheld = Boolean(source.withheld);
+  const excerpt = withheld ? '' : sourceExcerpt(source);
 
   useEffect(() => {
     if (!sourceId || !chunkKey) {
@@ -211,6 +213,13 @@ export default function CitationReader({
     }
     return (
       <>
+        {withheld ? (
+          <Alert variant="warning" data-testid="citation-withheld">
+            <AlertDescription>
+              {t('conversation.sources.reader.withheld')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {state.status === 'excerpt' ? (
           <Alert variant="info" role="note">
             <AlertDescription>
@@ -232,7 +241,17 @@ export default function CitationReader({
           ) : null}
           {href ? (
             <DescriptionItem label={t('conversation.sources.reader.link')}>
-              <span className="wrap-anywhere">{href}</span>
+              {/* Inline, so a long address wraps instead of overflowing. */}
+              <Button
+                variant="link"
+                size="text"
+                className="inline wrap-anywhere whitespace-normal"
+                asChild
+              >
+                <a href={href} target="_blank" rel="noopener noreferrer">
+                  {href}
+                </a>
+              </Button>
             </DescriptionItem>
           ) : path ? (
             <DescriptionItem
@@ -273,7 +292,13 @@ export default function CitationReader({
         description={knowledgeName}
         actions={
           <>
-            <SourceRelevance relevance={source.relevance} />
+            {withheld ? (
+              <Badge variant="warning">
+                {t('conversation.sources.withheld')}
+              </Badge>
+            ) : (
+              <SourceRelevance relevance={source.relevance} />
+            )}
             <Badge className="tabular-nums">{number}</Badge>
           </>
         }

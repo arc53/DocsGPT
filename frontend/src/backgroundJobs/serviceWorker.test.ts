@@ -156,6 +156,21 @@ describe('service worker', () => {
     expect(self.clients.openWindow).not.toHaveBeenCalled();
   });
 
+  it('a click keeps the query of the page it opens', async () => {
+    const focused = client(`${ORIGIN}/c/x`, true);
+    const { handlers } = loadWorker([focused]);
+    await dispatch(handlers.notificationclick, {
+      notification: {
+        close: vi.fn(),
+        data: { url: `${ORIGIN}/activity/schedules?schedule=s1` },
+      },
+    });
+    expect(focused.postMessage).toHaveBeenCalledWith({
+      type: 'docsgpt:navigate',
+      url: '/activity/schedules?schedule=s1',
+    });
+  });
+
   it('a click with no tab of the app opens one', async () => {
     const { handlers, self } = loadWorker([
       client('https://elsewhere.example.com/'),
@@ -172,5 +187,48 @@ describe('service worker', () => {
       notification: { close: vi.fn(), data: null },
     });
     expect(self.clients.openWindow).toHaveBeenCalledWith(`${ORIGIN}/`);
+  });
+
+  describe("a request's notification (/activity?request=<id>)", () => {
+    const url = '/activity?request=r1';
+
+    it('keeps the request in the pushed link', async () => {
+      const { handlers, self } = loadWorker();
+      await dispatch(
+        handlers.push,
+        pushEvent({
+          title: 'Waiting for you',
+          body: 'Approve refund over €500: Customer Support · Refund Desk',
+          url,
+        }),
+      );
+      expect(self.registration.showNotification).toHaveBeenCalledWith(
+        'Waiting for you',
+        expect.objectContaining({ data: { url: `${ORIGIN}${url}` } }),
+      );
+    });
+
+    it('with no tab open, opens the app on it', async () => {
+      const { handlers, self } = loadWorker();
+      await dispatch(handlers.notificationclick, {
+        notification: { close: vi.fn(), data: { url: `${ORIGIN}${url}` } },
+      });
+      expect(self.clients.openWindow).toHaveBeenCalledWith(`${ORIGIN}${url}`);
+    });
+
+    it('with a tab open in another workspace, routes that tab to it', async () => {
+      // The panel reads a request of any workspace, so the tab needs no switch.
+      const tab = client(`${ORIGIN}/agents/manage`);
+      const { handlers, self } = loadWorker([tab]);
+      await dispatch(handlers.notificationclick, {
+        notification: { close: vi.fn(), data: { url: `${ORIGIN}${url}` } },
+      });
+      expect(tab.postMessage).toHaveBeenCalledWith({
+        type: 'docsgpt:navigate',
+        url,
+      });
+      expect(tab.focus).toHaveBeenCalled();
+      expect(self.clients.openWindow).not.toHaveBeenCalled();
+    });
   });
 });

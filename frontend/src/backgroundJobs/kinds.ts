@@ -15,17 +15,70 @@ export const WAKE_SOURCES = [
   'monitor',
   'trigger',
   'approval',
+  'continuation',
   'monitor_paused',
   'monitor_expired',
 ] as const;
 
 /**
  * `notify_user` kinds with their own heading: every wake source (a
- * continuation notifies with the source of the event that woke it), and
- * `schedule` (a one-time scheduled run that answered in its conversation).
- * Others read generically. Mirrors `docsgpt/notifications/kinds.py`.
+ * continuation notifies with the source of the event that woke it),
+ * `schedule` (a one-time scheduled run that answered in its conversation),
+ * `schedule_paused` / `schedule_failed` (a recurring schedule that paused
+ * itself, or started failing: its name as the title, the last error as the
+ * body) and `docs_gaps` (an agent's weekly docs-gap digest: the agent's name
+ * as the title, the top gaps as the body) and `payer_left` (a team's admins:
+ * a member who left or lost the role pays for schedules or outside access
+ * that are now paused), `tool_approval` and `question` (a chat turn that
+ * paused for the user: a tool call to approve, or the assistant's
+ * questions), `request` (a run asks the user: Ask a Person, or a tool call
+ * to approve with nobody in the chat), `request_answered` and
+ * `request_expired` (the starter of a run with no chat: the request it made
+ * was answered, or nobody answered in time; it opens the request) and
+ * `workflow_stopped` (the starter: the run could not go on after the
+ * answer). Others read generically. Mirrors `docsgpt/notifications/kinds.py`.
  */
-export const NOTIFICATION_KINDS = [...WAKE_SOURCES, 'schedule'] as const;
+export const NOTIFICATION_KINDS = [
+  ...WAKE_SOURCES,
+  'schedule',
+  'schedule_paused',
+  'schedule_failed',
+  'docs_gaps',
+  'payer_left',
+  'tool_approval',
+  'question',
+  'request',
+  'request_answered',
+  'request_expired',
+  'workflow_stopped',
+] as const;
+
+/**
+ * Kinds of something that waits for the user: a chat turn paused on a tool
+ * approval or on questions, and a request a run made of them. The "Waiting
+ * for you" toast (`WaitingToast`) lists them all, so their
+ * `notification.created` only marks the chat unread, shows a system
+ * notification and refreshes what waits; it draws no toast of its own.
+ */
+export const KINDS_WITH_OWN_TOAST: readonly string[] = [
+  'tool_approval',
+  'question',
+  'request',
+];
+
+/**
+ * Whether an event is a notice of something waiting for the user (a
+ * `notification.created` of a {@link KINDS_WITH_OWN_TOAST} kind): a question
+ * arrives only this way.
+ */
+export function isWaitingNotice(event: {
+  type: string;
+  payload?: unknown;
+}): boolean {
+  if (event.type !== 'notification.created') return false;
+  const kind = (event.payload as { kind?: unknown } | undefined)?.kind;
+  return typeof kind === 'string' && KINDS_WITH_OWN_TOAST.includes(kind);
+}
 
 const isIn = (list: readonly string[], value: unknown): value is string =>
   typeof value === 'string' && list.includes(value);
@@ -42,8 +95,19 @@ export function notificationHeadingKey(kind: unknown): string {
     : 'backgroundJobs.notify.title.default';
 }
 
-/** The system row's label for a woken turn's source. */
-export function wakeLabelKey(source: string): string {
+/**
+ * The system row's label for a woken turn's source. The rest of a workflow
+ * run after its request (`person_request`) reads by how the request ended.
+ *
+ * Args:
+ *   source: The wake's source.
+ *   status: The first event's status (`answered`, `expired`…).
+ */
+export function wakeLabelKey(source: string, status?: string): string {
+  if (source === 'person_request')
+    return status === 'expired'
+      ? 'backgroundJobs.wake.person_request_expired'
+      : 'backgroundJobs.wake.person_request';
   return isIn(WAKE_SOURCES, source)
     ? `backgroundJobs.wake.${source}`
     : 'backgroundJobs.wake.default';

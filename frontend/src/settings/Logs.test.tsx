@@ -4,8 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 // Selectors read this state; a test bumps `activity.revision` to stand for
 // the app-wide Now snapshot reloading after a live event.
 const store = vi.hoisted(() => ({
+  drafter: null as null | { enabled: boolean },
   state: {
-    preference: { token: 'token' },
+    preference: { token: 'token', agents: [] as unknown[] },
     activity: { now: null as object | null, revision: 0 },
   },
 }));
@@ -14,7 +15,10 @@ vi.mock('react-redux', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string) => key,
+    i18n: { language: 'en' },
+  }),
 }));
 
 // The loader's 250ms hide delay would outlast the test.
@@ -36,6 +40,15 @@ vi.mock('../hooks/useLoadMore', () => ({
     return vi.fn();
   },
 }));
+// The drill-down filters are URL state; these tests run without them
+// (Logs.labels.test.tsx covers them under a real router).
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router-dom')>()),
+  useSearchParams: () => [new URLSearchParams(), vi.fn()],
+}));
+vi.mock('../drafter/useDrafterConfig', () => ({
+  useDrafterConfig: () => store.drafter,
+}));
 vi.mock('./traces/TraceSheet', () => ({ default: () => null }));
 vi.mock('../components/CopyButton', () => ({ default: () => null }));
 
@@ -44,7 +57,9 @@ vi.mock('../api/services/userService', () => ({
   default: { getLogs: (...args: unknown[]) => getLogs(...args) },
 }));
 
-import Logs from './Logs';
+import { MemoryRouter } from 'react-router-dom';
+
+import Logs, { typeFilterParams } from './Logs';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -108,14 +123,31 @@ describe('Logs rows', () => {
     expect(body.dataset.state).toBe('closed');
   });
 
-  // O4 (c): the header strip reads like TableHead on its bg-muted strip.
-  it('draws the header strip text in foreground', () => {
-    const header = Array.from(container.querySelectorAll('p')).find(
-      (p) => p.textContent === 'settings.logs.tableHeader',
+  // A log table is a place on the page: a subtle Card, with no muted header
+  // strip (the page or section heading above already names it).
+  it('frames the rows in a subtle Card with no header strip', () => {
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((el) => el.textContent?.includes('[stream_answer]'))!;
+    const panel = toggle.closest<HTMLElement>(
+      '[data-slot="card"][data-variant="subtle"]',
+    );
+    expect(panel).not.toBeNull();
+    expect(panel!.querySelector('.bg-muted')).toBeNull();
+  });
+
+  // The question is what a person wrote: proportional, and it fills the rest
+  // of the header row instead of wrapping at a fixed width.
+  it('sets the question in sans across the rest of the row', () => {
+    const question = Array.from(container.querySelectorAll('span')).find(
+      (span) => span.textContent === log.question,
     )!;
-    expect(header).toBeDefined();
-    expect(header.className).toContain('text-foreground');
-    expect(header.className).not.toContain('text-muted-foreground');
+    expect(question).toBeDefined();
+    const classes = question.className.split(' ');
+    expect(classes).toContain('font-sans');
+    expect(classes).toContain('flex-1');
+    expect(classes).toContain('min-w-0');
+    expect(question.className).not.toMatch(/\bmax-w-/);
   });
 
   // V3: the text and JSON blocks of an open row are ui/code-block CodeBlocks
@@ -653,6 +685,119 @@ describe('Logs running rows', () => {
     }
   });
 
+  it('shows a run waiting for an answer as waiting, with no clock and no reload', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(NOW);
+    getLogs.mockResolvedValue(
+      page([
+        {
+          ...workflow,
+          running: false,
+          waiting: true,
+          status: 'waiting',
+          workflow_progress: {
+            done: 2,
+            total: 5,
+            current: { node_id: 'n3', title: 'Ask a manager', type: 'ask' },
+          },
+        },
+      ]),
+    );
+    await act(async () => root.render(<Logs />));
+    const [row] = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).filter((el) => el.textContent?.includes('['));
+    expect(row.textContent).toContain('settings.logs.waiting');
+    expect(row.textContent).not.toContain('settings.logs.running');
+    expect(row.textContent).not.toContain('1:05');
+    expect(row.textContent).toContain('Ask a manager');
+    getLogs.mockClear();
+    await act(async () => vi.advanceTimersByTime(90_000));
+    expect(getLogs).not.toHaveBeenCalled();
+  });
+
+  it('tries a failed refresh of a waiting run again a few times, then stops', async () => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    vi.setSystemTime(NOW);
+    const waiting = {
+      ...workflow,
+      running: false,
+      waiting: true,
+      status: 'waiting',
+    };
+    getLogs.mockResolvedValue(page([waiting]));
+    await act(async () => root.render(<Logs />));
+
+    // The request was answered: the event's refresh fails, once by status
+    // and once by throwing, and nothing polls a waiting run.
+    getLogs.mockReset();
+    getLogs
+      .mockResolvedValueOnce({ ok: false, json: () => Promise.resolve({}) })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        page([{ ...waiting, waiting: false, status: 'completed' }]),
+      );
+    store.state.activity.revision += 1;
+    await act(async () => root.render(<Logs />));
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('settings.logs.waiting');
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(getLogs).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain('settings.logs.waiting');
+
+    // Bounded: a refresh that keeps failing is tried a few times, no more.
+    getLogs.mockReset();
+    getLogs.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
+    store.state.activity.revision += 1;
+    await act(async () => root.render(<Logs />));
+    await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(getLogs).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops trying a failed refresh again once the page goes', async () => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    vi.setSystemTime(NOW);
+    getLogs.mockResolvedValue(
+      page([{ ...workflow, running: false, waiting: true, status: 'waiting' }]),
+    );
+    await act(async () => root.render(<Logs />));
+    getLogs.mockReset();
+    getLogs.mockResolvedValue({ ok: false, json: () => Promise.resolve({}) });
+    store.state.activity.revision += 1;
+    await act(async () => root.render(<Logs />));
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    root = createRoot(container);
+  });
+
+  // IN-17: the account's copy belongs to Settings › Logs; an agent's Logs
+  // page names its own block.
+  it("prints the account subtitle in Settings, not on an agent's page", async () => {
+    getLogs.mockResolvedValue(page([answer]));
+    await act(async () => root.render(<Logs />));
+    expect(container.textContent).toContain('settings.logs.subtitle');
+    await act(async () => root.render(<Logs agentId="agent-1" />));
+    expect(container.textContent).not.toContain('settings.logs.subtitle');
+  });
+
   it('leaves the first page alone when the snapshot changes but activity did not', async () => {
     // Opening a chat patches the snapshot; the minute poll may replace it
     // with an equal one. Neither is news for the logs.
@@ -661,5 +806,159 @@ describe('Logs running rows', () => {
     store.state.activity.now = { running: [] };
     await act(async () => root.render(<Logs />));
     expect(getLogs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Logs chat row context', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const chat = {
+    ...log,
+    conversation_id: 'c0ffee00-0000-4000-8000-000000000001',
+    passthrough: { user_id: 'emp-42', office: 'Berlin' },
+    feedback: { text: 'dislike' },
+  };
+
+  beforeEach(async () => {
+    getLogs.mockReset();
+    getLogs.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ logs: [chat], has_more: false }),
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(<Logs agentId="agent-1" />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('marks a rated answer in the row header', () => {
+    expect(
+      container.querySelector('[aria-label="settings.logs.feedback.dislike"]'),
+    ).not.toBeNull();
+  });
+
+  it('shows the passthrough values and the rating, not the conversation', async () => {
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((el) => el.textContent?.includes('[stream_answer]'))!;
+    await act(async () => toggle.click());
+    expect(container.textContent).toContain('user_id=emp-42, office=Berlin');
+    expect(container.textContent).toContain('settings.logs.detail.feedback');
+    expect(container.textContent).not.toContain(chat.conversation_id);
+  });
+});
+
+describe('Improve the agent from a Logs row', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const CONVERSATION = '0b6f3a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+  const editor = {
+    id: 'agent-1',
+    name: 'Meridian',
+    agent_type: 'classic',
+    allowed_actions: ['edit', 'use', 'view'],
+  };
+  const chat = {
+    ...log,
+    agent_id: 'agent-1',
+    conversation_id: CONVERSATION,
+    labels: ['docs_gap'],
+  };
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    store.drafter = { enabled: true };
+    store.state.preference.agents = [editor];
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    store.drafter = null;
+    store.state.preference.agents = [];
+  });
+
+  const show = async (row: object, props = {}) => {
+    getLogs.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ logs: [row], has_more: false }),
+    });
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <Logs {...props} />
+        </MemoryRouter>,
+      ),
+    );
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((el) => el.textContent?.includes('[stream_answer]'))!;
+    await act(async () => toggle.click());
+    return container.querySelector<HTMLAnchorElement>(
+      'a[data-slot="improve-agent"]',
+    );
+  };
+
+  it('offers it in the action strip of a row with a docs gap', async () => {
+    const link = (await show(chat))!;
+    expect(link.textContent).toBe('drafter.agent.insights.improveAgent');
+    expect(link.getAttribute('href')).toBe(
+      `/agents/manage/edit/agent-1?improve=conversation&conversation=${CONVERSATION}`,
+    );
+  });
+
+  it('carries the answer the row is on, for the drafter to read that one', async () => {
+    const message = '7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6';
+    const link = (await show({ ...chat, message_id: message }))!;
+    expect(link.getAttribute('href')).toBe(
+      `/agents/manage/edit/agent-1?improve=conversation&conversation=${CONVERSATION}&message=${message}`,
+    );
+  });
+
+  it('offers it for a thumbs-down, with the page’s own agent', async () => {
+    store.state.preference.agents = [];
+    const link = await show(
+      { ...chat, labels: [], feedback: { text: 'dislike' } },
+      { agentId: 'agent-1', agent: editor },
+    );
+    expect(link).not.toBeNull();
+  });
+
+  it('offers none for a fine answer, a viewer, an unknown agent or the drafter off', async () => {
+    expect(await show({ ...chat, labels: ['tag:abcdefgh'] })).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+    store.state.preference.agents = [
+      { ...editor, allowed_actions: ['use', 'view'] },
+    ];
+    expect(await show(chat)).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+    store.state.preference.agents = [];
+    expect(await show(chat)).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+    store.state.preference.agents = [editor];
+    store.drafter = { enabled: false };
+    expect(await show(chat)).toBeNull();
+  });
+});
+
+describe('typeFilterParams', () => {
+  it('asks for rated chat turns for Liked and Disliked', () => {
+    expect(typeFilterParams('like')).toEqual({ feedback: 'like' });
+    expect(typeFilterParams('dislike')).toEqual({ feedback: 'dislike' });
+  });
+
+  it('passes an event type through and nothing for all', () => {
+    expect(typeFilterParams('chat')).toEqual({ event_type: 'chat' });
+    expect(typeFilterParams('all')).toEqual({});
   });
 });

@@ -1,10 +1,9 @@
 ---
 title: Background Jobs and Auto-Resume
+sidebarTitle: ⏳ Background Jobs
 description: How DocsGPT hands slow tool calls off to background jobs, resumes the conversation with their results, notifies the user (toasts, unread marks, Web Push), and how check_job and watch work.
-lastUpdated: 2026-10-16
+lastUpdated: 2026-11-18
 ---
-
-import { Callout } from 'nextra/components';
 
 # Background Jobs and Auto-Resume
 
@@ -72,7 +71,9 @@ is resumed with a note that the work may or may not have taken effect and should
 When a job finishes in a conversation auto-resume applies to (see below for the poll-only ones), the
 conversation is resumed with a **continuation turn**: a headless turn of the same agent
 and model, given the result as an event that is marked as not coming from the user. It answers in the same
-conversation, and a `conversation.continued` event tells open tabs about the new message.
+conversation, and its message is written as it runs, as a chat answer is: an open chat streams it, the sidebar
+marks the chat working, a reload picks it up where it is, and Stop ends it. A `conversation.continued` event
+tells open tabs once it is done.
 
 - **One delivery.** A result reaches the model once. If the model already read it with `check_job`, or the user
   wrote before it was delivered, the continuation does not repeat it.
@@ -82,7 +83,12 @@ conversation, and a `conversation.continued` event tells open tabs about the new
   the model (their message itself is stored unchanged).
 - **Batched.** Results that land together, up to eight, are answered in one turn.
 - **Silence is allowed.** If nothing is worth telling the user, the model answers `NO_REPLY` and nothing is
-  added to the conversation.
+  added to the conversation. The answer is not shown while it could still be `NO_REPLY`; the message that
+  showed the turn working is removed.
+- **Stop means stop.** Pressing Stop on a turn (a chat answer or a continuation) cancels the background jobs
+  that turn started, so none of them resumes the conversation; a job that had already finished has its
+  pending result withdrawn. A call still in its foreground window is handed off at once and cancelled. Closing
+  the tab is not a Stop: jobs keep running and resume the conversation as usual.
 - **A turn like any other.** A continuation's tool calls and files belong to its own message, a slow call in it
   becomes a background job too, and it has `check_job` (to cancel a failing job a watch pattern reported, for
   example). Chains stay bounded by `AUTO_RESUME_MAX_CONSECUTIVE` and the job caps.
@@ -99,10 +105,11 @@ conversation, and a `conversation.continued` event tells open tabs about the new
 `source` `monitor`, `trigger` or `approval`, or `monitor_paused` and `monitor_expired` when a monitor reports on
 itself.
 
-Continuations are billed to the conversation's owner like any turn, and only run in conversations the owner
-holds outright. Conversations through the OpenAI-compatible `/v1` API, an agent API key or the widget, a
-shared agent's public link, or an agent someone else owns get **poll-only** jobs: the running result says so,
-and the result waits for `check_job` or the next message.
+Continuations are billed to the person chatting, like any turn of their chat, and only run in their own chats:
+on their own agents, on an agent shared with them while they can still use it, and in a team workspace on the
+team's agent while they are still in the team. Conversations through the OpenAI-compatible `/v1` API, an agent
+API key or the widget, a shared agent's public link, and team chats without an agent get **poll-only** jobs:
+the running result says so, and the result waits for `check_job` or the next message.
 
 ## check_job
 
@@ -155,7 +162,8 @@ The app's event stream (`/api/events`) carries:
 - `job.updated`: `{job_id, conversation_id, status, progress, tool_name, action_name, status_message}`; a
   device job waiting for its device has `progress.waiting_for = "device"`
 - `conversation.continued`: `{conversation_id, message_id, source}`
-- `notification.created`: `{kind, title, body, url, conversation_id}`
+- `notification.created`: `{kind, title, body, url, conversation_id}`, plus `schedule_id` for a notice about a
+  schedule
 
 A continuation's message carries `metadata.wake = {source, ref_id, dedupe_key}`. Jobs can be read and cancelled
 through `GET /api/background_jobs?conversation_id=…`, `GET /api/background_jobs/<id>` and
@@ -208,6 +216,26 @@ The toast and the push lead with the kind of event:
 | `trigger` | Webhook received |
 | `approval` | Approval received |
 | `schedule` | Scheduled task finished |
+| `schedule_paused` | Scheduled task paused |
+| `schedule_failed` | Scheduled task failed |
+| `tool_approval` | Tool approval needed |
+| `question` | A question for you |
+| `request` | Waiting for you |
+| `request_answered` | Request answered |
+| `request_expired` | Request expired |
+| `workflow_stopped` | Workflow stopped |
+
+`tool_approval`, `question` and `request` are something that waits for the user: a chat turn paused on a tool
+approval or on clarifying questions, or a [request](/Using/activity#requests) a run made of them. They draw no
+toast of their own, since the one **Waiting for you** toast lists everything that waits, from every workspace;
+the push still leads with its heading. `request_answered` and `request_expired` go to the person who started a
+run that has no chat, once someone else answered its request or nobody did in time, and open the request.
+`workflow_stopped` tells them a workflow run couldn't go on after the answer, or, for a run with no chat, that it
+went on and failed at a later step.
+
+A recurring schedule that [pauses itself](/Agents/schedules#auto-pause) notifies with `schedule_paused` (and
+`schedule_failed`, when the operator turns that on); its **Open** goes to the schedule, and its body is the
+last run's error.
 
 Then comes what the event is about (the conversation's name for a job, a monitor's description, a schedule's
 name) and the start of the answer as plain text, Markdown removed. Any other kind shows its own title. Toasts are

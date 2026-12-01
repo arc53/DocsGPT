@@ -32,6 +32,10 @@ const avatarVariantOptions = {
     // The icon tile: a muted square behind a size-4 icon, leading a ListRow
     // or a header. Pair with `shape="square"`.
     icon: 'bg-muted text-muted-foreground',
+    // The icon tile of a row that waits on the person (a request, an
+    // approval) or failed: Badge's status tints.
+    warning: 'bg-warning/10 text-warning',
+    destructive: 'bg-destructive/10 text-destructive',
   },
 };
 
@@ -91,7 +95,8 @@ function Avatar({
           alt={alt}
           className={imgClassName}
           referrerPolicy="no-referrer"
-          crossOrigin="anonymous"
+          // No crossOrigin: nothing reads the pixels, and CORS mode breaks the
+          // S3 redirect from /api/images when the bucket sends no CORS headers.
           onError={() => {
             if (currentSrc !== fallbackSrc) setCurrentSrc(fallbackSrc);
           }}

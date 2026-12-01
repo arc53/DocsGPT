@@ -2,7 +2,12 @@
 # its definition (.github/triage/agent.yaml) and the documents it searches.
 # The contributor guides follow every push that changes them. The product docs
 # (docs/content, about 70 pages) are refreshed weekly instead: re-ingesting them
-# on every docs merge loaded the Cloud workers for no real gain.
+# on every docs merge loaded the Cloud workers for no real gain. Both uploads use
+# `sources upload --sync`, which updates the existing source in place: the CLI
+# sends a list of file hashes, uploads only the files the server lacks, and the
+# server re-embeds only the files that were added, edited or removed. Exceptions:
+# the first folder sync re-embeds every page once (the earlier zip stored paths
+# under content/), and a server without manifest syncs is sent every file.
 # Off until the TRIAGE_MODE repository variable is set; see .github/triage/README.md.
 name: Triage agent
 
@@ -31,7 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CLI_VERSION: v1.6.1
+  CLI_VERSION: v1.13.0
 
 jobs:
   deploy:
@@ -45,7 +50,7 @@ jobs:
       DOCSGPT_TOKEN: ${{ secrets.DOCSGPT_TRIAGE_PAT }}
       DOCSGPT_NO_UPDATE_CHECK: "1"
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -87,16 +92,15 @@ jobs:
         continue-on-error: true
         run: |
           docsgpt-cli sources upload AGENTS.md CONTRIBUTING.md frontend/DESIGN.md \
-            --name docsgpt-contributor-guides --wait --replace --timeout 30m
+            --name docsgpt-contributor-guides --wait --sync --timeout 30m
 
       - name: Upload the product docs
         id: docs
         if: steps.changed.outputs.docs == 'true'
         continue-on-error: true
         run: |
-          (cd docs && zip -qr "$RUNNER_TEMP/product-docs.zip" content -i '*.md' '*.mdx')
-          docsgpt-cli sources upload "$RUNNER_TEMP/product-docs.zip" \
-            --name docsgpt-product-docs --wait --replace --timeout 90m
+          docsgpt-cli sources upload docs/content --include '*.md' --include '*.mdx' \
+            --name docsgpt-product-docs --wait --sync --timeout 90m
 
       - name: Apply the agent
         run: docsgpt-cli agents apply -f .github/triage/agent.yaml

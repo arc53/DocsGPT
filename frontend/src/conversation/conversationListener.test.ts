@@ -15,6 +15,7 @@ import {
   type SSEEvent,
 } from '../notifications/notificationsSlice';
 import * as preferenceApi from '../preferences/preferenceApi';
+import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import { type Preference, prefSlice } from '../preferences/preferenceSlice';
 import { type ConversationState } from './conversationModels';
 import { handleFetchAnswer } from './conversationHandlers';
@@ -23,6 +24,7 @@ import {
   conversationSlice,
   fetchAnswer,
   setConversation,
+  tailInFlightMessage,
 } from './conversationSlice';
 
 vi.mock('./conversationHandlers', async (importOriginal) => ({
@@ -73,30 +75,30 @@ const makeStore = (
   initialStatus: ConversationState['status'] = 'idle',
 ) => {
   const preference: Preference = {
-    apiKey: '',
     prompt: { name: 'default', id: 'default', type: 'public' },
     prompts: [],
-    chunks: '2',
     selectedDocs: [],
+    selectedFolders: [],
     sourceDocs: null,
+    sourceDocsFailed: false,
     conversations: { data: null, loading: false },
     token: 'tok-1',
     modalState: 'INACTIVE',
     paginatedDocuments: null,
-    templateAgents: null,
     agents: null,
     sharedAgents: null,
     selectedAgent: null,
     selectedModel: null,
     availableModels: [],
-    modelsLoading: false,
-    agentFolders: null,
     roles: [],
     rolesResolved: false,
     ttsAvailable: true,
     sttAvailable: true,
     authRequired: false,
     attachmentBudgetShare: null,
+    analyticsEnabled: false,
+    analyticsMaxTopics: 15,
+    analyticsMaxOverlapping: 20,
   };
   const conversation: ConversationState = {
     queries: [],
@@ -307,6 +309,292 @@ describe('conversation listener — conversation.continued', () => {
     store.dispatch(conversationSlice.actions.setStatus('idle'));
     await settle();
     expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+});
+
+describe('conversation listener — a continuation starts in the open chat', () => {
+  const STARTED = (overrides: Partial<SSEEvent> = {}): SSEEvent => ({
+    id: 'evt-start-1',
+    ts: '2026-10-20T10:52:40Z',
+    type: 'message.started',
+    payload: { conversation_id: 'conv-1', message_id: 'msg-2' },
+    ...overrides,
+  });
+
+  const LOADED = {
+    queries: [
+      {
+        prompt: 'make the file',
+        response: 'working on it',
+        status: 'complete',
+        message_id: 'msg-1',
+      },
+      {
+        prompt: '[Background event - not a user message] job finished',
+        response:
+          'Response was terminated prior to completion, try regenerating.',
+        status: 'streaming',
+        message_id: 'msg-2',
+        metadata: {
+          wake: { source: 'job', ref_id: 'j1', dedupe_key: 'job:j1:final' },
+          continuation: true,
+        },
+      },
+    ],
+  };
+
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  beforeEach(() => {
+    (conversationService.getConversation as unknown as Mock).mockReset();
+    (conversationService.tailMessage as unknown as Mock).mockReset();
+    (preferenceApi.getConversations as unknown as Mock).mockReset();
+    (conversationService.getConversation as unknown as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => LOADED,
+    });
+    (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        message_id: 'msg-2',
+        status: 'complete',
+        response: 'Your file is ready.',
+      }),
+    });
+    (preferenceApi.getConversations as unknown as Mock).mockResolvedValue({
+      data: [{ id: 'conv-1', name: 'Job chat' }],
+      loading: false,
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('loads the chat and follows the answer as it is written', async () => {
+    const store = makeStore('conv-1');
+    store.dispatch(
+      setConversation([
+        {
+          prompt: 'make the file',
+          response: 'working on it',
+          messageId: 'msg-1',
+        },
+      ]),
+    );
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    expect(conversationService.getConversation).toHaveBeenCalledWith(
+      'conv-1',
+      'tok-1',
+    );
+    expect(conversationService.tailMessage).toHaveBeenCalledWith(
+      'msg-2',
+      'tok-1',
+    );
+    const queries = store.getState().conversation.queries;
+    expect(queries[1].response).toBe('Your file is ready.');
+  });
+
+  it('leaves an answer this tab is streaming to its own stream', async () => {
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+
+  it('picks up one that started while this tab streamed, once that stream ends', async () => {
+    // The rest of a workflow run, answered while the user asked something else.
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(
+      setConversation([{ prompt: 'another question', messageId: 'msg-own' }]),
+    );
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+
+    store.dispatch(conversationSlice.actions.setStatus('idle'));
+    await settle();
+    expect(conversationService.getConversation).toHaveBeenCalledWith(
+      'conv-1',
+      'tok-1',
+    );
+    expect(conversationService.tailMessage).toHaveBeenCalledWith(
+      'msg-2',
+      'tok-1',
+    );
+  });
+
+  it("picks one up when this tab's stream ended while the sidebar list loaded", async () => {
+    let releaseList: (value: unknown) => void = () => {};
+    (preferenceApi.getConversations as unknown as Mock).mockReturnValue(
+      new Promise((resolve) => {
+        releaseList = resolve;
+      }),
+    );
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(
+      setConversation([{ prompt: 'another question', messageId: 'msg-own' }]),
+    );
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    store.dispatch(conversationSlice.actions.setStatus('idle'));
+    releaseList({ data: [{ id: 'conv-1', name: 'Job chat' }], loading: false });
+    await settle();
+    expect(conversationService.getConversation).toHaveBeenCalledWith(
+      'conv-1',
+      'tok-1',
+    );
+  });
+
+  it('drops the reload when the user leaves the chat while it loads', async () => {
+    let release: (value: unknown) => void = () => {};
+    (conversationService.getConversation as unknown as Mock).mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const store = makeStore('conv-1');
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    store.dispatch(conversationSlice.actions.resetConversation());
+    release({ ok: true, json: async () => LOADED });
+    await settle();
+    const state = store.getState().conversation;
+    expect(state.conversationId).toBeNull();
+    expect(state.queries).toHaveLength(0);
+  });
+
+  it('not when the message that started was the one this tab streamed', async () => {
+    const store = makeStore('conv-1', 'loading');
+    store.dispatch(setConversation([{ prompt: 'question' }]));
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    // The stream's own `message_id` names it.
+    store.dispatch(
+      conversationSlice.actions.updateMessageMeta({
+        index: 0,
+        messageId: 'msg-2',
+      }),
+    );
+    store.dispatch(conversationSlice.actions.setStatus('idle'));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+
+  it('shows the rest of a run that stopped again at another request', async () => {
+    (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        message_id: 'msg-2',
+        status: 'complete',
+        response: '',
+        workflow_run_id: 'run-1',
+        person_request: {
+          id: 'req-2',
+          status: 'open',
+          title: 'Confirm the payout',
+          deadline: '2026-12-02T13:02:00Z',
+          you_are_asked: true,
+          answers: [{ label: 'Pay', sourceHandle: 'pay' }],
+        },
+      }),
+    });
+    const store = makeStore('conv-1');
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    const rest = store.getState().conversation.queries[1];
+    expect(rest.personRequest).toMatchObject({
+      id: 'req-2',
+      title: 'Confirm the payout',
+      you_are_asked: true,
+    });
+    expect(rest.workflow_run_id).toBe('run-1');
+    expect(store.getState().conversation.status).toBe('idle');
+  });
+
+  it('drops the reload when the user starts an answer while it loads', async () => {
+    let release: (value: unknown) => void = () => {};
+    (conversationService.getConversation as unknown as Mock).mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const store = makeStore('conv-1');
+    store.dispatch(
+      setConversation([{ prompt: 'new question', messageId: 'msg-local' }]),
+    );
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    store.dispatch(conversationSlice.actions.setStatus('loading'));
+    release({ ok: true, json: async () => LOADED });
+    await settle();
+    const state = store.getState().conversation;
+    expect(state.status).toBe('loading');
+    expect(state.queries).toHaveLength(1);
+    expect(state.queries[0].prompt).toBe('new question');
+  });
+
+  it('leaves a newer answer alone when an old tail finds its message gone', async () => {
+    (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ status: 'not found' }),
+    });
+    const store = makeStore('conv-1');
+    store.dispatch(
+      setConversation([
+        { prompt: 'woken', messageId: 'msg-2', messageStatus: 'streaming' },
+        { prompt: 'new question', messageId: 'msg-3' },
+      ]),
+    );
+    await store.dispatch(
+      tailInFlightMessage({
+        messageId: 'msg-2',
+        index: 0,
+        conversationId: 'conv-1',
+      }),
+    );
+    expect(store.getState().conversation.status).toBe('loading');
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+
+  it('leaves an answer the chat already shows alone', async () => {
+    const store = makeStore('conv-1');
+    store.dispatch(
+      setConversation([{ prompt: 'q', response: 'a', messageId: 'msg-2' }]),
+    );
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+
+  it('does not load a chat it is not showing', async () => {
+    const store = makeStore('conv-other');
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    expect(conversationService.getConversation).not.toHaveBeenCalled();
+  });
+
+  it('reloads the chat when the answer it follows is taken back out', async () => {
+    // A continuation that ended silent (NO_REPLY) or failed deletes its row.
+    (conversationService.tailMessage as unknown as Mock).mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ status: 'not found' }),
+    });
+    const store = makeStore('conv-1');
+    store.dispatch(sseEventReceived(STARTED()));
+    await settle();
+    expect(
+      (conversationService.getConversation as unknown as Mock).mock.calls
+        .length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(store.getState().conversation.status).not.toBe('loading');
   });
 });
 
@@ -629,6 +917,45 @@ describe('conversation listener — a new chat in the sidebar', () => {
     expect(store.getState().preference.conversations.data?.[0].name).toBe(
       'second',
     );
+  });
+
+  it("drops a refresh that answers after a workspace switch: the old workspace's chats stay out of the new sidebar", async () => {
+    const store = makeStore('conv-open');
+    store.dispatch(listed(['conv-open']));
+    const pending: Array<(id: string) => void> = [];
+    (preferenceApi.getConversations as unknown as Mock).mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          pending.push((id) =>
+            resolve({ data: [{ id, name: id }], loading: false }),
+          ),
+        ),
+    );
+    setRequestWorkspace('t1', 1);
+    try {
+      store.dispatch(sseEventReceived(finished('conv-a', 'evt-switch-1')));
+      await flush();
+      expect(pending).toHaveLength(1);
+      // The user switches to Personal; its list loads on its own.
+      setRequestWorkspace('personal', 2);
+      store.dispatch(listed(['personal-chat']));
+      pending[0]('team-chat');
+      await flush();
+      expect(
+        store.getState().preference.conversations.data?.map((c) => c.id),
+      ).toEqual(['personal-chat']);
+
+      // A refresh asked for after the switch reads the new workspace.
+      store.dispatch(sseEventReceived(finished('conv-b', 'evt-switch-2')));
+      await flush();
+      pending[1]('personal-new');
+      await flush();
+      expect(
+        store.getState().preference.conversations.data?.map((c) => c.id),
+      ).toEqual(['personal-new']);
+    } finally {
+      setRequestWorkspace('personal', 0);
+    }
   });
 
   const renamed = (conversationId: string, previous?: string) =>
