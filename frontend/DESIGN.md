@@ -1638,12 +1638,15 @@ and the formatted text as `formatted` (`{{formatted}} members`), a key with no
 plural passes only `formatted`, and a count is never baked into the key name
 (`memberCountOne`). `jp` and `zhTW` aren't language tags i18next knows, so it
 plurals them by English rules: every plural key there has an `_one` form too
-(the same text as `_other`), or a count of 1 falls back to English. The one exception is a headline
-total that can reach tens of thousands (the chunk count in the Chunks byline
-and embedded toolbar): it may use `abbreviateCount` (`components/chunkUtils`,
-`Intl` compact notation: "12K", "12 тыс.", "1.2万"; grouped digits where the
-language has no short form). Counts in tables, pagers and inline text use
-`formatCount`. Lists of names join with
+(the same text as `_other`), or a count of 1 falls back to English. Two exceptions may use
+`abbreviateCount` (`components/chunkUtils`, `Intl` compact notation: "12K",
+"12 тыс.", "1.2万"; grouped digits where the language has no short form): a
+headline total that can reach tens of thousands (the chunk count in the Chunks
+byline and embedded toolbar), and a token total or token limit of a source in
+its status, pause and size-refusal lines ("about 22M tokens, limit 20M"),
+which run to millions and are worded as the server words the same message.
+Every other count in tables, pagers and inline text uses `formatCount`, the
+file counts in those same lines included. Lists of names join with
 `Intl.ListFormat`, never a hard-coded `', '`.
 
 **Counts.** A count beside a label is the `count` prop of `SectionHeader` or
