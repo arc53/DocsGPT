@@ -925,8 +925,9 @@ import os, signal, subprocess, sys, time
 if sys.argv[1] == "stubborn":
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
-print(f"pids {os.getpid()} {grandchild.pid}", flush=True)
 try:
+    # Inside the try: the test signals once it reads this, and the interrupt must find the handler.
+    print(f"pids {os.getpid()} {grandchild.pid}", flush=True)
     time.sleep(600)
 except KeyboardInterrupt:
     print("child stopped politely", flush=True)
