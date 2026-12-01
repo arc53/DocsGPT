@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from docsgpt.core.settings import settings
+from docsgpt.pricing import COST_DECIMALS, format_usd
 from docsgpt.quotas.payer import NO_PAYER_CODE, NO_PAYER_MESSAGE
 from docsgpt.quotas.providers import default_rows, get_defaults_provider
 from docsgpt.quotas.resolver import ResolvedLimit, ResolvedLimits, resolve_limits
@@ -57,7 +58,7 @@ class BucketStatus:
         return {
             "bucket": self.bucket,
             "tokens": budget(None if tokens.unlimited else int(tokens.limit), tokens, self.tokens_used),
-            "cost": budget(cost.limit, cost, round(self.cost_used, 6)),
+            "cost": budget(cost.limit, cost, round(self.cost_used, COST_DECIMALS)),
             "resets_at": self.resets_at.isoformat(),
         }
 
@@ -84,7 +85,7 @@ class QuotaExceeded:
         """Return the client-facing error body, after the provider's adjustments."""
         unit = _UNITS[self.budget]
         if self.budget == "cost":
-            amounts = f"${self.usage:.2f} of ${self.limit:.2f}"
+            amounts = f"{format_usd(self.usage)} of {format_usd(self.limit)}"
         else:
             amounts = f"{int(self.usage):,} of {int(self.limit):,} tokens"
         payload = {
@@ -94,7 +95,7 @@ class QuotaExceeded:
             "limit_scope": "user_quota",
             "dimension": self.budget,
             "unit": unit,
-            "usage": round(self.usage, 6) if self.budget == "cost" else int(self.usage),
+            "usage": round(self.usage, COST_DECIMALS) if self.budget == "cost" else int(self.usage),
             "limit": self.limit if self.budget == "cost" else int(self.limit),
             "bucket": self.bucket,
             "source": self.source,

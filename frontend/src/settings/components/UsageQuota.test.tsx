@@ -91,6 +91,19 @@ describe('UsageQuota', () => {
     expect(getQuota).toHaveBeenCalledWith('tok');
   });
 
+  it('shows a limit and spend under a cent in full', async () => {
+    const answer = limited();
+    answer.buckets[0].cost = { limit: 0.00005, used: 0.00003 };
+    answer.parts = [{ kind: 'chat', tokens: 10, cost: 0.00003 }];
+    await render(answer);
+    expect(container.textContent).toContain(
+      'settings.analytics.quota.usedOf(used=$0.00003,limit=$0.00005)',
+    );
+    expect(
+      container.querySelector('[data-testid="usage-part"]')?.textContent,
+    ).toContain('$0.00003');
+  });
+
   it('shows one meter for the allowance, with its parts and Other', async () => {
     await render(limited());
     const text = container.textContent ?? '';

@@ -7,6 +7,27 @@ from typing import Optional
 
 from docsgpt.core.settings import settings
 
+#: Decimal places a USD amount is stored to: ``token_usage.cost`` and ``quota_policies.cost_limit_usd``.
+#: A page of OCR or a call to a cheap model costs a few thousandths of a cent.
+COST_DECIMALS = 8
+
+
+def format_usd(amount: float) -> str:
+    """Return ``amount`` as dollars for a message, e.g. ``$1.25``.
+
+    An amount under a cent is written to ``COST_DECIMALS`` places, without
+    trailing zeros, so a tiny limit or spend is not shown as ``$0.00``.
+
+    Args:
+        amount: USD, zero or more.
+
+    Returns:
+        The amount with a leading ``$`` and at least two decimals.
+    """
+    decimals = COST_DECIMALS if 0 < amount < 0.01 else 2
+    whole, _, fraction = f"{amount:.{decimals}f}".partition(".")
+    return f"${whole}.{fraction.rstrip('0').ljust(2, '0')}"
+
 
 @dataclass(frozen=True)
 class ModelRates:
