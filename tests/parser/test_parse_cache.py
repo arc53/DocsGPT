@@ -120,10 +120,14 @@ class TestReuse:
             {k: v for k, v in d.extra_info.items() if k not in strip} for d in second_docs
         ]
 
-    def test_a_scan_stored_as_its_pages_placeholders_is_parsed_again(self, tmp_path, cache_db):
+    def test_a_scan_stored_as_its_pages_placeholders_is_parsed_again(self, tmp_path, cache_db, monkeypatch):
         """Stored before a parse told placeholders from text: reusing it would index them for good."""
         old = CountingParser(output="<!-- image -->\n\n<!-- image -->\n\n<!-- image -->\n\n<!-- image -->")
-        _read(_folder(tmp_path, "one", {"scan.pdf": b"%PDF four scanned pages"}), old)
+        with monkeypatch.context() as before:
+            # As the cache stored it then: nothing told placeholders from text.
+            before.setattr(parse_cache, "only_image_placeholders", lambda content: False)
+            _read(_folder(tmp_path, "one", {"scan.pdf": b"%PDF four scanned pages"}), old)
+        assert _rows(cache_db) == 1
         now = CountingParser(output=["page one, read at last"])
 
         reader, docs = _read(_folder(tmp_path, "two", {"scan.pdf": b"%PDF four scanned pages"}), now)
@@ -133,6 +137,14 @@ class TestReuse:
         # What it read replaces the stored placeholders.
         again, _ = _read(_folder(tmp_path, "three", {"scan.pdf": b"%PDF four scanned pages"}), now)
         assert (now.calls, again.cache_hits) == (1, 1)
+
+    def test_a_parse_that_is_only_placeholders_is_not_stored(self, tmp_path, cache_db):
+        """A scan nothing read (OCR off): a lookup would never return it."""
+        parser = CountingParser(output=["<!-- image -->", " <!--image-->\n"])
+        _read(_folder(tmp_path, "one", {"scan.pdf": b"%PDF two scanned pages"}), parser)
+        assert _rows(cache_db) == 0
+        reader, _ = _read(_folder(tmp_path, "two", {"scan.pdf": b"%PDF two scanned pages"}), parser)
+        assert (parser.calls, reader.cache_hits, _rows(cache_db)) == (2, 0, 0)
 
     def test_text_beside_a_placeholder_is_a_parse_like_any_other(self, tmp_path, cache_db):
         parser = CountingParser(output="<!-- image -->\n\nA caption under the picture.")

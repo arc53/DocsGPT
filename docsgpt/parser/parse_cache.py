@@ -63,6 +63,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from docsgpt.cache import LOCK_RELEASE_LUA, LOCK_RENEW_LUA, get_redis_instance
 from docsgpt.core.settings import settings
+from docsgpt.parser.file.base_parser import only_image_placeholders
 from docsgpt.storage.db.session import db_session
 from docsgpt.utils import strip_null_bytes
 
@@ -316,8 +317,6 @@ class ParseCache:
         if not isinstance(content, (str, list)):
             # Unreadable side file or a malformed row: parse again, and the store replaces it.
             return None
-        from docsgpt.parser.file.base_parser import only_image_placeholders
-
         if only_image_placeholders(content):
             # A scan stored as the placeholders of its pages, before a parse
             # told those from text: read again, so it is reported as needing
@@ -343,7 +342,10 @@ class ParseCache:
             return None
 
     def store(self, content_sha256: str, parser: Any, content: Any, metadata: Optional[Dict[str, Any]]) -> bool:
-        """Keep a complete parse; a partly OCR'd one (``ocr_pages_failed``, ``ocr_pages_refused``) is refused.
+        """Keep a complete parse.
+
+        Refused: a partly OCR'd one (``ocr_pages_failed``, ``ocr_pages_refused``),
+        and one that is image placeholders and nothing else.
 
         Args:
             content_sha256: SHA-256 of the file's bytes.
@@ -360,6 +362,9 @@ class ParseCache:
         if isinstance(content, list):
             content = [str(part) for part in content]
         elif not isinstance(content, str):
+            return False
+        if only_image_placeholders(content):
+            # A scan nothing read (OCR off): ``lookup`` would not return it, so it is not kept.
             return False
         # Postgres refuses a NUL in text and JSONB alike.
         content = strip_null_bytes(content)
