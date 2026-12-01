@@ -141,10 +141,13 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     ```
 
     It reports whether PostgreSQL and Redis answer, whether a model provider is configured, and whether the
-    API port is free. A missing `POSTGRES_URI` shows up here as a failure. On a first run, a database that
-    does not exist yet, has no schema yet or is behind this version is only a warning: the backend creates
-    and migrates it when it starts. With `AUTO_MIGRATE=false` in `.env` (or, for a database that does not
-    exist, `AUTO_CREATE_DB=false`) it is a failure, and `docsgpt migrate` sets the database up.
+    API port is free. It reads the settings from `.env`, not from your shell, so put `POSTGRES_URI` and the
+    settings below there for this check even if you export them; a missing `POSTGRES_URI` shows up as a
+    failure. On a first run, a database that has no schema yet or is behind this version is only a warning:
+    the backend migrates it when it starts. So is a database that does not exist yet, when the role in
+    `POSTGRES_URI` may create databases (`CREATEDB`); otherwise create it with a role that may, or grant
+    `CREATEDB`. With `AUTO_MIGRATE=false` in `.env` (or, for a database that does not exist,
+    `AUTO_CREATE_DB=false`) it is a failure, and `docsgpt migrate` sets the database up.
 
 3.  **Embedding Model (no action needed):**
 

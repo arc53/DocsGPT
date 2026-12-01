@@ -439,6 +439,13 @@ class TestPostgresCheck:
         assert check.level == "fail"
         assert f"{setting} is not a boolean: {value!r}" in check.detail
 
+    def test_an_empty_schema_fails_when_this_install_cannot_read_its_migrations(self, monkeypatch):
+        """Startup migrates with the same migration scripts; without them it cannot, whatever AUTO_MIGRATE says."""
+        _postgres_answering(monkeypatch, table=None, revision=None, head=None)
+        check = commands._check_postgres("postgresql://localhost/d", {})
+        assert check.level == "fail"
+        assert "no schema yet" in check.detail and "migrates it on start" not in check.detail
+
     @pytest.mark.parametrize("value", ["yes", "on", "TRUE", "1"])
     def test_every_spelling_the_backend_reads_as_on_is_on(self, monkeypatch, value):
         _postgres_answering(monkeypatch, table=None, revision=None)

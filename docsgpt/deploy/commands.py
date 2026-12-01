@@ -1079,6 +1079,10 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
             return not_created
         return Check("postgres", "fail", f"cannot connect to {_endpoint(uri)}: {_scrub(str(exc).strip(), uri)}")
     head = _migration_head()
+    if not current and not head:
+        # Startup migrates with the same scripts, so it cannot either.
+        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and this installation cannot read "
+                                         "its migrations; reinstall DocsGPT, then run `docsgpt migrate`")
     if not current or (head and current != head):
         return _schema_not_at_head(version, current or None, head or "the newest revision", env)
     return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")

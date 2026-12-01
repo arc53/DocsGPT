@@ -291,7 +291,7 @@ class TestRun:
                        sleep=sleep, colour=False, grace=5)
         assert code == 0
         assert signal.SIGINT in sent
-        assert signal.SIGKILL in sent, "the second interrupt escalates instead of escaping"
+        assert SIGKILL in sent, "the second interrupt escalates instead of escaping"
 
     def test_children_get_the_checkout_environment(self, tmp_path, monkeypatch):
         seen = {}
@@ -319,8 +319,13 @@ class TestReloadingCommand:
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP, process groups and kill(2) are POSIX")
 
 
+#: POSIX-only signals, None where the platform lacks them (Windows), so this module still imports there.
+SIGHUP = getattr(signal, "SIGHUP", None)
+SIGKILL = getattr(signal, "SIGKILL", None)
+
+
 def _stop_signals():
-    return [signal.SIGHUP, signal.SIGTERM] if sys.platform != "win32" else []
+    return [SIGHUP, signal.SIGTERM] if SIGHUP is not None and sys.platform != "win32" else []
 
 
 @posix_only
@@ -344,7 +349,7 @@ class TestStopSignals:
         for number, handler in saved.items():
             signal.signal(number, handler)
 
-    def _record(self, monkeypatch, *, exits_on=(signal.SIGINT, signal.SIGKILL)):
+    def _record(self, monkeypatch, *, exits_on=(signal.SIGINT, SIGKILL)):
         sent = []
 
         def fake_signal(process, number):
@@ -374,7 +379,7 @@ class TestStopSignals:
         processes = [FakeProcess() for _ in children]
         code = dev.run(children, out=out, spawn=self._spawn(processes), sleep=sleep, colour=False, grace=5)
         assert code == 0
-        assert sent == [signal.SIGINT] * 3 + [signal.SIGKILL] * 3, (
+        assert sent == [signal.SIGINT] * 3 + [SIGKILL] * 3, (
             "each child's group is interrupted, and what is left of it once the child is gone is killed"
         )
         assert len(waits) == 1, "the children went on the interrupt, so nothing was waited for"
@@ -391,16 +396,16 @@ class TestStopSignals:
     def test_a_hangup_ignored_by_nohup_stays_ignored(self, tmp_path, monkeypatch):
         """``nohup docsgpt dev`` asks to outlive the terminal; that choice is not overridden."""
         sent = self._record(monkeypatch)
-        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        previous = signal.signal(SIGHUP, signal.SIG_IGN)
         try:
             calls = []
             seen = []
 
             def sleep(_):
                 calls.append(1)
-                seen.append(signal.getsignal(signal.SIGHUP))
+                seen.append(signal.getsignal(SIGHUP))
                 if len(calls) == 1:
-                    os.kill(os.getpid(), signal.SIGHUP)
+                    os.kill(os.getpid(), SIGHUP)
                 elif len(calls) == 3:
                     raise KeyboardInterrupt
 
@@ -408,9 +413,9 @@ class TestStopSignals:
                     spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False)
             assert len(calls) >= 3, "the hangup did not stop the session"
             assert set(seen) == {signal.SIG_IGN}, "SIGHUP stays ignored while the session runs"
-            assert sent == [signal.SIGINT, signal.SIGKILL]
+            assert sent == [signal.SIGINT, SIGKILL]
         finally:
-            signal.signal(signal.SIGHUP, previous)
+            signal.signal(SIGHUP, previous)
 
     def test_children_can_be_interrupted_even_when_this_process_ignores_it(self, tmp_path):
         """Started in the background by a script, a process begins with SIGINT ignored, and its children
@@ -434,7 +439,7 @@ class TestStopSignals:
     @pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGINT])
     def test_a_second_signal_during_shutdown_kills_without_waiting(self, tmp_path, monkeypatch, second):
         """A second SIGTERM or Ctrl-C means hurry."""
-        sent = self._record(monkeypatch, exits_on=(signal.SIGKILL,))
+        sent = self._record(monkeypatch, exits_on=(SIGKILL,))
         waits = []
 
         def sleep(_):
@@ -444,24 +449,24 @@ class TestStopSignals:
         code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(),
                        spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False, grace=30)
         assert code == 0
-        assert sent == [signal.SIGINT, signal.SIGKILL]
+        assert sent == [signal.SIGINT, SIGKILL]
         assert len(waits) <= 3, "the second signal ends the grace period instead of waiting it out"
 
     def test_a_hangup_delivered_twice_still_gets_the_grace_period(self, tmp_path, monkeypatch):
         """A closing terminal sends SIGHUP from the shell and again from the kernel. That is one event: the
         children still get their grace period, so the beat releases its lock."""
-        sent = self._record(monkeypatch, exits_on=(signal.SIGKILL,))
+        sent = self._record(monkeypatch, exits_on=(SIGKILL,))
         waits = []
 
         def sleep(_):
             waits.append(1)
             if len(waits) <= 2:
-                os.kill(os.getpid(), signal.SIGHUP)
+                os.kill(os.getpid(), SIGHUP)
 
         code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(),
                        spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False, grace=0.3)
         assert code == 0
-        assert sent == [signal.SIGINT, signal.SIGKILL]
+        assert sent == [signal.SIGINT, SIGKILL]
         assert len(waits) > 3, "the repeated hangup did not cut the grace period short"
 
     def test_a_signal_while_the_children_are_being_stopped_does_not_strand_the_rest(self, tmp_path, monkeypatch):
@@ -471,7 +476,7 @@ class TestStopSignals:
         def fake_signal(process, number):
             sent.append(number)
             if number == signal.SIGINT and len(sent) == 1:
-                os.kill(os.getpid(), signal.SIGHUP)
+                os.kill(os.getpid(), SIGHUP)
             process.code = -number
 
         monkeypatch.setattr(dev, "_signal", fake_signal)
@@ -496,17 +501,17 @@ class TestStopSignals:
         class Announcing(io.StringIO):
             def write(self, text):
                 if "Stopping" in text:
-                    os.kill(os.getpid(), signal.SIGHUP)
+                    os.kill(os.getpid(), SIGHUP)
                     os.kill(os.getpid(), signal.SIGTERM)
                 return super().write(text)
 
         def sleep(_):
-            os.kill(os.getpid(), signal.SIGHUP)
+            os.kill(os.getpid(), SIGHUP)
 
         code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=Announcing(),
                        spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False, grace=5)
         assert code == 0
-        assert signal.SIGINT in sent and signal.SIGKILL in sent
+        assert signal.SIGINT in sent and SIGKILL in sent
 
     def test_a_terminal_that_is_gone_does_not_stop_the_shutdown(self, tmp_path, monkeypatch):
         """After a hangup the terminal answers writes with EIO; the children are stopped anyway."""
@@ -517,12 +522,12 @@ class TestStopSignals:
                 raise OSError(5, "Input/output error")
 
         def sleep(_):
-            os.kill(os.getpid(), signal.SIGHUP)
+            os.kill(os.getpid(), SIGHUP)
 
         code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=Gone(),
                        spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False, grace=5)
         assert code == 0
-        assert sent == [signal.SIGINT, signal.SIGKILL]
+        assert sent == [signal.SIGINT, SIGKILL]
 
     def test_a_terminal_held_by_a_child_s_output_does_not_hold_up_the_shutdown(self):
         """A pump blocked on a paused terminal (Ctrl-S) holds the output lock; the notice is skipped."""
@@ -539,6 +544,41 @@ class TestStopSignals:
         assert waited < 1
         dev._say(out, lock, "Stopping ...", timeout=0.05)
         assert out.getvalue() == "Stopping ..."
+
+    def test_a_signal_as_a_child_starts_still_stops_that_child(self, tmp_path, monkeypatch):
+        """A stop arriving after ``spawn`` returns, before the child is recorded, must not lose that child."""
+        sent = self._record(monkeypatch)
+        made = iter([FakeProcess(), FakeProcess()])
+
+        def spawn(command, **kwargs):
+            process = next(made)
+            os.kill(os.getpid(), signal.SIGTERM)  # handled before spawn's caller gets the process back
+            return process
+
+        children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("api", "worker")]
+        code = dev.run(children, out=io.StringIO(), spawn=spawn, sleep=lambda _: None, colour=False, grace=5)
+        assert code == 0
+        assert sent == [signal.SIGINT, SIGKILL], "the child that was starting is stopped, and no other starts"
+
+    def test_a_stop_notice_does_not_wait_on_a_blocked_output(self):
+        """A full stdout pipe (``docsgpt dev | less``, paused) must not hold the supervisor before it stops."""
+        release = threading.Event()
+
+        class Blocked(io.StringIO):
+            def write(self, text):
+                release.wait(30)
+                return 0
+
+        finished = threading.Event()
+        caller = threading.Thread(
+            target=lambda: (dev._say(Blocked(), threading.Lock(), "Stopping ...", timeout=0.2), finished.set()),
+            daemon=True,
+        )
+        caller.start()
+        try:
+            assert finished.wait(2), "the notice held the supervisor while the output was blocked"
+        finally:
+            release.set()
 
     def test_a_child_that_cannot_start_still_stops_the_ones_that_did(self, tmp_path, monkeypatch):
         """A spawn that raises reaches the cleanup as no interrupt does; a signal there must not replace it."""
@@ -561,7 +601,7 @@ class TestStopSignals:
         children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("api", "ui")]
         with pytest.raises(FileNotFoundError):
             dev.run(children, out=io.StringIO(), spawn=spawn, sleep=lambda _: None, colour=False, grace=5)
-        assert sent == [signal.SIGINT, signal.SIGKILL], "the started child was stopped, and the signal only hurried"
+        assert sent == [signal.SIGINT, SIGKILL], "the started child was stopped, and the signal only hurried"
 
     def test_readers_share_one_deadline(self, tmp_path):
         """Each pump blocked on a child's pipe used to get the whole grace period, one after another."""
@@ -605,7 +645,7 @@ class TestStopSignals:
 class TestStopRequests:
     """The handler every stop signal reaches: the first one stops the session, the rest only hurry it."""
 
-    @pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
+    @pytest.mark.parametrize("number", [SIGHUP, signal.SIGTERM])
     def test_the_first_signal_stops_and_a_repeat_does_not_raise(self, number):
         requests = dev._StopRequests()
         with pytest.raises(dev.Terminated) as raised:
@@ -622,7 +662,7 @@ class TestStopRequests:
         assert requests.stopping
 
     @pytest.mark.parametrize("second, hurries", [
-        (signal.SIGINT, True), (signal.SIGTERM, True), (signal.SIGHUP, False),
+        (signal.SIGINT, True), (signal.SIGTERM, True), (SIGHUP, False),
     ])
     def test_which_repeats_hurry(self, second, hurries):
         requests = dev._StopRequests()
@@ -655,7 +695,7 @@ class TestSignalGroups:
         monkeypatch.setattr(dev.os, "killpg", lambda group, number: sent.append((group, number)))
         process = FakeProcess()
         process.pid = pid
-        dev._signal(process, signal.SIGKILL)
+        dev._signal(process, SIGKILL)
         assert sent == []
 
     def test_a_group_that_is_gone_is_not_an_error(self):
@@ -674,10 +714,22 @@ class TestSignalGroups:
             running.code = 0
 
         dev._stop([(None, running), (None, exited)], 5, sleep)
-        assert sent == [(101, signal.SIGINT), (102, signal.SIGINT), (101, signal.SIGKILL), (102, signal.SIGKILL)]
+        assert sent == [(101, signal.SIGINT), (102, signal.SIGINT), (101, SIGKILL), (102, SIGKILL)]
 
 
 class TestStopSignalsElsewhere:
+    def test_this_module_collects_where_there_is_no_sighup_or_sigkill(self):
+        """Windows has neither; a module that names them at import fails to collect there, Windows tests and all."""
+        script = (
+            "import signal, sys\n"
+            "del signal.SIGHUP, signal.SIGKILL\n"
+            "import pytest\n"
+            "sys.exit(pytest.main(['--collect-only', '-q', '-p', 'no:cacheprovider', sys.argv[1]]))\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script, __file__], capture_output=True, text=True,
+                                cwd=Path(__file__).resolve().parents[2], timeout=120)
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+
     def test_windows_keeps_its_own_console_handling(self, monkeypatch):
         """Windows has no SIGHUP and no process groups to signal; nothing is installed there."""
         installed = []
@@ -784,7 +836,7 @@ def _kill_what_is_left(pids: list[int]) -> None:
     for pid in pids:
         # A group that is already gone (ESRCH) is what a passing test leaves; nothing to clean up.
         with contextlib.suppress(OSError):
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            os.killpg(os.getpgid(pid), SIGKILL)
 
 
 def _gone(pid: int, within: float) -> bool:
@@ -803,13 +855,13 @@ class TestRealProcesses:
     @pytest.mark.parametrize(
         "numbers, behaviour, terminal_gone, launched",
         [
-            ((signal.SIGHUP,), "polite", False, "terminal"),
-            ((signal.SIGHUP,), "polite", True, "terminal"),
+            ((SIGHUP,), "polite", False, "terminal"),
+            ((SIGHUP,), "polite", True, "terminal"),
             ((signal.SIGTERM,), "polite", False, "terminal"),
             ((signal.SIGTERM,), "stubborn", False, "terminal"),
             ((signal.SIGTERM,), "polite", False, "launched-in-background"),
-            ((signal.SIGHUP, signal.SIGHUP), "polite", False, "terminal"),
-            ((signal.SIGHUP, signal.SIGTERM), "polite", False, "terminal"),
+            ((SIGHUP, SIGHUP), "polite", False, "terminal"),
+            ((SIGHUP, signal.SIGTERM), "polite", False, "terminal"),
         ],
         ids=["hangup", "hangup-terminal-gone", "terminate", "terminate-child-ignores-interrupt",
              "terminate-launched-in-background", "hangup-twice", "hangup-then-terminate"],
@@ -839,7 +891,7 @@ class TestRealProcesses:
             if not terminal_gone:
                 assert supervisor.returncode == 0, bytes(output)
                 _read_until(supervisor.stdout, output, lambda data: False, 5)  # the rest, to its end
-                if behaviour == "polite" and numbers != (signal.SIGHUP, signal.SIGTERM):
+                if behaviour == "polite" and numbers != (SIGHUP, signal.SIGTERM):
                     assert b"child stopped politely" in output, "the child had its grace period"
         finally:
             _kill_what_is_left(pids)
@@ -861,7 +913,7 @@ class TestRealProcesses:
             reported = _read_until(supervisor.stdout, output, lambda data: _PIDS.search(data) is not None, 30)
             assert reported, f"the child never reported itself: {bytes(output)!r}"
             pids = [int(pid) for pid in _PIDS.search(output).groups()]
-            os.kill(supervisor.pid, signal.SIGHUP)
+            os.kill(supervisor.pid, SIGHUP)
             with pytest.raises(subprocess.TimeoutExpired):
                 supervisor.wait(timeout=1)
             assert _alive(pids[0]) and _alive(pids[1]), "the hangup stopped nothing"

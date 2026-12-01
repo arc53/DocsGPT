@@ -18,9 +18,10 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, TextIO
+from typing import Callable, Iterator, Optional, TextIO
 
 from docsgpt.deploy.docker import DeployError
 
@@ -60,15 +61,37 @@ class _StopRequests:
     def __init__(self) -> None:
         self.stopping = False
         self.hurry = threading.Event()
+        self._deferring = False
+        self._deferred: Optional[int] = None
 
     def __call__(self, number: int, frame: object) -> None:
         if not self.stopping:
+            if self._deferring:
+                if self._deferred is None:
+                    self._deferred = number
+                return
             self.stopping = True
             if number == signal.SIGINT:
                 raise KeyboardInterrupt
             raise Terminated(number)
         if number != getattr(signal, "SIGHUP", None):
             self.hurry.set()
+
+    @contextmanager
+    def deferred(self) -> Iterator[None]:
+        """Hold a first stop signal until the block ends, then act on it.
+
+        Around starting a child and recording it: a signal raised in between would leave a child running that
+        the cleanup does not know about.
+        """
+        self._deferring = True
+        try:
+            yield
+        finally:
+            self._deferring = False
+        if self._deferred is not None and not self.stopping:
+            number, self._deferred = self._deferred, None
+            self(number, None)
 
 
 # One colour per child so a glance at the terminal says who is talking.
@@ -248,16 +271,24 @@ def _write(out: TextIO, text: str) -> bool:
 
 
 def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIMEOUT) -> None:
-    """Print a notice of the supervisor's own, unless the output stays busy for ``timeout`` seconds.
+    """Print a notice of the supervisor's own, waiting at most ``timeout`` seconds for the output to take it.
 
-    A pump blocked on a paused terminal (Ctrl-S) holds the lock; waiting for it would hold up the shutdown.
+    A pump blocked on a paused terminal (Ctrl-S) holds the lock, and a full stdout pipe blocks the write
+    itself; waiting for either would hold up the shutdown. The write happens on a thread of its own, and the
+    supervisor goes on without it once ``timeout`` passes.
     """
-    if not lock.acquire(timeout=timeout):
-        return
-    try:
-        _write(out, text)
-    finally:
-        lock.release()
+
+    def say() -> None:
+        if not lock.acquire(timeout=timeout):
+            return
+        try:
+            _write(out, text)
+        finally:
+            lock.release()
+
+    writer = threading.Thread(target=say, name="docsgpt-dev-notice", daemon=True)
+    writer.start()
+    writer.join(timeout)
 
 
 def _pump(child: Child, process, out: TextIO, lock: threading.Lock, colour: bool) -> None:
@@ -426,18 +457,20 @@ def run(
     ignore_interrupts_again = _children_take_interrupts(requests)
     try:
         for child in children:
-            process = spawn(
-                child.command,
-                cwd=str(child.cwd),
-                env={**os.environ, **child.env},
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                # Its own session, so Ctrl-C reaches this process and the children are stopped in order.
-                start_new_session=os.name != "nt",
-            )
-            running.append((child, process))
+            # A stop signal waits until the child is recorded, so the cleanup knows to stop it.
+            with requests.deferred():
+                process = spawn(
+                    child.command,
+                    cwd=str(child.cwd),
+                    env={**os.environ, **child.env},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    # Its own session, so Ctrl-C reaches this process and the children are stopped in order.
+                    start_new_session=os.name != "nt",
+                )
+                running.append((child, process))
             pump = threading.Thread(target=_pump, args=(child, process, out, lock, colour), daemon=True)
             pump.start()
             pumps.append(pump)
