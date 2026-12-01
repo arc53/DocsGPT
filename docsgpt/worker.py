@@ -7369,8 +7369,9 @@ def _apply_connector_plan(
             for path in incremental.record_paths(record):
                 holders.setdefault(path, set()).add(file_id)
     # Only while the holder may still be read: a holder out of retries (or
-    # failed for good) gives its path up, as the plan's contested rule then
-    # clears its chunks, so nothing waits on it forever.
+    # failed for good, or left out for the token limit) gives its path up,
+    # as the plan's contested rule then clears its chunks, so nothing waits
+    # on it forever.
     provisional = incremental.record_failures(failed, to_download, failures, listing, parse_key=parse_key)
 
     def holds_on(file_id: str) -> bool:
@@ -7477,8 +7478,9 @@ def _apply_connector_plan(
     new_manifest = {file_id: record for file_id, record in manifest.items() if file_id not in removed_ids}
     for record, entry in plan.changed:
         if entry.id not in read and incremental.record_paths(record) & stale:
-            # Its old chunks went with a path another file took; it is
-            # recorded as failed, and the next sync adds it again.
+            # Its old chunks went with a path another file took. It is added
+            # again like a new file: by the next sync when it failed, or once
+            # it fits when it was left out for the limit (it is listed as skipped).
             new_manifest.pop(entry.id, None)
     for record, entry in plan.moved:
         new_manifest[entry.id] = {**record, "path": entry.path, "url": entry.url}

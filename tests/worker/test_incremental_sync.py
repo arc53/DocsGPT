@@ -1989,6 +1989,33 @@ class TestIncrementalSyncOverTheBudget:
         assert harness.store.by_source()[old_path] == before
         assert _skipped(harness)["id2"]["tokens"] > limit and new[0] in harness.row()["remote_files"]["files"]
 
+    def test_a_file_left_out_for_the_limit_gives_up_a_path_another_file_takes(self, harness, monkeypatch):
+        """Nothing waits on a file that may never fit: it is listed as left out, like one that failed for good."""
+        each = _file_tokens(harness)
+        limit = each * 7
+        _limit(monkeypatch, limit)
+        old_path = os.path.join("Docs", "doc2.md")
+        # Renamed and grown past the whole limit; a new file now has its old name.
+        harness.loader.files["id2"].update(
+            version="v2", path=os.path.join("Docs", "doc2-2025.md"), text="# Doc 2\n\nbody " * 2000,
+        )
+        harness.loader.files["new"] = {"path": old_path, "version": "v1", "text": "# Doc 2\n\nfresh words " * 20}
+
+        result = harness.sync()
+
+        assert result["status"] == "partial" and result["files_added"] == 1 and result["files_failed"] == 0
+        assert result.get("files_deferred", 0) == 0
+        by_path = harness.store.by_source()
+        assert all("fresh words" in harness.store.chunks[c]["text"] for c in by_path[old_path])
+        files = harness.row()["remote_files"]["files"]
+        assert "new" in files and "id2" not in files
+        assert _skipped(harness)["id2"]["tokens"] > limit
+        assert "failed_files" not in harness.row()["remote_data"]
+        # Left out until it changes or the limit is raised, not read on every sync.
+        harness.reset()
+        assert harness.sync()["status"] == "unchanged"
+        assert harness.loader.single_downloads == []
+
     def test_a_new_file_clearly_too_big_by_its_listed_size_is_not_downloaded(self, harness, monkeypatch):
         each = _file_tokens(harness)
         limit = each * 10
