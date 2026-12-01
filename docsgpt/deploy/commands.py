@@ -1098,10 +1098,16 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
             cursor.execute("select to_regclass('alembic_version')")
             applied = cursor.fetchone()[0] is not None
             revisions: list[str] = []
+            schema, may_create_tables = None, None
             if applied:
                 # The same relation the check above resolved, by the same rules. A row per branch: all of them.
                 cursor.execute("select version_num from alembic_version")
                 revisions = sorted(row[0] for row in cursor.fetchall())
+            else:
+                # Where alembic would create its table, and whether this role may: since PostgreSQL 15 only the
+                # database owner may create in public unless granted.
+                cursor.execute("select current_schema(), has_schema_privilege(current_schema(), 'CREATE')")
+                schema, may_create_tables = cursor.fetchone()
     except (psycopg.Error, OSError, ValueError) as exc:
         from docsgpt.storage.db.bootstrap import _is_missing_database
 
@@ -1116,6 +1122,11 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
         return Check("postgres", "fail", f"PostgreSQL {version}, {state}, and {_no_single_head()}")
     if revisions == [head]:
         return Check("postgres", "ok", f"PostgreSQL {version}, schema at {head}")
+    if not applied and not may_create_tables:
+        # Migrating starts by creating alembic_version, so neither startup nor ``docsgpt migrate`` gets anywhere.
+        where = (f'may not create tables in schema "{schema}"; grant it CREATE on that schema, or make it the '
+                 "database's owner" if schema else "has no schema on its search_path to create tables in")
+        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the role {where}")
     # One revision this version does not know stops the migration, wherever it is among several; otherwise
     # the database is behind, at any revision that is not the head.
     unknown = [revision for revision in revisions if not _revision_known(revision)]

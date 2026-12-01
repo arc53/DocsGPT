@@ -329,14 +329,15 @@ class TestChecks:
 
 
 class FakeCursor:
-    """Answers doctor's queries in order: server version, whether the table is there, the revisions in it.
+    """Answers doctor's queries in order: server version, whether the table is there, then what is in it.
 
     ``revision`` is one revision, several (a list), or None for an empty table.
     """
 
-    def __init__(self, version, table, revision):
+    def __init__(self, version, table, revision, schema=("public", True)):
         revisions = list(revision) if isinstance(revision, list) else [revision] if revision else []
-        self.answers = [(version,), (table,), [(name,) for name in revisions]]
+        # With no table, the third query asks where alembic would create it, and whether the role may.
+        self.answers = [(version,), (table,), [(name,) for name in revisions] if table else schema]
         self.given = 0
         self.statements = []
 
@@ -372,11 +373,12 @@ class FakeConnection:
 
 
 def _postgres_answering(
-    monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x", known=("0031_x",)
+    monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x", known=("0031_x",),
+    schema=("public", True),
 ):
     import psycopg
 
-    cursor = FakeCursor(version, table, revision)
+    cursor = FakeCursor(version, table, revision, schema)
     monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
     monkeypatch.setattr(commands, "_migration_head", lambda: head)
     monkeypatch.setattr(commands, "_revision_known", lambda name: name in known)
@@ -485,6 +487,21 @@ class TestPostgresCheck:
         assert check.level == "fail"
         assert "0029_old" in check.detail and "0031_x" in check.detail and "behind" in check.detail
         assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate", ["true", "false"])
+    def test_an_empty_schema_the_role_may_not_create_tables_in_fails(self, monkeypatch, auto_migrate):
+        """PostgreSQL 15 and later no longer let every role create tables in ``public``; migrating would fail."""
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", False))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": auto_migrate})
+        assert check.level == "fail"
+        assert 'may not create tables in schema "public"' in check.detail
+        assert "migrates it on start" not in check.detail
+
+    def test_an_empty_schema_with_no_schema_on_the_search_path_fails(self, monkeypatch):
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None))
+        check = commands._check_postgres("postgresql://localhost/d", {})
+        assert check.level == "fail"
+        assert "search_path" in check.detail
 
     def test_an_unknown_revision_among_several_fails(self, monkeypatch):
         """``alembic_version`` holds a row per branch; one this version does not know stops the migration."""
@@ -744,6 +761,28 @@ class TestPostgresCheckAgainstAServer:
 
         with psycopg.connect(**self._admin(proc), autocommit=True) as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+
+    def test_an_empty_database_the_role_may_not_create_tables_in(self, postgresql_proc):
+        """A database the administrator owns: since PostgreSQL 15 other roles may not create tables in public."""
+        import psycopg
+
+        self._database(postgresql_proc, "doctor_not_ours")
+        admin = self._admin(postgresql_proc)
+        with psycopg.connect(**admin, autocommit=True) as conn:
+            conn.execute("DROP ROLE IF EXISTS doctor_tenant_role")
+            conn.execute("CREATE ROLE doctor_tenant_role LOGIN")
+        try:
+            with psycopg.connect(**{**admin, "dbname": "doctor_not_ours"}, autocommit=True) as conn:
+                conn.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")  # the default from 15 on
+            check = commands._check_postgres(self._uri(postgresql_proc, "doctor_not_ours", "doctor_tenant_role"),
+                                             {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_not_ours")
+            with psycopg.connect(**admin, autocommit=True) as conn:
+                conn.execute("DROP ROLE IF EXISTS doctor_tenant_role")
+
+        assert check.level == "fail", check.detail
+        assert 'may not create tables in schema "public"' in check.detail
 
     @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
     def test_an_empty_database(self, postgresql_proc, auto_migrate, level):
