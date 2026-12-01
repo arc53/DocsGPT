@@ -268,6 +268,14 @@ describe('WaitingToast', () => {
     expect(location()).toBe('/activity');
   });
 
+  it('groups the digits of a large more count', async () => {
+    load([refund, question], 1234);
+    await renderAt('/');
+    expect(
+      container.querySelector('[data-slot="toast-footer"] a')!.textContent,
+    ).toBe('+1,234 more in Activity');
+  });
+
   it('has no more line when it lists everything', async () => {
     load([refund, question], 0);
     await renderAt('/');

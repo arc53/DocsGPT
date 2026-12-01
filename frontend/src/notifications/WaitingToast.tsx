@@ -27,6 +27,7 @@ import {
   requestPath,
 } from '../personRequests/format';
 import type { AppDispatch } from '../store';
+import { formatCount } from '../utils/dateTimeUtils';
 import { switchOnArrival } from '../workspace/landing';
 import { PERSONAL_WORKSPACE } from '../workspace/requestWorkspace';
 import {
@@ -233,7 +234,10 @@ export default function WaitingToast() {
         <ToastFooter>
           <Button variant="link" size="text" asChild>
             <Link to={ACTIVITY_ROOT}>
-              {t('notifications.waitingMore', { count: more })}
+              {t('notifications.waitingMore', {
+                count: more,
+                formatted: formatCount(more),
+              })}
             </Link>
           </Button>
         </ToastFooter>

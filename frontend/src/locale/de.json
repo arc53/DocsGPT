@@ -2968,8 +2968,8 @@
     "sharedBodyNoName": "{{type}} wurde mit deinem Team geteilt ({{access}})",
     "sharedTitle": "Mit dir geteilt",
     "waitingMeta": "{{workspace}} · {{source}}",
-    "waitingMore_one": "+{{count}} weitere in Aktivität",
-    "waitingMore_other": "+{{count}} weitere in Aktivität"
+    "waitingMore_one": "+{{formatted}} weitere in Aktivität",
+    "waitingMore_other": "+{{formatted}} weitere in Aktivität"
   },
   "pageNotFound": {
     "goHome": "Zur Startseite",

@@ -2938,7 +2938,7 @@
     "sharedBodyNoName": "已与您的团队共享一个{{type}}（{{access}}）",
     "sharedTitle": "与您共享",
     "waitingMeta": "{{workspace}} · {{source}}",
-    "waitingMore_other": "活动中还有 {{count}} 条"
+    "waitingMore_other": "活动中还有 {{formatted}} 条"
   },
   "pageNotFound": {
     "goHome": "返回首页",

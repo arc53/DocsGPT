@@ -3071,9 +3071,9 @@
     "sharedBodyNoName": "Partage avec votre équipe : {{type}} ({{access}})",
     "sharedTitle": "Partagé avec vous",
     "waitingMeta": "{{workspace}} · {{source}}",
-    "waitingMore_many": "+{{count}} autres dans Activité",
-    "waitingMore_one": "+{{count}} autre dans Activité",
-    "waitingMore_other": "+{{count}} autres dans Activité"
+    "waitingMore_many": "+{{formatted}} autres dans Activité",
+    "waitingMore_one": "+{{formatted}} autre dans Activité",
+    "waitingMore_other": "+{{formatted}} autres dans Activité"
   },
   "pageNotFound": {
     "goHome": "Aller à l’accueil",

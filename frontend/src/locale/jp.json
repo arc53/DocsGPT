@@ -2939,7 +2939,8 @@
     "sharedBodyNoName": "チームに{{type}}が共有されました（{{access}}）",
     "sharedTitle": "あなたに共有されました",
     "waitingMeta": "{{workspace}} · {{source}}",
-    "waitingMore_other": "アクティビティに他{{count}}件"
+    "waitingMore_one": "アクティビティに他{{formatted}}件",
+    "waitingMore_other": "アクティビティに他{{formatted}}件"
   },
   "pageNotFound": {
     "goHome": "ホームに戻る",
