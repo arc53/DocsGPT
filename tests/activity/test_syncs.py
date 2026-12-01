@@ -173,6 +173,28 @@ class TestDueBatches:
         assert _all(batches) == ["Carrier portal", "Team crawl"]
         assert _all(batches, "blocked") == ["Old wiki", "Whole drive"]
 
+    def test_a_source_paused_for_repeated_failures_is_blocked_only_until_its_retry(self, pg_conn):
+        """The worker tries it again at its first slot after the wait: from then on it syncs, as Activity says."""
+        name = "Old wiki"
+        slot = _next(name)
+
+        def _paused_until(retry_after: datetime) -> list:
+            pg_conn.execute(text("DELETE FROM sources WHERE name = :n"), {"n": name})
+            source_id = _source(pg_conn, name)
+            pg_conn.execute(
+                text(
+                    "UPDATE sources SET metadata = metadata || jsonb_build_object('sync_paused', jsonb_build_object("
+                    "'reason', 'repeated_failures', 'retry_after', CAST(:after AS text))) WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": source_id, "after": retry_after.isoformat()},
+            )
+            return syncs.due_batches(pg_conn, "u1", NOW, NOW + timedelta(hours=24))
+
+        waiting = _paused_until(slot + timedelta(hours=1))
+        assert _all(waiting) == [] and _all(waiting, "blocked") == [name]
+        retried = _paused_until(slot - timedelta(hours=1))
+        assert _all(retried) == [name] and _all(retried, "blocked") == []
+
     def test_an_overdue_source_is_listed(self, pg_conn):
         _source(pg_conn, "Carrier portal", handled=NOW - 3 * DAY)
         (batch,) = syncs.due_batches(pg_conn, "u1", NOW, NOW + timedelta(hours=24))
@@ -211,6 +233,20 @@ class TestUpNext:
         assert [item["kind"] for item in snap["up_next"]] == ["sync"]
         assert snap["up_next"][0]["runs_in_window"] == 0
         assert snap["stats"]["next_24h"] == 0
+
+    def test_a_batch_whose_only_source_is_blocked_is_listed_but_not_counted(self, pg_conn):
+        source_id = _source(pg_conn, "Whole drive")
+        pg_conn.execute(
+            text(
+                "UPDATE sources SET metadata = metadata || jsonb_build_object('sync_paused', "
+                "jsonb_build_object('reason', 'too_many_files')) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": source_id},
+        )
+        snap = activity_now.build_now(pg_conn, "u1", now=NOW)
+        (batch,) = snap["up_next"]
+        assert batch["sources"] == [] and batch["blocked"] == ["Whole drive"]
+        assert batch["runs_in_window"] == 0 and snap["stats"]["next_24h"] == 0
 
     def test_a_sync_just_late_still_counts(self, pg_conn):
         # Its slot was five minutes ago: the tick that queues it is about to run.

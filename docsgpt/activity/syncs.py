@@ -70,15 +70,23 @@ def _bucket(at: datetime, size: timedelta) -> datetime:
     return at.replace(minute=0, second=0, microsecond=0)
 
 
-def _blocked(row: Dict[str, Any]) -> bool:
-    """Whether the sync worker would skip this source (it needs a reconnect).
+def _blocked(row: Dict[str, Any], at: Optional[datetime] = None) -> bool:
+    """Whether the sync worker would skip this source at its slot ``at`` (it needs a reconnect, or is paused).
 
     Mirrors ``sync_worker``: a source whose sync paused itself after failing
     (``docsgpt/parser/sync_health.py``), a connector source with no
     connection, a source whose connection needs signing in again, a
     connection-only loader whose connection was removed.
+
+    A pause for repeated failures ends by itself: the worker tries the source
+    again at its first slot once the wait is over (``retry_after``). At a
+    slot from then on it is not blocked.
+
+    Args:
+        row: The source row.
+        at: The slot asked about; left out, a pause counts whatever its wait.
     """
-    from docsgpt.parser.sync_health import PAUSED_KEY, is_failure_pause
+    from docsgpt.parser.sync_health import PAUSED_KEY, REPEATED_FAILURES, is_failure_pause
 
     source_type = row.get("type") or ""
     has_connection = bool(row.get("connection_id"))
@@ -88,8 +96,13 @@ def _blocked(row: Dict[str, Any]) -> bool:
             metadata = json.loads(metadata)
         except ValueError:
             metadata = {}
-    if isinstance(metadata, dict) and is_failure_pause(metadata.get(PAUSED_KEY)):
-        return True
+    pause = metadata.get(PAUSED_KEY) if isinstance(metadata, dict) else None
+    if is_failure_pause(pause):
+        retry_after = (
+            sync_schedule.parse_time(pause.get("retry_after")) if pause.get("reason") == REPEATED_FAILURES else None
+        )
+        if at is None or retry_after is None or at < retry_after:
+            return True
     if source_type.startswith("connector"):
         return not has_connection
     if has_connection and isinstance(metadata, dict) and metadata.get("sync_state") == "paused_reconnect":
@@ -147,15 +160,14 @@ def due_batches(
     items = []
     for (frequency, hour), members in batches.items():
         first = min(at for at, _ in members)
-        rows = [row for _, row in members]
         items.append(
             {
                 "kind": "sync",
                 "id": f"sync:{frequency}:{hour.isoformat()}",
                 "frequency": frequency,
                 "next_run_at": first.isoformat(),
-                "sources": [row.get("name") for row in rows if not _blocked(row)],
-                "blocked": [row.get("name") for row in rows if _blocked(row)],
+                "sources": [row.get("name") for at, row in members if not _blocked(row, at)],
+                "blocked": [row.get("name") for at, row in members if _blocked(row, at)],
             }
         )
     items.sort(key=lambda item: (item["next_run_at"], item["id"]))
@@ -232,10 +244,10 @@ def calendar_slots(
                         "id": str(row["id"]),
                         "name": row.get("name"),
                         "type": row.get("type"),
-                        "blocked": _blocked(row),
+                        "blocked": _blocked(row, at),
                         "last_synced_at": row.get("date"),
                     }
-                    for _, row in sorted(members, key=lambda member: (member[0], str(member[1].get("name"))))
+                    for at, row in sorted(members, key=lambda member: (member[0], str(member[1].get("name"))))
                 ],
             }
         )

@@ -870,7 +870,9 @@ def build_now(
         # As on the calendar: a time more than LATE_GRACE late (beat behind or
         # stopped) plans nothing. It is still listed, as overdue.
         at = as_datetime(batch["next_run_at"])
-        batch["runs_in_window"] = 0 if at is not None and at < current - LATE_GRACE else 1
+        late = at is not None and at < current - LATE_GRACE
+        # A batch whose every source is blocked is listed too, and runs nothing.
+        batch["runs_in_window"] = 0 if late or not batch["sources"] else 1
     up_next = sorted(up_next + syncs, key=lambda item: as_datetime(item["next_run_at"]) or current)
     return {
         "running": running,
