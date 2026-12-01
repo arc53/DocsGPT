@@ -19,6 +19,14 @@ def _installed_native(tmp_path, services):
 
 
 class TestDevCommand:
+    @pytest.fixture(autouse=True)
+    def _never_leave(self, monkeypatch):
+        """``leave`` flushes the real stdout and can ``os._exit``, which would end pytest itself with status 0."""
+        from docsgpt.deploy import dev as dev_module
+
+        monkeypatch.setattr(dev_module, "leave", lambda *args, **kwargs: pytest.fail("reached dev.leave"))
+        monkeypatch.setattr(dev_module.os, "_exit", lambda code: pytest.fail("reached os._exit"))
+
     def _checkout(self, monkeypatch, tmp_path):
         from docsgpt.core import paths
 
@@ -42,7 +50,7 @@ class TestDevCommand:
 
         self._checkout(monkeypatch, tmp_path)
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
             held.bind(("127.0.0.1", 0))
             held.listen(1)
@@ -58,7 +66,7 @@ class TestDevCommand:
 
         self._checkout(monkeypatch, tmp_path)
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         with pytest.raises(DeployError, match="not a port number"):
             _run(["dev", "--port", port], _context())
         assert started == []
@@ -71,7 +79,7 @@ class TestDevCommand:
         (tmp_path / "scripts").mkdir()
         (tmp_path / "scripts" / "mock_llm.py").write_text("", encoding="utf-8")
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
             held.bind(("127.0.0.1", 0))
             held.listen(1)
@@ -88,7 +96,7 @@ class TestDevCommand:
         (tmp_path / "scripts").mkdir()
         (tmp_path / "scripts" / "mock_llm.py").write_text("", encoding="utf-8")
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         monkeypatch.setattr(dev_module, "MOCK_LLM_PORT", self._free_port())
         with pytest.raises(DeployError, match="mock LLM listens"):
             _run(["dev", "--mock-llm", "--port", str(dev_module.MOCK_LLM_PORT)], _context())
@@ -100,7 +108,7 @@ class TestDevCommand:
         self._checkout(monkeypatch, tmp_path)
         monkeypatch.setattr("docsgpt.cli.needs_analytics_worker", lambda platform=None: False)
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         port = self._free_port()
         assert _run(["dev", "--port", str(port)], _context()) == 0
         assert [child.name for child in started[0]] == ["api", "worker"]
