@@ -242,6 +242,38 @@ class TestTellAdmins:
             service.write_secrets(pg_conn, _get(pg_conn, row), {"token_info": {"access_token": "at"}})
         assert service.admins_told_at(_get(pg_conn, row)) == told
 
+    def test_the_broken_check_locks_the_connection(self, app, pg_conn, team):
+        """A reconnect that takes the row lock waits until the tell commits, so it can't land in between."""
+        from docsgpt.api.connector import connections
+
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", return_value="1-0"), \
+                patch.object(connections, "authorize_connection", wraps=connections.authorize_connection) as auth:
+            assert _call(app, "post", str(row["id"]), "eddie").get_json()["told"] is True
+        assert auth.call_args.kwargs.get("for_update") is True
+
+    def test_a_reconnect_before_the_tell_is_not_told(self, app, pg_conn, team):
+        """A writer that doesn't take the lock (a token refresh healing it) fixes it before the tell's write."""
+        row = _team_row(pg_conn, team, status="reconnect_needed")
+        real = service.tell_admins
+
+        def reconnect_then_tell(conn, r, user):
+            service.write_secrets(
+                pg_conn, _get(pg_conn, row), {"token_info": {"access_token": "new", "refresh_token": "rt"}},
+                status="connected", last_error=None,
+            )
+            return real(conn, r, user)
+
+        deliveries = _Deliveries()
+        with _db(pg_conn), patch("docsgpt.events.publisher._deliver", side_effect=deliveries), \
+                patch.object(service, "tell_admins", side_effect=reconnect_then_tell):
+            resp = _call(app, "post", str(row["id"]), "eddie")
+
+        assert resp.status_code == 200
+        assert resp.get_json()["told"] is False
+        assert deliveries.recipients() == []
+        assert "reconnect" not in (_get(pg_conn, row)["session_data"] or {})
+
     def test_an_outsider_is_told_it_does_not_exist(self, app, pg_conn, team):
         row = _team_row(pg_conn, team, status="reconnect_needed")
         with _db(pg_conn), patch("docsgpt.events.publisher._deliver") as deliver:

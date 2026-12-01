@@ -80,10 +80,13 @@ def _listed_owner(conn, user_id: str) -> str:
     return workspace.owner_id
 
 
-def _access(conn, connection_id: str, user_id: str, action: str):
-    """``(access, None)`` when the caller may do ``action`` with the connection, else ``(None, refusal)``."""
+def _access(conn, connection_id: str, user_id: str, action: str, *, for_update: bool = False):
+    """``(access, None)`` when the caller may do ``action`` with the connection, else ``(None, refusal)``.
+
+    ``for_update`` locks the row until the transaction ends (see :func:`authorize_connection`).
+    """
     try:
-        return authorize_connection(conn, connection_id, user_id, action), None
+        return authorize_connection(conn, connection_id, user_id, action, for_update=for_update), None
     except ConnectionDenied as denied:
         return None, denied.response()
 
@@ -802,7 +805,8 @@ class ConnectionTellAdmins(Resource):
             return _unauthorized()
         try:
             with db_session() as conn:
-                access, refused = _access(conn, connection_id, user_id, "view")
+                # Locked, so a reconnect that takes the lock can't fix it between the check and the tell.
+                access, refused = _access(conn, connection_id, user_id, "view", for_update=True)
                 if refused is not None:
                     return refused
                 row = dict(access.row)

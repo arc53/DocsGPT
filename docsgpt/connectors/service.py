@@ -900,6 +900,8 @@ def tell_admins(conn, row: dict, user_id: str) -> tuple[bool, Optional[str]]:
     """Record that a member told a broken team connection's Admins, at most once a day per connection.
 
     The check and the write are one statement, so two members telling at once record (and send) one.
+    It also checks the connection is still broken: a reconnect or token refresh that doesn't take the
+    row lock may have fixed it since the caller read ``row``, and then there is nothing to tell.
     The caller publishes the notice (:func:`publish_reconnect_notice`) once its transaction commits.
 
     Args:
@@ -909,7 +911,7 @@ def tell_admins(conn, row: dict, user_id: str) -> tuple[bool, Optional[str]]:
 
     Returns:
         ``(told, told_at)``: True with the new time when this call told them; False with the earlier
-        time when they were already told within the day.
+        time when they were already told within the day, or with None when it works again.
     """
     from sqlalchemy import text
 
@@ -918,16 +920,21 @@ def tell_admins(conn, row: dict, user_id: str) -> tuple[bool, Optional[str]]:
             "UPDATE connector_sessions SET session_data = COALESCE(session_data, '{}'::jsonb) "
             "|| jsonb_build_object('reconnect', COALESCE(session_data -> 'reconnect', '{}'::jsonb) "
             "|| jsonb_build_object('admins_told_at', now(), 'admins_told_by', CAST(:user AS text))) "
-            "WHERE id = CAST(:id AS uuid) AND NOT COALESCE("
+            "WHERE id = CAST(:id AS uuid) AND lower(status) IN (:reconnect, :error) AND NOT COALESCE("
             "  (session_data #>> '{reconnect,admins_told_at}')::timestamptz "
             "    > now() - make_interval(hours => :hours), false) "
             "RETURNING session_data #>> '{reconnect,admins_told_at}' AS told_at"
         ),
-        {"id": str(row["id"]), "user": user_id, "hours": ADMINS_TOLD_INTERVAL_HOURS},
+        {
+            "id": str(row["id"]), "user": user_id, "hours": ADMINS_TOLD_INTERVAL_HOURS,
+            "reconnect": STATUS_RECONNECT, "error": STATUS_ERROR,
+        },
     ).fetchone()
     if result is not None:
         return True, result.told_at
     current = ConnectorSessionsRepository(conn).get(str(row["id"])) or row
+    if not _is_broken(current):
+        return False, None
     return False, _reconnect_marker(current).get("admins_told_at")
 
 
