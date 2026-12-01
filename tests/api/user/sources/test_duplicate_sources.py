@@ -105,9 +105,13 @@ class TestSelectionIdentity:
 
     def test_a_bucket_is_its_endpoint_name_and_prefix_never_its_keys(self):
         bucket = {"bucket": "scans", "prefix": "2025/", "aws_access_key_id": "AKIA1", "aws_secret_access_key": "s1"}
-        rotated = {"bucket": "scans", "prefix": "2025", "aws_access_key_id": "AKIA2", "aws_secret_access_key": "s2"}
+        rotated = {"bucket": "scans", "prefix": "/2025/", "aws_access_key_id": "AKIA2", "aws_secret_access_key": "s2"}
         assert duplicates.selection_identity("s3", bucket, None) == duplicates.selection_identity(
             "s3", rotated, CONNECTION,
+        )
+        # Without its trailing slash the prefix also lists ``2025-summary.pdf``: another selection.
+        assert duplicates.selection_identity("s3", {"bucket": "scans", "prefix": "2025"}, None) != (
+            duplicates.selection_identity("s3", bucket, None)
         )
         assert duplicates.selection_identity("s3", {"bucket": "scans", "prefix": "2024/"}, None) != (
             duplicates.selection_identity("s3", bucket, None)
