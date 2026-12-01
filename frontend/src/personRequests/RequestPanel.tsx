@@ -68,7 +68,9 @@ export type RequestPanelProps = {
  * comment and one button per answer (the first answer is the primary one).
  * Answered, expired and cancelled requests show what happened and no
  * buttons; the person who started the run, when not asked, sees who is
- * asked and until when, and may cancel it. It follows the request's events,
+ * asked and until when. The starter may cancel an open request: a Cancel
+ * button when there is nothing to answer, a quiet link at the footer's start
+ * beside the answers when also asked. It follows the request's events,
  * so an answer from someone else lands while it is open.
  */
 export default function RequestPanel({
@@ -336,6 +338,7 @@ function RequestPanelContent({
   const answers = request.answers ?? [];
   // The first answer is the primary one, placed last, as Save is.
   const ordered = [...answers.slice(1).reverse(), ...answers.slice(0, 1)];
+  const showAnswers = canAnswer && answers.length > 0;
 
   return (
     <>
@@ -446,8 +449,23 @@ function RequestPanelContent({
           </div>
         )}
       </PanelBody>
-      {canAnswer && answers.length > 0 && (
+      {showAnswers && (
         <PanelFooter className="flex-wrap">
+          {canCancel && (
+            // The starter who is also asked: a quiet link at the footer's
+            // start, apart from the answers (free labels, as pills).
+            <Button
+              type="button"
+              variant="link"
+              size="inline"
+              className="mr-auto self-center"
+              loading={pending === 'cancel'}
+              disabled={pending !== null && pending !== 'cancel'}
+              onClick={() => setConfirmCancel('ACTIVE')}
+            >
+              {t('personRequests.cancel')}
+            </Button>
+          )}
           {ordered.map((option) => {
             const primary = option === answers[0];
             return (
@@ -468,7 +486,7 @@ function RequestPanelContent({
           })}
         </PanelFooter>
       )}
-      {!canAnswer && canCancel && (
+      {!showAnswers && canCancel && (
         <PanelFooter>
           <Button
             type="button"

@@ -571,6 +571,117 @@ describe('RequestPanel', () => {
     expect(activity.waitingForYou).toHaveBeenCalledTimes(1);
   });
 
+  it('lets the starter who is asked answer or cancel, Cancel a quiet link apart from the answers', async () => {
+    const asStarter = {
+      ...OPEN,
+      starter: { user_id: 'dana', label: 'dana@meridian.test' },
+      you: {
+        asked: true,
+        is_starter: true,
+        can_answer: true,
+        can_cancel: true,
+      },
+    };
+    service.get.mockResolvedValue(asStarter);
+    service.cancel.mockResolvedValue({
+      ...asStarter,
+      status: 'cancelled',
+      closed_at: new Date().toISOString(),
+      you: { ...asStarter.you, can_answer: false, can_cancel: false },
+    });
+    const onSettled = vi.fn();
+    await render({ onSettled });
+    // Cancel first, at the footer's start; the answers keep their order.
+    expect(buttons().map((b) => b.textContent)).toEqual([
+      'Cancel request',
+      'Reject',
+      'Approve',
+    ]);
+    const cancel = button('Cancel request');
+    expect(cancel.dataset.variant).toBe('link');
+    expect(button('Approve').dataset.variant).toBe('default');
+    await act(async () => cancel.click());
+    const dialog = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+    ).find((d) => d.textContent?.includes('Keep waiting'))!;
+    expect(dialog.textContent).toContain('Cancel "Approve refund over €500"?');
+    expect(service.cancel).not.toHaveBeenCalled();
+    await act(async () =>
+      Array.from(dialog.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Cancel request')!
+        .click(),
+    );
+    expect(service.cancel).toHaveBeenCalledWith('r1', TOKEN);
+    expect(service.answer).not.toHaveBeenCalled();
+    expect(text()).toContain('This request was cancelled at');
+    expect(buttons()).toHaveLength(0);
+    expect(onSettled).toHaveBeenCalled();
+  });
+
+  it('holds Cancel while an answer is on its way', async () => {
+    const asStarter = {
+      ...OPEN,
+      you: {
+        asked: true,
+        is_starter: true,
+        can_answer: true,
+        can_cancel: true,
+      },
+    };
+    service.get.mockResolvedValue(asStarter);
+    let settleAnswer: (value: PersonRequest) => void = () => {};
+    service.answer.mockReturnValue(
+      new Promise<PersonRequest>((resolve) => (settleAnswer = resolve)),
+    );
+    await render();
+    await act(async () => button('Approve').click());
+    expect(button('Cancel request').disabled).toBe(true);
+    await act(async () => settleAnswer(ANSWERED_BY_LENA));
+  });
+
+  it('holds the answers while a cancel is on its way', async () => {
+    const asStarter = {
+      ...OPEN,
+      you: {
+        asked: true,
+        is_starter: true,
+        can_answer: true,
+        can_cancel: true,
+      },
+    };
+    service.get.mockResolvedValue(asStarter);
+    let settleCancel: (value: PersonRequest) => void = () => {};
+    service.cancel.mockReturnValue(
+      new Promise<PersonRequest>((resolve) => (settleCancel = resolve)),
+    );
+    await render();
+    await act(async () => button('Cancel request').click());
+    const dialog = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+    ).find((d) => d.textContent?.includes('Keep waiting'))!;
+    await act(async () =>
+      Array.from(dialog.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Cancel request')!
+        .click(),
+    );
+    expect(button('Approve').disabled).toBe(true);
+    expect(button('Reject').disabled).toBe(true);
+    await act(async () =>
+      settleCancel({
+        ...asStarter,
+        status: 'cancelled',
+        closed_at: new Date().toISOString(),
+      }),
+    );
+  });
+
+  it('offers no Cancel to someone asked who did not start the run', async () => {
+    service.get.mockResolvedValue(OPEN);
+    await render();
+    expect(button('Approve')).toBeDefined();
+    expect(button('Cancel request')).toBeUndefined();
+  });
+
   it('moves focus to the outcome once answered, and announces it', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockResolvedValue({

@@ -156,9 +156,11 @@ export function requestStepDetail(
  * The request a workflow run stopped at, in the chat (H5). The person
  * chatting, when asked, gets a card with one button per answer and Details
  * for the author's fields and a comment; otherwise a quiet card names who is
- * asked and until when, with Cancel request for the person who started the
- * run. Settled, it folds into a record line ("dana@… answered “Approve” at
- * 14:32", the comment, and why the run stopped there if it did). An outside
+ * asked and until when. The person who started the run gets Cancel request
+ * either way: a link in the actions row of the quiet card, or in the meta
+ * line under the answers when also asked. Settled, it folds into a record
+ * line ("dana@… answered “Approve” at 14:32", the comment, and why the run
+ * stopped there if it did). An outside
  * caller (a share, a public link, a preview) only learns that the run waits.
  *
  * Args:
@@ -289,6 +291,14 @@ function ChatRequestCard({
   const staleAlert = chat.refreshFailed && (
     <RefreshFailedAlert onRetry={chat.reload} />
   );
+  const cancelConfirm = (
+    <CancelRequestConfirm
+      title={view.title}
+      modalState={confirmCancel}
+      setModalState={setConfirmCancel}
+      onConfirm={cancel}
+    />
+  );
 
   if (asked) {
     const answers = view.answers ?? [];
@@ -308,91 +318,114 @@ function ChatRequestCard({
           deadline &&
             t('personRequests.answerByLong', { ...NO_ESCAPE, time: deadline }),
         ];
+    const metaLine = meta.filter(Boolean).join(' · ');
     return (
-      <ToolCallCard
-        data-testid="person-request-card"
-        leading={<RequestTile />}
-        title={view.title}
-        state={
-          <Badge variant="warning">
-            {t('conversation.personRequest.needsYourAnswer')}
-          </Badge>
-        }
-        actions={
-          canAnswer &&
-          answers.length > 0 && (
-            <>
-              {answers.map((option, index) => (
-                <Button
-                  key={option.sourceHandle}
-                  type="button"
-                  // The first answer is the primary one (answers are free labels).
-                  variant={index === 0 ? 'default' : 'outline'}
-                  size="xs"
+      <>
+        <ToolCallCard
+          data-testid="person-request-card"
+          leading={<RequestTile />}
+          title={view.title}
+          state={
+            <Badge variant="warning">
+              {t('conversation.personRequest.needsYourAnswer')}
+            </Badge>
+          }
+          actions={
+            canAnswer &&
+            answers.length > 0 && (
+              <>
+                {answers.map((option, index) => (
+                  <Button
+                    key={option.sourceHandle}
+                    type="button"
+                    // The first answer is the primary one (answers are free labels).
+                    variant={index === 0 ? 'default' : 'outline'}
+                    size="xs"
+                    shape="pill"
+                    className="max-w-full min-w-0"
+                    loading={chat.pending === option.sourceHandle}
+                    disabled={
+                      chat.pending !== null &&
+                      chat.pending !== option.sourceHandle
+                    }
+                    onClick={() => void send(option.sourceHandle)}
+                  >
+                    <span className="truncate">{option.label}</span>
+                  </Button>
+                ))}
+                <IconButton
+                  label={t('conversation.toolApproval.details')}
+                  variant="ghost-muted"
+                  size="icon-xs"
                   shape="pill"
-                  className="max-w-full min-w-0"
-                  loading={chat.pending === option.sourceHandle}
-                  disabled={
-                    chat.pending !== null &&
-                    chat.pending !== option.sourceHandle
-                  }
-                  onClick={() => void send(option.sourceHandle)}
+                  aria-expanded={detailsOpen}
+                  onClick={() => setDetailsOpen(!detailsOpen)}
                 >
-                  <span className="truncate">{option.label}</span>
-                </Button>
-              ))}
-              <IconButton
-                label={t('conversation.toolApproval.details')}
-                variant="ghost-muted"
-                size="icon-xs"
-                shape="pill"
-                aria-expanded={detailsOpen}
-                onClick={() => setDetailsOpen(!detailsOpen)}
-              >
-                <ChevronDown
-                  aria-hidden
-                  className={cn(
-                    'transition-transform duration-200',
-                    detailsOpen && 'rotate-180',
-                  )}
+                  <ChevronDown
+                    aria-hidden
+                    className={cn(
+                      'transition-transform duration-200',
+                      detailsOpen && 'rotate-180',
+                    )}
+                  />
+                </IconButton>
+              </>
+            )
+          }
+        >
+          <div className="flex flex-col gap-3">
+            {staleAlert}
+            {view.message && (
+              <p className="whitespace-pre-wrap">{view.message}</p>
+            )}
+            {canAnswer && detailsOpen && (
+              <div className="pt-2">
+                <RequestFields
+                  form={form}
+                  fields={fields}
+                  labelSurface="muted"
+                  commentError={
+                    refusal?.code === 'comment_too_long'
+                      ? t('personRequests.errors.comment_too_long')
+                      : undefined
+                  }
                 />
-              </IconButton>
-            </>
-          )
-        }
-      >
-        <div className="flex flex-col gap-3">
-          {staleAlert}
-          {view.message && (
-            <p className="whitespace-pre-wrap">{view.message}</p>
-          )}
-          {canAnswer && detailsOpen && (
-            <div className="pt-2">
-              <RequestFields
-                form={form}
-                fields={fields}
-                labelSurface="muted"
-                commentError={
-                  refusal?.code === 'comment_too_long'
-                    ? t('personRequests.errors.comment_too_long')
-                    : undefined
-                }
-              />
-            </div>
-          )}
-          {refusalAlert}
-          {!canAnswer && !refusal && (
-            <p className="text-muted-foreground">
-              {t('personRequests.cannotAnswer')}
-            </p>
-          )}
-          {meta.some(Boolean) && (
-            <p className="text-muted-foreground text-xs">
-              {meta.filter(Boolean).join(' · ')}
-            </p>
-          )}
-        </div>
-      </ToolCallCard>
+              </div>
+            )}
+            {refusalAlert}
+            {!canAnswer && !refusal && (
+              <p className="text-muted-foreground">
+                {t('personRequests.cannotAnswer')}
+              </p>
+            )}
+            {(metaLine || canCancel) && (
+              <p className="text-muted-foreground text-xs">
+                {metaLine}
+                {canCancel && (
+                  <>
+                    {metaLine && ' · '}
+                    {/* The starter who is also asked: a link in the meta
+                      line, apart from the answers (free labels, as pills). */}
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="text"
+                      loading={chat.pending === 'cancel'}
+                      disabled={
+                        chat.pending !== null && chat.pending !== 'cancel'
+                      }
+                      onClick={() => setConfirmCancel('ACTIVE')}
+                    >
+                      {t('personRequests.cancel')}
+                    </Button>
+                  </>
+                )}
+              </p>
+            )}
+          </div>
+        </ToolCallCard>
+        {cancelConfirm}
+      </>
     );
   }
 
@@ -432,12 +465,7 @@ function ChatRequestCard({
           {refusalAlert}
         </div>
       </ToolCallCard>
-      <CancelRequestConfirm
-        title={view.title}
-        modalState={confirmCancel}
-        setModalState={setConfirmCancel}
-        onConfirm={cancel}
-      />
+      {cancelConfirm}
     </>
   );
 }

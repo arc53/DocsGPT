@@ -379,6 +379,72 @@ describe('the request card: the person chatting is asked', () => {
     expect(button('Reject').disabled).toBe(false);
   });
 
+  it('offers the starter who is asked Cancel request in the meta line, apart from the answers', async () => {
+    service.get.mockResolvedValue(OPEN);
+    service.cancel.mockResolvedValue({
+      ...OPEN,
+      status: 'cancelled',
+      closed_at: NOW,
+      you: { ...OPEN.you, can_answer: false, can_cancel: false },
+    });
+    await render();
+    expect(button('Approve')).toBeDefined();
+    const cancel = button('Cancel request', card()!);
+    expect(cancel.dataset.variant).toBe('link');
+    // A link in the muted meta line, not a pill among the answers.
+    expect(cancel.closest('p')?.textContent).toContain('answer by');
+    expect(button('Approve').parentElement).not.toBe(cancel.parentElement);
+    await act(async () => cancel.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Cancel "Approve refund over €500"?');
+    expect(service.cancel).not.toHaveBeenCalled();
+    await act(async () => button('Cancel request', dialog).click());
+    expect(service.cancel).toHaveBeenCalledWith('r1', tokenFor('dana'));
+    expect(service.answer).not.toHaveBeenCalled();
+    expect(card()).toBeNull();
+    expect(record()!.textContent).toContain('Cancelled at');
+  });
+
+  it('holds Cancel while an answer is on its way', async () => {
+    service.get.mockResolvedValue(OPEN);
+    let settleAnswer: (value: PersonRequest) => void = () => {};
+    service.answer.mockReturnValue(
+      new Promise<PersonRequest>((resolve) => (settleAnswer = resolve)),
+    );
+    await render();
+    await act(async () => button('Approve').click());
+    expect(button('Cancel request', card()!).disabled).toBe(true);
+    await act(async () => settleAnswer(ANSWERED_BY_LENA));
+  });
+
+  it('holds the answers while a cancel is on its way', async () => {
+    service.get.mockResolvedValue(OPEN);
+    let settleCancel: (value: PersonRequest) => void = () => {};
+    service.cancel.mockReturnValue(
+      new Promise<PersonRequest>((resolve) => (settleCancel = resolve)),
+    );
+    await render();
+    await act(async () => button('Cancel request', card()!).click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => button('Cancel request', dialog).click());
+    expect(button('Approve').disabled).toBe(true);
+    expect(button('Reject').disabled).toBe(true);
+    await act(async () =>
+      settleCancel({ ...OPEN, status: 'cancelled', closed_at: NOW }),
+    );
+  });
+
+  it('offers no Cancel request to someone asked who did not start the run', async () => {
+    service.get.mockResolvedValue({
+      ...OPEN,
+      starter: { user_id: 'julia', label: 'julia@meridian.test' },
+      you: { ...OPEN.you, is_starter: false, can_cancel: false },
+    });
+    await render();
+    expect(button('Approve')).toBeDefined();
+    expect(button('Cancel request')).toBeUndefined();
+  });
+
   it('follows an answer given elsewhere while the chat is open', async () => {
     service.get
       .mockResolvedValueOnce(OPEN)
