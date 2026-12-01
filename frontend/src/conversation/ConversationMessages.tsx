@@ -140,9 +140,14 @@ function PromptJumpBridge({
   register?: (jump: PromptJump | null) => void;
 }) {
   const { scrollToMessage } = useMessageScroller();
+  // The prompt the last jump landed on. A resize re-measures it, so a panel
+  // narrowing or a window change does not leave the target above the fold.
+  const jumpedRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!register) return;
     register((index) => {
+      jumpedRef.current = index;
       const reduced =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -153,6 +158,34 @@ function PromptJumpBridge({
     });
     return () => register(null);
   }, [register, scrollToMessage]);
+
+  useEffect(() => {
+    const viewport = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
+    if (!viewport || typeof ResizeObserver === 'undefined') return;
+    const keepInView = () => {
+      const index = jumpedRef.current;
+      if (index === null) return;
+      // The message may have left with its chat; nothing left to hold.
+      if (!scrollToMessage(`q-${index}`, { align: 'start', behavior: 'auto' }))
+        jumpedRef.current = null;
+    };
+    const observer = new ResizeObserver(keepInView);
+    observer.observe(viewport);
+    // A scroll gesture means the reader has taken over.
+    const release = () => {
+      jumpedRef.current = null;
+    };
+    viewport.addEventListener('wheel', release, { passive: true });
+    viewport.addEventListener('touchmove', release, { passive: true });
+    viewport.addEventListener('keydown', release);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('wheel', release);
+      viewport.removeEventListener('touchmove', release);
+      viewport.removeEventListener('keydown', release);
+    };
+  }, [scrollToMessage]);
+
   return null;
 }
 

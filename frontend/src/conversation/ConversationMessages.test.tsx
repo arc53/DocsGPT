@@ -382,6 +382,76 @@ describe('ConversationMessages', () => {
     expect(scroller.scrolls[0][1]).toMatchObject({ align: 'start' });
   });
 
+  it('keeps a jumped-to prompt in view when the viewport resizes', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+            status="idle"
+            registerPromptJump={register}
+          />,
+        );
+      });
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      const resized = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+
+      resized();
+      // The narrower layout moved the prompt, so it is measured again.
+      expect(scroller.scrolls).toHaveLength(2);
+      expect(scroller.scrolls[1][0]).toBe('q-0');
+      expect(scroller.scrolls[1][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      // A scroll gesture hands the view back to the reader.
+      act(() => {
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
+        );
+      });
+      resized();
+      expect(scroller.scrolls).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('collapses the pin spacer once it has scrolled below the fold', () => {
     render([{ prompt: 'hi', response: 'hello' }]);
 
