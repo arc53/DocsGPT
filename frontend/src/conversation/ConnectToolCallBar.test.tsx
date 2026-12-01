@@ -365,7 +365,8 @@ describe('ConnectToolCallBar', () => {
     tellService.getAdminsTold
       .mockReset()
       .mockReturnValue(new Promise(() => undefined));
-    await render(teamCall('2026-11-29T09:12:00+00:00'));
+    // An hour ago: a saved tell holds for a day.
+    await render(teamCall(new Date(Date.now() - 3_600_000).toISOString()));
     expect(container.textContent).toContain(
       'conversation.toolApproval.adminsTold',
     );

@@ -9,6 +9,17 @@ import { Button } from '../components/ui/button';
 import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import { selectToken } from '../preferences/preferenceSlice';
 
+// One tell a day per account (the server's ADMINS_TOLD_INTERVAL_HOURS).
+const TELL_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/** When a tell made at `toldAt` stops holding, or null when there is none. */
+function deadlineOf(toldAt?: string | null): string | null {
+  const at = toldAt ? Date.parse(toldAt) : NaN;
+  return Number.isNaN(at)
+    ? null
+    : new Date(at + TELL_INTERVAL_MS).toISOString();
+}
+
 /**
  * The Connect card's "Tell the Admins" on a team's broken account, which
  * only the team's owner and Admins can reconnect: it sends them the
@@ -21,7 +32,7 @@ import { selectToken } from '../preferences/preferenceSlice';
  * Args:
  *   connectionId: The team's connection (`team_connection_id`).
  *   toldAt: When they were told, as the card was saved; shown until the
- *     server answers.
+ *     server answers, and for at most a day when it can't.
  */
 export default function TellAdmins({
   connectionId,
@@ -33,9 +44,12 @@ export default function TellAdmins({
   const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [toldAt, setToldAt] = useState<string | null>(savedToldAt ?? null);
-  // When the tell stops holding, as the server says; unknown for the saved
-  // time until the mount's read answers.
-  const [toldUntil, setToldUntil] = useState<string | null>(null);
+  // When the tell stops holding, as the server says. Until the mount's read
+  // answers, the saved time plus the server's interval stands in, so a read
+  // that fails still gives the link back once a day has passed.
+  const [toldUntil, setToldUntil] = useState<string | null>(() =>
+    deadlineOf(savedToldAt),
+  );
   const now = useDeadlineClock([toldUntil]);
   const lapsed = toldUntil !== null && Date.parse(toldUntil) <= now;
   const [busy, setBusy] = useState(false);

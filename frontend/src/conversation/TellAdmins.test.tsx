@@ -81,6 +81,38 @@ describe('TellAdmins', () => {
     }
   });
 
+  it.each([
+    [
+      'fails',
+      () => service.getAdminsTold.mockRejectedValue(new Error('offline')),
+    ],
+    [
+      'is refused',
+      () => service.getAdminsTold.mockResolvedValue({ success: false }),
+    ],
+  ])(
+    'gives the link back for a saved tell from days ago when the read %s',
+    async (_, failRead) => {
+      failRead();
+      await act(async () =>
+        root.render(
+          <Provider
+            store={configureStore({
+              reducer: { preference: () => ({ token: 'tok' }) },
+            })}
+          >
+            <TellAdmins
+              connectionId="k1"
+              toldAt={new Date(Date.now() - 3 * 86_400_000).toISOString()}
+            />
+          </Provider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(link().textContent).toBe('conversation.toolApproval.tellAdmins');
+    },
+  );
+
   it('announces that the Admins were told', async () => {
     service.tellAdmins.mockResolvedValue({
       success: true,
