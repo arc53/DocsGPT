@@ -324,9 +324,26 @@ function ChatRequestCard({
           leading={<RequestTile />}
           title={view.title}
           state={
-            <Badge variant="warning">
-              {t('conversation.personRequest.needsYourAnswer')}
-            </Badge>
+            // On a phone the Badge would squeeze the title: an amber dot
+            // there, its words kept for screen readers (DESIGN.md › Button,
+            // a label that doesn't fit beside a name on a phone).
+            <>
+              <Badge variant="warning" className="hidden sm:inline-flex">
+                {t('conversation.personRequest.needsYourAnswer')}
+              </Badge>
+              <span
+                data-testid="person-request-state-dot"
+                className="flex shrink-0 items-center sm:hidden"
+              >
+                <span
+                  aria-hidden
+                  className="bg-warning size-2 shrink-0 rounded-full"
+                />
+                <span className="sr-only">
+                  {t('conversation.personRequest.needsYourAnswer')}
+                </span>
+              </span>
+            </>
           }
           actions={
             canAnswer &&

@@ -230,6 +230,25 @@ describe('the request card: the person chatting is asked', () => {
     );
   });
 
+  it('shows the state as a Badge from sm up and as a dot with its words for screen readers on a phone', async () => {
+    service.get.mockResolvedValue(OPEN);
+    await render();
+    const badge = card()!.querySelector('[data-slot="badge"]')!;
+    expect(badge.textContent).toBe('Needs your answer');
+    expect(badge.className).toMatch(/(^| )hidden( |$)/);
+    expect(badge.className).toContain('sm:inline-flex');
+    const dot = card()!.querySelector(
+      '[data-testid="person-request-state-dot"]',
+    )!;
+    expect(dot.className).toContain('sm:hidden');
+    expect(dot.querySelector('[aria-hidden]')!.className).toContain(
+      'bg-warning',
+    );
+    expect(dot.querySelector('.sr-only')!.textContent).toBe(
+      'Needs your answer',
+    );
+  });
+
   it('the record takes focus and says what happened once answered here', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockResolvedValue({

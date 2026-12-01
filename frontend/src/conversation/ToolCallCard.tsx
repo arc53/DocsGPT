@@ -18,7 +18,10 @@ import { cn } from '@/lib/utils';
  *   `subtle`: a quiet one on the page background.
  * @param title - The call's name, one line.
  * @param meta - A muted one-line extra after the title (an arguments preview).
- * @param state - The call's state, a Badge.
+ * @param state - The call's state, a Badge. A caller whose Badge would
+ *   squeeze the title on a phone passes it `hidden sm:inline-flex` with a
+ *   `sm:hidden` dot that keeps its words for screen readers (the Ask a
+ *   Person card does).
  * @param children - The body: a sentence, the arguments well.
  * @param actions - The row of `xs` pill buttons; none drops the row.
  */
@@ -66,8 +69,10 @@ export default function ToolCallCard({
         >
           {title}
         </span>
-        <span className="min-w-0 flex-1">{meta}</span>
-        {state && <span className="flex shrink-0">{state}</span>}
+        {/* No meta, no empty span: it would cost the title a gap. The state
+            keeps to the end with `ml-auto`. */}
+        {meta ? <span className="min-w-0 flex-1">{meta}</span> : null}
+        {state && <span className="ml-auto flex shrink-0">{state}</span>}
       </div>
       {children && (
         <div className="min-w-0 text-sm wrap-break-word">{children}</div>
