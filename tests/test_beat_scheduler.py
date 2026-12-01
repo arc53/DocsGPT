@@ -387,3 +387,37 @@ def test_a_new_interpreter_logs_beat_lines_once_it_starts_as_an_embedded_beat(em
         assert "INFO in <string>: beat: Acquired lock" in done.stdout
     else:
         assert "Acquired lock" not in done.stdout + done.stderr
+
+
+@pytest.mark.unit
+def test_celery_makes_the_scheduler_before_it_announces_an_embedded_beat(monkeypatch):
+    """The logging setup lives in the scheduler's module, which a spawned beat imports by making the scheduler.
+
+    It is connected in time only because ``Service.start`` touches the scheduler before it sends
+    ``beat_embedded_init``. Should Celery turn the two around, the spawned beat would go silent again; this
+    fails instead.
+    """
+    from celery import beat
+
+    events = []
+
+    class RecordingService(beat.Service):
+        @property
+        def scheduler(self):
+            events.append("scheduler")
+            return MagicMock(max_interval=1)
+
+    def announced(**kwargs):
+        events.append("signal")
+
+    monkeypatch.setattr(beat.platforms, "set_process_title", lambda *args, **kwargs: None)
+    service = RecordingService(Celery("beat-order", set_as_current=False), remote_control=False)
+    service._is_shutdown.set()  # start() returns before its first tick
+    beat_embedded_init.connect(announced, weak=False)
+    try:
+        service.start(embedded_process=True)
+    finally:
+        beat_embedded_init.disconnect(announced)
+
+    assert "signal" in events
+    assert events.index("scheduler") < events.index("signal")
