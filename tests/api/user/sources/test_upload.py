@@ -1603,13 +1603,39 @@ def _task_status(app, task_id, *, owner=None, user=None, celery_mock=None, owner
 
 
 def _celery_with(status, info=None, workers=True):
-    fake_task = MagicMock()
-    fake_task.status = status
-    fake_task.info = info
     fake_celery = MagicMock()
-    fake_celery.AsyncResult.return_value = fake_task
+    fake_celery.backend.get_task_meta.return_value = {"status": status, "result": info}
     fake_celery.control.inspect.return_value.ping.return_value = {"w": "pong"} if workers else None
     return fake_celery
+
+
+def _celery_moving_on(*metas, workers=True):
+    """A Celery stand-in whose task moves on between reads of the result backend.
+
+    Each fetch of the task's meta answers with the next of ``metas`` (the last one repeats), the way a
+    task that advances or finishes mid-request does. ``AsyncResult`` is the real class over that
+    backend, so its own per-fetch reads of ``status`` and ``info`` behave as they do in production.
+
+    Args:
+        *metas: The backend's answers, in the order the fetches see them.
+        workers: Whether a worker answers the ping.
+
+    Returns:
+        The stand-in, and the backend so a test can count its fetches.
+    """
+    from celery.result import AsyncResult
+
+    remaining = list(metas)
+    backend = MagicMock()
+    backend.get_task_meta.side_effect = lambda *args, **kwargs: dict(
+        remaining.pop(0) if len(remaining) > 1 else remaining[0]
+    )
+    backend.meta_from_decoded.side_effect = lambda meta: meta
+    fake_celery = MagicMock()
+    fake_celery.backend = backend
+    fake_celery.AsyncResult.side_effect = lambda task_id: AsyncResult(task_id, backend=backend)
+    fake_celery.control.inspect.return_value.ping.return_value = {"w": "pong"} if workers else None
+    return fake_celery, backend
 
 
 class TestManageSourceFilesManifestSync:
@@ -2450,13 +2476,13 @@ class TestTaskStatus:
         response = _task_status(app, "t-123", owner="alice", user="mallory", celery_mock=fake_celery)
         assert response.status_code == 404
         assert "secret" not in response.get_data(as_text=True)
-        fake_celery.AsyncResult.assert_not_called()
+        fake_celery.backend.get_task_meta.assert_not_called()
 
     def test_anonymous_caller_gets_404_for_user_task(self, app):
         fake_celery = _celery_with("SUCCESS", {"answer": "secret"})
         response = _task_status(app, "t-123", owner="alice", user=None, celery_mock=fake_celery)
         assert response.status_code == 404
-        fake_celery.AsyncResult.assert_not_called()
+        fake_celery.backend.get_task_meta.assert_not_called()
 
     def test_unknown_task_gets_404_without_pinging_workers(self, app):
         fake_celery = _celery_with("PENDING", workers=False)
@@ -2480,7 +2506,7 @@ class TestTaskStatus:
         fake_celery = _celery_with("SUCCESS")
         response = _task_status(app, "t-123", user="alice", celery_mock=fake_celery, owners_down=True)
         assert response.status_code == 503
-        fake_celery.AsyncResult.assert_not_called()
+        fake_celery.backend.get_task_meta.assert_not_called()
 
     def test_pending_without_workers_returns_503(self, app):
         fake_celery = _celery_with("PENDING", workers=False)
@@ -2489,7 +2515,7 @@ class TestTaskStatus:
 
     def test_exception_returns_400(self, app):
         fake_celery = MagicMock()
-        fake_celery.AsyncResult.side_effect = RuntimeError("boom")
+        fake_celery.backend.get_task_meta.side_effect = RuntimeError("boom")
         response = _task_status(app, "t-err", owner="alice", user="alice", celery_mock=fake_celery)
         assert response.status_code == 400
 
@@ -2502,3 +2528,97 @@ class TestTaskStatus:
         response = _task_status(app, "t-weird", owner="alice", user="alice", celery_mock=fake_celery)
         assert response.status_code == 200
         assert response.json["result"] == "weird-str"
+
+
+class TestTaskStatusOneRead:
+    """The status and the result come from one fetch, so they always describe the same moment."""
+
+    PENDING = {"status": "PENDING", "result": None}
+    STARTED = {"status": "STARTED", "result": {"pid": 7, "hostname": "worker@host"}}
+    PROGRESS = {"status": "PROGRESS", "result": {"current": 50}}
+    SUCCESS = {"status": "SUCCESS", "result": {"attachment_id": "a-1", "token_count": 12}}
+    FAILURE = {"status": "FAILURE", "result": "ValueError: boom"}
+
+    @pytest.mark.parametrize(
+        "before, after",
+        [
+            (PENDING, SUCCESS),
+            (STARTED, SUCCESS),
+            (PROGRESS, SUCCESS),
+            (PENDING, FAILURE),
+            (PROGRESS, FAILURE),
+            (PENDING, PROGRESS),
+        ],
+        ids=lambda meta: meta["status"],
+    )
+    def test_task_moving_on_between_reads_never_mixes_two_states(self, app, before, after):
+        fake_celery, _ = _celery_moving_on(before, after)
+
+        response = _task_status(app, "t-race", owner="alice", user="alice", celery_mock=fake_celery)
+
+        assert response.status_code == 200
+        assert response.json in ({"status": before["status"], "result": before["result"]},
+                                 {"status": after["status"], "result": after["result"]})
+
+    def test_task_finishing_during_the_worker_ping_stays_pending(self, app):
+        """The ping takes about a second; a task that finishes meanwhile is reported on the next poll."""
+        fake_celery, _ = _celery_moving_on(self.PENDING, self.PENDING, self.SUCCESS)
+
+        response = _task_status(app, "t-race", owner="alice", user="alice", celery_mock=fake_celery)
+
+        assert response.status_code == 200
+        assert response.json == {"status": "PENDING", "result": None}
+
+    def test_reads_the_backend_once(self, app):
+        fake_celery, backend = _celery_moving_on(self.PENDING, self.SUCCESS)
+
+        _task_status(app, "t-race", owner="alice", user="alice", celery_mock=fake_celery)
+
+        assert backend.get_task_meta.call_count == 1
+
+    def test_finished_task_keeps_its_result(self, app):
+        fake_celery, _ = _celery_moving_on(self.SUCCESS)
+
+        response = _task_status(app, "t-done", owner="", user=None, celery_mock=fake_celery)
+
+        assert response.json == {"status": "SUCCESS", "result": self.SUCCESS["result"]}
+
+    def test_failed_task_reports_its_exception_as_text(self, app):
+        fake_celery, _ = _celery_moving_on({"status": "FAILURE", "result": ValueError("boom")})
+
+        response = _task_status(app, "t-failed", owner="alice", user="alice", celery_mock=fake_celery)
+
+        assert response.json == {"status": "FAILURE", "result": "boom"}
+
+    def test_reads_every_state_from_a_real_result_backend(self, app):
+        """A real backend answers the fetch the same way: unknown, running, done and failed tasks."""
+        import uuid
+
+        from celery import Celery
+
+        backend = Celery("task-status-test", broker="memory://", backend="cache+memory://").backend
+        ids = {name: f"{name}-{uuid.uuid4()}" for name in ("unknown", "progress", "done", "failed")}
+        backend.store_result(ids["progress"], {"current": 50}, "PROGRESS")
+        backend.mark_as_done(ids["done"], {"attachment_id": "a-1"})
+        backend.mark_as_failure(ids["failed"], ValueError("boom"))
+        fake_celery = MagicMock()
+        fake_celery.backend = backend
+
+        answers = {
+            name: _task_status(app, task_id, owner="alice", user="alice", celery_mock=fake_celery).json
+            for name, task_id in ids.items()
+        }
+
+        assert answers == {
+            "unknown": {"status": "PENDING", "result": None},
+            "progress": {"status": "PROGRESS", "result": {"current": 50}},
+            "done": {"status": "SUCCESS", "result": {"attachment_id": "a-1"}},
+            "failed": {"status": "FAILURE", "result": "boom"},
+        }
+
+    def test_pending_without_workers_returns_503(self, app):
+        fake_celery, _ = _celery_moving_on(self.PENDING, workers=False)
+
+        response = _task_status(app, "t-idle", owner="alice", user="alice", celery_mock=fake_celery)
+
+        assert response.status_code == 503

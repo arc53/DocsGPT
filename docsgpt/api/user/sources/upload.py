@@ -2452,10 +2452,13 @@ class TaskStatus(Resource):
         try:
             from docsgpt.celery_init import celery
 
-            task = celery.AsyncResult(task_id)
-            task_meta = task.info
+            # One fetch for both: ``AsyncResult.status`` and ``.info`` each read the backend again until
+            # the task is final, so a task finishing between them answered SUCCESS with no result.
+            snapshot = celery.backend.get_task_meta(task_id)
+            task_status = snapshot["status"]
+            task_meta = snapshot.get("result")
 
-            if task.status == "PENDING":
+            if task_status == "PENDING":
                 inspect = celery.control.inspect()
                 active_workers = inspect.ping()
                 if not active_workers:
@@ -2473,4 +2476,4 @@ class TaskStatus(Resource):
         except Exception as err:
             current_app.logger.error(f"Error getting task status: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
-        return make_response(jsonify({"status": task.status, "result": task_meta}), 200)
+        return make_response(jsonify({"status": task_status, "result": task_meta}), 200)
