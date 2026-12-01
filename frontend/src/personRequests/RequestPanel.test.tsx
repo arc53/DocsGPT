@@ -228,6 +228,31 @@ describe('RequestPanel', () => {
     expect(onSettled).toHaveBeenCalled();
   });
 
+  it('records every answer in the quiet info tone, whoever gave it and whichever answer it is', async () => {
+    const cases: PersonRequest[] = [
+      // Yours, the first answer.
+      {
+        ...ANSWERED_BY_LENA,
+        answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+      },
+      // Yours, another answer.
+      {
+        ...ANSWERED_BY_LENA,
+        answer: { id: 'reject', label: 'Reject', is_first: false },
+        answered_by: { user_id: 'dana', label: 'dana@meridian.test' },
+      },
+      // Someone else's.
+      ANSWERED_BY_LENA,
+    ];
+    for (const request of cases) {
+      service.get.mockResolvedValue(request);
+      await render({ requestId: `r-${cases.indexOf(request)}` });
+      const outcome = panel().querySelector('[role="status"]')!;
+      expect(outcome.getAttribute('data-variant')).toBe('info');
+      expect(panel().querySelector('[data-variant="success"]')).toBeNull();
+    }
+  });
+
   it('clears its "Waiting for you" row once answered or found closed, and refetches the list', async () => {
     const row = {
       kind: 'request' as const,
@@ -692,9 +717,9 @@ describe('RequestPanel', () => {
     const approve = button('Approve');
     approve.focus();
     await act(async () => approve.click());
-    const success = panel().querySelector('[data-variant="success"]')!;
-    expect(success.getAttribute('role')).toBe('status');
-    expect(document.activeElement).toBe(success.parentElement);
+    const outcome = panel().querySelector('[data-slot="alert"]')!;
+    expect(outcome.getAttribute('role')).toBe('status');
+    expect(document.activeElement).toBe(outcome.parentElement);
   });
 
   it('gives focus to the request’s row on close when its opener has gone', async () => {

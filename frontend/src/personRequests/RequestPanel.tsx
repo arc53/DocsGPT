@@ -118,8 +118,8 @@ function RequestPanelContent({
     usePersonRequest(requestId);
   const form = useAnswerForm(request?.fields ?? []);
   const [refusal, setRefusal] = useState<RequestRefusal | null>(null);
-  // Answered in this panel: the success state, even with no token to read
-  // the reader's id from.
+  // Answered in this panel: said as yours, even with no token to read the
+  // reader's id from.
   const [answeredHere, setAnsweredHere] = useState(false);
   // Answered or cancelled here: the button that had focus has gone, so the
   // outcome takes it once the confirmation (if any) has closed.
@@ -240,30 +240,25 @@ function RequestPanelContent({
       const quote = request.comment
         ? t('personRequests.quoted', { ...NO_ESCAPE, text: request.comment })
         : null;
-      if (byYou) {
-        return (
-          <Alert variant="success" role="status">
-            <AlertTitle>{t('personRequests.answeredByYou', values)}</AlertTitle>
-            {quote && (
-              <AlertDescription>
-                <p className="wrap-break-word">{quote}</p>
-              </AlertDescription>
-            )}
-          </Alert>
-        );
-      }
+      // A settled request is a record, not a confirmation: the quiet info
+      // tone for every answer, whoever gave it, as for an expiry or a cancel.
+      const nothingLeft = !byYou && request.you.asked;
       return (
         <Alert variant="info" role="status">
           <AlertTitle className="wrap-break-word">
-            {t('personRequests.answeredBy', {
-              ...values,
-              name: request.answered_by?.label ?? '',
-            })}
+            {byYou
+              ? t('personRequests.answeredByYou', values)
+              : t('personRequests.answeredBy', {
+                  ...values,
+                  name: request.answered_by?.label ?? '',
+                })}
           </AlertTitle>
-          <AlertDescription>
-            {quote && <p className="wrap-break-word">{quote}</p>}
-            {request.you.asked && <p>{t('personRequests.nothingLeft')}</p>}
-          </AlertDescription>
+          {(quote || nothingLeft) && (
+            <AlertDescription>
+              {quote && <p className="wrap-break-word">{quote}</p>}
+              {nothingLeft && <p>{t('personRequests.nothingLeft')}</p>}
+            </AlertDescription>
+          )}
         </Alert>
       );
     }
