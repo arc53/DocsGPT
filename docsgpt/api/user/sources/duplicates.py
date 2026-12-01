@@ -136,10 +136,10 @@ def selection_identity(source_type: Any, selection: Any, connection_id: Any = No
         if not isinstance(selection, dict) or not selection.get("bucket"):
             return None
         endpoint = _normalized_address(str(selection.get("endpoint_url") or ""))
-        # The prefix as S3 matches it: ``data`` also lists ``database/...``, which
-        # ``data/`` does not, so the trailing slash is part of what is read. A
-        # leading one is not (no key starts with it).
-        parts = ["s3", endpoint, str(selection["bucket"]), str(selection.get("prefix") or "").lstrip("/")]
+        # The prefix as written, which is how the loader hands it to S3: ``data``
+        # also lists ``database/...``, which ``data/`` does not, and ``/data/``
+        # lists only keys that begin with a slash.
+        parts = ["s3", endpoint, str(selection["bucket"]), str(selection.get("prefix") or "")]
     else:
         if isinstance(selection, dict):
             selection = {key: value for key, value in selection.items() if key not in _SYNC_KEYS}

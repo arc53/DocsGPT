@@ -105,13 +105,9 @@ class TestSelectionIdentity:
 
     def test_a_bucket_is_its_endpoint_name_and_prefix_never_its_keys(self):
         bucket = {"bucket": "scans", "prefix": "2025/", "aws_access_key_id": "AKIA1", "aws_secret_access_key": "s1"}
-        rotated = {"bucket": "scans", "prefix": "/2025/", "aws_access_key_id": "AKIA2", "aws_secret_access_key": "s2"}
+        rotated = {"bucket": "scans", "prefix": "2025/", "aws_access_key_id": "AKIA2", "aws_secret_access_key": "s2"}
         assert duplicates.selection_identity("s3", bucket, None) == duplicates.selection_identity(
             "s3", rotated, CONNECTION,
-        )
-        # Without its trailing slash the prefix also lists ``2025-summary.pdf``: another selection.
-        assert duplicates.selection_identity("s3", {"bucket": "scans", "prefix": "2025"}, None) != (
-            duplicates.selection_identity("s3", bucket, None)
         )
         assert duplicates.selection_identity("s3", {"bucket": "scans", "prefix": "2024/"}, None) != (
             duplicates.selection_identity("s3", bucket, None)
@@ -119,6 +115,13 @@ class TestSelectionIdentity:
         assert duplicates.selection_identity(
             "s3", {**bucket, "endpoint_url": "https://nyc3.digitaloceanspaces.com"}, None,
         ) != duplicates.selection_identity("s3", bucket, None)
+
+    @pytest.mark.parametrize("other", ["2025", "/2025/", "2025//", ""])
+    def test_a_prefix_is_compared_as_s3_matches_it(self, other):
+        """``2025`` also lists ``2025-summary.pdf``, and ``/2025/`` only keys that begin with a slash."""
+        assert duplicates.selection_identity("s3", {"bucket": "scans", "prefix": other}, None) != (
+            duplicates.selection_identity("s3", {"bucket": "scans", "prefix": "2025/"}, None)
+        )
 
     @pytest.mark.parametrize("source_type, selection", [
         ("google_drive", _drive()), ("github", ""), ("github", None), ("website", {"entries": []}),
