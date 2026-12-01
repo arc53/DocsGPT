@@ -264,9 +264,9 @@ class TestTwoParsesOfOneFile:
 
         parser.parse_file = parse
 
-        (doc,) = _reader(_folder(tmp_path, "two", {"scan.pdf": scan}), parser).load_data()
+        docs = _reader(_folder(tmp_path, "two", {"scan.pdf": scan}), parser).load_data()
 
-        assert calls == ["scan.pdf"] and held == [False]
+        assert len(docs) == 1 and calls == ["scan.pdf"] and held == [False]
 
     def test_a_wait_past_the_limit_parses_anyway(self, redis, cache_db, tmp_path, monkeypatch):
         scan = b"%PDF a scan another parse never finishes"

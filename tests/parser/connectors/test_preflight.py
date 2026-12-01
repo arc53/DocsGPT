@@ -172,6 +172,7 @@ class TestPreflightSelection:
             try:
                 preflight.preflight_selection("google_drive", "conn-1", SELECTION, "alice")
             except IngestTooLarge:
+                # The "refused" outcome: the listing ran and answered. Its slot is what is checked below.
                 pass
         held = [preflight._SLOTS.acquire(blocking=False) for _ in range(preflight.MAX_CONCURRENT)]
         for got in held:

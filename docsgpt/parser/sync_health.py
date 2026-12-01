@@ -206,6 +206,7 @@ def selection_key(remote_data: Any) -> str:
         try:
             remote_data = json.loads(remote_data)
         except ValueError:
+            # Not JSON (a bare address): hashed below as the text it is.
             pass
     if isinstance(remote_data, dict):
         # Left by a sync, not chosen by anyone.
