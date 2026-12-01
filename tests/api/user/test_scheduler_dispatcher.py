@@ -293,11 +293,12 @@ class TestWaitingRunOverlap:
         _set_postgres_uri(monkeypatch, pg_engine)
         with pg_engine.begin() as conn:
             agent_id = _make_agent(conn)
+        due = _now() - timedelta(seconds=2)
+        # Ending at the due fire leaves no fire after it, wherever the clock sits against the cron.
         schedule = _create_schedule(
             pg_engine,
             user_id="u1", agent_id=agent_id, trigger_type="recurring",
-            instruction="i", cron="*/5 * * * *", next_run_at=_now() - timedelta(seconds=2),
-            end_at=_now() + timedelta(seconds=1),
+            instruction="i", cron="*/5 * * * *", next_run_at=due, end_at=due,
         )
         with pg_engine.begin() as conn:
             self._workflow_run(conn, str(schedule["id"]))
