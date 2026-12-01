@@ -1,12 +1,5 @@
 import { Braces, Plus } from 'lucide-react';
-import {
-  type ReactNode,
-  useCallback,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Edge, Node } from 'reactflow';
 
@@ -392,8 +385,6 @@ interface PromptTextAreaProps {
   label?: string;
   /** Surface behind the field, for the floating label's notch. */
   labelSurface?: 'card' | 'background' | 'muted';
-  /** A muted line under the field (needs `label`). */
-  hint?: ReactNode;
 }
 
 export default function PromptTextArea({
@@ -406,7 +397,6 @@ export default function PromptTextArea({
   rows = 4,
   label,
   labelSurface = 'card',
-  hint,
 }: PromptTextAreaProps) {
   const { t } = useTranslation();
   const textareaId = useId();
@@ -555,35 +545,42 @@ export default function PromptTextArea({
               overlayRef.current.scrollTop = textareaRef.current.scrollTop;
             }
           }}
-          className="focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 pt-2 pb-8 text-sm text-transparent outline-none focus-visible:ring-3"
+          // The same padding as the overlay, so both scroll as far and the
+          // drawn text stays on the caret's line at the end of a long message.
+          className="focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 py-2 text-sm text-transparent outline-none focus-visible:ring-3"
           rows={rows}
           placeholder={placeholder}
           spellCheck={false}
         />
-
-        <div className="absolute right-4 bottom-1.5 z-10">
-          <Popover open={contextOpen} onOpenChange={setContextOpen}>
-            <PopoverTrigger asChild>
-              <Button type="button" variant="link" size="xs">
-                <Plus className="size-3" />
-                {t('agents.workflow.variables.addContext')}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              side="top"
-              className="w-60 p-0"
-              onOpenAutoFocus={(e) => e.preventDefault()}
-            >
-              <VariableListWithSearch
-                variables={variables}
-                onSelect={insertVariableFromButton}
-              />
-            </PopoverContent>
-          </Popover>
-        </div>
       </div>
     </PopoverAnchor>
+  );
+
+  // A standalone link under the field: nothing sits inside it.
+  const addContext = (
+    <Popover open={contextOpen} onOpenChange={setContextOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="link"
+          size="inline"
+          className="self-start"
+        >
+          <Plus className="size-4" />
+          {t('agents.workflow.variables.addContext')}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-60 p-0"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        <VariableListWithSearch
+          variables={variables}
+          onSelect={insertVariableFromButton}
+        />
+      </PopoverContent>
+    </Popover>
   );
 
   return (
@@ -593,18 +590,16 @@ export default function PromptTextArea({
         if (!open) setShowDropdown(false);
       }}
     >
-      {label ? (
-        <FormField
-          label={label}
-          id={textareaId}
-          labelSurface={labelSurface}
-          hint={hint}
-        >
-          {field}
-        </FormField>
-      ) : (
-        field
-      )}
+      <div className="flex flex-col gap-1.5">
+        {label ? (
+          <FormField label={label} id={textareaId} labelSurface={labelSurface}>
+            {field}
+          </FormField>
+        ) : (
+          field
+        )}
+        {addContext}
+      </div>
       <PopoverContent
         align="start"
         className="w-64 p-0"

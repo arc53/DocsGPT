@@ -1110,7 +1110,6 @@
         "ifNobody": "Si personne ne répond",
         "intro": "L’exécution s’arrête ici jusqu’à ce que quelqu’un réponde ou que le délai d’attente expire.",
         "message": "Message",
-        "messageHint": "Ce que la personne lit. Les valeurs de l’exécution, comme <code>{{example}}</code>, sont renseignées.",
         "meta": "{{who}} · jusqu’à {{wait}}",
         "noAnswer": "Pas de réponse",
         "noAnswerWhen": "· quand le délai d’attente expire",

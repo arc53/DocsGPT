@@ -1076,7 +1076,6 @@
         "ifNobody": "誰も回答しない場合",
         "intro": "誰かが回答するか待機時間が切れるまで、実行はここで止まります。",
         "message": "メッセージ",
-        "messageHint": "相手が読む内容です。<code>{{example}}</code> などの実行中の値が埋め込まれます。",
         "meta": "{{who}} · 最長 {{wait}}",
         "noAnswer": "回答なし",
         "noAnswerWhen": "· 待機時間が切れたとき",

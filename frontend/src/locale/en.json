@@ -1099,7 +1099,6 @@
         "ifNobody": "If nobody answers",
         "intro": "The run stops here until someone answers or the wait runs out.",
         "message": "Message",
-        "messageHint": "What the person reads. Values from the run, such as <code>{{example}}</code>, are filled in.",
         "meta": "{{who}} · up to {{wait}}",
         "noAnswer": "No answer",
         "noAnswerWhen": "· when the wait runs out",

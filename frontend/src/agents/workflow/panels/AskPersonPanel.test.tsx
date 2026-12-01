@@ -133,6 +133,13 @@ describe('AskPersonPanel', () => {
     expect(container.textContent).toContain(
       'agents.workflow.askPerson.noAnswerWhen',
     );
+    // The Message field has no hint under it, only Add context.
+    expect(container.textContent).not.toContain(
+      'agents.workflow.askPerson.messageHint',
+    );
+    expect(container.textContent).toContain(
+      'agents.workflow.variables.addContext',
+    );
   });
 
   it('edits an answer label and keeps its handle', () => {

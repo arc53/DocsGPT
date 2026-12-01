@@ -1110,7 +1110,6 @@
         "ifNobody": "Si nadie responde",
         "intro": "La ejecución se detiene aquí hasta que alguien responda o se agote la espera.",
         "message": "Mensaje",
-        "messageHint": "Lo que lee la persona. Los valores de la ejecución, como <code>{{example}}</code>, se rellenan.",
         "meta": "{{who}} · hasta {{wait}}",
         "noAnswer": "Sin respuesta",
         "noAnswerWhen": "· cuando se agota la espera",

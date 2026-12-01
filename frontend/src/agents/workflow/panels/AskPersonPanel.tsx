@@ -179,14 +179,6 @@ export default function AskPersonPanel({
         nodes={nodes}
         edges={edges}
         selectedNodeId={node.id}
-        hint={
-          <Trans
-            i18nKey="agents.workflow.askPerson.messageHint"
-            values={{ example: '{{ agent.amount }}' }}
-            components={{ code: mono }}
-            tOptions={NO_ESCAPE}
-          />
-        }
       />
 
       <section className="flex flex-col gap-5">

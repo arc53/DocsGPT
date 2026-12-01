@@ -1076,7 +1076,6 @@
         "ifNobody": "如果無人回覆",
         "intro": "執行會在此暫停，直到有人回覆或等待時間結束。",
         "message": "訊息",
-        "messageHint": "對方看到的內容。執行中的值（例如 <code>{{example}}</code>）會被填入。",
         "meta": "{{who}} · 最長 {{wait}}",
         "noAnswer": "無回覆",
         "noAnswerWhen": "· 等待時間結束時",

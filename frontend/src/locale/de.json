@@ -1078,7 +1078,6 @@
         "ifNobody": "Wenn niemand antwortet",
         "intro": "Der Lauf hält hier an, bis jemand antwortet oder die Wartezeit abläuft.",
         "message": "Nachricht",
-        "messageHint": "Was die Person liest. Werte aus dem Lauf, etwa <code>{{example}}</code>, werden eingesetzt.",
         "meta": "{{who}} · höchstens {{wait}}",
         "noAnswer": "Keine Antwort",
         "noAnswerWhen": "· wenn die Wartezeit abläuft",
