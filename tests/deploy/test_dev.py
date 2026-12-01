@@ -702,6 +702,26 @@ class TestStopRequests:
         requests(number, None)  # no exception: the shutdown it would interrupt is the one under way
         requests(signal.SIGINT, None)
 
+    def test_a_signal_as_the_hold_ends_does_not_take_over_from_the_held_one(self):
+        """SIGTERM lands just after the hold ends and before the held SIGHUP is acted on.
+
+        The held SIGHUP was first, so it stops the session; the SIGTERM behind it hurries, by the usual rule.
+        """
+
+        class LateSigterm(dev._StopRequests):
+            def __setattr__(self, name, value):
+                super().__setattr__(name, value)
+                if name == "_deferring" and value is False and self.__dict__.pop("armed", False):
+                    self(signal.SIGTERM, None)
+
+        requests = LateSigterm()
+        requests.armed = True
+        with pytest.raises(dev.Terminated) as raised:
+            with requests.deferred():
+                requests(SIGHUP, None)
+        assert raised.value.number == SIGHUP
+        assert requests.hurry.is_set()
+
     def test_ctrl_c_stops_as_an_interrupt(self):
         requests = dev._StopRequests()
         with pytest.raises(KeyboardInterrupt) as raised:

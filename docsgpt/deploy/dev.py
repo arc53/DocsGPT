@@ -85,18 +85,23 @@ class _StopRequests:
 
     def __call__(self, number: int, frame: object) -> None:
         if not self.stopping:
-            if self._deferring:
+            # A held signal keeps later ones behind it until it is acted on, after the hold too: it came first.
+            if self._deferring or self._deferred is not None:
                 if self._deferred is None:
                     self._deferred = number
                 elif number != getattr(signal, "SIGHUP", None):
                     self.hurry.set()  # a second request behind the held one: hurry, by the same rule
                 return
-            self.stopping = True
-            if number == signal.SIGINT:
-                raise KeyboardInterrupt
-            raise Terminated(number)
+            self._stop_on(number)
         if number != getattr(signal, "SIGHUP", None):
             self.hurry.set()
+
+    def _stop_on(self, number: int) -> None:
+        """Stop the session on ``number``: from here on, signals only hurry it."""
+        self.stopping = True
+        if number == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise Terminated(number)
 
     @contextmanager
     def deferred(self) -> Iterator[None]:
@@ -110,9 +115,12 @@ class _StopRequests:
             yield
         finally:
             self._deferring = False
-        if self._deferred is not None and not self.stopping:
-            number, self._deferred = self._deferred, None
-            self(number, None)
+        number = self._deferred
+        if number is not None and not self.stopping:
+            self.stopping = True  # before the held signal is let go, so one arriving now only hurries
+            self._deferred = None
+            self._stop_on(number)
+        self._deferred = None
 
 
 # One colour per child so a glance at the terminal says who is talking.
