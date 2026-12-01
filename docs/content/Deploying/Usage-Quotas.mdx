@@ -83,7 +83,7 @@ Whoever starts a run pays for it, from their own quota. Where an agent lives and
 
 Per-agent token and request limits still apply on top of the payer's quota. A team has no budget of its own: a [team allowance](#teams) is what each member gets, and the team's **Usage** tab reports what the workspace used without limiting it (see [Usage](/Using/team-workspaces#usage)).
 
-Embeddings and speech-to-text aren't counted against any quota. [OCR](/Sources/ocr#what-it-costs) is counted where it is billed: a request to a hosted OCR engine, or to one given a price with `OCR_MODEL`, is recorded with its cost and tokens as usage of whoever pays for the run that read the file (the person adding or syncing a source, or chatting with an attachment). OCR on your own hardware with no price put on it (tesseract or docling in the worker, or DeepSeek-OCR on a local Ollama or vLLM with `OCR_MODEL` unset) costs $0 and no tokens, so it uses up nobody's quota.
+Embeddings and speech-to-text aren't counted against any quota. [OCR](/Sources/ocr#what-it-costs) is counted where it is billed: a request to an OCR model that has a rate is recorded with its cost and tokens as usage of whoever pays for the run that read the file (the person adding or syncing a source, or chatting with an attachment). Free OCR (tesseract or docling in the worker, DeepSeek-OCR on a local Ollama or vLLM that nobody put a price on, or a model whose rate is declared as 0) costs $0 and no tokens, so it uses up nobody's quota.
 
 ### What people see
 
