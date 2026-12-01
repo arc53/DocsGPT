@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from unittest.mock import patch
 
 import pytest
 
@@ -140,6 +141,14 @@ class TestScopeErrors:
             assert scope_errors(nobody, owner, pg_conn, agent_type=agent_type) == []
         for agent_type in ("classic", "react", "agentic", "", None):
             assert scope_errors(nobody, owner, pg_conn, agent_type=agent_type)
+
+    def test_newly_named_people_are_refused_when_the_team_cannot_be_read(self, pg_conn):
+        _tid, owner = _team(pg_conn)
+        named = {"unattended_approvals": {"mode": "ask", "ask": {"mode": "people", "people": ["lena"]}}}
+        with patch("docsgpt.person_requests.asked.TeamsRepository.ids_at_least", side_effect=RuntimeError("down")):
+            errors = scope_errors(named, owner, pg_conn)
+            assert len(errors) == 1 and "could not be checked" in errors[0]
+            assert scope_errors(named, owner, pg_conn, stored=named) == []
 
     def test_someone_named_before_who_left_does_not_block_another_save(self, pg_conn):
         _tid, owner = _team(pg_conn)

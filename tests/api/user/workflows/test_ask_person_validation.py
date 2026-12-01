@@ -203,6 +203,17 @@ class TestPeopleAreMembers:
         TeamMembersRepository(pg_conn).add_member(team["id"], "lena", role="team_viewer")
         return f"__team__{team['id']}"
 
+    def test_newly_named_people_are_refused_when_the_team_cannot_be_read(self, pg_conn):
+        # A draft save stores the names it checks, and publishing does not check them again, so a name that
+        # could not be checked is not stored.
+        owner = self._team_with_lena(pg_conn)
+        nodes, _edges = _graph(_config(ask={"mode": "people", "people": ["lena"]}))
+        with patch("docsgpt.person_requests.asked.TeamsRepository.ids_at_least", side_effect=RuntimeError("down")):
+            for named_only in (False, True):
+                errors = ask_person_scope_errors(nodes, owner, pg_conn, named_only=named_only)
+                assert len(errors) == 1 and "could not be checked" in errors[0]
+            assert ask_person_scope_errors(nodes, owner, pg_conn, stored=nodes) == []
+
     def test_someone_named_before_who_has_left_does_not_block_a_save(self, pg_conn):
         owner = self._team_with_lena(pg_conn)
         stored, _edges = _graph(_config(ask={"mode": "people", "people": ["lena", "bob"]}))

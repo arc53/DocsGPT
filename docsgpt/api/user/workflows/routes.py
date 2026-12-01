@@ -1472,7 +1472,8 @@ def ask_person_scope_errors(
 
     In Personal a step asks only whoever started the run (there is nobody else). In a team it may ask roles,
     or named people, who must be in the team (its owner, or a member of any role); that is read from the
-    database, and skipped when the database can't be read. An unknown owner skips the check. Someone the
+    database, and newly named people are refused when it can't be read: a draft stores the names it checked,
+    and publishing does not check them again. An unknown owner skips the check. Someone the
     same step named before who has since left does not block an unrelated save (the run then skips them),
     the rule tool approvals follow (``unattended_approvals.scope_errors``).
 
@@ -1532,6 +1533,10 @@ def ask_person_scope_errors(
 
     strangers = people_outside_team(team_id, [p for people in named.values() for p in people], conn)
     if strangers is None:
+        errors.extend(
+            f"Ask a Person step '{title}' names people who could not be checked against the team. Try again."
+            for title in named
+        )
         return errors
     for title, people in named.items():
         outside = sorted({p for p in people if p in strangers})

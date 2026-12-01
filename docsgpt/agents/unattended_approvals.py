@@ -151,8 +151,8 @@ def scope_errors(
 
     In Personal only the owner is asked, so ``roles`` and ``people`` are
     refused. In a team, ``people`` must name someone, and everyone newly named
-    must be in the team (its owner or a member of any role); someone named
-    before who has since left does not block an unrelated save (the run then
+    must be in the team (its owner or a member of any role), and is refused
+    when the team can't be read; someone named before who has since left does not block an unrelated save (the run then
     skips them). A ``deny`` setting is never checked, nor one on an agent type
     it does not apply to (the builder hides it there, and such a run denies).
 
@@ -193,6 +193,9 @@ def scope_errors(
     from docsgpt.person_requests.asked import people_outside_team
 
     outside = people_outside_team(team_id, new, conn)
+    if outside is None:
+        # Names stored now are not checked again on a later save, so one that could not be checked is refused.
+        return ["Tool approvals name people who could not be checked against the team. Try again."]
     if outside:
         return [f"Tool approvals name people who are not in the team: {', '.join(outside)}"]
     return []

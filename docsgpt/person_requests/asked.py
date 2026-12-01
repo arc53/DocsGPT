@@ -125,7 +125,7 @@ def people_outside_team(team_id: str, people: Iterable[str], conn: Optional[Conn
 
     Returns:
         The ids outside the team, sorted and once each; None when the team could not be read (the caller then
-        skips the check).
+        refuses the newly named people).
     """
     try:
         if conn is not None:
