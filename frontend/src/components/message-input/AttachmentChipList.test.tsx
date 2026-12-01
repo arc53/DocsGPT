@@ -1,8 +1,13 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+const translate = vi.hoisted(() =>
+  vi.fn<(key: string, options?: Record<string, unknown>) => string>(
+    (key) => key,
+  ),
+);
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: translate }),
 }));
 
 import type { Attachment } from '../../upload/uploadSlice';
@@ -281,6 +286,21 @@ describe('AttachmentChipList OCR that was not run', () => {
       expect(line()?.getAttribute('role')).toBe('status');
     },
   );
+
+  it('names the file as it is, not escaped a second time', async () => {
+    await render([
+      att({
+        fileName: 'Q&A <draft>.pdf',
+        status: 'completed',
+        errorMessage: undefined,
+        ocrRefused: 'budget',
+      }),
+    ]);
+    expect(translate).toHaveBeenCalledWith(
+      'conversation.attachments.ocrSkippedBudget',
+      { name: 'Q&A <draft>.pdf', interpolation: { escapeValue: false } },
+    );
+  });
 
   it('says nothing for a file read whole, or one still processing', async () => {
     await render([

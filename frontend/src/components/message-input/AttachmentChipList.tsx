@@ -224,7 +224,12 @@ export default function AttachmentChipList({
                 attachment.ocrRefused === 'no_payer'
                   ? 'conversation.attachments.ocrSkippedNoPayer'
                   : 'conversation.attachments.ocrSkippedBudget',
-                { name: attachment.fileName },
+                // A file name is shown as it is: React escapes it, and i18next
+                // escaping it too would show "a&amp;b.pdf".
+                {
+                  name: attachment.fileName,
+                  interpolation: { escapeValue: false },
+                },
               )}
             </span>
           ))}
