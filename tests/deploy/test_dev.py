@@ -1125,7 +1125,7 @@ class TestLeave:
 
 
 _RELOADER_SUPERVISOR = '''
-import signal, sys
+import signal, subprocess, sys
 from pathlib import Path
 
 from docsgpt.deploy import dev
@@ -1151,7 +1151,17 @@ reloader = (
     "    pass\\n"
 )
 command = [sys.executable, "-c", reloader, server, sys.argv[1]]
-sys.exit(dev.run([dev.Child("api", command, Path.cwd())], grace=30, colour=False))
+
+
+def spawn(*args, **kwargs):
+    """Start the reloader and record its group, so the test can clean up whatever happens."""
+    process = subprocess.Popen(*args, **kwargs)
+    with open(sys.argv[2], "a") as record:
+        record.write(f"{process.pid}\\n")
+    return process
+
+
+sys.exit(dev.run([dev.Child("api", command, Path.cwd())], grace=30, colour=False, spawn=spawn))
 '''
 
 
@@ -1240,7 +1250,7 @@ class TestRealProcesses:
         root = Path(dev.__file__).resolve().parents[2]
         marker = tmp_path / "server"
         supervisor = subprocess.Popen(
-            [sys.executable, "-c", _RELOADER_SUPERVISOR, str(marker)], cwd=root,
+            [sys.executable, "-c", _RELOADER_SUPERVISOR, str(marker), str(tmp_path / "groups")], cwd=root,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         )
         output = bytearray()
@@ -1249,8 +1259,10 @@ class TestRealProcesses:
             os.kill(supervisor.pid, signal.SIGTERM)
             supervisor.wait(timeout=20)
             assert marker.exists() and marker.read_text() == "stopped politely", "the server was killed mid-stop"
+            assert (tmp_path / "groups").read_text().strip(), "the supervisor recorded the group it started"
         finally:
             _kill_what_is_left([supervisor.pid])
+            _kill_recorded_groups(tmp_path / "groups")
             if supervisor.poll() is None:
                 supervisor.kill()
                 supervisor.wait()
