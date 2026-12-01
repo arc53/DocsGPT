@@ -16,6 +16,7 @@ otherwise the legacy parser for the suffix) delegates there; without one the
 file fails loudly as ``DocumentParseError`` rather than being stored empty.
 """
 import logging
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -85,11 +86,15 @@ def anydoc_available() -> bool:
     return module_available("anydoc")
 
 
+# What docling exports for a picture it did not read: with OCR off, one per
+# scanned page. A placeholder is not text, however many of them there are.
+_IMAGE_PLACEHOLDER_RE = re.compile(r"<!--\s*image\s*-->")
+
+
 def _result_chars(result: Union[str, List[str]]) -> int:
-    """Stripped character count of a parser result (str or list of rows)."""
-    if isinstance(result, list):
-        return sum(len(str(part).strip()) for part in result)
-    return len(str(result).strip())
+    """Stripped character count of a parser result (str or list of rows), image placeholders left out."""
+    parts = result if isinstance(result, list) else [result]
+    return sum(len(_IMAGE_PLACEHOLDER_RE.sub("", str(part)).strip()) for part in parts)
 
 
 def _needs_ocr(exc: Exception) -> bool:

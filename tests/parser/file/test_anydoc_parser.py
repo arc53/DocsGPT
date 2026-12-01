@@ -541,6 +541,35 @@ def test_scanned_pdf_with_near_empty_fallback_fails_loudly_when_ocr_off(tmp_path
     assert parser.last_engine is None
 
 
+@pytest.mark.parametrize("pages", [1, 4, 40])
+def test_a_scan_the_fallback_returns_as_image_placeholders_is_not_text(tmp_path, pages):
+    """docling without OCR exports each scanned page as ``<!-- image -->``.
+
+    One placeholder per page is no text however many pages there are: four
+    of them already clear a plain character count, and the scan would be
+    indexed as placeholders instead of being reported as needing OCR.
+    """
+    from docsgpt.parser.file.base_parser import NoTextLayerError
+
+    path = _scanned_pdf(tmp_path / "scan.pdf")
+    fallback = _RecordingFallback(result="\n\n".join(["<!-- image -->"] * pages))
+    fallback.ocr_enabled = False
+    parser = AnydocParser(fallback_parser=fallback)
+
+    with pytest.raises(NoTextLayerError, match="OCR_ENABLED"):
+        parser.parse_file(path)
+    assert parser.last_engine is None
+
+
+def test_placeholders_next_to_real_text_keep_the_text(tmp_path):
+    path = _scanned_pdf(tmp_path / "scan.pdf")
+    text = "<!-- image -->\n\n" + "A caption the layout model read off the page. " * 3
+    fallback = _RecordingFallback(result=text)
+    fallback.ocr_enabled = False
+
+    assert AnydocParser(fallback_parser=fallback).parse_file(path) == text
+
+
 def test_scanned_pdf_with_near_empty_fallback_and_ocr_on_reports_it(tmp_path):
     from docsgpt.parser.file.base_parser import NoTextLayerError
 
