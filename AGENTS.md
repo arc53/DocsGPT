@@ -40,8 +40,8 @@ source .venv/bin/activate  # macOS/Linux
 # (the file adds the PyTorch CPU index; prefer `uv sync --extra docling`).
 ```
 
-Python 3.12 (`requires-python >=3.12`; CI runs 3.12; `.python-version` pins uv to it, and `UV_PYTHON=3.13`
-or `--python 3.13` overrides that without editing the file). A dev `.env` starts from
+Python 3.12 (`requires-python >=3.12`; CI runs 3.12; `.python-versions` pins uv to it, and a local
+`.python-version` (gitignored), `UV_PYTHON=3.13` or `--python 3.13` overrides it). A dev `.env` starts from
 `cp .env-template .env` and needs at least `POSTGRES_URI` and `INTERNAL_KEY`
 (see `docs/content/Deploying/Development-Environment.mdx`).
 
