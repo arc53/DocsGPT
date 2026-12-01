@@ -590,6 +590,24 @@ class TestStopSignals:
         assert code == 0
         assert sent == [signal.SIGINT, SIGKILL], "the child that was starting is stopped, and no other starts"
 
+    def test_a_signal_as_a_child_starts_still_reads_that_child_s_output(self, tmp_path, monkeypatch):
+        """The held signal is acted on as the child is recorded; its output must already be read by then.
+
+        A child that logs on its way out would otherwise block on a full pipe until it is killed, and the
+        lines that say why it stopped are lost.
+        """
+        self._record(monkeypatch)
+
+        def spawn(command, **kwargs):
+            os.kill(os.getpid(), signal.SIGTERM)  # held until the child is recorded
+            return FakeProcess(lines=["shutting down cleanly\n"])
+
+        out = io.StringIO()
+        code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=out, spawn=spawn,
+                       sleep=lambda _: None, colour=False, grace=5)
+        assert code == 0
+        assert "api       | shutting down cleanly" in out.getvalue()
+
     def test_a_stop_notice_does_not_wait_on_a_blocked_output(self):
         """A full stdout pipe (``docsgpt dev | less``, paused) must not hold the supervisor before it stops."""
         release = threading.Event()

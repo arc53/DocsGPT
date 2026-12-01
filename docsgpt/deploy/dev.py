@@ -474,7 +474,8 @@ def run(
     ignore_interrupts_again = _children_take_interrupts(requests)
     try:
         for child in children:
-            # A stop signal waits until the child is recorded, so the cleanup knows to stop it.
+            # A stop signal waits until the child is recorded, so the cleanup knows to stop it, and until its
+            # output is being read, so a child that logs on its way out does not block on a full pipe.
             with requests.deferred():
                 process = spawn(
                     child.command,
@@ -488,9 +489,9 @@ def run(
                     start_new_session=os.name != "nt",
                 )
                 running.append((child, process))
-            pump = threading.Thread(target=_pump, args=(child, process, out, lock, colour), daemon=True)
-            pump.start()
-            pumps.append(pump)
+                pump = threading.Thread(target=_pump, args=(child, process, out, lock, colour), daemon=True)
+                pump.start()
+                pumps.append(pump)
         ignore_interrupts_again()
 
         while True:
