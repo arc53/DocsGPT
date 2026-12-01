@@ -223,6 +223,16 @@ doctor` reports it too). To price it, or to change a built-in rate, declare
 the same `id` in a `MODELS_CONFIG_DIR` YAML with `provider: ocr`; a rate of
 `0` says the endpoint is free and silences the warning.
 
+Free OCR is read from these rates, and it is one rule for everything: an
+engine inside the worker, or a model whose every rate is `0` (a local Ollama
+or vLLM nobody priced, or an entry that declares `0`), is never refused for
+want of a payer or of a balance, and its usage rows record pages but no
+tokens. A model with a rate above `0` is charged, counts its tokens toward
+token quotas and is refused once its payer's allowance is used up. That
+includes your own GPU once you price it, with `OCR_MODEL` or with an entry
+under the id it already has (`ollama/deepseek-ocr:3b`). A model with no rate
+at all is not free either: it is recorded at cost 0, but it needs a payer.
+
 ## Operator-supplied YAMLs (`MODELS_CONFIG_DIR`)
 
 Set the `MODELS_CONFIG_DIR` env var (or `.env` entry) to a directory

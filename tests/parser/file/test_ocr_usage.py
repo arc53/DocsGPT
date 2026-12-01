@@ -379,6 +379,112 @@ class TestTokenQuota:
         assert (stopped.value.exceeded.budget, stopped.value.exceeded.usage) == ("tokens", 1350)
 
 
+class _CountingLimits:
+    """A run's limits that are used up, and count how often they are asked."""
+
+    def __init__(self) -> None:
+        self.queries = 0
+        self.reached = None
+
+    def check_call(self) -> None:
+        self.queries += 1
+        self.reached = self.reached or RunLimitReached(MagicMock(message="Usage quota reached."))
+        raise self.reached
+
+
+@pytest.mark.unit
+class TestOneMeaningOfFree:
+    """What is charged, what counts toward a token quota and what is gated all follow the model's rates."""
+
+    def _catalog(self, tmp_path, monkeypatch, body: str, **values) -> Settings:
+        catalog = tmp_path / "priced"
+        catalog.mkdir()
+        (catalog / "ocr.yaml").write_text(dedent(body))
+        for name in Settings.model_fields:
+            monkeypatch.delenv(name, raising=False)
+        configured = Settings(_env_file=None, MODELS_CONFIG_DIR=str(catalog), OCR_ENGINE="deepseek", **values)
+        monkeypatch.setattr("docsgpt.core.settings.settings", configured)
+        monkeypatch.setattr(pricing, "settings", configured)
+        ModelRegistry.reset()
+        return configured
+
+    @pytest.fixture(autouse=True)
+    def _reset_registry(self):
+        yield
+        ModelRegistry.reset()
+
+    def test_a_price_on_the_default_local_id_is_charged_counted_and_gated(self, tmp_path, monkeypatch, usage_db):
+        """Priced through the catalog alone (``OCR_MODEL`` unset), a local Ollama is held to all three."""
+        self._catalog(tmp_path, monkeypatch, """
+            provider: ocr
+            models:
+              - id: ollama/deepseek-ocr:3b
+                input_cost_per_million: 1.0
+                output_cost_per_million: 2.0
+        """)
+        engine = ocr_parser.DeepseekOcrEngine()
+        assert engine.registry_model_id == "ollama/deepseek-ocr:3b"
+
+        with patch("requests.post", return_value=_answer(950, 400)) as post:
+            with billed_to("alice", kind="knowledge"):
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+            # Gated: nobody to pay, or a payer out of allowance, sends nothing.
+            with billed_to(None, kind="knowledge"), pytest.raises(ocr_parser.OcrRefusedError) as unpaid:
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+            limits = _CountingLimits()
+            with billed_to("alice", kind="knowledge", limits=limits):
+                with pytest.raises(ocr_parser.OcrRefusedError) as broke:
+                    engine.ocr_image(Image.new("RGB", (8, 8)))
+        assert post.call_count == 1
+        assert (unpaid.value.reason, broke.value.reason, limits.queries) == ("no_payer", "budget", 1)
+
+        (row,) = _rows(usage_db)
+        assert (row["prompt_tokens"], row["generated_tokens"], row["billed_pages"]) == (950, 400, 1)
+        assert float(row["cost"]) == pytest.approx((950 * 1.0 + 400 * 2.0) / 1_000_000)
+
+    def test_a_rate_of_zero_on_a_hosted_endpoint_is_free(self, tmp_path, monkeypatch, usage_db):
+        """``0`` says the endpoint is free: nothing is charged, no token is counted and nobody is refused."""
+        self._catalog(tmp_path, monkeypatch, f"""
+            provider: ocr
+            models:
+              - id: {NOVITA_OCR}
+                input_cost_per_million: 0
+                output_cost_per_million: 0
+        """, OCR_DEEPSEEK_PROVIDER="novita", OCR_DEEPSEEK_API_KEY="key", QUOTA_UNPRICED_RATE_PER_MILLION=[1.0, 2.0])
+        engine = ocr_parser.DeepseekOcrEngine()
+        assert engine.registry_model_id == NOVITA_OCR
+
+        limits = _CountingLimits()
+        with patch("requests.post", return_value=_answer(950, 400)) as post:
+            with billed_to("alice", kind="knowledge", limits=limits):
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+            with billed_to(None, kind="knowledge"):
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+        assert post.call_count == 2 and limits.queries == 0
+
+        # The run with a payer leaves a row; the one nobody pays for has no one to record it against.
+        (row,) = _rows(usage_db)
+        assert (row["model_id"], row["billed_pages"], float(row["cost"])) == (NOVITA_OCR, 1, 0.0)
+        assert (row["prompt_tokens"], row["generated_tokens"]) == (0, 0)
+
+    def test_a_hosted_endpoint_nobody_priced_is_gated_and_keeps_its_tokens(self, tmp_path, monkeypatch, usage_db):
+        """No rate is not a rate of 0: recorded at cost 0, with its tokens, and held to a payer."""
+        self._catalog(tmp_path, monkeypatch, """
+            provider: ocr
+            models:
+              - id: deepinfra/some-new-ocr
+        """, OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL="some-new-ocr", OCR_DEEPSEEK_API_KEY="key")
+        engine = ocr_parser.DeepseekOcrEngine()
+        with patch("requests.post", return_value=_answer(950, 400)) as post:
+            with billed_to("alice", kind="knowledge"):
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+            with billed_to(None, kind="knowledge"), pytest.raises(ocr_parser.OcrRefusedError):
+                engine.ocr_image(Image.new("RGB", (8, 8)))
+        assert post.call_count == 1
+        (row,) = _rows(usage_db)
+        assert (row["prompt_tokens"], row["generated_tokens"], float(row["cost"])) == (950, 400, 0.0)
+
+
 class _PagedParser(BaseParser):
     """Stands in for an OCR parser: each parse bills ``pages`` pages in one request."""
 

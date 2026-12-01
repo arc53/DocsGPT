@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from docsgpt.core.settings import settings
 
@@ -70,23 +70,35 @@ class OcrRates:
     prompt: Optional[float] = None
     generated: Optional[float] = None
 
+    @property
+    def free(self) -> bool:
+        """Whether every rate it has is 0, and it has one: a request at these rates costs nothing."""
+        rates = [rate for rate in (self.per_page, self.prompt, self.generated) if rate is not None]
+        return bool(rates) and not any(rates)
 
-def resolve_ocr_rates(model: Optional[str]) -> Optional[OcrRates]:
+
+def resolve_ocr_rates(model: Optional[str], config: Optional[Any] = None) -> Optional[OcrRates]:
     """Return the rates of an OCR model (``kind: ocr``) by its registry id.
+
+    These rates are also what makes OCR free or not
+    (``docsgpt.core.ocr_models.ocr_is_free``): rates that are all 0 are free,
+    and no rates at all (``None``) are not.
 
     Args:
         model: The OCR model's registry id (``docsgpt.core.ocr_models.configured_ocr_model_id``).
+        config: The settings that say which OCR engine is live; the process settings when left out.
 
     Returns:
         The rates its entry declares: ``cost_per_page``, and the per-token
         rates when it declares both. For an id with no entry, or an entry
-        with no rate: zero rates when it is the live model of an OCR engine
-        on the operator's own hardware (``free_ocr_model_id``), else the
+        with no rate: zero rates when it is the model of an OCR engine on the
+        operator's own hardware that ``OCR_MODEL`` puts no price on
+        (``own_hardware_model_id``), else the
         ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as per-token rates, or
         ``None`` when there is no fallback either.
     """
     from docsgpt.core.model_registry import ModelRegistry
-    from docsgpt.core.ocr_models import free_ocr_model_id
+    from docsgpt.core.ocr_models import own_hardware_model_id
 
     ocr_models = getattr(ModelRegistry.get_instance(), "ocr_models", None) or {}
     entry = ocr_models.get(str(model)) if model else None
@@ -99,8 +111,8 @@ def resolve_ocr_rates(model: Optional[str]) -> Optional[OcrRates]:
                 prompt=float(caps.input_cost_per_million) if by_token else None,
                 generated=float(caps.output_cost_per_million) if by_token else None,
             )
-    if model and str(model) == free_ocr_model_id():
-        # A local Ollama or vLLM: recorded, never charged, whatever the fallback.
+    if model and str(model) == own_hardware_model_id(config):
+        # A local Ollama or vLLM nobody priced: recorded, never charged, whatever the fallback.
         return OcrRates(per_page=0.0, prompt=0.0, generated=0.0)
     fallback = _unpriced_rates()
     if fallback is None:

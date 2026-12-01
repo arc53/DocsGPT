@@ -23,7 +23,7 @@ from docsgpt.core.model_utils import (
     validate_model_id,
 )
 from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, ModelYAMLError, load_model_yamls
-from docsgpt.core.ocr_models import configured_ocr_model_id
+from docsgpt.core.ocr_models import configured_ocr_model_id, free_ocr_model_id, ocr_is_free
 from docsgpt.core.settings import Settings
 
 NOVITA_OCR = "novita/deepseek/deepseek-ocr-2"
@@ -443,6 +443,106 @@ class TestOcrPricing:
         registry()
         cost = pricing.compute_ocr_cost_usd(NOVITA_OCR, pages=1, prompt_tokens=950, generated_tokens=400)
         assert cost == pytest.approx(1350 * 0.03 / 1_000_000)
+
+
+# ── What "free" means ────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+class TestFreeOcr:
+    """One rule, read from the rates: OCR is free when it is a local engine or every rate it has is 0."""
+
+    @pytest.mark.parametrize("engine", ["tesseract", "auto", "ocrmac", "rapidocr"])
+    def test_an_engine_inside_the_worker_is_free_and_has_no_model(self, registry, engine):
+        registry(OCR_ENGINE=engine, QUOTA_UNPRICED_RATE_PER_MILLION="1,2")
+        assert ocr_is_free() is True and free_ocr_model_id() is None
+
+    @pytest.mark.parametrize("provider, model_id", [
+        ("ollama", "ollama/deepseek-ocr:3b"), ("vllm", "vllm/deepseek-ai/DeepSeek-OCR"),
+    ])
+    def test_own_hardware_with_no_price_put_on_it_is_free(self, registry, provider, model_id):
+        registry(OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER=provider, QUOTA_UNPRICED_RATE_PER_MILLION="1,2")
+        assert ocr_is_free() is True and free_ocr_model_id() == model_id
+
+    def test_a_price_on_the_default_local_id_is_not_free(self, registry, tmp_path):
+        """An operator may price their own GPU without ``OCR_MODEL``: by an entry under the id it already has."""
+        _write(tmp_path, "ocr.yaml", """
+            provider: ocr
+            models:
+              - id: ollama/deepseek-ocr:3b
+                input_cost_per_million: 1.0
+                output_cost_per_million: 2.0
+        """)
+        registry(OCR_ENGINE="deepseek", MODELS_CONFIG_DIR=str(tmp_path))
+        assert configured_ocr_model_id() == "ollama/deepseek-ocr:3b"
+        assert pricing.resolve_ocr_rates("ollama/deepseek-ocr:3b") == pricing.OcrRates(prompt=1.0, generated=2.0)
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+
+    @pytest.mark.parametrize("rates", [
+        "cost_per_page: 0",
+        "input_cost_per_million: 0\n                output_cost_per_million: 0",
+        "cost_per_page: 0\n                input_cost_per_million: 0\n                output_cost_per_million: 0",
+    ])
+    def test_a_hosted_endpoint_whose_every_rate_is_zero_is_free(self, registry, tmp_path, rates):
+        _write(tmp_path, "ocr.yaml", f"""
+            provider: ocr
+            models:
+              - id: {NOVITA_OCR}
+                {rates}
+        """)
+        registry(
+            OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita", MODELS_CONFIG_DIR=str(tmp_path),
+            QUOTA_UNPRICED_RATE_PER_MILLION="1,2",
+        )
+        assert ocr_is_free() is True and free_ocr_model_id() == NOVITA_OCR
+
+    def test_one_rate_above_zero_is_not_free(self, registry, tmp_path):
+        _write(tmp_path, "ocr.yaml", f"""
+            provider: ocr
+            models:
+              - id: {NOVITA_OCR}
+                cost_per_page: 0
+                input_cost_per_million: 0
+                output_cost_per_million: 0.10
+        """)
+        registry(OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita", MODELS_CONFIG_DIR=str(tmp_path))
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+
+    def test_the_built_in_hosted_entries_are_not_free(self, registry):
+        registry(OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita")
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+
+    @pytest.mark.parametrize("fallback", [{}, {"QUOTA_UNPRICED_RATE_PER_MILLION": "1,2"}])
+    def test_a_hosted_endpoint_nobody_priced_is_not_free(self, registry, fallback):
+        """Recorded at cost 0 for want of a rate, which is not a rate of 0: it may well bill."""
+        registry(
+            OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL=UNLISTED_MODEL, **fallback,
+        )
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+
+    def test_own_hardware_named_with_ocr_model_is_as_free_as_its_entry_says(self, registry, tmp_path):
+        _write(tmp_path, "ocr.yaml", """
+            provider: ocr
+            models:
+              - id: our-gpu
+                cost_per_page: 0.001
+              - id: our-free-gpu
+                cost_per_page: 0
+        """)
+        registry(OCR_ENGINE="deepseek", OCR_MODEL="our-gpu", MODELS_CONFIG_DIR=str(tmp_path))
+        assert ocr_is_free() is False
+        registry(OCR_ENGINE="deepseek", OCR_MODEL="our-free-gpu", MODELS_CONFIG_DIR=str(tmp_path))
+        assert ocr_is_free() is True and free_ocr_model_id() == "our-free-gpu"
+        # An id no catalog holds has no rate at all: the operator named it, so it is not waved through.
+        registry(OCR_ENGINE="deepseek", OCR_MODEL="not-in-the-catalog", MODELS_CONFIG_DIR=str(tmp_path))
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+
+    def test_an_engine_this_build_does_not_know_is_not_free(self, registry):
+        from types import SimpleNamespace
+
+        registry()
+        fork = SimpleNamespace(OCR_ENGINE="mistral", OCR_MODEL=None)
+        assert ocr_is_free(fork) is False and free_ocr_model_id(fork) is None
 
 
 # ── The boot warning ─────────────────────────────────────────────────────

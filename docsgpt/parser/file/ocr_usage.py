@@ -14,9 +14,10 @@ one batch of pages for an engine billed by the page) goes through
 
 Rows are written per request, not per file: a limit check sees spend as it
 happens, and a worker that is killed has already recorded what it spent.
-A request to free OCR (the operator's own hardware with no price put on it)
-is still a row, with its pages, at cost 0 and with no tokens: a local OCR
-ingest uses up nothing of its payer's token quota.
+A request to free OCR (``ocr_models.ocr_is_free``: every rate of its model
+is 0, as on the operator's own hardware with no price put on it) is still a
+row, with its pages, at cost 0 and with no tokens: a local OCR ingest uses up
+nothing of its payer's token quota.
 Outside any run with a payer (a CLI parse, a test) nothing is written, as
 for a model call nobody pays for. A parse reused from the parse cache sends
 no request, so it records nothing.
@@ -128,12 +129,13 @@ def _no_payer_refusal(run: Any) -> Optional[OcrRefusal]:
 
 
 def _ocr_is_free() -> bool:
-    """Whether the configured OCR costs nothing: the operator's own hardware, with no price put on it.
+    """Whether the configured OCR costs nothing (``ocr_models.ocr_is_free``).
 
-    A local engine, or ``OCR_MODEL`` unset on a local Ollama or vLLM
-    (``ocr_models.ocr_is_free``). Such OCR is never gated: not for want of a
-    payer, not by a balance. An operator who names an entry for their own
-    GPU (``OCR_MODEL``) has put a price on it, and it is held to both.
+    An engine inside the worker, or a model whose every rate is 0: the
+    operator's own Ollama or vLLM with no price put on it, or an entry
+    declared free. Such OCR is never gated: not for want of a payer, not by
+    a balance. An operator who prices their own GPU, with ``OCR_MODEL`` or an
+    entry under the id it already has, has it held to both.
     """
     from docsgpt.core.ocr_models import ocr_is_free
 
@@ -178,10 +180,10 @@ def ocr_refusal() -> Optional[OcrRefusal]:
     without another query.
 
     A parse outside any run (the CLI, a test) is never refused. OCR that is
-    free (the operator's own hardware with no price put on it,
+    free (an engine inside the worker, or a model whose rates are all 0,
     :func:`_ocr_is_free`) is never refused either: a run nobody pays for
     still gets it, and the limits are not even asked, so a payer at a token
-    quota does too. Priced OCR is held to both: a run that has billing but no
+    quota does too. Any other OCR is held to both: a run that has billing but no
     payer (a team's source nobody can pay for) is refused, a team's principal
     never being billed instead, and so is a payer out of allowance. A check
     that fails lets the request through, as it does for a model call.
@@ -371,7 +373,7 @@ def record_ocr_request(
     tally = _tally.get()
     if tally is not None:
         tally.add(pages=pages, prompt_tokens=prompt_tokens, generated_tokens=generated_tokens, cost_usd=cost)
-    if _sent_for_free(model_id, cost):
+    if _sent_for_free(model_id):
         # Nobody is charged for it, in dollars or in a token quota's tokens.
         prompt_tokens = generated_tokens = 0
     try:
@@ -381,19 +383,18 @@ def record_ocr_request(
     return cost
 
 
-def _sent_for_free(model_id: Optional[str], cost: float) -> bool:
-    """Whether a request went to free OCR: the operator's own hardware, with no price put on it.
+def _sent_for_free(model_id: Optional[str]) -> bool:
+    """Whether a request went to free OCR: the live model, with every rate at 0.
 
-    That is the live model of a local Ollama or vLLM while ``OCR_MODEL`` is
-    unset (``ocr_models.free_ocr_model_id``), which is also what prices it at
-    0. A hosted engine, an entry named with ``OCR_MODEL`` and any request that
-    was given a cost are not free, and record the tokens they reported.
+    The same rule that keeps free OCR from being refused
+    (``ocr_models.ocr_is_free``), so a request is charged, counted and gated
+    together or not at all. A model with a rate above 0, or with no rate,
+    records the tokens it reported.
 
     Args:
         model_id: The registry id the request is recorded under.
-        cost: What the request was priced at.
     """
-    if cost or not model_id:
+    if not model_id:
         return False
     from docsgpt.core.ocr_models import free_ocr_model_id
 
