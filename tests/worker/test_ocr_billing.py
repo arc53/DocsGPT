@@ -713,6 +713,18 @@ class TestAttachmentAllowance:
         assert (seen[0].payer, seen[0].kind, seen[0].team_id) == ("publisher", "published", TEAM)
         assert chat_limits.started == [("publisher", {"bucket": "direct", "outside": True, "kind": "published"})]
 
+    def test_an_attachment_keeps_the_request_id_its_stream_carried(self, pg_conn, patch_worker_db, task_self,
+                                                                    monkeypatch, chat_limits):
+        """Its OCR rows are then found by the request that sent the file; without one it gets an id of its own."""
+        seen: List[Any] = []
+        self._worker(monkeypatch, lambda *a, **k: seen.append(current_run_billing()) or Document(text="t"))
+
+        self._run(task_self, billing={"payer": "alice", "kind": "chat", "team_id": None, "request_id": "req-42"})
+        self._run(task_self, billing={"payer": "alice", "kind": "chat", "team_id": None})
+
+        assert seen[0].request_id == "req-42"
+        assert seen[1].request_id and seen[1].request_id != "req-42"
+
     def test_a_carried_kind_is_used_as_it_is(self, pg_conn, patch_worker_db, task_self, monkeypatch, chat_limits):
         seen: List[Any] = []
         self._worker(monkeypatch, lambda *a, **k: seen.append(current_run_billing()) or Document(text="t"))

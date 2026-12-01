@@ -2142,7 +2142,9 @@ def _chat_ocr_billed(
 _ATTACHMENT_BILLING_KEYS = ("agent_id", "billing")
 
 
-def _attachment_billing(file_info: Mapping[str, Any], user: str) -> Tuple[Optional[str], str, Optional[str]]:
+def _attachment_billing(
+    file_info: Mapping[str, Any], user: str,
+) -> Tuple[Optional[str], str, Optional[str], Optional[str]]:
     """Who pays for an attachment's OCR, as what kind of run, in which workspace.
 
     An attachment sent with a ``/v1`` request carries the billing that
@@ -2157,11 +2159,19 @@ def _attachment_billing(file_info: Mapping[str, Any], user: str) -> Tuple[Option
         user: The uploader (on ``/v1``, the agent's owner).
 
     Returns:
-        ``(payer, kind, team_id)``; the payer is None when nobody can be billed.
+        ``(payer, kind, team_id, request_id)``; the payer is None when nobody
+        can be billed, and the request id is the carried request's, so the
+        file's OCR rows can be told from that request's by it (None when none
+        was carried: the block then gets an id of its own).
     """
-    carried = carried_billing(file_info.get("billing"))
+    billing = file_info.get("billing")
+    carried = carried_billing(billing)
     if carried is not None:
-        return carried.payer, carried.kind or "chat", carried.team_id
+        request_id = billing.get("request_id") if isinstance(billing, Mapping) else None
+        return (
+            carried.payer, carried.kind or "chat", carried.team_id,
+            carried.request_id if isinstance(request_id, str) and request_id else None,
+        )
     agent_id = file_info.get("agent_id") or None
     if agent_id:
         try:
@@ -2169,8 +2179,8 @@ def _attachment_billing(file_info: Mapping[str, Any], user: str) -> Tuple[Option
         except Exception:  # noqa: BLE001 - nobody is billed rather than the wrong person
             logging.warning("Could not read who pays for agent %s", agent_id, exc_info=True)
             payer, team_id = None, None
-        return payer, "published", team_id
-    return payer_for(user), "chat", None
+        return payer, "published", team_id, None
+    return payer_for(user), "chat", None, None
 
 
 @dataclass
@@ -4669,8 +4679,8 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             # billed to whoever pays for that chat, as its model calls are
             # (:func:`_attachment_billing`), and refused once their allowance
             # is used up.
-            payer, run_kind, billing_team = _attachment_billing(file_info, user)
-            with _chat_ocr_billed(payer, kind=run_kind, team_id=billing_team):
+            payer, run_kind, billing_team, request_id = _attachment_billing(file_info, user)
+            with _chat_ocr_billed(payer, kind=run_kind, team_id=billing_team, request_id=request_id):
                 attachment_document = storage.process_file(relative_path, _parse_local_file)
         except (NoTextLayerError, OcrRefusedError) as exc:
             # A PDF with no text layer is still a usable attachment: models
