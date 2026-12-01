@@ -522,7 +522,7 @@ export default function Conversation() {
     setCompanion({ kind: 'artifact', ...artifact });
   }, []);
 
-  const handleScrollToPrompt = useCallback((index: number) => {
+  const scrollToPrompt = useCallback((index: number) => {
     const item = Array.from(
       document.querySelectorAll<HTMLElement>(
         `[data-slot="message-scroller-viewport"] [data-message-id="q-${index}"]`,
@@ -537,6 +537,18 @@ export default function Conversation() {
       block: 'start',
     });
   }, []);
+
+  const handleScrollToPrompt = useCallback(
+    (index: number) => {
+      if (!isMobile) {
+        scrollToPrompt(index);
+        return;
+      }
+      setCompanion(null);
+      window.requestAnimationFrame(() => scrollToPrompt(index));
+    },
+    [isMobile, scrollToPrompt],
+  );
 
   // The artifact showing, whether opened from its card or from a list.
   const shownArtifact =
