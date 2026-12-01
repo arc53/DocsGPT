@@ -683,11 +683,12 @@ class TestFailures:
         runs.update(str(run["id"]), {"status": "failed", "finished_at": _now()})
         assert activity_now.build_now(pg_conn, "u1")["stats"]["failed_24h"] == 1
 
-    def test_a_scheduled_run_whose_request_expired_or_was_cancelled_is_no_failure(self, pg_conn):
+    def test_a_scheduled_run_a_request_ended_is_no_failure(self, pg_conn):
+        # Nobody answered in time, it was cancelled, or a person denied a tool call it needed.
         agent = _agent(pg_conn)
         schedule = SchedulesRepository(pg_conn).create("u1", agent, "recurring", "x", cron="0 7 * * *")
         runs = ScheduleRunsRepository(pg_conn)
-        for reason in ("request_expired", "request_cancelled"):
+        for reason in ("request_expired", "request_cancelled", "request_denied"):
             run = runs.record_pending(str(schedule["id"]), "u1", agent, scheduled_for=_now())
             runs.update(str(run["id"]), {"status": "failed", "finished_at": _now(), "error_type": reason})
         assert activity_now.build_now(pg_conn, "u1")["stats"]["failed_24h"] == 0

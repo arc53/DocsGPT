@@ -754,10 +754,14 @@ def _run_agent_headless(
             from docsgpt.person_requests.tool_pause import pause_for_approval, run_context
 
             if resumed_state is not None:
+                from docsgpt.person_requests.tool_resume import request_endings
+
                 fixed = {
                     **resumed_state,
                     "setting": approval_setting.model_dump(mode="json"),
                     "run_scope_id": getattr(tool_executor, "run_scope_id", None),
+                    # The next pause has decisions of its own: what this one's requests stopped is carried on.
+                    "request_endings": request_endings(resumed_state),
                 }
             else:
                 fixed = run_context(
@@ -808,10 +812,18 @@ def _run_agent_headless(
 
     denied = list(getattr(tool_executor, "headless_denials", []))
     cannot_complete: Optional[str] = None
+    # How the tool requests that stopped a call of this run ended (the rest of a paused run only), first the
+    # one that names it.
+    request_ending: Optional[str] = None
+    stopped_by_request = False
     if endpoint == "schedule":
         cannot_complete, answer_full = _scheduled_cannot_complete(
             agent, tool_executor, agent_type, answer_full, last_round_start
         )
+        if resumed_state is not None:
+            from docsgpt.person_requests.tool_resume import request_endings
+
+            request_ending = next(iter(request_endings(resumed_state)), None)
     if limit_stop is None and stream_error:
         # A workflow step reports a refused call as its own error event; the run's limits remember the stop.
         limit_stop = limits_stop()
@@ -837,6 +849,15 @@ def _run_agent_headless(
             str(d.get("tool_name") or d.get("action_name") or "?") for d in denied
         )
         error = f"headless allowlist blocked required tool: {blocked}"[:500]
+    # Likewise a person's tool request that stopped a call (denied it, let it expire, cancelled it): the run ends
+    # as that request did, not as its agent's failure. The model's own sentence says what it lacked, and is kept
+    # as its report so a one-time task's chat still hears why.
+    elif request_ending and (not answer_full.strip() or cannot_complete):
+        from docsgpt.person_requests.tool_resume import REQUEST_ENDING_SENTENCES
+
+        error_type, stopped_by_request = request_ending, True
+        cannot_complete = cannot_complete or REQUEST_ENDING_SENTENCES[request_ending]
+        error = cannot_complete[:500]
     elif stream_error:
         # A workflow whose agent moved workspace before its Ask a Person step could ask ends as a move ends a
         # waiting run (``request_cancelled``, not a failure): its agent says so in ``_ended_reason``.
@@ -849,7 +870,7 @@ def _run_agent_headless(
             error = stream_error
     else:
         error_type = None
-    if error_type or waiting is not None:
+    if (error_type and not stopped_by_request) or waiting is not None:
         cannot_complete = None
     if stream_error:
         logger.warning(

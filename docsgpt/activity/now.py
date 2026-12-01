@@ -962,7 +962,8 @@ def _failed_last_day(conn: Connection, user_id: str, team_id: Optional[str] = No
 
     A scheduled run that ended at an Ask a Person step because its request
     expired or was cancelled is not counted: History shows it as such, not as
-    failed.
+    failed. Nor is one that could not finish after a person's tool request
+    stopped one of its calls (denied it, let it expire, cancelled it).
     """
     scalar = conn.execute(
         text(
@@ -972,8 +973,9 @@ def _failed_last_day(conn: Connection, user_id: str, team_id: Optional[str] = No
                JOIN schedules s ON s.id = sr.schedule_id
                LEFT JOIN agents a ON a.id = s.agent_id
                WHERE sr.user_id = :user_id AND sr.status IN ('failed', 'timeout')
-                 -- Ended because nobody answered its request in time, or it was cancelled: no failure.
-                 AND COALESCE(sr.error_type, '') NOT IN ('request_expired', 'request_cancelled')
+                 -- Ended because nobody answered its request in time, it was cancelled, or a person denied
+                 -- a tool call it needed: no failure.
+                 AND COALESCE(sr.error_type, '') NOT IN ('request_expired', 'request_cancelled', 'request_denied')
                  AND COALESCE(sr.finished_at, sr.scheduled_for) > now() - interval '24 hours'
                  AND {schedule_in_workspace})
             + (SELECT COUNT(*) FROM background_jobs j

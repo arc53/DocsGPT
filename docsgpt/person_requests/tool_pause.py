@@ -50,7 +50,9 @@ TOOL_ANSWERS = ({"label": "Approve", "sourceHandle": APPROVE}, {"label": "Deny",
 #: ``state["version"]``.
 STATE_VERSION = 1
 
-#: The state keys fixed when the run started; a resumed run that pauses again keeps them.
+#: The state keys fixed when the run started; a resumed run that pauses again keeps them. ``request_endings``
+#: is the one that grows: how the requests that stopped a call of the run's earlier pauses ended
+#: (``tool_resume.request_endings``), so a scheduled run that can't finish later still names them.
 FIXED_KEYS = (
     "agent_id",
     "owner_id",
@@ -71,6 +73,7 @@ FIXED_KEYS = (
     "caller",
     "setting",
     "run_scope_id",
+    "request_endings",
 )
 
 #: How a trigger is named in the request's message.

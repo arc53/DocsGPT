@@ -29,7 +29,7 @@ PAUSED_TURN = [
 
 
 def _run(pg_conn, monkeypatch, *, config=None, agent_type="classic", endpoint="schedule", events=None,
-         pause_view=None, owner="owner-1", **extra):
+         pause_view=None, owner="owner-1", continuation=None, **extra):
     from docsgpt.agents import headless_runner as hr
     from docsgpt.storage.db.repositories.agents import AgentsRepository
 
@@ -44,7 +44,9 @@ def _run(pg_conn, monkeypatch, *, config=None, agent_type="classic", endpoint="s
 
     agent = MagicMock(name="agent")
     agent.gen.return_value = iter(PAUSED_TURN if events is None else events)
-    agent.gen_continuation.return_value = iter([{"answer": "Sent."}, {"tool_calls": []}])
+    agent.gen_continuation.return_value = iter(
+        [{"answer": "Sent."}, {"tool_calls": []}] if continuation is None else continuation
+    )
     agent.llm.token_usage = {"prompt_tokens": 1, "generated_tokens": 1}
     agent._pending_continuation = {"messages": [], "pending_tool_calls": [PENDING], "tools_dict": {}}
     built: dict = {"pauses": [], "events": []}
@@ -275,3 +277,96 @@ def test_a_waiting_run_is_not_failed_by_what_it_said_so_far(pg_conn, monkeypatch
     outcome = built["outcome"]
     assert outcome["waiting"] == VIEW
     assert outcome["error_type"] is None and outcome["cannot_complete"] is None
+
+
+DENIED = {"decision": "denied", "status": "answered", "by": "dana", "comment": "Not this week."}
+EXPIRED = {"decision": "denied", "status": "expired", "denial": "Not run: nobody approved this action in time."}
+CANCELLED = {"decision": "denied", "status": "cancelled", "denial": "Not run: the request was cancelled."}
+APPROVED = {"decision": "approved", "status": "answered", "by": "dana"}
+UNASKED = {"decision": "denied", "status": "unasked", "denial": "Not run: nobody could be asked."}
+SAID = "I can't file it without the tool."
+
+
+def _rest(pg_conn, monkeypatch, decisions, *, reason=SAID, earlier=None, **kwargs):
+    """The rest of a paused run carried on with ``decisions``; its model reports ``reason`` (None: it doesn't)."""
+    state = {"trigger": "schedule", "messages": [], "tools_dict": {}, "pending_tool_calls": [PENDING],
+             "caller": {}, "decisions": decisions}
+    if earlier is not None:
+        state["request_endings"] = earlier
+    resume = {"state": state, "actions": [{"call_id": "call-1", "decision": "denied"}], "deciders": {}, "denials": {}}
+    monkeypatch.setattr("docsgpt.agents.headless_runner.cannot_complete_reason", lambda *_a, **_k: reason)
+    return _run(pg_conn, monkeypatch, tool_resume=resume, **kwargs)
+
+
+@pytest.mark.unit
+class TestARunARequestStoppedShort:
+    """A scheduled run that can't finish after a person's tool request stopped a call ends as that request ended."""
+
+    @pytest.mark.parametrize(
+        "decision, ending",
+        [(DENIED, "request_denied"), (EXPIRED, "request_expired"), (CANCELLED, "request_cancelled")],
+    )
+    def test_the_run_names_the_requests_end_and_keeps_the_models_sentence(
+        self, pg_conn, monkeypatch, decision, ending
+    ):
+        outcome = _rest(pg_conn, monkeypatch, {"call-1": decision})["outcome"]
+        assert outcome["error_type"] == ending
+        assert outcome["error"] == SAID
+        # Kept, so a one-time task set from a chat still explains itself there.
+        assert outcome["cannot_complete"] == SAID
+
+    @pytest.mark.parametrize(
+        "decisions, ending",
+        [
+            ({"a": DENIED, "b": EXPIRED, "c": CANCELLED}, "request_expired"),
+            ({"a": CANCELLED, "b": DENIED}, "request_denied"),
+            ({"a": CANCELLED, "b": APPROVED}, "request_cancelled"),
+        ],
+    )
+    def test_an_expiry_wins_then_a_denial_then_a_cancel(self, pg_conn, monkeypatch, decisions, ending):
+        assert _rest(pg_conn, monkeypatch, decisions)["outcome"]["error_type"] == ending
+
+    def test_a_call_an_earlier_pause_of_the_run_lost_counts_too(self, pg_conn, monkeypatch):
+        outcome = _rest(pg_conn, monkeypatch, {"call-1": APPROVED}, earlier=["request_denied"])["outcome"]
+        assert outcome["error_type"] == "request_denied"
+
+    @pytest.mark.parametrize("decision", [APPROVED, UNASKED])
+    def test_a_run_no_request_stopped_still_cannot_complete(self, pg_conn, monkeypatch, decision):
+        outcome = _rest(pg_conn, monkeypatch, {"call-1": decision})["outcome"]
+        assert outcome["error_type"] is None
+        assert outcome["cannot_complete"] == SAID
+
+    def test_a_run_that_finishes_anyway_is_no_failure(self, pg_conn, monkeypatch):
+        outcome = _rest(pg_conn, monkeypatch, {"call-1": DENIED}, reason=None)["outcome"]
+        assert outcome["error_type"] is None and outcome["cannot_complete"] is None
+        assert outcome["answer"] == "Sent."
+
+    def test_a_run_that_says_nothing_after_a_denial_ends_as_the_denial(self, pg_conn, monkeypatch):
+        from docsgpt.person_requests.tool_resume import REQUEST_ENDING_SENTENCES
+
+        outcome = _rest(
+            pg_conn, monkeypatch, {"call-1": DENIED}, reason=None, continuation=[{"answer": ""}, {"tool_calls": []}]
+        )["outcome"]
+        assert outcome["error_type"] == "request_denied"
+        assert outcome["error"] == REQUEST_ENDING_SENTENCES["request_denied"]
+        assert outcome["cannot_complete"] == REQUEST_ENDING_SENTENCES["request_denied"]
+
+    def test_only_a_scheduled_run_is_named_so(self, pg_conn, monkeypatch):
+        outcome = _rest(
+            pg_conn, monkeypatch, {"call-1": DENIED}, endpoint="webhook", continuation=[{"answer": ""}]
+        )["outcome"]
+        assert outcome["error_type"] is None
+
+    def test_a_run_that_pauses_again_carries_what_its_requests_ended_as(self, pg_conn, monkeypatch):
+        built = _rest(
+            pg_conn, monkeypatch, {"call-1": EXPIRED, "call-0": APPROVED}, earlier=["request_denied"],
+            pause_view=VIEW, continuation=PAUSED_TURN,
+        )
+        assert built["outcome"]["waiting"] == VIEW
+        [fixed] = built["pauses"]
+        assert sorted(fixed["request_endings"]) == ["request_denied", "request_expired"]
+
+    def test_a_pause_keeps_what_the_runs_requests_ended_as(self):
+        from docsgpt.person_requests.tool_pause import FIXED_KEYS
+
+        assert "request_endings" in FIXED_KEYS

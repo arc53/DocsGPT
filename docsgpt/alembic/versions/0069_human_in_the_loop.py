@@ -40,9 +40,11 @@ in the order listed here, last first.
   of one turn), and the pause goes with it. ``status`` is ``waiting``, or
   ``resuming`` once a resume claimed it.
 * **Scheduled run endings.** ``schedule_runs.error_type`` may be
-  ``request_expired`` or ``request_cancelled``: a scheduled workflow run
-  that ended at its Ask a Person step says why. Downgrade records them as
-  ``agent_error``, as before.
+  ``request_expired``, ``request_cancelled`` or ``request_denied``: a
+  scheduled workflow run that ended at its Ask a Person step says why, and
+  so does a scheduled run that could not finish after a person's tool
+  request stopped one of its calls (denied, expired or cancelled).
+  Downgrade records them as ``agent_error``, as before.
 
 Idempotent both ways; downgrade drops what each section added.
 
@@ -332,12 +334,13 @@ _RUN_ERRORS = (
     "'overlap', 'stream_error', 'empty_output', 'cannot_complete', 'owner_inactive', "
     "'payer_out_of_allowance', 'payer_left', 'no_payer'"
 )
-#: A scheduled workflow run that ended at its Ask a Person step: nobody answered in time, or it was cancelled.
-_REQUEST_ENDINGS = "'request_expired', 'request_cancelled'"
+#: A scheduled run a person's request stopped: nobody answered in time, it was cancelled, or (a tool request) a
+#: person denied the call.
+_REQUEST_ENDINGS = "'request_expired', 'request_cancelled', 'request_denied'"
 
 
 def _upgrade_schedule_run_errors() -> None:
-    """Let a scheduled run's ``error_type`` name an expired or cancelled request (checked by :func:`_validate`)."""
+    """Let a scheduled run's ``error_type`` name how a request stopped it (checked by :func:`_validate`)."""
     _add_constraint(
         "schedule_runs",
         "schedule_runs_error_type_chk",

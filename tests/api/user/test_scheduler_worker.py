@@ -1720,6 +1720,56 @@ class TestWaitingForAPerson:
         sched = self._end_at_the_step(pg_engine, "request_cancelled")
         assert sched["consecutive_failure_count"] == 1
 
+    _SAID = "I can't file the scorecard: creating the task was denied."
+
+    def _stopped_short(self, pg_engine, ending, *, streak=1):
+        """A paused tool run's rest that can't finish after a request stopped a call, as the runner names it."""
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET consecutive_failure_count = :n WHERE id = CAST(:id AS uuid)"),
+                {"n": streak, "id": str(schedule["id"])},
+            )
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {**self._WAITING, "answer": "", "waiting": None, "error_type": ending, "error": self._SAID,
+                "cannot_complete": self._SAID}
+        result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        return result, row, sched
+
+    def test_a_run_a_person_denied_a_call_of_ends_as_the_denial(self, pg_engine, patched_engine, stub_events):
+        result, row, sched = self._stopped_short(pg_engine, "request_denied")
+        assert result["status"] == "failed" and result["error_type"] == "request_denied"
+        assert row["status"] == "failed" and row["error_type"] == "request_denied"
+        assert row["error"] == self._SAID, "the model's own sentence is kept"
+        assert sched["consecutive_failure_count"] == 1, "a denial neither counts nor resets the streak"
+        assert sched["status"] == "active"
+
+    def test_a_denial_sends_no_failure_notice(self, pg_engine, patched_engine, stub_events, monkeypatch):
+        from docsgpt.api.user import scheduler_worker
+
+        sent: list = []
+        monkeypatch.setattr("docsgpt.notifications.notify.notify_user", lambda **kw: sent.append(kw))
+        monkeypatch.setattr(scheduler_worker.settings, "SCHEDULE_NOTIFY_RECURRING_FAILURES", True)
+        _result, _row, sched = self._stopped_short(pg_engine, "request_denied", streak=0)
+        assert sched["consecutive_failure_count"] == 0
+        assert sent == []
+
+    def test_a_run_whose_call_nobody_approved_in_time_counts(self, pg_engine, patched_engine, stub_events):
+        _result, row, sched = self._stopped_short(pg_engine, "request_expired")
+        assert row["error_type"] == "request_expired" and row["error"] == self._SAID
+        assert sched["consecutive_failure_count"] == 2 and sched["status"] == "paused"
+
+    def test_a_run_whose_calls_request_was_cancelled_does_not_count(self, pg_engine, patched_engine, stub_events):
+        _result, row, sched = self._stopped_short(pg_engine, "request_cancelled")
+        assert row["error_type"] == "request_cancelled"
+        assert sched["consecutive_failure_count"] == 1
+
     _MOVED = {
         **_WAITING,
         "waiting": None,
@@ -2140,4 +2190,23 @@ class TestDeliveringAPausedToolRunsRest:
         assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
         assert [e[0] for e in stub_events].count("schedule.run.completed") == 2, "the first segment's and the rest's"
         assert self._pauses(pg_engine) == []
+
+    def test_a_one_time_task_a_denial_stopped_still_explains_in_its_chat(
+        self, pg_engine, patched_engine, stub_events, quiet_notifications
+    ):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        run_id, conversation_id = self._waiting_run(pg_engine, chat=True)
+        said = "I can't send the refund: the payment step was denied."
+        rest = {**self._REST, "answer": said, "error_type": "request_denied", "error": said, "cannot_complete": said}
+        result = finish_resumed_scheduled_run(run_id, rest)
+        assert result["status"] == "failed" and result["error_type"] == "request_denied"
+        assert "chat_pending" not in result
+        with pg_engine.connect() as conn:
+            turns = [r[0] for r in conn.execute(
+                text("SELECT response FROM conversation_messages WHERE conversation_id = CAST(:c AS uuid)"),
+                {"c": conversation_id},
+            ).fetchall()]
+        assert turns == [f"Checked the invoice.\n\n{said}"]
+        assert self._row(pg_engine, run_id)["message_id"] is not None
 

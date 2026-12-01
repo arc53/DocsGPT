@@ -233,9 +233,15 @@ def _notify_failing(schedule: Dict[str, Any], kind: str, error_type: Optional[st
     )
 
 
-#: A run that ended because someone cancelled its Ask a Person request: a choice, not a failure, so the
-#: failure count neither grows nor resets. One whose request expired (``request_expired``) does count.
+#: A run that ended because someone cancelled its request (Ask a Person, or a tool call's approval), or that
+#: could not finish after a person denied one of its tool calls: a choice, not a failure, so the failure count
+#: neither grows nor resets and no failure notice goes out. One whose request expired (``request_expired``) counts.
 _REQUEST_CANCELLED = "request_cancelled"
+_REQUEST_DENIED = "request_denied"
+_CHOSEN_ENDINGS = (_REQUEST_CANCELLED, _REQUEST_DENIED)
+#: The endings a run a person's tool request stopped short is named by (``headless_runner``). With the agent's
+#: report on its outcome, such a run still answers a one-time task's chat, as a ``cannot_complete`` does.
+_REQUEST_ENDINGS = ("request_expired", _REQUEST_DENIED, _REQUEST_CANCELLED)
 
 
 def _counts_toward_autopause(run: Dict[str, Any], error_type: Optional[str] = None) -> bool:
@@ -244,8 +250,9 @@ def _counts_toward_autopause(run: Dict[str, Any], error_type: Optional[str] = No
     A Run now is watched by whoever started it, so it doesn't. Nor does a run
     stopped for its payer (out of allowance mid-run): that clears by itself,
     and auto-pause would leave the schedule off after it had. Nor does a run
-    whose Ask a Person request was cancelled: someone chose to stop it. A run
-    whose request expired with nobody answering does count.
+    whose request was cancelled, or that could not finish after a person
+    denied one of its tool calls: someone chose to stop it. A run whose
+    request expired with nobody answering does count.
 
     Args:
         run: The run.
@@ -257,7 +264,7 @@ def _counts_toward_autopause(run: Dict[str, Any], error_type: Optional[str] = No
     return (
         run.get("trigger_source") != "manual"
         and error_type not in PAUSE_REASONS
-        and error_type != _REQUEST_CANCELLED
+        and error_type not in _CHOSEN_ENDINGS
     )
 
 
@@ -375,9 +382,16 @@ def _deliver_turn(schedule: Dict[str, Any], run: Dict[str, Any], outcome: Dict[s
     return True
 
 
+def _reports_cannot_complete(outcome: Dict[str, Any], error_type: Optional[str]) -> bool:
+    """Whether the agent said it can't do the task: a ``cannot_complete``, or a run a tool request stopped short."""
+    return error_type == "cannot_complete" or (
+        error_type in _REQUEST_ENDINGS and bool(outcome.get("cannot_complete"))
+    )
+
+
 def _turn_of(outcome: Dict[str, Any], error_type: Optional[str], error_text: Optional[str]) -> Dict[str, Any]:
     """What a one-time task's chat turn says: the answer, or why the agent could not do the task."""
-    if error_type == "cannot_complete" and not (outcome.get("answer") or "").strip():
+    if _reports_cannot_complete(outcome, error_type) and not (outcome.get("answer") or "").strip():
         return {**outcome, "answer": error_text}
     return outcome
 
@@ -866,7 +880,7 @@ def finish_scheduled_run(
     # the user learns why instead of hearing nothing.
     chat_due = bool(
         schedule.get("trigger_type") == "once"
-        and (new_status == "success" or error_type == "cannot_complete")
+        and (new_status == "success" or _reports_cannot_complete(outcome, error_type))
         and schedule.get("origin_conversation_id")
     )
 

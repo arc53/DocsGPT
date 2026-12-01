@@ -269,13 +269,20 @@ class TestRunsThatWaited:
         pg_conn.execute(text("DELETE FROM agent_run_pauses"))
         assert [r["status"] for r in history.list_history(pg_conn, "u1")["runs"]] == ["failed"]
 
-    @pytest.mark.parametrize("reason, status", [("request_expired", "expired"), ("request_cancelled", "cancelled")])
+    @pytest.mark.parametrize(
+        "reason, status",
+        [("request_expired", "expired"), ("request_cancelled", "cancelled"), ("request_denied", "denied")],
+    )
     def test_a_scheduled_run_ended_at_its_step_names_why(self, pg_conn, reason, status):
         run = _schedule_run(pg_conn, status="failed")
         ScheduleRunsRepository(pg_conn).update(str(run["id"]), {"error_type": reason})
         [row] = history.list_history(pg_conn, "u1")["runs"]
         assert (row["kind"], row["status"], row["error_type"]) == ("schedule", status, reason)
         assert history.list_history(pg_conn, "u1", status="failed")["runs"] == []
+        assert [r["id"] for r in history.list_history(pg_conn, "u1", status=status)["runs"]] == [row["id"]]
+
+    def test_denied_is_a_status_to_filter_by(self):
+        assert "denied" in history.STATUSES
 
     def test_separate_deliveries_stay_separate_rows(self, pg_conn):
         agent = _agent(pg_conn, "Onboarding")

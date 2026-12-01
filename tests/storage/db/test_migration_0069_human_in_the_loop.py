@@ -459,7 +459,7 @@ def _scheduled_run(conn, error_type: str | None = None) -> str:
 class TestScheduledRunEndings:
     """A scheduled workflow run that ended at its Ask a Person step names why."""
 
-    @pytest.mark.parametrize("reason", ["request_expired", "request_cancelled"])
+    @pytest.mark.parametrize("reason", ["request_expired", "request_cancelled", "request_denied"])
     def test_round_trip_allows_the_reason_then_records_it_as_an_agent_error(self, pg_conn, reason):
         with _ops(pg_conn) as migration:
             migration.upgrade()

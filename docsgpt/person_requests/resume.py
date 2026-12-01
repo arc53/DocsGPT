@@ -71,6 +71,8 @@ logger = logging.getLogger(__name__)
 #: (``quotas.pause.PAYER_LEFT`` / ``PAYER_OUT_OF_ALLOWANCE``).
 REQUEST_EXPIRED = "request_expired"
 REQUEST_CANCELLED = "request_cancelled"
+#: A scheduled run that could not finish after a person denied one of its tool calls (only a tool request).
+REQUEST_DENIED = "request_denied"
 #: The resume itself broke before the run could go on (the run row says why).
 RESUME_FAILED = "resume_failed"
 #: The run was saved waiting but its request was never made (the worker died between the two).

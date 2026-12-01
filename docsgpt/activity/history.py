@@ -24,7 +24,9 @@ for an answer is ``waiting``):
 A workflow run that waited for answers says for how long in all
 (``waited_ms``); one that ended because its request expired or was
 cancelled names that reason (``error_type``) and is ``expired`` or
-``cancelled``, so it reads, and filters, apart from a failure.
+``cancelled``, so it reads, and filters, apart from a failure. So does a
+scheduled run that could not finish after a person's tool request stopped one
+of its calls; one a person denied (``request_denied``) is ``denied``.
 
 Settings › Logs stays the raw, technical log; this is the readable "what did
 my automations do" view.
@@ -52,7 +54,7 @@ from docsgpt.storage.db.repositories.person_requests import team_member_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
 
 KINDS = ("schedule", "webhook", "workflow", "job", "monitor", "request")
-STATUSES = ("success", "failed", "timeout", "skipped", "cancelled", "answered", "expired")
+STATUSES = ("success", "failed", "timeout", "skipped", "cancelled", "answered", "expired", "denied")
 
 #: Kinds whose row is one workflow run, which may have waited for answers.
 _WAITING_KINDS = ("workflow", "webhook")
@@ -79,9 +81,11 @@ _SCHEDULE = f"""
            s.agent_id::text AS agent_id, a.name AS agent_name,
            sr.conversation_id::text AS conversation_id, NULL::text AS conversation_name,
            sr.trigger_source AS trigger,
-           -- A scheduled workflow run that ended at its Ask a Person step names why, as a workflow run does.
+           -- A scheduled workflow run that ended at its Ask a Person step names why, as a workflow run does;
+           -- so does a run that could not finish after a person's tool request stopped one of its calls.
            CASE WHEN sr.status = 'failed' AND sr.error_type = 'request_expired' THEN 'expired'
                 WHEN sr.status = 'failed' AND sr.error_type = 'request_cancelled' THEN 'cancelled'
+                WHEN sr.status = 'failed' AND sr.error_type = 'request_denied' THEN 'denied'
                 ELSE sr.status END AS status,
            COALESCE(sr.finished_at, sr.scheduled_for) AS at,
            (EXTRACT(EPOCH FROM (sr.finished_at - sr.started_at)) * 1000)::bigint AS duration_ms,
@@ -431,7 +435,9 @@ def list_history(
         kind: One of ``KINDS``, or None for every kind.
         status: ``failed`` (failed or timed out), another of ``STATUSES``
             (``answered`` is a request's; ``expired`` a request's or a run's
-            that ended because its request expired), or None for all.
+            that ended because its request expired; ``denied`` a scheduled
+            run's that could not finish after a person denied one of its tool
+            calls), or None for all.
         query: Case-insensitive text matched against the run's title (a
             job's as shown), agent and conversation names.
         days: How far back to look (clamped to ``1..MAX_DAYS``).

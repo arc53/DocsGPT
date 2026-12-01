@@ -66,6 +66,8 @@ from docsgpt.person_requests.resume import (
     PAYER_LEFT,
     PAYER_OUT_OF_ALLOWANCE,
     REQUEST_CANCELLED,
+    REQUEST_DENIED,
+    REQUEST_EXPIRED,
     RESUME_FAILED,
     TIMED_OUT,
     agent_limit_sentence,
@@ -84,6 +86,18 @@ NOT_ANSWERED = "Not run: nobody approved this action in time."
 CANCELLED = "Not run: the request to approve this action was cancelled."
 #: ... and for one nobody could be asked about.
 NOBODY_ASKED = "Not run: nobody could be asked to approve this action."
+
+#: How a tool request that stopped a call ended, by its decision's status: a person's deny (``answered``), no
+#: answer in time, a cancel. A call nobody could be asked about (``unasked``) was stopped by no request.
+_REQUEST_ENDINGS = {"answered": REQUEST_DENIED, "expired": REQUEST_EXPIRED, "cancelled": REQUEST_CANCELLED}
+#: Which ending names a run several requests stopped: an expiry counts toward auto-pause, so it comes first.
+_ENDING_ORDER = (REQUEST_EXPIRED, REQUEST_DENIED, REQUEST_CANCELLED)
+#: Why a scheduled run that said nothing after a request stopped one of its calls could not finish.
+REQUEST_ENDING_SENTENCES = {
+    REQUEST_EXPIRED: "Nobody approved a tool call in time, so the run could not finish.",
+    REQUEST_DENIED: "A person denied a tool call, so the run could not finish.",
+    REQUEST_CANCELLED: "The request to approve a tool call was cancelled, so the run could not finish.",
+}
 
 #: The endpoint the rest of a run records, by trigger.
 _ENDPOINTS = {"schedule": "schedule", "webhook": "webhook", "api": "tool_resume"}
@@ -392,6 +406,29 @@ def tool_resume_of(state: dict, pause_id: Optional[str] = None) -> Dict[str, Any
         if decided.get("denial"):
             denials[call_id] = decided["denial"]
     return {"state": state, "pause_id": pause_id, "actions": actions, "deciders": deciders, "denials": denials}
+
+
+def request_endings(state: dict) -> list[str]:
+    """How the tool requests that stopped a call of a paused run ended: its earlier pauses' and this one's.
+
+    A scheduled run that then says it can't finish ends as the first of
+    them (:data:`_ENDING_ORDER`) rather than as its agent's failure.
+
+    Args:
+        state: The pause's state: ``request_endings`` (carried on from the run's earlier pauses) and
+            ``decisions``.
+
+    Returns:
+        The distinct endings (``request_expired``, ``request_denied``, ``request_cancelled``), first the one
+        that names the run.
+    """
+    found = {ending for ending in state.get("request_endings") or [] if ending in _ENDING_ORDER}
+    for decided in (state.get("decisions") or {}).values():
+        if isinstance(decided, dict) and decided.get("decision") != "approved":
+            ending = _REQUEST_ENDINGS.get(str(decided.get("status")))
+            if ending is not None:
+                found.add(ending)
+    return [ending for ending in _ENDING_ORDER if ending in found]
 
 
 def _agent_config(state: dict) -> Optional[dict]:
