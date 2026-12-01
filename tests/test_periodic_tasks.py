@@ -70,6 +70,43 @@ def _send_schedule_names(app, conn) -> None:
     conn.close()
 
 
+def _names_in_forked_child(app) -> list[str]:
+    """The schedule a forked child of this process reads from ``app``."""
+    context = multiprocessing.get_context("fork")
+    receiver, sender = context.Pipe(duplex=False)
+    child = context.Process(target=_send_schedule_names, args=(app, sender))
+    child.start()
+    sender.close()
+    try:
+        assert receiver.poll(60), "the forked child sent nothing"
+        return receiver.recv()
+    finally:
+        child.join(10)
+        if child.is_alive():
+            child.kill()
+
+
+@pytest.fixture
+def configured_app():
+    """An app of its own, configured from the config module, and the names a test adds to its schedule.
+
+    ``add_periodic_task`` stores an entry in the dict the config module holds, so the names are removed again.
+    """
+    from docsgpt.celery_publish import Celery
+
+    app = Celery("periodic-tasks-test", config_source="docsgpt.celeryconfig", set_as_current=False)
+    assert app.conf.beat_schedule and app.configured
+    added: list[str] = []
+    yield app, added
+    for name in added:
+        celeryconfig.beat_schedule.pop(name, None)
+
+
+needs_fork = pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(), reason="no fork on this platform"
+)
+
+
 @pytest.mark.unit
 class TestBeatSchedule:
     def test_every_entry_has_a_stable_name(self):
@@ -210,20 +247,52 @@ class TestScheduleReachesEveryProcess:
             ANALYTICS_ONLY if analytics else set()
         )
 
-    @pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="no fork on this platform")
+    @needs_fork
     def test_a_forked_process_has_it(self):
         """The Linux path: the child keeps the parent's app."""
-        context = multiprocessing.get_context("fork")
-        receiver, sender = context.Pipe(duplex=False)
-        child = context.Process(target=_send_schedule_names, args=(_celery(), sender))
-        child.start()
-        sender.close()
-        try:
-            assert receiver.poll(60), "the forked child sent nothing"
-            names = receiver.recv()
-        finally:
-            child.join(10)
-            if child.is_alive():
-                child.kill()
+        assert _names_in_forked_child(_celery()) == sorted(celeryconfig.beat_schedule)
 
-        assert names == sorted(celeryconfig.beat_schedule)
+
+@pytest.mark.unit
+class TestAddPeriodicTaskStillWorks:
+    """A downstream module can add an entry of its own with ``add_periodic_task`` when it is imported.
+
+    The worker and beat import such a module from ``imports``, after the app is configured. The entry reaches
+    every beat that shares that app: a standalone one, and one forked from the worker. A spawned beat has
+    only what is in the config module.
+    """
+
+    def _add(self, configured_app) -> tuple:
+        app, added = configured_app
+        added.append("added-by-a-downstream-module")
+        app.add_periodic_task(
+            timedelta(days=1), app.signature("docsgpt.api.user.tasks.version_check_task"), name=added[0]
+        )
+        return app, added[0]
+
+    def test_an_entry_added_after_configure_is_kept_with_the_config_entries(self, configured_app):
+        configured = set(periodic_tasks.beat_schedule())
+
+        app, name = self._add(configured_app)
+
+        assert set(app.conf.beat_schedule) == configured | {name}
+        assert app.conf.beat_schedule[name]["task"] == "docsgpt.api.user.tasks.version_check_task"
+        assert app.conf.beat_schedule[name]["schedule"] == timedelta(days=1)
+
+    def test_it_survives_the_config_being_read_again(self, configured_app):
+        """``docsgpt.app`` calls ``config_from_object`` on the configured app, which reads the module again."""
+        app, name = self._add(configured_app)
+
+        app.config_from_object("docsgpt.celeryconfig")
+
+        assert name in app.conf.beat_schedule
+        assert set(periodic_tasks.beat_schedule()) < set(app.conf.beat_schedule)
+
+    @needs_fork
+    def test_a_forked_process_has_it(self, configured_app):
+        app, name = self._add(configured_app)
+
+        names = _names_in_forked_child(app)
+
+        assert name in names
+        assert set(periodic_tasks.beat_schedule()) < set(names)
