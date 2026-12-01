@@ -889,8 +889,60 @@ def _migration_head() -> Optional[str]:
         return None
 
 
-def _check_postgres(uri: Optional[str]) -> Check:
-    """Connect, and say whether the schema is the one this version expects."""
+#: What turns a boolean setting off, as pydantic reads it.
+_OFF = frozenset({"0", "false", "f", "no", "n", "off"})
+
+
+def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Check]:
+    """What to say when the server answers but has no database of that name yet.
+
+    The backend creates and migrates its database when it starts (``AUTO_CREATE_DB``, ``AUTO_MIGRATE``), so
+    on a first run this is not a fault. It is one when a setting stops the backend from doing that, or when
+    the role may not create databases. Asked of the server's own ``postgres`` database, with the same
+    credentials.
+
+    Args:
+        uri: The ``POSTGRES_URI`` whose database is missing.
+        env: The stack's settings file.
+
+    Returns:
+        The check, or None when the server could not be asked and the connection error should stand.
+    """
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    try:
+        name = conninfo_to_dict(uri).get("dbname")
+        with psycopg.connect(make_conninfo(uri, dbname="postgres", connect_timeout=5)) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select current_setting('server_version'), rolcreatedb or rolsuper "
+                    "from pg_roles where rolname = current_user"
+                )
+                version, may_create = cursor.fetchone()
+    except (psycopg.Error, OSError, ValueError, TypeError):
+        return None
+    missing = f'PostgreSQL {version}, database "{name}" does not exist'
+    for setting in ("AUTO_CREATE_DB", "AUTO_MIGRATE"):
+        if str(env.get(setting) or "").strip().lower() in _OFF:
+            return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
+    if not may_create:
+        return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
+                                         "or grant the role CREATEDB")
+    return Check("postgres", "warn", f"{missing} yet; DocsGPT creates it on first start, or run "
+                                     "`docsgpt migrate` now")
+
+
+def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None) -> Check:
+    """Connect, and say whether the schema is the one this version expects.
+
+    Args:
+        uri: The database to check.
+        env: The stack's settings file; what it says about creating a missing database.
+
+    Returns:
+        The ``postgres`` line of the report.
+    """
     if not uri:
         return Check("postgres", "fail", "POSTGRES_URI is not set")
     try:
@@ -912,6 +964,11 @@ def _check_postgres(uri: Optional[str]) -> Check:
                 row = cursor.fetchone()
                 current = row[0] if row else None
     except (psycopg.Error, OSError, ValueError) as exc:
+        from docsgpt.storage.db.bootstrap import _is_missing_database
+
+        not_created = _database_not_created_yet(uri, env or {}) if _is_missing_database(exc) else None
+        if not_created:
+            return not_created
         return Check("postgres", "fail", f"cannot connect to {_endpoint(uri)}: {_scrub(str(exc).strip(), uri)}")
     head = _migration_head()
     if not current:
@@ -1386,7 +1443,7 @@ def doctor(args, context: Optional[Context] = None) -> int:
     checks = [
         Check("settings", "ok" if env_path.is_file() else "warn",
               f"{env_path}" if env_path.is_file() else f"{env_path} does not exist yet; defaults are in use"),
-        _check_postgres(args.postgres_uri or env.get("POSTGRES_URI")),
+        _check_postgres(args.postgres_uri or env.get("POSTGRES_URI"), env),
         _check_redis(redis_urls),
         _check_provider(env),
         _check_model(env),

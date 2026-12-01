@@ -442,6 +442,162 @@ class TestPostgresCheck:
         assert "POSTGRES_URI" in check.detail
 
 
+MISSING = (
+    'connection failed: connection to server at "127.0.0.1", port 5432 failed: '
+    'FATAL:  database "docsgpt" does not exist'
+)
+
+
+class MaintenanceCursor:
+    """The ``postgres`` database of a server whose role may, or may not, create databases."""
+
+    def __init__(self, may_create, version="17.2"):
+        self.rows = [(version, may_create)]
+
+    def execute(self, statement):
+        self.statement = statement
+
+    def fetchone(self):
+        return self.rows.pop(0)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+
+def _database_missing(monkeypatch, may_create=True, maintenance_error=None):
+    """A server that answers, without the database POSTGRES_URI names. Returns the conninfos it was asked for."""
+    import psycopg
+
+    asked = []
+
+    def connect(conninfo, **kwargs):
+        asked.append(conninfo)
+        if len(asked) == 1:
+            raise psycopg.OperationalError(MISSING)
+        if maintenance_error:
+            raise psycopg.OperationalError(maintenance_error)
+        return FakeConnection(MaintenanceCursor(may_create))
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    return asked
+
+
+class TestPostgresCheckBeforeTheDatabaseExists:
+    """A first run against a server that has no such database yet: the backend creates it when it starts."""
+
+    URI = "postgresql://docsgpt:hunter2@localhost:5432/docsgpt"
+
+    def test_it_is_not_a_failure_when_the_backend_will_create_it(self, monkeypatch):
+        asked = _database_missing(monkeypatch)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "warn"
+        assert 'database "docsgpt" does not exist yet' in check.detail
+        assert "creates it on first start" in check.detail
+        assert "17.2" in check.detail
+        assert "hunter2" not in check.detail
+        # Asked the server's own database, with the same credentials.
+        assert "dbname=postgres" in asked[1] and "user=docsgpt" in asked[1] and "host=localhost" in asked[1]
+
+    def test_a_role_that_may_not_create_databases_fails(self, monkeypatch):
+        _database_missing(monkeypatch, may_create=False)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert "may not create" in check.detail and "CREATEDB" in check.detail
+
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    @pytest.mark.parametrize("off", ["false", "0", "off", "No"])
+    def test_it_fails_when_the_backend_is_told_not_to_set_the_database_up(self, monkeypatch, setting, off):
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres(self.URI, {setting: off})
+
+        assert check.level == "fail"
+        assert setting in check.detail and "docsgpt migrate" in check.detail
+
+    def test_it_fails_when_the_server_cannot_be_asked(self, monkeypatch):
+        """No ``postgres`` database to ask, or no access to it: nothing says the database can be created."""
+        _database_missing(monkeypatch, maintenance_error="FATAL:  no pg_hba.conf entry for database postgres")
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert check.detail.startswith(f"cannot connect to {commands._endpoint(self.URI)}")
+        assert "does not exist" in check.detail and "hunter2" not in check.detail
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            'connection to server at "127.0.0.1", port 5432 failed: Connection refused',
+            'FATAL:  password authentication failed for user "docsgpt"',
+            'FATAL:  role "docsgpt" does not exist',
+            "could not translate host name \"db.internal\" to address: nodename nor servname provided",
+        ],
+    )
+    def test_a_wrong_host_password_or_role_still_fails_without_asking_further(self, monkeypatch, error):
+        import psycopg
+
+        asked = []
+
+        def refuse(conninfo, **kwargs):
+            asked.append(conninfo)
+            raise psycopg.OperationalError(error)
+
+        monkeypatch.setattr(psycopg, "connect", refuse)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert check.detail.startswith("cannot connect to")
+        assert len(asked) == 1
+
+
+class TestPostgresCheckAgainstAServer:
+    """The same, asked of a real server."""
+
+    def _uri(self, proc, database, user=None):
+        return f"postgresql://{user or proc.user}:{proc.password or ''}@{proc.host}:{proc.port}/{database}"
+
+    def test_a_missing_database_the_role_can_create(self, postgresql_proc):
+        check = commands._check_postgres(self._uri(postgresql_proc, "doctor_not_created_yet"), {})
+
+        assert check.level == "warn", check.detail
+        assert 'database "doctor_not_created_yet" does not exist yet' in check.detail
+
+    def test_a_missing_database_the_role_cannot_create(self, postgresql_proc):
+        import psycopg
+
+        proc = postgresql_proc
+        admin = dict(host=proc.host, port=proc.port, user=proc.user, password=proc.password, dbname="postgres")
+        with psycopg.connect(**admin, autocommit=True) as conn:
+            conn.execute("DROP ROLE IF EXISTS doctor_plain_role")
+            conn.execute("CREATE ROLE doctor_plain_role LOGIN NOCREATEDB")
+        try:
+            check = commands._check_postgres(self._uri(proc, "doctor_not_created_yet", "doctor_plain_role"), {})
+        finally:
+            with psycopg.connect(**admin, autocommit=True) as conn:
+                conn.execute("DROP ROLE IF EXISTS doctor_plain_role")
+
+        assert check.level == "fail", check.detail
+        assert "may not create" in check.detail
+
+    def test_a_server_that_is_not_there(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+
+        check = commands._check_postgres(f"postgresql://docsgpt@127.0.0.1:{port}/docsgpt", {})
+
+        assert check.level == "fail"
+        assert check.detail.startswith("cannot connect to")
+
+
 class TestRedisCheck:
     def test_every_database_answering(self, monkeypatch):
         import redis
@@ -565,7 +721,7 @@ class TestRedisUrlErrors:
 
 class TestDoctor:
     def _only(self, monkeypatch, postgres, redis):
-        monkeypatch.setattr(commands, "_check_postgres", lambda uri: postgres)
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: postgres)
         monkeypatch.setattr(commands, "_check_redis", lambda urls: redis)
 
     def test_it_reports_every_check_and_succeeds_when_they_pass(self, tmp_path, capsys, monkeypatch):
@@ -851,7 +1007,7 @@ class TestDoctorDecisions:
         assert "authorization" in seen[0].headers
 
     def test_it_is_a_row_of_the_report(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setattr(commands, "_check_postgres", lambda uri: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
         monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
         (tmp_path / ".env").write_text("LLM_PROVIDER=docsgpt\n", encoding="utf-8")
         _run(["doctor", "--dir", str(tmp_path)], _context())
@@ -982,7 +1138,7 @@ class TestDoctorAnalytics:
         assert check.level == "warn" and "the settings do not load" in check.detail
 
     def test_it_is_a_row_of_the_report(self, tmp_path, capsys, monkeypatch, broker):
-        monkeypatch.setattr(commands, "_check_postgres", lambda uri: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
         monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
         broker.lists = {"analytics": 9}
         (tmp_path / ".env").write_text(
