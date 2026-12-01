@@ -953,6 +953,48 @@ class TestUnreadableMigrations:
         assert "cannot read its migrations" in check.detail
 
 
+def _branched_and_merged(tmp_path, monkeypatch):
+    """Point doctor at migrations that branch from 0001 into 0002a and 0002b and merge again in 0003."""
+    versions = tmp_path / "alembic" / "versions"
+    versions.mkdir(parents=True)
+    (tmp_path / "alembic.ini").write_text("[alembic]\n")
+    for revision, down in (("0001_base", None), ("0002a", "0001_base"), ("0002b", "0001_base"),
+                           ("0003_merge", ("0002a", "0002b"))):
+        (versions / f"{revision}.py").write_text(
+            f"revision = {revision!r}\ndown_revision = {down!r}\nbranch_labels = None\ndepends_on = None\n"
+        )
+    monkeypatch.setattr(commands, "_alembic_ini", lambda: tmp_path / "alembic.ini")
+
+
+class TestSeveralStoredRevisions:
+    """``alembic_version`` holds a row per branch; doctor judges the set as alembic does."""
+
+    def _answering(self, monkeypatch, revisions):
+        import psycopg
+
+        cursor = FakeCursor("16.2", "alembic_version", revisions)
+        monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
+
+    def test_two_branches_that_merge_ahead_are_behind(self, tmp_path, monkeypatch):
+        _branched_and_merged(tmp_path, monkeypatch)
+        self._answering(monkeypatch, ["0002a", "0002b"])
+
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+
+        assert check.level == "warn", check.detail
+        assert "behind" in check.detail and "0003_merge" in check.detail
+
+    def test_a_revision_beside_its_own_ancestor_fails(self, tmp_path, monkeypatch):
+        """Alembic refuses to migrate from such a set, so startup could not do what a warning would promise."""
+        _branched_and_merged(tmp_path, monkeypatch)
+        self._answering(monkeypatch, ["0001_base", "0002a"])
+
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+
+        assert check.level == "fail", check.detail
+        assert "0001_base" in check.detail and "0002a" in check.detail and "ancestor" in check.detail
+
+
 class TestSeveralMigrationHeads:
     """A checkout with two migrations of the same number (before one is renumbered) has no single head.
 

@@ -952,6 +952,32 @@ def _revision_known(revision: str) -> bool:
         return False
 
 
+def _overlapping(revisions: list[str]) -> Optional[tuple[str, str]]:
+    """A stored revision beside one of its own ancestors, which alembic refuses to migrate from.
+
+    ``alembic_version`` holds one row per branch. Rows on branches that merge later are fine; a row that is an
+    ancestor of another is not, and the backend's migration at startup stops on it.
+
+    Args:
+        revisions: The rows of ``alembic_version``, each a revision this package ships.
+
+    Returns:
+        ``(revision, ancestor)`` for the first such pair, or None when there is none or alembic cannot say.
+    """
+    script = _migration_script()
+    if script is None or len(revisions) < 2:
+        return None
+    try:
+        for revision in revisions:
+            ancestors = {step.revision for step in script.iterate_revisions(revision, "base")} - {revision}
+            for other in revisions:
+                if other in ancestors:
+                    return revision, other
+    except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
+        return None
+    return None
+
+
 #: The settings that say what the backend does to its database on start.
 _SETUP_SETTINGS = ("AUTO_CREATE_DB", "AUTO_MIGRATE")
 
@@ -1132,6 +1158,11 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
     # One revision this version does not know stops the migration, wherever it is among several; otherwise
     # the database is behind, at any revision that is not the head.
     unknown = [revision for revision in revisions if not _revision_known(revision)]
+    overlap = None if unknown else _overlapping(revisions)
+    if overlap:
+        return Check("postgres", "fail", f"PostgreSQL {version} at {', '.join(revisions)}: {overlap[1]} is an "
+                                         f"ancestor of {overlap[0]}, a set of revisions alembic cannot migrate from; "
+                                         f"delete the {overlap[1]} row from alembic_version")
     behind = [revision for revision in revisions if revision != head]
     return _schema_not_at_head(version, (unknown or behind or [None])[0], head, env)
 
