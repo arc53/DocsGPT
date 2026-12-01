@@ -934,7 +934,8 @@ if sys.argv[3] == "launched-in-background":
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 elif sys.argv[3] == "nohup":
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-sys.exit(dev.run([dev.Child("api", command, Path.cwd())], grace=float(sys.argv[1]), colour=False))
+# As the dev command ends, so the way out is checked as well as the children.
+sys.exit(dev.session([dev.Child("api", command, Path.cwd())], grace=float(sys.argv[1]), colour=False))
 '''
 
 
@@ -1026,6 +1027,22 @@ class TestLeave:
                 dev.leave(0, [blocked])
         finally:
             release.set()
+        assert left == [0]
+
+    def test_a_stdout_whose_reader_has_gone_leaves_without_the_exit_flush(self, monkeypatch):
+        """The interpreter would flush it again at exit, fail, and exit 120 after a clean stop."""
+        left = []
+
+        class Gone(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        def fake_exit(code):
+            left.append(code)
+
+        monkeypatch.setattr(dev.os, "_exit", fake_exit)
+        monkeypatch.setattr(dev.sys, "stdout", Gone())
+        dev.leave(0, [])
         assert left == [0]
 
     def test_a_child_that_cannot_start_still_leaves_early_with_the_error_reported(self, monkeypatch, capsys):
@@ -1147,8 +1164,8 @@ class TestRealProcesses:
             supervisor.wait(timeout=10)
             assert _gone(pids[0], 5), "the child outlived the supervisor"
             assert _gone(pids[1], 5), "the child's own child outlived the supervisor"
+            assert supervisor.returncode == 0, bytes(output)
             if not terminal_gone:
-                assert supervisor.returncode == 0, bytes(output)
                 _read_until(supervisor.stdout, output, lambda data: False, 5)  # the rest, to its end
                 if behaviour == "polite" and numbers != (SIGHUP, signal.SIGTERM):
                     assert b"child stopped politely" in output, "the child had its grace period"

@@ -22,7 +22,7 @@ import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator, Optional, TextIO
+from typing import Any, Callable, Iterator, Optional, TextIO
 
 from docsgpt.deploy.docker import DeployError
 
@@ -599,14 +599,40 @@ def run(
             restore()
 
 
+def _flushed(error: str = "") -> bool:
+    """Write ``error`` to stderr, then flush stdout and stderr, giving up after ``SAY_TIMEOUT`` as a notice does.
+
+    stderr may share a blocked pipe (``2>&1``), so this runs on a thread of its own.
+
+    Returns:
+        True when both streams took everything; False when one failed (its reader is gone) or is still blocked.
+    """
+    failed: list[BaseException] = []
+
+    def flush() -> None:
+        if error and not _write(sys.stderr, error):
+            failed.append(OSError("stderr did not take the error"))
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError) as exc:  # kept: the caller leaves without the flush that would repeat it
+                failed.append(exc)
+
+    flusher = threading.Thread(target=flush, name="docsgpt-dev-flush", daemon=True)
+    flusher.start()
+    flusher.join(SAY_TIMEOUT)
+    return not flusher.is_alive() and not failed
+
+
 def leave(code: int, writers: list[threading.Thread], error: str = "") -> int:
-    """The code to exit with; or, while a thread that wrote the session's output is still alive, exit now.
+    """The code to exit with; or exit now, when the interpreter's own last flush of stdout would go wrong.
 
     A thread blocked writing to a full or paused stdout holds the lock of its buffer. The interpreter flushes
     stdout as it shuts down, cannot get that lock, and aborts (``Fatal Python error: _enter_buffered_busy``,
-    exit 134). The children are stopped by then, and everything the output could take has been written, so
-    this process leaves without that last flush. stdout and stderr are flushed first where they still take
-    writes, on a thread that is given up on as a notice is.
+    exit 134). A stdout whose reader has gone (the terminal closed) keeps what it could not write, and the
+    interpreter's flush of it fails again and turns the exit status into 120. The children are stopped by
+    then, so in either case this process leaves through ``os._exit``, without that flush, once stdout and
+    stderr have been flushed where they still take writes.
 
     A reader can also still be alive because a grandchild that daemonised keeps the child's pipe open. That
     reader holds no lock on stdout, so leaving through ``os._exit`` is not needed for it, and harmless: what
@@ -615,31 +641,19 @@ def leave(code: int, writers: list[threading.Thread], error: str = "") -> int:
     Args:
         code: What ``run`` returned.
         writers: The threads ``run`` wrote to the output with.
-        error: Written to stderr before leaving early, as the interpreter would report what ended the session.
+        error: Written to stderr first, as the interpreter would report what ended the session; given, this
+            leaves now whatever else holds, since the error is reported here rather than raised.
 
     Returns:
-        ``code``, when no writer is left; otherwise it does not return.
+        ``code``, when the streams are flushed and no writer is left; otherwise it does not return.
     """
-    if not any(writer.is_alive() for writer in writers):
-        return code
-
-    def flush() -> None:
-        # stderr may share the blocked pipe (``2>&1``), so the error is written here, where giving up is possible.
-        if error:
-            _write(sys.stderr, error)
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except (OSError, ValueError):
-                pass
-
-    flusher = threading.Thread(target=flush, name="docsgpt-dev-flush", daemon=True)
-    flusher.start()
-    flusher.join(SAY_TIMEOUT)
-    os._exit(code)
+    blocked = any(writer.is_alive() for writer in writers)
+    if not _flushed(error) or blocked or error:
+        os._exit(code)
+    return code
 
 
-def session(children: list[Child]) -> int:
+def session(children: list[Child], **options: Any) -> int:
     """Run the children for ``docsgpt dev`` and leave through :func:`leave`, whether :func:`run` returns or raises.
 
     A child that cannot start raises out of ``run`` after the others are stopped, and their readers can still be
@@ -647,6 +661,7 @@ def session(children: list[Child]) -> int:
 
     Args:
         children: What to run, in start order.
+        **options: Passed on to ``run``, such as ``grace``.
 
     Returns:
         What ``run`` returned. Raises what it raised, when no reader is left blocked; otherwise the error is
@@ -654,7 +669,7 @@ def session(children: list[Child]) -> int:
     """
     writers: list[threading.Thread] = []
     try:
-        code = run(children, writers=writers)
+        code = run(children, writers=writers, **options)
     except Exception:
         if any(writer.is_alive() for writer in writers):
             leave(1, writers, error=traceback.format_exc())
