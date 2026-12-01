@@ -10,7 +10,9 @@ export type WorkflowStepEvent = {
   node_id: string;
   node_type: string;
   node_title?: string;
-  status: 'running' | 'completed' | 'failed';
+  /** `waiting`: the run stopped at this Ask a Person step (`request_id`). */
+  status: 'running' | 'completed' | 'failed' | 'waiting';
+  request_id?: string;
   output?: unknown;
   state_delta?: Record<string, unknown>;
   /** Set when the event was too large to send whole: a preview, key names. */

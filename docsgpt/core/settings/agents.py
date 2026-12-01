@@ -161,7 +161,8 @@ class AgentSettings(SettingsGroup):
         default=3600,
         description=(
             "A run row is pre-created as running; a disconnect or crash can strand it there. The beat reaper "
-            "fails runs still running past this. Generous so a long run is never cut off."
+            "fails runs still running past this, or past the longest run time limit plus a margin when that is "
+            "longer. Generous so a long run is never cut off."
         ),
     )
 
@@ -228,5 +229,16 @@ class AgentSettings(SettingsGroup):
             "to 10 seconds, and starts only with at least 30 seconds of the deadline left; otherwise the turn "
             "ends at once with an error the panel offers to try again. A call that failed partway is never "
             "retried, and the provider SDK makes no retries of its own."
+        ),
+    )
+
+    # Requests a run puts to people (Ask a Person steps, tool approvals with nobody in the chat).
+    PERSON_REQUESTS_RETENTION_DAYS: int = Field(
+        default=90,
+        gt=0,
+        description=(
+            "Days a request that was answered, expired or cancelled is kept, with its answer, comment, field "
+            "values and a tool call's arguments; then the minute sweep deletes it and Activity's History no "
+            "longer lists it. Open requests are never deleted."
         ),
     )

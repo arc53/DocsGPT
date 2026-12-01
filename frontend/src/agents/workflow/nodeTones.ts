@@ -7,12 +7,21 @@ import {
   Play,
   Repeat,
   StickyNote,
+  UserCheck,
   type LucideIcon,
 } from 'lucide-react';
 
 /** The node types the builder draws. */
 export type WorkflowNodeType =
-  'start' | 'agent' | 'end' | 'note' | 'state' | 'condition' | 'code' | 'loop';
+  | 'start'
+  | 'agent'
+  | 'end'
+  | 'note'
+  | 'state'
+  | 'condition'
+  | 'code'
+  | 'loop'
+  | 'ask_person';
 
 /** A node's colour role: the brand tint or one status tint. */
 export type NodeTone = 'primary' | 'success' | 'warning' | 'info';
@@ -31,6 +40,8 @@ export const NODE_TONES: Record<WorkflowNodeType, NodeTone> = {
   condition: 'warning',
   code: 'info',
   loop: 'primary',
+  // Waiting for a person reads as Activity's approvals do.
+  ask_person: 'warning',
 };
 
 // Whole class strings per tone so Tailwind sees them. Brand is the soft
@@ -71,4 +82,5 @@ export const NODE_META: Record<
   condition: { icon: GitBranch, labelKey: 'agents.workflow.nodes.condition' },
   code: { icon: CodeXml, labelKey: 'agents.workflow.nodes.code' },
   loop: { icon: Repeat, labelKey: 'agents.workflow.nodes.loop' },
+  ask_person: { icon: UserCheck, labelKey: 'agents.workflow.nodes.askPerson' },
 };

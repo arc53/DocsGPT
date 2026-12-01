@@ -18,6 +18,9 @@ from docsgpt.core.settings import settings
 _TASKS = "docsgpt.api.user.tasks."
 _ANALYTICS_TASKS = "docsgpt.analytics.tasks."
 
+#: How often the person-request expiry sweep runs.
+PERSON_REQUEST_SWEEP_SECONDS = 60
+
 
 def _entry(task: str, every: timedelta, *args: Any, **options: Any) -> dict[str, Any]:
     """One ``beat_schedule`` entry.
@@ -93,6 +96,13 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         "cleanup-orphaned-ingests": _entry(_TASKS + "cleanup_orphaned_ingests", timedelta(hours=1)),
         # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
         "cleanup-parsed-files": _entry(_TASKS + "cleanup_parsed_files", timedelta(hours=24)),
+        # Person requests past their deadline: expired, and their runs go on down No answer. A request's
+        # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
+        "expire-person-requests": _entry(
+            _TASKS + "expire_person_requests",
+            timedelta(seconds=PERSON_REQUEST_SWEEP_SECONDS),
+            expires=PERSON_REQUEST_SWEEP_SECONDS,
+        ),
     }
     # Conversation analytics (``docsgpt.analytics.tasks``). The sweep and the
     # digest run on ANALYTICS_QUEUE and are only scheduled while

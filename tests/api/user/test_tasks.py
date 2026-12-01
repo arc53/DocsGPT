@@ -979,6 +979,49 @@ class TestCleanupTracesTask:
         assert remaining == ["fresh"]
 
 
+class TestReapStaleWorkflowRuns:
+    """The stale-run reaper never fails a run its time limit still lets run."""
+
+    @staticmethod
+    def _cutoff_age(monkeypatch) -> float:
+        from datetime import datetime, timezone
+
+        from docsgpt.api.user.tasks import reap_stale_workflow_runs
+
+        @contextmanager
+        def _fake_begin():
+            yield MagicMock()
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+        with (
+            patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine),
+            patch(
+                "docsgpt.storage.db.repositories.workflow_runs.WorkflowRunsRepository.mark_stale_running_failed",
+                return_value=0,
+            ) as mark,
+        ):
+            assert reap_stale_workflow_runs.run() == {"reaped": 0}
+        return (datetime.now(timezone.utc) - mark.call_args.args[0]).total_seconds()
+
+    @pytest.mark.unit
+    def test_the_setting_stands_while_it_is_the_larger(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        assert 3600 <= self._cutoff_age(monkeypatch) < 3660
+
+    @pytest.mark.unit
+    def test_a_run_time_limit_above_the_setting_raises_the_threshold(self, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.person_requests import tool_resume
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        monkeypatch.setattr(settings, "SCHEDULE_RUN_TIMEOUT", 7200)
+        expected = 7200 + 60 + tool_resume.STUCK_RESUME_MARGIN_SECONDS
+        assert expected <= self._cutoff_age(monkeypatch) < expected + 60
+
+
 class TestCleanupOrphanMemoriesTask:
     """Sweeps orphan memories from the FK-to-trigger orphan window."""
 

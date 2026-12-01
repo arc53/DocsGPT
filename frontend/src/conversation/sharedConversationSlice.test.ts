@@ -5,6 +5,7 @@ import reducer, {
   raiseError,
   resetSharedConversation,
   setClientApiKey,
+  setFetchedData,
 } from './sharedConversationSlice';
 
 describe('shared chat curated errors', () => {
@@ -46,5 +47,37 @@ describe('opening another share', () => {
     expect(state.queries).toEqual([]);
     expect(state.apiKey).toBeUndefined();
     expect(state.status).toBe('idle');
+  });
+});
+
+describe('a shared turn that waits for a person', () => {
+  it('reads the wait the share carries into the request the bubble shows', () => {
+    const state = reducer(
+      undefined,
+      setFetchedData({
+        identifier: 'share-1',
+        title: 'Refund',
+        date: '',
+        queries: [
+          { prompt: 'hello', response: 'hi' },
+          {
+            prompt: 'Refund INV-20418',
+            response: '',
+            person_request: {
+              status: 'open',
+              title: 'Approve refund',
+              deadline: '2026-12-02T13:02:00Z',
+            },
+          } as never,
+        ],
+      }),
+    );
+    expect(state.queries[0].personRequest).toBeUndefined();
+    expect(state.queries[1].personRequest).toEqual({
+      status: 'open',
+      title: 'Approve refund',
+      deadline: '2026-12-02T13:02:00Z',
+    });
+    expect('person_request' in state.queries[1]).toBe(false);
   });
 });

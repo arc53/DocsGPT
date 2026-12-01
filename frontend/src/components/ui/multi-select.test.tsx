@@ -8,6 +8,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+import { FormField } from './form-field';
 import { MultiSelect, MultiSelectTrigger } from './multi-select';
 
 const options = [
@@ -88,6 +89,23 @@ describe('MultiSelect', () => {
       expect(chip.className.split(' ')).not.toContain('bg-primary/20');
     });
     expect(host.textContent).toContain('components.multiSelect.more:1');
+  });
+});
+
+describe('MultiSelect in a FormField', () => {
+  it("takes the field's disabled state when it sets none of its own", () => {
+    const host = document.createElement('div');
+    host.innerHTML = renderToStaticMarkup(
+      <FormField label="Categories" disabled>
+        <MultiSelect
+          options={options}
+          selected={[]}
+          onChange={() => undefined}
+        />
+      </FormField>,
+    );
+    const trigger = host.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+    expect(trigger.disabled).toBe(true);
   });
 });
 

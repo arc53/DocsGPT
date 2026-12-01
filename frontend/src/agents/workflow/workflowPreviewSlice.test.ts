@@ -8,6 +8,7 @@ import reducer, {
   collectRunAttachmentIds,
   previewSendBlockReason,
   resetWorkflowPreview,
+  setPersonRequest,
   setPreviewOpen,
   setWorkflowRunId,
   UNSAVED_DRAFT_ATTACHMENTS_MESSAGE,
@@ -238,5 +239,54 @@ describe('step retries', () => {
       }),
     );
     expect(state.executionSteps[0].attempts).toBeUndefined();
+  });
+});
+
+describe('setPersonRequest', () => {
+  it('keeps the request a preview run stopped at on its turn', () => {
+    let state = seedState();
+    state = reducer(state, addQuery({ prompt: 'refund it' }));
+    state = reducer(
+      state,
+      setPersonRequest({
+        index: 0,
+        request: { id: 'r1', status: 'open', title: 'Approve', deadline: null },
+      }),
+    );
+    expect(state.queries[0].personRequest?.title).toBe('Approve');
+    state = reducer(state, setPersonRequest({ index: 4, request: {} }));
+    expect(state.queries).toHaveLength(1);
+  });
+
+  it('marks the step it stopped at as waiting', () => {
+    let state = seedState();
+    state = reducer(state, addQuery({ prompt: 'refund it' }));
+    state = reducer(
+      state,
+      updateExecutionStep({
+        index: 0,
+        step: {
+          nodeId: 'ask',
+          nodeType: 'ask_person',
+          nodeTitle: 'Approve',
+          status: 'waiting',
+        },
+      }),
+    );
+    expect(state.queries[0].executionSteps?.[0].status).toBe('waiting');
+  });
+
+  it('forgets the request when the turn is run again', () => {
+    let state = seedState();
+    state = reducer(state, addQuery({ prompt: 'refund it' }));
+    state = reducer(
+      state,
+      setPersonRequest({
+        index: 0,
+        request: { id: 'r1', status: 'open', title: 'Approve', deadline: null },
+      }),
+    );
+    state = reducer(state, clearQueryRun({ index: 0 }));
+    expect(state.queries[0].personRequest).toBeUndefined();
   });
 });

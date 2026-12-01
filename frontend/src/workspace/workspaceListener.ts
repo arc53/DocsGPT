@@ -2,6 +2,7 @@ import { createListenerMiddleware } from '@reduxjs/toolkit';
 import i18n from 'i18next';
 
 import { showActionToast } from '../notifications/actionToastSlice';
+import { sseEventReceived } from '../notifications/notificationsSlice';
 import { createTeam, deleteTeam } from '../teams/teamsSlice';
 import {
   onWorkspaceLost,
@@ -74,6 +75,20 @@ workspaceListenerMiddleware.startListening({
   actionCreator: createTeam.fulfilled,
   effect: (action, api) => {
     api.dispatch(loadWorkspaces({ token: action.meta.arg.token }));
+  },
+});
+
+// Someone else removed the caller from a team or changed their role
+// (teams/routes.py): the list reloads at once, which drops a team they left
+// and refetches what waits for them (waitingSlice), with no refocus needed.
+workspaceListenerMiddleware.startListening({
+  predicate: (action) =>
+    sseEventReceived.match(action) &&
+    action.payload.type === 'team.membership_changed',
+  effect: (_action, api) => {
+    api.dispatch(
+      loadWorkspaces({ token: tokenOf(api.getState() as ListenerState) }),
+    );
   },
 });
 

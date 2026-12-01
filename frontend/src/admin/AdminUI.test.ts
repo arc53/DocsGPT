@@ -16,6 +16,21 @@ describe('eventLabel', () => {
     expect(eventLabel('source_defaults_set')).toBe('Source defaults changed');
   });
 
+  it('names the person request events', () => {
+    expect(eventLabel('request.created')).toBe('Request made');
+    expect(eventLabel('request.answered')).toBe('Request answered');
+    expect(eventLabel('request.expired')).toBe('Request expired');
+    expect(eventLabel('request.cancelled')).toBe('Request cancelled');
+  });
+
+  it('names the tool approval events', () => {
+    expect(eventLabel('tool_call.approved')).toBe('Tool call approved');
+    expect(eventLabel('tool_call.denied')).toBe('Tool call denied');
+    expect(eventLabel('tool.action_permission_changed')).toBe(
+      'Tool permission changed',
+    );
+  });
+
   it('names the team workspace events', () => {
     expect(eventLabel('team.member_role_changed')).toBe('Member role changed');
     // Rows written before the rename keep their label.

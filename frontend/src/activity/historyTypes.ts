@@ -1,10 +1,49 @@
 /** Activity › History rows (`GET /api/activity/history`, docsgpt/activity/history.py). */
 
-export type HistoryKind =
-  'schedule' | 'webhook' | 'workflow' | 'job' | 'monitor';
+import type {
+  ChosenAnswer,
+  PersonRef,
+  PersonRequestKind,
+  PersonRequestTrigger,
+  RequestSource,
+} from '../personRequests/types';
 
+export type HistoryKind =
+  'schedule' | 'webhook' | 'workflow' | 'job' | 'monitor' | 'request';
+
+/**
+ * A run's; `answered` is a request's. `expired` is a request's, or a run's
+ * that ended because its request expired; `cancelled` likewise. `denied` is a
+ * scheduled run's that could not finish after a person denied one of its tool
+ * calls. `waiting` is a webhook run's while it waits for an answer (not a
+ * filter).
+ */
 export type HistoryStatus =
-  'success' | 'failed' | 'timeout' | 'skipped' | 'cancelled';
+  | 'success'
+  | 'failed'
+  | 'timeout'
+  | 'skipped'
+  | 'cancelled'
+  | 'answered'
+  | 'expired'
+  | 'denied'
+  | 'waiting';
+
+/** What a request row shows beyond the common columns. */
+export type HistoryRequest = {
+  id: string;
+  kind: PersonRequestKind;
+  /** What started the run (the row's own `trigger` is the request's kind). */
+  trigger: PersonRequestTrigger;
+  answer: ChosenAnswer | null;
+  answered_by: PersonRef | null;
+  comment: string | null;
+  source: RequestSource;
+  starter: PersonRef | null;
+  deadline: string;
+  created_at: string;
+  you: { asked: boolean; is_starter: boolean };
+};
 
 export type HistoryRun = {
   kind: HistoryKind;
@@ -24,6 +63,10 @@ export type HistoryRun = {
   workflow_run_id: string | null;
   error_type: string | null;
   error: string | null;
+  /** A workflow or webhook run: how long it waited for answers in all. */
+  waited_ms?: number | null;
+  /** A request row's details; null on a run. */
+  request?: HistoryRequest | null;
 };
 
 export type HistoryPage = { runs: HistoryRun[]; has_more: boolean };

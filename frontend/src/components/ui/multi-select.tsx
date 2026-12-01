@@ -49,6 +49,11 @@ interface MultiSelectProps {
   id?: string;
   /** `pill` in a page toolbar beside pill searches and filters. */
   shape?: 'default' | 'pill';
+  /**
+   * Read only: the trigger shows the picks and does not open. Inside a
+   * FormField it defaults to the field's.
+   */
+  disabled?: boolean;
 }
 
 type MultiSelectTriggerProps = Omit<
@@ -159,6 +164,7 @@ export function MultiSelect({
   modal = false,
   id,
   shape = 'default',
+  disabled,
 }: MultiSelectProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -183,6 +189,7 @@ export function MultiSelect({
           placeholder={placeholder}
           shape={shape}
           className={className}
+          disabled={disabled}
         />
       </PopoverTrigger>
       <PopoverContent

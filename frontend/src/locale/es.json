@@ -84,7 +84,20 @@
       "watching": "Vigilando",
       "when": "Cuándo"
     },
+    "duration": {
+      "days_many": "{{count}} días",
+      "days_one": "{{count}} día",
+      "days_other": "{{count}} días",
+      "hours_many": "{{count}} horas",
+      "hours_one": "{{count}} hora",
+      "hours_other": "{{count}} horas",
+      "minutes_many": "{{count}} minutos",
+      "minutes_one": "{{count}} minuto",
+      "minutes_other": "{{count}} minutos",
+      "underMinute": "menos de un minuto"
+    },
     "history": {
+      "answeredBy": "{{answer}} por {{name}}",
       "columns": {
         "duration": "Duración",
         "kind": "Tipo",
@@ -100,6 +113,7 @@
       "kind": {
         "job": "Segundo plano",
         "monitor": "Monitor",
+        "request": "Solicitud",
         "schedule": "Programación",
         "webhook": "Webhook",
         "workflow": "Flujo de trabajo"
@@ -109,6 +123,7 @@
         "all": "Todo",
         "job": "Segundo plano",
         "monitor": "Avisos de monitores",
+        "request": "Solicitudes",
         "schedule": "Programaciones",
         "webhook": "Webhooks",
         "workflow": "Flujos"
@@ -116,6 +131,7 @@
       "label": "Historial",
       "loadError": "No se pudo cargar el historial",
       "loadMore": "Cargar más",
+      "noAnswerIn": "Sin respuesta en {{time}}",
       "noMatches": "Ninguna ejecución coincide con estos filtros",
       "periodFilter": "Periodo",
       "period_many": "Últimos {{formatted}} días",
@@ -125,16 +141,23 @@
       "runLoadError": "No se pudo abrir la ejecución. Inténtalo de nuevo.",
       "search": "Buscar ejecuciones",
       "status": {
+        "answered": "Respondida",
         "cancelled": "Cancelada",
+        "denied": "Denegada",
+        "expired": "Caducada",
         "failed": "Fallida",
         "skipped": "Omitida",
         "success": "Correcta",
-        "timeout": "Tiempo agotado"
+        "timeout": "Tiempo agotado",
+        "waiting": "En espera"
       },
       "statusFilter": "Estado",
       "statusFilters": {
         "all": "Todos los estados",
+        "answered": "Respondida",
         "cancelled": "Canceladas",
+        "denied": "Denegadas",
+        "expired": "Caducada",
         "failed": "Fallidas",
         "skipped": "Omitidas",
         "success": "Correctas"
@@ -148,9 +171,12 @@
         "monitor": "Cambio detectado",
         "monitor_expired": "Monitor caducado",
         "monitor_paused": "Monitor en pausa",
+        "step": "Paso de flujo de trabajo",
+        "tool": "Aprobación de herramienta",
         "trigger": "Enlace de webhook",
         "webhook": "Webhook"
       },
+      "waited": "esperó {{time}} una respuesta",
       "yesterday": "Ayer"
     },
     "kind": {
@@ -206,11 +232,17 @@
         "owner_inactive": "en pausa: la cuenta del propietario está desactivada",
         "payer_left": "en pausa: quien lo paga dejó el equipo o perdió el rol",
         "payer_out_of_allowance": "quien lo paga había agotado su asignación",
+        "request_cancelled": "se canceló su solicitud",
+        "request_denied": "se denegó una llamada a una herramienta",
+        "request_expired": "nadie respondió a su solicitud a tiempo",
         "stream_error": "se cortó la respuesta",
         "timeout": "se agotó el tiempo",
         "tool_not_allowed": "una herramienta no estaba permitida"
       },
       "expires": "caduca {{time}}",
+      "feedsSources_many": "alimenta {{formatted}} fuentes",
+      "feedsSources_one": "alimenta {{formatted}} fuente",
+      "feedsSources_other": "alimenta {{formatted}} fuentes",
       "filter": "Mostrar",
       "filters": {
         "all": "Todo",
@@ -244,6 +276,7 @@
       "review": "Revisar",
       "running": "En curso",
       "runningTitle": "En curso",
+      "since": "desde {{time}}",
       "stats": {
         "approvalExpires": "Una aprobación caduca {{time}}",
         "background_many": "{{formatted}} en segundo plano",
@@ -253,8 +286,13 @@
         "needsYou": "Te necesita",
         "next24h": "Próximas 24 horas",
         "nextAt": "Siguiente a las {{time}}, {{name}}",
+        "questionExpires": "Una pregunta caduca {{time}}",
+        "requestExpires": "Una solicitud caduca {{time}}",
         "running": "En curso",
-        "viewInHistory": "Ver en el historial"
+        "viewInHistory": "Ver en el historial",
+        "waiting_many": "{{formatted}} esperan una respuesta",
+        "waiting_one": "{{formatted}} espera una respuesta",
+        "waiting_other": "{{formatted}} esperan una respuesta"
       },
       "step": "paso {{step}}",
       "stepOf": "paso {{step}} de {{total}}",
@@ -272,11 +310,13 @@
       "syncSources_many": "{{formatted}} fuentes",
       "syncSources_one": "{{formatted}} fuente",
       "syncSources_other": "{{formatted}} fuentes",
+      "teamConnection": "Conexión del equipo",
       "thinking": "pensando",
       "timesToday_many": "{{formatted}} ejecuciones en las próximas 24 horas",
       "timesToday_one": "{{formatted}} ejecución en las próximas 24 horas",
       "timesToday_other": "{{formatted}} ejecuciones en las próximas 24 horas",
       "upNext": "A continuación",
+      "viewRequest": "Ver solicitud",
       "viewRuns": "Ver ejecuciones",
       "waitingForAnswer": "Esperando tu respuesta",
       "watching": "Vigilando",
@@ -370,6 +410,28 @@
         "tokenLimit": "Límite de tokens",
         "tokenLimiting": "Límite de tokens",
         "tokenLimitingDescription": "Limita el total diario de tokens que puede usar este agente",
+        "unattended": {
+          "ask": "Preguntar en Actividad y esperar",
+          "askHint": "La ejecución se pausa hasta que alguien apruebe o deniegue la acción.",
+          "deny": "Denegar la acción",
+          "denyHint": "Se le indica al agente que no puede y sigue sin ella.",
+          "errors": {
+            "noPeople": "Elige al menos una persona",
+            "tooManyPeople": "Puedes elegir como máximo {{max}} personas"
+          },
+          "hint": "Se aplica a ejecuciones programadas, de webhook y de la API.",
+          "title": "Cuando una herramienta necesita aprobación y no hay nadie en el chat",
+          "wait": "Esperar hasta",
+          "waitHint": "Si no hay respuesta para entonces, la acción se deniega y la ejecución continúa.",
+          "who": {
+            "admins": "Administradores",
+            "label": "A quién se pregunta",
+            "people": "Personas concretas",
+            "peopleLabel": "Personas a las que se pregunta",
+            "personal": "Se te pregunta a ti, como propietario del agente.",
+            "starter": "Quien programó la tarea; si no, los administradores"
+          }
+        },
         "validJson": "JSON válido"
       },
       "agentTypes": {
@@ -1022,6 +1084,73 @@
         "loadListFailed": "No se pudieron cargar los artefactos",
         "untitled": "Artefacto {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "Añadir una respuesta",
+        "addField": "Añadir un campo",
+        "answerRow": "Respuesta {{index}}",
+        "answers": "Respuestas",
+        "answersDescription": "Cada respuesta es un botón y una salida propia del paso.",
+        "answersHint": "Hasta {{max}} respuestas. «Sin respuesta» siempre está.",
+        "approve": "Aprobar",
+        "details": "Datos que pedir",
+        "detailsDescription": "Opcional. Campos que la persona rellena antes de responder.",
+        "fieldDefault": "Valor inicial",
+        "fieldName": "Nombre",
+        "fieldOptions": "Opciones",
+        "fieldOptionsHint": "Sepáralas con comas.",
+        "fieldRow": "Campo {{index}}",
+        "fieldType": "Tipo",
+        "fieldTypes": {
+          "choice": "Opción",
+          "long_text": "Texto largo",
+          "number": "Número",
+          "text": "Texto"
+        },
+        "fieldVariableHint": "Léelo como <code>{{example}}</code>.",
+        "ifNobody": "Si nadie responde",
+        "intro": "La ejecución se detiene aquí hasta que alguien responda o se agote la espera.",
+        "message": "Mensaje",
+        "meta": "{{who}} · hasta {{wait}}",
+        "noAnswer": "Sin respuesta",
+        "noAnswerWhen": "· cuando se agota la espera",
+        "reject": "Rechazar",
+        "removeAnswer": "Quitar la respuesta {{index}}",
+        "removeField": "Quitar el campo {{index}}",
+        "savedAs": "Guardado como",
+        "savedAsHint": "Lee la respuesta como <code>{{example}}</code>, con <code>.comment</code>, <code>.by</code> y cada campo.",
+        "wait": {
+          "1d": "1 día",
+          "1h": "1 hora",
+          "30d": "30 días",
+          "3d": "3 días",
+          "7d": "7 días"
+        },
+        "waitHint": "Después, la ejecución sigue «Sin respuesta». Si «Sin respuesta» no lleva a ninguna parte, la ejecución termina como caducada.",
+        "waitLabel": "Esperar hasta",
+        "who": {
+          "admins": "Administradores",
+          "editors": "Editores y administradores",
+          "hint": "Quien inició la ejecución también puede responder si tiene el rol solicitado. Una ejecución que nadie inició en la app (una programación, un webhook o una clave de API) pregunta a quien creó la programación o, si no, a los administradores del equipo.",
+          "people": "Personas concretas",
+          "peopleCount_many": "{{count}} personas",
+          "peopleCount_one": "{{count}} persona",
+          "peopleCount_other": "{{count}} personas",
+          "peopleEmpty": "No se encontraron miembros",
+          "peopleHint": "Elige miembros de {{team}}.",
+          "peopleHintTeam": "Elige miembros del equipo.",
+          "peoplePlaceholder": "Elegir personas",
+          "peopleSearch": "Buscar miembros",
+          "personLeft": "{{id}} (ya no está en el equipo)",
+          "personal": "Se te pregunta a ti. Mueve el flujo de trabajo a un equipo para preguntar a otras personas.",
+          "roleLabel": "Rol al que se pregunta",
+          "roles": "Roles del equipo",
+          "rolesHint": "Cualquiera con el rol en {{team}}. Cuenta la primera respuesta.",
+          "rolesHintTeam": "Cualquiera con el rol en el equipo. Cuenta la primera respuesta.",
+          "starter": "Quien inició la ejecución",
+          "starterHint": "En un chat, la persona que chatea. La solicitud aparece en el chat."
+        },
+        "whoTitle": "A quién se pregunta"
+      },
       "builder": {
         "addAssignment": "Añadir asignación",
         "addCondition": "Añadir condición",
@@ -1029,6 +1158,8 @@
         "agentType": "Tipo de agente",
         "agentTypePlaceholder": "Selecciona el tipo de agente",
         "aiAgent": "Agente de IA",
+        "approvalToolWarning": "Algunas acciones de {{tools}} están en «Preguntar antes», y un paso del flujo de trabajo aún no puede esperar una aprobación: la ejecución se detiene si este paso usa una. Cambia esas acciones a «Permitir» en los ajustes de la herramienta.",
+        "askPersonHint": "Pausar para una aprobación o una respuesta",
         "assignValue": "Asignar valor",
         "assignment": "Asignación {{index}}",
         "branchName": "Nombre de la rama",
@@ -1161,6 +1292,7 @@
       },
       "nodes": {
         "agent": "Agente",
+        "askPerson": "Preguntar a una persona",
         "code": "Código",
         "condition": "Si / Si no",
         "else": "Si no",
@@ -1254,6 +1386,24 @@
         "agentModel": "El agente «{{name}}» debe tener un modelo seleccionado",
         "agentSchema": "Esquema JSON del agente «{{name}}»: {{error}}",
         "agentStructuredOutput": "El modelo seleccionado para el agente «{{name}}» no admite salida estructurada",
+        "askPerson": {
+          "answerConnections": "La respuesta «{{answer}}» de «{{name}}» tiene más de una conexión: deja solo una",
+          "answerHandle": "«{{name}}» tiene una respuesta que no se puede conectar: quítala y vuelve a añadirla",
+          "answerLabel": "La respuesta {{index}} de «{{name}}» necesita un texto",
+          "answerNoConnection": "La respuesta «{{answer}}» de «{{name}}» no está conectada a un paso siguiente",
+          "choiceOptions": "El campo «{{field}}» de «{{name}}» necesita al menos una opción",
+          "fieldKey": "Dos campos de «{{name}}» se guardan como «{{key}}»",
+          "fieldLabel": "El campo {{index}} de «{{name}}» necesita un nombre",
+          "fieldVariable": "El campo «{{field}}» de «{{name}}» no se puede guardar como «{{key}}»: la propia respuesta usa ese nombre o no es un nombre de variable. Cambia el nombre del campo",
+          "inLoop": "El paso «{{name}}» (Preguntar a una persona) no puede estar dentro de un bucle",
+          "message": "«{{name}}» (Preguntar a una persona) necesita un mensaje",
+          "noAnswerConnections": "«Sin respuesta» de «{{name}}» tiene más de una conexión: deja solo una",
+          "noAnswers": "El paso «{{name}}» necesita al menos una respuesta",
+          "noPeople": "«{{name}}» pregunta a personas concretas, pero no indica a nadie",
+          "reachEnd": "La respuesta «{{answer}}» de «{{name}}» debe llegar finalmente a un nodo de fin",
+          "tooManyAnswers": "El paso «{{name}}» puede tener como máximo {{max}} respuestas",
+          "unknownBranch": "El paso «{{name}}» tiene una conexión desde «{{handle}}», que no es una de sus respuestas"
+        },
         "branchReachEnd": "La rama «{{handle}}» de la condición «{{name}}» debe llegar finalmente a un nodo final",
         "caseNoConnection": "En la condición «{{name}}», el caso «{{handle}}» tiene una expresión pero no una conexión de rama",
         "caseNoExpression": "En la condición «{{name}}», el caso «{{handle}}» tiene una conexión de rama pero no una expresión",
@@ -1366,10 +1516,16 @@
         "monitor_expired": "Monitor caducado",
         "monitor_paused": "Monitor en pausa",
         "payer_left": "En pausa hasta que alguien lo asuma",
+        "question": "Una pregunta para ti",
+        "request": "Te está esperando",
+        "request_answered": "Solicitud respondida",
+        "request_expired": "Solicitud caducada",
         "schedule": "Tarea programada terminada",
         "schedule_failed": "Tarea programada fallida",
         "schedule_paused": "Tarea programada en pausa",
-        "trigger": "Webhook recibido"
+        "tool_approval": "Se requiere aprobar una herramienta",
+        "trigger": "Webhook recibido",
+        "workflow_stopped": "Flujo de trabajo detenido"
       }
     },
     "push": {
@@ -1391,6 +1547,8 @@
       "monitor_expired": "Monitor caducado",
       "monitor_paused": "Monitor en pausa",
       "more": "+{{count}} más",
+      "person_request": "Solicitud respondida",
+      "person_request_expired": "Solicitud caducada",
       "trigger": "Webhook recibido"
     }
   },
@@ -1541,6 +1699,8 @@
       "contextLengthSized": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños.",
       "contextLengthSizedKnowledge": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
+      "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
+      "requestOpen": "Este chat espera la respuesta de una persona. Podrás editar los mensajes anteriores cuando la solicitud se responda o se cancele.",
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
       "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado."
@@ -1584,6 +1744,24 @@
     },
     "openFile": "Abrir archivo",
     "opensInNewTab": "Se abre en una pestaña nueva",
+    "personRequest": {
+      "alsoAsked": "También se ha preguntado a: {{names}}",
+      "askedAt": "solicitada {{time}}",
+      "cancelConfirm": "¿Cancelar \"{{title}}\"?",
+      "cancelConsequence": "La ejecución se detiene en este paso y las personas a las que se preguntó ya no pueden responder.",
+      "cancelledAt": "Cancelada · {{time}}",
+      "keepWaiting": "Seguir esperando",
+      "needsYourAnswer": "Necesita tu respuesta",
+      "noAnswer": "Nadie respondió a tiempo",
+      "outside": "Esta ejecución espera la respuesta de una persona.",
+      "runEnded": {
+        "payer_left": "La persona que paga esta ejecución ya no puede pagarla, así que la ejecución se detuvo tras la respuesta.",
+        "payer_out_of_allowance": "La persona que paga esta ejecución se quedó sin cuota, así que la ejecución se detuvo tras la respuesta.",
+        "resume_failed": "La ejecución no pudo continuar tras la respuesta.",
+        "stopped": "La ejecución se detuvo en este paso."
+      },
+      "waitingForTeam": "Esperando a {{who}} de {{team}}"
+    },
     "question": {
       "collapse": "Mostrar menos",
       "expand": "Mostrar mensaje completo"
@@ -1707,6 +1885,7 @@
       "wikiRead": "Leyendo la página de la wiki {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Se avisó a los administradores a las {{time}}",
       "approve": "Aprobar",
       "approveAll": "Aprobar todo ({{formatted}})",
       "approveAlways": "Aprobar y no volver a preguntar",
@@ -1731,6 +1910,8 @@
         "denied": "Denegado",
         "notConnected": "No conectado"
       },
+      "tellAdmins": "Avisar a los administradores",
+      "tellAdminsFailed": "No se pudo avisar a los administradores. Inténtalo de nuevo.",
       "title": "{{name}} · {{action}}",
       "undo": "Deshacer",
       "waitingForOthers": "Se enviará cuando se decidan las demás solicitudes de esta respuesta."
@@ -1862,7 +2043,8 @@
           "jsonSchema": "un esquema de respuesta JSON válido",
           "name": "un nombre",
           "origins": "sus orígenes permitidos",
-          "prompt": "un prompt"
+          "prompt": "un prompt",
+          "unattendedApprovals": "a alguien elegido para aprobar sus llamadas a herramientas"
         },
         "next": "Siguiente: {{step}}",
         "nextShort": "Siguiente",
@@ -2890,9 +3072,10 @@
     "sharedBody": "Se compartió con tu equipo: {{type}} «{{name}}» ({{access}})",
     "sharedBodyNoName": "Se compartió con tu equipo: {{type}} ({{access}})",
     "sharedTitle": "Compartido contigo",
-    "toolApprovalFallbackName": "Conversación",
-    "toolApprovalReview": "Revisar",
-    "toolApprovalTitle": "Se requiere aprobar una herramienta"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_many": "+{{formatted}} más en Actividad",
+    "waitingMore_one": "+{{formatted}} más en Actividad",
+    "waitingMore_other": "+{{formatted}} más en Actividad"
   },
   "pageNotFound": {
     "goHome": "Ir al inicio",
@@ -3112,6 +3295,66 @@
       "tokens_one": "{{formatted}} token",
       "tokens_other": "{{formatted}} tokens"
     }
+  },
+  "personRequests": {
+    "alsoAsked": "También se ha preguntado a: {{names}}. Cuenta la primera respuesta.",
+    "alsoAskedRole": "También se ha preguntado a: los demás {{who}} de {{team}} ({{names}}). Cuenta la primera respuesta.",
+    "andMore_many": "{{name}} y {{formatted}} más",
+    "andMore_one": "{{name}} y {{formatted}} más",
+    "andMore_other": "{{name}} y {{formatted}} más",
+    "answerBy": "responder antes de {{time}}",
+    "answerByLong": "Responde antes del {{time}}",
+    "answeredBy": "{{name}} respondió «{{answer}}» · {{time}}",
+    "answeredByYou": "Respondiste «{{answer}}» · {{time}}",
+    "asked": "Se ha preguntado a: {{names}}",
+    "askedRole": "Se ha preguntado a: {{who}} de {{team}} ({{names}}). Cuenta la primera respuesta.",
+    "askedSeveral": "Se ha preguntado a: {{names}}. Cuenta la primera respuesta.",
+    "cancel": "Cancelar solicitud",
+    "cancelled": "Esta solicitud se canceló · {{time}}.",
+    "cancelledNoTime": "Esta solicitud se canceló.",
+    "cannotAnswer": "Ya no puedes responder a esta solicitud.",
+    "choose": "Elige una opción",
+    "comment": "Comentario (opcional)",
+    "commentHint": "{{name}} lo verá con tu respuesta.",
+    "details": {
+      "action": "Acción",
+      "arguments": "Argumentos",
+      "argumentsWithheld": "No se muestran: no se pudo comprobar si contienen secretos.",
+      "tool": "Herramienta"
+    },
+    "errors": {
+      "already_answered": "Otra persona respondió primero a esta solicitud.",
+      "bad_answer": "Esa respuesta no es de esta solicitud. Recarga e inténtalo de nuevo.",
+      "bad_field_values": "Algunos datos no son válidos. Revisa los campos marcados.",
+      "bad_request": "No se pudo leer la respuesta. Inténtalo de nuevo.",
+      "cancelled": "Esta solicitud se canceló.",
+      "comment_too_long": "El comentario es demasiado largo.",
+      "expired": "Esta solicitud caducó antes de recibir respuesta.",
+      "internal_error": "Algo salió mal. Inténtalo de nuevo.",
+      "network": "No se pudo conectar con el servidor. Inténtalo de nuevo.",
+      "not_allowed": "No estás entre las personas que pueden responder a esta solicitud.",
+      "not_found": "Esta solicitud no existe o no puedes verla.",
+      "not_starter": "Solo quien inició la ejecución puede cancelar esta solicitud.",
+      "unauthorized": "Inicia sesión para responder solicitudes."
+    },
+    "expired": "Nadie respondió a tiempo y la solicitud caducó · {{time}}.",
+    "fieldInvalid": "Revisa este valor.",
+    "loadError": "No se pudo cargar la solicitud",
+    "morePeople_many": "{{formatted}} más",
+    "morePeople_one": "{{formatted}} más",
+    "morePeople_other": "{{formatted}} más",
+    "notFound": "Esta solicitud no existe o no puedes verla.",
+    "nothingLeft": "No te queda nada por hacer.",
+    "numberInvalid": "Introduce un número.",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "Introduce el número sin separadores de miles, por ejemplo 1000. Para tres decimales, añade un cero: 2,3750.",
+    "quoted": "«{{text}}»",
+    "refreshFailed": "No se pudo actualizar la solicitud, así que puede no estar al día.",
+    "request": "Solicitud",
+    "setBy": "programada por {{name}}",
+    "startedBy": "iniciada por {{name}}",
+    "waitingFor": "Esperando a {{name}}",
+    "waitingUntil": "Espera una respuesta hasta el {{time}}"
   },
   "prompts": {
     "checks": {
@@ -4357,7 +4600,8 @@
         "system": "Sistema",
         "webhook": "Webhook",
         "workflow": "Flujo de trabajo"
-      }
+      },
+      "waiting": "esperando una respuesta"
     },
     "prompts": {
       "actions": "Acciones de {{name}}",
@@ -6065,7 +6309,8 @@
       "teamMeta_one": "{{count}} persona · {{role}}",
       "teamMeta_other": "{{count}} personas · {{role}}",
       "teamRole": "Equipo · {{role}}",
-      "teams": "Equipos"
+      "teams": "Equipos",
+      "waitingElsewhere": "Algo te está esperando en otro espacio de trabajo"
     },
     "team": {
       "navEntry": "Equipo"
