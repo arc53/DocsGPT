@@ -1,6 +1,7 @@
 """`docsgpt dev`: the checkout's processes as children of one terminal."""
 
 import argparse
+import contextlib
 import io
 import os
 import re
@@ -778,6 +779,14 @@ def _alive(pid: int) -> bool:
     return bool(state) and not state.startswith("Z")
 
 
+def _kill_what_is_left(pids: list[int]) -> None:
+    """Kill the process groups of ``pids``, so a failing test leaves nothing running."""
+    for pid in pids:
+        # A group that is already gone (ESRCH) is what a passing test leaves; nothing to clean up.
+        with contextlib.suppress(OSError):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+
+
 def _gone(pid: int, within: float) -> bool:
     deadline = time.monotonic() + within
     while time.monotonic() < deadline:
@@ -833,11 +842,7 @@ class TestRealProcesses:
                 if behaviour == "polite" and numbers != (signal.SIGHUP, signal.SIGTERM):
                     assert b"child stopped politely" in output, "the child had its grace period"
         finally:
-            for pid in pids:
-                try:
-                    os.killpg(os.getpgid(pid), signal.SIGKILL)
-                except OSError:
-                    pass
+            _kill_what_is_left(pids)
             if supervisor.poll() is None:
                 supervisor.kill()
                 supervisor.wait()
@@ -865,11 +870,7 @@ class TestRealProcesses:
             assert supervisor.returncode == 0
             assert _gone(pids[0], 5) and _gone(pids[1], 5)
         finally:
-            for pid in pids:
-                try:
-                    os.killpg(os.getpgid(pid), signal.SIGKILL)
-                except OSError:
-                    pass
+            _kill_what_is_left(pids)
             if supervisor.poll() is None:
                 supervisor.kill()
                 supervisor.wait()
