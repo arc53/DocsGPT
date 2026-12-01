@@ -382,6 +382,8 @@ def _run_agent_headless(
     )
     from docsgpt.utils import calculate_doc_token_budget
 
+    # Read twice (the executor and a pause's run context), so a one-pass iterable is listed once.
+    tool_allowlist = list(tool_allowlist or [])
     owner = _resolve_owner(agent_config)
     if not owner:
         raise ValueError("Agent config is missing user_id; cannot run headless.")
@@ -510,7 +512,7 @@ def _run_agent_headless(
         decoded_token=decoded_token,
         agent_id=agent_id,
         headless=True,
-        tool_allowlist=list(tool_allowlist or []),
+        tool_allowlist=tool_allowlist,
         external_caller=external_caller,
         public_link_caller=public_link_caller,
         api_write_allowlist=AgentConfig.parse(agent_config.get("config")).api_write_allowlist,

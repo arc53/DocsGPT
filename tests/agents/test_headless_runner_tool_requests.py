@@ -102,6 +102,12 @@ class TestTheRunStopsToAsk:
         assert scope and scope.startswith("agent-run-")
         assert built["pauses"][0]["run_scope_id"] == scope
 
+    def test_the_pause_keeps_an_allowlist_given_as_a_one_pass_iterable(self, pg_conn, monkeypatch):
+        allowlist = (tool for tool in ["t9"])
+        built = _run(pg_conn, monkeypatch, pause_view=VIEW, request_id="run-9", tool_allowlist=allowlist)
+        assert built["tool_executor"].tool_allowlist == {"t9"}
+        assert built["pauses"][0]["caller"]["tool_allowlist"] == ["t9"]
+
     def test_a_webhook_run_asks_too(self, pg_conn, monkeypatch):
         built = _run(pg_conn, monkeypatch, endpoint="webhook", pause_view=VIEW, request_id="task-1")
         assert built["tool_executor"].asks_for_approval is True
