@@ -537,11 +537,15 @@ def run(
 def leave(code: int, writers: list[threading.Thread]) -> int:
     """The code to exit with; or, while a thread that wrote the session's output is still alive, exit now.
 
-    Such a thread is blocked: on stdout, or reading a pipe a grandchild still holds open. A thread blocked writing to a full or paused stdout holds the lock of its buffer. The interpreter flushes
+    A thread blocked writing to a full or paused stdout holds the lock of its buffer. The interpreter flushes
     stdout as it shuts down, cannot get that lock, and aborts (``Fatal Python error: _enter_buffered_busy``,
     exit 134). The children are stopped by then, and everything the output could take has been written, so
     this process leaves without that last flush. stdout and stderr are flushed first where they still take
     writes, on a thread that is given up on as a notice is.
+
+    A reader can also still be alive because a grandchild that daemonised keeps the child's pipe open. That
+    reader holds no lock on stdout, so leaving through ``os._exit`` is not needed for it, and harmless: what
+    is skipped is the exit-time flush, done above where the streams take writes, and ``atexit`` handlers.
 
     Args:
         code: What ``run`` returned.
