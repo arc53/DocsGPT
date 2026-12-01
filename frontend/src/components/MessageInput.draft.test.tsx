@@ -413,6 +413,48 @@ describe('MessageInput draft', () => {
     expect(shownFileNames()).toEqual(['big.pdf']);
   });
 
+  it('keeps an unsaved file of a chat across further chat switches', async () => {
+    const chatA = draftKey(ana, 'chat-a');
+    const chatB = draftKey(ana, 'chat-b');
+    const chatC = draftKey(ana, 'chat-c');
+    await render(chatA, 'a');
+    await attachFile('big.pdf');
+    await render(chatB, 'b');
+
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await completeUpload('big.pdf');
+    await render(chatC, 'c');
+    setItem.mockRestore();
+
+    expect(shownFileNames()).toEqual([]);
+    await render(chatA, 'a-again');
+    expect(shownFileNames()).toEqual(['big.pdf']);
+  });
+
+  it('keeps a new chat draft when its move to the assigned id cannot be saved', async () => {
+    const newChat = draftKey(ana, null);
+    const assigned = draftKey(ana, 'chat-new');
+    await render(newChat, 'same');
+    await attachFile('notes.pdf');
+    await completeUpload('notes.pdf');
+    await type('First question');
+    expect(loadComposerDraft(newChat)?.attachments).toHaveLength(1);
+
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await render(assigned, 'same');
+    setItem.mockRestore();
+
+    // Nothing could be stored under the new id, so the old draft stays.
+    expect(loadComposerDraft(newChat)?.text).toBe('First question');
+    expect(
+      loadComposerDraft(newChat)?.attachments.map((a) => a.fileName),
+    ).toEqual(['notes.pdf']);
+  });
+
   it('does not hold a send for a file another chat is uploading', async () => {
     await render(draftKey(ana, 'chat-a'), 'a');
     await attachFile('big.pdf');

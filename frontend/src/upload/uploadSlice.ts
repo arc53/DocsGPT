@@ -437,13 +437,15 @@ export const uploadSlice = createSlice({
       action: PayloadAction<{ key: string; attachments: Attachment[] }>,
     ) => {
       const { key, attachments } = action.payload;
-      // Uploads still running stay, and so do this chat's own files that
-      // could not be saved to its draft (storage refused the write).
+      // Uploads still running stay, and so do finished files of any chat
+      // that are not in its saved draft yet (storage refused the write):
+      // the composer hands them to their draft, and drops them, once a
+      // write succeeds.
       const kept = state.attachments.filter(
         (att) =>
           att.status === 'uploading' ||
           att.status === 'processing' ||
-          (att.status === 'completed' && att.draftKey === key),
+          (att.status === 'completed' && !!att.draftKey),
       );
       const keptIds = new Set(kept.map((att) => att.id));
       state.attachments = [

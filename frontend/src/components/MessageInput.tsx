@@ -549,13 +549,19 @@ export default function MessageInput({
         return;
       }
       // A new chat keeps its composer when the server assigns its id, so
-      // the draft and its files move to the chat's own key.
-      removeComposerDraft(previousKey);
+      // the draft and its files move to the chat's own key. The old draft
+      // goes only once the new one is stored.
       allAttachments
         .filter((a) => a.draftKey === previousKey)
         .forEach((a) =>
           dispatch(updateAttachment({ id: a.id, updates: { draftKey } })),
         );
+      const moved = attachments.map((a) =>
+        a.draftKey === previousKey ? { ...a, draftKey } : a,
+      );
+      if (saveComposerDraft(draftKey, value, moved))
+        removeComposerDraft(previousKey);
+      return;
     }
     saveComposerDraft(draftKey, value, attachments);
   }, [
