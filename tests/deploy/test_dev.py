@@ -536,6 +536,53 @@ class TestStopSignals:
         dev._say(out, lock, "Stopping ...", timeout=0.05)
         assert out.getvalue() == "Stopping ..."
 
+    def test_a_child_that_cannot_start_still_stops_the_ones_that_did(self, tmp_path, monkeypatch):
+        """A spawn that raises reaches the cleanup as no interrupt does; a signal there must not replace it."""
+        sent = []
+
+        def fake_signal(process, number):
+            sent.append(number)
+            if len(sent) == 1:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        monkeypatch.setattr(dev, "_signal", fake_signal)
+        made = iter([FakeProcess()])
+
+        def spawn(command, **kwargs):
+            process = next(made, None)
+            if process is None:
+                raise FileNotFoundError("npm")
+            return process
+
+        children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("api", "ui")]
+        with pytest.raises(FileNotFoundError):
+            dev.run(children, out=io.StringIO(), spawn=spawn, sleep=lambda _: None, colour=False, grace=5)
+        assert sent == [signal.SIGINT, signal.SIGKILL], "the started child was stopped, and the signal only hurried"
+
+    def test_readers_share_one_deadline(self, tmp_path):
+        """Each pump blocked on a child's pipe used to get the whole grace period, one after another."""
+        release = threading.Event()
+
+        def blocked():
+            release.wait(30)
+            return
+            yield  # pragma: no cover - a generator that never yields
+
+        processes = []
+        for _ in range(3):
+            process = FakeProcess(code=0)
+            process.stdout = blocked()
+            processes.append(process)
+        children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("llm", "api", "worker")]
+        started = time.monotonic()
+        try:
+            dev.run(children, out=io.StringIO(), spawn=self._spawn(processes), sleep=lambda _: None,
+                    colour=False, grace=0.4)
+            took = time.monotonic() - started
+        finally:
+            release.set()
+        assert took < 0.8, f"three blocked readers took {took:.2f}s against a 0.4s grace period"
+
     def test_output_that_cannot_be_printed_is_still_drained(self, tmp_path):
         """A child blocks on a full pipe if nobody reads it, and a blocked child cannot shut down."""
 

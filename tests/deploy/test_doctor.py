@@ -415,6 +415,27 @@ class TestPostgresCheck:
         assert "no schema yet" in check.detail
         assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
 
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_an_auto_migrate_the_backend_cannot_read_fails(self, monkeypatch, value):
+        """The backend's settings reject these and it does not start, so nothing will migrate the database."""
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": value})
+        assert check.level == "fail"
+        assert f"AUTO_MIGRATE is not a boolean: {value!r}" in check.detail
+
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_a_behind_schema_with_an_unreadable_auto_migrate_fails(self, monkeypatch, value):
+        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": value})
+        assert check.level == "fail"
+        assert f"AUTO_MIGRATE is not a boolean: {value!r}" in check.detail
+
+    @pytest.mark.parametrize("value", ["yes", "on", "TRUE", "1"])
+    def test_every_spelling_the_backend_reads_as_on_is_on(self, monkeypatch, value):
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": value})
+        assert check.level == "warn"
+
     def test_an_empty_alembic_table_counts_as_no_schema(self, monkeypatch):
         _postgres_answering(monkeypatch, revision=None)
         check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "false"})
@@ -558,6 +579,16 @@ class TestPostgresCheckBeforeTheDatabaseExists:
 
         assert check.level == "fail"
         assert setting in check.detail and "docsgpt migrate" in check.detail
+
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_a_setting_the_backend_cannot_read_fails(self, monkeypatch, setting, value):
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres(self.URI, {setting: value})
+
+        assert check.level == "fail"
+        assert f"{setting} is not a boolean: {value!r}" in check.detail
 
     def test_it_fails_when_the_server_cannot_be_asked(self, monkeypatch):
         """No ``postgres`` database to ask, or no access to it: nothing says the database can be created."""

@@ -462,9 +462,11 @@ def run(
         try:
             _stop(running, grace, sleep, requests.hurry)
             # Join the readers: a child's last lines are still in flight when it exits, and dropping
-            # them loses exactly the output that says why it stopped.
+            # them loses exactly the output that says why it stopped. One deadline for all of them, so
+            # several readers blocked on pipes a grandchild holds open cost one grace period, not one each.
+            deadline = time.monotonic() + grace
             for pump in pumps:
-                pump.join(timeout=grace)
+                pump.join(timeout=max(0.0, deadline - time.monotonic()))
         finally:
             ignore_interrupts_again()
             restore()

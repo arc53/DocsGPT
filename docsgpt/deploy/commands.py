@@ -926,12 +926,17 @@ def _revision_known(revision: str) -> bool:
         return False
 
 
-#: What turns a boolean setting off, as pydantic reads it.
-_OFF = frozenset({"0", "false", "f", "no", "n", "off"})
+class _NotABoolean(ValueError):
+    """A boolean setting the backend cannot read, so it does not start."""
+
+    def __init__(self, name: str, value: str) -> None:
+        super().__init__(f"{name} is not a boolean: {value!r}")
 
 
 def _setting_off(env: Mapping[str, str], name: str) -> bool:
     """Whether the settings file turns a boolean setting off; unset leaves it at its default, on.
+
+    The value is read by pydantic's own bool rules, as the backend's settings read it.
 
     Args:
         env: The stack's settings file.
@@ -939,8 +944,20 @@ def _setting_off(env: Mapping[str, str], name: str) -> bool:
 
     Returns:
         True when the file sets it to a value pydantic reads as false.
+
+    Raises:
+        _NotABoolean: The file sets it to something pydantic rejects (empty, ``disabled``, `` false ``), so the
+            backend fails at startup.
     """
-    return str(env.get(name) or "").strip().lower() in _OFF
+    from pydantic import TypeAdapter, ValidationError
+
+    value = env.get(name)
+    if value is None:
+        return False
+    try:
+        return not TypeAdapter(bool).validate_python(value)
+    except ValidationError:
+        raise _NotABoolean(name, value) from None
 
 
 def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Check]:
@@ -974,7 +991,12 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
         return None
     missing = f'PostgreSQL {version}, database "{name}" does not exist'
     for setting in ("AUTO_CREATE_DB", "AUTO_MIGRATE"):
-        if _setting_off(env, setting):
+        try:
+            off = _setting_off(env, setting)
+        except _NotABoolean as exc:
+            return Check("postgres", "fail", f"{missing}, and {exc}, so the backend does not start; set it to "
+                                             "true or false")
+        if off:
             return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
     if not may_create:
         return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
@@ -1000,7 +1022,6 @@ def _schema_not_at_head(version: str, current: Optional[str], head: str, env: Ma
     Returns:
         The ``postgres`` line of the report.
     """
-    migrates = not _setting_off(env, "AUTO_MIGRATE")
     if current is None:
         state = f"PostgreSQL {version}, no schema yet"
     elif _revision_known(current):
@@ -1009,6 +1030,11 @@ def _schema_not_at_head(version: str, current: Optional[str], head: str, env: Ma
         return Check("postgres", "fail", f"PostgreSQL {version} at {current}, which this version does not know "
                                          f"(a newer version or another branch migrated it) and cannot migrate to "
                                          f"{head}; run the version that migrated it")
+    try:
+        migrates = not _setting_off(env, "AUTO_MIGRATE")
+    except _NotABoolean as exc:
+        return Check("postgres", "fail", f"{state}, and {exc}, so the backend does not start; set it to true "
+                                         "or false")
     if migrates:
         return Check("postgres", "warn", f"{state}; DocsGPT migrates it on start, or run `docsgpt migrate` now")
     return Check("postgres", "fail", f"{state}, and AUTO_MIGRATE is off; run `docsgpt migrate`")
