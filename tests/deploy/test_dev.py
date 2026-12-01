@@ -933,6 +933,16 @@ except KeyboardInterrupt:
 """
 command = [sys.executable, "-c", child, sys.argv[2]]
 import signal
+import subprocess
+
+
+def spawn(*args, **kwargs):
+    """Start the child and record its group, so the test can clean up even if the child never reports."""
+    process = subprocess.Popen(*args, **kwargs)
+    with open(sys.argv[4], "a") as record:
+        record.write(f"{process.pid}\\n")
+    return process
+
 
 # Start as a terminal session would, whatever ran the tests: nohup ignores SIGHUP, an xdist worker SIGINT.
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
@@ -943,7 +953,8 @@ if sys.argv[3] == "launched-in-background":
 elif sys.argv[3] == "nohup":
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
 # As the dev command ends, so the way out is checked as well as the children.
-sys.exit(dev.session([dev.Child("api", command, Path.cwd())], grace=float(sys.argv[1]), colour=False))
+sys.exit(dev.session([dev.Child("api", command, Path.cwd())], grace=float(sys.argv[1]), colour=False,
+                     spawn=spawn))
 '''
 
 
@@ -982,6 +993,16 @@ def _kill_what_is_left(pids: list[int]) -> None:
         # A group that is already gone (ESRCH) is what a passing test leaves; nothing to clean up.
         with contextlib.suppress(OSError):
             os.killpg(os.getpgid(pid), SIGKILL)
+
+
+def _kill_recorded_groups(record: Path) -> None:
+    """Kill every process group the supervisor recorded starting, whatever the child reported."""
+    if not record.exists():
+        return
+    for line in record.read_text().split():
+        # A group that is already gone (ESRCH) is what a passing test leaves; nothing to clean up.
+        with contextlib.suppress(OSError):
+            os.killpg(int(line), SIGKILL)
 
 
 def _gone(pid: int, within: float) -> bool:
@@ -1150,12 +1171,12 @@ class TestRealProcesses:
         ids=["hangup", "hangup-terminal-gone", "terminate", "terminate-child-ignores-interrupt",
              "terminate-launched-in-background", "hangup-twice", "hangup-then-terminate"],
     )
-    def test_the_whole_tree_is_gone(self, numbers, behaviour, terminal_gone, launched):
+    def test_the_whole_tree_is_gone(self, numbers, behaviour, terminal_gone, launched, tmp_path):
         root = Path(dev.__file__).resolve().parents[2]
         # A polite child must go on the interrupt, well inside the grace period, not on the kill after it.
         grace = 1.0 if behaviour == "stubborn" else 30.0
         supervisor = subprocess.Popen(
-            [sys.executable, "-c", _SUPERVISOR, str(grace), behaviour, launched], cwd=root,
+            [sys.executable, "-c", _SUPERVISOR, str(grace), behaviour, launched, str(tmp_path / "groups")], cwd=root,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         )
         pids = []
@@ -1179,6 +1200,7 @@ class TestRealProcesses:
                     assert b"child stopped politely" in output, "the child had its grace period"
         finally:
             _kill_what_is_left(pids)
+            _kill_recorded_groups(tmp_path / "groups")
             if supervisor.poll() is None:
                 supervisor.kill()
                 supervisor.wait()
@@ -1232,10 +1254,10 @@ class TestRealProcesses:
                 supervisor.wait()
             supervisor.stdout.close()
 
-    def test_nohup_outlives_the_hangup_and_stops_on_sigterm(self):
+    def test_nohup_outlives_the_hangup_and_stops_on_sigterm(self, tmp_path):
         root = Path(dev.__file__).resolve().parents[2]
         supervisor = subprocess.Popen(
-            [sys.executable, "-c", _SUPERVISOR, "30", "polite", "nohup"], cwd=root,
+            [sys.executable, "-c", _SUPERVISOR, "30", "polite", "nohup", str(tmp_path / "groups")], cwd=root,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         )
         pids = []
@@ -1254,6 +1276,7 @@ class TestRealProcesses:
             assert _gone(pids[0], 5) and _gone(pids[1], 5)
         finally:
             _kill_what_is_left(pids)
+            _kill_recorded_groups(tmp_path / "groups")
             if supervisor.poll() is None:
                 supervisor.kill()
                 supervisor.wait()
