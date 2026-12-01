@@ -436,6 +436,21 @@ def test_trust_reroute_failure_keeps_anydoc_output(monkeypatch):
     assert parser.last_engine == "anydoc"
 
 
+def test_trust_reroute_of_placeholders_and_a_short_line_keeps_anydoc_output(monkeypatch):
+    """Ten ``<!-- image -->`` and a short line are over 50 characters and still next to no text."""
+    _anydoc_dropping_cjk(monkeypatch)
+    fallback = _FakeDoclingFallback()
+    dropout = "\n\n".join(["<!-- image -->"] * 10) + "\n\nPage 3 of 12"
+    fallback.parse_file = lambda file, errors="ignore": dropout
+    parser = AnydocParser(fallback_parser=fallback)
+
+    out = parser.parse_file(CID_PDF)
+
+    assert "<!-- image -->" not in out and "Page 3 of 12" not in out
+    assert "parse_warnings" in parser.get_file_metadata(CID_PDF)
+    assert parser.last_engine == "anydoc"
+
+
 def test_trust_reroute_near_empty_keeps_anydoc_output(monkeypatch):
     """A docling pipeline dropout ('' / '<!-- image -->') returns without
     raising; adopting it would swap anydoc's real text for an empty document."""
