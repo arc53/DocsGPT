@@ -19,6 +19,7 @@ class _Loader(BaseConnectorLoader):
     """A connector that lists ``count`` text files of ``size`` bytes each, or fails with ``error``."""
 
     def __init__(self, count=4, size=4000, error=None):
+        super().__init__()
         self.count, self.size, self.error = count, size, error
         self.listed = []
 

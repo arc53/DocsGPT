@@ -159,7 +159,13 @@ class TestPauseLifted:
     def test_ocr_that_may_run_again_lifts_an_ocr_pause(self):
         pause = _pause(OcrRefusedError("budget", "quota"))
         asked = []
-        assert sync_health.pause_lifted(pause, remote_data=SELECTION, ocr_allowed=lambda: asked.append(1) or True)
+
+        def allowed() -> bool:
+            asked.append(1)
+            return True
+
+        lifted = sync_health.pause_lifted(pause, remote_data=SELECTION, ocr_allowed=allowed)
+        assert lifted
         assert not sync_health.pause_lifted(pause, remote_data=SELECTION, ocr_allowed=lambda: False)
         assert not sync_health.pause_lifted(pause, remote_data=SELECTION)
         assert asked == [1]

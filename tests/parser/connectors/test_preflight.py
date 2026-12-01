@@ -19,6 +19,7 @@ class _Loader(BaseConnectorLoader):
     """Lists ``entries``; ``error`` is raised instead when set."""
 
     def __init__(self, entries=(), error=None):
+        super().__init__()
         self.entries = list(entries)
         self.error = error
         self.listed = []
@@ -46,7 +47,7 @@ class _Loader(BaseConnectorLoader):
 
 class _NoListing(BaseConnectorLoader):
     def __init__(self):
-        pass
+        super().__init__()
 
     def load_data(self, inputs):
         return []

@@ -6,7 +6,7 @@ import datetime
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,21 +34,23 @@ class _Limits:
     def __init__(self, allowed: int = 0) -> None:
         self.allowed = allowed
         self.queries = 0
-        self.reached = None
+        self.reached: Optional[RunLimitReached] = None
         self._lock = threading.Lock()
 
     def check_call(self) -> None:
         # One at a time, so the counts a test asserts do not depend on thread timing.
         with self._lock:
-            if self.reached is not None:
-                raise self.reached
+            stop = self.reached
+            if stop is not None:
+                raise stop
             self.queries += 1
             if self.allowed <= 0:
-                self.reached = RunLimitReached(QuotaExceeded(
+                stop = RunLimitReached(QuotaExceeded(
                     user_id="alice", bucket="all", budget="cost", usage=5.0, limit=5.0, source="user",
                     source_id=None, resets_at=datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc),
                 ))
-                raise self.reached
+                self.reached = stop
+                raise stop
             self.allowed -= 1
 
 
