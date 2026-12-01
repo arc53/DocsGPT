@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -1831,4 +1834,156 @@ class TestWaitingForAPerson:
             )
         assert budget_spent(str(run["id"])) is None
         assert budget_spent(str(uuid.uuid4())) is None
+
+    _ASKS_AGAIN = {
+        **_WAITING,
+        "answer": "Asked again.",
+        "prompt_tokens": 100,
+        "generated_tokens": 50,
+        "waiting": {"id": "22222222-2222-2222-2222-222222222222", "status": "open", "title": "Again", "deadline": None},
+    }
+    _FAILS = {**_WAITING, "answer": "Refund failed.", "prompt_tokens": 1000, "generated_tokens": 500, "waiting": None}
+
+    @staticmethod
+    @contextmanager
+    def _landing_on_the_write(pg_engine, write):
+        """Run ``write`` on another thread as this one writes the run row: it waits on the row, or lands first."""
+        real = ScheduleRunsRepository.update
+        started: list = []
+        errors: list = []
+
+        def run_write():
+            try:
+                write()
+            except Exception as exc:
+                errors.append(exc)
+
+        def update(self, run_id, fields, **kwargs):
+            if not started and threading.current_thread() is threading.main_thread() and "output" in fields:
+                thread = threading.Thread(target=run_write, daemon=True)
+                started.append(thread)
+                thread.start()
+                deadline = time.monotonic() + 10
+                while thread.is_alive() and time.monotonic() < deadline:
+                    with pg_engine.connect() as conn:
+                        if conn.execute(
+                            text(
+                                "SELECT 1 FROM pg_stat_activity "
+                                "WHERE wait_event_type = 'Lock' AND datname = current_database()"
+                            )
+                        ).first():
+                            break
+                    thread.join(0.02)
+            return real(self, run_id, fields, **kwargs)
+
+        with patch.object(ScheduleRunsRepository, "update", update):
+            yield
+        assert started, "the run row was never written"
+        started[0].join(10)
+        assert not started[0].is_alive() and errors == []
+
+    def _first_segment_waited(self, pg_engine) -> str:
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        return str(run["id"])
+
+    def test_a_first_segment_written_while_the_rest_records_keeps_both(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import _record_waiting, finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            ScheduleRunsRepository(conn).mark_running(str(run["id"]), "celery-w")
+        run_id = str(run["id"])
+        with pg_engine.connect() as conn:
+            run = ScheduleRunsRepository(conn).get_internal(run_id)
+            schedule = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        now = _now()
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+
+        def first_segment():
+            _record_waiting(run_id, run, schedule, dict(self._WAITING), started=now, finished=now)
+
+        with self._landing_on_the_write(pg_engine, first_segment):
+            finish_resumed_scheduled_run(run_id, rest)
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice.\n\nRefund issued."
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+
+    def test_a_segment_that_waits_again_keeps_a_later_segments_end(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        run_id = self._first_segment_waited(pg_engine)
+
+        def fails():
+            finish_resumed_scheduled_run(run_id, dict(self._FAILS), error_type="agent_error", error_text="boom")
+
+        with self._landing_on_the_write(pg_engine, fails):
+            result = finish_resumed_scheduled_run(run_id, dict(self._ASKS_AGAIN))
+        assert result["status"] == "waiting"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "failed" and row["error"] == "boom"
+        assert row["prompt_tokens"] == 1110 and row["generated_tokens"] == 555
+        assert row["output"] == "Checked the invoice.\n\nAsked again.\n\nRefund failed."
+
+    def test_a_segment_that_waits_again_after_a_later_end_leaves_that_end(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        run_id = self._first_segment_waited(pg_engine)
+        finish_resumed_scheduled_run(run_id, dict(self._FAILS), error_type="agent_error", error_text="boom")
+        finish_resumed_scheduled_run(run_id, dict(self._ASKS_AGAIN))
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "failed" and row["error"] == "boom"
+        assert row["prompt_tokens"] == 1110 and row["generated_tokens"] == 555
+        assert row["output"] == "Checked the invoice.\n\nRefund failed.\n\nAsked again."
+
+    def test_a_first_segment_written_after_the_rest_waited_again_goes_in_front(
+        self, pg_engine, patched_engine, stub_events
+    ):
+        from docsgpt.api.user.scheduler_worker import _record_waiting, finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            ScheduleRunsRepository(conn).mark_running(str(run["id"]), "celery-w")
+        run_id = str(run["id"])
+        with pg_engine.connect() as conn:
+            run = ScheduleRunsRepository(conn).get_internal(run_id)
+            schedule = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        finish_resumed_scheduled_run(run_id, dict(self._ASKS_AGAIN))
+        _record_waiting(run_id, run, schedule, dict(self._WAITING), started=_now(), finished=_now())
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice.\n\nAsked again."
+        assert row["prompt_tokens"] == 110 and row["generated_tokens"] == 55
+        assert [e[0] for e in stub_events] == ["schedule.run.completed"], "announced once, by the first segment"
+
+    @pytest.mark.parametrize("waits_again", [False, True])
+    def test_a_truncated_output_stays_truncated_after_a_segment_with_no_answer(
+        self, pg_engine, patched_engine, stub_events, waits_again
+    ):
+        from docsgpt.api.user.scheduler_worker import _OUTPUT_CAP_CHARS, finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        long = {**self._WAITING, "answer": "x" * (_OUTPUT_CAP_CHARS + 10)}
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=long):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {
+            **self._WAITING,
+            "answer": "",
+            "waiting": self._ASKS_AGAIN["waiting"] if waits_again else None,
+            "prompt_tokens": 1,
+            "generated_tokens": 1,
+        }
+        finish_resumed_scheduled_run(str(run["id"]), rest)
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert len(row["output"]) == _OUTPUT_CAP_CHARS
+        assert row["output_truncated"] is True
 

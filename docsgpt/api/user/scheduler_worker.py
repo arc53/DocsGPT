@@ -723,12 +723,23 @@ def finish_scheduled_run(
         error_type: Why it failed, when the run raised.
         error_text: The failure's sentence.
         timed_out: It hit the soft time limit.
-        resumed: This is the rest of a run that went on after an answer (:func:`finish_resumed_scheduled_run`).
+        resumed: This is the rest of a run that went on after an answer (:func:`finish_resumed_scheduled_run`):
+            ``outcome`` is the rest's own, added to what the row holds.
 
     Returns:
         The task's result: ``status``, ``run_id``, ``error_type``.
     """
     engine = get_engine()
+    segment = outcome
+    if resumed:
+        # The run is judged whole, as last read; the row is written from what it holds under its lock (below).
+        added = _with_segment(run, segment)
+        outcome = {
+            **segment,
+            "answer": added["answer"],
+            "prompt_tokens": added["prompt_tokens"],
+            "generated_tokens": added["generated_tokens"],
+        }
 
     # Honour the outcome the runner reported: it classifies headless denials
     # (``tool_not_allowed``) and mid-stream failures (``stream_error``) alike,
@@ -774,13 +785,13 @@ def finish_scheduled_run(
                 # answer will): that resume finds the budget spent before going on (``budget_spent``) and records
                 # the run's end, once. Recorded here as a wait, so that end adds this segment's tokens.
                 return _record_waiting(
-                    run_id, run, schedule, outcome, started=started, finished=finished, resumed=resumed
+                    run_id, run, schedule, segment, started=started, finished=finished, resumed=resumed
                 )
 
     # A workflow that stopped at an Ask a Person step waits for an answer; the
     # run is not over and not failed. It goes on in ``resume_workflow_run``.
     if error_type is None and not timed_out and isinstance(outcome.get("waiting"), dict):
-        return _record_waiting(run_id, run, schedule, outcome, started=started, finished=finished, resumed=resumed)
+        return _record_waiting(run_id, run, schedule, segment, started=started, finished=finished, resumed=resumed)
 
     # Backstop for silent failures that raise nothing and emit no error event:
     # a run that produced no answer, did no work and burned no completion
@@ -798,30 +809,29 @@ def finish_scheduled_run(
         error_type = "empty_output"
         error_text = "run produced no answer, tool calls or completion tokens"
 
-    answer = outcome.get("answer") or ""
-    truncated = False
-    if len(answer) > _OUTPUT_CAP_CHARS:
-        answer = answer[:_OUTPUT_CAP_CHARS]
-        truncated = True
-
     new_status = (
         "timeout" if timed_out else ("failed" if error_type else "success")
     )
 
     with engine.begin() as conn:
+        runs = ScheduleRunsRepository(conn)
+        if resumed:
+            # Under the row's lock: the first segment's write, or another segment's, lands wholly before or
+            # after this one, so what each said and spent stays on the row.
+            added = _with_segment(runs.lock_internal(run_id) or run, segment)
+            outcome = {**outcome, "answer": added["answer"]}
+        else:
+            added = _with_segment({}, outcome)
         update_fields: Dict[str, Any] = {
             "status": new_status,
             "started_at": started,
             "finished_at": finished,
-            "output": answer or None,
-            "output_truncated": truncated,
-            "prompt_tokens": prompt_tokens,
-            "generated_tokens": generated_tokens,
+            **{key: added[key] for key in _SEGMENT_FIELDS},
         }
         if error_type:
             update_fields["error_type"] = error_type
             update_fields["error"] = error_text
-        updated_run = ScheduleRunsRepository(conn).update(run_id, update_fields)
+        updated_run = runs.update(run_id, update_fields)
         # No token_usage row here: the run's LLM calls were each recorded by
         # the usage decorators as they ran, and a run total on top of them
         # counted every token twice. The run's own total stays on its row.
@@ -930,6 +940,34 @@ def budget_spent(schedule_run_id: str) -> Optional[str]:
     return _over_budget_text(used, budget) if budget > 0 and used > budget else None
 
 
+#: The columns every segment of a run adds to.
+_SEGMENT_FIELDS = ("output", "output_truncated", "prompt_tokens", "generated_tokens")
+
+
+def _with_segment(row: Dict[str, Any], outcome: Dict[str, Any], *, earlier: bool = False) -> Dict[str, Any]:
+    """A run row's output and tokens with one more segment's added.
+
+    Args:
+        row: The run row (read under its lock when written back), or ``{}`` for a run's only segment.
+        outcome: The segment's outcome.
+        earlier: The segment came before what the row holds (a first segment written after the rest).
+
+    Returns:
+        ``answer`` (the whole text) and the :data:`_SEGMENT_FIELDS`: ``output`` capped, ``output_truncated``
+        when it was cut now or the row's was cut before, the tokens added up.
+    """
+    said, kept = outcome.get("answer") or "", row.get("output") or ""
+    first, second = (said, kept) if earlier else (kept, said)
+    answer = f"{first}\n\n{second}" if first and second else (first or second)
+    return {
+        "answer": answer,
+        "output": answer[:_OUTPUT_CAP_CHARS] or None,
+        "output_truncated": bool(row.get("output_truncated")) or len(answer) > _OUTPUT_CAP_CHARS,
+        "prompt_tokens": int(row.get("prompt_tokens") or 0) + int(outcome.get("prompt_tokens", 0) or 0),
+        "generated_tokens": int(row.get("generated_tokens") or 0) + int(outcome.get("generated_tokens", 0) or 0),
+    }
+
+
 def _record_waiting(
     run_id: str,
     run: Dict[str, Any],
@@ -947,59 +985,46 @@ def _record_waiting(
     done with its cron run as usual. When the answer comes, the resume
     records the rest on the same row (:func:`finish_resumed_scheduled_run`).
 
-    The request can be answered before the first segment's write lands, and
-    the rest can finish the row first. So that write lands only on a row
-    still ``running``; on one the rest already finished it adds what the
-    segment said and spent (``add_earlier_segment``), keeping the rest's
-    status and end, and announces nothing (the rest did).
+    Each segment reads the row under its lock and adds to it, so segments
+    that finish close together all keep what they said and spent. The
+    request can be answered before the first segment's write lands: when
+    the rest already finished the row, the first segment puts what it said in
+    front, keeping the rest's status and end, and announces nothing (the rest
+    did). A resumed rest that stops again only adds its output and tokens:
+    a later segment may have ended the row already.
 
     Args:
         run_id: The ``schedule_runs`` row.
         run: That row.
         schedule: Its schedule.
-        outcome: The segment's outcome.
+        outcome: The segment's own outcome.
         started: When the run started.
         finished: When the segment ended.
-        resumed: A resumed rest that stopped again (its row is no longer ``running``).
+        resumed: A resumed rest that stopped again.
 
     Returns:
         ``{status: "waiting", run_id, request_id}``.
     """
-    answer = outcome.get("answer") or ""
-    prompt_tokens = int(outcome.get("prompt_tokens", 0) or 0)
-    generated_tokens = int(outcome.get("generated_tokens", 0) or 0)
     with get_engine().begin() as conn:
         runs = ScheduleRunsRepository(conn)
-        updated = runs.update(
-            run_id,
-            {
-                "status": "success",
-                "started_at": started,
-                "finished_at": finished,
-                "output": answer[:_OUTPUT_CAP_CHARS] or None,
-                "output_truncated": len(answer) > _OUTPUT_CAP_CHARS,
-                "prompt_tokens": prompt_tokens,
-                "generated_tokens": generated_tokens,
-            },
-            only_status=None if resumed else "running",
-        )
-        overtaken = updated is None and not resumed
-        if overtaken:
-            runs.add_earlier_segment(
-                run_id,
-                output=answer,
-                prompt_tokens=prompt_tokens,
-                generated_tokens=generated_tokens,
-                cap=_OUTPUT_CAP_CHARS,
-            )
+        locked = runs.lock_internal(run_id)
+        updated: Optional[Dict[str, Any]] = None
+        first = False
+        if locked is not None:
+            added = _with_segment(locked, outcome, earlier=not resumed)
+            fields: Dict[str, Any] = {key: added[key] for key in _SEGMENT_FIELDS}
+            first = not resumed and locked.get("status") == "running"
+            if first:
+                fields.update(status="success", started_at=started, finished_at=finished)
+            updated = runs.update(run_id, fields)
         if (
             schedule.get("trigger_type") == "once"
             and run.get("trigger_source") != "manual"
             and schedule.get("status") == "active"
         ):
             SchedulesRepository(conn).update_internal(str(schedule["id"]), {"status": "completed", "next_run_at": None})
-    if not overtaken:
-        _publish_run_event("schedule.run.completed", updated or run, schedule)
+    if updated is not None and (first or (resumed and updated.get("status") == "success")):
+        _publish_run_event("schedule.run.completed", updated, schedule)
     waiting = outcome.get("waiting") or {}
     return {"status": "waiting", "run_id": run_id, "request_id": waiting.get("id")}
 
@@ -1015,10 +1040,11 @@ def finish_resumed_scheduled_run(
     """Record the rest of a scheduled run whose workflow went on after an Ask a Person step.
 
     The run's row keeps what it said before the stop, then what it said
-    after; its tokens add up. Otherwise it ends as any scheduled run does
-    (:func:`finish_scheduled_run`): a failure counts toward auto-pause, a
-    one-time task set from a chat answers there, the events go out. When the
-    workflow stops again to ask, the row stays ``success`` until that answer.
+    after; its tokens add up, read and written under the row's lock. Otherwise
+    it ends as any scheduled run does (:func:`finish_scheduled_run`): a
+    failure counts toward auto-pause, a one-time task set from a chat answers
+    there, the events go out. When the workflow stops again to ask, the rest
+    only adds its output and tokens; the row keeps its status until that answer.
 
     Args:
         schedule_run_id: The ``schedule_runs`` row that started the run.
@@ -1035,14 +1061,6 @@ def finish_resumed_scheduled_run(
         schedule = SchedulesRepository(conn).get_internal(str(run["schedule_id"])) if run else None
     if run is None or schedule is None:
         return None
-    before = run.get("output") or ""
-    after = outcome.get("answer") or ""
-    merged = {
-        **outcome,
-        "answer": f"{before}\n\n{after}" if before and after else (before or after),
-        "prompt_tokens": int(run.get("prompt_tokens") or 0) + int(outcome.get("prompt_tokens", 0) or 0),
-        "generated_tokens": int(run.get("generated_tokens") or 0) + int(outcome.get("generated_tokens", 0) or 0),
-    }
     started = run.get("started_at")
     if isinstance(started, str):
         started = datetime.fromisoformat(started)
@@ -1050,7 +1068,7 @@ def finish_resumed_scheduled_run(
         str(schedule_run_id),
         run,
         schedule,
-        merged,
+        outcome,
         started=started or datetime.now(timezone.utc),
         finished=datetime.now(timezone.utc),
         error_type=error_type,
