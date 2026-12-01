@@ -736,6 +736,25 @@ class TestStopRequests:
                 requests(SIGHUP, None)
         assert not requests.hurry.is_set()
 
+    def test_a_signal_handled_inside_another_s_hurry_does_not_wait_on_it(self):
+        """A second signal can be handled while the first handler is inside ``hurry.set()``, on the same thread.
+
+        A lock taken there would be held by the handler it interrupted, and the supervisor would hang.
+        """
+        requests = dev._StopRequests()
+        requests.stopping = True
+        inside_set = getattr(requests.hurry, "_cond", contextlib.nullcontext())
+
+        def nested():
+            with inside_set:
+                requests(signal.SIGINT, None)
+
+        handler = threading.Thread(target=nested, daemon=True)
+        handler.start()
+        handler.join(2)
+        assert not handler.is_alive(), "the nested handler waited on a lock its own thread holds"
+        assert requests.hurry.is_set()
+
     def test_a_session_ended_by_a_child_takes_signals_as_hurry(self):
         """Once ``run`` is stopping for any reason, no signal raises into its cleanup."""
         requests = dev._StopRequests()

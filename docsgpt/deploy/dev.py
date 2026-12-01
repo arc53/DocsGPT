@@ -49,6 +49,24 @@ class Terminated(KeyboardInterrupt):
         self.number = number
 
 
+class _Flag:
+    """Set from a signal handler and polled by the shutdown: a plain attribute, with no lock.
+
+    A handler runs on the main thread between two bytecodes, so it can interrupt another handler. A lock taken
+    while setting the flag (``threading.Event.set`` takes one) would then be held by the handler interrupted,
+    and the nested one would wait on it for ever.
+    """
+
+    def __init__(self) -> None:
+        self._set = False
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        return self._set
+
+
 class _StopRequests:
     """The handler for every stop signal: the first stops the session, later ones only hurry its shutdown.
 
@@ -61,7 +79,7 @@ class _StopRequests:
 
     def __init__(self) -> None:
         self.stopping = False
-        self.hurry = threading.Event()
+        self.hurry = _Flag()
         self._deferring = False
         self._deferred: Optional[int] = None
 
@@ -416,7 +434,7 @@ def _stop(
     running: list[tuple[Child, object]],
     grace: float,
     sleep: Callable[[float], None],
-    hurry: Optional[threading.Event] = None,
+    hurry: Optional[_Flag] = None,
 ) -> None:
     """Interrupt every child's group, wait up to ``grace`` for the children, then kill what is left.
 
@@ -426,7 +444,7 @@ def _stop(
         sleep: Waits between checks.
         hurry: Set by another Ctrl-C or SIGTERM while this runs: the wait ends and the groups are killed.
     """
-    hurry = hurry if hurry is not None else threading.Event()
+    hurry = hurry if hurry is not None else _Flag()
     for _, process in running:
         _signal(process, signal.SIGINT)
     deadline = time.monotonic() + grace
