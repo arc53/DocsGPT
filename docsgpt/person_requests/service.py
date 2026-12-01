@@ -420,7 +420,8 @@ def answer_request(
     ``ALREADY_ANSWERED`` / ``CANCELLED`` / ``EXPIRED``: an answer after the
     deadline is refused even before the sweep has expired it); they may still
     answer it (``may_answer``: asked, still in the team, still holding the
-    role asked; else ``NOT_ALLOWED``), checked while holding the rows it reads
+    role asked; else ``NOT_ALLOWED``, or ``NOT_FOUND`` when they may no longer
+    read it either), checked while holding the rows it reads
     (``lock_answer_rights``) so a change in flight is never outrun; the answer is one of its handles
     (``BAD_ANSWER``); the filled-in values (``clean_field_values``,
     ``BAD_FIELD_VALUES``); the comment (``BAD_REQUEST`` when not text,
@@ -459,6 +460,9 @@ def answer_request(
         # Checked under the rows it reads, so a demotion, removal or unshare in flight lands before or after.
         lock_answer_rights(conn, request, user_id)
         if not may_answer(conn, request, user_id):
+            # A removal that landed before the lock hides the request, as it would have before the first read.
+            if not may_view(conn, request, user_id):
+                return Outcome(NOT_FOUND)
             return refuse(NOT_ALLOWED)
         handles = {a.get("sourceHandle") for a in request.get("answers") or [] if isinstance(a, dict)}
         if not isinstance(answer, str) or answer not in handles:

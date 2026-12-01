@@ -234,6 +234,25 @@ class TestAnswer:
         )
         assert service.answer_request(request["id"], "ann", answer="approve").error == "not_found"
 
+    def test_someone_removed_while_answering_does_not_see_it(self, pg_conn, team, world):
+        """A removal that commits after the first read but before the lock hides the request, as before it."""
+        request = _fresh(world, _ask(team, _run(pg_conn, team)))
+        real_lock = service.lock_answer_rights
+
+        def removed_then_lock(conn, req, user_id):
+            pg_conn.execute(
+                text("DELETE FROM team_members WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)"),
+                {"t": team["id"]},
+            )
+            return real_lock(conn, req, user_id)
+
+        with patch.object(service, "lock_answer_rights", removed_then_lock):
+            outcome = service.answer_request(request["id"], "ann", answer="approve")
+
+        assert (outcome.error, outcome.request) == ("not_found", None)
+        assert PersonRequestsRepository(pg_conn).get(request["id"])["status"] == "open"
+        assert world["enqueued"] == [] and world["events"] == []
+
     def test_the_starter_of_a_shared_personal_agent_may_not_answer_once_it_is_unshared(self, pg_conn, world):
         from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
 
@@ -598,14 +617,18 @@ class TestRaces:
         return result["outcome"]
 
     @pytest.mark.parametrize(
-        "change",
+        "change, error",
         [
-            "UPDATE team_members SET role = 'team_viewer' WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)",
-            "DELETE FROM team_members WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)",
+            (
+                "UPDATE team_members SET role = 'team_viewer' WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)",
+                "not_allowed",
+            ),
+            # Removed, they may no longer read it either: it reads as not found, with no detail.
+            ("DELETE FROM team_members WHERE user_id = 'ann' AND team_id = CAST(:t AS uuid)", "not_found"),
         ],
         ids=["demoted", "removed"],
     )
-    def test_a_demotion_or_removal_in_flight_is_not_outrun_by_the_answer(self, pg_engine, committed, change):
+    def test_a_demotion_or_removal_in_flight_is_not_outrun_by_the_answer(self, pg_engine, committed, change, error):
         with pg_engine.begin() as conn:
             team = _seed_team(conn)
             run = _run(conn, team)
@@ -613,7 +636,7 @@ class TestRaces:
 
         outcome = self._answer_while(pg_engine, change, {"t": team["id"]}, request["id"], "ann")
 
-        assert outcome.error == "not_allowed"
+        assert outcome.error == error
         with pg_engine.connect() as conn:
             assert PersonRequestsRepository(conn).get(request["id"])["status"] == "open"
         assert committed["enqueued"] == []
