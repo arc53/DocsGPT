@@ -1,9 +1,13 @@
+import logging
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from celery import Celery
-from celery.signals import beat_init
+from celery.signals import beat_embedded_init, beat_init
 from celery.utils.imports import symbol_by_name
 from redbeat.schedulers import RedBeatScheduler
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -305,3 +309,81 @@ def test_celery_runs_this_scheduler():
     from docsgpt import celeryconfig
 
     assert symbol_by_name(celeryconfig.beat_scheduler) is beat_scheduler.DocsGPTScheduler
+
+
+# An embedded beat (``worker -B``) that is forked inherits the worker's logging. One that is spawned (macOS)
+# starts as a new interpreter with none, and Celery sets logging up only in the worker and in a standalone beat.
+
+
+@pytest.fixture
+def root_logger():
+    """The root logger, put back as it was."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield root
+    root.handlers = handlers
+    root.setLevel(level)
+
+
+@pytest.mark.unit
+def test_an_embedded_beat_without_logging_gets_it_set_up(root_logger):
+    root_logger.handlers = []
+
+    beat_embedded_init.send(sender=MagicMock())
+
+    assert [type(handler) for handler in root_logger.handlers] == [logging.StreamHandler]
+    assert root_logger.level == logging.INFO
+
+
+@pytest.mark.unit
+def test_an_embedded_beat_that_inherited_logging_keeps_it(root_logger, monkeypatch):
+    """The forked beat on Linux: its handlers are the worker's, and are not replaced."""
+    setup_logging = MagicMock()
+    monkeypatch.setattr("docsgpt.core.logging_config.setup_logging", setup_logging)
+    inherited = logging.NullHandler()
+    root_logger.handlers = [inherited]
+
+    beat_embedded_init.send(sender=MagicMock())
+
+    setup_logging.assert_not_called()
+    assert root_logger.handlers == [inherited]
+
+
+@pytest.mark.unit
+def test_beat_starting_on_its_own_does_not_touch_logging(root_logger, monkeypatch):
+    """``beat_init`` fires in every beat, the standalone one included; only an embedded process gets the setup."""
+    monkeypatch.setattr("redbeat.schedulers.get_redis", MagicMock())
+    root_logger.handlers = []
+
+    beat_init.send(sender=MagicMock())
+
+    assert root_logger.handlers == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("embedded", [True, False])
+def test_a_new_interpreter_logs_beat_lines_once_it_starts_as_an_embedded_beat(embedded):
+    """What a spawned beat child has: the scheduler module, imported while its service starts, and nothing else."""
+    script = (
+        "import logging\n"
+        "from celery.signals import beat_embedded_init\n"
+        "import docsgpt.beat_scheduler\n"
+        f"embedded = {embedded}\n"
+        "if embedded:\n"
+        "    beat_embedded_init.send(sender=None)\n"
+        "logging.getLogger('celery.beat').info('beat: Acquired lock')\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent.parent,
+        timeout=120,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    if embedded:
+        assert "INFO in <string>: beat: Acquired lock" in done.stdout
+    else:
+        assert "Acquired lock" not in done.stdout + done.stderr
