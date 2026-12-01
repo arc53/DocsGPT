@@ -709,14 +709,15 @@ class TestSyncPausesItself:
 
         no_payer = {"reason": "sync_no_payer", "since": "2026-11-01T00:00:00+00:00"}
         SourcesRepository(harness.pg).set_metadata_key(harness.source_id, "dave", "sync_paused", no_payer)
-        _too_many_files(monkeypatch)
-
-        with pytest.raises(IngestTooLarge):
-            harness.sync(scheduled=True)
+        # Only the file cap is put back afterwards: the fixtures' own patches stay.
+        with monkeypatch.context() as capped:
+            _too_many_files(capped)
+            with pytest.raises(IngestTooLarge):
+                harness.sync(scheduled=True)
 
         assert _metadata(harness)["sync_paused"] == no_payer and notices == []
-        monkeypatch.undo()
-        harness.sync(scheduled=True)
+        result = harness.sync(scheduled=True)
+        assert result["status"] in ("complete", "unchanged")
         assert _metadata(harness)["sync_paused"] == no_payer
 
 
@@ -940,9 +941,13 @@ class TestOneNoticePerStateChange:
         assert [notice.kind for notice in notices] == ["source_partial", "source_partial"]
 
     def test_skipped_ocr_is_announced_once_a_period(self, harness, allowance, notices, monkeypatch):
+        from datetime import datetime, timezone
+
         _scans(harness)
         allowance.set(0.01)
         allowance.spend(0.01)
+        # Both periods are fixed, so the test does not depend on the month it runs in.
+        monkeypatch.setattr(ocr_usage, "_period_start", lambda now=None: datetime(2026, 12, 1, tzinfo=timezone.utc))
 
         harness.sync()
         for _ in range(3):
@@ -951,8 +956,6 @@ class TestOneNoticePerStateChange:
         (notice,) = notices
         assert notice.kind == "source_ocr_skipped" and "2 files" in notice.body
         # A new period, and the files still wait: the owner is told again, once.
-        from datetime import datetime, timezone
-
         monkeypatch.setattr(ocr_usage, "_period_start", lambda now=None: datetime(2027, 1, 1, tzinfo=timezone.utc))
         harness.loader.files["id0"].update(version="v2")
         harness.sync()

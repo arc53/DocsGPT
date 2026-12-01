@@ -290,7 +290,15 @@ class TestZipMemberFanOut:
 
     def test_a_zip_uploaded_in_the_app_adds_nothing_to_its_members(self, storage_dir, events, dispatched):
         _run(_upload(storage_dir, _zip(ENTRIES)))
-        assert all("agent_id" not in member and "billing" not in member for member, _ in dispatched)
+        seen = []
+        # Every member, the ones the window sends later too.
+        while dispatched:
+            member_info, _ = dispatched.pop(0)
+            seen.append(member_info)
+            _run_member(member_info)
+
+        assert len(seen) == 3
+        assert all("agent_id" not in member and "billing" not in member for member in seen)
 
     def test_at_most_the_window_of_members_is_in_flight(self, storage_dir, events, dispatched):
         info = _upload(storage_dir, _zip(ENTRIES))

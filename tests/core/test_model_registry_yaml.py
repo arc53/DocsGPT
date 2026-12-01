@@ -139,7 +139,8 @@ class TestYAMLLoader:
 
     def test_the_ocr_catalog_has_the_expected_ids(self):
         grouped = _by_provider(load_model_yamls([BUILTIN_MODELS_DIR]))
-        models = [m for c in grouped["ocr"] for m in c.models]
+        # Local ``*_internal.yaml`` files are operator extensions, not the canonical catalog (as below).
+        models = [m for c in grouped["ocr"] if not c.source_path.stem.endswith("_internal") for m in c.models]
         assert {m.id for m in models} == EXPECTED_OCR_IDS
         assert {m.kind for m in models} == {"ocr"}
 
