@@ -329,10 +329,14 @@ class TestChecks:
 
 
 class FakeCursor:
-    """Answers doctor's three queries in order: server version, whether the table is there, the revision."""
+    """Answers doctor's queries in order: server version, whether the table is there, the revisions in it.
+
+    ``revision`` is one revision, several (a list), or None for an empty table.
+    """
 
     def __init__(self, version, table, revision):
-        self.answers = [(version,), (table,), (revision,) if revision else None]
+        revisions = list(revision) if isinstance(revision, list) else [revision] if revision else []
+        self.answers = [(version,), (table,), [(name,) for name in revisions]]
         self.given = 0
         self.statements = []
 
@@ -343,6 +347,8 @@ class FakeCursor:
         answer = self.answers[self.given]
         self.given += 1
         return answer
+
+    fetchall = fetchone
 
     def __enter__(self):
         return self
@@ -479,6 +485,14 @@ class TestPostgresCheck:
         assert check.level == "fail"
         assert "0029_old" in check.detail and "0031_x" in check.detail and "behind" in check.detail
         assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
+
+    def test_an_unknown_revision_among_several_fails(self, monkeypatch):
+        """``alembic_version`` holds a row per branch; one this version does not know stops the migration."""
+        _postgres_answering(monkeypatch, revision=["0029_old", "0040_newer"], head="0031_x",
+                            known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert "0040_newer" in check.detail and "does not know" in check.detail
 
     @pytest.mark.parametrize("auto_migrate", ["true", "false"])
     def test_a_revision_this_version_does_not_know_fails(self, monkeypatch, auto_migrate):

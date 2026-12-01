@@ -1097,12 +1097,11 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
             # lives wherever search_path puts it. Asserting public would call a migrated database empty.
             cursor.execute("select to_regclass('alembic_version')")
             applied = cursor.fetchone()[0] is not None
-            current = None
+            revisions: list[str] = []
             if applied:
-                # The same relation the check above resolved, by the same rules.
+                # The same relation the check above resolved, by the same rules. A row per branch: all of them.
                 cursor.execute("select version_num from alembic_version")
-                row = cursor.fetchone()
-                current = row[0] if row else None
+                revisions = sorted(row[0] for row in cursor.fetchall())
     except (psycopg.Error, OSError, ValueError) as exc:
         from docsgpt.storage.db.bootstrap import _is_missing_database
 
@@ -1113,11 +1112,15 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
     head = _migration_head()
     if not head:
         # Startup migrates with the same scripts, so it cannot either, whatever revision the database is at.
-        state = f"at {current}" if current else "no schema yet"
+        state = f"at {', '.join(revisions)}" if revisions else "no schema yet"
         return Check("postgres", "fail", f"PostgreSQL {version}, {state}, and {_no_single_head()}")
-    if current != head:
-        return _schema_not_at_head(version, current or None, head, env)
-    return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")
+    if revisions == [head]:
+        return Check("postgres", "ok", f"PostgreSQL {version}, schema at {head}")
+    # One revision this version does not know stops the migration, wherever it is among several; otherwise
+    # the database is behind, at any revision that is not the head.
+    unknown = [revision for revision in revisions if not _revision_known(revision)]
+    behind = [revision for revision in revisions if revision != head]
+    return _schema_not_at_head(version, (unknown or behind or [None])[0], head, env)
 
 
 def _for_the_database_checked(check: Check, elsewhere: bool) -> Check:
