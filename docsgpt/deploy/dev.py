@@ -377,6 +377,10 @@ def _signal(process, number: int) -> None:
         pass
 
 
+def _nothing_to_undo() -> None:
+    """What undoing a change does when the change was not made yet."""
+
+
 def _group_alive(process) -> bool:
     """Whether anything is left in a child's process group once the child itself has exited (POSIX only).
 
@@ -416,17 +420,26 @@ def _on_stop_signals(
     if (platform or sys.platform) == "win32" or threading.current_thread() is not threading.main_thread():
         return lambda: None
     previous: dict[int, object] = {}
-    for name in names:
-        number = getattr(signal, name, None)
-        if number is None or signal.getsignal(number) is signal.SIG_IGN:
-            continue
-        previous[number] = signal.signal(number, handler)
 
     def restore() -> None:
         for number, old in previous.items():
             if old is not None:  # a handler installed outside Python, which signal.signal cannot put back
                 signal.signal(number, old)
 
+    try:
+        for name in names:
+            number = getattr(signal, name, None)
+            if number is None:
+                continue
+            old = signal.getsignal(number)
+            if old is signal.SIG_IGN:
+                continue
+            # Recorded first: a signal handled just after the new handler goes in must still find it here.
+            previous[number] = old
+            signal.signal(number, handler)
+    except BaseException:
+        restore()
+        raise
     return restore
 
 
@@ -450,7 +463,11 @@ def _children_take_interrupts(handler: Callable[[int, object], None]) -> Callabl
         or signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
     ):
         return lambda: None
-    signal.signal(signal.SIGINT, handler)
+    try:
+        signal.signal(signal.SIGINT, handler)
+    except BaseException:  # handled just after it went in: ignore it again before going on
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        raise
     return lambda: signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
@@ -523,9 +540,12 @@ def run(
     pumps: list[threading.Thread] = []
     writers = writers if writers is not None else []
     requests = _StopRequests()
-    restore = _on_stop_signals(requests, names=("SIGINT", *STOP_SIGNALS))
-    ignore_interrupts_again = _children_take_interrupts(requests)
+    restore: Callable[[], None] = _nothing_to_undo
+    ignore_interrupts_again: Callable[[], None] = _nothing_to_undo
     try:
+        # Inside the cleanup's scope: a signal handled while the handlers go in still has them put back.
+        restore = _on_stop_signals(requests, names=("SIGINT", *STOP_SIGNALS))
+        ignore_interrupts_again = _children_take_interrupts(requests)
         for child in children:
             # A stop signal waits until the child is recorded, so the cleanup knows to stop it, and until its
             # output is being read, so a child that logs on its way out does not block on a full pipe.

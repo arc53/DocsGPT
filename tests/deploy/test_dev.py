@@ -837,6 +837,35 @@ class TestStopSignalsElsewhere:
                                 cwd=Path(__file__).resolve().parents[2], timeout=120)
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
 
+    def test_an_interrupt_as_the_handlers_go_in_puts_back_the_ones_installed(self, monkeypatch):
+        """A signal can be handled between installing one handler and recording what it replaced."""
+        current = {number: object() for number in (signal.SIGINT, SIGHUP, signal.SIGTERM)}
+        before = dict(current)
+
+        def fake_signal(number, handler):
+            old, current[number] = current[number], handler
+            if handler is not before[number] and number == SIGHUP:
+                raise KeyboardInterrupt  # handled just after this one went in
+            return old
+
+        monkeypatch.setattr(dev.signal, "signal", fake_signal)
+        monkeypatch.setattr(dev.signal, "getsignal", lambda number: current[number])
+        with pytest.raises(KeyboardInterrupt):
+            dev._on_stop_signals(lambda *args: None, names=("SIGINT", "SIGHUP", "SIGTERM"))
+        assert current == before
+
+    def test_an_interrupt_before_the_session_starts_leaves_no_handler_behind(self, tmp_path, monkeypatch):
+        before = signal.getsignal(signal.SIGTERM)
+
+        def interrupted(handler):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(dev, "_children_take_interrupts", interrupted)
+        with contextlib.suppress(KeyboardInterrupt):
+            dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(),
+                    spawn=lambda *a, **k: pytest.fail("started a child"), sleep=lambda _: None, colour=False)
+        assert signal.getsignal(signal.SIGTERM) is before
+
     def test_windows_keeps_its_own_console_handling(self, monkeypatch):
         """Windows has no SIGHUP and no process groups to signal; nothing is installed there."""
         installed = []
