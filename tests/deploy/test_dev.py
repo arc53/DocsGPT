@@ -45,6 +45,29 @@ class FakeProcess:
         self.code = self.code if self.code is not None else -15
 
 
+class HeldLock:
+    """An output lock a pump holds until the test lets the notice writer have it, after ``_say`` gave up.
+
+    The writer's wait ends as if the pump had let go of the lock at that moment, however long that took.
+    """
+
+    def __init__(self) -> None:
+        self._handed_over = threading.Event()
+        self._released = threading.Event()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        assert self._handed_over.wait(30), "the test never let the writer have the lock"
+        return True
+
+    def release(self) -> None:
+        self._released.set()
+
+    def release_to_the_writer(self) -> None:
+        """Let the writer have the lock, and wait until it has let go of it again."""
+        self._handed_over.set()
+        assert self._released.wait(30), "the notice writer never let go of the lock"
+
+
 class TestPlan:
     def test_the_api_and_worker_run_from_the_checkout(self, tmp_path, monkeypatch):
         monkeypatch.delenv("DOCSGPT_HOME", raising=False)
@@ -531,19 +554,26 @@ class TestStopSignals:
 
     def test_a_terminal_held_by_a_child_s_output_does_not_hold_up_the_shutdown(self):
         """A pump blocked on a paused terminal (Ctrl-S) holds the output lock; the notice is skipped."""
-        lock = threading.Lock()
+        held = HeldLock()
         out = io.StringIO()
-        lock.acquire()
-        try:
-            started = time.monotonic()
-            dev._say(out, lock, "Stopping ...", timeout=0.05)
-            waited = time.monotonic() - started
-        finally:
-            lock.release()
-        assert out.getvalue() == ""
+        started = time.monotonic()
+        dev._say(out, held, "Stopping ...", timeout=0.05)
+        waited = time.monotonic() - started
+        held.release_to_the_writer()
         assert waited < 1
-        dev._say(out, lock, "Stopping ...", timeout=0.05)
+        assert out.getvalue() == ""
+        dev._say(out, threading.Lock(), "Stopping ...", timeout=0.05)
         assert out.getvalue() == "Stopping ..."
+
+    def test_a_notice_skipped_is_never_written_late(self):
+        """The writer can get the lock just after the supervisor gave up on it. Written then, a skipped
+        "Stopping" or "exited" line would land after the lines that followed it."""
+        held = HeldLock()
+        out = io.StringIO()
+        dev._say(out, held, "child | exited with 1\n", timeout=0.05)
+        held.release_to_the_writer()
+        out.write("Stopping ...\n")
+        assert out.getvalue() == "Stopping ...\n"
 
     def test_a_signal_as_a_child_starts_still_stops_that_child(self, tmp_path, monkeypatch):
         """A stop arriving after ``spawn`` returns, before the child is recorded, must not lose that child."""

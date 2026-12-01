@@ -278,12 +278,23 @@ def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIME
     A pump blocked on a paused terminal (Ctrl-S) holds the lock, and a full stdout pipe blocks the write
     itself; waiting for either would hold up the shutdown. The write happens on a thread of its own, and the
     supervisor goes on without it once ``timeout`` passes.
+
+    A notice given up on before its write began is never written: the writer can get the lock just after the
+    supervisor stopped waiting, and a "Stopping" or "exited" line written then would land after the lines that
+    followed it. One whose write had begun (blocked on a full pipe) cannot be taken back.
     """
+    decided = threading.Lock()
+    abandoned = threading.Event()
+    writing = threading.Event()
 
     def say() -> None:
         if not lock.acquire(timeout=timeout):
             return
         try:
+            with decided:
+                if abandoned.is_set():
+                    return
+                writing.set()
             _write(out, text)
         finally:
             lock.release()
@@ -291,6 +302,10 @@ def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIME
     writer = threading.Thread(target=say, name="docsgpt-dev-notice", daemon=True)
     writer.start()
     writer.join(timeout)
+    if writer.is_alive():
+        with decided:
+            if not writing.is_set():
+                abandoned.set()
 
 
 def _pump(child: Child, process, out: TextIO, lock: threading.Lock, colour: bool) -> None:
