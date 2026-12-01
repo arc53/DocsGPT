@@ -730,9 +730,18 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
     if not (settings.OCR_ENABLED or settings.OCR_ATTACHMENTS_ENABLED):
         return []
     model_id = configured_ocr_model_id(settings)
+    fallback = getattr(settings, "QUOTA_UNPRICED_RATE_PER_MILLION", None)
+    # What an OCR model nobody priced is recorded at: the fallback rate for
+    # unpriced models when one is set, else nothing.
+    recorded = (
+        "OCR requests are charged at QUOTA_UNPRICED_RATE_PER_MILLION, the fallback for unpriced models, "
+        "not at a rate of their own"
+        if fallback and any(float(rate or 0) > 0 for rate in fallback)
+        else "OCR requests are recorded at cost 0 and count toward no spending limit"
+    )
     how_to_price = (
-        "Add it to a MODELS_CONFIG_DIR YAML with provider: ocr and its rates (cost_per_page, or "
-        "input_cost_per_million and output_cost_per_million; 0 for an endpoint that costs nothing)."
+        "Add it to a MODELS_CONFIG_DIR YAML with provider: ocr and its rates (cost_per_page, "
+        "input_cost_per_million, output_cost_per_million; 0 for an endpoint that costs nothing)."
     )
     if model_id is None:
         if ocr_runs_on_own_hardware(settings):
@@ -742,8 +751,7 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
                 level=logging.WARNING,
                 message=(
                     f"OCR_ENGINE={settings.OCR_ENGINE} sends pages to a remote engine, but no OCR model prices "
-                    "it, so OCR requests are recorded at cost 0 and count toward no spending limit. Set "
-                    "OCR_MODEL to the id of its entry (kind: ocr) in the model catalogs."
+                    f"it, so {recorded}. Set OCR_MODEL to the id of its entry (kind: ocr) in the model catalogs."
                 ),
             )
         ]
@@ -754,15 +762,13 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
                 level=logging.WARNING,
                 message=(
                     f"OCR_MODEL={settings.OCR_MODEL} is not an OCR model (kind: ocr) in the model catalogs, so "
-                    f"OCR requests are recorded at cost 0 and count toward no spending limit. {how_to_price}"
+                    f"{recorded}. {how_to_price}"
                 ),
             )
         ]
-    caps = entry.capabilities if entry is not None else None
-    priced = caps is not None and (
-        caps.cost_per_page is not None
-        or (caps.input_cost_per_million is not None and caps.output_cost_per_million is not None)
-    )
+    from docsgpt.pricing import ocr_rates_declared
+
+    priced = entry is not None and ocr_rates_declared(entry.capabilities) is not None
     if priced or model_id == own_hardware_model_id(settings):
         return []
     missing = "has no rate in the model catalogs" if entry is not None else "is not in the model catalogs"
@@ -770,8 +776,7 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
         ModelSetupProblem(
             level=logging.WARNING,
             message=(
-                f"The OCR model {model_id} {missing}, so OCR requests are recorded at cost 0 and count toward "
-                f"no spending limit. {how_to_price}"
+                f"The OCR model {model_id} {missing}, so {recorded}. {how_to_price}"
             ),
         )
     ]

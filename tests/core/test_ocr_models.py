@@ -510,6 +510,32 @@ class TestFreeOcr:
         registry(OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita", MODELS_CONFIG_DIR=str(tmp_path))
         assert ocr_is_free() is False and free_ocr_model_id() is None
 
+    @pytest.mark.parametrize("side, tokens, cost", [
+        ("input_cost_per_million: 0.5", {"prompt_tokens": 10**6, "generated_tokens": 10**6}, 0.5),
+        ("output_cost_per_million: 2", {"prompt_tokens": 10**6, "generated_tokens": 10**6}, 2.0),
+    ])
+    def test_one_token_rate_declared_alone_is_charged_and_is_not_free(self, registry, tmp_path, side, tokens, cost):
+        """A rate above 0 makes the model billable, whatever else its entry leaves out or sets to 0."""
+        _write(tmp_path, "ocr.yaml", f"""
+            provider: ocr
+            models:
+              - id: {NOVITA_OCR}
+                cost_per_page: 0
+                {side}
+              - id: one-sided
+                {side}
+        """)
+        registry(
+            OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita", MODELS_CONFIG_DIR=str(tmp_path),
+            QUOTA_UNPRICED_RATE_PER_MILLION="7,7",
+        )
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+        assert pricing.compute_ocr_cost_usd(NOVITA_OCR, pages=3, **tokens) == pytest.approx(cost)
+        # Without a page rate too: the rate it has is its price, not the fallback for unpriced models.
+        rates = pricing.resolve_ocr_rates("one-sided")
+        assert rates.from_fallback is False and rates.per_page is None
+        assert pricing.compute_ocr_cost_usd("one-sided", pages=3, **tokens) == pytest.approx(cost)
+
     def test_the_built_in_hosted_entries_are_not_free(self, registry):
         registry(OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="novita")
         assert ocr_is_free() is False and free_ocr_model_id() is None
@@ -616,6 +642,31 @@ class TestUnpricedOcrWarning:
         # Named with OCR_MODEL, the same entry is one the operator means to price: it is reported.
         (problem,) = _problems(monkeypatch, OCR_MODEL="ollama/deepseek-ocr:3b", **values)
         assert "has no rate" in problem.message
+
+    def test_an_entry_with_one_token_rate_is_priced_and_not_reported(self, monkeypatch, tmp_path):
+        _write(tmp_path, "ocr.yaml", f"""
+            provider: ocr
+            models:
+              - id: {UNLISTED_OCR}
+                output_cost_per_million: 0.10
+        """)
+        assert _problems(
+            monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra",
+            OCR_DEEPSEEK_MODEL=UNLISTED_MODEL, MODELS_CONFIG_DIR=str(tmp_path),
+        ) == []
+
+    @pytest.mark.parametrize("values, missing", [
+        ({"OCR_DEEPSEEK_PROVIDER": "deepinfra", "OCR_DEEPSEEK_MODEL": UNLISTED_MODEL}, "is not in the model catalogs"),
+        ({"OCR_MODEL": "not-in-the-catalog"}, "is not an OCR model"),
+    ])
+    def test_the_warning_says_what_a_fallback_rate_records(self, monkeypatch, values, missing):
+        """With ``QUOTA_UNPRICED_RATE_PER_MILLION`` set an unpriced model is charged at it, not recorded at 0."""
+        common = {"OCR_ENABLED": "true", "OCR_ENGINE": "deepseek", **values}
+        (unpriced,) = _problems(monkeypatch, **common)
+        assert missing in unpriced.message and "recorded at cost 0" in unpriced.message
+        (fallback,) = _problems(monkeypatch, QUOTA_UNPRICED_RATE_PER_MILLION="1,2", **common)
+        assert missing in fallback.message and "recorded at cost 0" not in fallback.message
+        assert "QUOTA_UNPRICED_RATE_PER_MILLION" in fallback.message
 
     def test_a_custom_endpoint_is_reported_until_it_has_a_rate(self, monkeypatch, tmp_path):
         values = {

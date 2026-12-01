@@ -87,6 +87,28 @@ class OcrRates:
         return bool(rates) and not any(rates)
 
 
+def ocr_rates_declared(capabilities: Any) -> Optional[OcrRates]:
+    """The rates an OCR model's catalog entry declares, or ``None`` when it declares none.
+
+    Each rate stands on its own: an entry with only an output-token rate is
+    priced by it. Dropping a rate declared alone would leave a model with a
+    price looking free, or priced by the fallback for models nobody priced.
+
+    Args:
+        capabilities: The entry's ``ModelCapabilities``.
+    """
+    per_page = capabilities.cost_per_page
+    prompt = capabilities.input_cost_per_million
+    generated = capabilities.output_cost_per_million
+    if per_page is None and prompt is None and generated is None:
+        return None
+    return OcrRates(
+        per_page=float(per_page) if per_page is not None else None,
+        prompt=float(prompt) if prompt is not None else None,
+        generated=float(generated) if generated is not None else None,
+    )
+
+
 def resolve_ocr_rates(model: Optional[str], config: Optional[Any] = None) -> Optional[OcrRates]:
     """Return the rates of an OCR model (``kind: ocr``) by its registry id.
 
@@ -99,9 +121,10 @@ def resolve_ocr_rates(model: Optional[str], config: Optional[Any] = None) -> Opt
         config: The settings that say which OCR engine is live; the process settings when left out.
 
     Returns:
-        The rates its entry declares: ``cost_per_page``, and the per-token
-        rates when it declares both. For an id with no entry, or an entry
-        with no rate: zero rates when it is the model of an OCR engine on the
+        The rates its entry declares, each on its own: ``cost_per_page``,
+        the prompt-token rate, the generated-token rate. One rate is enough
+        to price the model. For an id with no entry, or an entry with no
+        rate: zero rates when it is the model of an OCR engine on the
         operator's own hardware that ``OCR_MODEL`` puts no price on
         (``own_hardware_model_id``), else the
         ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as per-token rates
@@ -114,14 +137,9 @@ def resolve_ocr_rates(model: Optional[str], config: Optional[Any] = None) -> Opt
     ocr_models = getattr(ModelRegistry.get_instance(), "ocr_models", None) or {}
     entry = ocr_models.get(str(model)) if model else None
     if entry is not None:
-        caps = entry.capabilities
-        by_token = caps.input_cost_per_million is not None and caps.output_cost_per_million is not None
-        if caps.cost_per_page is not None or by_token:
-            return OcrRates(
-                per_page=float(caps.cost_per_page) if caps.cost_per_page is not None else None,
-                prompt=float(caps.input_cost_per_million) if by_token else None,
-                generated=float(caps.output_cost_per_million) if by_token else None,
-            )
+        declared = ocr_rates_declared(entry.capabilities)
+        if declared is not None:
+            return declared
     if model and str(model) == own_hardware_model_id(config):
         # A local Ollama or vLLM nobody priced: recorded, never charged, whatever the fallback.
         return OcrRates(per_page=0.0, prompt=0.0, generated=0.0)
@@ -154,10 +172,10 @@ def compute_ocr_cost_usd(
     if rates is None:
         return 0.0
     cost = max(int(pages or 0), 0) * rates.per_page if rates.per_page is not None else 0.0
-    if rates.prompt is not None and rates.generated is not None:
-        cost += (
-            max(int(prompt_tokens or 0), 0) * rates.prompt + max(int(generated_tokens or 0), 0) * rates.generated
-        ) / 1_000_000.0
+    if rates.prompt is not None:
+        cost += max(int(prompt_tokens or 0), 0) * rates.prompt / 1_000_000.0
+    if rates.generated is not None:
+        cost += max(int(generated_tokens or 0), 0) * rates.generated / 1_000_000.0
     return cost
 
 
