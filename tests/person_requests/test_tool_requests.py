@@ -637,6 +637,24 @@ class TestTheAnswer:
         assert finish.call_args.kwargs["error_text"] == "used 15 tokens exceeds budget 10"
         assert _pauses(pg_conn) == []
 
+    @pytest.mark.parametrize("over", ["budget", "payer"])
+    def test_a_run_that_may_not_go_on_asks_nobody_about_its_next_call(self, pg_conn, headless, over):
+        agent = _agent(pg_conn, OWNER)
+        run_id = str(uuid.uuid4())
+        _pause(pg_conn, agent, _call("call-1"), _call("call-2", action="delete_message"), request_id=run_id)
+        [first] = _open_tool_requests(pg_conn)
+        spent = "used 15 tokens exceeds budget 10" if over == "budget" else None
+        with patch("docsgpt.api.user.scheduler_worker.budget_spent", return_value=spent), patch(
+            "docsgpt.person_requests.tool_resume.payer_stop", return_value="payer_left" if over == "payer" else None
+        ), patch("docsgpt.api.user.scheduler_worker.finish_resumed_scheduled_run") as finish:
+            sent = _answer(pg_conn, first["id"], OWNER)
+        ended = "budget_exceeded" if over == "budget" else "payer_left"
+        assert sent["results"] == [{"resumed": False, "ended": ended}]
+        assert _open_tool_requests(pg_conn) == [] and _pauses(pg_conn) == []
+        assert headless.calls == []
+        [call] = finish.call_args_list
+        assert call.args[0] == run_id and call.kwargs["error_type"] == ended
+
     def test_a_payer_who_left_ends_the_run_and_its_scheduled_row(self, pg_conn, headless):
         agent = _agent(pg_conn, principal_id(_team(pg_conn)))
         _pause(pg_conn, agent, request_id=str(uuid.uuid4()))

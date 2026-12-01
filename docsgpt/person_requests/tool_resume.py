@@ -12,13 +12,15 @@ order:
 3. **Decide.** ``approve`` approves the call, as the person who answered;
    ``deny`` denies it, with their comment; no answer in time or a cancel
    denies it with a sentence the model reads (:data:`NOT_ANSWERED`,
-   :data:`CANCELLED`), recorded as nobody's decision.
+   :data:`CANCELLED`), recorded as nobody's decision. The payer is checked as
+   for a waiting workflow run (``resume.payer_stop``), and a scheduled run's
+   budget (``resume.budget_stop``): a run that may not go on ends here,
+   nobody asked again.
 4. **Next call.** Another gated call of the same model turn still undecided:
    the pause goes back to ``waiting`` on it and a request asks about it
    (one request per call, in the order the model made them).
-5. **Walk on.** Every call decided: the payer is checked as for a waiting
-   workflow run (``resume.payer_stop``), then ``run_agent_headless`` rebuilds
-   the agent and carries the turn on through ``gen_continuation`` with the
+5. **Walk on.** Every call decided: ``run_agent_headless`` rebuilds the
+   agent and carries the turn on through ``gen_continuation`` with the
    decisions (``tool_resume``), billing as the run started. A later gated
    call asks again (a new pause).
 6. **Deliver.** The rest's outcome is saved on the pause first
@@ -209,9 +211,11 @@ def resume_tool_run(request_id: str) -> dict:
 
 
 def _go_on(claimed: dict, request: dict) -> dict:
-    """Record the decision, ask about the turn's next gated call or carry the run on.
+    """Record the decision, then end a run that may not go on, ask about the turn's next gated call or carry the run on.
 
-    The next call is asked about in the place its settled request kept
+    A run whose payer can no longer pay, or whose schedule's budget is
+    already spent, ends before anyone is asked about its next call. The next
+    call is asked about in the place its settled request kept
     (``count_open_tool_for_agent``): under the agent's lock, the pause is put
     back on it and the new request made in one transaction, counted against
     the cap like any run's. When it cannot be made (the cap is full anyway,
@@ -223,6 +227,11 @@ def _go_on(claimed: dict, request: dict) -> dict:
     decisions = dict(state.get("decisions") or {})
     decisions[str((request.get("details") or {}).get("call_id"))] = decision_of(request)
     state["decisions"] = decisions
+    stopped = _stopped(state)
+    if stopped is not None:
+        reason, sentence = stopped
+        _stop(pause_id, state, reason, sentence=sentence)
+        return {"resumed": False, "ended": reason}
     rest = tool_pause.undecided(state)
     if rest:
         from docsgpt.agents.unattended_approvals import OPEN_TOOL_REQUESTS_CAP, TOO_MANY_WAITING
@@ -296,16 +305,23 @@ def _rearm(pause_id: str, call_id: str, state: dict) -> Callable[[Connection], N
     return step
 
 
-def _carry_on(pause_id: str, state: dict) -> dict:
-    """Check the payer and the schedule's budget, run the rest of the turn with every decision, deliver it."""
+def _stopped(state: dict) -> Optional[tuple[str, Optional[str]]]:
+    """Why the run may not go on, and the sentence that says so: its payer, or its schedule's spent budget.
+
+    Returns:
+        ``(reason, sentence)`` (the sentence None for the reason's own), or None when it may go on.
+    """
     stop = payer_stop(state, owner_id=state.get("owner_id"))
     if stop is not None:
-        _stop(pause_id, state, stop)
-        return {"resumed": False, "ended": stop}
+        return stop, None
     spent = budget_stop(state)
     if spent is not None:
-        _stop(pause_id, state, BUDGET_EXCEEDED, sentence=spent)
-        return {"resumed": False, "ended": BUDGET_EXCEEDED}
+        return BUDGET_EXCEEDED, spent
+    return None
+
+
+def _carry_on(pause_id: str, state: dict) -> dict:
+    """Run the rest of the turn with every decision, deliver it."""
     outcome = _run(state, pause_id)
     if outcome is None:
         return {"resumed": False, "ended": state.get("_ended") or RESUME_FAILED}
