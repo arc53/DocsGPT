@@ -522,32 +522,24 @@ export default function Conversation() {
     setCompanion({ kind: 'artifact', ...artifact });
   }, []);
 
-  const scrollToPrompt = useCallback((index: number) => {
-    const item = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        `[data-slot="message-scroller-viewport"] [data-message-id="q-${index}"]`,
-      ),
-    ).find((element) => !element.closest('[data-slot="side-panel"]'));
-    if (!item) return;
-    const reduced =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    item.scrollIntoView({
-      behavior: reduced ? 'auto' : 'smooth',
-      block: 'start',
-    });
-  }, []);
+  const promptJumpRef = useRef<((index: number) => void) | null>(null);
+  const registerPromptJump = useCallback(
+    (jump: ((index: number) => void) | null) => {
+      promptJumpRef.current = jump;
+    },
+    [],
+  );
 
   const handleScrollToPrompt = useCallback(
     (index: number) => {
       if (!isMobile) {
-        scrollToPrompt(index);
+        promptJumpRef.current?.(index);
         return;
       }
       setCompanion(null);
-      window.requestAnimationFrame(() => scrollToPrompt(index));
+      window.requestAnimationFrame(() => promptJumpRef.current?.(index));
     },
-    [isMobile, scrollToPrompt],
+    [isMobile],
   );
 
   // The artifact showing, whether opened from its card or from a list.
@@ -660,6 +652,7 @@ export default function Conversation() {
                 // sources are its own.
                 canAddToKnowledge={!selectedAgent}
                 onKnowledgeAdded={handleKnowledgeAdded}
+                registerPromptJump={registerPromptJump}
                 headerContent={
                   selectedAgent ? (
                     <div className="flex w-full items-center justify-center py-4">

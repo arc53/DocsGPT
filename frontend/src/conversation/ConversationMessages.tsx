@@ -20,6 +20,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from '../components/ui/message-scroller';
 import Hero from '../Hero';
 import AgentStarters from '../hero/AgentStarters';
@@ -84,7 +85,14 @@ type ConversationMessagesProps = {
   canAddToKnowledge?: boolean;
   /** A failed turn's files were accepted as Knowledge; ``index`` is the turn. */
   onKnowledgeAdded?: (index: number) => void;
+  /**
+   * Receives a function that scrolls the scroller to a prompt, and null when
+   * it unmounts. The jump must run in the scroller to end its pin.
+   */
+  registerPromptJump?: (jump: PromptJump | null) => void;
 };
+
+export type PromptJump = (index: number) => void;
 
 // The backend's code for a turn that did not fit the model's window.
 const CONTEXT_LENGTH_EXCEEDED = 'context_length_exceeded';
@@ -120,6 +128,28 @@ function contentEndDistance(
   return vp.scrollHeight - spacer - vp.scrollTop - vp.clientHeight;
 }
 
+function PromptJumpBridge({
+  register,
+}: {
+  register?: (jump: PromptJump | null) => void;
+}) {
+  const { scrollToMessage } = useMessageScroller();
+  useEffect(() => {
+    if (!register) return;
+    register((index) => {
+      const reduced =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      scrollToMessage(`q-${index}`, {
+        align: 'start',
+        behavior: reduced ? 'auto' : 'smooth',
+      });
+    });
+    return () => register(null);
+  }, [register, scrollToMessage]);
+  return null;
+}
+
 const DEFAULT_BUBBLE_MARGIN = 'mb-7';
 const FIRST_QUESTION_BUBBLE_MARGIN_TOP = 'mt-5';
 // Below DEFAULT_BUBBLE_MARGIN so a question groups with its own answer.
@@ -142,6 +172,7 @@ export default function ConversationMessages({
   agentId,
   canAddToKnowledge = false,
   onKnowledgeAdded,
+  registerPromptJump,
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -600,6 +631,7 @@ export default function ConversationMessages({
 
   return (
     <MessageScrollerProvider autoScroll={!pinHeld}>
+      <PromptJumpBridge register={registerPromptJump} />
       <MessageScroller>
         <MessageScrollerViewport className="sm:pt-6 lg:pt-12">
           <MessageScrollerContent

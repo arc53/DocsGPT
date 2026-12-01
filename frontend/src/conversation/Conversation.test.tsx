@@ -1,4 +1,4 @@
-import { act, useContext } from 'react';
+import { act, useContext, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,7 @@ const state = {
   upload: { attachments: [] },
 };
 const media = { isMobile: false, isDesktop: true };
+const promptJump = vi.fn();
 vi.mock('react-redux', () => ({
   useSelector: (selector: (s: typeof state) => unknown) => selector(state),
   useDispatch: () => vi.fn(),
@@ -46,8 +47,18 @@ vi.mock('./SourcesPanel', async () => {
 vi.mock('./ConversationMessages', async () => {
   const { ChatCompanionContext } = await import('./chatCompanion');
   return {
-    default: ({ isSplitView }: { isSplitView: boolean }) => {
+    default: ({
+      isSplitView,
+      registerPromptJump,
+    }: {
+      isSplitView: boolean;
+      registerPromptJump?: (jump: ((index: number) => void) | null) => void;
+    }) => {
       const companion = useContext(ChatCompanionContext);
+      useEffect(() => {
+        registerPromptJump?.(promptJump);
+        return () => registerPromptJump?.(null);
+      }, [registerPromptJump]);
       return (
         <div data-slot="message-scroller-viewport">
           <div data-message-id="q-0" data-testid="prompt-0" />
@@ -77,6 +88,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  promptJump.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -114,10 +126,9 @@ describe('Conversation docked companion', () => {
     expect(messages().dataset.split).toBe('false');
   });
 
-  it('closes the sheet before scrolling to the prompt on a phone', async () => {
+  it('closes the sheet before jumping to the prompt on a phone', async () => {
     media.isMobile = true;
     media.isDesktop = false;
-    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
     await act(async () => root.render(<Conversation />));
 
     await act(async () =>
@@ -137,10 +148,24 @@ describe('Conversation docked companion', () => {
     await act(async () => vi.advanceTimersByTime(20));
 
     expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(scrollIntoView.mock.instances[0]).toBe(
-      container.querySelector('[data-message-id="q-0"]'),
+    expect(promptJump).toHaveBeenCalledWith(0);
+  });
+
+  it('jumps straight to the prompt on desktop', async () => {
+    await act(async () => root.render(<Conversation />));
+
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-artifacts"]')!
+        .click(),
     );
-    scrollIntoView.mockRestore();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="scroll-to-prompt"]')!
+        .click(),
+    );
+
+    expect(promptJump).toHaveBeenCalledWith(0);
+    expect(container.querySelector('[data-slot="side-panel"]')).not.toBeNull();
   });
 });

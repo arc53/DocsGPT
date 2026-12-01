@@ -71,12 +71,26 @@ vi.mock('./AddToKnowledgeAction', () => ({
 // The scroller's own props, to read whether it may follow the bottom.
 const scroller = vi.hoisted(() => ({
   autoScroll: [] as (boolean | undefined)[],
+  scrolls: [] as [string, unknown][],
 }));
 vi.mock('../components/ui/message-scroller', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../components/ui/message-scroller')>();
   return {
     ...actual,
+    useMessageScroller: () => {
+      const api = actual.useMessageScroller();
+      return {
+        ...api,
+        scrollToMessage: (
+          messageId: string,
+          options?: Parameters<typeof api.scrollToMessage>[1],
+        ) => {
+          scroller.scrolls.push([messageId, options]);
+          return api.scrollToMessage(messageId, options);
+        },
+      };
+    },
     MessageScrollerProvider: (
       props: React.ComponentProps<typeof actual.MessageScrollerProvider>,
     ) => {
@@ -249,6 +263,29 @@ describe('ConversationMessages', () => {
     renderEmpty(false);
     expect(container.querySelector('[data-testid="hero"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+  });
+
+  it('jumps to a prompt through the message scroller', () => {
+    scroller.scrolls.length = 0;
+    const register = vi.fn();
+    act(() => {
+      root.render(
+        <ConversationMessages
+          handleQuestion={() => undefined}
+          handleQuestionSubmission={() => undefined}
+          queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+          status="idle"
+          registerPromptJump={register}
+        />,
+      );
+    });
+
+    const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+    act(() => jump(0));
+
+    expect(scroller.scrolls).toHaveLength(1);
+    expect(scroller.scrolls[0][0]).toBe('q-0');
+    expect(scroller.scrolls[0][1]).toMatchObject({ align: 'start' });
   });
 
   it('collapses the pin spacer once it has scrolled below the fold', () => {
