@@ -323,6 +323,46 @@ describe('History page', () => {
     expect(traces.last).toEqual({ field: 'id', value: 't9' });
   });
 
+  it('keeps the newer refresh when an older overlapping one answers last', async () => {
+    const delivery = run({
+      kind: 'webhook',
+      id: 't1',
+      title: 'Refund Desk',
+      trigger: 'webhook',
+      schedule_id: null,
+      trace_id: 't1',
+      status: 'waiting',
+      at: new Date(Date.now() - 3_600_000).toISOString(),
+    });
+    const digest = run({ id: 'r1', title: 'digest' });
+    activity.history
+      .mockReset()
+      .mockResolvedValueOnce({ runs: [digest, delivery], has_more: false });
+    const store = await render();
+    const older = deferred();
+    const newer = deferred();
+    activity.history
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+    await newSnapshot(store);
+    await newSnapshot(store);
+    await act(async () =>
+      newer.resolve({
+        runs: [digest, { ...delivery, status: 'success', trace_id: 't9' }],
+        has_more: false,
+      }),
+    );
+    expect(row('webhook').textContent).toContain(
+      'activity.history.status.success',
+    );
+    await act(async () =>
+      older.resolve({ runs: [digest, delivery], has_more: false }),
+    );
+    expect(row('webhook').textContent).toContain(
+      'activity.history.status.success',
+    );
+  });
+
   it("shows loading, not the last filter's runs, while a new filter loads", async () => {
     await render();
     activity.history.mockReturnValueOnce(deferred().promise);

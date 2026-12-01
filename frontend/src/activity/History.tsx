@@ -294,11 +294,15 @@ export default function History() {
    */
   const listRef = useRef(list);
   listRef.current = list;
+  // Refreshes overlap when activity moves twice quickly; only the latest one
+  // applies, so an older answer arriving last can't put stale runs back.
+  const refreshSeq = useRef(0);
   const refreshHead = useCallback(async () => {
     const gen = generation.current;
+    const seq = ++refreshSeq.current;
     try {
       const page = await fetchPage(0);
-      if (gen !== generation.current) return;
+      if (gen !== generation.current || seq !== refreshSeq.current) return;
       const current = listRef.current;
       if (current !== null && current.key !== filterKey) return;
       // Nothing in common: more than a page landed (or nothing was listed),
