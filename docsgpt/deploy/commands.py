@@ -1131,17 +1131,21 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
                 revisions = []
             if revisions:
                 # Migrated before: the tables and extensions are there already.
-                schema, may_create_tables, may_create_extensions = None, True, True
+                schema, may_create_tables, may_create_extensions, citext_hidden = None, True, True, False
             else:
                 # Where the first migration would create its tables, and whether this role may: since
                 # PostgreSQL 15 only the database owner may create in public unless granted. It also creates
-                # the pgcrypto and citext extensions, which takes CREATE on the database, unless they exist.
+                # the pgcrypto and citext extensions, which takes CREATE on the database, unless they exist;
+                # an existing citext is skipped, and its type must then resolve unqualified, as the tables
+                # name it.
                 cursor.execute(
                     "select current_schema(), has_schema_privilege(current_schema(), 'CREATE'), "
                     "has_database_privilege(current_database(), 'CREATE') or (select count(*) = 2 "
-                    "from pg_extension where extname in ('pgcrypto', 'citext'))"
+                    "from pg_extension where extname in ('pgcrypto', 'citext')), "
+                    "exists (select 1 from pg_extension where extname = 'citext') "
+                    "and to_regtype('citext') is null"
                 )
-                schema, may_create_tables, may_create_extensions = cursor.fetchone()
+                schema, may_create_tables, may_create_extensions, citext_hidden = cursor.fetchone()
     except (psycopg.Error, OSError, ValueError) as exc:
         from docsgpt.storage.db.bootstrap import _is_missing_database
 
@@ -1161,6 +1165,11 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
         where = (f'may not create tables in schema "{schema}"; grant it CREATE on that schema, or make it the '
                  "database's owner" if schema else "has no schema on its search_path to create tables in")
         return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the role {where}")
+    if citext_hidden:
+        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the citext extension is "
+                                         "installed in a schema outside the role's search_path, so the first "
+                                         "migration cannot find its type; add that schema to the role's "
+                                         "search_path")
     if not may_create_extensions:
         return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the role may not create the "
                                          "pgcrypto and citext extensions the first migration needs; grant it "

@@ -342,7 +342,7 @@ class FakeCursor:
     ``revision`` is one revision, several (a list), or None for an empty table.
     """
 
-    def __init__(self, version, table, revision, schema=("public", True, True)):
+    def __init__(self, version, table, revision, schema=("public", True, True, False)):
         revisions = list(revision) if isinstance(revision, list) else [revision] if revision else []
         # With no revision, the last query asks where alembic would create its tables, and whether the role may.
         self.answers = [(version,), (table,)] + ([[(name,) for name in revisions]] if table else [])
@@ -383,7 +383,7 @@ class FakeConnection:
 
 def _postgres_answering(
     monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x", known=("0031_x",),
-    schema=("public", True, True),
+    schema=("public", True, True, False),
 ):
     import psycopg
 
@@ -500,7 +500,7 @@ class TestPostgresCheck:
     @pytest.mark.parametrize("auto_migrate", ["true", "false"])
     def test_an_empty_schema_the_role_may_not_create_tables_in_fails(self, monkeypatch, auto_migrate):
         """PostgreSQL 15 and later no longer let every role create tables in ``public``; migrating would fail."""
-        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", False, True))
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", False, True, False))
         check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": auto_migrate})
         assert check.level == "fail"
         assert 'may not create tables in schema "public"' in check.detail
@@ -508,20 +508,27 @@ class TestPostgresCheck:
 
     def test_an_empty_alembic_table_the_role_may_not_create_tables_beside_fails(self, monkeypatch):
         """The first migration still creates every other table there."""
-        _postgres_answering(monkeypatch, revision=None, schema=("public", False, True))
+        _postgres_answering(monkeypatch, revision=None, schema=("public", False, True, False))
         check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
         assert check.level == "fail"
         assert 'may not create tables in schema "public"' in check.detail
 
     def test_an_empty_schema_the_role_may_not_create_the_extensions_for_fails(self, monkeypatch):
         """The first migration creates pgcrypto and citext, which takes CREATE on the database itself."""
-        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", True, False))
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", True, False, False))
         check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
         assert check.level == "fail"
         assert "pgcrypto" in check.detail and "CREATE on the database" in check.detail
 
+    def test_a_citext_the_search_path_does_not_reach_fails(self, monkeypatch):
+        """The first migration skips an installed extension, then names the CITEXT type unqualified."""
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", True, True, True))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert "citext" in check.detail and "search_path" in check.detail
+
     def test_an_empty_schema_with_no_schema_on_the_search_path_fails(self, monkeypatch):
-        _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None, True))
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None, True, False))
         check = commands._check_postgres("postgresql://localhost/d", {})
         assert check.level == "fail"
         assert "search_path" in check.detail
@@ -836,6 +843,24 @@ class TestPostgresCheckAgainstAServer:
         else:
             assert check.level == "fail", check.detail
             assert "pgcrypto" in check.detail and "CREATE on the database" in check.detail
+
+    def test_an_empty_database_with_citext_outside_the_search_path(self, postgresql_proc):
+        import psycopg
+
+        self._database(postgresql_proc, "doctor_hidden_citext")
+        admin = self._admin(postgresql_proc)
+        try:
+            with psycopg.connect(**{**admin, "dbname": "doctor_hidden_citext"}, autocommit=True) as conn:
+                conn.execute("CREATE SCHEMA extensions")
+                conn.execute('CREATE EXTENSION "citext" SCHEMA extensions')
+                conn.execute('CREATE EXTENSION "pgcrypto" SCHEMA extensions')
+            check = commands._check_postgres(self._uri(postgresql_proc, "doctor_hidden_citext"),
+                                             {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_hidden_citext")
+
+        assert check.level == "fail", check.detail
+        assert "citext" in check.detail and "search_path" in check.detail
 
     @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
     def test_an_empty_database(self, postgresql_proc, auto_migrate, level):
