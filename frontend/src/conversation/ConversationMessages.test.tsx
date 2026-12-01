@@ -447,6 +447,18 @@ describe('ConversationMessages', () => {
       });
       resized();
       expect(scroller.scrolls).toHaveLength(2);
+
+      // A native scrollbar drag starts with a pointer down on the viewport,
+      // which must release the target too.
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(3);
+      act(() => {
+        viewport.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true }),
+        );
+      });
+      resized();
+      expect(scroller.scrolls).toHaveLength(3);
     } finally {
       vi.unstubAllGlobals();
     }

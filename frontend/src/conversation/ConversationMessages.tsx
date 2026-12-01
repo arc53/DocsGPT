@@ -171,15 +171,18 @@ function PromptJumpBridge({
     };
     const observer = new ResizeObserver(keepInView);
     observer.observe(viewport);
-    // A scroll gesture means the reader has taken over.
+    // A scroll gesture, or a drag of the native scrollbar (a pointer down on
+    // it), means the reader has taken over. An explicit jump sets it again.
     const release = () => {
       jumpedRef.current = null;
     };
+    viewport.addEventListener('pointerdown', release, { passive: true });
     viewport.addEventListener('wheel', release, { passive: true });
     viewport.addEventListener('touchmove', release, { passive: true });
     viewport.addEventListener('keydown', release);
     return () => {
       observer.disconnect();
+      viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('wheel', release);
       viewport.removeEventListener('touchmove', release);
       viewport.removeEventListener('keydown', release);
