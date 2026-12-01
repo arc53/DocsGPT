@@ -1084,6 +1084,27 @@ describe('ConnectWizard', () => {
     expect(document.body.textContent).toContain('KNOWLEDGE?source=src-9');
   });
 
+  it('drops the duplicate warning once something else is picked', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'duplicate_source',
+      source: { id: 'src-9', name: 'Handbook', type: 'connector:file' },
+    });
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    const warning = () =>
+      document.body.querySelector('[data-slot="alert"][data-duplicate-source]');
+    expect(warning()).not.toBeNull();
+    // The same pick again changes nothing: the warning is still about it.
+    await click('pick-folder');
+    expect(warning()).not.toBeNull();
+    // Another pick: "Sync now" for the old one would sync the wrong source.
+    await click('pick-file');
+    expect(warning()).toBeNull();
+  });
+
   describe('done footer', () => {
     it('opens the new source in Knowledge once content is synced', async () => {
       setupOk([{ id: 'src-1', name: 'Handbook' }]);

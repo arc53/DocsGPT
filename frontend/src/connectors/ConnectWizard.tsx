@@ -266,6 +266,17 @@ export default function ConnectWizard({
   const [linearSelection, setLinearSelection] = useState<LinearSelection>(
     EMPTY_LINEAR_SELECTION,
   );
+  // The warning is about the selection that was refused: once the account or
+  // what is picked changes, it and its "Sync now" are about something else.
+  const pickedKey = [
+    selectedFiles.join(','),
+    selectedFolders.join(','),
+    selectedRepo ?? '',
+    JSON.stringify(linearSelection),
+  ].join('|');
+  useEffect(() => {
+    setDuplicate(null);
+  }, [pickedKey, connectionId]);
   // A connector that asks about its tools (GitHub) offers them switched on.
   const [toolsOn, setToolsOn] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
