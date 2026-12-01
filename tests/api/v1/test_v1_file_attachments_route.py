@@ -120,6 +120,25 @@ class TestFilePartsBecomeAttachments:
         assert "multimodal_content" not in data
         assert "inline_files" not in data
 
+    def test_the_files_and_the_turn_share_one_request_id(self, pg_conn):
+        """The OCR rows of a file are found by the request that sent it."""
+        processor, helper = _processor(), _helper(['data: {"type": "end"}'])
+
+        _, _, _, ingested = _post(pg_conn, BODY, processor, helper)
+
+        billing = ingested.call_args.args[3]
+        assert billing["request_id"] and processor.request_id == billing["request_id"]
+
+    def test_a_request_without_files_leaves_the_request_id_to_the_stream(self, pg_conn):
+        processor, helper = _processor(), _helper(['data: {"type": "end"}'])
+        processor.request_id = None
+        body = {**BODY, "messages": [{"role": "user", "content": "no files here"}]}
+
+        _, _, _, ingested = _post(pg_conn, body, processor, helper)
+
+        ingested.assert_not_called()
+        assert processor.request_id is None
+
     def test_the_turn_is_persisted_with_its_attachment_ids(self, pg_conn):
         processor, helper = _processor(), _helper(['data: {"type": "end"}'])
 

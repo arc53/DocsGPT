@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 import traceback
+import uuid
 from datetime import datetime
 from typing import Any, Dict, Generator, List, Optional
 
@@ -164,7 +165,8 @@ def _inline_file_billing(
 
     Returns:
         ``{payer, kind, team_id}``, or None when it could not be read (the
-        parse task then finds the agent's payer itself).
+        parse task then finds the agent's payer itself). The route adds the
+        turn's ``request_id``.
     """
     try:
         payer, run_kind, team_id = _run_billing(
@@ -552,6 +554,13 @@ def chat_completions():
         _inline_file_billing(decoded_token, agent_id_value or None, api_key)
         if internal_data.get("inline_files") else None
     )
+    # One request id for the turn and for the parses of its files, made here
+    # because the files are queued before the stream exists: the OCR rows of
+    # a file are then found by the request that sent it.
+    inline_request_id = None
+    if inline_billing is not None:
+        inline_request_id = str(uuid.uuid4())
+        inline_billing["request_id"] = inline_request_id
     ingest = _start_inline_files(internal_data, decoded_token["sub"], agent_id_value or None, inline_billing)
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
@@ -825,6 +834,9 @@ def chat_completions():
         # The token is the owner's, so tell the processor the caller is a key
         # holder: their writes on the owner's accounts need the allowlist.
         processor = StreamProcessor(internal_data, decoded_token, trace_source="v1", external_caller=True)
+        if inline_request_id:
+            # A resumed run takes its own id back in setup; a new one keeps this.
+            processor.request_id = inline_request_id
         flush_trace_after_request(processor)
         if parse_in_stream:
             # The stream writes the trace, or flushes it on a refusal.
