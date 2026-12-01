@@ -2595,6 +2595,7 @@ class TestTaskStatusOneRead:
         import uuid
 
         from celery import Celery
+        from celery.result import AsyncResult
 
         backend = Celery("task-status-test", broker="memory://", backend="cache+memory://").backend
         ids = {name: f"{name}-{uuid.uuid4()}" for name in ("unknown", "progress", "done", "failed")}
@@ -2603,6 +2604,8 @@ class TestTaskStatusOneRead:
         backend.mark_as_failure(ids["failed"], ValueError("boom"))
         fake_celery = MagicMock()
         fake_celery.backend = backend
+        # However the endpoint reaches the backend, it reaches this one.
+        fake_celery.AsyncResult.side_effect = lambda task_id: AsyncResult(task_id, backend=backend)
 
         answers = {
             name: _task_status(app, task_id, owner="alice", user="alice", celery_mock=fake_celery).json
