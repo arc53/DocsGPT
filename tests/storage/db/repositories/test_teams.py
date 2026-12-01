@@ -68,6 +68,26 @@ class TestTeamsRepository:
         assert repo.reassign_owner(team["id"], "carol") is True
         assert repo.get(team["id"])["owner_id"] == "carol"
 
+    def test_ids_at_least_a_role_include_the_owner(self, pg_conn):
+        teams = TeamsRepository(pg_conn)
+        members = TeamMembersRepository(pg_conn)
+        team = _new_team(pg_conn, owner="olga")
+        members.add_member(team["id"], "ann", role="team_admin")
+        members.add_member(team["id"], "ed", role="team_editor")
+        members.add_member(team["id"], "vic", role="team_viewer")
+        members.add_member(team["id"], "leg", role="team_member")
+        # Two grants, one strong enough.
+        members.add_member(team["id"], "two", role="team_viewer")
+        members.add_member(team["id"], "two", role="team_editor", source="oidc_group")
+        assert teams.ids_at_least(team["id"], "admin") == ["ann", "olga"]
+        assert teams.ids_at_least(team["id"], "editor") == ["ann", "ed", "olga", "two"]
+        assert teams.ids_at_least(team["id"], "viewer") == ["ann", "ed", "leg", "olga", "two", "vic"]
+        assert teams.ids_at_least(str(uuid.uuid4()), "viewer") == []
+        assert teams.admin_ids(team["id"]) == ["ann", "olga"]
+        assert teams.admin_ids(str(uuid.uuid4())) == []
+        with pytest.raises(ValueError, match="not an assignable team role"):
+            teams.ids_at_least(team["id"], "owner")
+
     def test_delete_cascades_members(self, pg_conn):
         teams = TeamsRepository(pg_conn)
         members = TeamMembersRepository(pg_conn)

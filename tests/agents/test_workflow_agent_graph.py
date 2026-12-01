@@ -435,5 +435,97 @@ class TestAgentNodeApprovalPause:
             config={"llm_name": "openai", "system_prompt": "s", "tools": ["t"]},
         )
 
-        with pytest.raises(ValueError, match="requires approval"):
+        with pytest.raises(ValueError, match="asks for approval"):
             list(engine._execute_agent_node(node))
+
+    def test_approval_pause_tells_the_person_what_to_change(self, monkeypatch):
+        """The run's error names the step and the action, says what to do, and shows no setting key."""
+        from docsgpt.agents.workflows import workflow_engine as we
+        from docsgpt.agents.workflows.schemas import (
+            NodeType,
+            Workflow,
+            WorkflowEdge,
+            WorkflowGraph,
+            WorkflowNode,
+        )
+        from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+
+        class _PendingAgent:
+            attachments = None
+
+            def gen(self, prompt):
+                yield {
+                    "type": "tool_calls_pending",
+                    "data": {
+                        "pending_tool_calls": [
+                            {
+                                "call_id": "c1",
+                                "tool_name": "api_tool",
+                                "action_name": "issue_refund",
+                                "pause_type": "awaiting_approval",
+                            }
+                        ]
+                    },
+                }
+
+        monkeypatch.setattr(we.WorkflowNodeAgentFactory, "create", lambda **kw: _PendingAgent())
+
+        def _node(node_id, node_type, title, config=None):
+            return WorkflowNode(
+                id=node_id, workflow_id="wf-1", type=node_type, title=title,
+                position={"x": 0, "y": 0}, config=config or {},
+            )
+
+        nodes = [
+            _node("start", NodeType.START, "Start"),
+            _node("agent_1", NodeType.AGENT, "Issue the refund",
+                  {"llm_name": "openai", "system_prompt": "s", "tools": ["t"], "stream_to_user": False}),
+            _node("end", NodeType.END, "End"),
+        ]
+        edges = [
+            WorkflowEdge(id="e1", workflow_id="wf-1", source="start", target="agent_1"),
+            WorkflowEdge(id="e2", workflow_id="wf-1", source="agent_1", target="end"),
+        ]
+        graph = WorkflowGraph(workflow=Workflow(name="Refunds"), nodes=nodes, edges=edges)
+        agent = SimpleNamespace(
+            endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k",
+            chat_history=[], user="u", decoded_token={"sub": "u"}, retrieved_docs=None,
+        )
+        engine = WorkflowEngine(graph, agent, workflow_run_id="22222222-2222-2222-2222-222222222222")
+
+        events = list(engine.execute({}, "refund please"))
+
+        errors = [e for e in events if e.get("type") == "error"]
+        assert len(errors) == 1
+        error = errors[0]
+        assert error["user_facing"] is True
+        message = error["error"]
+        assert message.startswith("Issue the refund: ")
+        assert "issue_refund" in message
+        assert "Allow" in message
+        assert "require_approval" not in message
+
+
+class TestToolPauseMessage:
+    """Each kind of pause reads as what to change, never as a setting key."""
+
+    @pytest.mark.parametrize(
+        "calls, expected",
+        [
+            ([{"action_name": "issue_refund", "pause_type": "awaiting_approval"}], 'The "issue_refund" action'),
+            ([{"pause_type": "awaiting_approval"}], "One of this step's tool actions"),
+            ([], "One of this step's tool actions"),
+            (None, "One of this step's tool actions"),
+            (
+                [{"action_name": "create_issue", "pause_type": "awaiting_approval", "connection_required": {"a": 1}}],
+                "needs its account connected",
+            ),
+            ([{"action_name": "ask", "pause_type": "awaiting_answer"}], "needs someone to act in the chat"),
+        ],
+    )
+    def test_message_per_pause(self, calls, expected):
+        from docsgpt.agents.workflows.workflow_engine import tool_pause_message
+
+        message = tool_pause_message(calls)
+        assert expected in message
+        assert "require_approval" not in message

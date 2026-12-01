@@ -101,6 +101,14 @@ class TestHeadless:
         assert outcome["error_type"] == "stream_error"
         assert flushed[0].status == "error"
 
+    def test_a_run_that_stops_to_ask_a_person_is_traced_paused(self, monkeypatch, flushed):
+        """Not over yet: History shows the delivery as waiting, not as a success."""
+        outcome = _headless(
+            [{"type": "person_request", "request": {"id": "req-1"}}], monkeypatch, endpoint="webhook",
+        )
+        assert outcome["waiting"] == {"id": "req-1"}
+        assert flushed[0].status == "paused"
+
     def test_raised_error_still_flushes(self, monkeypatch, flushed):
         from docsgpt.agents import headless_runner as hr
 

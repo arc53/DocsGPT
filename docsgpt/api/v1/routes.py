@@ -963,6 +963,7 @@ def _non_stream_response(
         answered_by=_answered_by(agent),
         artifacts=result.get("artifacts"),
         attachments=result.get("attachments"),
+        waiting=extra.get("waiting") if isinstance(extra, dict) else None,
     )
     return make_response(jsonify(response), 200)
 

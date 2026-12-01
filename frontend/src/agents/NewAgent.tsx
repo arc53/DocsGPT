@@ -150,6 +150,13 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
+import {
+  offersUnattendedApprovals,
+  unattendedApprovalsConfigToSave,
+  unattendedApprovalsProblem,
+} from './unattendedApprovals';
+import { askPersonWorkspace } from './workflow/askPersonConfig';
 import { analyticsOf, configToSave } from './analyticsConfig';
 import {
   isContextLimitInvalid,
@@ -237,6 +244,10 @@ const selectTeamName = (state: { workspace?: WorkspaceState }) =>
     ? selectCurrentWorkspace(state as { workspace: WorkspaceState }).name
     : null;
 
+/** The app's workspace and the caller's workspaces; null in a store without the workspace slice. */
+const selectAppWorkspace = (state: { workspace?: WorkspaceState }) =>
+  state.workspace ?? null;
+
 const IMPROVE_ICONS: Record<ImproveSuggestion, LucideIcon> = {
   safety: ShieldCheck,
   knowledge: BookOpen,
@@ -255,6 +266,7 @@ type PublishBlocker =
   | 'jsonSchema'
   | 'contextLimit'
   | 'origins'
+  | 'unattendedApprovals'
   | 'guardrails';
 /** Each blocker's field label, for "Go to Name". */
 const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
@@ -265,6 +277,7 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
   origins: 'agents.form.advanced.origins.label',
+  unattendedApprovals: 'agents.form.advanced.unattended.title',
   guardrails: 'agents.form.sections.guardrails',
 };
 /**
@@ -276,6 +289,7 @@ const DRAFT_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
   'origins',
+  'unattendedApprovals',
   'guardrails',
 ];
 /** Blockers inside the Advanced section, which opens to show them. */
@@ -283,6 +297,7 @@ const ADVANCED_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
   'origins',
+  'unattendedApprovals',
 ];
 /** A phone sheet's slide out (300ms), after which it hands focus back. */
 const SHEET_CLOSE_MS = 350;
@@ -406,6 +421,17 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     (agent as { workspace?: ItemWorkspace }).workspace,
   );
   const teamName = useSelector(selectTeamName);
+  const appWorkspace = useSelector(selectAppWorkspace);
+  // Where the agent lives, for who its unattended tool approvals may ask.
+  const approvalsWorkspace = useMemo(
+    () =>
+      askPersonWorkspace(
+        (agent as { workspace?: ItemWorkspace }).workspace,
+        appWorkspace?.current,
+        appWorkspace?.workspaces,
+      ),
+    [agent, appWorkspace],
+  );
   const workspaceRole = useSelector(selectWorkspaceRoleOrNull);
   const outsidePolicy = useSelector(selectCurrentOutsidePolicyOrNull);
   // The agent's folder (a new one's, from the address it was started in):
@@ -575,6 +601,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
       ['origins', originsIncomplete(agent.config)],
+      [
+        'unattendedApprovals',
+        unattendedApprovalsProblem(
+          agent.config?.unattended_approvals,
+          agent.agent_type,
+          approvalsWorkspace,
+        ) !== null,
+      ],
       ['guardrails', guardrailsIncomplete(agent.config?.guardrails)],
     ] as const
   )
@@ -1838,7 +1872,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     formData.append('prompt_id', agent.prompt_id);
     formData.append('agent_type', agent.agent_type);
     formData.append('status', status);
-    formData.append('config', JSON.stringify(configToSave(agent.config)));
+    // What the server stores, kept as the saved config below: an allowlist
+    // change saves onto it and must not send the pre-save approvals back.
+    const savedConfig = unattendedApprovalsConfigToSave(
+      configToSave(agent.config),
+      agent.agent_type,
+      approvalsWorkspace,
+    );
+    formData.append('config', JSON.stringify(savedConfig));
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {
@@ -1907,7 +1948,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       };
       // Edits made while the save was out stay.
       setAgent((prev) => ({ ...prev, ...saved }));
-      initialAgentRef.current = { ...agent, ...saved };
+      initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
       markSaved(saving);
       setImageFile(null);
@@ -3313,6 +3354,22 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }
                           />
                         </SettingRow>
+                        {offersUnattendedApprovals(agent.agent_type) && (
+                          <UnattendedApprovalsRow
+                            value={agent.config?.unattended_approvals}
+                            workspace={approvalsWorkspace}
+                            disabled={!canEditPolicy}
+                            onChange={(next) =>
+                              setAgent((prev) => ({
+                                ...prev,
+                                config: {
+                                  ...(prev.config ?? {}),
+                                  unattended_approvals: next,
+                                },
+                              }))
+                            }
+                          />
+                        )}
                       </SettingRows>
                     </div>
                   </Collapsible>

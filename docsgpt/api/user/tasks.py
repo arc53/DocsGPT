@@ -773,16 +773,19 @@ def reap_stale_workflow_runs(self):
     A run row is pre-created as ``running`` and finalized when its generator
     finishes; a client disconnect or worker crash can leave it ``running``
     forever. This closes those rows out so the UI/API stop showing a run that
-    will never complete.
+    will never complete. The deadline is ``WORKFLOW_RUN_STALE_SECONDS``, or the
+    longest run time limit plus a margin when that is longer, so a run its
+    time limit still lets run is never failed.
     """
     from datetime import datetime, timezone
 
     from docsgpt.core.settings import settings
+    from docsgpt.person_requests.tool_resume import longest_run_seconds
     from docsgpt.storage.db.engine import get_engine
     from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 
     try:
-        stale_seconds = max(60, int(settings.WORKFLOW_RUN_STALE_SECONDS))
+        stale_seconds = max(60, int(settings.WORKFLOW_RUN_STALE_SECONDS), longest_run_seconds())
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_seconds)
         engine = get_engine()
         with engine.begin() as conn:
@@ -791,6 +794,160 @@ def reap_stale_workflow_runs(self):
         logging.getLogger(__name__).exception("reap_stale_workflow_runs failed")
         return {"reaped": 0, "error": True}
     return {"reaped": reaped}
+
+
+def resume_time_limits(trigger: Optional[str]) -> Dict[str, int]:
+    """The soft and hard time limits of a resume, by what started the run.
+
+    A resumed run is held to the limit its trigger holds a run to: a schedule's
+    ``SCHEDULE_RUN_TIMEOUT``, a webhook's or outside access's
+    ``WEBHOOK_RUN_TIMEOUT``, and a chat's ``CONTINUATION_RUN_TIMEOUT`` (its
+    rest arrives in the background, as a continuation does). Past the soft
+    limit the resume ends the run as ``timeout``; the hard limit kills the
+    worker 60 seconds later if it has not stopped.
+
+    Args:
+        trigger: ``app``, ``schedule``, ``webhook`` or ``api`` (the request's).
+
+    Returns:
+        ``{soft_time_limit, time_limit}`` for ``apply_async``.
+    """
+    from docsgpt.core.settings import settings
+
+    seconds = {
+        "schedule": settings.SCHEDULE_RUN_TIMEOUT,
+        "webhook": settings.WEBHOOK_RUN_TIMEOUT,
+        "api": settings.WEBHOOK_RUN_TIMEOUT,
+    }.get(str(trigger), settings.CONTINUATION_RUN_TIMEOUT)
+    soft = max(30, int(seconds))
+    return {"soft_time_limit": soft, "time_limit": soft + 60}
+
+
+@celery.task(
+    bind=True,
+    acks_late=True,
+    # Not retried: a resumed run has side effects, and the request it reads is settled only once.
+    autoretry_for=(),
+    max_retries=0,
+)
+def resume_workflow_run(self, run_id: str, request_id: str, attempt: int = 0):
+    """Carry a ``waiting`` workflow run on once the request it waits on is settled.
+
+    The one seam between the answer side, which enqueues it after an answer,
+    an expiry or a cancel commits, and the engine, which rebuilds the run from
+    its row (``workflow_runs.checkpoint``) and walks on. The request row picks
+    the way out: ``answered`` follows the answer's handle, ``expired`` follows
+    ``no_answer`` (or ends the run when that is not connected), ``cancelled``
+    ends the run. Runs on the default queue, as a scheduled run does.
+
+    Args:
+        run_id: The waiting run.
+        request_id: The settled ``person_requests`` row it waited on.
+        attempt: Times the resume put itself off while the chat turn that
+            showed the request was still saving (it re-enqueues itself).
+
+    Returns:
+        dict: What the resume did (``person_requests.resume.resume_run``).
+    """
+    from docsgpt.person_requests.resume import resume_run
+
+    return resume_run(run_id, request_id, attempt=attempt)
+
+
+@celery.task(
+    bind=True,
+    acks_late=True,
+    # Not retried: an approved tool call has side effects, and the claim makes the resume at most once.
+    autoretry_for=(),
+    max_retries=0,
+)
+def resume_tool_request(self, request_id: str):
+    """Carry a paused unattended agent run on once the tool request about one of its calls is settled.
+
+    The answer side enqueues it after an answer, a cancel or an expiry of a
+    ``tool`` request commits (``person_requests.service._resume``). The request
+    picks the decision (``approve`` runs the call, anything else denies it),
+    the next gated call of the same turn is asked about, or the run goes on
+    through ``run_agent_headless`` and its trigger's bookkeeping. Default queue.
+
+    Args:
+        request_id: The settled ``tool`` request.
+
+    Returns:
+        dict: What the resume did (``person_requests.tool_resume.resume_tool_run``).
+    """
+    from docsgpt.person_requests.tool_resume import resume_tool_run
+
+    return resume_tool_run(request_id)
+
+
+# A resume is enqueued with its trigger's limits (``resume_time_limits``); these hold one enqueued without them.
+_RESUME_BACKSTOP = max(resume_time_limits(t)["soft_time_limit"] for t in ("app", "schedule", "webhook", "api"))
+for _resume_task in (resume_workflow_run, resume_tool_request):
+    _resume_task.soft_time_limit = _RESUME_BACKSTOP
+    _resume_task.time_limit = _RESUME_BACKSTOP + 60
+
+
+@celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
+def expire_person_requests(self):
+    """Expire the person requests nobody answered in time, then carry their runs on.
+
+    Every ``PERSON_REQUEST_SWEEP_SECONDS``; at most ``EXPIRE_BATCH`` per run, the next tick takes the rest.
+    Two beats or two workers racing are safe: each overdue request is expired, announced and resumed by
+    exactly one of them (``PersonRequestsRepository.expire_overdue`` skips rows another one holds).
+    Without beat, requests never expire.
+
+    Then the reconcile: a run still waiting behind a request settled minutes
+    ago, whose resume was never enqueued (the broker was down), is enqueued
+    again (``reenqueue_missed_resumes``); the resume claims a run once, so a
+    repeat is harmless. Then paused agent runs a dead resume or a broken
+    pause left behind are deleted (``tool_resume.reap_pauses``), and workflow
+    runs saved waiting whose request was never made are ended
+    (``resume.end_runs_without_request``). Last, the retention purge: requests
+    closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago that no waiting
+    run still needs are deleted, ``PURGE_BATCH`` a tick
+    (``service.purge_closed_requests``). Each part fails on its own.
+    """
+    from docsgpt.person_requests import service
+
+    log = logging.getLogger(__name__)
+    result: dict = {"expired": 0, "reenqueued": 0}
+    try:
+        result["expired"] = len(service.expire_overdue_requests())
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("expire_person_requests failed; the next beat retries")
+        result["error"] = True
+    try:
+        result["reenqueued"] = len(service.reenqueue_missed_resumes())
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("re-enqueuing missed resumes failed; the next beat retries")
+        result["error"] = True
+    try:
+        from docsgpt.person_requests.tool_resume import reap_pauses
+
+        reaped = len(reap_pauses())
+        if reaped:
+            result["reaped_pauses"] = reaped
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("reaping paused agent runs failed; the next beat retries")
+        result["error"] = True
+    try:
+        from docsgpt.person_requests.resume import end_runs_without_request
+
+        orphans = len(end_runs_without_request())
+        if orphans:
+            result["ended_without_request"] = orphans
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("ending runs that wait on no request failed; the next beat retries")
+        result["error"] = True
+    try:
+        purged = service.purge_closed_requests()
+        if purged:
+            result["purged"] = purged
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("purging closed person requests failed; the next beat retries")
+        result["error"] = True
+    return result
 
 
 @celery.task(bind=True, acks_late=False)
@@ -913,6 +1070,10 @@ def cleanup_background_jobs(self):
     from docsgpt.background.reconciler import cleanup
 
     return cleanup()
+
+
+#: How often the person-request expiry sweep runs.
+PERSON_REQUEST_SWEEP_SECONDS = 60
 
 
 @celery.on_after_configure.connect
@@ -1043,6 +1204,14 @@ def setup_periodic_tasks(sender, **kwargs):
     sender.add_periodic_task(timedelta(hours=1), cleanup_orphaned_ingests.s(), name="cleanup-orphaned-ingests")
     # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
     sender.add_periodic_task(timedelta(hours=24), cleanup_parsed_files.s(), name="cleanup-parsed-files")
+    # Person requests past their deadline: expired, and their runs go on down No answer. A request's
+    # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
+    sender.add_periodic_task(
+        timedelta(seconds=PERSON_REQUEST_SWEEP_SECONDS),
+        expire_person_requests.s(),
+        name="expire-person-requests",
+        expires=PERSON_REQUEST_SWEEP_SECONDS,
+    )
     # Conversation analytics (``docsgpt.analytics.tasks``). The sweep and the
     # digest run on ANALYTICS_QUEUE and are only scheduled while
     # DECISION_ANALYTICS_ENABLED is on (beat reads it when it starts; RedBeat

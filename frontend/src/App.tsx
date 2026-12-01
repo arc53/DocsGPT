@@ -50,7 +50,7 @@ import Activity from './activity';
 import Setting from './settings';
 import Teams from './settings/Teams';
 import Notification from './components/Notification';
-import ToolApprovalToast from './notifications/ToolApprovalToast';
+import WaitingToast from './notifications/WaitingToast';
 import TeamNotificationToast from './notifications/TeamNotificationToast';
 import ActionToast from './notifications/ActionToast';
 import ConnectionHealthToast from './notifications/ConnectionHealthToast';
@@ -144,9 +144,9 @@ function MainLayout() {
             </ErrorBoundary>
           </div>
           {/* The one toast stack (and live region) for the app. Each toast
-          renders only its cards, top to bottom: team notifications, tool
-          approvals, uploads, action results. It rises above a composer it
-          would cover. */}
+          renders only its cards, top to bottom: team notifications, what
+          waits for the person (requests, approvals, questions), uploads,
+          action results. It rises above a composer it would cover. */}
           <ToastViewport
             className={cn(previewOpen && 'right-auto left-2')}
             onMouseDown={(e) => e.stopPropagation()}
@@ -154,7 +154,7 @@ function MainLayout() {
             <TeamNotificationToast />
             <BackgroundNotifications />
             <ConnectionHealthToast />
-            <ToolApprovalToast />
+            <WaitingToast />
             <UploadToast />
             <ActionToast />
           </ToastViewport>

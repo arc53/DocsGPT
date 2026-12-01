@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from docsgpt.person_requests.notices import request_source
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.workspaces.principal import PRINCIPAL_PREFIX
 
@@ -99,6 +100,88 @@ def workspace_params(team_id: Optional[str]) -> Dict[str, Any]:
         dict: ``{WS_PARAM: team id or None}``.
     """
     return {WS_PARAM: str(team_id) if team_id else None}
+
+
+def call_waits_for_user_sql(pause: str = "p", call: str = "e") -> str:
+    """SQL true when a paused turn's call waits for the turn's user (``pending_tool_state.user_id``).
+
+    A tool approval always does. A question does unless an outside caller (an
+    agent key or the widget) asked the turn: the turn is saved under the
+    agent's owner, but the caller answers its own questions, so the owner is
+    not told (``notify_paused_turn``'s ``outside_caller``).
+
+    Args:
+        pause: The ``pending_tool_state`` alias.
+        call: The alias of one of its ``pending_tool_calls`` elements.
+
+    Returns:
+        str: A parenthesized SQL boolean expression.
+    """
+    return (
+        f"({call} ->> 'pause_type' = 'awaiting_approval'"
+        f" OR ({call} ->> 'pause_type' = 'awaiting_answer'"
+        f" AND COALESCE({pause}.agent_config ->> 'external_api_caller', 'false') <> 'true'))"
+    )
+
+
+def approval_tools(calls: Any) -> List[str]:
+    """The tools a paused turn waits to have approved, each once, in call order.
+
+    Args:
+        calls: The turn's ``pending_tool_calls`` (anything not a list of dicts reads as none).
+
+    Returns:
+        The tool names of its ``awaiting_approval`` calls.
+    """
+    tools: List[str] = []
+    for call in calls if isinstance(calls, list) else []:
+        if isinstance(call, dict) and call.get("pause_type") == "awaiting_approval":
+            name = call.get("tool_name") or call.get("name")
+            if name and name not in tools:
+                tools.append(name)
+    return tools
+
+
+def starter_conversation_sql(request: str = "pr", user_param: str = ":user_id") -> str:
+    """SQL for a request's chat, read only by its starter: someone only asked never gets the run or the chat.
+
+    Args:
+        request: The ``person_requests`` alias.
+        user_param: The bound parameter naming the reader, with its colon.
+
+    Returns:
+        str: A SQL column, ``conversation_id``.
+    """
+    return f"CASE WHEN {request}.starter_id = {user_param} THEN {request}.conversation_id END AS conversation_id"
+
+
+def request_item(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields a request row of Now's Needs you and of the "Waiting for you" toast share.
+
+    Args:
+        row: A request row with ``id``, ``kind``, ``title``, ``trigger``, ``conversation_id``
+            (:func:`starter_conversation_sql`), ``created_at``, ``deadline`` and what ``notices.request_source`` reads.
+
+    Returns:
+        ``{kind "request", id ("request:<id>"), request_id, request_kind, title, trigger, source,
+        conversation_id, created_at, deadline}``.
+    """
+
+    def _text(value: Any) -> Optional[str]:
+        return value.isoformat() if isinstance(value, datetime) else (str(value) if value is not None else None)
+
+    return {
+        "kind": "request",
+        "id": f"request:{row['id']}",
+        "request_id": _text(row["id"]),
+        "request_kind": row.get("kind"),
+        "title": row.get("title"),
+        "trigger": row.get("trigger"),
+        "source": request_source(row),
+        "conversation_id": _text(row.get("conversation_id")),
+        "created_at": _text(row.get("created_at")),
+        "deadline": _text(row.get("deadline")),
+    }
 
 
 def query_rows(conn: Connection, sql: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:

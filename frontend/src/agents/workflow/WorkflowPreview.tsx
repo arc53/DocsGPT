@@ -3,6 +3,7 @@ import {
   Circle,
   CircleCheck,
   CircleX,
+  Hourglass,
   type LucideIcon,
   Workflow,
 } from 'lucide-react';
@@ -307,6 +308,9 @@ export function ExecutionDetails({
                   {step.status === 'failed' && (
                     <CircleX className="text-destructive size-4" />
                   )}
+                  {step.status === 'waiting' && (
+                    <Hourglass className="text-warning size-4" />
+                  )}
                 </div>
               </div>
               {step.attempts && step.attempts > 1 && (
@@ -568,6 +572,9 @@ export function WorkflowMiniMap({
                 {status === 'failed' && (
                   <CircleX className="text-destructive size-3.5" />
                 )}
+                {status === 'waiting' && (
+                  <Hourglass className="text-warning size-3.5" />
+                )}
               </div>
             </Button>
           </div>
@@ -827,7 +834,8 @@ export default function WorkflowPreview({
                           const hasAnswerBubble =
                             !!query.response ||
                             shouldShowThought ||
-                            !!query.tool_calls;
+                            !!query.tool_calls ||
+                            !!query.personRequest;
                           const hasResponseItem =
                             querySteps.length > 0 ||
                             !!query.workflowRunId ||
@@ -894,6 +902,10 @@ export default function WorkflowPreview({
                                       sources={query.sources}
                                       toolCalls={query.tool_calls}
                                       workflowRunId={query.workflowRunId}
+                                      personRequest={query.personRequest}
+                                      // The rest of a preview run goes to its
+                                      // run row: here it only waits.
+                                      personRequestMode="outside"
                                       onOpenArtifact={
                                         previewArtifacts?.openArtifact
                                       }

@@ -17,6 +17,7 @@ import {
 import ActivityNavBadge, { RAIL_STATUS_ID } from './activity/ActivityNavBadge';
 import { ACTIVITY_ROOT } from './activity/paths';
 import useActivityLoader from './activity/useActivityLoader';
+import useWaitingLoader from './notifications/useWaitingLoader';
 import {
   AGENTS_MANAGE_ROOT,
   agentChatPath,
@@ -113,6 +114,8 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const token = useSelector(selectToken);
   useMonitorsLoader();
   useActivityLoader();
+  // What waits in every workspace: the toast's rows and the switcher's marks.
+  useWaitingLoader();
   const queries = useSelector(selectQueries);
   const conversations = useSelector(selectConversations);
   const conversationId = useSelector(selectConversationId);

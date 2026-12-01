@@ -1,6 +1,40 @@
+import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
-import { formatElapsed, formatRunTime, workflowStep } from './format';
+import {
+  formatElapsed,
+  formatRunTime,
+  formatWait,
+  workflowStep,
+} from './format';
+
+// English plurals, enough to read what formatWait asks for.
+const waitT = ((key: string, values?: { count?: number }) => {
+  const unit = key.split('.').at(-1)!;
+  if (unit === 'underMinute') return 'under a minute';
+  const count = values?.count ?? 0;
+  const name = unit.slice(0, -1);
+  return `${count} ${name}${count === 1 ? '' : 's'}`;
+}) as unknown as TFunction;
+
+const MIN = 60_000;
+
+describe('formatWait', () => {
+  it('names the largest unit and the next one, never a zero part', () => {
+    expect(formatWait(waitT, 30 * MIN)).toBe('30 minutes');
+    expect(formatWait(waitT, 72 * 60 * MIN)).toBe('3 days');
+    expect(formatWait(waitT, 90 * MIN)).toBe('1 hour 30 minutes');
+    expect(formatWait(waitT, 60 * MIN)).toBe('1 hour');
+    expect(formatWait(waitT, (26 * 60 + 5) * MIN)).toBe('1 day 2 hours');
+    expect(formatWait(waitT, (48 * 60 + 5) * MIN)).toBe('2 days');
+  });
+
+  it('reads a wait under a minute as such, and none as empty', () => {
+    expect(formatWait(waitT, 20_000)).toBe('under a minute');
+    expect(formatWait(waitT, 0)).toBe('');
+    expect(formatWait(waitT, null)).toBe('');
+  });
+});
 
 const NOW = Date.parse('2026-10-13T14:20:00');
 
