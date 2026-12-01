@@ -291,7 +291,7 @@ class TestRun:
                        sleep=sleep, colour=False, grace=5)
         assert code == 0
         assert signal.SIGINT in sent
-        assert SIGKILL in sent, "the second interrupt escalates instead of escaping"
+        assert dev.KILL in sent, "the second interrupt escalates instead of escaping"
 
     def test_children_get_the_checkout_environment(self, tmp_path, monkeypatch):
         seen = {}
@@ -670,6 +670,24 @@ class TestStopRequests:
         requests(second, None)
         assert requests.hurry.is_set() is hurries
 
+    def test_a_sigterm_after_a_held_hangup_still_hurries(self):
+        """While a child starts, the first signal is held; a SIGTERM behind it must not be dropped."""
+        requests = dev._StopRequests()
+        with pytest.raises(dev.Terminated) as raised:
+            with requests.deferred():
+                requests(SIGHUP, None)
+                requests(signal.SIGTERM, None)
+        assert raised.value.number == SIGHUP
+        assert requests.hurry.is_set()
+
+    def test_a_held_hangup_delivered_twice_keeps_the_grace_period(self):
+        requests = dev._StopRequests()
+        with pytest.raises(dev.Terminated):
+            with requests.deferred():
+                requests(SIGHUP, None)
+                requests(SIGHUP, None)
+        assert not requests.hurry.is_set()
+
     def test_a_session_ended_by_a_child_takes_signals_as_hurry(self):
         """Once ``run`` is stopping for any reason, no signal raises into its cleanup."""
         requests = dev._StopRequests()
@@ -722,7 +740,9 @@ class TestStopSignalsElsewhere:
         """Windows has neither; a module that names them at import fails to collect there, Windows tests and all."""
         script = (
             "import signal, sys\n"
-            "del signal.SIGHUP, signal.SIGKILL\n"
+            "for name in ('SIGHUP', 'SIGKILL'):\n"
+            "    if hasattr(signal, name):\n"
+            "        delattr(signal, name)\n"
             "import pytest\n"
             "sys.exit(pytest.main(['--collect-only', '-q', '-p', 'no:cacheprovider', sys.argv[1]]))\n"
         )

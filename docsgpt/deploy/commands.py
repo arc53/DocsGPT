@@ -1000,6 +1000,10 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
     if not may_create:
         return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
                                          "or grant the role CREATEDB")
+    if _migration_head() is None:
+        # Startup would create it, then fail to migrate it with the same scripts.
+        return Check("postgres", "fail", f"{missing}, and this installation cannot read its migrations; "
+                                         "reinstall DocsGPT, then run `docsgpt migrate`")
     return Check("postgres", "warn", f"{missing} yet; DocsGPT creates it on first start, or run "
                                      "`docsgpt migrate` now")
 

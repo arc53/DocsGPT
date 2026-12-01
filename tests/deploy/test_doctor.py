@@ -606,6 +606,16 @@ class TestPostgresCheckBeforeTheDatabaseExists:
         assert check.level == "fail"
         assert f"{setting} is not a boolean: {value!r}" in check.detail
 
+    def test_it_fails_when_this_install_cannot_read_its_migrations(self, monkeypatch):
+        """Startup would create the database and then fail to migrate it."""
+        _database_missing(monkeypatch)
+        monkeypatch.setattr(commands, "_migration_head", lambda: None)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert "cannot read its migrations" in check.detail
+
     def test_it_fails_when_the_server_cannot_be_asked(self, monkeypatch):
         """No ``postgres`` database to ask, or no access to it: nothing says the database can be created."""
         _database_missing(monkeypatch, maintenance_error="FATAL:  no pg_hba.conf entry for database postgres")

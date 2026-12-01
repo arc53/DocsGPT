@@ -69,6 +69,8 @@ class _StopRequests:
             if self._deferring:
                 if self._deferred is None:
                     self._deferred = number
+                elif number != getattr(signal, "SIGHUP", None):
+                    self.hurry.set()  # a second request behind the held one: hurry, by the same rule
                 return
             self.stopping = True
             if number == signal.SIGINT:
