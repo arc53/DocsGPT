@@ -596,6 +596,56 @@ describe('RequestPanel', () => {
     expect(activity.waitingForYou).toHaveBeenCalledTimes(1);
   });
 
+  it('says the first-answer rule to the starter only when several are asked, and names a role', async () => {
+    const starter = {
+      asked: false,
+      is_starter: true,
+      can_answer: false,
+      can_cancel: true,
+    };
+    const asked = (count: number) =>
+      ['dana', 'julia', 'lena', 'omar', 'sven'].slice(0, count).map((id) => ({
+        user_id: id,
+        label: `${id}@meridian.test`,
+      }));
+    const askedLine = () =>
+      panel().querySelector('svg.lucide-users')?.parentElement?.textContent;
+    const cases: [Partial<PersonRequest>, string][] = [
+      [{ asked: asked(1) }, 'Asked: dana@meridian.test'],
+      [
+        { asked: asked(2), ask: { mode: 'roles', role: 'admin' } },
+        'Asked: Admins of Customer Support (dana@meridian.test and julia@meridian.test). The first answer counts.',
+      ],
+      // At most three names; the rest are counted.
+      [
+        { asked: asked(5) },
+        'Asked: dana@meridian.test, julia@meridian.test, lena@meridian.test, and 2 more. The first answer counts.',
+      ],
+    ];
+    for (const [change, line] of cases) {
+      service.get.mockResolvedValue({ ...OPEN, ...change, you: starter });
+      await render({
+        requestId: `r-${cases.findIndex(([c]) => c === change)}`,
+      });
+      expect(askedLine()).toBe(line);
+    }
+  });
+
+  it('names the other members of a role to someone asked, at most three', async () => {
+    service.get.mockResolvedValue({
+      ...OPEN,
+      ask: { mode: 'roles', role: 'admin' },
+      asked: ['dana', 'julia', 'lena', 'omar', 'sven'].map((id) => ({
+        user_id: id,
+        label: `${id}@meridian.test`,
+      })),
+    });
+    await render();
+    expect(text()).toContain(
+      'Also asked: the other Admins of Customer Support (julia@meridian.test, lena@meridian.test, omar@meridian.test, and 1 more). The first answer counts.',
+    );
+  });
+
   it('lets the starter who is asked answer or cancel, Cancel a quiet link apart from the answers', async () => {
     const asStarter = {
       ...OPEN,

@@ -218,6 +218,18 @@ describe('the request card: the person chatting is asked', () => {
     expect(button('Details').getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('names at most three others asked and counts the rest', async () => {
+    const asked = ['dana', 'julia', 'lena', 'omar', 'sven'].map((id) => ({
+      user_id: id,
+      label: `${id}@meridian.test`,
+    }));
+    service.get.mockResolvedValue({ ...OPEN, asked });
+    await render({ personRequest: { ...CARD, asked } });
+    expect(text()).toContain(
+      'Also asked: julia@meridian.test, lena@meridian.test, omar@meridian.test, and 1 more · answer by',
+    );
+  });
+
   it('the record takes focus and says what happened once answered here', async () => {
     service.get.mockResolvedValue(OPEN);
     service.answer.mockResolvedValue({

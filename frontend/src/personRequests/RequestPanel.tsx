@@ -28,12 +28,12 @@ import {
 import { useDeadlineClock } from '../hooks/useDeadlineClock';
 import type { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
-import { intlLocale } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
 import { RequestFields, useAnswerForm } from './answerForm';
 import CancelRequestConfirm from './CancelRequestConfirm';
 import {
   answeredByReader,
+  askedLine,
   NO_ESCAPE,
   requestStarterLine,
   SAID_BY_STATE,
@@ -179,10 +179,10 @@ function RequestPanelContent({
   const others = request.asked.filter(
     (person) => Boolean(readerId) && person.user_id !== readerId,
   );
-  const listNames = (names: string[]) =>
-    new Intl.ListFormat(intlLocale(i18n.language), {
-      type: 'conjunction',
-    }).format(names);
+  const askedText =
+    status === 'open'
+      ? askedLine(t, request, i18n.language, canAnswer ? others : undefined)
+      : null;
 
   const header = (
     <PanelHeader
@@ -403,24 +403,10 @@ function RequestPanelContent({
         )}
         {status === 'open' && (
           <div className="text-muted-foreground flex flex-col gap-1.5 text-xs">
-            {(canAnswer ? others.length > 0 : request.asked.length > 0) && (
+            {askedText && (
               <p className="flex items-start gap-2">
                 <Users aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-                <span className="min-w-0 wrap-break-word">
-                  {t(
-                    canAnswer
-                      ? 'personRequests.alsoAsked'
-                      : 'personRequests.asked',
-                    {
-                      ...NO_ESCAPE,
-                      names: listNames(
-                        (canAnswer ? others : request.asked).map(
-                          (person) => person.label,
-                        ),
-                      ),
-                    },
-                  )}
-                </span>
+                <span className="min-w-0 wrap-break-word">{askedText}</span>
               </p>
             )}
             <p className="flex items-start gap-2">

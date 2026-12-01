@@ -10,6 +10,7 @@ import {
 import type {
   ChosenAnswer,
   PersonRef,
+  PersonRequest,
   PersonRequestTrigger,
   RequestAnswerOption,
   RequestSource,
@@ -180,6 +181,92 @@ export function waitingForLabel(
     });
   }
   return t('personRequests.waitingFor', { ...NO_ESCAPE, name });
+}
+
+/** The most people a list of those asked names; the rest are counted. */
+export const ASKED_NAMES_SHOWN = 3;
+
+/**
+ * The people asked, as a list: "dana@…, julia@… and lena@…", or past three
+ * "dana@…, julia@…, lena@… and 2 more".
+ *
+ * Args:
+ *   t: The translator.
+ *   people: The people to list.
+ *   language: The UI language.
+ */
+export function askedNames(
+  t: TFunction,
+  people: readonly Pick<PersonRef, 'label'>[],
+  language: string,
+): string {
+  const names = people.map((person) => person.label);
+  const shown = names.slice(0, ASKED_NAMES_SHOWN);
+  const more = names.length - shown.length;
+  if (more > 0)
+    shown.push(
+      t('personRequests.morePeople', {
+        count: more,
+        formatted: formatCount(more, language),
+      }),
+    );
+  return new Intl.ListFormat(intlLocale(language), {
+    type: 'conjunction',
+  }).format(shown);
+}
+
+/**
+ * Who a request asks, as its panel says while it is open. To someone not
+ * asked: the one person ("Asked: lena@…"), several with the first-answer
+ * rule, or a team's role by name ("Asked: Admins of Revenue Ops (…). The
+ * first answer counts."). To someone asked, given the others: who else is
+ * ("Also asked: …", "Also asked: the other Admins of Revenue Ops (…)").
+ * The keys go by count, not by plural forms, whose "one" covers 21 in some
+ * languages.
+ *
+ * Args:
+ *   t: The translator.
+ *   request: Its `asked`, `ask` and `workspace`.
+ *   language: The UI language.
+ *   others: The others asked, when the reader is asked too.
+ *
+ * Returns:
+ *   The line; null when there is nobody to name.
+ */
+export function askedLine(
+  t: TFunction,
+  request: Pick<PersonRequest, 'asked' | 'ask' | 'workspace'>,
+  language: string,
+  others?: readonly PersonRef[],
+): string | null {
+  const people = others ?? request.asked;
+  if (people.length === 0) return null;
+  const names = askedNames(t, people, language);
+  const team = request.workspace?.id ? request.workspace.name : '';
+  // A role with one member reads as that person.
+  const role =
+    request.ask?.mode === 'roles' && team && request.asked.length > 1
+      ? askedLabel(t, {
+          mode: 'roles',
+          role: request.ask.role === 'editor' ? 'editor' : 'admin',
+          people: [],
+        })
+      : null;
+  if (others) {
+    return role
+      ? t('personRequests.alsoAskedRole', {
+          ...NO_ESCAPE,
+          who: role,
+          team,
+          names,
+        })
+      : t('personRequests.alsoAsked', { ...NO_ESCAPE, names });
+  }
+  if (people.length === 1)
+    return t('personRequests.asked', { ...NO_ESCAPE, names });
+  return role
+    ? t('personRequests.askedRole', { ...NO_ESCAPE, who: role, team, names })
+    : t('personRequests.askedSeveral', { ...NO_ESCAPE, names });
 }
 
 /**

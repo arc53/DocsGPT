@@ -17,6 +17,7 @@ import type {
 } from '../personRequests/chatRequest';
 import {
   answeredByReader,
+  askedNames,
   NO_ESCAPE,
   SAID_BY_STATE,
   waitingForLabel,
@@ -27,7 +28,6 @@ import RequestTile from '../personRequests/RequestTile';
 import type { PersonRequestStatus } from '../personRequests/types';
 import type { ChatRequest } from '../personRequests/useChatRequest';
 import type { RequestRefusal } from '../personRequests/usePersonRequest';
-import { intlLocale } from '../utils/dateTimeUtils';
 import { cn } from '@/lib/utils';
 import ToolCallCard from './ToolCallCard';
 
@@ -305,9 +305,7 @@ function ChatRequestCard({
     const others = (view.asked ?? []).filter(
       (person) => chat.readerId && person.user_id !== chat.readerId,
     );
-    const names = new Intl.ListFormat(intlLocale(i18n.language), {
-      type: 'conjunction',
-    }).format(others.map((person) => person.label));
+    const names = askedNames(t, others, i18n.language);
     const meta = others.length
       ? [
           t('conversation.personRequest.alsoAsked', { ...NO_ESCAPE, names }),

@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   answeredByReader,
   approvalTitle,
+  askedLine,
+  askedNames,
   isFirstAnswer,
   requestOrigin,
   requestPath,
@@ -99,6 +101,101 @@ describe('request format', () => {
     ).toBe(
       'personRequests.waitingFor:personRequests.andMore:dana@meridian.test:2',
     );
+  });
+
+  it('lists at most three of the people asked and counts the rest', () => {
+    const people = ['a', 'b', 'c', 'd', 'e'].map((name) => ({
+      user_id: name,
+      label: `${name}@meridian.test`,
+    }));
+    expect(askedNames(t, people.slice(0, 3), 'en')).toBe(
+      'a@meridian.test, b@meridian.test, and c@meridian.test',
+    );
+    expect(askedNames(t, people.slice(0, 4), 'en')).toBe(
+      'a@meridian.test, b@meridian.test, c@meridian.test, and personRequests.morePeople:1',
+    );
+    expect(askedNames(t, people, 'en')).toBe(
+      'a@meridian.test, b@meridian.test, c@meridian.test, and personRequests.morePeople:2',
+    );
+  });
+
+  it('says who is asked, the first-answer rule only when several are, and a role by its name', () => {
+    const lena = { user_id: 'lena', label: 'lena@meridian.test' };
+    const dana = { user_id: 'dana', label: 'dana@meridian.test' };
+    const team = { id: 't1', name: 'Revenue Ops' };
+    const people = { mode: 'people' as const, role: null };
+    const admins = { mode: 'roles' as const, role: 'admin' as const };
+    // One person: just the name, whether picked or the role's only member.
+    expect(
+      askedLine(t, { asked: [lena], ask: people, workspace: team }, 'en'),
+    ).toBe('personRequests.asked:lena@meridian.test');
+    expect(
+      askedLine(t, { asked: [lena], ask: admins, workspace: team }, 'en'),
+    ).toBe('personRequests.asked:lena@meridian.test');
+    expect(
+      askedLine(t, { asked: [dana, lena], ask: people, workspace: team }, 'en'),
+    ).toBe(
+      'personRequests.askedSeveral:dana@meridian.test and lena@meridian.test',
+    );
+    expect(
+      askedLine(t, { asked: [dana, lena], ask: admins, workspace: team }, 'en'),
+    ).toBe(
+      'personRequests.askedRole:agents.workflow.askPerson.who.admins:Revenue Ops:dana@meridian.test and lena@meridian.test',
+    );
+    // A role with no team to name reads as the people.
+    expect(
+      askedLine(
+        t,
+        {
+          asked: [dana, lena],
+          ask: admins,
+          workspace: { id: null, name: 'Personal' },
+        },
+        'en',
+      ),
+    ).toBe(
+      'personRequests.askedSeveral:dana@meridian.test and lena@meridian.test',
+    );
+    expect(
+      askedLine(t, { asked: [], ask: people, workspace: team }, 'en'),
+    ).toBeNull();
+  });
+
+  it('says who else is asked to someone asked, the role as its other members', () => {
+    const lena = { user_id: 'lena', label: 'lena@meridian.test' };
+    const dana = { user_id: 'dana', label: 'dana@meridian.test' };
+    const julia = { user_id: 'julia', label: 'julia@meridian.test' };
+    const team = { id: 't1', name: 'Revenue Ops' };
+    const asked = [dana, julia, lena];
+    expect(
+      askedLine(
+        t,
+        { asked, ask: { mode: 'people', role: null }, workspace: team },
+        'en',
+        [julia, lena],
+      ),
+    ).toBe(
+      'personRequests.alsoAsked:julia@meridian.test and lena@meridian.test',
+    );
+    expect(
+      askedLine(
+        t,
+        { asked, ask: { mode: 'roles', role: 'editor' }, workspace: team },
+        'en',
+        [julia, lena],
+      ),
+    ).toBe(
+      'personRequests.alsoAskedRole:agents.workflow.askPerson.who.editors:Revenue Ops:julia@meridian.test and lena@meridian.test',
+    );
+    // Only the reader is asked: nobody else to name.
+    expect(
+      askedLine(
+        t,
+        { asked: [dana], ask: { mode: 'people', role: null }, workspace: team },
+        'en',
+        [],
+      ),
+    ).toBeNull();
   });
 
   it('takes the first answer as the positive one', () => {
