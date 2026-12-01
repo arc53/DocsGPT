@@ -845,6 +845,7 @@ class TestStopSignalsElsewhere:
                                 cwd=Path(__file__).resolve().parents[2], timeout=120)
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
 
+    @posix_only
     def test_an_interrupt_as_the_handlers_go_in_puts_back_the_ones_installed(self, monkeypatch):
         """A signal can be handled between installing one handler and recording what it replaced."""
         current = {number: object() for number in (signal.SIGINT, SIGHUP, signal.SIGTERM)}
