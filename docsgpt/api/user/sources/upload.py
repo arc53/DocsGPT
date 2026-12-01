@@ -1850,11 +1850,18 @@ class ManageSourceFiles(Resource):
                 map_updated = False
                 with tempfile.TemporaryDirectory() as temp_dir:
                     staged_files: list[tuple[str, str, str, str]] = []
+                    # ``safe_filename`` drops non-ASCII letters, so
+                    # ``تقرير 2024.pdf`` and ``فاتورة 2024.pdf`` both become
+                    # ``2024.pdf``; the second would overwrite the first.
+                    claimed_names: set[str] = set()
                     for index, file in enumerate(files):
                         if not file.filename:
                             continue
                         original_filename = os.path.basename(file.filename)
-                        safe_filename_str = safe_filename(original_filename)
+                        safe_filename_str = _unique_upload_path(
+                            safe_filename(original_filename), claimed_names
+                        )
+                        claimed_names.add(safe_filename_str)
                         staged_path = os.path.join(
                             temp_dir, f"{index}-{safe_filename_str}"
                         )
