@@ -230,7 +230,8 @@ export default function WaitingToast() {
         })}
       </ToastContent>
       {more > 0 && (
-        // The rows stop at the newest 50 of each kind; Activity lists the rest.
+        // The rows stop at the newest 50 requests and 50 paused chats (approvals
+        // and questions together); Activity lists the rest.
         <ToastFooter>
           <Button variant="link" size="text" asChild>
             <Link to={ACTIVITY_ROOT}>

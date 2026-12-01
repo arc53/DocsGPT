@@ -84,8 +84,8 @@ class ActivityWaitingForYou(Resource):
             "What waits for the caller in every workspace they belong to, for the \"Waiting for you\" toast: open "
             "requests they may answer and their chat turns paused on a tool approval or on questions, each with "
             "its workspace, and how many wait in each workspace, for the workspace switcher (exact, where the "
-            "rows stop at 50 of each kind), with `more`, how many the rows leave out. Not per workspace: the "
-            "workspace header is ignored."
+            "rows stop at 50 open requests and 50 paused chats, the approval and question chats sharing those 50), "
+            "with `more`, how many both leave out. Not per workspace: the workspace header is ignored."
         ),
     )
     def get(self):
