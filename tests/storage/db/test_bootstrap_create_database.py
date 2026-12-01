@@ -19,7 +19,7 @@ from psycopg import sql
 from psycopg.pq import DiagnosticField
 from sqlalchemy.engine import make_url
 
-from docsgpt.storage.db.bootstrap import _create_database
+from docsgpt.storage.db.bootstrap import _create_database, _created_concurrently
 
 URL = make_url("postgresql+psycopg://user:pass@localhost:5432/docsgpt")
 
@@ -66,6 +66,9 @@ class TestLosingTheCreateRace:
         with pytest.raises(psycopg.errors.UniqueViolation):
             _create_with(psycopg.errors.UniqueViolation("duplicate key value"), caplog)
 
+    def test_an_unrelated_error_is_not_a_lost_race(self):
+        assert _created_concurrently(psycopg.errors.InsufficientPrivilege("permission denied")) is False
+
 
 def test_every_process_racing_to_create_the_database_gets_it(postgresql_proc, caplog):
     """Against a real server: none of the processes creating the database at once fails, and it exists."""
@@ -75,13 +78,13 @@ def test_every_process_racing_to_create_the_database_gets_it(postgresql_proc, ca
     url = make_url(f"postgresql+psycopg://{proc.user}:{proc.password or ''}@{proc.host}:{proc.port}/{name}")
     racers = 4
     start = threading.Barrier(racers)
-    failures: list[BaseException] = []
+    failures: list[Exception] = []
 
     def create() -> None:
         start.wait(30)
         try:
             _create_database(url, name, logging.getLogger("test.bootstrap"))
-        except BaseException as exc:  # noqa: BLE001 - reported by the assertion below
+        except Exception as exc:  # noqa: BLE001 - reported by the assertion below
             failures.append(exc)
 
     def maintenance() -> psycopg.Connection:

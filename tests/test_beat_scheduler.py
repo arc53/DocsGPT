@@ -326,13 +326,15 @@ def root_logger():
 
 
 @pytest.mark.unit
-def test_an_embedded_beat_without_logging_gets_it_set_up(root_logger):
+def test_an_embedded_beat_without_logging_gets_it_set_up(root_logger, monkeypatch):
+    """The setup itself runs in the new-interpreter test below: run here, it would close pytest's own handlers."""
+    setup_logging = MagicMock()
+    monkeypatch.setattr("docsgpt.core.logging_config.setup_logging", setup_logging)
     root_logger.handlers = []
 
     beat_embedded_init.send(sender=MagicMock())
 
-    assert [type(handler) for handler in root_logger.handlers] == [logging.StreamHandler]
-    assert root_logger.level == logging.INFO
+    setup_logging.assert_called_once_with()
 
 
 @pytest.mark.unit
