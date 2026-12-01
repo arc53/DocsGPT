@@ -13,8 +13,10 @@ export type HistoryKind =
 
 /**
  * A run's; `answered` is a request's. `expired` is a request's, or a run's
- * that ended because its request expired; `cancelled` likewise. `waiting` is
- * a webhook run's while it waits for an answer (not a filter).
+ * that ended because its request expired; `cancelled` likewise. `denied` is a
+ * scheduled run's that could not finish after a person denied one of its tool
+ * calls. `waiting` is a webhook run's while it waits for an answer (not a
+ * filter).
  */
 export type HistoryStatus =
   | 'success'
@@ -24,6 +26,7 @@ export type HistoryStatus =
   | 'cancelled'
   | 'answered'
   | 'expired'
+  | 'denied'
   | 'waiting';
 
 /** What a request row shows beyond the common columns. */

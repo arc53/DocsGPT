@@ -135,6 +135,7 @@
       "status": {
         "answered": "Answered",
         "cancelled": "Cancelled",
+        "denied": "Denied",
         "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
@@ -147,6 +148,7 @@
         "all": "All statuses",
         "answered": "Answered",
         "cancelled": "Cancelled",
+        "denied": "Denied",
         "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
@@ -220,6 +222,7 @@
         "payer_left": "paused: its payer left the team or lost the role",
         "payer_out_of_allowance": "its payer was out of allowance",
         "request_cancelled": "its request was cancelled",
+        "request_denied": "a tool call was denied",
         "request_expired": "nobody answered its request in time",
         "stream_error": "the answer stream broke",
         "timeout": "timed out",

@@ -135,6 +135,7 @@
       "status": {
         "answered": "已回答",
         "cancelled": "已取消",
+        "denied": "已拒絕",
         "expired": "已過期",
         "failed": "失敗",
         "skipped": "已略過",
@@ -147,6 +148,7 @@
         "all": "所有狀態",
         "answered": "已回答",
         "cancelled": "已取消",
+        "denied": "已拒絕",
         "expired": "已過期",
         "failed": "失敗",
         "skipped": "已略過",
@@ -220,6 +222,7 @@
         "payer_left": "已暫停：付費者已離開團隊或失去角色",
         "payer_out_of_allowance": "付費者的額度已用完",
         "request_cancelled": "請求已取消",
+        "request_denied": "工具呼叫被拒絕",
         "request_expired": "無人及時回答請求",
         "stream_error": "回答串流中斷",
         "timeout": "逾時",

@@ -11,8 +11,10 @@ export type ScheduleRunStatus =
 // 0063, 0065, 0069). `owner_inactive` and the payer three name a run skipped
 // while the schedule is paused for its payer; `payer_out_of_allowance` also
 // names a run stopped mid-way at the payer's allowance (failed, partial output
-// kept). The `request_*` two name a workflow run that ended at its Ask a
-// Person step.
+// kept). `request_expired` and `request_cancelled` name a workflow run that
+// ended at its Ask a Person step; the `request_*` three also name a run that
+// could not finish after a person's tool request stopped one of its calls
+// (`request_denied`: a person denied it).
 export type ScheduleRunErrorType =
   | 'auth_expired'
   | 'tool_not_allowed'
@@ -30,7 +32,8 @@ export type ScheduleRunErrorType =
   | 'no_payer'
   | 'payer_out_of_allowance'
   | 'request_expired'
-  | 'request_cancelled';
+  | 'request_cancelled'
+  | 'request_denied';
 
 /**
  * A schedule as every read returns it. `paid_by` is who pays for its runs,

@@ -135,6 +135,7 @@
       "status": {
         "answered": "Beantwortet",
         "cancelled": "Abgebrochen",
+        "denied": "Abgelehnt",
         "expired": "Abgelaufen",
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
@@ -147,6 +148,7 @@
         "all": "Alle Status",
         "answered": "Beantwortet",
         "cancelled": "Abgebrochen",
+        "denied": "Abgelehnt",
         "expired": "Abgelaufen",
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
@@ -220,6 +222,7 @@
         "payer_left": "pausiert: der Zahlende hat das Team verlassen oder die Rolle verloren",
         "payer_out_of_allowance": "der Zahlende hatte das Kontingent aufgebraucht",
         "request_cancelled": "die Anfrage wurde abgebrochen",
+        "request_denied": "ein Werkzeugaufruf wurde abgelehnt",
         "request_expired": "niemand hat die Anfrage rechtzeitig beantwortet",
         "stream_error": "der Antwortstrom brach ab",
         "timeout": "Zeitüberschreitung",

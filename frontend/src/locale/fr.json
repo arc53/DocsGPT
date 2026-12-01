@@ -143,6 +143,7 @@
       "status": {
         "answered": "Répondue",
         "cancelled": "Annulée",
+        "denied": "Refusée",
         "expired": "Expirée",
         "failed": "Échec",
         "skipped": "Ignorée",
@@ -155,6 +156,7 @@
         "all": "Tous les statuts",
         "answered": "Répondue",
         "cancelled": "Annulée",
+        "denied": "Refusée",
         "expired": "Expirée",
         "failed": "Échec",
         "skipped": "Ignorée",
@@ -231,6 +233,7 @@
         "payer_left": "en pause : la personne qui le paie a quitté l’équipe ou perdu son rôle",
         "payer_out_of_allowance": "la personne qui le paie avait épuisé son quota",
         "request_cancelled": "sa demande a été annulée",
+        "request_denied": "un appel d’outil a été refusé",
         "request_expired": "personne n’a répondu à sa demande à temps",
         "stream_error": "le flux de la réponse s’est interrompu",
         "timeout": "délai dépassé",

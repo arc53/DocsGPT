@@ -635,6 +635,46 @@ describe('History requests', () => {
     expect(badgeOf(cancelled).dataset.variant).toBe('neutral');
   });
 
+  it('says a scheduled run a person denied a tool call of is denied, not a failure', async () => {
+    await render([
+      run({
+        id: 'r2',
+        title: 'Weekly carrier scorecard',
+        status: 'denied',
+        error_type: 'request_denied',
+        error: "I can't file the scorecard: creating the task was denied.",
+      }),
+    ]);
+    const [denied] = rows();
+    expect(badgeOf(denied).textContent).toBe('activity.history.status.denied');
+    expect(badgeOf(denied).dataset.variant).toBe('neutral');
+  });
+
+  it('filters by denied', async () => {
+    await render([]);
+    const trigger = container.querySelector<HTMLElement>(
+      '[aria-label="activity.history.statusFilter"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const denied = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((o) => o.textContent === 'activity.history.statusFilters.denied');
+    expect(denied).toBeDefined();
+    await act(async () => denied!.click());
+    expect(activity.history.mock.calls.at(-1)?.[0]).toMatchObject({
+      status: 'denied',
+      offset: 0,
+    });
+  });
+
   it('says a webhook run still waiting for an answer is waiting, not a success', async () => {
     await render([
       run({

@@ -85,6 +85,7 @@ const STATUS_BADGE: Record<
   cancelled: 'neutral',
   answered: 'neutral',
   expired: 'neutral',
+  denied: 'neutral',
   // Paused until someone answers: not over yet.
   waiting: 'warning',
 };
@@ -106,13 +107,16 @@ const STATUS_FILTERS = [
   'cancelled',
   'answered',
   'expired',
+  'denied',
 ] as const;
 
 /**
  * A row's status badge. A request's answer is a free label: the request's
  * first answer reads as the positive one (success), any other neutral. A run
  * that ended because its request expired is `expired` (Expired, neutral, and
- * under the Expired filter): nobody answering is not a failure.
+ * under the Expired filter): nobody answering is not a failure. Likewise a
+ * scheduled run that could not finish after a person denied one of its tool
+ * calls is `denied` (Denied, neutral, under the Denied filter).
  */
 function statusBadge(run: HistoryRun): {
   variant: (typeof STATUS_BADGE)[HistoryStatus];
