@@ -852,6 +852,19 @@ def _two_heads(tmp_path, monkeypatch):
     return "0002_ours", "0002_theirs"
 
 
+class TestUnreadableMigrations:
+    def test_an_alembic_ini_that_does_not_parse_is_a_finding_not_a_crash(self, tmp_path, monkeypatch):
+        (tmp_path / "alembic").mkdir()
+        (tmp_path / "alembic.ini").write_text("[alembic\nscript_location = alembic\n")
+        monkeypatch.setattr(commands, "_alembic_ini", lambda: tmp_path / "alembic.ini")
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres("postgresql://docsgpt@localhost:5432/docsgpt", {})
+
+        assert check.level == "fail"
+        assert "cannot read its migrations" in check.detail
+
+
 class TestSeveralMigrationHeads:
     """A checkout with two migrations of the same number (before one is renumbered) has no single head.
 

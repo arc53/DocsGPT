@@ -886,11 +886,12 @@ def _migration_script() -> Optional[Any]:
     ini = _alembic_ini()
     if not ini.is_file():
         return None
-    config = Config(str(ini))
-    config.set_main_option("script_location", str(ini.parent / "alembic"))
     try:
+        # Setting an option parses the file, so an alembic.ini that does not parse fails here.
+        config = Config(str(ini))
+        config.set_main_option("script_location", str(ini.parent / "alembic"))
         return ScriptDirectory.from_config(config)
-    except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
+    except Exception:  # noqa: BLE001 - a broken alembic.ini or script directory is a doctor finding, not a crash
         return None
 
 
