@@ -2394,6 +2394,8 @@ def _save_ocr_skipped(
                 )
     except Exception:  # noqa: BLE001 - the files are marked in the manifest, or read again anyway
         logging.warning("Could not store the OCR state of source %s", source_id, exc_info=True)
+        # Nothing was stored: the owner is not told of a state the source does not show.
+        notice = None
     if notice is not None:
         # After the transaction: a notice must not hold the row's lock.
         sync_health.send_notice(notice)
@@ -3312,6 +3314,8 @@ def _record_sync_failure(
                 notice = None
     except Exception:  # noqa: BLE001 - the sync's own error is what matters
         logging.exception("Could not record the failed sync of source %s", source_id)
+        # The pause was not stored: no notice of one.
+        notice = None
     if notice is not None:
         sync_health.send_notice(notice)
 
@@ -6962,6 +6966,8 @@ def _save_ingest_limit(
                 repo.remove_metadata_key(str(row["id"]), user, "ingest_limit")
     except Exception:  # noqa: BLE001 - the manifest already holds the skipped files
         logging.warning("Could not store the limit state of source %s", source_id, exc_info=True)
+        # Nothing was stored: the owner is not told of a state the source does not show.
+        notice = None
     if notice is not None:
         # After the transaction: a notice must not hold the row's lock.
         sync_health.send_notice(notice)

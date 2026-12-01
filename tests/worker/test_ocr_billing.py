@@ -385,6 +385,31 @@ class TestOcrSkippedOnTheSource:
         metadata = SourcesRepository(pg_conn).get(source_id, "alice")["metadata"]
         assert "ocr_skipped" not in metadata and metadata["estimate"] == {"tokens": 5}
 
+    @pytest.mark.parametrize("save, state", [
+        (worker._save_ocr_skipped, {"reason": "budget", "files": 3}),
+        (worker._save_ingest_limit, {"state": "partial", "indexed_files": 1, "total_files": 2, "limit": 10}),
+    ])
+    def test_a_state_that_did_not_commit_is_not_announced(self, pg_conn, monkeypatch, save, state):
+        """The notice is built inside the transaction; a commit that fails must not leave it to be sent."""
+        from contextlib import contextmanager
+
+        from docsgpt.parser import sync_health
+
+        src = SourcesRepository(pg_conn).create("scans", user_id="alice")
+        sent: List[Any] = []
+        monkeypatch.setattr(sync_health, "send_notice", sent.append)
+
+        @contextmanager
+        def _commit_fails():
+            yield pg_conn
+            raise RuntimeError("the connection dropped at commit")
+
+        monkeypatch.setattr(worker, "db_session", _commit_fails)
+
+        save(str(src["id"]), "alice", state)
+
+        assert sent == []
+
     def test_another_owners_source_and_a_missing_one_are_left_alone(self, pg_conn, patch_worker_db):
         src = SourcesRepository(pg_conn).create("scans", user_id="alice")
         worker._save_ocr_skipped(str(src["id"]), "mallory", {"reason": "budget", "files": 3})
