@@ -966,7 +966,8 @@ class _NotABoolean(ValueError):
 def _setting_off(env: Mapping[str, str], name: str) -> bool:
     """Whether the settings file turns a boolean setting off; unset leaves it at its default, on.
 
-    The value is read by pydantic's own bool rules, as the backend's settings read it.
+    The value is read by pydantic's own bool rules, and the name matched without regard to case, as the
+    backend's settings read and match them.
 
     Args:
         env: The stack's settings file.
@@ -981,7 +982,8 @@ def _setting_off(env: Mapping[str, str], name: str) -> bool:
     """
     from pydantic import TypeAdapter, ValidationError
 
-    value = env.get(name)
+    # The last one wins where the file spells the name more than one way, as a later line does in dotenv.
+    value = next((env[key] for key in reversed(list(env)) if key.upper() == name.upper()), None)
     if value is None:
         return False
     try:

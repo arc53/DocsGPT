@@ -446,6 +446,14 @@ class TestPostgresCheck:
         assert check.level == "fail"
         assert "no schema yet" in check.detail and "migrates it on start" not in check.detail
 
+    @pytest.mark.parametrize("key", ["auto_migrate", "Auto_Migrate"])
+    def test_the_setting_is_found_whatever_the_case_of_its_name(self, monkeypatch, key):
+        """The backend's settings match names case-insensitively, so ``auto_migrate=false`` turns it off."""
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {key: "false"})
+        assert check.level == "fail"
+        assert "AUTO_MIGRATE is off" in check.detail
+
     @pytest.mark.parametrize("value", ["yes", "on", "TRUE", "1"])
     def test_every_spelling_the_backend_reads_as_on_is_on(self, monkeypatch, value):
         _postgres_answering(monkeypatch, table=None, revision=None)
