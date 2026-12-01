@@ -13,6 +13,13 @@ from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 
 NOW = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
 ANSWERS = [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}]
+# Copies of a settled tool request, each about a pause that no longer waits.
+_SETTLED_ELSEWHERE = """
+    INSERT INTO person_requests (owner_id, kind, status, title, details, asked_user_ids, deadline, closed_at, created_at)
+    SELECT owner_id, kind, status, title, jsonb_build_object('pause_id', gen_random_uuid()::text, 'call_id', 'call-1'),
+           asked_user_ids, deadline, closed_at - make_interval(mins => g), created_at - make_interval(mins => g)
+    FROM person_requests, generate_series(1, :n) g WHERE id = :id
+"""
 
 
 def _run(conn, owner: str = "alice", runner: str = "alice") -> str:
@@ -220,8 +227,11 @@ class TestSettledBehindWaiting:
         assert self._find(repo) == []
 
     def test_it_starts_from_what_waits_and_never_scans_the_settled_requests(self, pg_conn, repo):
-        # Settled requests pile up forever; waiting runs and pauses are few and indexed on their status.
-        self._settled_tool_request(repo, self._pause(pg_conn))
+        # Settled requests pile up forever; waiting runs and pauses are few and indexed on their status. The plan
+        # follows the statistics, so seed that shape and analyze it rather than plan on what earlier tests left.
+        row = self._settled_tool_request(repo, self._pause(pg_conn))
+        pg_conn.execute(text(_SETTLED_ELSEWHERE), {"n": 200, "id": row["id"]})
+        pg_conn.execute(text("ANALYZE person_requests, agent_run_pauses, workflow_runs"))
         pg_conn.execute(text("SET LOCAL enable_seqscan = off"))
         plan = "\n".join(
             r[0]
