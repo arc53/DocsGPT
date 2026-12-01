@@ -632,6 +632,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
         recursive = config.get('recursive', True)
         listing_filter = stats.filter
         seen_folders: Set[str] = set()
+        # Folders a walk left out for their name: one of them picked by itself is still read.
+        pruned_folders: Set[str] = set()
         seen_files: Set[str] = set()
         taken: Set[Tuple[Tuple[str, ...], str]] = set()
 
@@ -649,13 +651,18 @@ class GoogleDriveLoader(BaseConnectorLoader):
             item_id = resolved.get('id')
             mime_type = resolved.get('mimeType')
             if mime_type == _FOLDER_MIME:
-                if item_id in seen_folders or not (top_level or recursive):
+                if not (top_level or recursive):
+                    return
+                if item_id in seen_folders and not (top_level and item_id in pruned_folders):
                     return
                 # Seen once whatever the outcome, so a folder reached twice is counted once.
                 seen_folders.add(item_id)
+                # Read from here on, so a second pick of it (a shortcut) is not read again.
+                pruned_folders.discard(item_id)
                 if not top_level and listing_filter.prunes_dir(resolved.get('name')):
                     logging.info(f"Skipping Google Drive folder {resolved.get('name')!r}: its name is excluded")
                     stats.skipped += 1
+                    pruned_folders.add(item_id)
                     return
                 if top_level:
                     reader = self._top_level_folder_reader(resolved, stats)

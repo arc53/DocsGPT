@@ -1644,6 +1644,15 @@ class TestListingFilter:
         assert listing.skipped == {}
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("picked", [["root", "nm"], ["nm", "root"], ["root", "nm", "nm"]])
+    def test_a_folder_picked_beside_its_parent_is_read_in_either_order(self, drive_loader, picked):
+        """The parent's walk leaves it out for its name; its own pick still reads it, once."""
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection({"folder_ids": picked, "recursive": True})
+        assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "gsheet", "pkg", "readme"]
+        assert sorted(call["parent"] for call in drive.list_calls) == ["deep", "nm", "root"]
+
+    @pytest.mark.unit
     def test_a_picked_file_is_filtered_too(self, drive_loader, tmp_path):
         loader, drive = drive_loader(copy.deepcopy(self.TREE))
         result = loader.download_to_directory(str(tmp_path), {"file_ids": ["huge", "clip", "doc"]})
