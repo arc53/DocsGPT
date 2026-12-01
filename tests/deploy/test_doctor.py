@@ -614,6 +614,25 @@ class TestPostgresCheckBeforeTheDatabaseExists:
         assert check.level == "fail"
         assert f"{setting} is not a boolean: {value!r}" in check.detail
 
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    def test_a_setting_that_is_off_does_not_hide_a_role_that_may_not_create_it(self, monkeypatch, setting):
+        """``docsgpt migrate`` creates the database with the same role, so it is no remedy for that."""
+        _database_missing(monkeypatch, may_create=False)
+
+        check = commands._check_postgres(self.URI, {setting: "false"})
+
+        assert check.level == "fail"
+        assert "may not create" in check.detail and "run `docsgpt migrate`" not in check.detail
+
+    def test_a_setting_that_is_off_does_not_hide_migrations_that_cannot_be_read(self, monkeypatch):
+        _database_missing(monkeypatch)
+        monkeypatch.setattr(commands, "_migration_head", lambda: None)
+
+        check = commands._check_postgres(self.URI, {"AUTO_CREATE_DB": "false"})
+
+        assert check.level == "fail"
+        assert "cannot read its migrations" in check.detail
+
     def test_it_fails_when_this_install_cannot_read_its_migrations(self, monkeypatch):
         """Startup would create the database and then fail to migrate it."""
         _database_missing(monkeypatch)

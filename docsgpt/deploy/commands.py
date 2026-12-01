@@ -1022,15 +1022,16 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
     except (psycopg.Error, OSError, ValueError, TypeError):
         return None
     missing = f'PostgreSQL {version}, database "{name}" does not exist'
-    for setting in _SETUP_SETTINGS:
-        if _setting_off(env, setting):
-            return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
+    # What neither startup nor ``docsgpt migrate`` gets past comes first: both create the database with this
+    # role, then migrate it with the same scripts.
     if not may_create:
         return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
                                          "or grant the role CREATEDB")
     if _migration_head() is None:
-        # Startup would create it, then fail to migrate it with the same scripts.
         return Check("postgres", "fail", f"{missing}, and {_no_single_head()}")
+    for setting in _SETUP_SETTINGS:
+        if _setting_off(env, setting):
+            return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
     return Check("postgres", "warn", f"{missing} yet; DocsGPT creates it on first start, or run "
                                      "`docsgpt migrate` now")
 
