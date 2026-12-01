@@ -5,7 +5,7 @@ export function promptIndexForArtifactVersion(
   artifactId: string,
   version: number,
 ): number | null {
-  for (let index = queries.length - 1; index >= 0; index -= 1) {
+  for (let index = 0; index < queries.length; index += 1) {
     const calls = queries[index].tool_calls ?? [];
     for (let callIndex = calls.length - 1; callIndex >= 0; callIndex -= 1) {
       const call = calls[callIndex];

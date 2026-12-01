@@ -29,6 +29,16 @@ describe('promptIndexForArtifactVersion', () => {
     expect(promptIndexForArtifactVersion(queries, 'artifact-1', 2)).toBe(1);
   });
 
+  it('finds the first turn that produced a version a later run reused', () => {
+    const queries = [
+      { tool_calls: [call('artifact-1', 1)] },
+      { tool_calls: [call('artifact-1', 2)] },
+      { tool_calls: [call('artifact-1', 2)] },
+    ];
+
+    expect(promptIndexForArtifactVersion(queries, 'artifact-1', 2)).toBe(1);
+  });
+
   it('returns null when no call produced that version', () => {
     const queries = [
       { tool_calls: [call('artifact-1', 1)] },
