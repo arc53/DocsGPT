@@ -48,7 +48,18 @@ class TestUpsert:
         assert (replaced["created_by"], replaced["updated_by"]) == ("admin1", "admin2")
 
     @pytest.mark.parametrize(
-        "limit", ["0.00005", "0.00003", "0.00000001", "0.1", "2.5", "1234567.12345678", "99999999"]
+        "limit",
+        [
+            "0.00005",
+            "0.00003",
+            "0.00000001",
+            "0.1",
+            "2.5",
+            "1234567.12345678",
+            # Sixteen digits: sent as a float, Postgres would keep fifteen and store 12345678.12345680.
+            "12345678.12345678",
+            "99999999",
+        ],
     )
     def test_cost_limit_is_stored_to_eight_decimals(self, pg_conn, limit):
         repo = _repo(pg_conn)
