@@ -1,8 +1,8 @@
 """A failed lookup of the secrets an owner chose to show the assistant is never read as "nothing shown".
 
 ``exposed_values`` stays lenient for the callers that only redact what they
-can; the strict lookup raises, so a call's arguments are withheld rather than
-recorded with a raw secret in them.
+can; the strict lookup raises, so a call is refused, its arguments withheld,
+rather than run or recorded with a raw secret in them.
 """
 
 from __future__ import annotations
@@ -57,19 +57,19 @@ class TestTheLookup:
 
 @pytest.mark.unit
 class TestTheExecutor:
-    def test_the_arguments_are_withheld_when_the_lookup_fails(self):
+    def test_the_call_is_refused_when_the_lookup_fails(self):
         executor = ToolExecutor(user="alice")
         with _broken():
-            assert executor._sealed({"token": SECRET}) == {}
-            assert executor._sealed([SECRET]) == []
-            assert executor._sealed(SECRET) == ""
+            for arguments in ({"token": SECRET}, [SECRET], SECRET, {}):
+                with pytest.raises(secret_refs.RedactionUnavailable):
+                    executor._sealed(arguments)
             # What only redacts a result reads the failure as nothing shown, as before.
             assert executor.exposed_secrets() == {}
 
     def test_a_failure_is_not_kept_for_the_rest_of_the_turn(self):
         executor = ToolExecutor(user="alice")
-        with _broken():
-            assert executor._sealed({"token": SECRET}) == {}
+        with _broken(), pytest.raises(secret_refs.RedactionUnavailable):
+            executor._sealed({"token": SECRET})
         with _rows({"ref": "BBBBBB", "secret_encrypted": SECRET}), patch("docsgpt.monitors.links.open_secret", _open):
             assert executor._sealed({"token": SECRET}) == {"token": secret_refs.reference("BBBBBB")}
 
@@ -77,3 +77,4 @@ class TestTheExecutor:
         executor = ToolExecutor(user="alice")
         with _rows():
             assert executor._sealed({"title": "Bug"}) == {"title": "Bug"}
+            assert executor._sealed({}) == {}

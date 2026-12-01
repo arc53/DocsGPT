@@ -20,6 +20,7 @@ TEAM_KEY_REFUSAL = (
     "agent's API key. Ask the team to run it from the team's chat in DocsGPT instead."
 )
 NOT_ALLOWLISTED = "This tool requires approval and is not in the run's tool_allowlist."
+ARGUMENTS_UNCHECKED = "This call's arguments could not be checked for secrets, so nothing ran. Try again."
 DENIED_KEYS = [
     "call_id", "name", "tool_name", "tool_id", "action_name", "llm_name", "arguments",
     "pause_type", "deny_reason", "error_type", "thought_signature",
@@ -194,6 +195,28 @@ class TestEarlyRefusals:
         _assert_denied(ex.check_pause(_tools(require_approval=False), _call(), "MockLLM"), _denied("No secrets here."))
 
 
+class TestUncheckedArguments:
+    """The secrets the user showed the assistant could not be read: the call is refused, never asked about with ``{}``."""
+
+    @pytest.fixture(autouse=True)
+    def _lookup_fails(self, monkeypatch):
+        def _broken(user):
+            raise te.secret_refs.RedactionUnavailable("db down")
+
+        monkeypatch.setattr(te.secret_refs, "exposed_values_strict", _broken)
+
+    @pytest.mark.parametrize("kwargs", [{}, {"headless": True}, {"external_caller": True}])
+    @pytest.mark.parametrize("require_approval", [True, False])
+    def test_the_call_is_refused_with_its_arguments_withheld(self, kwargs, require_approval, full_count):
+        ex = _executor(user="alice", **kwargs)
+        ex.asks_for_approval = True
+        _assert_denied(
+            ex.check_pause(_tools(require_approval=require_approval), _call(), "MockLLM"),
+            {**_denied(ARGUMENTS_UNCHECKED, "arguments_unchecked"), "arguments": {}},
+        )
+        assert full_count["calls"] == 0
+
+
 class TestHeadlessApproval:
     def test_not_allowlisted_and_not_asking(self, full_count):
         ex = _executor(headless=True)
@@ -248,6 +271,15 @@ class TestInteractiveApproval:
         assert result == _approval()
         assert list(result) == APPROVAL_KEYS
         assert full_count["calls"] == 0
+
+    def test_a_call_the_model_sent_empty_keeps_its_empty_arguments(self, full_count):
+        # A lookup that worked and found nothing shown passes the arguments on as they are, ``{}`` included.
+        ex = _executor(user="alice")
+        ex.asks_for_approval = True
+        call = SimpleNamespace(id="c1", name="send", arguments="{}", thought_signature="sig")
+        expected = _approval(arguments={})
+        del expected["sent_arguments"]  # what is sent is what the model sent
+        assert ex.check_pause(_tools(), call, "MockLLM") == expected
 
     def test_a_person_gets_the_card_with_the_secrets_it_fills_in(self, monkeypatch, full_count):
         ex = _executor()

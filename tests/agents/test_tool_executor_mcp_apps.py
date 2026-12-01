@@ -6,6 +6,13 @@ import pytest
 
 from docsgpt.agents.tool_executor import ToolExecutor
 
+
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
+
 TOOL_ROW_ID = "00000000-0000-0000-0000-0000000000aa"
 VIEW = "ui://excalidraw/mcp-app.html"
 

@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from docsgpt.agents.tool_executor import ToolExecutor
+
+
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
 
 
 def _call(name: str, args: dict | None = None, call_id: str = "c1"):

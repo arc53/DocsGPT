@@ -60,6 +60,11 @@ API_TOOL_SECRET_SECTIONS = ("headers", "query_params")
 # connection is paused.
 TEAM_CONNECTION_OUTSIDE = "team_connection_outside"
 CONNECTION_PAUSED = "connection_paused"
+# ``error_type`` of a call refused because the secrets its user showed the
+# assistant could not be read, so a raw one in its arguments can't be told
+# apart; the arguments are withheld and nothing runs.
+ARGUMENTS_UNCHECKED = "arguments_unchecked"
+_ARGUMENTS_UNCHECKED_REASON = "This call's arguments could not be checked for secrets, so nothing ran. Try again."
 
 
 def _connection_backed(tool_data: Dict) -> bool:
@@ -899,7 +904,7 @@ class ToolExecutor:
         """``{secret: reference}`` for the secrets this user chose to show the assistant (cached per turn).
 
         Empty when the lookup failed: for what only redacts what it can (a
-        result). Arguments go through :meth:`_sealed`, which withholds them.
+        result). Arguments go through :meth:`_sealed`, which refuses the call.
         """
         try:
             return self._exposed_secrets_strict()
@@ -920,16 +925,22 @@ class ToolExecutor:
 
         The call then goes through the reference rules: it asks for approval,
         and only an eligible, approved call gets the value filled in again.
-        When the shown secrets could not be read, the arguments are withheld
-        (an empty value of their type), since they may hold one.
+        Arguments with nothing shown in them come back as they are, ``{}``
+        included.
+
+        Raises:
+            RedactionUnavailable: The shown secrets could not be read. The
+                arguments may hold one, so the call is refused with them
+                withheld (``ARGUMENTS_UNCHECKED``): an empty stand-in would run
+                the tool, or ask about it, without what the model sent.
         """
         if not isinstance(arguments, (dict, list, str)):
             return arguments
         try:
             exposed = self._exposed_secrets_strict()
         except secret_refs.RedactionUnavailable:
-            logger.warning("the user's shown secrets could not be read; the call's arguments are withheld")
-            return type(arguments)()
+            logger.warning("the user's shown secrets could not be read; the call is refused, its arguments withheld")
+            raise
         return secret_refs.redact(arguments, exposed) if exposed else arguments
 
     def get_tools(self) -> Dict[str, Dict]:
@@ -1586,7 +1597,10 @@ class ToolExecutor:
         """
         parser = ToolActionParser(llm_class_name, name_mapping=self._name_to_tool)
         tool_id, action_name, call_args = parser.parse_args(call)
-        call_args = self._sealed(call_args)
+        try:
+            call_args, unchecked = self._sealed(call_args), False
+        except secret_refs.RedactionUnavailable:
+            call_args, unchecked = {}, True
         call_id = getattr(call, "id", None) or str(uuid.uuid4())
         llm_name = getattr(call, "name", "")
 
@@ -1611,6 +1625,10 @@ class ToolExecutor:
                 "error_type": error_type,
                 "thought_signature": getattr(call, "thought_signature", None),
             }
+
+        # Refused before anything is asked about or run: the arguments may hold a secret nobody could check.
+        if unchecked:
+            return denied(_ARGUMENTS_UNCHECKED_REASON, ARGUMENTS_UNCHECKED)
 
         if self._is_ask_user(tool_data):
             return self._ask_user_pause(call, call_id, llm_name, tool_id, tool_data, action_name, arguments)
@@ -1978,6 +1996,42 @@ class ToolExecutor:
             return None
         return screened_message, screened
 
+    def _refuse_unchecked(self, tool_id: str, tool_data: Dict, call_id: str, llm_name: str, action_name: str):
+        """Refuse a call whose arguments could not be checked for shown secrets, as ``check_pause`` does.
+
+        Nothing runs; the call is journaled and kept as failed with its
+        arguments withheld.
+
+        Args:
+            tool_id: The call's key in the tools dict.
+            tool_data: The tool.
+            call_id: The call's id.
+            llm_name: The name the model called it by.
+            action_name: The tool's action.
+
+        Yields:
+            The call's ``tool_call`` event.
+
+        Returns:
+            ``(tool result, call id)``.
+        """
+        model_text, journal_error = refusal_texts(self, _ARGUMENTS_UNCHECKED_REASON)
+        refused = {
+            "call_id": call_id,
+            "name": llm_name,
+            "llm_name": llm_name,
+            "tool_name": tool_data.get("name", "unknown"),
+            "tool_id": tool_data.get("id") or tool_id,
+            "action_name": action_name,
+            "arguments": {},
+            "error_type": ARGUMENTS_UNCHECKED,
+        }
+        entry = record_refused_call(
+            self, refused, reason=_ARGUMENTS_UNCHECKED_REASON, model_text=model_text, journal_error=journal_error
+        )
+        yield {"type": "tool_call", "data": dict(entry)}
+        return model_text, call_id
+
     def _ask_user_unavailable(self, call_id: str, llm_name: str):
         """Refuse an ``ask_user`` call that reached execution: questions are only ever asked by pausing.
 
@@ -2229,7 +2283,10 @@ class ToolExecutor:
     def _execute(self, tools_dict: Dict, call, llm_class_name: str):
         parser = ToolActionParser(llm_class_name, name_mapping=self._name_to_tool)
         tool_id, action_name, call_args = parser.parse_args(call)
-        call_args = self._sealed(call_args)
+        try:
+            call_args, unchecked = self._sealed(call_args), False
+        except secret_refs.RedactionUnavailable:
+            call_args, unchecked = {}, True
         llm_name = getattr(call, "name", "unknown")
 
         call_id = getattr(call, "id", None) or str(uuid.uuid4())
@@ -2393,13 +2450,17 @@ class ToolExecutor:
             self.tool_calls.append(tool_call_data)
             return tool_call_data["result"], call_id
 
+        tool_data = tools_dict[tool_id]
+        if unchecked:
+            # ``check_pause`` refuses it the same way; this covers a caller that skipped it (an approved
+            # call's resume, whose lookup failed this time).
+            return (yield from self._refuse_unchecked(tool_id, tool_data, call_id, llm_name, action_name))
         tool_call_data = {
             "tool_name": tools_dict[tool_id]["name"],
             "call_id": call_id,
             "action_name": llm_name,
             "arguments": call_args,
         }
-        tool_data = tools_dict[tool_id]
         if self._is_ask_user(tool_data):
             return (yield from self._ask_user_unavailable(call_id, llm_name))
         if self._app_only(tool_data, action_name):

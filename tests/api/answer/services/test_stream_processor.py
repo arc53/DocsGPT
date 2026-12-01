@@ -221,6 +221,11 @@ class TestBuildContinuationFromMessages:
     directly from the request instead of from server-side ``pending_tool_state``.
     """
 
+    @pytest.fixture(autouse=True)
+    def _no_exposed_secrets(self, monkeypatch):
+        # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+        monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
     @staticmethod
     def _make_processor():
         from unittest.mock import MagicMock

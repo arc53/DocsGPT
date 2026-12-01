@@ -15,6 +15,13 @@ from docsgpt.agents.turn_capabilities import ATTACHMENTS_TOOL_NAME
 from docsgpt.api.v1.translator import StreamTranslationState, translate_stream_event
 from docsgpt.utils import num_tokens_from_string
 
+
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
+
 pytestmark = pytest.mark.unit
 
 WINDOW = 100_000
