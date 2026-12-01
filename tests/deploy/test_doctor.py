@@ -334,7 +334,7 @@ class FakeCursor:
     ``revision`` is one revision, several (a list), or None for an empty table.
     """
 
-    def __init__(self, version, table, revision, schema=("public", True)):
+    def __init__(self, version, table, revision, schema=("public", True, True)):
         revisions = list(revision) if isinstance(revision, list) else [revision] if revision else []
         # With no revision, the last query asks where alembic would create its tables, and whether the role may.
         self.answers = [(version,), (table,)] + ([[(name,) for name in revisions]] if table else [])
@@ -375,7 +375,7 @@ class FakeConnection:
 
 def _postgres_answering(
     monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x", known=("0031_x",),
-    schema=("public", True),
+    schema=("public", True, True),
 ):
     import psycopg
 
@@ -492,7 +492,7 @@ class TestPostgresCheck:
     @pytest.mark.parametrize("auto_migrate", ["true", "false"])
     def test_an_empty_schema_the_role_may_not_create_tables_in_fails(self, monkeypatch, auto_migrate):
         """PostgreSQL 15 and later no longer let every role create tables in ``public``; migrating would fail."""
-        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", False))
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", False, True))
         check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": auto_migrate})
         assert check.level == "fail"
         assert 'may not create tables in schema "public"' in check.detail
@@ -500,13 +500,20 @@ class TestPostgresCheck:
 
     def test_an_empty_alembic_table_the_role_may_not_create_tables_beside_fails(self, monkeypatch):
         """The first migration still creates every other table there."""
-        _postgres_answering(monkeypatch, revision=None, schema=("public", False))
+        _postgres_answering(monkeypatch, revision=None, schema=("public", False, True))
         check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
         assert check.level == "fail"
         assert 'may not create tables in schema "public"' in check.detail
 
+    def test_an_empty_schema_the_role_may_not_create_the_extensions_for_fails(self, monkeypatch):
+        """The first migration creates pgcrypto and citext, which takes CREATE on the database itself."""
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", True, False))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert "pgcrypto" in check.detail and "CREATE on the database" in check.detail
+
     def test_an_empty_schema_with_no_schema_on_the_search_path_fails(self, monkeypatch):
-        _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None))
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None, True))
         check = commands._check_postgres("postgresql://localhost/d", {})
         assert check.level == "fail"
         assert "search_path" in check.detail
@@ -791,6 +798,36 @@ class TestPostgresCheckAgainstAServer:
 
         assert check.level == "fail", check.detail
         assert 'may not create tables in schema "public"' in check.detail
+
+    @pytest.mark.parametrize("extensions_there", [False, True])
+    def test_an_empty_database_the_role_may_not_create_extensions_in(self, postgresql_proc, extensions_there):
+        """CREATE on public is not enough: ``CREATE EXTENSION`` takes CREATE on the database, unless they exist."""
+        import psycopg
+
+        self._database(postgresql_proc, "doctor_no_extensions")
+        admin = self._admin(postgresql_proc)
+        with psycopg.connect(**admin, autocommit=True) as conn:
+            conn.execute("DROP ROLE IF EXISTS doctor_schema_role")
+            conn.execute("CREATE ROLE doctor_schema_role LOGIN")
+        try:
+            with psycopg.connect(**{**admin, "dbname": "doctor_no_extensions"}, autocommit=True) as conn:
+                conn.execute("GRANT CREATE ON SCHEMA public TO doctor_schema_role")
+                conn.execute("REVOKE CREATE ON DATABASE doctor_no_extensions FROM PUBLIC")
+                if extensions_there:
+                    conn.execute('CREATE EXTENSION IF NOT EXISTS "pgcrypto"')
+                    conn.execute('CREATE EXTENSION IF NOT EXISTS "citext"')
+            uri = self._uri(postgresql_proc, "doctor_no_extensions", "doctor_schema_role")
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_no_extensions")
+            with psycopg.connect(**admin, autocommit=True) as conn:
+                conn.execute("DROP ROLE IF EXISTS doctor_schema_role")
+
+        if extensions_there:
+            assert check.level == "warn", check.detail
+        else:
+            assert check.level == "fail", check.detail
+            assert "pgcrypto" in check.detail and "CREATE on the database" in check.detail
 
     @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
     def test_an_empty_database(self, postgresql_proc, auto_migrate, level):
