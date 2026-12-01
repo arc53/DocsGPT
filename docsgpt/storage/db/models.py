@@ -371,7 +371,7 @@ token_usage_table = Table(
     # id) and what kind of run it was part of. NULL on rows written before.
     Column("team_id", UUID(as_uuid=True)),
     Column("run_kind", Text),
-    # Added in ``0069_ocr_usage``. On a ``source = 'ocr'`` row (one request to
+    # Added in ``0070_ocr_usage``. On a ``source = 'ocr'`` row (one request to
     # a remote OCR engine), the pages it was billed for; NULL on model calls.
     Column("billed_pages", Integer),
     CheckConstraint(

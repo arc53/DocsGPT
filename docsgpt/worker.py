@@ -3702,7 +3702,7 @@ def _due_syncs(now: datetime.datetime) -> List[_DueSync]:
     with db_readonly() as conn:
         rows = conn.execute(
             sql_text(
-                # Written as the predicate of ``sources_scheduled_sync_idx`` (migration 0069) is, so
+                # Written as the predicate of ``sources_scheduled_sync_idx`` (migration 0070) is, so
                 # the planner can use it; a frequency this release does not know is passed over below.
                 "SELECT id, sync_frequency, date, metadata->>CAST(:key AS text) AS scheduled FROM sources "
                 "WHERE sync_frequency <> 'never'"

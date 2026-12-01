@@ -1,4 +1,4 @@
-"""0069 OCR usage and source scheduling — the pages a billed OCR request covered, and an index for the sync tick.
+"""0070 OCR usage and source scheduling — the pages a billed OCR request covered, and an index for the sync tick.
 
 * ``token_usage.billed_pages``: how many pages the request a row records was
   billed for. Set on rows of ``source = 'ocr'``, one per request to a remote
@@ -12,14 +12,14 @@
 
 Idempotent both ways; downgrade drops the column and the index.
 
-Revision ID: 0069_ocr_usage
-Revises: 0068_source_remote_files
+Revision ID: 0070_ocr_usage
+Revises: 0069_human_in_the_loop
 """
 
 from alembic import op
 
-revision = "0069_ocr_usage"
-down_revision = "0068_source_remote_files"
+revision = "0070_ocr_usage"
+down_revision = "0069_human_in_the_loop"
 branch_labels = None
 depends_on = None
 

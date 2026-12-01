@@ -1,4 +1,4 @@
-"""Migration 0069 survives an idempotent round trip: ``token_usage.billed_pages`` and the indexes on ``sources``."""
+"""Migration 0070 survives an idempotent round trip: ``token_usage.billed_pages`` and the indexes on ``sources``."""
 
 import importlib
 from unittest.mock import patch
@@ -28,7 +28,7 @@ def _pages(conn) -> list:
 
 
 def test_round_trip_adds_then_drops_the_column(pg_conn):
-    migration = importlib.import_module("docsgpt.alembic.versions.0069_ocr_usage")
+    migration = importlib.import_module("docsgpt.alembic.versions.0070_ocr_usage")
     with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
         migration.upgrade()
         migration.upgrade()
@@ -49,7 +49,7 @@ def test_round_trip_adds_then_drops_the_column(pg_conn):
 
 def test_round_trip_adds_then_drops_the_index_the_sync_scheduler_reads_through(pg_conn):
     """Every five minutes the scheduler reads the sources that have a schedule: most have none."""
-    migration = importlib.import_module("docsgpt.alembic.versions.0069_ocr_usage")
+    migration = importlib.import_module("docsgpt.alembic.versions.0070_ocr_usage")
     with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
         migration.upgrade()
         migration.upgrade()
