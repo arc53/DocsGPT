@@ -29,6 +29,10 @@ UI_PORT = 5173
 STOP_GRACE = 10.0
 #: Signals that end the session the way Ctrl-C does: the terminal closing, and a polite kill.
 STOP_SIGNALS = ("SIGHUP", "SIGTERM")
+#: What ends a child's group for good; Windows has no SIGKILL, and ``_signal`` terminates there whatever it gets.
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+#: Seconds the supervisor waits for the output lock to print a notice of its own before skipping it.
+SAY_TIMEOUT = 1.0
 
 
 class Terminated(KeyboardInterrupt):
@@ -41,6 +45,30 @@ class Terminated(KeyboardInterrupt):
     def __init__(self, number: int) -> None:
         super().__init__(number)
         self.number = number
+
+
+class _StopRequests:
+    """The handler for every stop signal: the first stops the session, later ones only hurry its shutdown.
+
+    The first Ctrl-C, SIGHUP or SIGTERM raises (:class:`KeyboardInterrupt`, or :class:`Terminated`) so the
+    session unwinds. From then on nothing raises: a signal raised into the cleanup would skip it and leave the
+    children running. A later Ctrl-C or SIGTERM sets ``hurry``, which ends the grace period. A later SIGHUP
+    does not: a closing terminal sends it twice, from the shell and from the kernel, and that is still one
+    request to stop politely.
+    """
+
+    def __init__(self) -> None:
+        self.stopping = False
+        self.hurry = threading.Event()
+
+    def __call__(self, number: int, frame: object) -> None:
+        if not self.stopping:
+            self.stopping = True
+            if number == signal.SIGINT:
+                raise KeyboardInterrupt
+            raise Terminated(number)
+        if number != getattr(signal, "SIGHUP", None):
+            self.hurry.set()
 
 
 # One colour per child so a glance at the terminal says who is talking.
@@ -219,6 +247,19 @@ def _write(out: TextIO, text: str) -> bool:
     return True
 
 
+def _say(out: TextIO, lock: threading.Lock, text: str, timeout: float = SAY_TIMEOUT) -> None:
+    """Print a notice of the supervisor's own, unless the output stays busy for ``timeout`` seconds.
+
+    A pump blocked on a paused terminal (Ctrl-S) holds the lock; waiting for it would hold up the shutdown.
+    """
+    if not lock.acquire(timeout=timeout):
+        return
+    try:
+        _write(out, text)
+    finally:
+        lock.release()
+
+
 def _pump(child: Child, process, out: TextIO, lock: threading.Lock, colour: bool) -> None:
     """Copy one child's output to ``out``, a line at a time, prefixed.
 
@@ -236,12 +277,21 @@ def _pump(child: Child, process, out: TextIO, lock: threading.Lock, colour: bool
 
 
 def _signal(process, number: int) -> None:
-    """Signal a child and, on POSIX, everything it started."""
+    """Signal a child and, on POSIX, everything it started, even once the child itself has exited.
+
+    Each child leads its own process group (``start_new_session``), so its pid is the group's id. A reloader
+    that exited can leave its server running in that group, so the group is signalled whether or not the
+    child is alive; its id cannot be reused while any member lives, and a group that is gone answers ESRCH.
+    Windows terminates the child alone.
+    """
     try:
         if os.name == "nt":
-            process.terminate()
+            if process.poll() is None:
+                process.terminate()
             return
-        os.killpg(os.getpgid(process.pid), number)
+        if process.pid <= 1:
+            return  # a group id of 0 or 1 would be this process's own group, or init's
+        os.killpg(process.pid, number)
     except (ProcessLookupError, PermissionError, OSError):
         # The child has already gone, or its group is no longer ours to signal. Either way there is
         # nothing left to stop, and shutdown must not fail on the thing it is trying to clean up.
@@ -279,18 +329,22 @@ def _on_stop_signals(
 
     def restore() -> None:
         for number, old in previous.items():
-            signal.signal(number, old)
+            if old is not None:  # a handler installed outside Python, which signal.signal cannot put back
+                signal.signal(number, old)
 
     return restore
 
 
-def _children_take_interrupts() -> Callable[[], None]:
+def _children_take_interrupts(handler: Callable[[int, object], None]) -> Callable[[], None]:
     """Let the children about to start be interrupted, even if this process was started ignoring SIGINT.
 
     A process put in the background by a script starts with SIGINT ignored, and an ignored signal stays
     ignored across ``exec``. SIGINT is how :func:`_stop` asks the children to finish, so a child that
     inherited the ignore would only go on the kill. A handled signal is reset to its default by ``exec``,
     so SIGINT is handled here while the children start. Nothing changes on Windows or off the main thread.
+
+    Args:
+        handler: What handles SIGINT meanwhile; the session's stop handler.
 
     Returns:
         A function that ignores SIGINT again, as it was; a no-op when nothing changed.
@@ -301,43 +355,40 @@ def _children_take_interrupts() -> Callable[[], None]:
         or signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
     ):
         return lambda: None
-    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGINT, handler)
     return lambda: signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
-def _raise_terminated(number: int, frame: object) -> None:
-    """Turn a stop signal into :class:`Terminated` in the main thread, so the session unwinds as on Ctrl-C."""
-    raise Terminated(number)
+def _stop(
+    running: list[tuple[Child, object]],
+    grace: float,
+    sleep: Callable[[float], None],
+    hurry: Optional[threading.Event] = None,
+) -> None:
+    """Interrupt every child's group, wait up to ``grace`` for the children, then kill what is left.
 
-
-def _stop(running: list[tuple[Child, object]], grace: float, sleep: Callable[[float], None]) -> None:
-    """Interrupt the children, then insist if they are still there.
-
-    Another Ctrl-C, hangup or SIGTERM lands while this runs. It means "stop waiting", not "give up": the wait
-    ends and the children are killed. While this runs those signals only set a flag, so one arriving between
-    two children cannot escape and leave the rest running.
+    Args:
+        running: The children started, with their processes.
+        grace: Seconds the children have to exit after the interrupt.
+        sleep: Waits between checks.
+        hurry: Set by another Ctrl-C or SIGTERM while this runs: the wait ends and the groups are killed.
     """
-    hurry = threading.Event()
-    restore = _on_stop_signals(lambda number, frame: hurry.set(), names=("SIGINT", *STOP_SIGNALS))
-    try:
-        for _, process in running:
-            if process.poll() is None:
-                _signal(process, signal.SIGINT)
-        deadline = time.monotonic() + grace
-        while (
-            not hurry.is_set()
-            and time.monotonic() < deadline
-            and any(process.poll() is None for _, process in running)
-        ):
-            try:
-                sleep(0.1)
-            except KeyboardInterrupt:
-                break
-        for _, process in running:
-            if process.poll() is None:
-                _signal(process, signal.SIGKILL)
-    finally:
-        restore()
+    hurry = hurry if hurry is not None else threading.Event()
+    for _, process in running:
+        _signal(process, signal.SIGINT)
+    deadline = time.monotonic() + grace
+    while (
+        not hurry.is_set()
+        and time.monotonic() < deadline
+        and any(process.poll() is None for _, process in running)
+    ):
+        try:
+            sleep(0.1)
+        except KeyboardInterrupt:
+            break
+    # Every group, not only those whose leader is still there: what a child started can outlive it.
+    for _, process in running:
+        _signal(process, KILL)
 
 
 def run(
@@ -370,8 +421,9 @@ def run(
     lock = threading.Lock()
     running: list[tuple[Child, object]] = []
     pumps: list[threading.Thread] = []
-    restore = _on_stop_signals(_raise_terminated)
-    ignore_interrupts_again = _children_take_interrupts()
+    requests = _StopRequests()
+    restore = _on_stop_signals(requests, names=("SIGINT", *STOP_SIGNALS))
+    ignore_interrupts_again = _children_take_interrupts(requests)
     try:
         for child in children:
             process = spawn(
@@ -395,18 +447,20 @@ def run(
             for child, process in running:
                 code = process.poll()
                 if code is not None:
-                    with lock:
-                        _write(out, _line(child.name, f"exited with {code}", colour) + "\n")
+                    requests.stopping = True
+                    _say(out, lock, _line(child.name, f"exited with {code}", colour) + "\n")
                     return code or 1
             sleep(0.2)
     except KeyboardInterrupt as exc:
+        requests.stopping = True
         reason = f" on {signal.Signals(exc.number).name}" if isinstance(exc, Terminated) else ""
-        with lock:
-            _write(out, f"\nStopping{reason} ...\n")
+        _say(out, lock, f"\nStopping{reason} ...\n")
         return 0
     finally:
+        # From here on a stop signal only hurries the shutdown; one that raised would skip it.
+        requests.stopping = True
         try:
-            _stop(running, grace, sleep)
+            _stop(running, grace, sleep, requests.hurry)
             # Join the readers: a child's last lines are still in flight when it exits, and dropping
             # them loses exactly the output that says why it stopped.
             for pump in pumps:
