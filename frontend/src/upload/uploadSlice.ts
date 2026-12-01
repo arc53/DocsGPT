@@ -432,11 +432,8 @@ export const uploadSlice = createSlice({
     // Opening a chat: its saved draft's files replace the last chat's. Files
     // still uploading stay, since their upload is still running. Running it
     // twice gives the same list, so a remount does not duplicate chips.
-    restoreDraftAttachments: (
-      state,
-      action: PayloadAction<{ key: string; attachments: Attachment[] }>,
-    ) => {
-      const { key, attachments } = action.payload;
+    restoreDraftAttachments: (state, action: PayloadAction<Attachment[]>) => {
+      const attachments = action.payload;
       // Uploads still running stay, and so do finished files of any chat
       // that are not in its saved draft yet (storage refused the write):
       // the composer hands them to their draft, and drops them, once a

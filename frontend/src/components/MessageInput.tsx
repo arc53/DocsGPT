@@ -520,13 +520,9 @@ export default function MessageInput({
     if (!draftKey || draftRestored) return;
     pruneComposerDrafts();
     dispatch(
-      restoreDraftAttachments({
-        key: draftKey,
-        attachments: withDraftKey(
-          loadComposerDraft(draftKey)?.attachments ?? [],
-          draftKey,
-        ),
-      }),
+      restoreDraftAttachments(
+        withDraftKey(loadComposerDraft(draftKey)?.attachments ?? [], draftKey),
+      ),
     );
     setDraftRestored(true);
   }, [draftKey, draftRestored, dispatch]);
@@ -541,10 +537,9 @@ export default function MessageInput({
         const draft = loadComposerDraft(draftKey);
         setValue(draft?.text ?? '');
         dispatch(
-          restoreDraftAttachments({
-            key: draftKey,
-            attachments: withDraftKey(draft?.attachments ?? [], draftKey),
-          }),
+          restoreDraftAttachments(
+            withDraftKey(draft?.attachments ?? [], draftKey),
+          ),
         );
         return;
       }
