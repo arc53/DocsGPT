@@ -974,6 +974,7 @@ class TestSeveralMigrationHeads:
 
         assert check.level == "fail"
         assert "no schema yet" in check.detail and "several migration heads" in check.detail
+        assert ours in check.detail and theirs in check.detail
         assert "reinstall" not in check.detail
 
     def test_a_schema_at_one_of_the_heads_fails_rather_than_counting_as_behind(self, tmp_path, monkeypatch):
