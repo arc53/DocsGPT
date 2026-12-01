@@ -17,6 +17,7 @@ import ConversationMessages from '../conversation/ConversationMessages';
 import { Query } from '../conversation/conversationModels';
 import {
   addQuery,
+  decideToolCall,
   fetchAnswer,
   resendQuery,
   resumeQuestion,
@@ -154,6 +155,14 @@ export default function SharedAgent() {
 
   // The visitor's own token resumes the turn their message paused (a shared
   // agent runs as its caller), as in the chat.
+  const handleToolAction = useCallback(
+    (callId: string, decision: 'approved' | 'denied', comment?: string) => {
+      // Held until the turn's other approvals are decided, then sent together.
+      void dispatch(decideToolCall({ callId, decision, comment }));
+    },
+    [dispatch],
+  );
+
   const handleQuestionAction = useCallback(
     (callId: string, action: QuestionAction) => {
       dispatch(resumeQuestion({ callId, action }));
@@ -280,6 +289,7 @@ export default function SharedAgent() {
               status={status}
               showHeroOnEmpty={false}
               starters={sharedAgent.starters}
+              onToolAction={handleToolAction}
               onQuestionAction={handleQuestionAction}
               onOpenArtifact={openArtifact}
               headerContent={

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppDispatch } from '../store';
 import {
-  resolveToolApproval,
   sseEventReceived,
   sseLastEventIdReset,
 } from '../notifications/notificationsSlice';
@@ -67,7 +66,7 @@ describe('dispatchSSEEvent', () => {
     expect(debugSpy).not.toHaveBeenCalled();
   });
 
-  it('dispatches resolveToolApproval AND sseEventReceived for tool.approval.cleared', () => {
+  it('only records tool.approval.cleared (the waiting slice and the chat follow it)', () => {
     const dispatch = vi.fn() as unknown as AppDispatch;
     const envelope = {
       id: 'clr-1',
@@ -80,8 +79,7 @@ describe('dispatchSSEEvent', () => {
 
     const calls = (dispatch as unknown as { mock: { calls: unknown[][] } }).mock
       .calls;
-    expect(calls).toHaveLength(2);
-    expect(calls[0][0]).toEqual(resolveToolApproval(envelope));
-    expect(calls[1][0]).toEqual(sseEventReceived(envelope));
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toEqual(sseEventReceived(envelope));
   });
 });

@@ -7,7 +7,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import PromptTextArea from './PromptTextArea';
+import PromptTextArea, { extractUpstreamVariables } from './PromptTextArea';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -133,6 +133,50 @@ describe('PromptTextArea mention menu', () => {
     expect(onChange).toHaveBeenCalledWith(`{{ ${options[1]} }}`);
   });
 
+  it('puts Add context under the field as a standalone link that inserts at the caret', () => {
+    const onChange = vi.fn();
+    act(() => {
+      root.render(
+        <PromptTextArea
+          label="Message"
+          value="Refund for "
+          onChange={onChange}
+          nodes={[]}
+          edges={[]}
+          selectedNodeId="n1"
+        />,
+      );
+    });
+    const textarea = container.querySelector('textarea')!;
+    const add = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'agents.workflow.variables.addContext',
+    )!;
+    // Nothing sits inside the field: the link is outside its frame.
+    expect(textarea.parentElement!.contains(add)).toBe(false);
+    expect(add.dataset.variant).toBe('link');
+    expect(add.dataset.size).toBe('inline');
+    expect(add.querySelector('svg')!.getAttribute('class')).toContain('size-4');
+
+    act(() => textarea.setSelectionRange(11, 11));
+    act(() => add.click());
+    const option = Array.from(
+      menu().querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((o) => o.textContent === 'source.content')!;
+    act(() => option.click());
+    expect(onChange).toHaveBeenCalledWith('Refund for {{ source.content }}');
+  });
+
+  it('pads the text layer like the textarea, so the text keeps up with the caret', () => {
+    render('hello');
+    const textarea = container.querySelector('textarea')!;
+    const overlay = textarea.parentElement!.querySelector('[aria-hidden]')!;
+    for (const el of [textarea, overlay]) {
+      expect(el.className).toMatch(/(^| )px-3( |$)/);
+      expect(el.className).toMatch(/(^| )py-2( |$)/);
+    }
+    expect(textarea.className).not.toMatch(/\bp[tb]-/);
+  });
+
   it('filters by the text typed after "{{"', () => {
     openMenu('{{ system');
     const options = Array.from(
@@ -140,5 +184,42 @@ describe('PromptTextArea mention menu', () => {
     ).map((o) => o.textContent);
     expect(options.length).toBeGreaterThan(0);
     expect(options.every((o) => o?.startsWith('system.'))).toBe(true);
+  });
+});
+
+describe('extractUpstreamVariables', () => {
+  it('offers an Ask a Person answer, whole and each part', () => {
+    const nodes = [
+      {
+        id: 'ask_1',
+        type: 'ask_person',
+        position: { x: 0, y: 0 },
+        data: {
+          title: 'Approve refund',
+          config: {
+            output_variable: 'review',
+            fields: [
+              { key: 'amount', label: 'Amount', type: 'number' },
+              { key: '', label: '', type: 'text' },
+            ],
+          },
+        },
+      },
+      { id: 'n1', type: 'agent', position: { x: 0, y: 0 }, data: {} },
+    ];
+    const edges = [
+      { id: 'e1', source: 'ask_1', target: 'n1', sourceHandle: 'approve' },
+    ];
+    const paths = extractUpstreamVariables(nodes, edges, 'n1')
+      .filter((v) => v.section === 'Approve refund')
+      .map((v) => v.templatePath);
+    expect(paths).toEqual([
+      'agent.node_ask_1_output',
+      'agent.review',
+      'agent.review.answer',
+      'agent.review.comment',
+      'agent.review.by',
+      'agent.review.amount',
+    ]);
   });
 });

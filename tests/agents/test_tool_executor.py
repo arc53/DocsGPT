@@ -6,6 +6,12 @@ import pytest
 from docsgpt.agents.tool_executor import ToolExecutor
 
 
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would withhold the arguments).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
+
 @pytest.mark.unit
 class TestToolExecutorInit:
 

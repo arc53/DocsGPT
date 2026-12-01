@@ -80,7 +80,17 @@
       "watching": "监控中",
       "when": "时间"
     },
+    "duration": {
+      "days_one": "{{count}} 天",
+      "days_other": "{{count}} 天",
+      "hours_one": "{{count}} 小时",
+      "hours_other": "{{count}} 小时",
+      "minutes_one": "{{count}} 分钟",
+      "minutes_other": "{{count}} 分钟",
+      "underMinute": "不到 1 分钟"
+    },
     "history": {
+      "answeredBy": "{{name}}：{{answer}}",
       "columns": {
         "duration": "时长",
         "kind": "类型",
@@ -96,6 +106,7 @@
       "kind": {
         "job": "后台",
         "monitor": "监控",
+        "request": "请求",
         "schedule": "计划",
         "webhook": "Webhook",
         "workflow": "工作流"
@@ -105,6 +116,7 @@
         "all": "全部",
         "job": "后台",
         "monitor": "监控唤醒",
+        "request": "请求",
         "schedule": "计划",
         "webhook": "Webhook",
         "workflow": "工作流"
@@ -112,6 +124,7 @@
       "label": "历史",
       "loadError": "无法加载历史",
       "loadMore": "加载更多",
+      "noAnswerIn": "{{time}}内无人回答",
       "noMatches": "没有符合这些筛选条件的运行",
       "periodFilter": "时间段",
       "period_one": "最近 {{formatted}} 天",
@@ -120,16 +133,23 @@
       "runLoadError": "无法打开此次运行。请重试。",
       "search": "搜索运行",
       "status": {
+        "answered": "已回答",
         "cancelled": "已取消",
+        "denied": "已拒绝",
+        "expired": "已过期",
         "failed": "失败",
         "skipped": "已跳过",
         "success": "成功",
-        "timeout": "超时"
+        "timeout": "超时",
+        "waiting": "等待中"
       },
       "statusFilter": "状态",
       "statusFilters": {
         "all": "所有状态",
+        "answered": "已回答",
         "cancelled": "已取消",
+        "denied": "已拒绝",
+        "expired": "已过期",
         "failed": "失败",
         "skipped": "已跳过",
         "success": "成功"
@@ -143,9 +163,12 @@
         "monitor": "发现变化",
         "monitor_expired": "监控已过期",
         "monitor_paused": "监控已暂停",
+        "step": "工作流步骤",
+        "tool": "工具批准",
         "trigger": "Webhook 链接",
         "webhook": "Webhook"
       },
+      "waited": "等待回答 {{time}}",
       "yesterday": "昨天"
     },
     "kind": {
@@ -198,11 +221,16 @@
         "owner_inactive": "已暂停：所有者的账户已被禁用",
         "payer_left": "已暂停：付费人已离开团队或失去了角色",
         "payer_out_of_allowance": "付费人的额度已用完",
+        "request_cancelled": "请求已取消",
+        "request_denied": "工具调用被拒绝",
+        "request_expired": "无人按时回答请求",
         "stream_error": "回答流中断",
         "timeout": "超时",
         "tool_not_allowed": "工具未被允许"
       },
       "expires": "{{time}}过期",
+      "feedsSources_one": "供 {{formatted}} 个来源使用",
+      "feedsSources_other": "供 {{formatted}} 个来源使用",
       "filter": "显示",
       "filters": {
         "all": "全部",
@@ -235,6 +263,7 @@
       "review": "查看",
       "running": "运行中",
       "runningTitle": "运行中",
+      "since": "自 {{time}} 起",
       "stats": {
         "approvalExpires": "有一个批准将于{{time}}过期",
         "background_one": "后台 {{formatted}} 个",
@@ -243,8 +272,11 @@
         "needsYou": "需要你处理",
         "next24h": "未来 24 小时",
         "nextAt": "下一个：{{time}}，{{name}}",
+        "questionExpires": "有一个问题将于{{time}}过期",
+        "requestExpires": "有一个请求将于{{time}}过期",
         "running": "运行中",
-        "viewInHistory": "在历史中查看"
+        "viewInHistory": "在历史中查看",
+        "waiting_other": "{{formatted}} 个等待回答"
       },
       "step": "第 {{step}} 步",
       "stepOf": "第 {{step}} 步，共 {{total}} 步",
@@ -260,10 +292,12 @@
       "syncBlocked_other": "{{formatted}} 个需要重新连接",
       "syncSources_one": "{{formatted}} 个来源",
       "syncSources_other": "{{formatted}} 个来源",
+      "teamConnection": "团队连接",
       "thinking": "思考中",
       "timesToday_one": "未来 24 小时运行 {{formatted}} 次",
       "timesToday_other": "未来 24 小时运行 {{formatted}} 次",
       "upNext": "接下来",
+      "viewRequest": "查看请求",
       "viewRuns": "查看运行",
       "waitingForAnswer": "等待你的回答",
       "watching": "监控中",
@@ -357,6 +391,28 @@
         "tokenLimit": "令牌上限",
         "tokenLimiting": "令牌限制",
         "tokenLimitingDescription": "限制此智能体每天可使用的总令牌数",
+        "unattended": {
+          "ask": "在活动中询问并等待",
+          "askHint": "运行会暂停，直到有人批准或拒绝。",
+          "deny": "拒绝该操作",
+          "denyHint": "告知智能体无法执行，它会在没有该操作的情况下继续。",
+          "errors": {
+            "noPeople": "请至少选择一个人",
+            "tooManyPeople": "最多可选择 {{max}} 个人"
+          },
+          "hint": "适用于计划、Webhook 和 API 运行。",
+          "title": "当工具需要批准而聊天中无人时",
+          "wait": "最长等待",
+          "waitHint": "到时仍无回答，该操作会被拒绝，运行继续。",
+          "who": {
+            "admins": "管理员",
+            "label": "询问谁",
+            "people": "指定人员",
+            "peopleLabel": "询问的人员",
+            "personal": "会询问你（智能体的所有者）。",
+            "starter": "设置计划的人，否则为管理员"
+          }
+        },
         "validJson": "有效的JSON"
       },
       "agentTypes": {
@@ -994,6 +1050,71 @@
         "loadListFailed": "无法加载产物",
         "untitled": "产物 {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "添加回答",
+        "addField": "添加字段",
+        "answerRow": "回答 {{index}}",
+        "answers": "回答",
+        "answersDescription": "每个回答都是一个按钮，也是此步骤的一个独立出口。",
+        "answersHint": "最多 {{max}} 个回答。“无回答”始终存在。",
+        "approve": "批准",
+        "details": "需要填写的信息",
+        "detailsDescription": "可选。对方在回答前填写的字段。",
+        "fieldDefault": "初始值",
+        "fieldName": "名称",
+        "fieldOptions": "可选项",
+        "fieldOptionsHint": "用逗号分隔。",
+        "fieldRow": "字段 {{index}}",
+        "fieldType": "类型",
+        "fieldTypes": {
+          "choice": "选项",
+          "long_text": "长文本",
+          "number": "数字",
+          "text": "文本"
+        },
+        "fieldVariableHint": "用 <code>{{example}}</code> 读取。",
+        "ifNobody": "如果无人回答",
+        "intro": "运行会在此暂停，直到有人回答或等待时间结束。",
+        "message": "消息",
+        "meta": "{{who}} · 最长 {{wait}}",
+        "noAnswer": "无回答",
+        "noAnswerWhen": "· 等待时间结束时",
+        "reject": "拒绝",
+        "removeAnswer": "移除回答 {{index}}",
+        "removeField": "移除字段 {{index}}",
+        "savedAs": "保存为",
+        "savedAsHint": "用 <code>{{example}}</code> 读取回答，另有 <code>.comment</code>、<code>.by</code> 和每个字段。",
+        "wait": {
+          "1d": "1 天",
+          "1h": "1 小时",
+          "30d": "30 天",
+          "3d": "3 天",
+          "7d": "7 天"
+        },
+        "waitHint": "之后运行会走“无回答”。如果“无回答”没有连接任何步骤，运行将以已过期结束。",
+        "waitLabel": "最长等待",
+        "who": {
+          "admins": "管理员",
+          "editors": "编辑者和管理员",
+          "hint": "发起运行的人如果拥有所询问的角色，也可以回答。不是在应用中发起的运行（定时任务、Webhook 或 API 密钥）会询问设置定时任务的人，否则询问团队管理员。",
+          "people": "指定人员",
+          "peopleCount_other": "{{count}} 人",
+          "peopleEmpty": "未找到成员",
+          "peopleHint": "选择 {{team}} 的成员。",
+          "peopleHintTeam": "选择团队成员。",
+          "peoplePlaceholder": "选择人员",
+          "peopleSearch": "搜索成员",
+          "personLeft": "{{id}}（已不在团队中）",
+          "personal": "会询问你。将工作流移到团队中即可询问其他人。",
+          "roleLabel": "询问的角色",
+          "roles": "团队角色",
+          "rolesHint": "{{team}} 中拥有该角色的任何人。以第一个回答为准。",
+          "rolesHintTeam": "团队中拥有该角色的任何人。以第一个回答为准。",
+          "starter": "发起运行的人",
+          "starterHint": "在聊天中，就是正在聊天的人。请求会显示在聊天中。"
+        },
+        "whoTitle": "询问谁"
+      },
       "builder": {
         "addAssignment": "添加赋值",
         "addCondition": "添加条件",
@@ -1001,6 +1122,8 @@
         "agentType": "智能体类型",
         "agentTypePlaceholder": "选择智能体类型",
         "aiAgent": "AI 智能体",
+        "approvalToolWarning": "{{tools}} 的部分操作设为“先询问”，而工作流步骤目前还无法等待审批：如果此步骤用到这些操作，运行会停止。请在工具设置中将这些操作改为“允许”。",
+        "askPersonHint": "暂停以等待审批或回答",
         "assignValue": "赋值",
         "assignment": "赋值 {{index}}",
         "branchName": "分支名称",
@@ -1133,6 +1256,7 @@
       },
       "nodes": {
         "agent": "智能体",
+        "askPerson": "询问他人",
         "code": "代码",
         "condition": "If / Else",
         "else": "Else",
@@ -1221,6 +1345,24 @@
         "agentModel": "智能体“{{name}}”必须选择模型",
         "agentSchema": "智能体“{{name}}”的 JSON Schema：{{error}}",
         "agentStructuredOutput": "智能体“{{name}}”所选模型不支持结构化输出",
+        "askPerson": {
+          "answerConnections": "“{{name}}”的回答“{{answer}}”有多个连接：只保留一个",
+          "answerHandle": "“{{name}}”有一个无法连接的回答：请删除后重新添加",
+          "answerLabel": "“{{name}}”的回答 {{index}} 需要标签",
+          "answerNoConnection": "“{{name}}”的回答“{{answer}}”没有连接到下一步",
+          "choiceOptions": "“{{name}}”的字段“{{field}}”至少需要一个可选项",
+          "fieldKey": "“{{name}}”有两个字段都保存为“{{key}}”",
+          "fieldLabel": "“{{name}}”的字段 {{index}} 需要名称",
+          "fieldVariable": "“{{name}}”的字段“{{field}}”不能保存为“{{key}}”：回答本身使用了这个名称，或者它不是有效的变量名。请重命名该字段",
+          "inLoop": "“{{name}}”（询问他人）不能放在循环内",
+          "message": "“{{name}}”（询问他人）需要一条消息",
+          "noAnswerConnections": "“{{name}}”的“无回答”有多个连接：只保留一个",
+          "noAnswers": "“{{name}}”至少需要一个回答",
+          "noPeople": "“{{name}}”设为询问指定人员，但没有选择任何人",
+          "reachEnd": "“{{name}}”的回答“{{answer}}”最终必须到达结束节点",
+          "tooManyAnswers": "“{{name}}”最多只能有 {{max}} 个回答",
+          "unknownBranch": "“{{name}}”有一条来自“{{handle}}”的连接，但它不是此步骤的回答"
+        },
         "branchReachEnd": "条件“{{name}}”的分支“{{handle}}”最终必须到达结束节点",
         "caseNoConnection": "条件“{{name}}”的分支“{{handle}}”有表达式但没有分支连接",
         "caseNoExpression": "条件“{{name}}”的分支“{{handle}}”有分支连接但没有表达式",
@@ -1333,10 +1475,16 @@
         "monitor_expired": "监控已过期",
         "monitor_paused": "监控已暂停",
         "payer_left": "已暂停，等待有人接管",
+        "question": "有一个问题需要你回答",
+        "request": "等待你处理",
+        "request_answered": "请求已回答",
+        "request_expired": "请求已过期",
         "schedule": "计划任务已完成",
         "schedule_failed": "计划任务失败",
         "schedule_paused": "计划任务已暂停",
-        "trigger": "收到 Webhook"
+        "tool_approval": "需要批准工具",
+        "trigger": "收到 Webhook",
+        "workflow_stopped": "工作流已停止"
       }
     },
     "push": {
@@ -1358,6 +1506,8 @@
       "monitor_expired": "监控已过期",
       "monitor_paused": "监控已暂停",
       "more": "另有 {{count}} 条",
+      "person_request": "请求已回答",
+      "person_request_expired": "请求已过期",
       "trigger": "收到 Webhook"
     }
   },
@@ -1500,6 +1650,8 @@
       "contextLengthSized": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件。",
       "contextLengthSizedKnowledge": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
       "noAnswer": "模型一直在推理却没有开始回答，因此已停止。请重试，或选择其他模型。",
+      "requestCheckFailed": "无法检查此聊天是否在等待某人的回答，因此未做任何更改。请重试。",
+      "requestOpen": "此聊天正在等待某人的回答。请求被回答或取消后，才能编辑之前的消息。",
       "serverError": "请稍后再试。给您带来不便，敬请谅解。",
       "stopped": "你在回复写出任何内容之前停止了它。请重试以获取回复。",
       "timeLimit": "已停止：达到时间限制。当前进度已保存。"
@@ -1543,6 +1695,24 @@
     },
     "openFile": "打开文件",
     "opensInNewTab": "在新标签页中打开",
+    "personRequest": {
+      "alsoAsked": "也询问了：{{names}}",
+      "askedAt": "询问于 {{time}}",
+      "cancelConfirm": "取消“{{title}}”？",
+      "cancelConsequence": "运行将在此步骤停止，被询问的人将无法再回答。",
+      "cancelledAt": "已于 {{time}} 取消",
+      "keepWaiting": "继续等待",
+      "needsYourAnswer": "需要你的回答",
+      "noAnswer": "无人及时回答",
+      "outside": "此运行正在等待某人的回答。",
+      "runEnded": {
+        "payer_left": "为此运行付费的人已无法继续付费，因此运行在回答后停止。",
+        "payer_out_of_allowance": "为此运行付费的人额度已用完，因此运行在回答后停止。",
+        "resume_failed": "回答后运行无法继续。",
+        "stopped": "运行在此步骤停止。"
+      },
+      "waitingForTeam": "等待 {{team}} 的{{who}}"
+    },
     "question": {
       "collapse": "收起",
       "expand": "显示完整消息"
@@ -1659,6 +1829,7 @@
       "wikiRead": "正在阅读 Wiki 页面 {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "已于 {{time}} 通知管理员",
       "approve": "批准",
       "approveAll": "全部批准 ({{formatted}})",
       "approveAlways": "批准，不再询问",
@@ -1683,6 +1854,8 @@
         "denied": "已拒绝",
         "notConnected": "未连接"
       },
+      "tellAdmins": "通知管理员",
+      "tellAdminsFailed": "无法通知管理员，请重试。",
       "title": "{{name}} · {{action}}",
       "undo": "撤销",
       "waitingForOthers": "此回答中的其他请求都决定后才会发送。"
@@ -1809,7 +1982,8 @@
           "jsonSchema": "有效的JSON响应架构",
           "name": "名称",
           "origins": "允许的来源",
-          "prompt": "提示词"
+          "prompt": "提示词",
+          "unattendedApprovals": "指定的工具批准人"
         },
         "next": "下一步：{{step}}",
         "nextShort": "下一步",
@@ -2766,9 +2940,8 @@
     "sharedBody": "{{type}}已共享给您的团队：{{name}}（{{access}}）",
     "sharedBodyNoName": "已与您的团队共享一个{{type}}（{{access}}）",
     "sharedTitle": "与您共享",
-    "toolApprovalFallbackName": "对话",
-    "toolApprovalReview": "查看",
-    "toolApprovalTitle": "需要批准工具"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_other": "活动中还有 {{formatted}} 条"
   },
   "pageNotFound": {
     "goHome": "返回首页",
@@ -2979,6 +3152,62 @@
       "tokens_one": "{{formatted}} 个 token",
       "tokens_other": "{{formatted}} 个 token"
     }
+  },
+  "personRequests": {
+    "alsoAsked": "也询问了：{{names}}。以第一个回答为准。",
+    "alsoAskedRole": "也询问了：{{team}} 的其他{{who}}（{{names}}）。以第一个回答为准。",
+    "andMore_other": "{{name}} 和另外 {{formatted}} 人",
+    "answerBy": "请在{{time}}前回答",
+    "answerByLong": "请在 {{time}} 前回答",
+    "answeredBy": "{{name}} 于 {{time}} 回答了“{{answer}}”",
+    "answeredByYou": "你于 {{time}} 回答了“{{answer}}”",
+    "asked": "已询问：{{names}}",
+    "askedRole": "已询问：{{team}} 的{{who}}（{{names}}）。以第一个回答为准。",
+    "askedSeveral": "已询问：{{names}}。以第一个回答为准。",
+    "cancel": "取消请求",
+    "cancelled": "此请求已于 {{time}} 取消。",
+    "cancelledNoTime": "此请求已取消。",
+    "cannotAnswer": "你已无法回答此请求。",
+    "choose": "请选择",
+    "comment": "备注（可选）",
+    "commentHint": "{{name}} 会和你的回答一起看到它。",
+    "details": {
+      "action": "操作",
+      "arguments": "参数",
+      "argumentsWithheld": "未显示：无法检查其中是否包含密钥。",
+      "tool": "工具"
+    },
+    "errors": {
+      "already_answered": "有人先回答了此请求。",
+      "bad_answer": "此请求没有这个回答。请重新加载后再试。",
+      "bad_field_values": "部分信息无效。请检查标出的字段。",
+      "bad_request": "无法读取回答。请重试。",
+      "cancelled": "此请求已取消。",
+      "comment_too_long": "备注太长。",
+      "expired": "此请求在得到回答前已过期。",
+      "internal_error": "出了点问题。请重试。",
+      "network": "无法连接服务器。请重试。",
+      "not_allowed": "你不在可以回答此请求的人员之列。",
+      "not_found": "此请求不存在，或你无权查看。",
+      "not_starter": "只有启动此运行的人才能取消此请求。",
+      "unauthorized": "请登录后回答请求。"
+    },
+    "expired": "无人及时回答，请求已于 {{time}} 过期。",
+    "fieldInvalid": "请检查此值。",
+    "loadError": "无法加载请求",
+    "morePeople_other": "另外 {{formatted}} 人",
+    "notFound": "此请求不存在，或你无权查看。",
+    "nothingLeft": "你无需再做任何操作。",
+    "numberInvalid": "请输入数字。",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "请输入不带千位分隔符的数字，例如 1000。小数点后有三位时，请在末尾加一个 0，例如 2.3750。",
+    "quoted": "“{{text}}”",
+    "refreshFailed": "无法刷新请求，显示的内容可能已过时。",
+    "request": "请求",
+    "setBy": "由 {{name}} 设置",
+    "startedBy": "由 {{name}} 启动",
+    "waitingFor": "等待 {{name}}",
+    "waitingUntil": "等待回答至 {{time}}"
   },
   "prompts": {
     "checks": {
@@ -4173,7 +4402,8 @@
         "system": "系统",
         "webhook": "Webhook",
         "workflow": "工作流"
-      }
+      },
+      "waiting": "等待回答"
     },
     "prompts": {
       "actions": "{{name}} 的操作",
@@ -5800,7 +6030,8 @@
       "teamMeta_one": "{{count}} 人 · {{role}}",
       "teamMeta_other": "{{count}} 人 · {{role}}",
       "teamRole": "团队 · {{role}}",
-      "teams": "团队"
+      "teams": "团队",
+      "waitingElsewhere": "其他工作区中有事项等待你处理"
     },
     "team": {
       "navEntry": "团队"

@@ -90,6 +90,12 @@ type ConversationMessagesProps = {
    * it unmounts. The jump must run in the scroller to end its pin.
    */
   registerPromptJump?: (jump: PromptJump | null) => void;
+  /**
+   * How a request a workflow run stopped at shows: `chat` (the default), its
+   * card, answered here; `outside`, only that the run waits (a shared chat,
+   * the agent preview), where nothing would pick the rest up.
+   */
+  personRequestMode?: 'chat' | 'outside';
 };
 
 export type PromptJump = (index: number) => void;
@@ -173,6 +179,7 @@ export default function ConversationMessages({
   canAddToKnowledge = false,
   onKnowledgeAdded,
   registerPromptJump,
+  personRequestMode = 'chat',
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -192,6 +199,12 @@ export default function ConversationMessages({
   // last one that is.
   const lastIndex = lastShownIndex(queries);
   const lastQuery = queries[lastIndex];
+  // The last turn whose run waits for a person. Editing it, or any question
+  // before it, would cut the chat there and delete that turn while its request
+  // stays open in Activity.
+  const lastWaitingIndex = queries.findLastIndex(
+    (query) => query.personRequest?.status === 'open',
+  );
   const lastTurnContentLength =
     (lastQuery?.thought?.length ?? 0) + (lastQuery?.response?.length ?? 0);
   const stickToBottomRef = useRef(true);
@@ -422,9 +435,13 @@ export default function ConversationMessages({
         query.tool_calls?.some((call) => call.status === 'awaiting_approval'),
       );
       // A woken turn's prompt is the background event: retrying would send
-      // it as the user's own message.
+      // it as the user's own message. A retry before a turn that waits for a
+      // person would delete that turn, as an edit would.
       const retryButton =
-        query.wake || waitingQuestions || waitingApprovals ? undefined : (
+        query.wake ||
+        waitingQuestions ||
+        waitingApprovals ||
+        index <= lastWaitingIndex ? undefined : (
           <IconButton
             label={t('conversation.retry')}
             variant="ghost-muted"
@@ -530,7 +547,9 @@ export default function ConversationMessages({
       query.notice ||
       // An artifact-only workflow run may produce no textual answer / tool_calls;
       // the run id alone is enough to render its produced artifacts.
-      query.workflow_run_id;
+      query.workflow_run_id ||
+      // A run that stopped to ask a person may have said nothing yet.
+      query.personRequest;
     if (hasContent) {
       const isCurrentlyStreaming = status === 'loading' && index === lastIndex;
       return (
@@ -555,6 +574,8 @@ export default function ConversationMessages({
             segments={query.segments}
             workflowRunId={query.workflow_run_id}
             workflow={query.workflow}
+            personRequest={query.personRequest}
+            personRequestMode={personRequestMode}
             research={query.research}
             conversationArtifacts={conversationArtifacts}
             onOpenArtifact={onOpenArtifact}
@@ -666,6 +687,11 @@ export default function ConversationMessages({
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        // A turn whose run waits for a person is not edited,
+                        // nor any question before it: a new run would start
+                        // while the request stays open in Activity, and its
+                        // card would go.
+                        canEdit={index > lastWaitingIndex}
                         questionNumber={index}
                         sources={query.sources}
                         filesAttached={query.attachments}

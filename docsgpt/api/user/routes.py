@@ -26,6 +26,7 @@ from .me import me_ns
 from .models import models_ns
 from .monitors import approvals_ns, monitors_ns, triggers_ns
 from .notifications import notifications_ns
+from .person_requests import person_requests_ns
 from .prompts import prompts_ns
 from .schedules import schedules_ns
 from .sharing import sharing_ns
@@ -91,6 +92,9 @@ api.add_namespace(agents_guardrails_ns)
 api.add_namespace(triggers_ns)
 api.add_namespace(approvals_ns)
 api.add_namespace(monitors_ns)
+
+# Person requests (Ask a Person: read, answer, cancel)
+api.add_namespace(person_requests_ns)
 
 # Prompts
 api.add_namespace(prompts_ns)

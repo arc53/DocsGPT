@@ -225,6 +225,41 @@ class TestExecuteJournaling:
         assert row["status"] == "failed"
         assert row["error"] == "boom"
 
+    def test_unchecked_arguments_refuse_the_call_and_run_nothing(
+        self, pg_conn, mock_tool_manager, monkeypatch
+    ):
+        """A failed shown-secrets lookup refuses the call: it never runs with ``{}`` in place of its arguments."""
+        from docsgpt.monitors import secret_refs
+
+        def _broken(user):
+            raise secret_refs.RedactionUnavailable("db down")
+
+        executor = ToolExecutor(user="u")
+        monkeypatch.setattr(
+            "docsgpt.agents.tool_executor.ToolActionParser",
+            lambda _cls, **kw: Mock(
+                parse_args=Mock(return_value=("t1", "test_action", {"note": "keep"}))
+            ),
+        )
+        monkeypatch.setattr(secret_refs, "exposed_values_strict", _broken)
+        _patch_db(monkeypatch, pg_conn)
+        reason = "This call's arguments could not be checked for secrets, so nothing ran. Try again."
+
+        events, result = _drain(executor.execute(_TOOLS_DICT, _make_call(call_id="c-unchecked"), "MockLLM"))
+
+        assert result == (f"Tool denied: {reason}", "c-unchecked")
+        [event] = events
+        assert event["data"]["status"] == "error"
+        assert event["data"]["error"] == reason
+        assert event["data"]["error_type"] == "arguments_unchecked"
+        assert event["data"]["arguments"] == {}
+        assert executor.tool_calls == [event["data"]]
+        mock_tool_manager.load_tool.assert_not_called()
+        row = _select_attempt(pg_conn, "c-unchecked")
+        assert row["status"] == "failed"
+        assert row["arguments"] == {}
+        assert row["error"] == f"denied: {reason}"
+
     def test_time_limit_mid_tool_marks_failed_and_reraises(
         self, pg_conn, mock_tool_manager, monkeypatch
     ):

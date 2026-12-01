@@ -645,3 +645,100 @@ def test_import_rejects_invalid_retry_defaults(pg_conn):
 
     with pytest.raises(AgentImportError, match="retry defaults"):
         apply_import(pg_conn, "u_wf_retry_bad_importer", doc, {})
+
+
+def test_export_leaves_out_the_people_an_ask_person_step_names(pg_conn):
+    user = "u_ask_export"
+    wf = WorkflowsRepository(pg_conn).create(user, "Refunds")
+    ask = {"message": "Refund?", "ask": {"mode": "people", "role": "admin", "people": ["lena-sub"]}, "wait": "1d"}
+    WorkflowNodesRepository(pg_conn).bulk_create(
+        str(wf["id"]), 1, [{"node_id": "ask", "node_type": "ask_person", "title": "Ask", "config": {"config": ask}}],
+    )
+    agent = AgentsRepository(pg_conn).create(
+        user, "Refund Desk", "draft", description="d", agent_type="workflow", workflow_id=str(wf["id"]),
+    )
+
+    export = serialize_agent(pg_conn, agent, user)
+    node = export["spec"]["workflow"]["nodes"][0]
+    assert node["config"]["config"]["ask"] == {"mode": "roles", "role": "admin", "people": []}
+    assert "lena-sub" not in agent_to_yaml(export)
+
+
+def test_export_leaves_out_the_people_who_approve_unattended_tool_calls(pg_conn):
+    user = "u_unattended_export"
+    setting = {"mode": "ask", "ask": {"mode": "people", "role": "admin", "people": ["lena-sub"]}, "wait": "1d"}
+    agent = AgentsRepository(pg_conn).create(
+        user, "Vendor desk", "draft", description="d", agent_type="classic",
+        config={"unattended_approvals": setting},
+    )
+
+    export = serialize_agent(pg_conn, agent, user)
+    assert export["spec"]["config"]["unattended_approvals"] == {
+        "mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "1d",
+    }
+    assert "lena-sub" not in agent_to_yaml(export)
+
+
+def _ask_doc(ask: dict, **metadata) -> dict:
+    """A file whose runnable graph asks a person: start → Ask a Person → one end per answer."""
+    step = {
+        "message": "Refund the order?",
+        "answers": [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}],
+        "ask": ask,
+        "wait": "1d",
+    }
+    nodes = [
+        {"id": "start", "type": "start", "config": {}},
+        {"id": "ask", "type": "ask_person", "title": "Approve refund", "config": {"config": step}},
+        {"id": "yes", "type": "end", "config": {}},
+        {"id": "no", "type": "end", "config": {}},
+    ]
+    edges = [
+        {"id": "e0", "source": "start", "target": "ask"},
+        {"id": "e1", "source": "ask", "target": "yes", "sourceHandle": "approve"},
+        {"id": "e2", "source": "ask", "target": "no", "sourceHandle": "reject"},
+    ]
+    return {
+        "apiVersion": "docsgpt.arc53.com/v1",
+        "kind": "Agent",
+        "metadata": metadata,
+        "spec": {"name": "Refund Desk", "agent_type": "workflow",
+                 "workflow": {"name": "Refunds", "nodes": nodes, "edges": edges}},
+    }
+
+
+def _stored_ask(conn, user: str, agent_id: str) -> dict:
+    agent = AgentsRepository(conn).get(agent_id, user)
+    nodes, _ = _graph(conn, WorkflowsRepository(conn).get(str(agent["workflow_id"]), user))
+    [step] = [n for n in nodes if n["node_type"] == "ask_person"]
+    return step["config"]["config"]["ask"]
+
+
+ROLES = {"mode": "roles", "role": "editor", "people": []}
+PEOPLE = {"mode": "people", "role": "admin", "people": ["lena-sub"]}
+
+
+@pytest.mark.parametrize("ask", [ROLES, PEOPLE], ids=["roles", "people"])
+def test_an_ask_person_step_imported_into_personal_asks_whoever_started_the_run(pg_conn, ask):
+    # Personal has nobody else to ask: roles or people there are refused when the graph is checked in full.
+    user = "u_ask_import_personal"
+    created = apply_import(pg_conn, user, _ask_doc(dict(ask)))
+    assert _stored_ask(pg_conn, user, created["agent_id"])["mode"] == "starter"
+    assert _stored_ask(pg_conn, user, created["agent_id"])["people"] == []
+
+    published, _ = _seed_workflow_agent(pg_conn, user)
+    updated = apply_import(pg_conn, user, _ask_doc(dict(ask), id=str(published["id"])))
+    assert updated["action"] == "updated"
+    assert _stored_ask(pg_conn, user, str(published["id"]))["mode"] == "starter"
+
+
+def test_an_ask_person_step_imported_into_a_team_forgets_the_people_it_names(pg_conn):
+    # A hand-edited file could name anyone, as for an agent's tool approvals.
+    from docsgpt.workspaces.context import Workspace
+    from tests.api.user.agents.test_workspace_agents import EDITOR, _team
+
+    tid, principal = _team(pg_conn)
+    ws = Workspace(kind="team", team_id=tid, owner_id=principal, role="editor", outside_policy="admins")
+    result = apply_import(pg_conn, EDITOR, _ask_doc(dict(PEOPLE)), workspace=ws)
+
+    assert _stored_ask(pg_conn, principal, result["agent_id"]) == {"mode": "roles", "role": "admin", "people": []}

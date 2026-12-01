@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { type Edge, type Node } from 'reactflow';
 
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -57,6 +58,10 @@ import type { LeaveTo } from '../../../hooks/useLeaveGuard';
 import KnowledgePicker from '../../components/KnowledgePicker';
 import ToolsPicker from '../../components/ToolsPicker';
 import { useAttachAddedTools } from '../../hooks/useAttachAddedTools';
+import {
+  type ApprovalToolInfo,
+  toolNeedsApproval,
+} from '../../schedules/toolApproval';
 import {
   getToolDisplayName,
   isWorkflowNodeToolVisible,
@@ -342,6 +347,15 @@ export default function AgentPanel({
       id
     );
   };
+  // A step can't wait for an approval yet: the run stops when it calls an
+  // action that asks first, so say so before it runs.
+  const gatedToolNames = pickedTools
+    .map((id) => availableTools.find((item) => item.id === id))
+    .filter(
+      (tool): tool is UserTool =>
+        Boolean(tool) && toolNeedsApproval(tool as ApprovalToolInfo),
+    )
+    .map((tool) => getToolDisplayName(tool));
 
   return (
     <div className="flex flex-col gap-6">
@@ -566,6 +580,16 @@ export default function AgentPanel({
             }
           />
         </FormField>
+        {gatedToolNames.length > 0 && (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t('agents.workflow.builder.approvalToolWarning', {
+                ...NO_ESCAPE,
+                tools: gatedToolNames.join(', '),
+              })}
+            </AlertDescription>
+          </Alert>
+        )}
       </section>
 
       <section className="flex flex-col gap-5">

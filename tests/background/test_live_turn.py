@@ -267,6 +267,22 @@ class TestLiveTurnUnit:
         assert journal[2][1]["source"][0]["text"] == "x" * 100 + "..."
         assert journal[2][1]["source"][1] == "raw"
 
+    def test_a_workflow_turn_journals_its_steps_and_the_request_it_stops_at(self, bg_db, conversation, quiet):
+        import uuid
+
+        conversation_id, _ = conversation
+        message_id = str(uuid.uuid4())
+        turn = live_turn.LiveTurn.open(_conversation_row(bg_db, conversation_id), message_id, prompt="p",
+                                       metadata={"continuation": True})
+        turn.event({"type": "workflow_run", "workflow_run_id": "r1"})
+        turn.event({"type": "workflow_step", "node_id": "ask", "status": "waiting"})
+        turn.event({"type": "person_request", "request": {"id": "q1", "status": "open"}})
+        turn.finish(_outcome(""), metadata={"continuation": True})
+
+        journal = _journal(bg_db, message_id)
+        assert [t for t, _ in journal] == ["workflow_run", "workflow_step", "person_request", "end"]
+        assert journal[2][1]["request"] == {"id": "q1", "status": "open"}
+
     def test_a_row_it_cannot_reserve_leaves_the_append_to_the_caller(self, bg_db, conversation, quiet, monkeypatch):
         monkeypatch.setattr(live_turn, "db_session", _Broken)
         conversation_id, _ = conversation

@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 
 import { ConditionCase } from '../../types/workflow';
 import { nodeToneClass } from '../nodeTones';
+import { handleTop, nodeHeight, ROW_HEIGHT } from './branchRows';
 
 type ConditionNodeData = {
   label?: string;
@@ -17,28 +18,13 @@ type ConditionNodeData = {
   };
 };
 
-const ROW_HEIGHT = 18;
-const HEADER_HEIGHT = 52;
-const PADDING_BOTTOM = 8;
-
-function getNodeHeight(caseCount: number): number {
-  return (
-    HEADER_HEIGHT + Math.max(caseCount + 1, 2) * ROW_HEIGHT + PADDING_BOTTOM
-  );
-}
-
-function getHandleTop(index: number, total: number): string {
-  const offset = HEADER_HEIGHT;
-  return `${offset + ROW_HEIGHT * index + ROW_HEIGHT / 2}px`;
-}
-
 const ConditionNode = ({ data, selected }: NodeProps<ConditionNodeData>) => {
   const { t } = useTranslation();
   const title =
     data.title || data.label || t('agents.workflow.nodes.condition');
   const cases = data.config?.cases || [];
-  const totalOutputs = cases.length + 1;
-  const height = getNodeHeight(cases.length);
+  // The cases and Else; drawn at least two rows tall.
+  const height = nodeHeight(cases.length + 1, 2);
 
   return (
     <div
@@ -117,7 +103,7 @@ const ConditionNode = ({ data, selected }: NodeProps<ConditionNodeData>) => {
           position={Position.Right}
           id={c.sourceHandle}
           isConnectable
-          style={{ top: getHandleTop(i, totalOutputs) }}
+          style={{ top: handleTop(i) }}
           className="hover:bg-primary/90! border-card! bg-warning! -right-1! h-3! w-3! rounded-full! border-2! transition-colors"
         />
       ))}
@@ -126,7 +112,7 @@ const ConditionNode = ({ data, selected }: NodeProps<ConditionNodeData>) => {
         position={Position.Right}
         id="else"
         isConnectable
-        style={{ top: getHandleTop(cases.length, totalOutputs) }}
+        style={{ top: handleTop(cases.length) }}
         className="hover:bg-primary/90! border-card! bg-muted-foreground! -right-1! h-3! w-3! rounded-full! border-2! transition-colors!"
       />
     </div>
