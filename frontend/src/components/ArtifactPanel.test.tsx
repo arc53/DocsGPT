@@ -351,9 +351,18 @@ describe('ArtifactPanel', () => {
     const scroll = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === 'components.artifact.scrollToPrompt',
     );
-    await act(async () => scroll!.click());
-    expect(aside.dataset.width).toBe('half');
-    expect(onScrollToPrompt).toHaveBeenCalledWith(2);
+    vi.useFakeTimers();
+    try {
+      await act(async () => scroll!.click());
+      expect(aside.dataset.width).toBe('half');
+      // The jump waits for the page beside the panel to have its new width,
+      // so the prompt is measured in the layout it lands in.
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(onScrollToPrompt).toHaveBeenCalledWith(2);
+    } finally {
+      vi.useRealTimers();
+    }
     localStorage.removeItem('docsgpt-side-panel:artifact');
   });
 });

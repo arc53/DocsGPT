@@ -77,8 +77,13 @@ type SidePanelContextValue = {
   expand: {
     width: SidePanelWidth;
     next: () => void;
-    /** Steps a full-width panel back to half, leaving narrower ones alone. */
-    shrink: () => void;
+    /**
+     * Steps a full-width panel back to half, leaving narrower ones alone,
+     * and runs `onSettled` once it has stopped moving (straight away when
+     * there is no width change): a caller that measures the page beside it
+     * must do so in its final layout.
+     */
+    shrink: (onSettled?: () => void) => void;
   } | null;
 };
 
@@ -208,13 +213,21 @@ function SidePanel({
       return { ...current, width: nextWidth };
     });
   }, []);
-  const shrink = React.useCallback(() => {
-    setState((current) => {
-      if (current.width !== 'full' || !current.surface) return current;
-      writeWidth(current.surface, 'half');
-      return { ...current, width: 'half' };
-    });
-  }, []);
+  const shrink = React.useCallback(
+    (onSettled?: () => void) => {
+      if (width !== 'full' || !expandable) {
+        onSettled?.();
+        return;
+      }
+      writeWidth(expandable, 'half');
+      setState((current) =>
+        current.width === 'full' ? { ...current, width: 'half' } : current,
+      );
+      if (!onSettled) return;
+      window.setTimeout(onSettled, prefersReducedMotion() ? 0 : DOCKED_MS);
+    },
+    [width, expandable],
+  );
 
   // A docked panel stays mounted while it shrinks out, showing what it held
   // when it closed (callers often drop the content with the open flag).

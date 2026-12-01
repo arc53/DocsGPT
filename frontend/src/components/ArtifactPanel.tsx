@@ -501,8 +501,9 @@ export default function ArtifactPanel({
               variant="ghost"
               size="sm"
               onClick={() => {
-                panel?.expand?.shrink();
-                onScrollToPrompt(promptIndex);
+                const jump = () => onScrollToPrompt(promptIndex);
+                if (panel?.expand) panel.expand.shrink(jump);
+                else jump();
               }}
             >
               <MessageSquareText />
