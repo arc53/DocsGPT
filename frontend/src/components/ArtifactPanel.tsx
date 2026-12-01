@@ -22,7 +22,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { CodeBlock } from './ui/code-block';
-import { PanelBody, PanelHeader } from './ui/side-panel';
+import { PanelBody, PanelHeader, useOptionalSidePanel } from './ui/side-panel';
 
 type TodoItem = {
   todo_id: number;
@@ -272,6 +272,7 @@ export default function ArtifactPanel({
 }: ArtifactPanelProps) {
   const lastSuccessfulTodoArtifactIdRef = React.useRef<string | null>(null);
   const currentFetchIdRef = React.useRef<string | null>(null);
+  const panel = useOptionalSidePanel();
   const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [artifact, setArtifact] = useState<ArtifactData | null>(null);
@@ -499,7 +500,10 @@ export default function ArtifactPanel({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => onScrollToPrompt(promptIndex)}
+              onClick={() => {
+                panel?.expand?.shrink();
+                onScrollToPrompt(promptIndex);
+              }}
             >
               <MessageSquareText />
               {t('components.artifact.scrollToPrompt')}
