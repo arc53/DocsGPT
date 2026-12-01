@@ -455,6 +455,26 @@ describe('MessageInput draft', () => {
     ).toEqual(['notes.pdf']);
   });
 
+  it('removes the new chat draft once a later save under the assigned id works', async () => {
+    const newChat = draftKey(ana, null);
+    const assigned = draftKey(ana, 'chat-new');
+    await render(newChat, 'same');
+    await type('First question');
+
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await render(assigned, 'same');
+    setItem.mockRestore();
+    expect(loadComposerDraft(newChat)?.text).toBe('First question');
+
+    await type('First question, edited');
+
+    expect(loadComposerDraft(assigned)?.text).toBe('First question, edited');
+    // A later new chat must not bring back the moved draft.
+    expect(loadComposerDraft(newChat)).toBeNull();
+  });
+
   it('does not hold a send for a file another chat is uploading', async () => {
     await render(draftKey(ana, 'chat-a'), 'a');
     await attachFile('big.pdf');

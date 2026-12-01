@@ -513,6 +513,9 @@ export default function MessageInput({
   // saved, so that chat's files are never stored under this one.
   const [draftRestored, setDraftRestored] = useState(!draftKey);
   const savedDraftKeyRef = useRef(draftKey);
+  // A new-chat draft whose move failed to save, and the key it moved to:
+  // removed once a save under that key succeeds.
+  const pendingMoveRef = useRef<{ from: string; to: string } | null>(null);
   // The draft a send was armed in: a send armed in one draft never posts
   // into another one opened in its place.
   const armedDraftKeyRef = useRef(draftKey);
@@ -556,9 +559,15 @@ export default function MessageInput({
       );
       if (saveComposerDraft(draftKey, value, moved))
         removeComposerDraft(previousKey);
+      else pendingMoveRef.current = { from: previousKey, to: draftKey };
       return;
     }
-    saveComposerDraft(draftKey, value, attachments);
+    const saved = saveComposerDraft(draftKey, value, attachments);
+    const pending = pendingMoveRef.current;
+    if (saved && pending?.to === draftKey) {
+      removeComposerDraft(pending.from);
+      pendingMoveRef.current = null;
+    }
   }, [
     draftKey,
     draftRestored,
