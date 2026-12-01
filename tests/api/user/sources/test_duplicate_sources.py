@@ -438,6 +438,27 @@ class TestConnectionSetupRefusesACopy:
         assert retried.status_code == 200 and apply.call_count == 1
         assert retried.get_json()["sources"][0]["task_id"] == apply.call_args.kwargs["task_id"]
 
+    def test_the_caller_is_asked_for_pick_again_before_the_sync_is_queued(self, app, pg_conn, connection):
+        """Between the listing and the queue a team's account may be reconnected by another Admin."""
+        from docsgpt.api.connector import connections
+
+        asked = []
+        real = connections._access
+
+        def _reassigned_meanwhile(conn, connection_id, user_id, action):
+            asked.append(action)
+            if len(asked) == 2:
+                return None, connections._error("Only whoever connected it", 403, code="connection_picker_owner_only")
+            return real(conn, connection_id, user_id, action)
+
+        apply = _queued()
+        with patch.object(connections, "_access", _reassigned_meanwhile):
+            response = _setup(app, pg_conn, apply, self.SYNC)
+
+        assert asked == ["pick", "pick"]
+        assert response.status_code == 403 and response.get_json()["code"] == "connection_picker_owner_only"
+        apply.assert_not_called()
+
     def test_a_repeat_of_the_request_that_made_the_source_is_answered_from_its_key(self, app, pg_conn, connection):
         apply = _queued()
         headers = {"Idempotency-Key": "setup-once"}

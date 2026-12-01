@@ -380,13 +380,32 @@ class ConnectionSetup(Resource):
             "by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while "
             "the account is paused. The source and tools are the team's. A file or folder selection is listed "
             "before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, "
-            "is refused with 413 and code too_many_files or too_big_estimated (with the estimate). A selection "
+            "is refused with 413 and code too_many_files or too_big_estimated (with the estimate). That check "
+            "needs the listing to finish in time (INGEST_PREFLIGHT_TIMEOUT; 0 turns it off): without it the sync "
+            "is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection "
             "the owner already has a source of is refused with 409, code duplicate_source and source: "
             "{id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first "
             "ingest answers with that ingest's source."
         )
     )
-    def post(self, connection_id: str):
+    def post(self, connection_id: str) -> Response:
+        """Create the connection's tools and queue its first sync, as the connect wizard asks.
+
+        The sync is checked first (``_prepare_sync``): a bad request, a copy
+        of a source the owner has, or a selection over a size cap is answered
+        before any tool is discovered or made. Then the tools are made, then
+        the sync is queued.
+
+        Args:
+            connection_id: The connection being set up.
+
+        Returns:
+            200 ``{success, tools, sources}``; a source may be the ingest
+            already running for the same selection. Otherwise the refusal:
+            401, 403, 404, 409 (``reconnect``, ``connection_paused``,
+            ``duplicate_source``), 413 (a size cap), 502 (the service's tools
+            could not be read) or 500.
+        """
         user_id = _user_id()
         if not user_id:
             return _unauthorized()
@@ -450,7 +469,10 @@ class ConnectionSetup(Resource):
                     return _error("The service's tools could not be reached. Try again.", 502,
                                   code="tools_unavailable")
             with db_session() as conn:
-                access, refused = _access(conn, connection_id, user_id, "manage")
+                # Asked again, now that the listing and the discovery are done:
+                # a team's account another Admin reconnected meanwhile is no
+                # longer this caller's to pick from, and their sync is not queued.
+                access, refused = _access(conn, connection_id, user_id, "pick" if queue_sync else "manage")
                 if refused is not None:
                     return refused
                 row = dict(access.row)
