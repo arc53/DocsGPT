@@ -269,14 +269,21 @@ export default function ConnectWizard({
   // The warning is about the selection that was refused: once the account or
   // what is picked changes, it and its "Sync now" are about something else.
   const pickedKey = [
+    connectionId ?? '',
     selectedFiles.join(','),
     selectedFolders.join(','),
     selectedRepo ?? '',
     JSON.stringify(linearSelection),
+    // What a service with setup fields syncs (an S3 bucket and prefix).
+    JSON.stringify(setupValues),
   ].join('|');
+  // The selection as it is now: an answer to a setup sent for another one
+  // (the pickers stay usable while it is pending) is not about it.
+  const pickedRef = useRef(pickedKey);
   useEffect(() => {
+    pickedRef.current = pickedKey;
     setDuplicate(null);
-  }, [pickedKey, connectionId]);
+  }, [pickedKey]);
   // A connector that asks about its tools (GitHub) offers them switched on.
   const [toolsOn, setToolsOn] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -757,6 +764,7 @@ export default function ConnectWizard({
     setPending(true);
     setError('');
     setDuplicate(null);
+    const submitted = pickedRef.current;
     try {
       const data = await connectorsService.setup(
         activeConnectionId,
@@ -779,7 +787,8 @@ export default function ConnectWizard({
       if (!data?.success) {
         const copy = duplicateSourceOf(data);
         if (copy) {
-          setDuplicate(copy);
+          // Shown only while the selection is still the one that was refused.
+          if (pickedRef.current === submitted) setDuplicate(copy);
           return;
         }
         // A selection over a size cap says so with its numbers.

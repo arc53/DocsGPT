@@ -1105,6 +1105,58 @@ describe('ConnectWizard', () => {
     expect(warning()).toBeNull();
   });
 
+  it('drops the duplicate warning once a setup field is changed', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-s3', account_label: '…1c26' },
+    });
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'duplicate_source',
+      source: { id: 'src-9', name: 'scans', type: 's3' },
+    });
+    await render(s3);
+    await connectWithKey('secret');
+    const bucket = () =>
+      document.body.querySelector<HTMLInputElement>('#sync-s3-bucket')!;
+    await typeInto(bucket(), 'scans');
+    await click('modals.uploadDoc.train');
+    const warning = () =>
+      document.body.querySelector('[data-slot="alert"][data-duplicate-source]');
+    expect(warning()).not.toBeNull();
+    // Another bucket is another source: the warning was about the first.
+    await typeInto(bucket(), 'scans-2024');
+    expect(warning()).toBeNull();
+  });
+
+  it('ignores a duplicate answer for a selection that was changed meanwhile', async () => {
+    let answer: (data: unknown) => void = () => undefined;
+    service.setup.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    // The picker stays usable while setup is pending.
+    await click('pick-file');
+    await act(async () =>
+      answer({
+        success: false,
+        code: 'duplicate_source',
+        source: { id: 'src-9', name: 'Handbook', type: 'connector:file' },
+      }),
+    );
+    expect(
+      document.body.querySelector('[data-slot="alert"][data-duplicate-source]'),
+    ).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+  });
+
   describe('done footer', () => {
     it('opens the new source in Knowledge once content is synced', async () => {
       setupOk([{ id: 'src-1', name: 'Handbook' }]);
