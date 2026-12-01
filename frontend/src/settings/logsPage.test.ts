@@ -94,6 +94,41 @@ describe('mergeLoadedPages', () => {
     expect(next[1].map((log) => log.id)).toEqual(['n1', 'b', 'a']);
   });
 
+  it('drops a waiting run the refresh no longer returns', () => {
+    // Filtered to Info, the waiting run ended failed and left the filter.
+    const previous = {
+      1: [
+        { ...row('wf', '2026-10-14T10:05:00Z'), waiting: true },
+        row('a', '2026-10-14T10:04:00Z'),
+      ],
+    };
+    const fresh = [row('a', '2026-10-14T10:04:00Z')];
+    const { pages: next, reset } = mergeLoadedPages(
+      previous,
+      fresh,
+      1,
+      2,
+      false,
+    );
+    expect(reset).toBe(false);
+    expect(next[1].map((log) => log.id)).toEqual(['a']);
+  });
+
+  it('takes a waiting run, paged by its start, as the sign the refresh reached the loaded rows', () => {
+    const waiting = { ...row('wf', '2026-10-14T10:05:00Z'), waiting: true };
+    const previous = { 1: [waiting, row('a', '2026-10-14T10:04:00Z')] };
+    const fresh = [row('n1', '2026-10-14T10:06:00Z'), waiting];
+    const { pages: next, reset } = mergeLoadedPages(
+      previous,
+      fresh,
+      1,
+      2,
+      true,
+    );
+    expect(reset).toBe(false);
+    expect(next[1].map((log) => log.id)).toEqual(['n1', 'wf', 'a']);
+  });
+
   it('leaves pages past the refreshed ones as they are', () => {
     const third = [row('z', '2026-10-14T09:00:00Z')];
     const { pages: next } = mergeLoadedPages(

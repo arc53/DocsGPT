@@ -299,6 +299,48 @@ describe("a team workspace's outside policy", () => {
   });
 });
 
+describe('a membership change someone else made', () => {
+  const changed = (role: string | null) => ({
+    type: 'team.membership_changed',
+    payload: { team_id: 't1', role, changed_by: 'alice' },
+  });
+
+  it('reloads the list on team.membership_changed, which drops a team they were removed from', async () => {
+    localStorage.setItem(STORAGE_KEY, 't1');
+    list.mockResolvedValue([PERSONAL_ROW, SALES]);
+    const { slice, store } = await load();
+    const { sseEventReceived } =
+      await import('../notifications/notificationsSlice');
+    store.dispatch(sseEventReceived(changed(null)));
+    await vi.waitFor(() =>
+      expect(slice.selectWorkspaceId(store.getState())).toBe('personal'),
+    );
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('picks up a new role in the team they are in', async () => {
+    localStorage.setItem(STORAGE_KEY, 't1');
+    list.mockResolvedValue([PERSONAL_ROW, { ...OPS, role: 'viewer' }]);
+    const { slice, store } = await load();
+    const { sseEventReceived } =
+      await import('../notifications/notificationsSlice');
+    store.dispatch(sseEventReceived(changed('viewer')));
+    await vi.waitFor(() =>
+      expect(slice.selectWorkspacesLoaded(store.getState())).toBe(true),
+    );
+    expect(slice.selectWorkspaceRole(store.getState())).toBe('viewer');
+    expect(slice.selectWorkspaceId(store.getState())).toBe('t1');
+  });
+
+  it('leaves the list alone on other events', async () => {
+    const { store } = await load();
+    const { sseEventReceived } =
+      await import('../notifications/notificationsSlice');
+    store.dispatch(sseEventReceived({ type: 'team.member_added' }));
+    expect(list).not.toHaveBeenCalled();
+  });
+});
+
 describe('workspace refusals the API client reports', () => {
   it('checks the list again on a 404 workspace_not_found, then drops to Personal', async () => {
     localStorage.setItem(STORAGE_KEY, 't1');

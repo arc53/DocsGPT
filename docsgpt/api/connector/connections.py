@@ -80,10 +80,13 @@ def _listed_owner(conn, user_id: str) -> str:
     return workspace.owner_id
 
 
-def _access(conn, connection_id: str, user_id: str, action: str):
-    """``(access, None)`` when the caller may do ``action`` with the connection, else ``(None, refusal)``."""
+def _access(conn, connection_id: str, user_id: str, action: str, *, for_update: bool = False):
+    """``(access, None)`` when the caller may do ``action`` with the connection, else ``(None, refusal)``.
+
+    ``for_update`` locks the row until the transaction ends (see :func:`authorize_connection`).
+    """
     try:
-        return authorize_connection(conn, connection_id, user_id, action), None
+        return authorize_connection(conn, connection_id, user_id, action, for_update=for_update), None
     except ConnectionDenied as denied:
         return None, denied.response()
 
@@ -771,6 +774,66 @@ class ConnectionReconnect(Resource):
         return make_response(jsonify({"success": True, "kind": "api_key", "connection": connection}), 200)
 
 
+@connections_ns.route("/connections/<string:connection_id>/tell-admins")
+class ConnectionTellAdmins(Resource):
+    @api.doc(description="When a member last told a broken team connection's Admins ({told_at, told_until}, "
+                         "null when they may be told; told_until is when they may be told again). Any member.")
+    def get(self, connection_id: str):
+        user_id = _user_id()
+        if not user_id:
+            return _unauthorized()
+        with db_readonly() as conn:
+            access, refused = _access(conn, connection_id, user_id, "view")
+            if refused is not None:
+                return refused
+            told_at = service.admins_told_at(dict(access.row))
+        return make_response(
+            jsonify({"success": True, "told_at": told_at, "told_until": service.admins_told_until(told_at)}), 200,
+        )
+
+    @api.doc(
+        description=(
+            "Tell a broken team connection's owner and Admins it needs reconnecting (the "
+            "connection.reconnect_needed notice). At most once a day per connection: a later call answers "
+            "{told: false, told_at} with the earlier time; told_until is when they may be told again. Any member; "
+            "400 not_a_team_connection, 409 connection_working."
+        )
+    )
+    def post(self, connection_id: str):
+        user_id = _user_id()
+        if not user_id:
+            return _unauthorized()
+        try:
+            with db_session() as conn:
+                # Locked, so a reconnect that takes the lock can't fix it between the check and the tell.
+                access, refused = _access(conn, connection_id, user_id, "view", for_update=True)
+                if refused is not None:
+                    return refused
+                row = dict(access.row)
+                if not access.is_team:
+                    return _refusal(400, "not_a_team_connection", "Only a team's connection has Admins to tell")
+                if service.broken_since(row) is None:
+                    return _refusal(409, "connection_working", "This connection works; nobody needs telling")
+                told, told_at = service.tell_admins(conn, row, user_id)
+                if told:
+                    sessions = ConnectorSessionsRepository(conn)
+                    counts = sessions.resource_counts([connection_id]).get(connection_id) or {}
+        except Exception as err:
+            current_app.logger.error(f"Error telling a team's admins: {err}", exc_info=True)
+            return _error("Failed to tell the admins", 500)
+        if told:
+            service.publish_reconnect_notice(row, counts, requested_by=user_id)
+        return make_response(
+            jsonify({"success": True, "told": told, "told_at": told_at, "told_until": service.admins_told_until(told_at)}),
+            200,
+        )
+
+
+def _refusal(status: int, code: str, message: str):
+    """``{"success": false, "error": code, "message"}``, the shape the team connection refusals answer with."""
+    return make_response(jsonify({"success": False, "error": code, "message": message}), status)
+
+
 @connections_ns.route("/connections/<string:connection_id>/picker-token")
 class ConnectionPickerToken(Resource):
     @api.doc(
@@ -820,10 +883,15 @@ class ConnectionToolPermissions(Resource):
             access, refused = _access(conn, connection_id, user_id, "manage")
             if refused is not None:
                 return refused
+            from docsgpt.api.user.tools.permission_audit import record_permission_changes
+            from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
             row = dict(access.row)
+            before = UserToolsRepository(conn).get_any(tool_id, access.owner_id)
             tool = service.set_tool_permissions(conn, access.owner_id, connection_id, tool_id, permissions)
             if tool is None:
                 return _not_found()
+            record_permission_changes(conn, actor=user_id, before=before or {}, after=tool)
             payload = service.serialize_tool(tool, service.connection_parameters(row))
         return make_response(jsonify({"success": True, "tool": payload}), 200)
 

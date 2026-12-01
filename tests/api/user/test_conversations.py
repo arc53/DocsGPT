@@ -36,6 +36,68 @@ def _seed_conversation(pg_conn, user_id, name="Test Conv"):
     return str(conv["id"])
 
 
+#: A request card as the starter's chat stores it once answered (CONTRACT §11.4).
+_SETTLED_CARD = {
+    "id": "r1",
+    "status": "answered",
+    "title": "Approve refund",
+    "deadline": "2026-12-02T13:02:00+00:00",
+    "kind": "step",
+    "message": "Refund €700 to Halvorsen?",
+    "asked": [{"user_id": "ann", "label": "ann@meridian.example"}],
+    "ask": {"mode": "people", "people": ["ann"]},
+    "you_are_asked": False,
+    "answer": {"id": "approve", "label": "Approve"},
+    "answered_by": {"user_id": "ann", "label": "ann@meridian.example"},
+    "comment": "Checked the invoice",
+}
+
+
+def _seed_answered_request_turns(pg_conn, owner, shared_user):
+    """A chat shared with ``shared_user``: a turn that stopped to ask, and the rest of the run after the answer."""
+    from docsgpt.storage.db.repositories.conversations import (
+        ConversationsRepository,
+    )
+
+    conv_id = _seed_conversation(pg_conn, owner, name="refunds")
+    repo = ConversationsRepository(pg_conn)
+    repo.append_message(
+        conv_id,
+        {
+            "prompt": "Refund Halvorsen",
+            "response": "",
+            "metadata": {"person_request": dict(_SETTLED_CARD), "workflow_run_id": "run-1"},
+        },
+    )
+    repo.append_message(
+        conv_id,
+        {
+            "prompt": '"Approve refund" was answered: Approve. Comment: "Checked the invoice"',
+            "response": "Refund sent.",
+            "metadata": {
+                "continuation": True,
+                "wake": {
+                    "source": "person_request",
+                    "ref_id": "r1",
+                    "label": "Approve refund",
+                    "status": "answered",
+                    "detail": "Approve · ann@meridian.example",
+                },
+                "workflow_run_id": "run-1",
+                "resumed_from": {
+                    "request_id": "r1",
+                    "status": "answered",
+                    "answer": {"id": "approve", "label": "Approve"},
+                    "answered_by": {"user_id": "ann", "label": "ann@meridian.example"},
+                    "comment": "Checked the invoice",
+                },
+            },
+        },
+    )
+    repo.add_shared_user(conv_id, shared_user)
+    return conv_id
+
+
 @pytest.mark.unit
 class TestDeleteConversation:
     pass
@@ -369,6 +431,65 @@ class TestGetSingleConversationHappy:
         assert data["queries"][0]["prompt"] == "hi"
         assert data["queries"][0]["response"] == "hello"
 
+    def test_the_owner_reads_the_whole_request_record(self, app, pg_conn):
+        from docsgpt.api.user.conversations.routes import (
+            GetSingleConversation,
+        )
+
+        conv_id = _seed_answered_request_turns(pg_conn, "user-req-owner", "user-req-shared")
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/get_single_conversation?id={conv_id}"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": "user-req-owner"}
+            response = GetSingleConversation().get()
+
+        queries = response.json["queries"]
+        assert queries[0]["metadata"]["person_request"] == _SETTLED_CARD
+        assert queries[1]["prompt"].endswith('Comment: "Checked the invoice"')
+        assert queries[1]["metadata"]["wake"]["detail"] == "Approve · ann@meridian.example"
+        assert queries[1]["metadata"]["resumed_from"]["comment"] == "Checked the invoice"
+
+    def test_someone_the_chat_is_shared_with_never_learns_who_was_asked_or_the_comment(self, app, pg_conn):
+        """Q5: anyone but the owner gets the request's status, title and deadline, as a share's reader does."""
+        from docsgpt.api.user.conversations.routes import (
+            GetSingleConversation,
+        )
+
+        conv_id = _seed_answered_request_turns(pg_conn, "user-req-owner", "user-req-shared")
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/get_single_conversation?id={conv_id}"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": "user-req-shared"}
+            response = GetSingleConversation().get()
+
+        assert response.status_code == 200
+        first, rest = response.json["queries"]
+        assert first["prompt"] == "Refund Halvorsen"
+        assert first["metadata"]["person_request"] == {
+            "status": "answered",
+            "title": "Approve refund",
+            "deadline": "2026-12-02T13:02:00+00:00",
+        }
+        assert first["workflow_run_id"] == "run-1"
+        # The rest of the run: its prompt names the answer and the comment, its event who gave it.
+        assert rest["prompt"] == ""
+        assert rest["response"] == "Refund sent."
+        assert rest["metadata"]["wake"] == {
+            "source": "person_request",
+            "ref_id": "r1",
+            "label": "Approve refund",
+            "status": "answered",
+        }
+        assert "resumed_from" not in rest["metadata"]
+        assert "ann@" not in str(response.json)
+        assert "Checked the invoice" not in str(response.json)
+
     def test_returns_the_saved_segment_order(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import (
             GetSingleConversation,
@@ -586,6 +707,49 @@ class TestGetMessageTail:
         assert response.json["error_code"] == "context_length_exceeded"
         assert response.json["error_params"] == {"needed_tokens": 300000, "available_tokens": 200000}
 
+    def test_finished_tail_carries_the_request_it_stopped_at(self, app, pg_conn):
+        """A turn (or the rest of a run) that stopped at an Ask a Person step tails its request card."""
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        owner = "user-owner-request"
+        _, msg_id = self._seed_in_flight_message(pg_conn, owner)
+        card = {"id": "r1", "status": "open", "title": "Approve refund", "deadline": "2026-12-02T13:02:00+00:00"}
+        ConversationsRepository(pg_conn).update_message_by_id(
+            msg_id,
+            {"status": "complete", "response": "", "metadata": {"person_request": card, "workflow_run_id": "run-1"}},
+        )
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/messages/{msg_id}/tail"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(msg_id)
+
+        assert response.json["person_request"] == card
+        assert response.json["workflow_run_id"] == "run-1"
+
+    def test_tail_without_a_request_says_none(self, app, pg_conn):
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+
+        owner = "user-owner-no-request"
+        _, msg_id = self._seed_in_flight_message(pg_conn, owner)
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/messages/{msg_id}/tail"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": owner}
+            response = GetMessageTail().get(msg_id)
+
+        assert response.json["person_request"] is None
+        assert response.json["workflow_run_id"] is None
+
     def test_shared_user_can_tail(self, app, pg_conn):
         """A user in ``conversations.shared_with`` must be able to tail
         an in-flight placeholder. Without the shared-with predicate
@@ -613,6 +777,42 @@ class TestGetMessageTail:
 
         assert response.status_code == 200
         assert response.json["message_id"] == msg_id
+
+    def test_someone_the_chat_is_shared_with_tails_only_the_requests_status_title_and_deadline(self, app, pg_conn):
+        """Q5: never who was asked, the answer, who gave it or the comment (the owner's card keeps them)."""
+        from docsgpt.api.user.conversations.routes import GetMessageTail
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        owner, shared_user = "user-owner-card", "user-shared-card"
+        conv_id, msg_id = self._seed_in_flight_message(pg_conn, owner)
+        repo = ConversationsRepository(pg_conn)
+        repo.update_message_by_id(
+            msg_id,
+            {
+                "status": "complete",
+                "response": "",
+                "metadata": {"person_request": _SETTLED_CARD, "workflow_run_id": "run-1"},
+            },
+        )
+        repo.add_shared_user(conv_id, shared_user)
+
+        def tail(user):
+            with _patch_conversations_db(pg_conn), app.test_request_context(f"/api/messages/{msg_id}/tail"):
+                from flask import request
+
+                request.decoded_token = {"sub": user}
+                return GetMessageTail().get(msg_id)
+
+        assert tail(owner).json["person_request"] == _SETTLED_CARD
+        shared = tail(shared_user).json
+        assert shared["person_request"] == {
+            "status": "answered",
+            "title": "Approve refund",
+            "deadline": "2026-12-02T13:02:00+00:00",
+        }
+        assert shared["workflow_run_id"] == "run-1"
 
     def test_non_member_gets_404(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import GetMessageTail

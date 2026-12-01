@@ -865,3 +865,61 @@ def test_each_document_sits_in_an_escaped_boundary(monkeypatch, parse_queue):
     assert content.endswith("\n</document>")
     assert content.count("</document>") == 1
     assert "[D1:L1] before <\\/document> after" in content
+
+
+# ---------------------------------------------------------------------------
+# Across an Ask a Person pause
+# ---------------------------------------------------------------------------
+
+
+def _paused_graph() -> WorkflowGraph:
+    """Ask a Person, then an end node that reads the documents' text."""
+    nodes = [
+        WorkflowNode(id="ask", workflow_id="wf", type=NodeType.ASK_PERSON, title="Approve", config={}),
+        WorkflowNode(
+            id="end", workflow_id="wf", type=NodeType.END, title="Done",
+            config={"output_template": "{{ agent.documents[0].text }}"},
+        ),
+    ]
+    edges = [WorkflowEdge(id="e1", workflow_id="wf", source="ask", target="end", sourceHandle="approve")]
+    return WorkflowGraph(workflow=Workflow(name="Lines"), nodes=nodes, edges=edges)
+
+
+@pytest.mark.unit
+def test_a_resumed_run_reads_its_documents_text_again(monkeypatch, parse_queue):
+    aid, rec = _artifact("text/plain", "notes.txt", data=b"secret body")
+    _patch_repo(monkeypatch, {aid: rec})
+    before = _engine([aid])
+    before._format_template("{{ agent.documents[0].line_count }}")
+    # What the run's checkpoint keeps at the stop.
+    snapshot = before.snapshot_state()
+    assert "text" not in snapshot["documents"][0]
+    assert before.documents_published()
+
+    after = WorkflowEngine(_paused_graph(), before.agent, workflow_run_id=RUN_ID)
+    events = list(
+        after.resume(
+            snapshot, node_id="ask", handle="approve", output={"answer": "Approve"}, output_variable=None,
+            step_count=1, step_offset=1, reload_documents=True,
+        )
+    )
+
+    assert "[D1:L1] secret body" in "".join(str(e.get("answer", "")) for e in events)
+    assert after.state["documents"][0]["id"] == "D1"
+    # And the record of the resumed run still leaves the text out.
+    assert "secret body" not in json.dumps(after.snapshot_state(), default=str)
+
+
+@pytest.mark.unit
+def test_a_documents_value_the_workflow_set_itself_is_kept_across_the_pause(monkeypatch, parse_queue):
+    before = _engine([])
+    before.state["documents"] = [{"text": "my own list"}]
+    assert not before.documents_published()
+    after = WorkflowEngine(_paused_graph(), before.agent, workflow_run_id=RUN_ID)
+    events = list(
+        after.resume(
+            before.snapshot_state(), node_id="ask", handle="approve", output={}, output_variable=None,
+            step_count=1, step_offset=1, reload_documents=False,
+        )
+    )
+    assert "my own list" in "".join(str(e.get("answer", "")) for e in events)

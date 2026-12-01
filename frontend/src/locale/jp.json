@@ -80,7 +80,17 @@
       "watching": "監視中",
       "when": "日時"
     },
+    "duration": {
+      "days_one": "{{count}}日",
+      "days_other": "{{count}}日",
+      "hours_one": "{{count}}時間",
+      "hours_other": "{{count}}時間",
+      "minutes_one": "{{count}}分",
+      "minutes_other": "{{count}}分",
+      "underMinute": "1分未満"
+    },
     "history": {
+      "answeredBy": "{{name}}: {{answer}}",
       "columns": {
         "duration": "所要時間",
         "kind": "種類",
@@ -96,6 +106,7 @@
       "kind": {
         "job": "バックグラウンド",
         "monitor": "モニター",
+        "request": "依頼",
         "schedule": "スケジュール",
         "webhook": "Webhook",
         "workflow": "ワークフロー"
@@ -105,6 +116,7 @@
         "all": "すべて",
         "job": "バックグラウンド",
         "monitor": "モニター通知",
+        "request": "依頼",
         "schedule": "スケジュール",
         "webhook": "Webhook",
         "workflow": "ワークフロー"
@@ -112,6 +124,7 @@
       "label": "履歴",
       "loadError": "履歴を読み込めませんでした",
       "loadMore": "さらに読み込む",
+      "noAnswerIn": "{{time}} 回答なし",
       "noMatches": "この条件に一致する実行はありません",
       "periodFilter": "期間",
       "period_one": "過去 {{formatted}} 日",
@@ -120,16 +133,23 @@
       "runLoadError": "実行を開けませんでした。もう一度お試しください。",
       "search": "実行を検索",
       "status": {
+        "answered": "回答済み",
         "cancelled": "キャンセル",
+        "denied": "拒否",
+        "expired": "期限切れ",
         "failed": "失敗",
         "skipped": "スキップ",
         "success": "成功",
-        "timeout": "タイムアウト"
+        "timeout": "タイムアウト",
+        "waiting": "待機中"
       },
       "statusFilter": "ステータス",
       "statusFilters": {
         "all": "すべてのステータス",
+        "answered": "回答済み",
         "cancelled": "キャンセル",
+        "denied": "拒否",
+        "expired": "期限切れ",
         "failed": "失敗",
         "skipped": "スキップ",
         "success": "成功"
@@ -143,9 +163,12 @@
         "monitor": "変更を検出",
         "monitor_expired": "モニター期限切れ",
         "monitor_paused": "モニター一時停止",
+        "step": "ワークフローのステップ",
+        "tool": "ツールの承認",
         "trigger": "Webhook リンク",
         "webhook": "Webhook"
       },
+      "waited": "回答を {{time}} 待機",
       "yesterday": "昨日"
     },
     "kind": {
@@ -198,11 +221,16 @@
         "owner_inactive": "一時停止中：所有者のアカウントが無効化されています",
         "payer_left": "一時停止中：支払う人がチームを離れたか、ロールを失いました",
         "payer_out_of_allowance": "支払う人の利用枠が尽きていました",
+        "request_cancelled": "依頼がキャンセルされました",
+        "request_denied": "ツールの呼び出しが拒否されました",
+        "request_expired": "依頼に期限内の回答がありませんでした",
         "stream_error": "回答のストリームが途切れた",
         "timeout": "タイムアウト",
         "tool_not_allowed": "許可されていないツール"
       },
       "expires": "{{time}}に期限切れ",
+      "feedsSources_one": "{{formatted}} 件のソースで使用中",
+      "feedsSources_other": "{{formatted}} 件のソースで使用中",
       "filter": "表示",
       "filters": {
         "all": "すべて",
@@ -235,6 +263,7 @@
       "review": "確認",
       "running": "実行中",
       "runningTitle": "実行中",
+      "since": "{{time}} から",
       "stats": {
         "approvalExpires": "承認の期限: {{time}}",
         "background_one": "バックグラウンドで {{formatted}} 件",
@@ -243,8 +272,11 @@
         "needsYou": "対応待ち",
         "next24h": "今後24時間",
         "nextAt": "次は {{time}}、{{name}}",
+        "questionExpires": "質問の期限: {{time}}",
+        "requestExpires": "依頼の期限: {{time}}",
         "running": "実行中",
-        "viewInHistory": "履歴で表示"
+        "viewInHistory": "履歴で表示",
+        "waiting_other": "{{formatted}} 件が回答待ち"
       },
       "step": "ステップ {{step}}",
       "stepOf": "ステップ {{step}}/{{total}}",
@@ -260,10 +292,12 @@
       "syncBlocked_other": "{{formatted}} 件は再接続が必要",
       "syncSources_one": "{{formatted}} 件のソース",
       "syncSources_other": "{{formatted}} 件のソース",
+      "teamConnection": "チームの接続",
       "thinking": "考え中",
       "timesToday_one": "今後24時間で {{formatted}} 回",
       "timesToday_other": "今後24時間で {{formatted}} 回",
       "upNext": "次の予定",
+      "viewRequest": "依頼を表示",
       "viewRuns": "実行を表示",
       "waitingForAnswer": "回答を待っています",
       "watching": "監視中",
@@ -357,6 +391,28 @@
         "tokenLimit": "トークン上限",
         "tokenLimiting": "トークン制限",
         "tokenLimitingDescription": "このエージェントが使用できる1日の合計トークン数を制限します",
+        "unattended": {
+          "ask": "アクティビティで確認して待つ",
+          "askHint": "誰かが承認または拒否するまで、実行は一時停止します。",
+          "deny": "アクションを拒否する",
+          "denyHint": "エージェントに実行できないことを伝え、そのアクションなしで続行します。",
+          "errors": {
+            "noPeople": "メンバーを 1 人以上選択してください",
+            "tooManyPeople": "選択できるメンバーは最大 {{max}} 人です"
+          },
+          "hint": "スケジュール、Webhook、API による実行に適用されます。",
+          "title": "ツールに承認が必要で、チャットに誰もいないとき",
+          "wait": "最長待機時間",
+          "waitHint": "それまでに回答がなければ、アクションは拒否され、実行は続行します。",
+          "who": {
+            "admins": "管理者",
+            "label": "確認する相手",
+            "people": "特定のメンバー",
+            "peopleLabel": "依頼するメンバー",
+            "personal": "エージェントの所有者であるあなたに確認します。",
+            "starter": "スケジュールを設定した人、いなければ管理者"
+          }
+        },
         "validJson": "有効なJSON"
       },
       "agentTypes": {
@@ -994,6 +1050,71 @@
         "loadListFailed": "アーティファクトを読み込めませんでした",
         "untitled": "アーティファクト {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "回答を追加",
+        "addField": "項目を追加",
+        "answerRow": "回答 {{index}}",
+        "answers": "回答",
+        "answersDescription": "各回答はボタンになり、それぞれがこのステップの出口になります。",
+        "answersHint": "回答は最大 {{max}} 個です。「回答なし」は常にあります。",
+        "approve": "承認",
+        "details": "入力してもらう項目",
+        "detailsDescription": "任意。回答する前に相手が入力する項目です。",
+        "fieldDefault": "初期値",
+        "fieldName": "名前",
+        "fieldOptions": "選択肢",
+        "fieldOptionsHint": "カンマで区切ってください。",
+        "fieldRow": "項目 {{index}}",
+        "fieldType": "種類",
+        "fieldTypes": {
+          "choice": "選択肢",
+          "long_text": "長いテキスト",
+          "number": "数値",
+          "text": "テキスト"
+        },
+        "fieldVariableHint": "<code>{{example}}</code> で読み取れます。",
+        "ifNobody": "誰も回答しない場合",
+        "intro": "誰かが回答するか待機時間が切れるまで、実行はここで止まります。",
+        "message": "メッセージ",
+        "meta": "{{who}} · 最長 {{wait}}",
+        "noAnswer": "回答なし",
+        "noAnswerWhen": "· 待機時間が切れたとき",
+        "reject": "却下",
+        "removeAnswer": "回答 {{index}} を削除",
+        "removeField": "項目 {{index}} を削除",
+        "savedAs": "保存先",
+        "savedAsHint": "回答は <code>{{example}}</code> で読み取れます。<code>.comment</code>、<code>.by</code>、各項目も使えます。",
+        "wait": {
+          "1d": "1 日",
+          "1h": "1 時間",
+          "30d": "30 日間",
+          "3d": "3 日間",
+          "7d": "7 日間"
+        },
+        "waitHint": "その後、実行は「回答なし」に進みます。「回答なし」がどこにもつながっていない場合、実行は期限切れとして終了します。",
+        "waitLabel": "最長待機時間",
+        "who": {
+          "admins": "管理者",
+          "editors": "編集者と管理者",
+          "hint": "実行を開始した人も、確認対象のロールを持っていれば回答できます。アプリ内で誰も開始していない実行（スケジュール、Webhook、API キー）では、スケジュールを設定した人、いなければチームの管理者に確認します。",
+          "people": "特定のメンバー",
+          "peopleCount_other": "{{count}} 人",
+          "peopleEmpty": "メンバーが見つかりません",
+          "peopleHint": "{{team}} のメンバーを選んでください。",
+          "peopleHintTeam": "チームのメンバーを選んでください。",
+          "peoplePlaceholder": "メンバーを選択",
+          "peopleSearch": "メンバーを検索",
+          "personLeft": "{{id}}（チームのメンバーではなくなりました）",
+          "personal": "あなたに確認します。他の人に確認するには、ワークフローをチームに移動してください。",
+          "roleLabel": "確認するロール",
+          "roles": "チームのロール",
+          "rolesHint": "{{team}} でそのロールを持つ全員。最初の回答が採用されます。",
+          "rolesHintTeam": "チームでそのロールを持つ全員。最初の回答が採用されます。",
+          "starter": "実行を開始した人",
+          "starterHint": "チャットでは、チャット中の人です。リクエストはチャットに表示されます。"
+        },
+        "whoTitle": "確認する相手"
+      },
       "builder": {
         "addAssignment": "割り当てを追加",
         "addCondition": "条件を追加",
@@ -1001,6 +1122,8 @@
         "agentType": "エージェントの種類",
         "agentTypePlaceholder": "エージェントの種類を選択",
         "aiAgent": "AI エージェント",
+        "approvalToolWarning": "{{tools}} の一部のアクションが「事前に確認」に設定されていますが、ワークフローのステップはまだ承認を待てません。このステップがそのアクションを使うと実行が止まります。ツールの設定でそれらのアクションを「許可」にしてください。",
+        "askPersonHint": "承認や回答を待つために一時停止",
         "assignValue": "値を割り当て",
         "assignment": "割り当て {{index}}",
         "branchName": "分岐名",
@@ -1133,6 +1256,7 @@
       },
       "nodes": {
         "agent": "エージェント",
+        "askPerson": "人に確認",
         "code": "コード",
         "condition": "If / Else",
         "else": "Else",
@@ -1221,6 +1345,24 @@
         "agentModel": "エージェント「{{name}}」のモデルを選択してください",
         "agentSchema": "エージェント「{{name}}」の JSON スキーマ: {{error}}",
         "agentStructuredOutput": "エージェント「{{name}}」で選択したモデルは構造化出力に対応していません",
+        "askPerson": {
+          "answerConnections": "「{{name}}」の回答「{{answer}}」に接続が複数あります。1 つだけ残してください",
+          "answerHandle": "「{{name}}」に接続できない回答があります。削除してから追加し直してください",
+          "answerLabel": "「{{name}}」の回答 {{index}} にラベルが必要です",
+          "answerNoConnection": "「{{name}}」の回答「{{answer}}」が次のステップにつながっていません",
+          "choiceOptions": "「{{name}}」の項目「{{field}}」には選択肢が 1 つ以上必要です",
+          "fieldKey": "「{{name}}」の 2 つの項目が「{{key}}」として保存されます",
+          "fieldLabel": "「{{name}}」の項目 {{index}} に名前が必要です",
+          "fieldVariable": "「{{name}}」の項目「{{field}}」は「{{key}}」として保存できません。回答自体がこの名前を使っているか、変数名として使えません。項目の名前を変えてください",
+          "inLoop": "「{{name}}」（人に確認）はループ内に置けません",
+          "message": "「{{name}}」（人に確認）にはメッセージが必要です",
+          "noAnswerConnections": "「{{name}}」の「回答なし」に接続が複数あります。1 つだけ残してください",
+          "noAnswers": "「{{name}}」には回答が 1 つ以上必要です",
+          "noPeople": "「{{name}}」は特定のメンバーに確認する設定ですが、誰も選ばれていません",
+          "reachEnd": "「{{name}}」の回答「{{answer}}」は最終的に終了ノードに到達する必要があります",
+          "tooManyAnswers": "「{{name}}」の回答は最大 {{max}} 個までです",
+          "unknownBranch": "「{{name}}」に、回答ではない「{{handle}}」からの接続があります"
+        },
         "branchReachEnd": "条件「{{name}}」の分岐「{{handle}}」は最終的に終了ノードに到達する必要があります",
         "caseNoConnection": "条件「{{name}}」のケース「{{handle}}」には式がありますが、分岐の接続がありません",
         "caseNoExpression": "条件「{{name}}」のケース「{{handle}}」には分岐の接続がありますが、式がありません",
@@ -1333,10 +1475,16 @@
         "monitor_expired": "モニターの期限が切れました",
         "monitor_paused": "モニターが一時停止されました",
         "payer_left": "誰かが引き継ぐまで一時停止中",
+        "question": "あなたへの質問があります",
+        "request": "あなたの対応待ち",
+        "request_answered": "依頼に回答がありました",
+        "request_expired": "依頼の期限切れ",
         "schedule": "予定したタスクが完了しました",
         "schedule_failed": "予定したタスクが失敗しました",
         "schedule_paused": "予定したタスクが一時停止されました",
-        "trigger": "Webhook を受信しました"
+        "tool_approval": "ツールの承認が必要です",
+        "trigger": "Webhook を受信しました",
+        "workflow_stopped": "ワークフローが停止しました"
       }
     },
     "push": {
@@ -1358,6 +1506,8 @@
       "monitor_expired": "モニターの期限が切れました",
       "monitor_paused": "モニターが一時停止されました",
       "more": "ほか{{count}}件",
+      "person_request": "依頼に回答がありました",
+      "person_request_expired": "依頼の期限切れ",
       "trigger": "Webhook を受信しました"
     }
   },
@@ -1499,6 +1649,8 @@
       "contextLengthSized": "このメッセージと添付ファイルには約 {{needed, number}} トークンが必要で、モデルが扱える量（{{available, number}} トークン）を超えています。ファイルの数を減らすか、小さいファイルを送ってください。",
       "contextLengthSizedKnowledge": "このメッセージと添付ファイルには約 {{needed, number}} トークンが必要で、モデルが扱える量（{{available, number}} トークン）を超えています。ファイルの数を減らすか小さいファイルを送るか、ファイル全体を送る代わりに、チャットが検索できるナレッジソースにしてください。",
       "noAnswer": "モデルが回答を始めないまま推論を続けたため、停止しました。もう一度試すか、別のモデルを選んでください。",
+      "requestCheckFailed": "このチャットが誰かの回答を待っているか確認できなかったため、何も変更していません。もう一度お試しください。",
+      "requestOpen": "このチャットは誰かの回答を待っています。依頼が回答されるか取り消されると、以前のメッセージを編集できます。",
       "serverError": "しばらくしてからもう一度お試しください。ご不便をおかけして申し訳ありません。",
       "stopped": "何も書かれる前にこの応答を停止しました。もう一度お試しください。",
       "timeLimit": "制限時間に達したため停止しました。ここまでの進行状況は保存されています。"
@@ -1542,6 +1694,24 @@
     },
     "openFile": "ファイルを開く",
     "opensInNewTab": "新しいタブで開きます",
+    "personRequest": {
+      "alsoAsked": "ほかの依頼先: {{names}}",
+      "askedAt": "依頼日時: {{time}}",
+      "cancelConfirm": "「{{title}}」を取り消しますか？",
+      "cancelConsequence": "実行はこのステップで終了し、依頼先は回答できなくなります。",
+      "cancelledAt": "取り消し済み（{{time}}）",
+      "keepWaiting": "待ち続ける",
+      "needsYourAnswer": "あなたの回答が必要",
+      "noAnswer": "期限内に回答がありませんでした",
+      "outside": "この実行は担当者の回答を待っています。",
+      "runEnded": {
+        "payer_left": "この実行の支払者が支払えなくなったため、回答後に実行が停止しました。",
+        "payer_out_of_allowance": "この実行の料金を支払う人の利用枠が上限に達したため、回答後に実行が停止しました。",
+        "resume_failed": "回答後に実行を続行できませんでした。",
+        "stopped": "実行はこのステップで停止しました。"
+      },
+      "waitingForTeam": "{{team}} の{{who}}の回答待ち"
+    },
     "question": {
       "collapse": "折りたたむ",
       "expand": "メッセージ全体を表示"
@@ -1658,6 +1828,7 @@
       "wikiRead": "Wiki ページ {{path}} を読み込み中…"
     },
     "toolApproval": {
+      "adminsTold": "{{time}} に管理者に知らせました",
       "approve": "承認",
       "approveAll": "すべて承認 ({{formatted}})",
       "approveAlways": "承認し、今後は確認しない",
@@ -1682,6 +1853,8 @@
         "denied": "拒否済み",
         "notConnected": "未接続"
       },
+      "tellAdmins": "管理者に知らせる",
+      "tellAdminsFailed": "管理者に知らせられませんでした。もう一度お試しください。",
       "title": "{{name}} · {{action}}",
       "undo": "元に戻す",
       "waitingForOthers": "この回答の他のリクエストがすべて決定されると送信されます。"
@@ -1808,7 +1981,8 @@
           "jsonSchema": "有効なJSON応答スキーマ",
           "name": "名前",
           "origins": "許可するオリジン",
-          "prompt": "プロンプト"
+          "prompt": "プロンプト",
+          "unattendedApprovals": "ツールの承認者"
         },
         "next": "次へ: {{step}}",
         "nextShort": "次へ",
@@ -2766,9 +2940,9 @@
     "sharedBody": "チームに{{type}}が共有されました: {{name}}（{{access}}）",
     "sharedBodyNoName": "チームに{{type}}が共有されました（{{access}}）",
     "sharedTitle": "あなたに共有されました",
-    "toolApprovalFallbackName": "会話",
-    "toolApprovalReview": "確認",
-    "toolApprovalTitle": "ツールの承認が必要です"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_one": "アクティビティに他{{formatted}}件",
+    "waitingMore_other": "アクティビティに他{{formatted}}件"
   },
   "pageNotFound": {
     "goHome": "ホームに戻る",
@@ -2979,6 +3153,62 @@
       "tokens_one": "{{formatted}} トークン",
       "tokens_other": "{{formatted}} トークン"
     }
+  },
+  "personRequests": {
+    "alsoAsked": "ほかの依頼先: {{names}}。最初の回答が採用されます。",
+    "alsoAskedRole": "ほかの依頼先: {{team}} の{{who}}（{{names}}）。最初の回答が採用されます。",
+    "andMore_other": "{{name}} ほか {{formatted}} 人",
+    "answerBy": "回答期限: {{time}}",
+    "answerByLong": "回答期限: {{time}}",
+    "answeredBy": "{{name}} が「{{answer}}」と回答しました（{{time}}）",
+    "answeredByYou": "あなたが「{{answer}}」と回答しました（{{time}}）",
+    "asked": "依頼先: {{names}}",
+    "askedRole": "依頼先: {{team}} の{{who}}（{{names}}）。最初の回答が採用されます。",
+    "askedSeveral": "依頼先: {{names}}。最初の回答が採用されます。",
+    "cancel": "依頼を取り消す",
+    "cancelled": "この依頼は取り消されました（{{time}}）。",
+    "cancelledNoTime": "この依頼は取り消されました。",
+    "cannotAnswer": "この依頼にはもう回答できません。",
+    "choose": "選択してください",
+    "comment": "コメント（任意）",
+    "commentHint": "{{name}} に回答と一緒に表示されます。",
+    "details": {
+      "action": "アクション",
+      "arguments": "引数",
+      "argumentsWithheld": "表示されていません：シークレットが含まれていないか確認できませんでした。",
+      "tool": "ツール"
+    },
+    "errors": {
+      "already_answered": "ほかの人が先にこの依頼に回答しました。",
+      "bad_answer": "この依頼にない回答です。再読み込みしてやり直してください。",
+      "bad_field_values": "一部の項目が正しくありません。マークされた項目を確認してください。",
+      "bad_request": "回答を読み取れませんでした。もう一度お試しください。",
+      "cancelled": "この依頼は取り消されました。",
+      "comment_too_long": "コメントが長すぎます。",
+      "expired": "この依頼は回答される前に期限切れになりました。",
+      "internal_error": "問題が発生しました。もう一度お試しください。",
+      "network": "サーバーに接続できませんでした。もう一度お試しください。",
+      "not_allowed": "この依頼に回答できるメンバーに含まれていません。",
+      "not_found": "この依頼は存在しないか、表示する権限がありません。",
+      "not_starter": "この依頼を取り消せるのは、実行を開始した人だけです。",
+      "unauthorized": "依頼に回答するにはサインインしてください。"
+    },
+    "expired": "期限内に回答がなかったため、依頼は期限切れになりました（{{time}}）。",
+    "fieldInvalid": "この値を確認してください。",
+    "loadError": "依頼を読み込めませんでした",
+    "morePeople_other": "ほか {{formatted}} 人",
+    "notFound": "この依頼は存在しないか、表示する権限がありません。",
+    "nothingLeft": "対応は不要です。",
+    "numberInvalid": "数値を入力してください。",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "桁区切りを付けずに数値を入力してください（例: 1000）。小数点以下が3桁のときは末尾に0を付けてください（例: 2.3750）。",
+    "quoted": "「{{text}}」",
+    "refreshFailed": "依頼を更新できませんでした。表示が最新ではない可能性があります。",
+    "request": "依頼",
+    "setBy": "設定者: {{name}}",
+    "startedBy": "開始者: {{name}}",
+    "waitingFor": "{{name}} の回答待ち",
+    "waitingUntil": "{{time}} まで回答を待ちます"
   },
   "prompts": {
     "checks": {
@@ -4174,7 +4404,8 @@
         "system": "システム",
         "webhook": "Webhook",
         "workflow": "ワークフロー"
-      }
+      },
+      "waiting": "回答待ち"
     },
     "prompts": {
       "actions": "{{name}} の操作",
@@ -5801,7 +6032,8 @@
       "teamMeta_one": "{{count}}人 · {{role}}",
       "teamMeta_other": "{{count}}人 · {{role}}",
       "teamRole": "チーム · {{role}}",
-      "teams": "チーム"
+      "teams": "チーム",
+      "waitingElsewhere": "別のワークスペースであなたの対応を待っている項目があります"
     },
     "team": {
       "navEntry": "チーム"

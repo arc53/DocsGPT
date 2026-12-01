@@ -62,7 +62,7 @@ export default function WakeEventRow({
     <>
       <BellRing aria-hidden className="text-muted-foreground" />
       <span className="text-muted-foreground shrink-0">
-        {t(wakeLabelKey(wake.source))}
+        {t(wakeLabelKey(wake.source, events[0]?.status))}
       </span>
       {title && (
         <span

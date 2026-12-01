@@ -1025,6 +1025,17 @@ function translateV1ChunkToInternalEvents(
       });
     } else if (ext.type === 'id') {
       events.push({ type: 'id', id: ext.conversation_id });
+    } else if (ext.type === 'waiting') {
+      // The workflow stopped to ask a person (CONTRACT §11.6): only the wait.
+      events.push({
+        type: 'person_request',
+        request: {
+          id: ext.request_id,
+          status: 'open',
+          title: ext.title,
+          deadline: ext.deadline,
+        },
+      });
     }
     return events;
   }

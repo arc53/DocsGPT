@@ -66,6 +66,7 @@ from docsgpt.storage.db.repositories.agents import (
     is_agent_prompt_ref,
 )
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.shared_conversations import (
     SharedConversationsRepository,
 )
@@ -73,12 +74,16 @@ from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
 from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from docsgpt.agents.unattended_approvals import forget_named_people
+from docsgpt.agents.unattended_approvals import scope_errors as unattended_scope_errors
 from docsgpt.api.user.workflows.routes import (
+    ask_person_scope_errors,
     custom_model_refusal,
     graph_model_ids,
     parse_workflow_graph,
     plan_graph_save,
     refused_custom_models,
+    stored_nodes as stored_workflow_nodes,
     workflow_graph_errors,
     write_graph_save,
 )
@@ -1269,7 +1274,10 @@ class CreateAgent(Resource):
         if inline_graph is not None:
             required_fields = [f for f in required_fields if f != "workflow"]
             validate_fields = [f for f in validate_fields if f != "workflow"]
-            graph_errors = workflow_graph_errors(inline_graph, draft=not is_published, user_id=user)
+            # Who an Ask a Person step may ask depends on the workspace, read below.
+            graph_errors = workflow_graph_errors(
+                inline_graph, draft=not is_published, user_id=user, ask_scope=False
+            )
             if graph_errors:
                 return _graph_validation_failed(graph_errors)
         missing_fields = check_required_fields(data, required_fields)
@@ -1292,6 +1300,16 @@ class CreateAgent(Resource):
                 except WorkspaceError as err:
                     return err.response()
                 owner_id, created_by = workspace.owner_for_create(user)
+                if inline_graph is not None:
+                    # A draft checks the people it names too: publishing it later won't.
+                    scope_errors = ask_person_scope_errors(
+                        inline_graph["nodes"], owner_id, conn, named_only=not is_published,
+                    )
+                    if scope_errors:
+                        return _graph_validation_failed(scope_errors)
+                approval_errors = unattended_scope_errors(data.get("config"), owner_id, conn, agent_type=agent_type)
+                if approval_errors:
+                    return _reject(approval_errors[0], user, "config")
                 model_refusal = _custom_model_refusal(conn, owner_id, data, inline_graph, user)
                 if model_refusal is not None:
                     return model_refusal
@@ -1816,6 +1834,15 @@ class UpdateAgent(Resource):
                         update_fields["config"] = keep_owner_only_config(
                             normalized_config or {}, existing_agent, is_team_editor,
                         )
+                        approval_errors = unattended_scope_errors(
+                            update_fields["config"],
+                            existing_agent.get("user_id"),
+                            conn,
+                            stored=existing_agent.get("config") or {},
+                            agent_type=data.get("agent_type") or existing_agent.get("agent_type"),
+                        )
+                        if approval_errors:
+                            return _reject(approval_errors[0], user, field)
                     elif field == "limited_token_mode":
                         raw_value = data.get("limited_token_mode", False)
                         bool_value = (
@@ -2079,8 +2106,13 @@ class UpdateAgent(Resource):
                         live_graph = runs_live or _workflow_runs_elsewhere(
                             conn, existing_agent.get("workflow_id"), pg_agent_id,
                         )
+                        existing_workflow = (
+                            WorkflowsRepository(conn).get(str(existing_agent["workflow_id"]), owner_id)
+                            if existing_agent.get("workflow_id") else None
+                        )
                         graph_errors = workflow_graph_errors(
                             inline_graph, draft=not live_graph, user_id=owner_id, editor_id=user,
+                            stored_nodes=stored_workflow_nodes(conn, existing_workflow),
                         )
                     elif runs_live:
                         existing_workflow_id = existing_agent.get("workflow_id")
@@ -2567,6 +2599,7 @@ class DeleteAgent(Resource):
                     )
                 pg_agent_id = str(agent["id"])
                 workflow_id = agent.get("workflow_id")
+                requests_repo = PersonRequestsRepository(conn)
                 # For workflow-type agents, delete the owned workflow in the
                 # same transaction. workflow_nodes/workflow_edges cascade
                 # via ON DELETE CASCADE so the single owner-scoped delete
@@ -2575,12 +2608,25 @@ class DeleteAgent(Resource):
                 # whose ``workflow_id`` pointed at another user's workflow gut
                 # that user's graph.
                 if agent.get("agent_type") == "workflow" and workflow_id:
+                    # Only the runs of a workflow the owner owns, which the delete below takes: a row
+                    # pointing at someone else's workflow must not stop that one's runs.
+                    owned = WorkflowsRepository(conn).get(str(workflow_id), owner_id) is not None
+                    asking = requests_repo.open_ids_for_agents(
+                        [pg_agent_id], workflow_ids=[str(workflow_id)] if owned else [], kind="step"
+                    )
+                    if asking:
+                        # Before the delete takes its runs with the workflow: they end cancelled, those asked told.
+                        from docsgpt.person_requests.resume import stop_for_agent
+
+                        stop_for_agent(asking)
                     try:
                         WorkflowsRepository(conn).delete(str(workflow_id), owner_id)
                     except Exception as wf_err:
                         current_app.logger.warning(
                             f"Workflow cleanup failed for agent {pg_agent_id}: {wf_err}"
                         )
+                # Read before the delete nulls their ``agent_id``; settled once it commits.
+                waiting_requests = requests_repo.open_ids_for_agents([pg_agent_id], kind="tool")
                 # Team grants go with the row (AFTER DELETE trigger, 0021);
                 # the switches table has no FK, so drop it explicitly.
                 agents_repo.delete(pg_agent_id, owner_id)
@@ -2601,6 +2647,11 @@ class DeleteAgent(Resource):
         except Exception as err:
             current_app.logger.error(f"Error deleting agent: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
+        if waiting_requests:
+            # Runs waiting on an approval can't go on without their agent: end them, cancel the requests.
+            from docsgpt.person_requests.resume import stop_for_agent
+
+            stop_for_agent(waiting_requests)
         return make_response(jsonify({"id": pg_agent_id}), 200)
 
 
@@ -2953,6 +3004,12 @@ class AdoptAgent(Resource):
                 for col in ("json_schema", "models", "shared_metadata", "config", "starters"):
                     if template.get(col) is not None:
                         create_kwargs[col] = template[col]
+                # The people a template names to approve tool calls are its own workspace's; in Personal the
+                # adopter is asked.
+                if create_kwargs.get("config") is not None:
+                    create_kwargs["config"] = forget_named_people(
+                        create_kwargs["config"], personal=workspace.is_personal
+                    )
                 # The copy runs on its owner's models: a custom model the save
                 # rule refuses (a person's on a team's copy, a team's on a
                 # personal or other team's copy) would fail every run, so it is dropped.

@@ -208,6 +208,9 @@ class TestStreamResourcePost:
             "docsgpt.api.answer.routes.stream.StreamResource.validate_request",
             return_value=None,
         ), patch(
+            "docsgpt.api.answer.routes.stream.open_requests_an_edit_deletes",
+            return_value=[],
+        ), patch(
             "docsgpt.api.answer.routes.stream.StreamResource.check_usage",
             return_value=None,
         ), patch(
@@ -230,6 +233,131 @@ class TestStreamResourcePost:
             call_kwargs = mock_complete.call_args
             assert call_kwargs.kwargs.get("index") == 3
             assert call_kwargs.kwargs.get("attachment_ids") == ["att1", "att2"]
+
+
+@pytest.mark.unit
+class TestEditPastAnOpenRequest:
+    """An edit or retry at ``index`` deletes the turns from there: not while one waits for a person."""
+
+    def test_is_refused_before_the_stream_starts(self, stream_client, mock_stream_processor):
+        conv_id = str(uuid.uuid4())
+        mock_stream_processor.conversation_id = conv_id
+        with patch(
+            "docsgpt.api.answer.routes.stream.open_requests_an_edit_deletes", return_value=["r1"],
+        ) as lookup, patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.check_usage", return_value=None,
+        ), patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.complete_stream",
+        ) as complete:
+            resp = stream_client.post(
+                "/stream",
+                data=json.dumps({"question": "edited", "conversation_id": conv_id, "index": 1}),
+                content_type="application/json",
+            )
+        assert resp.status_code == 409
+        body = resp.get_data(as_text=True)
+        assert '"code": "request_open"' in body
+        lookup.assert_called_once_with(conv_id, "test_user", 1)
+        complete.assert_not_called()
+
+    @pytest.mark.parametrize("index", [True, False, -1, 1.5, "1", [1], {"i": 1}])
+    def test_an_index_that_is_not_a_position_is_refused_before_anything_runs(
+        self, stream_client, mock_stream_processor, index
+    ):
+        conv_id = str(uuid.uuid4())
+        with patch(
+            "docsgpt.api.answer.routes.stream.open_requests_an_edit_deletes", return_value=[],
+        ) as lookup, patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.complete_stream",
+        ) as complete:
+            resp = stream_client.post(
+                "/stream",
+                data=json.dumps({"question": "edited", "conversation_id": conv_id, "index": index}),
+                content_type="application/json",
+            )
+        assert resp.status_code == 400
+        assert "index" in resp.get_json()["message"]
+        lookup.assert_not_called()
+        mock_stream_processor.build_agent.assert_not_called()
+        complete.assert_not_called()
+
+    def test_a_null_index_is_no_edit(self, stream_client, mock_stream_processor):
+        def fake_stream(*args, **kwargs):
+            yield f'data: {json.dumps({"type": "end"})}\n\n'
+
+        conv_id = str(uuid.uuid4())
+        with patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.check_usage", return_value=None,
+        ), patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.complete_stream", side_effect=fake_stream,
+        ) as complete:
+            resp = stream_client.post(
+                "/stream",
+                data=json.dumps({"question": "hi", "conversation_id": conv_id, "index": None}),
+                content_type="application/json",
+            )
+        assert resp.status_code == 200
+        assert complete.call_args.kwargs.get("index") is None
+
+    def test_a_failed_lookup_refuses_the_edit_as_retryable(self, stream_client, mock_stream_processor):
+        from docsgpt.api.answer.routes.stream import OpenRequestCheckError
+
+        conv_id = str(uuid.uuid4())
+        mock_stream_processor.conversation_id = conv_id
+        with patch(
+            "docsgpt.api.answer.routes.stream.open_requests_an_edit_deletes",
+            side_effect=OpenRequestCheckError(),
+        ), patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.check_usage", return_value=None,
+        ), patch(
+            "docsgpt.api.answer.routes.stream.StreamResource.complete_stream",
+        ) as complete:
+            resp = stream_client.post(
+                "/stream",
+                data=json.dumps({"question": "edited", "conversation_id": conv_id, "index": 1}),
+                content_type="application/json",
+            )
+        assert resp.status_code == 503
+        assert '"code": "request_check_failed"' in resp.get_data(as_text=True)
+        complete.assert_not_called()
+
+    def test_the_lookup_raises_when_the_database_fails(self):
+        from docsgpt.api.answer.routes.stream import OpenRequestCheckError, open_requests_an_edit_deletes
+
+        with patch("docsgpt.api.answer.routes.stream.db_readonly", side_effect=RuntimeError("down")):
+            with pytest.raises(OpenRequestCheckError):
+                open_requests_an_edit_deletes(str(uuid.uuid4()), "alice", 0)
+
+    def test_finds_the_open_request_only_in_the_callers_chat(self, pg_conn):
+        from contextlib import contextmanager
+        from datetime import datetime, timedelta, timezone
+
+        from docsgpt.api.answer.routes.stream import open_requests_an_edit_deletes
+        from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+        from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+
+        chat = ConversationsRepository(pg_conn)
+        conv_id = str(chat.create("alice", "Refunds")["id"])
+        now = datetime.now(timezone.utc)
+        request = PersonRequestsRepository(pg_conn).create(
+            kind="tool", team_id=None, owner_id="alice", title="Approve", message="m",
+            answers=[{"label": "OK", "sourceHandle": "ok"}], asked_user_ids=["alice"], starter_id="alice",
+            conversation_id=conv_id, deadline=now + timedelta(days=1), created_at=now,
+        )
+        chat.append_message(conv_id, {"prompt": "hi", "response": "hello"})
+        chat.append_message(conv_id, {"prompt": "refund", "metadata": {"person_request": {"id": str(request["id"])}}})
+
+        @contextmanager
+        def _conn():
+            yield pg_conn
+
+        with patch("docsgpt.api.answer.routes.stream.db_readonly", _conn):
+            assert open_requests_an_edit_deletes(conv_id, "alice", 0) == [str(request["id"])]
+            assert open_requests_an_edit_deletes(conv_id, "alice", 1) == [str(request["id"])]
+            assert open_requests_an_edit_deletes(conv_id, "alice", 2) == []
+            assert open_requests_an_edit_deletes(conv_id, "mallory", 0) == []
+            assert open_requests_an_edit_deletes(conv_id, "alice", None) == []
+            assert open_requests_an_edit_deletes(None, "alice", 0) == []
 
 
 @pytest.mark.unit
