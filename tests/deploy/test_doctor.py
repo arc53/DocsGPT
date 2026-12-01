@@ -365,12 +365,15 @@ class FakeConnection:
         return False
 
 
-def _postgres_answering(monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x"):
+def _postgres_answering(
+    monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x", known=("0031_x",)
+):
     import psycopg
 
     cursor = FakeCursor(version, table, revision)
     monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
     monkeypatch.setattr(commands, "_migration_head", lambda: head)
+    monkeypatch.setattr(commands, "_revision_known", lambda name: name in known)
     return cursor
 
 
@@ -393,19 +396,54 @@ class TestPostgresCheck:
             "neither query may pin a schema alembic never promised"
         )
 
-    def test_a_database_with_no_schema_yet(self, monkeypatch):
-        """The commonest first-run state: the database exists, nothing has been migrated into it."""
+    @pytest.mark.parametrize("env", [{}, {"AUTO_MIGRATE": "true"}, {"AUTO_MIGRATE": "1"}])
+    def test_an_empty_database_is_migrated_on_start(self, monkeypatch, env):
+        """The commonest first-run state: the database exists, nothing has been migrated into it yet, and the
+        backend migrates it when it starts (``AUTO_MIGRATE`` is on unless the settings file turns it off)."""
         _postgres_answering(monkeypatch, table=None, revision=None)
-        check = commands._check_postgres("postgresql://localhost/d")
-        assert check.level == "fail"
-        assert "docsgpt migrate" in check.detail
+        check = commands._check_postgres("postgresql://localhost/d", env)
+        assert check.level == "warn"
+        assert "no schema yet" in check.detail
+        assert "migrates it on start" in check.detail and "docsgpt migrate" in check.detail
 
-    def test_a_schema_behind_this_version(self, monkeypatch):
-        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x")
-        check = commands._check_postgres("postgresql://localhost/d")
+    @pytest.mark.parametrize("off", ["false", "0", "off", "No"])
+    def test_an_empty_database_fails_while_auto_migrate_is_off(self, monkeypatch, off):
+        """Nothing will migrate it: production runs this way, and runs ``docsgpt migrate`` itself."""
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": off})
         assert check.level == "fail"
-        assert "0029_old" in check.detail and "0031_x" in check.detail
-        assert "docsgpt migrate" in check.detail
+        assert "no schema yet" in check.detail
+        assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
+
+    def test_an_empty_alembic_table_counts_as_no_schema(self, monkeypatch):
+        _postgres_answering(monkeypatch, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "false"})
+        assert check.level == "fail"
+        assert "no schema yet" in check.detail
+
+    def test_a_schema_behind_this_version_is_migrated_on_start(self, monkeypatch):
+        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {})
+        assert check.level == "warn"
+        assert "0029_old" in check.detail and "0031_x" in check.detail and "behind" in check.detail
+        assert "migrates it on start" in check.detail and "docsgpt migrate" in check.detail
+
+    def test_a_schema_behind_this_version_fails_while_auto_migrate_is_off(self, monkeypatch):
+        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "false"})
+        assert check.level == "fail"
+        assert "0029_old" in check.detail and "0031_x" in check.detail and "behind" in check.detail
+        assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate", ["true", "false"])
+    def test_a_revision_this_version_does_not_know_fails(self, monkeypatch, auto_migrate):
+        """Migrated by a newer version, or by another branch: migrating on start cannot fix it."""
+        _postgres_answering(monkeypatch, revision="0040_newer", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": auto_migrate})
+        assert check.level == "fail"
+        assert "0040_newer" in check.detail and "0031_x" in check.detail
+        assert "does not know" in check.detail
+        assert "migrates it on start" not in check.detail
 
     def test_a_database_that_does_not_answer(self, monkeypatch):
         import psycopg
@@ -586,6 +624,69 @@ class TestPostgresCheckAgainstAServer:
 
         assert check.level == "fail", check.detail
         assert "may not create" in check.detail
+
+    def _admin(self, proc):
+        return dict(host=proc.host, port=proc.port, user=proc.user, password=proc.password, dbname="postgres")
+
+    def _database(self, proc, name, revision=None):
+        """A database of that name, empty or with ``alembic_version`` stamped at ``revision``."""
+        import psycopg
+
+        with psycopg.connect(**self._admin(proc), autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+            conn.execute(f'CREATE DATABASE "{name}" TEMPLATE template0')
+        if revision:
+            with psycopg.connect(**{**self._admin(proc), "dbname": name}, autocommit=True) as conn:
+                conn.execute("CREATE TABLE alembic_version (version_num varchar(64) PRIMARY KEY)")
+                conn.execute("INSERT INTO alembic_version VALUES (%s)", (revision,))
+        return self._uri(proc, name)
+
+    def _drop(self, proc, name):
+        import psycopg
+
+        with psycopg.connect(**self._admin(proc), autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+
+    @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
+    def test_an_empty_database(self, postgresql_proc, auto_migrate, level):
+        uri = self._database(postgresql_proc, "doctor_empty")
+        try:
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": auto_migrate})
+        finally:
+            self._drop(postgresql_proc, "doctor_empty")
+
+        assert check.level == level, check.detail
+        assert "no schema yet" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
+    def test_a_database_at_an_older_revision(self, postgresql_proc, auto_migrate, level):
+        """Against this package's own migrations: the revision before head is known, and behind."""
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        head = commands._migration_head()
+        ini = commands._alembic_ini()
+        config = Config(str(ini))
+        config.set_main_option("script_location", str(ini.parent / "alembic"))
+        older = ScriptDirectory.from_config(config).get_revision(head).down_revision
+        uri = self._database(postgresql_proc, "doctor_behind", older)
+        try:
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": auto_migrate})
+        finally:
+            self._drop(postgresql_proc, "doctor_behind")
+
+        assert check.level == level, check.detail
+        assert older in check.detail and head in check.detail and "behind" in check.detail
+
+    def test_a_database_at_a_revision_this_version_does_not_know(self, postgresql_proc):
+        uri = self._database(postgresql_proc, "doctor_unknown", "9999_from_another_branch")
+        try:
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_unknown")
+
+        assert check.level == "fail", check.detail
+        assert "9999_from_another_branch" in check.detail and "does not know" in check.detail
 
     def test_a_server_that_is_not_there(self):
         with socket.socket() as probe:

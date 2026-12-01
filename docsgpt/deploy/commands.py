@@ -871,26 +871,76 @@ class Check:
 MARKS = {"ok": "ok  ", "warn": "warn", "fail": "FAIL"}
 
 
-def _migration_head() -> Optional[str]:
-    """The newest revision shipped with this package, or None when alembic cannot say."""
+def _alembic_ini() -> Path:
+    """The ``alembic.ini`` shipped with this package."""
+    return Path(__file__).resolve().parents[1] / "alembic.ini"
+
+
+def _migration_script() -> Optional[Any]:
+    """This package's alembic script directory, or None when alembic is missing or cannot read it."""
     try:
         from alembic.config import Config
         from alembic.script import ScriptDirectory
     except ImportError:
         return None
-    ini = Path(__file__).resolve().parents[1] / "alembic.ini"
+    ini = _alembic_ini()
     if not ini.is_file():
         return None
     config = Config(str(ini))
     config.set_main_option("script_location", str(ini.parent / "alembic"))
     try:
-        return ScriptDirectory.from_config(config).get_current_head()
+        return ScriptDirectory.from_config(config)
     except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
         return None
 
 
+def _migration_head() -> Optional[str]:
+    """The newest revision shipped with this package, or None when alembic cannot say."""
+    script = _migration_script()
+    if script is None:
+        return None
+    try:
+        return script.get_current_head()
+    except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
+        return None
+
+
+def _revision_known(revision: str) -> bool:
+    """Whether ``revision`` is one of this package's migrations, so migrating from it reaches head.
+
+    A database stamped by a newer version, or by another branch, is not: ``alembic upgrade`` cannot start from
+    it, and the backend fails to start rather than migrating it.
+
+    Args:
+        revision: The ``version_num`` the database holds.
+
+    Returns:
+        True when this package ships that revision; False when it does not, or alembic cannot say.
+    """
+    script = _migration_script()
+    if script is None:
+        return False
+    try:
+        return script.get_revision(revision) is not None
+    except Exception:  # noqa: BLE001 - alembic raises CommandError for an unknown revision, and more
+        return False
+
+
 #: What turns a boolean setting off, as pydantic reads it.
 _OFF = frozenset({"0", "false", "f", "no", "n", "off"})
+
+
+def _setting_off(env: Mapping[str, str], name: str) -> bool:
+    """Whether the settings file turns a boolean setting off; unset leaves it at its default, on.
+
+    Args:
+        env: The stack's settings file.
+        name: The setting, such as ``AUTO_MIGRATE``.
+
+    Returns:
+        True when the file sets it to a value pydantic reads as false.
+    """
+    return str(env.get(name) or "").strip().lower() in _OFF
 
 
 def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Check]:
@@ -924,7 +974,7 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
         return None
     missing = f'PostgreSQL {version}, database "{name}" does not exist'
     for setting in ("AUTO_CREATE_DB", "AUTO_MIGRATE"):
-        if str(env.get(setting) or "").strip().lower() in _OFF:
+        if _setting_off(env, setting):
             return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
     if not may_create:
         return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
@@ -933,12 +983,43 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
                                      "`docsgpt migrate` now")
 
 
+def _schema_not_at_head(version: str, current: Optional[str], head: str, env: Mapping[str, str]) -> Check:
+    """What to say about a database whose schema is empty or behind this version, or from elsewhere.
+
+    The backend migrates its database when it starts (``AUTO_MIGRATE``), so an empty schema or one at an
+    older revision of this package is not a fault while that is on. It is one while it is off, as in
+    production, where ``docsgpt migrate`` is run by hand. A revision this package does not ship (a newer
+    version's, or another branch's) fails either way: migrating cannot start from it.
+
+    Args:
+        version: The server's version.
+        current: The revision the database is at; None when nothing has been migrated into it.
+        head: The revision this version wants.
+        env: The stack's settings file.
+
+    Returns:
+        The ``postgres`` line of the report.
+    """
+    migrates = not _setting_off(env, "AUTO_MIGRATE")
+    if current is None:
+        state = f"PostgreSQL {version}, no schema yet"
+    elif _revision_known(current):
+        state = f"PostgreSQL {version} at {current}, behind this version's {head}"
+    else:
+        return Check("postgres", "fail", f"PostgreSQL {version} at {current}, which this version does not know "
+                                         f"(a newer version or another branch migrated it) and cannot migrate to "
+                                         f"{head}; run the version that migrated it")
+    if migrates:
+        return Check("postgres", "warn", f"{state}; DocsGPT migrates it on start, or run `docsgpt migrate` now")
+    return Check("postgres", "fail", f"{state}, and AUTO_MIGRATE is off; run `docsgpt migrate`")
+
+
 def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None) -> Check:
     """Connect, and say whether the schema is the one this version expects.
 
     Args:
         uri: The database to check.
-        env: The stack's settings file; what it says about creating a missing database.
+        env: The stack's settings file; what it says about creating a missing database and migrating it.
 
     Returns:
         The ``postgres`` line of the report.
@@ -971,11 +1052,8 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
             return not_created
         return Check("postgres", "fail", f"cannot connect to {_endpoint(uri)}: {_scrub(str(exc).strip(), uri)}")
     head = _migration_head()
-    if not current:
-        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet; run `docsgpt migrate`")
-    if head and current != head:
-        return Check("postgres", "fail", f"PostgreSQL {version} at {current}, this version wants {head}; "
-                                         "run `docsgpt migrate`")
+    if not current or (head and current != head):
+        return _schema_not_at_head(version, current or None, head or "the newest revision", env or {})
     return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")
 
 
