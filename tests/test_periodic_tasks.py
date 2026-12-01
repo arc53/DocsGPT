@@ -218,8 +218,11 @@ class TestBeatSchedule:
 @pytest.mark.unit
 class TestScheduleReachesEveryProcess:
     def test_the_config_module_sets_it(self):
-        assert celeryconfig.beat_schedule == periodic_tasks.beat_schedule()
-        assert len(celeryconfig.beat_schedule) >= 24
+        """Every entry is there. A module imported earlier may have added its own with ``add_periodic_task``."""
+        expected = periodic_tasks.beat_schedule()
+
+        assert len(expected) >= 24
+        assert {name: celeryconfig.beat_schedule.get(name) for name in expected} == expected
 
     def test_an_app_rebuilt_from_its_pickle_has_it(self):
         """Pickling keeps the app's configuration and nothing registered on the object at run time."""
