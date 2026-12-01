@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -45,6 +46,10 @@ class FakeHeadless:
                 outcome["waiting"] = event["request"]
             elif event.get("type") == "error":
                 outcome["error"], outcome["error_type"] = event.get("error"), "stream_error"
+                # As the runner does: a reason the agent kept (moved before asking) names the ending.
+                ended = getattr(agent, "_ended_reason", None)
+                if isinstance(ended, dict) and ended.get("failed_reason"):
+                    outcome["error"], outcome["error_type"] = ended.get("error"), ended["failed_reason"]
             elif event.get("type") == "workflow_step" and event.get("status") == "completed":
                 outcome["steps_completed"] += 1
         return outcome
@@ -1338,6 +1343,47 @@ class TestAWorkflowAgentMoved:
         assert ended["result"]["failed_reason"] == "request_cancelled"
         assert ended["result"]["error"] == resume.AGENT_MOVED_BEFORE_ASKING
         assert any(resume.AGENT_MOVED_BEFORE_ASKING in str(e.get("error")) for e in of_type(events, "error"))
+
+    def test_a_headless_run_that_stops_to_ask_after_the_move_reports_a_cancel(self, pg_conn, monkeypatch):
+        # The scheduled run's row copies the outcome's ``error_type``: a cancel, not a ``stream_error`` failure.
+        from docsgpt.agents import headless_runner as hr
+        from tests.workspaces.move_support import team
+
+        _team_id, principal = team(pg_conn)
+        workflow_id = saved_workflow(pg_conn, "eddie")
+        row = AgentsRepository(pg_conn).create("eddie", "Refunds", "published", agent_type="workflow",
+                                               workflow_id=workflow_id, default_model_id="m")
+        agent = make_agent(graph(), workflow_id, owner="eddie", endpoint="schedule")
+        agent.agent_id = str(row["id"])
+        mark_waiting = WorkflowRunsRepository.mark_waiting
+
+        def moved_meanwhile(repo, *args, **kwargs):
+            saved = mark_waiting(repo, *args, **kwargs)
+            for table, row_id in (("agents", str(row["id"])), ("workflows", workflow_id)):
+                pg_conn.execute(text(f"UPDATE {table} SET user_id = :p WHERE id = CAST(:id AS uuid)"),
+                                {"p": principal, "id": row_id})
+            return saved
+
+        @contextmanager
+        def _use_pg_conn():
+            yield pg_conn
+
+        monkeypatch.setattr("docsgpt.agents.tool_executor.db_readonly", _use_pg_conn)
+        monkeypatch.setattr(hr, "get_prompt", lambda _pid: "system prompt")
+        monkeypatch.setattr(hr.AgentCreator, "create_agent", classmethod(lambda cls, *a, **kw: agent))
+        monkeypatch.setattr(hr.PromptRenderer, "render_prompt", lambda self, **kw: "prompt")
+        with routed(pg_conn), patch.object(WorkflowRunsRepository, "mark_waiting", moved_meanwhile), \
+             patch("docsgpt.core.model_utils.validate_model_id", return_value=True), \
+             patch("docsgpt.core.model_utils.get_provider_from_model_id", return_value="openai"), \
+             patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
+             patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000), \
+             patch("docsgpt.agents.headless_runner.QuotaService.check", return_value=None):
+            outcome = hr.run_agent_headless(row, "refund please", endpoint="schedule", payer="eddie")
+
+        assert outcome["waiting"] is None
+        assert outcome["error_type"] == "request_cancelled"
+        assert outcome["error"] == resume.AGENT_MOVED_BEFORE_ASKING
+        assert _run(pg_conn, agent._engine.workflow_run_id)["result"]["failed_reason"] == "request_cancelled"
 
 
 class TestTheSandboxAtAStop:

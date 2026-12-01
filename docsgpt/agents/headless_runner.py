@@ -615,6 +615,8 @@ def _run_agent_headless(
     sources_log: List[Dict[str, Any]] = []
     tool_calls: List[Dict[str, Any]] = []
     stream_error: Optional[str] = None
+    # The last error event was a guardrail's block, which no ended reason of the agent's replaces.
+    guardrail_blocked = False
     # Responses continuity (response id, reasoning state, usage) the agent
     # reports for the turn; a continuation stores it like a chat turn does.
     message_metadata: Dict[str, Any] = {}
@@ -658,7 +660,8 @@ def _run_agent_headless(
             # truthy instead of reading as "ok".
             if event.get("type") == "error":
                 stream_error = str(event.get("error") or "")[:500] or "unspecified"
-                if event.get("guardrail"):
+                guardrail_blocked = bool(event.get("guardrail"))
+                if guardrail_blocked:
                     # Same rule as the streaming route: a blocked turn must not
                     # record what was blocked. A scheduled run has no client to
                     # retract from, so the stored result is all there is.
@@ -833,8 +836,15 @@ def _run_agent_headless(
         )
         error = f"headless allowlist blocked required tool: {blocked}"[:500]
     elif stream_error:
-        error_type = "stream_error"
-        error = stream_error
+        # A workflow whose agent moved workspace before its Ask a Person step could ask ends as a move ends a
+        # waiting run (``request_cancelled``, not a failure): its agent says so in ``_ended_reason``.
+        ended = None if guardrail_blocked else getattr(agent, "_ended_reason", None)
+        if isinstance(ended, dict) and ended.get("failed_reason"):
+            error_type = str(ended["failed_reason"])
+            error = str(ended.get("error") or stream_error)[:500]
+        else:
+            error_type = "stream_error"
+            error = stream_error
     else:
         error_type = None
     if error_type or waiting is not None:

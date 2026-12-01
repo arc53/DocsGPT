@@ -1693,6 +1693,46 @@ class TestWaitingForAPerson:
         sched = self._end_at_the_step(pg_engine, "request_cancelled")
         assert sched["consecutive_failure_count"] == 1
 
+    _MOVED = {
+        **_WAITING,
+        "waiting": None,
+        "error_type": "request_cancelled",
+        "error": "The agent was moved to another workspace while this run went on, so nobody was asked.",
+    }
+
+    def test_a_run_whose_agent_moved_before_its_step_asked_is_a_cancel(self, pg_engine, patched_engine, stub_events):
+        # The runner's outcome names the cancel (the workflow agent's ended reason); the row keeps it.
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._MOVED)):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-m")
+        assert result["status"] == "failed" and result["error_type"] == "request_cancelled"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["error_type"] == "request_cancelled" and row["error"] == self._MOVED["error"]
+        assert sched["consecutive_failure_count"] == 1, "a cancel neither counts nor resets the streak"
+
+    def test_a_resumed_run_whose_agent_moved_before_its_next_step_asked_is_a_cancel(
+        self, pg_engine, patched_engine, stub_events
+    ):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        # As ``resume._carry_on`` records it: the outcome alone, no error type of its own.
+        result = finish_resumed_scheduled_run(str(run["id"]), dict(self._MOVED))
+        assert result["status"] == "failed" and result["error_type"] == "request_cancelled"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["error_type"] == "request_cancelled" and row["error"] == self._MOVED["error"]
+        assert sched["consecutive_failure_count"] == 1
+
     def _answered_before_the_wait_was_recorded(self, pg_engine, run_id, **ending):
         """The fake first segment: its request is answered and the rest finished before it returns."""
         from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
