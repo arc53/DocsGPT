@@ -1005,6 +1005,31 @@ class TestDoctor:
         assert "FAIL" in captured.out
         assert "1 problem" in captured.err
 
+    def test_advice_to_migrate_another_database_says_to_point_the_settings_at_it(self, tmp_path, capsys, monkeypatch):
+        """``docsgpt migrate`` and startup use POSTGRES_URI from the settings, not doctor's --postgres-uri."""
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "other" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/configured\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path), "--postgres-uri", "postgresql://u:secret@localhost/other"],
+             _context())
+        out = capsys.readouterr().out
+        assert "set POSTGRES_URI to the database checked here" in out
+        assert "secret" not in out and "postgresql://" not in out
+
+    @pytest.mark.parametrize("flag", [[], ["--postgres-uri", "postgresql://u:pw@localhost/configured"]])
+    def test_advice_for_the_configured_database_is_left_as_it_is(self, tmp_path, capsys, monkeypatch, flag):
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "configured" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/configured\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path), *flag], _context())
+        assert "set POSTGRES_URI" not in capsys.readouterr().out
+
     def test_a_hand_edited_port_is_reported_not_raised(self, tmp_path, monkeypatch):
         """Doctor exists to explain a broken setup, so it must not traceback on one."""
         self._only(

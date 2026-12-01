@@ -1120,6 +1120,26 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
     return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")
 
 
+def _for_the_database_checked(check: Check, elsewhere: bool) -> Check:
+    """The ``postgres`` line, saying where advice to migrate applies when doctor checked another database.
+
+    ``docsgpt migrate`` and the backend's startup use POSTGRES_URI from the settings, so for a database given
+    with ``--postgres-uri`` they would migrate the configured one instead. The URI is not repeated: it can
+    hold a password.
+
+    Args:
+        check: What ``_check_postgres`` said.
+        elsewhere: Whether ``--postgres-uri`` named a database other than the configured one.
+
+    Returns:
+        The check, with that said when it advises migrating.
+    """
+    if not elsewhere or "docsgpt migrate" not in check.detail:
+        return check
+    return Check(check.name, check.level, f"{check.detail} (first set POSTGRES_URI to the database checked here: "
+                                          "it is not the one in the settings)")
+
+
 def _endpoint(url: str) -> str:
     """A URL without its credentials: this ends up on a terminal, in CI logs and in issues."""
     try:
@@ -1584,7 +1604,10 @@ def doctor(args, context: Optional[Context] = None) -> int:
     checks = [
         Check("settings", "ok" if env_path.is_file() else "warn",
               f"{env_path}" if env_path.is_file() else f"{env_path} does not exist yet; defaults are in use"),
-        _check_postgres(args.postgres_uri or env.get("POSTGRES_URI"), env),
+        _for_the_database_checked(
+            _check_postgres(args.postgres_uri or env.get("POSTGRES_URI"), env),
+            elsewhere=bool(args.postgres_uri) and args.postgres_uri != env.get("POSTGRES_URI"),
+        ),
         _check_redis(redis_urls),
         _check_provider(env),
         _check_model(env),
