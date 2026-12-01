@@ -664,6 +664,16 @@ class TestPlanWithSkippedFiles:
         plan = self._plan(self._entries(), {"big": _over("big", "big.pdf")}, complete=False)
         assert plan.skipped == {"big": _over("big", "big.pdf")}
 
+    def test_a_skipped_file_put_off_by_an_incomplete_listing_keeps_its_skip(self):
+        """It moved to a path an unseen indexed file may still hold: not looked at now, and not forgotten."""
+        manifest = {**self.MANIFEST, "unseen": _record("Archive/big.pdf", tokens=5)}
+        plan = self._plan(
+            self._entries(_sized("big", "Archive/big.pdf", size=4000)), {"big": _over("big", "big.pdf")},
+            manifest=manifest, complete=False,
+        )
+        assert plan.deferred == 1 and not plan.added
+        assert plan.skipped["big"] == _over("big", "Archive/big.pdf")
+
     def test_a_skip_for_another_reason_is_held_until_its_file_changes(self):
         other = incremental.SkippedFile(id="o", path="o.pdf", version="v1", reason="ocr_budget")
         held = self._plan(self._entries(_sized("o", "o.pdf")), {"o": other}, limit=0)

@@ -764,6 +764,10 @@ def plan_connector_sync(
         record = manifest.get(entry.id)
         if entry.path in reserved:
             plan.deferred += 1
+            if entry.id in skipped:
+                # Not looked at this time: its skip is kept, or the next sync
+                # would read a file whose reason for being left out still holds.
+                plan.skipped[entry.id] = replace(skipped[entry.id], path=entry.path)
             continue
         failure = failed.get(entry.id)
         due = failure is not None and failure.version == entry.version and (
