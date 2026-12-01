@@ -89,8 +89,11 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     This creates `.venv`, installs the dependencies pinned in `uv.lock` together with the test tools, and
     installs DocsGPT itself in editable mode, which puts the `docsgpt` command in `.venv/bin`. Activate the
     environment (`source .venv/bin/activate`, or `.venv\Scripts\activate` on Windows) or prefix commands with
-    `uv run`, as in `uv run docsgpt dev`. uv uses a Python 3.12 or newer that it finds on your system, or
-    downloads one; `uv sync --python 3.12` pins the version CI uses.
+    `uv run`, as in `uv run docsgpt dev`. uv uses Python 3.12, the version CI tests on, because
+    `.python-version` asks for it: one it finds on your system, or one it downloads. To work on a newer
+    Python, set `UV_PYTHON=3.13` in your shell or pass `--python 3.13`; without that, `uv sync` replaces a
+    `.venv` on another version with a 3.12 one. `uv python pin 3.13` works too, but it edits the tracked
+    `.python-version`, so keep that out of your commits. pip does not read the file.
 
     With pip instead, create a virtual environment, install the exported requirements, then install the
     checkout itself so the `docsgpt` command exists:
