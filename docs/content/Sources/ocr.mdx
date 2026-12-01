@@ -302,31 +302,6 @@ model (404) fails the file with the setting to fix. A hosted preset with no
 key leaves text-layer documents parsing normally and fails only the files that
 need OCR.
 
-### AssetFeed
-
-[AssetFeed OCR](https://assetfeed.com/models/ocr) (`assetfeed/assetfeed-ocr-v1`)
-is served through an OpenAI-compatible chat-completions endpoint, so it runs on
-the `custom` preset. Create a key at
-[assetfeed.com/api-keys](https://assetfeed.com/api-keys); the free plan includes
-100 credits a month ([pricing](https://assetfeed.com/pricing)).
-
-```dotenv
-OCR_ENABLED=true
-OCR_ENGINE=deepseek
-OCR_DEEPSEEK_PROVIDER=custom
-OCR_DEEPSEEK_URL=https://api.assetfeed.com/api/v1/models/chat/completions
-OCR_DEEPSEEK_MODEL=assetfeed/assetfeed-ocr-v1
-OCR_DEEPSEEK_API_KEY=YOUR_ASSETFEED_API_KEY
-```
-
-A request takes up to 8 images of up to 15 MB each (PNG, JPEG, WebP or GIF);
-DocsGPT sends one page per request, and the `custom` preset keeps one page in
-flight until you raise `OCR_DEEPSEEK_CONCURRENCY`. As with the hosted presets,
-every OCR'd page is sent to AssetFeed. Requests paid for with free-plan credits
-are covered by the
-[inference data policy](https://assetfeed.com/inference-data-policy): they may
-be stored for up to 24 months and used to train AssetFeed models.
-
 ### Rate limits
 
 A provider's quota covers the whole deployment, while every file sends its own
@@ -412,6 +387,28 @@ Engines compared on the same scans (2026-09, MacBook Air, Ollama
 Recommendation: `tesseract` for throughput, `deepseek` for quality (locally
 on a GPU, or through a hosted preset when sending pages out is acceptable),
 and `docling` with `tesseract` when you want its layout model.
+
+## AssetFeed OCR
+
+[AssetFeed OCR](https://assetfeed.com/models/ocr) (`assetfeed/assetfeed-ocr-v1`)
+is AssetFeed's own OCR model behind an OpenAI-compatible chat-completions
+endpoint, so it runs on the `custom` preset of the `deepseek` engine, which
+accepts any such endpoint. Create a key at
+[assetfeed.com/api-keys](https://assetfeed.com/api-keys); the free plan includes
+100 credits a month ([pricing](https://assetfeed.com/pricing)).
+
+```dotenv
+OCR_ENABLED=true
+OCR_ENGINE=deepseek
+OCR_DEEPSEEK_PROVIDER=custom
+OCR_DEEPSEEK_URL=https://api.assetfeed.com/api/v1/models/chat/completions
+OCR_DEEPSEEK_MODEL=assetfeed/assetfeed-ocr-v1
+OCR_DEEPSEEK_API_KEY=YOUR_ASSETFEED_API_KEY
+```
+
+DocsGPT sends one page per request as a PNG, and the `custom` preset keeps one
+page in flight until you raise `OCR_DEEPSEEK_CONCURRENCY`. As with the hosted
+presets, every OCR'd page is sent to AssetFeed.
 
 ## Processing Flow
 
