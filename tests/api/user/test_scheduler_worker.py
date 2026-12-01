@@ -1650,6 +1650,29 @@ class TestWaitingForAPerson:
         assert row["prompt_tokens"] == 13
         assert row["generated_tokens"] == 7
 
+    def test_the_rest_is_judged_on_the_tokens_under_the_rows_lock(self, pg_engine, patched_engine, stub_events):
+        # The rest read its row before the first segment's write landed: the budget is judged on what the row
+        # holds under its lock, so the first segment's tokens count.
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 16 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+            before = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+        with patch.object(ScheduleRunsRepository, "get_internal", return_value=before):
+            result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        assert result["status"] == "failed" and result["error_type"] == "budget_exceeded"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["status"] == "failed" and row["error_type"] == "budget_exceeded"
+        assert row["error"] == "used 20 tokens exceeds budget 16"
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+
     def test_a_run_that_ends_at_the_step_fails_its_row(self, pg_engine, patched_engine, stub_events):
         from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
 

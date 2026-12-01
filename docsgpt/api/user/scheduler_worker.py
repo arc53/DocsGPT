@@ -877,6 +877,14 @@ def finish_scheduled_run(
             # after this one, so what each said and spent stays on the row.
             added = _with_segment(runs.lock_internal(run_id) or run, segment)
             outcome = {**outcome, "answer": added["answer"]}
+            # The budget was judged on the row as last read; a first segment written since counts too.
+            budget = int(schedule.get("token_budget") or 0)
+            locked_tokens = int(added["prompt_tokens"] or 0) + int(added["generated_tokens"] or 0)
+            if error_type is None and not timed_out and budget > 0 and locked_tokens > budget:
+                error_type = "budget_exceeded"
+                error_text = _over_budget_text(locked_tokens, budget)
+                new_status = "failed"
+                chat_due = False
         else:
             added = _with_segment({}, outcome)
         if on_record is not None:
