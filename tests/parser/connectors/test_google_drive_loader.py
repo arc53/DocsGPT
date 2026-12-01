@@ -1682,6 +1682,22 @@ class TestListingDeadline:
         assert len(loader.list_selection(TestListSelection.CONFIG).entries) == 2
 
     @pytest.mark.unit
+    def test_a_deadline_forgets_the_walk_kept_from_before(self, drive_loader):
+        """A walk the deadline then cuts short must not leave an earlier one for ``download_files`` to use."""
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        loader, _ = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        assert len(loader.list_selection(TestListSelection.CONFIG).entries) == 2 and loader._listed
+
+        loader.set_listing_deadline(time.monotonic() - 1)
+        with pytest.raises(ListingDeadlineExceeded):
+            loader.list_selection(TestListSelection.CONFIG)
+
+        assert loader._listed == [] and loader._listing_key is None and loader._listed_skips == {}
+
+    @pytest.mark.unit
     def test_a_listing_with_a_deadline_retries_no_request(self, drive_loader):
         import time
 

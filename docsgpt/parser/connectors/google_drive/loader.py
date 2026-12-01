@@ -527,7 +527,13 @@ class GoogleDriveLoader(BaseConnectorLoader):
         super().set_listing_deadline(deadline)
         self._client_timeout = None if deadline is None else self._listing_timeout(_HTTP_TIMEOUT_SECONDS)
         self._folder_reader = None
+        # The walk kept from before goes with its key: one cut short by the
+        # deadline sets neither, and ``download_files`` reads the list as it is.
         self._listing_key = None
+        self._listed = []
+        self._listed_complete = True
+        self._listed_stats = (0, 0)
+        self._listed_skips = {}
         try:
             self.service = self.auth.build_drive_service(self.credentials, **self._client_options())
         except Exception as e:
