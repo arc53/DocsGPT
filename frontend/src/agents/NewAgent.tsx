@@ -1872,16 +1872,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     formData.append('prompt_id', agent.prompt_id);
     formData.append('agent_type', agent.agent_type);
     formData.append('status', status);
-    formData.append(
-      'config',
-      JSON.stringify(
-        unattendedApprovalsConfigToSave(
-          configToSave(agent.config),
-          agent.agent_type,
-          approvalsWorkspace,
-        ),
-      ),
+    // What the server stores, kept as the saved config below: an allowlist
+    // change saves onto it and must not send the pre-save approvals back.
+    const savedConfig = unattendedApprovalsConfigToSave(
+      configToSave(agent.config),
+      agent.agent_type,
+      approvalsWorkspace,
     );
+    formData.append('config', JSON.stringify(savedConfig));
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {
@@ -1950,7 +1948,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       };
       // Edits made while the save was out stay.
       setAgent((prev) => ({ ...prev, ...saved }));
-      initialAgentRef.current = { ...agent, ...saved };
+      initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
       markSaved(saving);
       setImageFile(null);

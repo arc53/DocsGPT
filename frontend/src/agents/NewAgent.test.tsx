@@ -1735,6 +1735,31 @@ describe('NewAgent form', () => {
     });
   });
 
+  it('hands the allowlist the tool approvals the save stored, not the ones it was opened with', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      workspace: { kind: 'personal' },
+      config: {
+        unattended_approvals: {
+          mode: 'ask',
+          ask: { mode: 'roles', role: 'admin', people: [] },
+          wait: '1d',
+        },
+      },
+    });
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    const details = mocks.detailsProps.mock.calls.at(-1)![0] as {
+      getSavedConfig: () => Record<string, unknown> | undefined;
+    };
+    expect(details.getSavedConfig()).toEqual(sentConfig());
+    expect(details.getSavedConfig()?.unattended_approvals).toEqual({
+      mode: 'ask',
+      ask: { mode: 'starter', role: 'admin', people: [] },
+      wait: '1d',
+    });
+  });
+
   it("switches the context limit on and saves it in the agent's config", async () => {
     await renderEdit({
       allowed_actions: ['edit', 'view', 'edit_policy'],
