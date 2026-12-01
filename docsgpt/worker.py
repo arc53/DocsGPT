@@ -1651,7 +1651,11 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 parse_cache_user=user,
                             )
                             try:
-                                with _ocr_billed(user, actor_id, str(source_id), config=cfg) as ocr_tally:
+                                # The config as stored, not ``cfg``: parsed, a section that no
+                                # longer validates resets every other to its default, OCR on among them.
+                                with _ocr_billed(
+                                    user, actor_id, str(source_id), config=source.get("config"),
+                                ) as ocr_tally:
                                     try:
                                         raw_docs_new = reader_new.load_data()
                                     finally:

@@ -426,7 +426,13 @@ class TestReingestDetectsEditedFiles:
         assert (run.payer, run.kind, run.team_id) == ("erin", "knowledge", None)
         assert tally.source_id == str(src["id"])
 
-    @pytest.mark.parametrize("config, off", [({"parsing": {"ocr": "off"}}, True), ({}, False)])
+    @pytest.mark.parametrize("config, off", [
+        ({"parsing": {"ocr": "off"}}, True),
+        ({}, False),
+        # A section that no longer validates must not turn OCR back on: the
+        # whole config then parses to its defaults, and the default is OCR on.
+        ({"parsing": {"ocr": "off"}, "retrieval": {"chunks": "a setting from a release long gone"}}, True),
+    ])
     def test_the_files_are_re_read_with_or_without_ocr_as_the_source_says(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch, config, off,
     ):
