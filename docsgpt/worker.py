@@ -5761,7 +5761,9 @@ def run_parse_document(artifact_id, parent, user_id, options):
             lines = document_lines.extract_document_lines(data, display_name, mime_type=version.get("mime_type"))
         if lines.get("error"):
             return {"status": "error", "error": lines["error"]}
-        return {"status": "ok", "lines": lines["lines"], "tables": lines["tables"]}
+        # Pages OCR was refused for are missing from the lines: said, so the caller does not keep them.
+        skipped = {"ocr_skipped": lines["ocr_skipped"]} if lines.get("ocr_skipped") else {}
+        return {"status": "ok", "lines": lines["lines"], "tables": lines["tables"], **skipped}
 
     with billing, _resuming_ocr(user_id, data):
         result = parse_document_bytes(

@@ -353,7 +353,11 @@ def _parsed_lines(name: str, result: Any) -> Dict[str, Any]:
         reason = result.get("error") if isinstance(result, dict) else None
         detail = f": {reason}" if reason else "."
         raise WorkflowDocumentError(f'Document "{name}" could not be read{detail}')
-    return {"lines": result["lines"], "tables": result.get("tables") or []}
+    parsed = {"lines": result["lines"], "tables": result.get("tables") or []}
+    if result.get("ocr_skipped"):
+        # Read without the OCR some pages need (refused for this run's payer): not the whole document.
+        parsed["ocr_skipped"] = result["ocr_skipped"]
+    return parsed
 
 
 def _display_name(artifact_id: str, artifact: Optional[Dict[str, Any]], version: Dict[str, Any]) -> str:
@@ -429,6 +433,15 @@ def _cache_get(version: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
 
 
 def _cache_set(version: Dict[str, Any], name: str, parsed: Dict[str, Any]) -> None:
+    """Keep a document's lines for later runs, unless they are not the whole document.
+
+    Lines read while OCR was refused for the run (its payer out of allowance,
+    or nobody to bill) miss the scanned pages. The key names the file, not
+    who pays: kept, they would be served to a run whose payer could have had
+    those pages read, until the entry expired.
+    """
+    if parsed.get("ocr_skipped"):
+        return
     key = _cache_key(version, name)
     ttl = _cache_ttl()
     if not key or not ttl:

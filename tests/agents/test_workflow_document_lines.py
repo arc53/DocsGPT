@@ -399,6 +399,27 @@ def test_line_text_is_cached_by_content_hash_across_runs(monkeypatch, parse_queu
 
 
 @pytest.mark.unit
+def test_lines_read_without_the_ocr_they_need_are_not_cached(monkeypatch, parse_queue):
+    """A scan whose OCR was refused for one run's payer is read again for the next, who may be able to pay."""
+    redis = _FakeRedis()
+    monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: redis)
+    first_id, first = _artifact("application/pdf", "scan.pdf", data=b"%PDF", sha256="5ca9")
+    second_id, second = _artifact("application/pdf", "scan.pdf", data=b"%PDF", sha256="5ca9")
+    _patch_repo(monkeypatch, {first_id: first, second_id: second})
+    parse_queue.replies[first_id] = {
+        "status": "ok", "lines": ["(p.1) page one"], "tables": [], "ocr_skipped": {"reason": "budget", "pages": 3},
+    }
+    parse_queue.replies[second_id] = {"status": "ok", "lines": ["(p.1) page one", "(p.2) page two"], "tables": []}
+
+    partial = _engine([first_id])._materialize_node_attachments(_lines_config(), "Node", [])
+    assert "page one" in partial[0]["content"] and redis.store == {}
+
+    whole = _engine([second_id])._materialize_node_attachments(_lines_config(), "Node", [])
+    assert len(parse_queue.calls) == 2
+    assert "page two" in whole[0]["content"] and len(redis.store) == 1
+
+
+@pytest.mark.unit
 def test_a_zero_ttl_turns_the_cache_off(monkeypatch, parse_queue):
     from docsgpt.core.settings import settings
 
