@@ -280,9 +280,16 @@ export default function ConnectWizard({
   // The selection as it is now: an answer to a setup sent for another one
   // (the pickers stay usable while it is pending) is not about it.
   const pickedRef = useRef(pickedKey);
+  // A size refusal shown for the selection: it goes with it, as the warning does.
+  const sizeRefusalRef = useRef('');
   useEffect(() => {
     pickedRef.current = pickedKey;
     setDuplicate(null);
+    const refused = sizeRefusalRef.current;
+    if (refused) {
+      sizeRefusalRef.current = '';
+      setError((shown) => (shown === refused ? '' : shown));
+    }
   }, [pickedKey]);
   // A connector that asks about its tools (GitHub) offers them switched on.
   const [toolsOn, setToolsOn] = useState(true);
@@ -791,8 +798,17 @@ export default function ConnectWizard({
           if (pickedRef.current === submitted) setDuplicate(copy);
           return;
         }
-        // A selection over a size cap says so with its numbers.
-        setError(ingestLimitMessage(t, data) ?? setupRefusal(data?.code));
+        // A selection over a size cap says so with its numbers, while it is
+        // still the selection that was sent.
+        const refusal = ingestLimitMessage(t, data);
+        if (refusal) {
+          if (pickedRef.current === submitted) {
+            sizeRefusalRef.current = refusal;
+            setError(refusal);
+          }
+          return;
+        }
+        setError(setupRefusal(data?.code));
         return;
       }
       connectedRef.current = true;

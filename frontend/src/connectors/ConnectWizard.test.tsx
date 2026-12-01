@@ -1055,6 +1055,56 @@ describe('ConnectWizard', () => {
     );
   });
 
+  it('ignores a size refusal for a selection that was changed meanwhile', async () => {
+    let answer: (data: unknown) => void = () => undefined;
+    service.setup.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    // The picker stays usable while setup is pending.
+    await click('pick-file');
+    await act(async () =>
+      answer({
+        success: false,
+        code: 'too_big_estimated',
+        limit: 20_000_000,
+        estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+      }),
+    );
+    expect(document.body.textContent).not.toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+  });
+
+  it('drops a size refusal once the selection is changed', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'too_big_estimated',
+      limit: 20_000_000,
+      estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+    });
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    expect(document.body.textContent).toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+    // A smaller pick is not the selection that was too big.
+    await click('pick-file');
+    expect(document.body.textContent).not.toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+  });
+
   it('offers the source a selection already is, instead of adding a copy', async () => {
     service.setup.mockResolvedValue({
       success: false,
