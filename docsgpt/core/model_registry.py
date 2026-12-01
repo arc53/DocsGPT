@@ -709,10 +709,10 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
     * ``OCR_MODEL`` names an id that is not an OCR model in the catalogs.
     * ``OCR_ENGINE`` is a remote engine with no model of its own to derive
       (one this build does not know) and ``OCR_MODEL`` is unset.
-    * The OCR model the engine settings imply has no entry, or an entry with
-      no rate, and the engine is a hosted or custom endpoint. A local engine,
-      or DeepSeek-OCR on a local Ollama or vLLM, costs nothing and is not
-      reported.
+    * The live OCR model has no entry, or an entry with no rate. A local
+      engine, and DeepSeek-OCR on a local Ollama or vLLM that ``OCR_MODEL``
+      does not name (``own_hardware_model_id``), cost nothing with or without
+      an entry, as pricing has it, and are not reported.
 
     Args:
         settings: The settings the catalog was built from.
@@ -721,7 +721,11 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
     Returns:
         The problems found; empty when OCR is off, local or priced.
     """
-    from docsgpt.core.ocr_models import configured_ocr_model_id, ocr_runs_on_own_hardware
+    from docsgpt.core.ocr_models import (
+        configured_ocr_model_id,
+        ocr_runs_on_own_hardware,
+        own_hardware_model_id,
+    )
 
     if not (settings.OCR_ENABLED or settings.OCR_ATTACHMENTS_ENABLED):
         return []
@@ -759,7 +763,7 @@ def diagnose_ocr_setup(settings: "Settings", ocr_models: Dict[str, AvailableMode
         caps.cost_per_page is not None
         or (caps.input_cost_per_million is not None and caps.output_cost_per_million is not None)
     )
-    if priced or (entry is None and ocr_runs_on_own_hardware(settings)):
+    if priced or model_id == own_hardware_model_id(settings):
         return []
     missing = "has no rate in the model catalogs" if entry is not None else "is not in the model catalogs"
     return [

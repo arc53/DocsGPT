@@ -467,13 +467,19 @@ class TestOneMeaningOfFree:
         assert (row["model_id"], row["billed_pages"], float(row["cost"])) == (NOVITA_OCR, 1, 0.0)
         assert (row["prompt_tokens"], row["generated_tokens"]) == (0, 0)
 
-    def test_a_hosted_endpoint_nobody_priced_is_gated_and_keeps_its_tokens(self, tmp_path, monkeypatch, usage_db):
-        """No rate is not a rate of 0: recorded at cost 0, with its tokens, and held to a payer."""
-        self._catalog(tmp_path, monkeypatch, """
+    @pytest.mark.parametrize("fallback", [None, [0.0, 0.0]])
+    def test_a_hosted_endpoint_nobody_priced_is_gated_and_keeps_its_tokens(
+        self, tmp_path, monkeypatch, usage_db, fallback,
+    ):
+        """No rate is not a rate of 0, nor is a fallback rate of 0: cost 0, with its tokens, and held to a payer."""
+        self._catalog(
+            tmp_path, monkeypatch, """
             provider: ocr
             models:
               - id: deepinfra/some-new-ocr
-        """, OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL="some-new-ocr", OCR_DEEPSEEK_API_KEY="key")
+        """, OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL="some-new-ocr", OCR_DEEPSEEK_API_KEY="key",
+            QUOTA_UNPRICED_RATE_PER_MILLION=fallback,
+        )
         engine = ocr_parser.DeepseekOcrEngine()
         with patch("requests.post", return_value=_answer(950, 400)) as post:
             with billed_to("alice", kind="knowledge"):

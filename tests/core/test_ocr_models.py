@@ -430,7 +430,9 @@ class TestOcrPricing:
         )
         assert pricing.compute_ocr_cost_usd("our-gpu", pages=10, prompt_tokens=10**6) == pytest.approx(0.01)
         # The derived id is no longer the live model, so it gets no free pass.
-        assert pricing.resolve_ocr_rates("vllm/deepseek-ai/DeepSeek-OCR") == pricing.OcrRates(prompt=1.0, generated=2.0)
+        assert pricing.resolve_ocr_rates("vllm/deepseek-ai/DeepSeek-OCR") == pricing.OcrRates(
+            prompt=1.0, generated=2.0, from_fallback=True,
+        )
 
     def test_a_chat_model_is_not_priced_as_an_ocr_model(self, priced):
         priced(NOVITA_API_KEY="n-key")
@@ -520,6 +522,18 @@ class TestFreeOcr:
         )
         assert ocr_is_free() is False and free_ocr_model_id() is None
 
+    def test_a_fallback_rate_of_zero_makes_nothing_free(self, registry):
+        """The fallback prices models nobody priced; set to 0 it still is no entry saying the endpoint is free."""
+        registry(
+            OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER="deepinfra", OCR_DEEPSEEK_MODEL=UNLISTED_MODEL,
+            QUOTA_UNPRICED_RATE_PER_MILLION="0,0",
+        )
+        rates = pricing.resolve_ocr_rates(UNLISTED_OCR)
+        assert (rates.prompt, rates.generated, rates.from_fallback) == (0.0, 0.0, True)
+        assert rates.free is False
+        assert pricing.compute_ocr_cost_usd(UNLISTED_OCR, pages=3, prompt_tokens=10**6) == 0.0
+        assert ocr_is_free() is False and free_ocr_model_id() is None
+
     def test_own_hardware_named_with_ocr_model_is_as_free_as_its_entry_says(self, registry, tmp_path):
         _write(tmp_path, "ocr.yaml", """
             provider: ocr
@@ -588,6 +602,20 @@ class TestUnpricedOcrWarning:
         assert _problems(
             monkeypatch, OCR_ENABLED="true", OCR_ENGINE="deepseek", OCR_DEEPSEEK_PROVIDER=provider,
         ) == []
+
+    def test_an_entry_without_a_rate_for_own_hardware_is_not_reported(self, monkeypatch, tmp_path):
+        """Nobody priced it, so pricing takes it as free: a warning that it "has no rate" would be false."""
+        _write(tmp_path, "ocr.yaml", """
+            provider: ocr
+            models:
+              - id: ollama/deepseek-ocr:3b
+                display_name: Our Ollama
+        """)
+        values = {"OCR_ENABLED": "true", "OCR_ENGINE": "deepseek", "MODELS_CONFIG_DIR": str(tmp_path)}
+        assert _problems(monkeypatch, **values) == []
+        # Named with OCR_MODEL, the same entry is one the operator means to price: it is reported.
+        (problem,) = _problems(monkeypatch, OCR_MODEL="ollama/deepseek-ocr:3b", **values)
+        assert "has no rate" in problem.message
 
     def test_a_custom_endpoint_is_reported_until_it_has_a_rate(self, monkeypatch, tmp_path):
         values = {

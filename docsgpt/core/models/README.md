@@ -231,7 +231,9 @@ tokens. A model with a rate above `0` is charged, counts its tokens toward
 token quotas and is refused once its payer's allowance is used up. That
 includes your own GPU once you price it, with `OCR_MODEL` or with an entry
 under the id it already has (`ollama/deepseek-ocr:3b`). A model with no rate
-at all is not free either: it is recorded at cost 0, but it needs a payer.
+at all is not free either: it is recorded at cost 0, or at
+`QUOTA_UNPRICED_RATE_PER_MILLION` (which makes nothing free, even set to
+`0`), and it needs a payer.
 
 ## Operator-supplied YAMLs (`MODELS_CONFIG_DIR`)
 

@@ -64,15 +64,25 @@ class OcrRates:
         per_page: USD per page.
         prompt: USD per 1M prompt tokens.
         generated: USD per 1M generated tokens.
+        from_fallback: The rates are ``QUOTA_UNPRICED_RATE_PER_MILLION``, for
+            a model nobody priced, not rates anyone declared for it.
     """
 
     per_page: Optional[float] = None
     prompt: Optional[float] = None
     generated: Optional[float] = None
+    from_fallback: bool = False
 
     @property
     def free(self) -> bool:
-        """Whether every rate it has is 0, and it has one: a request at these rates costs nothing."""
+        """Whether the model is declared free: every rate it has is 0, and it has one.
+
+        Never for the fallback rates, whatever they are: a fallback of 0
+        records unpriced models at cost 0, it does not say their endpoints
+        bill nothing.
+        """
+        if self.from_fallback:
+            return False
         rates = [rate for rate in (self.per_page, self.prompt, self.generated) if rate is not None]
         return bool(rates) and not any(rates)
 
@@ -94,8 +104,9 @@ def resolve_ocr_rates(model: Optional[str], config: Optional[Any] = None) -> Opt
         with no rate: zero rates when it is the model of an OCR engine on the
         operator's own hardware that ``OCR_MODEL`` puts no price on
         (``own_hardware_model_id``), else the
-        ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as per-token rates, or
-        ``None`` when there is no fallback either.
+        ``QUOTA_UNPRICED_RATE_PER_MILLION`` fallback as per-token rates
+        (marked ``from_fallback``, so never free), or ``None`` when there is
+        no fallback either.
     """
     from docsgpt.core.model_registry import ModelRegistry
     from docsgpt.core.ocr_models import own_hardware_model_id
@@ -117,7 +128,7 @@ def resolve_ocr_rates(model: Optional[str], config: Optional[Any] = None) -> Opt
     fallback = _unpriced_rates()
     if fallback is None:
         return None
-    return OcrRates(prompt=fallback.prompt, generated=fallback.generated)
+    return OcrRates(prompt=fallback.prompt, generated=fallback.generated, from_fallback=True)
 
 
 def compute_ocr_cost_usd(

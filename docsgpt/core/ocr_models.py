@@ -133,7 +133,8 @@ def ocr_is_free(config: Optional[Any] = None) -> bool:
     A model with a rate above 0 is not free, wherever it runs, and neither is
     one with no rate at all (a hosted or custom endpoint nobody priced, an
     ``OCR_MODEL`` no catalog holds): it is recorded at cost 0 for want of a
-    rate, which says nothing of what it costs.
+    rate, or at ``QUOTA_UNPRICED_RATE_PER_MILLION``, which say nothing of
+    what it costs. That fallback set to 0 makes nothing free.
 
     Free OCR is never refused for want of a payer or of a balance, and its
     usage rows carry no tokens (``ocr_usage``).
