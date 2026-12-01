@@ -656,9 +656,16 @@ def _prepare_sync(
         options = {"task_id": task_id} if task_id else {}
         if folder_id:
             kwargs["folder_id"] = folder_id
-        task = task_fn.apply_async(
-            kwargs={**kwargs, "idempotency_key": scoped_key, "source_id": source_id}, **options,
-        )
+        try:
+            task = task_fn.apply_async(
+                kwargs={**kwargs, "idempotency_key": scoped_key, "source_id": source_id}, **options,
+            )
+        except Exception:
+            # Nothing was queued: a claim left behind would answer a retry with
+            # the same key as if this task were running, for a day.
+            if claimed_key:
+                _release_claim(claimed_key)
+            raise
         return {"id": source_id, "task_id": task_id or task.id, "name": name, "sync_frequency": frequency}
 
     return _queue

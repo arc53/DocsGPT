@@ -424,6 +424,20 @@ class TestConnectionSetupRefusesACopy:
         assert first.status_code == second.status_code == 200 and apply.call_count == 1
         assert second.get_json()["sources"][0]["id"] == first.get_json()["sources"][0]["id"]
 
+    def test_a_sync_the_broker_refused_leaves_its_key_free_for_the_retry(self, app, pg_conn, connection):
+        """A claim left behind would answer the retry with a task that was never queued."""
+        headers = {"Idempotency-Key": "setup-broker-down"}
+        down = MagicMock(side_effect=ConnectionError("broker is down"))
+
+        failed = _setup(app, pg_conn, down, self.SYNC, headers=headers)
+
+        assert failed.status_code == 500 and down.call_count == 1
+        apply = _queued()
+        retried = _setup(app, pg_conn, apply, self.SYNC, headers=headers)
+        # Queued this time, not answered from the claim of the task that never was.
+        assert retried.status_code == 200 and apply.call_count == 1
+        assert retried.get_json()["sources"][0]["task_id"] == apply.call_args.kwargs["task_id"]
+
     def test_a_repeat_of_the_request_that_made_the_source_is_answered_from_its_key(self, app, pg_conn, connection):
         apply = _queued()
         headers = {"Idempotency-Key": "setup-once"}
