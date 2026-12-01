@@ -22,22 +22,26 @@ order:
    decisions (``tool_resume``), billing as the run started. A later gated
    call asks again (a new pause).
 6. **Deliver.** The rest's outcome is saved on the pause first
-   (``state.outcome``). A scheduled run finishes its ``schedule_runs`` row
-   (``finish_resumed_scheduled_run``: output before and after, tokens added,
-   the failure count and events as for any run). A team agent's key run gets
-   the rest as a new message in its conversation. A webhook run's rest is
-   its execution trace (source ``webhook``, the task id as request id):
-   nothing calls the caller back. Then the pause is deleted. A delivery that
-   fails leaves the pause with its outcome: the minute sweep delivers it
-   again (:data:`DELIVERY_RETRY_SECONDS` apart, for up to
-   :data:`DELIVERY_GIVE_UP_SECONDS`), never running the rest again.
+   (``state.outcome``); so is the end of a run that does not go on (its
+   payer, its budget, a failure: ``outcome.ended``). A scheduled run
+   finishes its ``schedule_runs`` row (``finish_resumed_scheduled_run``:
+   output before and after, tokens added, the failure count and events as
+   for any run), and the pause is flagged ``recorded`` in that transaction.
+   A team agent's key run gets the rest as a new message in its
+   conversation. A webhook run's rest is its execution trace (source
+   ``webhook``, the task id as request id): nothing calls the caller back.
+   Then the pause is deleted. A delivery that fails leaves the pause with its
+   outcome: the minute sweep delivers it again (:data:`DELIVERY_RETRY_SECONDS`
+   apart, for up to :data:`DELIVERY_GIVE_UP_SECONDS`), never running the rest
+   again; one already ``recorded`` only adds a one-time task's chat turn whose
+   append failed.
 
 Crash safety: the task is ``acks_late`` with no retries and the claim makes it
 at most once. A worker that dies after the claim leaves the pause
-``resuming``: a redelivered task loses the claim, and the minute sweep deletes
+``resuming``: a redelivered task loses the claim, and the minute sweep ends
 the pause an hour later, or once the longest time limit a resume runs under has
-passed (``reap_pauses``, ``stuck_resume_seconds``), ending a scheduled run's row as
-failed. An approved tool may or may not have run by then; its
+passed (``reap_pauses``, ``stuck_resume_seconds``), delivering a scheduled run's
+row as failed. An approved tool may or may not have run by then; its
 ``tool_call_attempts`` row says which. Nothing runs twice. A pause whose
 run's end was recorded but whose delete failed is flagged ``done``: the sweep
 only deletes it.
@@ -196,13 +200,11 @@ def resume_tool_run(request_id: str) -> dict:
         return _go_on(claimed, request)
     except SoftTimeLimitExceeded:
         logger.warning("Resuming the paused run of request %s ran past its time limit", request_id)
-        if _release(str(claimed["id"])):
-            _end(claimed.get("state") or {}, TIMED_OUT)
+        _stop(str(claimed["id"]), claimed.get("state") or {}, TIMED_OUT)
         return {"resumed": False, "ended": TIMED_OUT}
     except Exception:
         logger.exception("Resuming the paused run of request %s failed", request_id)
-        if _release(str(claimed["id"])):
-            _end(claimed.get("state") or {}, RESUME_FAILED)
+        _stop(str(claimed["id"]), claimed.get("state") or {}, RESUME_FAILED)
         return {"resumed": False, "ended": RESUME_FAILED}
 
 
@@ -241,8 +243,7 @@ def _go_on(claimed: dict, request: dict) -> dict:
                 reclaimed = pauses.claim(pause_id, following)
             if reclaimed is None:
                 return _skipped("already_resumed")
-            if _release(pause_id):
-                _end(state, REQUEST_CANCELLED, sentence=AGENT_MOVED_BEFORE_ASKING)
+            _stop(pause_id, state, REQUEST_CANCELLED, sentence=AGENT_MOVED_BEFORE_ASKING)
             return {"resumed": False, "ended": REQUEST_CANCELLED}
         except Exception as exc:
             if isinstance(exc, ToolRequestsFull):
@@ -299,13 +300,11 @@ def _carry_on(pause_id: str, state: dict) -> dict:
     """Check the payer and the schedule's budget, run the rest of the turn with every decision, deliver it."""
     stop = payer_stop(state, owner_id=state.get("owner_id"))
     if stop is not None:
-        if _release(pause_id):
-            _end(state, stop)
+        _stop(pause_id, state, stop)
         return {"resumed": False, "ended": stop}
     spent = budget_stop(state)
     if spent is not None:
-        if _release(pause_id):
-            _end(state, BUDGET_EXCEEDED, sentence=spent)
+        _stop(pause_id, state, BUDGET_EXCEEDED, sentence=spent)
         return {"resumed": False, "ended": BUDGET_EXCEEDED}
     outcome = _run(state, pause_id)
     if outcome is None:
@@ -313,7 +312,7 @@ def _carry_on(pause_id: str, state: dict) -> dict:
     if not _keep_outcome(pause_id, state, outcome):
         # The sweep took the pause while the rest was still going, and ended the run then: not recorded twice.
         logger.warning("pause %s was reaped while its resume ran; the rest is not recorded again", pause_id)
-    elif _deliver(state, outcome):
+    elif _deliver(pause_id, state, outcome):
         _release(pause_id)
     # Otherwise the outcome stays on the pause, and the sweep delivers it again (``_deliver_again``).
     result: Dict[str, Any] = {"resumed": True, "status": _status(outcome)}
@@ -323,12 +322,12 @@ def _carry_on(pause_id: str, state: dict) -> dict:
 
 
 def _keep_outcome(pause_id: str, state: dict, outcome: dict) -> bool:
-    """Save the rest's outcome on the pause before it is delivered, so a failed delivery can be tried again.
+    """Save the rest's outcome, or the run's end, on the pause before it is delivered, for a failed delivery to retry.
 
     Args:
         pause_id: The pause this resume claimed.
         state: Its state (without the outcome).
-        outcome: ``run_agent_headless``'s outcome.
+        outcome: ``run_agent_headless``'s outcome, or :func:`_ended`'s.
 
     Returns:
         False only when the sweep took the pause meanwhile (it ended the run). A failed write counts as held:
@@ -400,8 +399,7 @@ def _run(state: dict, pause_id: str) -> Optional[dict]:
     agent_config = _agent_config(state)
     if agent_config is None:
         state["_ended"] = RESUME_FAILED
-        if _release(pause_id):
-            _end(state, RESUME_FAILED)
+        _stop(pause_id, state, RESUME_FAILED)
         return None
     caller = state.get("caller") or {}
     trigger = state.get("trigger")
@@ -431,58 +429,130 @@ def _run(state: dict, pause_id: str) -> Optional[dict]:
         else:
             reason, sentence = PAYER_OUT_OF_ALLOWANCE, None
     state["_ended"] = reason
-    if _release(pause_id):
-        _end(state, reason, sentence=sentence)
+    _stop(pause_id, state, reason, sentence=sentence)
     return None
 
 
-def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
-    """Tell the run's trigger that the rest did not go on; never raises.
+def _ended(reason: str, sentence: Optional[str] = None) -> dict:
+    """The outcome of a run that did not go on: nothing said, and why (``ended``), delivered like a rest's."""
+    return {
+        "answer": "", "tool_calls": [], "sources": [], "thought": "", "ended": {"reason": reason, "sentence": sentence}
+    }
+
+
+def _stop(pause_id: str, state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
+    """End the claimed pause's run without going on: its end is kept on the pause, delivered, then the pause goes.
+
+    Kept first, so an end whose delivery fails stays for the sweep to deliver
+    again (``_deliver_again``); a pause the sweep took meanwhile is left
+    alone, as the sweep ended its run.
 
     Args:
-        state: The pause's saved state.
+        pause_id: The pause this resume claimed.
+        state: Its state.
         reason: Why (``payer_left``, ``payer_out_of_allowance``, ``resume_failed``, ``timeout``,
             ``request_cancelled``, ``budget_exceeded``).
         sentence: Why, in place of the reason's own sentence: a ``resume_failed`` that knows its cause, or the
             cancel's own sentence.
     """
-    try:
-        if state.get("trigger") == "schedule" and state.get("schedule_run_id"):
-            from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+    ended = _ended(reason, sentence)
+    if _keep_outcome(pause_id, state, ended) and _deliver(pause_id, state, ended):
+        _release(pause_id)
 
-            finish_resumed_scheduled_run(
-                state["schedule_run_id"],
-                {"answer": "", "tool_calls": [], "sources": [], "thought": ""},
-                # A payer's stop is a pause reason and never counts toward auto-pause; the rest do. A cancel
-                # (the agent deleted or moved while the run waited) names itself, as a workflow run's does.
-                error_type=reason if reason in _NAMED_ENDINGS else "agent_error",
-                error_text=sentence or _SENTENCE.get(reason, _SENTENCE[RESUME_FAILED]),
-                timed_out=reason == TIMED_OUT,
-            )
-        else:
-            logger.warning("the paused run of agent %s ended without going on: %s", state.get("agent_id"), reason)
+
+def _end(state: dict, reason: str, *, sentence: Optional[str] = None) -> None:
+    """Tell the trigger of a run whose pause is already gone that it did not go on; never raises.
+
+    Args:
+        state: The pause's saved state.
+        reason: Why, as for :func:`_stop`.
+        sentence: Why, in place of the reason's own sentence.
+    """
+    try:
+        _record(state, _ended(reason, sentence))
     except Exception:
         logger.exception("Telling that the paused run of agent %s ended failed", state.get("agent_id"))
 
 
-def _deliver(state: dict, outcome: dict) -> bool:
-    """Record the rest where the run's trigger keeps it; never raises.
+def _record(state: dict, outcome: dict, *, on_record: Optional[Callable[[Connection, bool], None]] = None) -> bool:
+    """Write the rest, or the run's end, where the run's trigger keeps it; raises when the write fails.
+
+    Args:
+        state: The pause's saved state.
+        outcome: The rest's outcome, or :func:`_ended`'s.
+        on_record: Run in the transaction that writes a scheduled run's row.
 
     Returns:
-        True when it was recorded (or the trigger keeps nothing); False when the write failed.
+        False when a one-time task's chat turn is still due (its append failed); True otherwise.
+    """
+    ended = outcome.get("ended")
+    if state.get("trigger") == "schedule" and state.get("schedule_run_id"):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        how: Dict[str, Any] = {}
+        if isinstance(ended, dict):
+            reason = str(ended.get("reason") or RESUME_FAILED)
+            how = {
+                # A payer's stop is a pause reason and never counts toward auto-pause; the rest do. A cancel
+                # (the agent deleted or moved while the run waited) names itself, as a workflow run's does.
+                "error_type": reason if reason in _NAMED_ENDINGS else "agent_error",
+                "error_text": ended.get("sentence") or _SENTENCE.get(reason, _SENTENCE[RESUME_FAILED]),
+                "timed_out": reason == TIMED_OUT,
+            }
+        rest = {key: value for key, value in outcome.items() if key != "ended"}
+        result = finish_resumed_scheduled_run(state["schedule_run_id"], rest, on_record=on_record, **how)
+        return not (isinstance(result, dict) and result.get("chat_pending"))
+    if ended:
+        logger.warning(
+            "the paused run of agent %s ended without going on: %s", state.get("agent_id"), ended.get("reason")
+        )
+    elif state.get("trigger") == "api" and state.get("conversation_id"):
+        _append_to_conversation(state, outcome)
+    return True
+
+
+def _deliver(pause_id: str, state: dict, outcome: dict) -> bool:
+    """Record the rest (or the run's end) where the run's trigger keeps it, once; never raises.
+
+    A scheduled run's row and the pause's ``recorded`` flag commit together.
+    A pause already ``recorded`` (an earlier try wrote the row, then failed
+    after) adds nothing again: only a one-time task's chat turn whose append
+    failed is appended.
+
+    Args:
+        pause_id: The pause the outcome is kept on.
+        state: Its state (without the outcome).
+        outcome: The rest's outcome, or :func:`_ended`'s.
+
+    Returns:
+        True when it was recorded (or the trigger keeps nothing); False when a write failed.
     """
     try:
-        trigger = state.get("trigger")
-        if trigger == "schedule" and state.get("schedule_run_id"):
-            from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+        recorded = state.get("recorded")
+        if isinstance(recorded, dict):
+            if recorded.get("chat") and state.get("schedule_run_id"):
+                from docsgpt.api.user.scheduler_worker import append_resumed_turn
 
-            finish_resumed_scheduled_run(state["schedule_run_id"], outcome)
-        elif trigger == "api" and state.get("conversation_id"):
-            _append_to_conversation(state, outcome)
-        return True
+                return append_resumed_turn(str(state["schedule_run_id"]), outcome)
+            return True
+        return _record(state, outcome, on_record=_recorded(pause_id))
     except Exception:
         logger.exception("Delivering the rest of the paused run of agent %s failed", state.get("agent_id"))
         return False
+
+
+def _recorded(pause_id: str) -> Callable[[Connection, bool], None]:
+    """The step that flags the pause ``recorded`` where its scheduled run's row is written.
+
+    Raises ``_PauseTaken`` when the pause is gone or already flagged (delivered meanwhile), so the row is not
+    written twice.
+    """
+
+    def step(conn: Connection, chat: bool) -> None:
+        if not AgentRunPausesRepository(conn).mark_recorded(pause_id, chat=chat):
+            raise _PauseTaken(pause_id)
+
+    return step
 
 
 def _append_to_conversation(state: dict, outcome: dict) -> None:
@@ -535,37 +605,43 @@ def _release(pause_id: str) -> bool:
 
 
 def reap_pauses(*, now: Optional[datetime] = None) -> list[dict]:
-    """Delete pauses nothing will carry on, ending a scheduled run's row as failed.
+    """End the pauses nothing will carry on, ending a scheduled run's row as failed.
 
     A ``resuming`` pause untouched for :func:`stuck_resume_seconds` belongs
     to a resume whose worker died (at most once: it is not run again); a
     ``waiting`` pause no request about its current call points at, for
-    :data:`ORPHAN_PAUSE_SECONDS`, is one whose request was never made.
+    :data:`ORPHAN_PAUSE_SECONDS`, is one whose request was never made. Each
+    keeps its run's end as its outcome until that is delivered, then goes; an
+    end whose delivery fails is delivered again by a later sweep.
 
     Args:
         now: The sweep's time (tests); now otherwise.
 
     Returns:
-        The pauses deleted.
+        The pauses taken.
     """
     moment = now or datetime.now(timezone.utc)
     delivered = _deliver_again(moment)
     with db_session() as conn:
-        gone = AgentRunPausesRepository(conn).reap(
+        taken = AgentRunPausesRepository(conn).reap(
             resuming_before=moment - timedelta(seconds=stuck_resume_seconds()),
             orphaned_before=moment - timedelta(seconds=ORPHAN_PAUSE_SECONDS),
+            ended={"outcome": _ended(RESUME_FAILED), "outcome_at": moment.isoformat()},
         )
-    for pause in gone:
-        state = pause.get("state") or {}
+    for pause in taken:
+        state = dict(pause.get("state") or {})
         if state.get("done"):
-            # Its run's end was recorded; only its delete had failed.
+            # Its run's end was recorded; only its delete had failed. It is deleted now.
             continue
-        logger.warning("pause %s (%s) was left behind; its run ends here", pause.get("id"), pause.get("status"))
+        pause_id = str(pause["id"])
+        logger.warning("pause %s (%s) was left behind; its run ends here", pause_id, pause.get("status"))
+        outcome = state.pop("outcome", None) or {}
         if _paused_again(state):
             # The rest ran and stopped at a later call (a newer pause) before the worker died: it still waits.
-            continue
-        _end(state, RESUME_FAILED)
-    return delivered + gone
+            _release(pause_id)
+        elif _deliver(pause_id, state, outcome):
+            _release(pause_id)
+    return delivered + taken
 
 
 def _deliver_again(moment: datetime) -> list[dict]:
@@ -592,7 +668,7 @@ def _deliver_again(moment: datetime) -> list[dict]:
             saved = datetime.fromisoformat(str(saved_at)) if saved_at else moment
         except ValueError:
             saved = moment
-        if _deliver(state, outcome):
+        if _deliver(pause_id, state, outcome):
             _release(pause_id)
             done.append(pause)
         elif moment - saved > timedelta(seconds=DELIVERY_GIVE_UP_SECONDS):

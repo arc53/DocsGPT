@@ -8,12 +8,15 @@ go on (``person_requests.tool_pause``); ``current_call_id`` the call the open
 - :meth:`claim` (``waiting`` → ``resuming``, once: a double enqueue resumes once);
 - then either :meth:`rearm` (back to ``waiting`` for the next call of the
   same turn, request cleared until the next one is made) or, once the rest
-  ran, :meth:`keep_outcome` (the rest's outcome saved on the row until it is
-  delivered) and :meth:`release` (delivered; the row goes);
+  ran or the run ended without going on, :meth:`keep_outcome` (the outcome
+  saved on the row until it is delivered), :meth:`mark_recorded` (in the
+  transaction that writes a scheduled run's row, so a retry adds nothing
+  twice) and :meth:`release` (delivered; the row goes);
 - :meth:`mark_done` flags a row whose run's end is already recorded but
   whose delete failed, so no sweep records it again;
 - :meth:`undelivered` hands a sweep the outcomes whose delivery failed, to
-  try again; :meth:`reap` deletes rows a dead resume or a broken pause left behind.
+  try again; :meth:`reap` ends the rows a dead resume or a broken pause left
+  behind (their end kept as their outcome, for the sweep to deliver).
 """
 
 from __future__ import annotations
@@ -114,7 +117,7 @@ class AgentRunPausesRepository:
                 UPDATE agent_run_pauses
                 SET status = 'waiting', current_call_id = :call, state = CAST(:state AS json),
                     request_id = NULL, updated_at = clock_timestamp()
-                WHERE id = CAST(:id AS uuid) AND status = 'resuming'
+                WHERE id = CAST(:id AS uuid) AND status = 'resuming' AND (state ->> 'outcome') IS NULL
                 """
             ),
             {"id": str(pause_id), "call": str(current_call_id), "state": _json(state)},
@@ -147,21 +150,46 @@ class AgentRunPausesRepository:
         return result.rowcount > 0
 
     def keep_outcome(self, pause_id: str, state: dict) -> bool:
-        """Save the claimed pause's state with the rest's ``outcome`` in it, before the outcome is delivered.
+        """Save the claimed pause's state with its ``outcome`` in it, before the outcome is delivered.
 
         Args:
             pause_id: The pause this resume claimed.
             state: Its state, ``outcome`` (and ``outcome_at``) included.
 
         Returns:
-            True when this resume still held the pause; False when the sweep took it meanwhile.
+            True when this resume still held the pause; False when the sweep took it meanwhile (it deleted the
+            row, or kept the run's end on it as its outcome).
         """
         result = self._conn.execute(
             text(
                 "UPDATE agent_run_pauses SET state = CAST(:state AS json), updated_at = clock_timestamp() "
-                "WHERE id = CAST(:id AS uuid) AND status = 'resuming'"
+                "WHERE id = CAST(:id AS uuid) AND status = 'resuming' AND (state ->> 'outcome') IS NULL"
             ),
             {"id": str(pause_id), "state": _json(state)},
+        )
+        return result.rowcount > 0
+
+    def mark_recorded(self, pause_id: str, *, chat: bool) -> bool:
+        """Flag a claimed pause whose outcome its scheduled run's row now holds (``state.recorded``).
+
+        Written in the transaction that writes the row: a delivery tried
+        again finds it and adds nothing twice, only a chat turn still due.
+
+        Args:
+            pause_id: The pause.
+            chat: A one-time task's chat turn is due with it.
+
+        Returns:
+            True when the row was flagged; False when it is gone or already flagged (delivered meanwhile).
+        """
+        result = self._conn.execute(
+            text(
+                "UPDATE agent_run_pauses SET state = CAST(CAST(state AS jsonb) "
+                "|| jsonb_build_object('recorded', jsonb_build_object('chat', CAST(:chat AS boolean))) AS json), "
+                "updated_at = clock_timestamp() "
+                "WHERE id = CAST(:id AS uuid) AND status = 'resuming' AND (state ->> 'recorded') IS NULL"
+            ),
+            {"id": str(pause_id), "chat": bool(chat)},
         )
         return result.rowcount > 0
 
@@ -215,8 +243,10 @@ class AgentRunPausesRepository:
         )
         return result.rowcount > 0
 
-    def reap(self, *, resuming_before: datetime, orphaned_before: datetime, limit: int = 100) -> list[dict]:
-        """Delete pauses nothing will carry on, and return them.
+    def reap(
+        self, *, resuming_before: datetime, orphaned_before: datetime, ended: dict, limit: int = 100
+    ) -> list[dict]:
+        """Take the pauses nothing will carry on, and return them.
 
         A ``resuming`` row last touched before ``resuming_before`` belongs to a
         resume whose worker died: what it did is not repeated (at most once). A
@@ -226,16 +256,27 @@ class AgentRunPausesRepository:
         is a pause whose request was never made. One whose request is open
         waits for its answer; one whose request was settled is the reconcile's.
         A ``resuming`` row holding an outcome not yet delivered is
-        :meth:`undelivered`'s, never reaped here.
+        :meth:`undelivered`'s, never taken here.
+
+        A row whose run's end is already recorded (``done``) is deleted. Every
+        other is kept ``resuming`` with ``ended`` as its outcome, so the run's
+        end is delivered and the row released by the sweep, and tried again
+        (:meth:`undelivered`) when that fails.
+
+        Args:
+            resuming_before: A resume untouched since then is dead.
+            orphaned_before: A waiting row with no request since then was never asked about.
+            ended: The outcome that ends a taken row's run.
+            limit: Most rows taken.
 
         Returns:
-            The deleted rows (``state`` included, for the trigger's bookkeeping).
+            The rows taken (``state`` included, ``outcome`` in it unless deleted).
         """
         rows = self._conn.execute(
             text(
                 """
-                WITH gone AS MATERIALIZED (
-                    SELECT id FROM agent_run_pauses
+                WITH taken AS MATERIALIZED (
+                    SELECT id, (state ->> 'done') IS NOT NULL AS done FROM agent_run_pauses
                     WHERE (status = 'resuming' AND updated_at < :resuming_before
                            AND ((state ->> 'outcome') IS NULL OR (state ->> 'done') IS NOT NULL))
                        OR (status = 'waiting' AND updated_at < :orphaned_before AND NOT EXISTS (
@@ -246,11 +287,25 @@ class AgentRunPausesRepository:
                     ORDER BY updated_at ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
+                ),
+                gone AS (
+                    DELETE FROM agent_run_pauses p USING taken WHERE p.id = taken.id AND taken.done RETURNING p.*
+                ),
+                ending AS (
+                    UPDATE agent_run_pauses p
+                    SET status = 'resuming', updated_at = clock_timestamp(),
+                        state = CAST(CAST(p.state AS jsonb) || CAST(:ended AS jsonb) AS json)
+                    FROM taken WHERE p.id = taken.id AND NOT taken.done
+                    RETURNING p.*
                 )
-                DELETE FROM agent_run_pauses p USING gone WHERE p.id = gone.id
-                RETURNING p.*
+                SELECT * FROM gone UNION ALL SELECT * FROM ending
                 """
             ),
-            {"resuming_before": resuming_before, "orphaned_before": orphaned_before, "limit": max(1, int(limit))},
+            {
+                "resuming_before": resuming_before,
+                "orphaned_before": orphaned_before,
+                "ended": _json(ended),
+                "limit": max(1, int(limit)),
+            },
         ).fetchall()
         return [row_to_dict(r) for r in rows]

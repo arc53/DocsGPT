@@ -7,6 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from unittest.mock import patch
 
 import pytest
@@ -1986,4 +1987,134 @@ class TestWaitingForAPerson:
             row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
         assert len(row["output"]) == _OUTPUT_CAP_CHARS
         assert row["output_truncated"] is True
+
+
+@pytest.fixture
+def pauses_on_engine(pg_engine, monkeypatch):
+    """The tool resume's transactions on the test database, as the scheduler's are."""
+
+    @contextmanager
+    def _session():
+        with pg_engine.begin() as conn:
+            yield conn
+
+    @contextmanager
+    def _readonly():
+        with pg_engine.connect() as conn:
+            yield conn
+
+    monkeypatch.setattr("docsgpt.person_requests.tool_resume.db_session", _session)
+    monkeypatch.setattr("docsgpt.person_requests.tool_resume.db_readonly", _readonly)
+    return pg_engine
+
+
+class TestDeliveringAPausedToolRunsRest:
+    """The rest of a scheduled run that paused at a tool call: recorded once, however often its delivery is tried."""
+
+    _REST = {**TestWaitingForAPerson._WAITING, "answer": "Refund issued.", "waiting": None,
+             "prompt_tokens": 3, "generated_tokens": 2}
+
+    @staticmethod
+    def _waiting_run(pg_engine, *, chat: bool = False) -> tuple[str, Optional[str]]:
+        """A run whose first segment waits; a one-time task set from a chat when ``chat``."""
+        conversation_id = None
+        with pg_engine.begin() as conn:
+            schedule, run, agent_id = _make_pending_run(conn)
+            if chat:
+                conversation_id = str(conn.execute(
+                    text("INSERT INTO conversations (user_id, agent_id, name) "
+                         "VALUES ('u1', CAST(:a AS uuid), 'o') RETURNING id"),
+                    {"a": agent_id},
+                ).fetchone()[0])
+                conn.execute(
+                    text(
+                        "UPDATE schedules SET trigger_type = 'once', cron = NULL, run_at = now(), "
+                        "origin_conversation_id = CAST(:c AS uuid) WHERE id = CAST(:id AS uuid)"
+                    ),
+                    {"c": conversation_id, "id": str(schedule["id"])},
+                )
+        with patch(
+            "docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(TestWaitingForAPerson._WAITING)
+        ):
+            assert execute_scheduled_run_body(str(run["id"]), "celery-w")["status"] == "waiting"
+        return str(run["id"]), conversation_id
+
+    def _kept(self, run_id: str) -> tuple[str, dict]:
+        """A claimed pause with the rest kept on it, as ``_carry_on`` leaves it before delivering."""
+        from docsgpt.person_requests import tool_resume
+        from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+
+        state = {"trigger": "schedule", "schedule_run_id": run_id}
+        with tool_resume.db_session() as conn:
+            pauses = AgentRunPausesRepository(conn)
+            pause_id = str(pauses.create(trigger="schedule", current_call_id="call-1", state=state)["id"])
+            pauses.claim(pause_id, "call-1")
+        assert tool_resume._keep_outcome(pause_id, state, dict(self._REST))
+        return pause_id, state
+
+    @staticmethod
+    def _row(pg_engine, run_id: str) -> dict:
+        with pg_engine.connect() as conn:
+            return ScheduleRunsRepository(conn).get_internal(run_id)
+
+    @staticmethod
+    def _sweep(minutes: int) -> list:
+        from docsgpt.person_requests import tool_resume
+
+        return tool_resume.reap_pauses(now=_now() + timedelta(minutes=minutes))
+
+    @staticmethod
+    def _pauses(pg_engine) -> list:
+        with pg_engine.connect() as conn:
+            return conn.execute(text("SELECT id FROM agent_run_pauses")).fetchall()
+
+    def test_a_retry_after_the_row_was_written_adds_nothing_again(
+        self, pg_engine, patched_engine, pauses_on_engine, stub_events
+    ):
+        from docsgpt.person_requests import tool_resume
+
+        run_id, _ = self._waiting_run(pg_engine)
+        pause_id, state = self._kept(run_id)
+        # The row commits, then a later step fails: the pause and its outcome stay for the sweep.
+        with patch("docsgpt.api.user.scheduler_worker._after_failure", side_effect=RuntimeError("blip")):
+            assert tool_resume._deliver(pause_id, state, dict(self._REST)) is False
+        written, announced = self._row(pg_engine, run_id), list(stub_events)
+        assert written["output"] == "Checked the invoice.\n\nRefund issued."
+        assert written["prompt_tokens"] == 13 and written["generated_tokens"] == 7
+
+        assert len(self._sweep(20)) == 1
+        again = self._row(pg_engine, run_id)
+        assert (again["output"], again["prompt_tokens"], again["generated_tokens"], again["status"]) == (
+            written["output"], 13, 7, written["status"]
+        )
+        assert stub_events == announced
+        assert self._pauses(pg_engine) == []
+
+    def test_a_chat_turn_whose_append_failed_is_added_once_by_the_sweep(
+        self, pg_engine, patched_engine, pauses_on_engine, stub_events, quiet_notifications
+    ):
+        from docsgpt.person_requests import tool_resume
+
+        run_id, conversation_id = self._waiting_run(pg_engine, chat=True)
+        pause_id, state = self._kept(run_id)
+
+        def turns():
+            with pg_engine.connect() as conn:
+                return [r[0] for r in conn.execute(
+                    text("SELECT response FROM conversation_messages WHERE conversation_id = CAST(:c AS uuid)"),
+                    {"c": conversation_id},
+                ).fetchall()]
+
+        with patch("docsgpt.api.user.scheduler_worker._append_one_time_turn", side_effect=RuntimeError("blip")):
+            assert tool_resume._deliver(pause_id, state, dict(self._REST)) is False
+        assert turns() == [] and self._row(pg_engine, run_id)["message_id"] is None
+
+        self._sweep(20)
+        self._sweep(40)
+        assert turns() == ["Checked the invoice.\n\nRefund issued."]
+        row = self._row(pg_engine, run_id)
+        assert row["message_id"] is not None and str(row["conversation_id"]) == conversation_id
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+        assert [e[0] for e in stub_events].count("schedule.run.completed") == 2, "the first segment's and the rest's"
+        assert self._pauses(pg_engine) == []
 

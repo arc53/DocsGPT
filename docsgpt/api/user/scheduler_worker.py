@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import Connection
 from sqlalchemy import text as sql_text
 
 from docsgpt.agents.headless_runner import run_agent_headless
@@ -304,7 +305,11 @@ def _append_one_time_turn(
     run: Dict[str, Any],
     outcome: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
-    """Insert an assistant turn in the originating conversation (once only)."""
+    """Insert an assistant turn in the originating conversation (once only), and link the run row to it.
+
+    The turn and the link commit together, so a run whose row names no
+    message has no turn either, and appending it again adds it once.
+    """
     origin = schedule.get("origin_conversation_id")
     if not origin:
         return None
@@ -336,7 +341,45 @@ def _append_one_time_turn(
                 "metadata": metadata,
             },
         )
+        ScheduleRunsRepository(conn).update(
+            str(run["id"]), {"conversation_id": str(message["conversation_id"]), "message_id": str(message["id"])}
+        )
     return message
+
+
+def _deliver_turn(schedule: Dict[str, Any], run: Dict[str, Any], outcome: Dict[str, Any]) -> bool:
+    """A one-time task's chat turn: appended and linked, then announced; never raises.
+
+    Args:
+        schedule: The schedule.
+        run: Its run row.
+        outcome: What the turn says.
+
+    Returns:
+        False when the append failed (nothing was added); True otherwise, a chat that is gone included.
+    """
+    try:
+        appended = _append_one_time_turn(schedule, run, outcome)
+    except Exception:
+        logger.exception("scheduler: append turn failed run=%s", run.get("id"))
+        return False
+    if appended is not None:
+        _publish_message_appended(
+            schedule.get("user_id"),
+            str(appended["conversation_id"]),
+            appended,
+            str(schedule["id"]),
+            str(run["id"]),
+        )
+        _notify_appended(schedule, appended, outcome)
+    return True
+
+
+def _turn_of(outcome: Dict[str, Any], error_type: Optional[str], error_text: Optional[str]) -> Dict[str, Any]:
+    """What a one-time task's chat turn says: the answer, or why the agent could not do the task."""
+    if error_type == "cannot_complete" and not (outcome.get("answer") or "").strip():
+        return {**outcome, "answer": error_text}
+    return outcome
 
 
 def _scheduler_still_allowed(schedule: Dict[str, Any], agent_config: Dict[str, Any]) -> bool:
@@ -705,6 +748,7 @@ def finish_scheduled_run(
     error_text: Optional[str] = None,
     timed_out: bool = False,
     resumed: bool = False,
+    on_record: Optional[Callable[[Connection, bool], None]] = None,
 ) -> Dict[str, Any]:
     """Record what a scheduled run did: its row, the failure count, a one-time task's chat turn, the events.
 
@@ -725,9 +769,12 @@ def finish_scheduled_run(
         timed_out: It hit the soft time limit.
         resumed: This is the rest of a run that went on after an answer (:func:`finish_resumed_scheduled_run`):
             ``outcome`` is the rest's own, added to what the row holds.
+        on_record: Run in the transaction that writes the row, with whether a one-time chat turn is due; it
+            may raise to write nothing (a resume's record that it was written, :func:`finish_resumed_scheduled_run`).
 
     Returns:
-        The task's result: ``status``, ``run_id``, ``error_type``.
+        The task's result: ``status``, ``run_id``, ``error_type``; ``chat_pending`` when the chat turn was due
+        and its append failed (:func:`append_resumed_turn` adds it later).
     """
     engine = get_engine()
     segment = outcome
@@ -785,13 +832,16 @@ def finish_scheduled_run(
                 # answer will): that resume finds the budget spent before going on (``budget_spent``) and records
                 # the run's end, once. Recorded here as a wait, so that end adds this segment's tokens.
                 return _record_waiting(
-                    run_id, run, schedule, segment, started=started, finished=finished, resumed=resumed
+                    run_id, run, schedule, segment, started=started, finished=finished, resumed=resumed,
+                    on_record=on_record,
                 )
 
     # A workflow that stopped at an Ask a Person step waits for an answer; the
     # run is not over and not failed. It goes on in ``resume_workflow_run``.
     if error_type is None and not timed_out and isinstance(outcome.get("waiting"), dict):
-        return _record_waiting(run_id, run, schedule, segment, started=started, finished=finished, resumed=resumed)
+        return _record_waiting(
+            run_id, run, schedule, segment, started=started, finished=finished, resumed=resumed, on_record=on_record
+        )
 
     # Backstop for silent failures that raise nothing and emit no error event:
     # a run that produced no answer, did no work and burned no completion
@@ -812,6 +862,13 @@ def finish_scheduled_run(
     new_status = (
         "timeout" if timed_out else ("failed" if error_type else "success")
     )
+    # A task set from a chat that the agent cannot do still answers there, so
+    # the user learns why instead of hearing nothing.
+    chat_due = bool(
+        schedule.get("trigger_type") == "once"
+        and (new_status == "success" or error_type == "cannot_complete")
+        and schedule.get("origin_conversation_id")
+    )
 
     with engine.begin() as conn:
         runs = ScheduleRunsRepository(conn)
@@ -822,6 +879,8 @@ def finish_scheduled_run(
             outcome = {**outcome, "answer": added["answer"]}
         else:
             added = _with_segment({}, outcome)
+        if on_record is not None:
+            on_record(conn, chat_due)
         update_fields: Dict[str, Any] = {
             "status": new_status,
             "started_at": started,
@@ -855,43 +914,9 @@ def finish_scheduled_run(
                 {"status": "completed", "next_run_at": None},
             )
 
-    appended: Optional[Dict[str, Any]] = None
-    # A task set from a chat that the agent cannot do still answers there, so
-    # the user learns why instead of hearing nothing.
-    if (
-        schedule.get("trigger_type") == "once"
-        and (new_status == "success" or error_type == "cannot_complete")
-        and schedule.get("origin_conversation_id")
-    ):
-        # A report with no answer around it still tells the chat why.
-        turn_outcome = (
-            {**outcome, "answer": error_text}
-            if error_type == "cannot_complete" and not (outcome.get("answer") or "").strip()
-            else outcome
-        )
-        try:
-            appended = _append_one_time_turn(schedule, updated_run or run, turn_outcome)
-        except Exception:
-            logger.exception(
-                "scheduler: append turn failed run=%s", run_id,
-            )
-        if appended is not None:
-            with engine.begin() as conn:
-                ScheduleRunsRepository(conn).update(
-                    run_id,
-                    {
-                        "conversation_id": str(appended["conversation_id"]),
-                        "message_id": str(appended["id"]),
-                    },
-                )
-            _publish_message_appended(
-                schedule.get("user_id"),
-                str(appended["conversation_id"]),
-                appended,
-                str(schedule["id"]),
-                run_id,
-            )
-            _notify_appended(schedule, appended, turn_outcome)
+    # A report with no answer around it still tells the chat why.
+    turn = _turn_of(outcome, error_type, error_text)
+    chat_pending = chat_due and not _deliver_turn(schedule, updated_run or run, turn)
 
     if new_status == "success":
         _publish_run_event("schedule.run.completed", updated_run or run, schedule)
@@ -906,11 +931,10 @@ def finish_scheduled_run(
 
     _after_failure(schedule, updated_run or run, autopaused, count, error_type, error_text)
 
-    return {
-        "status": new_status,
-        "run_id": run_id,
-        "error_type": error_type,
-    }
+    result: Dict[str, Any] = {"status": new_status, "run_id": run_id, "error_type": error_type}
+    if chat_pending:
+        result["chat_pending"] = True
+    return result
 
 
 def _over_budget_text(used_tokens: int, budget: int) -> str:
@@ -977,6 +1001,7 @@ def _record_waiting(
     started: datetime,
     finished: datetime,
     resumed: bool = False,
+    on_record: Optional[Callable[[Connection, bool], None]] = None,
 ) -> Dict[str, Any]:
     """Record a scheduled run whose workflow stopped at an Ask a Person step to wait for an answer.
 
@@ -1001,6 +1026,7 @@ def _record_waiting(
         started: When the run started.
         finished: When the segment ended.
         resumed: A resumed rest that stopped again.
+        on_record: As :func:`finish_scheduled_run`'s (no chat turn is due).
 
     Returns:
         ``{status: "waiting", run_id, request_id}``.
@@ -1008,6 +1034,8 @@ def _record_waiting(
     with get_engine().begin() as conn:
         runs = ScheduleRunsRepository(conn)
         locked = runs.lock_internal(run_id)
+        if on_record is not None:
+            on_record(conn, False)
         updated: Optional[Dict[str, Any]] = None
         first = False
         if locked is not None:
@@ -1036,6 +1064,7 @@ def finish_resumed_scheduled_run(
     error_type: Optional[str] = None,
     error_text: Optional[str] = None,
     timed_out: bool = False,
+    on_record: Optional[Callable[[Connection, bool], None]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Record the rest of a scheduled run whose workflow went on after an Ask a Person step.
 
@@ -1052,6 +1081,8 @@ def finish_resumed_scheduled_run(
         error_type: Why it ended without going on, when it did (``payer_left``...).
         error_text: That sentence.
         timed_out: The rest ran past its time limit (the row ends ``timeout``, as a run that did).
+        on_record: Run in the transaction that writes the row, with whether a one-time chat turn is due: a
+            paused tool run's resume records there that this rest was written, so a retry adds nothing twice.
 
     Returns:
         The result of :func:`finish_scheduled_run`, or None when the run or its schedule is gone.
@@ -1075,4 +1106,28 @@ def finish_resumed_scheduled_run(
         error_text=error_text,
         timed_out=timed_out,
         resumed=True,
+        on_record=on_record,
     )
+
+
+def append_resumed_turn(schedule_run_id: str, outcome: Dict[str, Any]) -> bool:
+    """Add the one-time chat turn a resumed run's record left out because its append failed.
+
+    The row, its tokens and the events are already written
+    (:func:`finish_resumed_scheduled_run`); only the turn is added, once: a
+    row that names its message has it.
+
+    Args:
+        schedule_run_id: The ``schedule_runs`` row.
+        outcome: The rest's outcome (its sources and tool calls; the answer is the row's whole output).
+
+    Returns:
+        True when the turn is there (or its run, schedule or chat is gone); False when the append failed again.
+    """
+    with get_engine().connect() as conn:
+        run = ScheduleRunsRepository(conn).get_internal(str(schedule_run_id))
+        schedule = SchedulesRepository(conn).get_internal(str(run["schedule_id"])) if run else None
+    if run is None or schedule is None or run.get("message_id"):
+        return True
+    turn = _turn_of({**outcome, "answer": run.get("output") or ""}, run.get("error_type"), run.get("error"))
+    return _deliver_turn(schedule, run, turn)
