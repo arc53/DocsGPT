@@ -332,10 +332,13 @@ class TestStopSignals:
 
     @pytest.fixture(autouse=True)
     def _a_stray_signal_fails_the_test_instead_of_killing_pytest(self):
+        """Also a terminal session's Ctrl-C: an xdist worker starts with SIGINT ignored, which run() keeps."""
+
         def fail(number, frame):
             raise AssertionError(f"signal {number} reached the test instead of the supervisor")
 
         saved = {number: signal.signal(number, fail) for number in _stop_signals()}
+        saved[signal.SIGINT] = signal.signal(signal.SIGINT, signal.default_int_handler)
         yield
         for number, handler in saved.items():
             signal.signal(number, handler)
@@ -732,10 +735,16 @@ except KeyboardInterrupt:
     print("child stopped politely", flush=True)
 """
 command = [sys.executable, "-c", child, sys.argv[2]]
+import signal
+
+# Start as a terminal session would, whatever ran the tests: nohup ignores SIGHUP, an xdist worker SIGINT.
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
 if sys.argv[3] == "launched-in-background":
     # What `docsgpt dev &` in a non-interactive script starts with.
-    import signal
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+elif sys.argv[3] == "nohup":
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
 sys.exit(dev.run([dev.Child("api", command, Path.cwd())], grace=float(sys.argv[1]), colour=False))
 '''
 
@@ -834,3 +843,34 @@ class TestRealProcesses:
                 supervisor.wait()
             if not terminal_gone and supervisor.stdout and not supervisor.stdout.closed:
                 supervisor.stdout.close()
+
+    def test_nohup_outlives_the_hangup_and_stops_on_sigterm(self):
+        root = Path(dev.__file__).resolve().parents[2]
+        supervisor = subprocess.Popen(
+            [sys.executable, "-c", _SUPERVISOR, "30", "polite", "nohup"], cwd=root,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        pids = []
+        output = bytearray()
+        try:
+            reported = _read_until(supervisor.stdout, output, lambda data: _PIDS.search(data) is not None, 30)
+            assert reported, f"the child never reported itself: {bytes(output)!r}"
+            pids = [int(pid) for pid in _PIDS.search(output).groups()]
+            os.kill(supervisor.pid, signal.SIGHUP)
+            with pytest.raises(subprocess.TimeoutExpired):
+                supervisor.wait(timeout=1)
+            assert _alive(pids[0]) and _alive(pids[1]), "the hangup stopped nothing"
+            os.kill(supervisor.pid, signal.SIGTERM)
+            supervisor.wait(timeout=10)
+            assert supervisor.returncode == 0
+            assert _gone(pids[0], 5) and _gone(pids[1], 5)
+        finally:
+            for pid in pids:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                except OSError:
+                    pass
+            if supervisor.poll() is None:
+                supervisor.kill()
+                supervisor.wait()
+            supervisor.stdout.close()
