@@ -336,8 +336,9 @@ class FakeCursor:
 
     def __init__(self, version, table, revision, schema=("public", True)):
         revisions = list(revision) if isinstance(revision, list) else [revision] if revision else []
-        # With no table, the third query asks where alembic would create it, and whether the role may.
-        self.answers = [(version,), (table,), [(name,) for name in revisions] if table else schema]
+        # With no revision, the last query asks where alembic would create its tables, and whether the role may.
+        self.answers = [(version,), (table,)] + ([[(name,) for name in revisions]] if table else [])
+        self.answers += [] if revisions else [schema]
         self.given = 0
         self.statements = []
 
@@ -496,6 +497,13 @@ class TestPostgresCheck:
         assert check.level == "fail"
         assert 'may not create tables in schema "public"' in check.detail
         assert "migrates it on start" not in check.detail
+
+    def test_an_empty_alembic_table_the_role_may_not_create_tables_beside_fails(self, monkeypatch):
+        """The first migration still creates every other table there."""
+        _postgres_answering(monkeypatch, revision=None, schema=("public", False))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert 'may not create tables in schema "public"' in check.detail
 
     def test_an_empty_schema_with_no_schema_on_the_search_path_fails(self, monkeypatch):
         _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None))

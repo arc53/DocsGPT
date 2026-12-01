@@ -1101,11 +1101,13 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
                 # The same relation the check above resolved, by the same rules. A row per branch: all of them.
                 cursor.execute("select version_num from alembic_version")
                 revisions: list[str] = sorted(row[0] for row in cursor.fetchall())
-                schema, may_create_tables = None, True  # the table is there already
             else:
                 revisions = []
-                # Where alembic would create its table, and whether this role may: since PostgreSQL 15 only the
-                # database owner may create in public unless granted.
+            if revisions:
+                schema, may_create_tables = None, True  # migrated before: the tables are there already
+            else:
+                # Where the first migration would create its tables, and whether this role may: since
+                # PostgreSQL 15 only the database owner may create in public unless granted.
                 cursor.execute("select current_schema(), has_schema_privilege(current_schema(), 'CREATE')")
                 schema, may_create_tables = cursor.fetchone()
     except (psycopg.Error, OSError, ValueError) as exc:
