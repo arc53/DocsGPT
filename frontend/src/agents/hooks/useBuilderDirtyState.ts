@@ -31,6 +31,8 @@ export type BuilderDirtyState<T> = {
    * baseline for a part saved on its own (an allowlist, a loaded default).
    */
   markSaved: (saved: T | ((baseline: T) => T)) => void;
+  /** What was last loaded or saved; null until the baseline exists. */
+  baseline: T | null;
 };
 
 /**
@@ -44,7 +46,7 @@ export type BuilderDirtyState<T> = {
  *   options: `ready`, `equals` and `extras` (see BuilderDirtyOptions).
  *
  * Returns:
- *   `dirty`, `hasBaseline` and `markSaved`.
+ *   `dirty`, `hasBaseline`, `markSaved` and `baseline`.
  */
 export function useBuilderDirtyState<T>(
   payload: T,
@@ -72,5 +74,10 @@ export function useBuilderDirtyState<T>(
 
   const dirty =
     baseline !== null && (extras || !equals(payload, baseline.value));
-  return { dirty, hasBaseline: baseline !== null, markSaved };
+  return {
+    dirty,
+    hasBaseline: baseline !== null,
+    markSaved,
+    baseline: baseline?.value ?? null,
+  };
 }

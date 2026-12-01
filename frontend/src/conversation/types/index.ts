@@ -83,6 +83,13 @@ export type ToolCallsType = {
     owner_account?: boolean;
     /** How to name that owner (their email); absent when unknown. */
     owner_name?: string;
+    /**
+     * A team's account, which only its Admins can reconnect: the card's
+     * "Tell the Admins" names it.
+     */
+    team_connection_id?: string;
+    /** When a member last told them, while that holds (a day). */
+    admins_told_at?: string | null;
   };
   // Which connection a tool call used (or, paused for approval, will use),
   // for the connector's logo and name on its chip and approval card (never

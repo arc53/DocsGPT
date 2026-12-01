@@ -5937,6 +5937,14 @@ def agent_webhook_worker(self, agent_id, payload):
             # The payer's allowance reads as a pause, as before the run.
             status = PAUSED_CODE if outcome.get("error_type") == PAYER_OUT_OF_ALLOWANCE else "quota_exceeded"
             return {"status": status, "error": outcome.get("error"), "result": result}
+        if isinstance(outcome.get("waiting"), dict):
+            # The workflow stopped at an Ask a Person step and was saved waiting: the
+            # task ends cleanly. The run goes on in the app once someone answers;
+            # its result is then on the workflow run, not on this task.
+            from docsgpt.person_requests.chat import waiting_view
+
+            logging.info(f"Webhook run for agent {agent_id} waits for an answer", extra={"agent_id": agent_id})
+            return {"status": "waiting", "result": result, "waiting": waiting_view(outcome["waiting"])}
     except QuotaExceededError as e:
         # Returned, not raised: retrying cannot succeed before the quota resets.
         logging.warning(

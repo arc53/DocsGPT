@@ -2,6 +2,7 @@ import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
 
 import conversationService from '../../api/services/conversationService';
 import { Query, Status } from '../../conversation/conversationModels';
+import { readChatRequest } from '../../personRequests/chatRequest';
 import {
   Attachment,
   clearAttachments,
@@ -13,7 +14,8 @@ export interface WorkflowExecutionStep {
   nodeId: string;
   nodeType: string;
   nodeTitle: string;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  /** `waiting`: an Ask a Person step the run stopped at. */
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'waiting';
   reasoning?: string;
   startedAt?: number;
   completedAt?: number;
@@ -279,6 +281,15 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
                       if (data.status === 'running') {
                         dispatch(setActiveNodeId(data.node_id));
                       }
+                    } else if (data.type === 'person_request') {
+                      // The run stopped to ask a person; nothing picks the
+                      // rest up here, so the preview only says it waits.
+                      dispatch(
+                        setPersonRequest({
+                          index: targetIndex,
+                          request: data.request,
+                        }),
+                      );
                     } else if (data.type === 'source') {
                       dispatch(
                         updateStreamingSource({
@@ -570,11 +581,22 @@ export const workflowPreviewSlice = createSlice({
       state.activeNodeId = initialState.activeNodeId;
       handleWorkflowPreviewAbort();
     },
+    setPersonRequest(
+      state,
+      action: PayloadAction<{ index: number; request: unknown }>,
+    ) {
+      const query = state.queries[action.payload.index];
+      const view = readChatRequest(action.payload.request);
+      if (query && view) query.personRequest = view;
+    },
     // A retry reruns a query in place: its earlier run's steps (and a
-    // loop's item counts) start over.
+    // loop's item counts) start over, and the request it stopped at goes.
     clearQueryRun(state, action: PayloadAction<{ index: number }>) {
       const query = state.queries[action.payload.index];
-      if (query) query.executionSteps = [];
+      if (query) {
+        query.executionSteps = [];
+        delete query.personRequest;
+      }
       state.executionSteps = [];
       state.activeNodeId = null;
     },
@@ -637,6 +659,7 @@ export const {
   raiseError,
   resetWorkflowPreview,
   clearQueryRun,
+  setPersonRequest,
   setPreviewOpen,
 } = workflowPreviewSlice.actions;
 

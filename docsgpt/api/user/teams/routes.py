@@ -707,6 +707,31 @@ def _notify_member_added(
         logger.warning("member_added notify failed", exc_info=True)
 
 
+def _notify_membership_changed(team_id: str, member: str, role: str | None, actor: str | None) -> None:
+    """Tell a member someone else removed them or changed their role, so their workspace list reloads.
+
+    Without it their switcher, waiting rows and role checks stay stale until the tab is refocused. A
+    person who left, or changed their own role, isn't told: their own page reloads the list. Never raises.
+
+    Args:
+        team_id: The team.
+        member: Whose membership changed.
+        role: Their stored role after the change, or None when they were removed.
+        actor: Who made the change.
+    """
+    if not member or member == actor:
+        return
+    try:
+        publish_user_event(
+            member,
+            "team.membership_changed",
+            {"team_id": str(team_id), "role": from_stored_role(role) if role else None, "changed_by": actor},
+            scope={"kind": "team", "id": str(team_id)},
+        )
+    except Exception:
+        logger.warning("membership_changed notify failed", exc_info=True)
+
+
 def _notify_resource_shared(
     actor: str | None,
     team_id: str,
@@ -972,9 +997,11 @@ class TeamMembers(Resource):
                 elif before != role:
                     _audit_role_change(conn, actor, team_id, new_user, before, role)
                     notice = _payer_left_notice(conn, team_id, new_user, before, role, actor)
-            # Post-commit, best-effort: tell the new member they were added.
+            # Post-commit, best-effort: tell the new member they were added, or an existing one their new role.
             if before is None:
                 _notify_member_added(team_id, new_user, role, actor)
+            elif before != role:
+                _notify_membership_changed(team_id, new_user, role, actor)
             _send_payer_left(notice)
             return make_response(jsonify({"success": True}), 200)
         except Exception as err:
@@ -1026,6 +1053,8 @@ class TeamMember(Resource):
                 if before != role:
                     _audit_role_change(conn, actor, team_id, member_id, before, role)
                     notice = _payer_left_notice(conn, team_id, member_id, before, role, actor)
+            if before != role:
+                _notify_membership_changed(team_id, member_id, role, actor)
             _send_payer_left(notice)
             return make_response(jsonify({"success": True}), 200)
         except Exception as err:
@@ -1058,6 +1087,8 @@ class TeamMember(Resource):
                     self_leave=is_self,
                 )
                 notice = _payer_left_notice(conn, team_id, member_id, before, None, user) if before else None
+            if before:
+                _notify_membership_changed(team_id, member_id, None, user)
             _send_payer_left(notice)
             return make_response(jsonify({"success": True}), 200)
         except Exception as err:

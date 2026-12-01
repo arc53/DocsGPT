@@ -419,12 +419,36 @@ def exposed_values(user_id: str) -> Dict[str, str]:
     A model that was shown such a secret may write the raw value into a tool
     call or repeat it; the executor and the stream put the reference back
     wherever they store it, and treat a raw value in a call as its reference.
+    For a caller that only redacts what it can; one that must not keep a
+    value it could not check uses :func:`exposed_values_strict`.
 
     Args:
         user_id: The conversation's owner.
 
     Returns:
         The mapping (empty when the user exposed nothing, or the lookup failed).
+    """
+    try:
+        return exposed_values_strict(user_id)
+    except RedactionUnavailable:
+        return {}
+
+
+def exposed_values_strict(user_id: str) -> Dict[str, str]:
+    """:func:`exposed_values`, raising when the links could not be read instead of reading as "nothing shown".
+
+    A link whose secret cannot be opened is skipped (and logged): its value
+    could not have been shown to the assistant either.
+
+    Args:
+        user_id: The conversation's owner.
+
+    Returns:
+        The mapping (empty when the user exposed nothing).
+
+    Raises:
+        RedactionUnavailable: The links could not be read. The caller must
+            withhold any value it meant to redact: it may hold a secret.
     """
     if not user_id:
         return {}
@@ -435,15 +459,19 @@ def exposed_values(user_id: str) -> Dict[str, str]:
     try:
         with db_readonly() as conn:
             rows = TriggerLinksRepository(conn).list_exposed(str(user_id))
-        values: Dict[str, str] = {}
-        for row in rows:
-            secret = links.open_secret(row.get("secret_encrypted"), str(user_id))
-            if secret:
-                values[secret] = reference(str(row["ref"]))
-        return values
-    except Exception:
+    except Exception as exc:
         logger.exception("looking up exposed link secrets failed")
-        return {}
+        raise RedactionUnavailable("the exposed link secrets could not be looked up") from exc
+    values: Dict[str, str] = {}
+    for row in rows:
+        try:
+            secret = links.open_secret(row.get("secret_encrypted"), str(user_id))
+        except Exception:
+            logger.exception("an exposed link secret could not be opened; it is skipped")
+            continue
+        if secret:
+            values[secret] = reference(str(row["ref"]))
+    return values
 
 
 class active:
