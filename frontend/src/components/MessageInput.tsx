@@ -520,9 +520,13 @@ export default function MessageInput({
     if (!draftKey || draftRestored) return;
     pruneComposerDrafts();
     dispatch(
-      restoreDraftAttachments(
-        withDraftKey(loadComposerDraft(draftKey)?.attachments ?? [], draftKey),
-      ),
+      restoreDraftAttachments({
+        key: draftKey,
+        attachments: withDraftKey(
+          loadComposerDraft(draftKey)?.attachments ?? [],
+          draftKey,
+        ),
+      }),
     );
     setDraftRestored(true);
   }, [draftKey, draftRestored, dispatch]);
@@ -537,9 +541,10 @@ export default function MessageInput({
         const draft = loadComposerDraft(draftKey);
         setValue(draft?.text ?? '');
         dispatch(
-          restoreDraftAttachments(
-            withDraftKey(draft?.attachments ?? [], draftKey),
-          ),
+          restoreDraftAttachments({
+            key: draftKey,
+            attachments: withDraftKey(draft?.attachments ?? [], draftKey),
+          }),
         );
         return;
       }
@@ -570,8 +575,9 @@ export default function MessageInput({
       if (!a.draftKey || a.status !== 'completed') return;
       const owner = movedDraftKeys[a.draftKey] ?? a.draftKey;
       if (owner === draftKey) return;
-      addToComposerDraft(owner, a);
-      dispatch(removeAttachment(a.id));
+      // Kept in the store, hidden here, when storage refuses the write: it
+      // comes back when its chat opens again.
+      if (addToComposerDraft(owner, a)) dispatch(removeAttachment(a.id));
     });
   }, [allAttachments, draftKey, movedDraftKeys, dispatch]);
   const store = useStore<RootState>();

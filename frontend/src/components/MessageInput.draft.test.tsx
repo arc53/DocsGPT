@@ -209,7 +209,7 @@ describe('MessageInput draft', () => {
 
   it('keeps each chat its own text and files across a switch', async () => {
     await render('chat-a', 'a');
-    store.dispatch(addAttachment(att()));
+    store.dispatch(addAttachment(att({ draftKey: 'chat-a' })));
     await type('A long question about the report');
 
     await render('chat-b', 'b');
@@ -331,7 +331,7 @@ describe('MessageInput draft', () => {
     const signedOut = draftKey(null, 'chat-a');
     const benChat = draftKey(tokenFor('ben'), 'chat-a');
     await render(anaChat, 'same');
-    store.dispatch(addAttachment(att()));
+    store.dispatch(addAttachment(att({ draftKey: anaChat })));
     await type('Private note');
 
     // A 401 drops the token, then someone else signs in; no remount.
@@ -367,6 +367,48 @@ describe('MessageInput draft', () => {
       loadComposerDraft(chatA)?.attachments.map((a) => a.fileName),
     ).toEqual(['big.pdf']);
 
+    await render(chatA, 'a-again');
+    expect(shownFileNames()).toEqual(['big.pdf']);
+  });
+
+  it('neither shows nor saves a file uploaded where no chat keeps drafts', async () => {
+    const chatA = draftKey(ana, 'chat-a');
+    await render(chatA, 'a');
+    // An upload from an agent preview or a shared chat has no owner.
+    store.dispatch(
+      addAttachment(
+        att({
+          id: 'agent-1',
+          fileName: 'agent.pdf',
+          status: 'uploading',
+          progress: 10,
+          attachmentId: undefined,
+        }),
+      ),
+    );
+    await completeUpload('agent.pdf');
+    await type('Question for A');
+
+    expect(shownFileNames()).toEqual([]);
+    expect(loadComposerDraft(chatA)?.attachments).toEqual([]);
+  });
+
+  it('keeps a finished file of another chat when its draft cannot be saved', async () => {
+    const chatA = draftKey(ana, 'chat-a');
+    const chatB = draftKey(ana, 'chat-b');
+    await render(chatA, 'a');
+    await attachFile('big.pdf');
+    await render(chatB, 'b');
+
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await completeUpload('big.pdf');
+    setItem.mockRestore();
+
+    // Not saved, so not dropped: hidden here, back when A opens.
+    expect(shownFileNames()).toEqual([]);
+    expect(fileNames()).toEqual(['big.pdf']);
     await render(chatA, 'a-again');
     expect(shownFileNames()).toEqual(['big.pdf']);
   });

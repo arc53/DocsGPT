@@ -143,10 +143,9 @@ describe('composerDraft', () => {
       att({ id: 'unowned' }),
     ];
 
-    expect(attachmentsForDraft(files, 'k').map((a) => a.id)).toEqual([
-      'mine',
-      'unowned',
-    ]);
+    // A file attached where no chat keeps drafts belongs to no chat.
+    expect(attachmentsForDraft(files, 'k').map((a) => a.id)).toEqual(['mine']);
+    // Saving keeps what the caller passes, except another chat's files.
     saveComposerDraft('k', 'text', files, 1000);
     expect(loadComposerDraft('k', 1000)?.attachments.map((a) => a.id)).toEqual([
       'mine',

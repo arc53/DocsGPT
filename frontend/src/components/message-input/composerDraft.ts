@@ -76,8 +76,9 @@ export function canMoveComposerDraft(from: string, to: string): boolean {
 }
 
 /**
- * The attachments that belong to the chat of ``key``: those attached there,
- * and those attached where no chat keeps drafts.
+ * The attachments that belong to the chat of ``key``: those attached there.
+ * A file attached where no chat keeps drafts (an agent preview, a shared
+ * chat) has no owner and belongs to no chat.
  *
  * Args:
  *   attachments: The composer's attachments, of every chat.
@@ -91,7 +92,7 @@ export function attachmentsForDraft(
   moved: Readonly<Record<string, string>> = {},
 ): Attachment[] {
   return attachments.filter(
-    (a) => !a.draftKey || a.draftKey === key || moved[a.draftKey] === key,
+    (a) => !!a.draftKey && (a.draftKey === key || moved[a.draftKey] === key),
   );
 }
 
@@ -151,23 +152,30 @@ export function loadComposerDraft(
  *   text: The text in the composer.
  *   attachments: The composer's attachments; only uploaded ones are kept.
  *   now: The current time in milliseconds.
+ *
+ * Returns:
+ *   False when storage refused the write, so nothing was kept.
  */
 export function saveComposerDraft(
   key: string,
   text: string,
   attachments: Attachment[],
   now: number = Date.now(),
-): void {
+): boolean {
   try {
-    const kept = keptAttachments(attachmentsForDraft(attachments, key));
+    // Files of another chat never go into this draft.
+    const own = attachments.filter((a) => !a.draftKey || a.draftKey === key);
+    const kept = keptAttachments(own);
     if (!text.trim() && kept.length === 0) {
       localStorage.removeItem(key);
-      return;
+      return true;
     }
     const draft: ComposerDraft = { text, attachments: kept, savedAt: now };
     localStorage.setItem(key, JSON.stringify(draft));
+    return true;
   } catch {
     // Storage full or blocked: the draft lasts until the page goes.
+    return false;
   }
 }
 
@@ -179,17 +187,25 @@ export function saveComposerDraft(
  *   key: The key of the chat the file was attached to.
  *   attachment: The uploaded file.
  *   now: The current time in milliseconds.
+ *
+ * Returns:
+ *   False when storage refused the write.
  */
 export function addToComposerDraft(
   key: string,
   attachment: Attachment,
   now: number = Date.now(),
-): void {
+): boolean {
   const draft = loadComposerDraft(key, now);
   const others = (draft?.attachments ?? []).filter(
     (a) => a.id !== attachment.id,
   );
-  saveComposerDraft(key, draft?.text ?? '', [...others, attachment], now);
+  return saveComposerDraft(
+    key,
+    draft?.text ?? '',
+    [...others, attachment],
+    now,
+  );
 }
 
 /** Remove a draft, e.g. when a new chat's draft moves to its assigned id. */

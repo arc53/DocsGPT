@@ -432,14 +432,23 @@ export const uploadSlice = createSlice({
     // Opening a chat: its saved draft's files replace the last chat's. Files
     // still uploading stay, since their upload is still running. Running it
     // twice gives the same list, so a remount does not duplicate chips.
-    restoreDraftAttachments: (state, action: PayloadAction<Attachment[]>) => {
-      const inFlight = state.attachments.filter(
-        (att) => att.status === 'uploading' || att.status === 'processing',
+    restoreDraftAttachments: (
+      state,
+      action: PayloadAction<{ key: string; attachments: Attachment[] }>,
+    ) => {
+      const { key, attachments } = action.payload;
+      // Uploads still running stay, and so do this chat's own files that
+      // could not be saved to its draft (storage refused the write).
+      const kept = state.attachments.filter(
+        (att) =>
+          att.status === 'uploading' ||
+          att.status === 'processing' ||
+          (att.status === 'completed' && att.draftKey === key),
       );
-      const inFlightIds = new Set(inFlight.map((att) => att.id));
+      const keptIds = new Set(kept.map((att) => att.id));
       state.attachments = [
-        ...inFlight,
-        ...action.payload.filter((att) => !inFlightIds.has(att.id)),
+        ...kept,
+        ...attachments.filter((att) => !keptIds.has(att.id)),
       ];
     },
     addUploadTask: (state, action: PayloadAction<UploadTask>) => {
