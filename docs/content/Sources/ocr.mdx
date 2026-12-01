@@ -405,12 +405,16 @@ models:
   model runs. To bill for your own GPU, give `ollama/deepseek-ocr:3b` (or the
   entry `OCR_MODEL` names) a rate.
 - A hosted or custom endpoint with no entry, or an entry with no rate, is
-  recorded at cost 0 (or at `QUOTA_UNPRICED_RATE_PER_MILLION`, when that is
-  set), so no cost budget sees it; it still records its tokens and needs
-  someone to bill. With OCR on, the app logs a `WARNING` at startup that names
-  the model, and `docsgpt doctor` reports it. Give the entry its rate, or `0`,
-  to silence it. A local Ollama or vLLM that `OCR_MODEL` doesn't name is the
-  exception: an entry with no rate leaves it free, and nothing is logged.
+  recorded at cost 0, so no cost budget sees it; with
+  `QUOTA_UNPRICED_RATE_PER_MILLION` set it is charged at that fallback rate
+  instead, which does count toward the payer's cost budget. Either way it
+  records its tokens and needs someone to bill. With OCR on, the app logs a
+  `WARNING` at startup that names the model, and `docsgpt doctor` reports it.
+  Give the entry its rate, or `0`, to silence it. A local Ollama or vLLM that
+  `OCR_MODEL` doesn't name is the exception: an entry with no rate leaves it
+  free, and nothing is logged.
+- One rate is enough to price a model: an entry with only
+  `output_cost_per_million`, say, is charged for its output tokens.
 
 A source's page shows what its OCR was billed in the current
 [quota period](/Deploying/Usage-Quotas), as "OCR since 1 Nov 2026: 1,240 pages ·
