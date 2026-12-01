@@ -803,10 +803,18 @@ class TestSignalGroups:
         dev._signal(process, SIGKILL)
         assert sent == []
 
-    def test_a_group_that_is_gone_is_not_an_error(self):
+    def test_a_group_that_is_gone_is_not_an_error(self, monkeypatch):
+        asked = []
+
+        def gone(group, number):
+            asked.append((group, number))
+            raise ProcessLookupError(3, "No such process")
+
+        monkeypatch.setattr(dev.os, "killpg", gone)
         process = FakeProcess(code=0)
-        process.pid = 2 ** 22 - 3  # no such group
+        process.pid = 4242
         dev._signal(process, signal.SIGINT)
+        assert asked == [(4242, signal.SIGINT)]
 
     def test_stop_signals_every_group_whatever_its_leader_did(self, monkeypatch):
         sent = []
