@@ -1047,6 +1047,37 @@ class TestLeave:
         assert names == ["docsgpt-dev-output", "docsgpt-dev-output", "docsgpt-dev-notice"]
 
 
+_RELOADER_SUPERVISOR = '''
+import signal, sys
+from pathlib import Path
+
+from docsgpt.deploy import dev
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+# The server finishes its work on the interrupt; the reloader that started it, in its group, exits at once.
+server = (
+    "import sys, time\\n"
+    "try:\\n"
+    "    print('server up', flush=True)\\n"
+    "    time.sleep(600)\\n"
+    "except KeyboardInterrupt:\\n"
+    "    time.sleep(0.5)\\n"
+    "    open(sys.argv[1], 'w').write('stopped politely')\\n"
+)
+reloader = (
+    "import subprocess, sys, time\\n"
+    "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\\n"
+    "try:\\n"
+    "    time.sleep(600)\\n"
+    "except KeyboardInterrupt:\\n"
+    "    pass\\n"
+)
+command = [sys.executable, "-c", reloader, server, sys.argv[1]]
+sys.exit(dev.run([dev.Child("api", command, Path.cwd())], grace=30, colour=False))
+'''
+
+
 @posix_only
 class TestRealProcesses:
     """The supervisor as a real process, with a child that has a child of its own (a reloader, a beat)."""
@@ -1125,6 +1156,27 @@ class TestRealProcesses:
                 supervisor.wait()
             supervisor.stdout.close()
             supervisor.stderr.close()
+
+    def test_a_server_left_by_its_reloader_still_gets_the_grace_period(self, tmp_path):
+        """The reloader leads the group and exits on the interrupt; the server in its group is still finishing."""
+        root = Path(dev.__file__).resolve().parents[2]
+        marker = tmp_path / "server"
+        supervisor = subprocess.Popen(
+            [sys.executable, "-c", _RELOADER_SUPERVISOR, str(marker)], cwd=root,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        output = bytearray()
+        try:
+            assert _read_until(supervisor.stdout, output, lambda data: b"server up" in data, 30), bytes(output)
+            os.kill(supervisor.pid, signal.SIGTERM)
+            supervisor.wait(timeout=20)
+            assert marker.exists() and marker.read_text() == "stopped politely", "the server was killed mid-stop"
+        finally:
+            _kill_what_is_left([supervisor.pid])
+            if supervisor.poll() is None:
+                supervisor.kill()
+                supervisor.wait()
+            supervisor.stdout.close()
 
     def test_nohup_outlives_the_hangup_and_stops_on_sigterm(self):
         root = Path(dev.__file__).resolve().parents[2]

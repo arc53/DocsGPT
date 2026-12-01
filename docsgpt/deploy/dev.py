@@ -377,6 +377,22 @@ def _signal(process, number: int) -> None:
         pass
 
 
+def _group_alive(process) -> bool:
+    """Whether anything is left in a child's process group once the child itself has exited (POSIX only).
+
+    A reloader leads its group and can exit on the interrupt while the server it started there is still
+    finishing. A group that is gone answers ESRCH; one this process may no longer signal counts as gone, since
+    the kill could not reach it either. Windows has no groups to ask about.
+    """
+    if os.name == "nt" or process.pid <= 1:
+        return False
+    try:
+        os.killpg(process.pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def _on_stop_signals(
     handler: Callable[[int, object], None],
     *,
@@ -444,7 +460,7 @@ def _stop(
     sleep: Callable[[float], None],
     hurry: Optional[_Flag] = None,
 ) -> None:
-    """Interrupt every child's group, wait up to ``grace`` for the children, then kill what is left.
+    """Interrupt every child's group, wait up to ``grace`` for the groups to empty, then kill what is left.
 
     Args:
         running: The children started, with their processes.
@@ -456,10 +472,12 @@ def _stop(
     for _, process in running:
         _signal(process, signal.SIGINT)
     deadline = time.monotonic() + grace
+    # A group is waited on while its leader runs, and after it while anything it started there does: the
+    # leader is polled first, so a leader that has exited is reaped and no longer counts as a member.
     while (
         not hurry.is_set()
         and time.monotonic() < deadline
-        and any(process.poll() is None for _, process in running)
+        and any(process.poll() is None or _group_alive(process) for _, process in running)
     ):
         try:
             sleep(0.1)
