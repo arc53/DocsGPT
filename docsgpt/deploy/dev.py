@@ -2,8 +2,9 @@
 
 ``docsgpt up --native`` installs services meant to outlive the shell. Development wants the
 opposite: processes rooted in the checkout, restarting when a file is saved, logging into one
-terminal, and gone when Ctrl-C lands. This module decides which processes to run and supervises
-them; nothing here imports the app itself.
+terminal, and gone when Ctrl-C lands, the terminal closes (SIGHUP) or something asks it to stop
+(SIGTERM). This module decides which processes to run and supervises them; nothing here imports
+the app itself.
 """
 
 from __future__ import annotations
@@ -26,6 +27,21 @@ from docsgpt.deploy.docker import DeployError
 MOCK_LLM_PORT = 8090
 UI_PORT = 5173
 STOP_GRACE = 10.0
+#: Signals that end the session the way Ctrl-C does: the terminal closing, and a polite kill.
+STOP_SIGNALS = ("SIGHUP", "SIGTERM")
+
+
+class Terminated(KeyboardInterrupt):
+    """A stop signal other than Ctrl-C reached the supervisor; handled wherever an interrupt is.
+
+    Args:
+        number: The signal that arrived.
+    """
+
+    def __init__(self, number: int) -> None:
+        super().__init__(number)
+        self.number = number
+
 
 # One colour per child so a glance at the terminal says who is talking.
 COLOURS = {"api": "\033[36m", "worker": "\033[35m", "analytics": "\033[34m", "ui": "\033[32m", "llm": "\033[33m"}
@@ -193,16 +209,30 @@ def _line(name: str, text: str, colour: bool) -> str:
     return f"{label} | {text}"
 
 
+def _write(out: TextIO, text: str) -> bool:
+    """Write and flush ``text``; False when ``out`` cannot take it, as a terminal that has closed cannot."""
+    try:
+        out.write(text)
+        out.flush()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _pump(child: Child, process, out: TextIO, lock: threading.Lock, colour: bool) -> None:
-    """Copy one child's output to ``out``, a line at a time, prefixed."""
+    """Copy one child's output to ``out``, a line at a time, prefixed.
+
+    Once ``out`` stops taking writes (the terminal has gone) the lines are still read and dropped: a child
+    whose pipe fills blocks on its next write and cannot shut down.
+    """
     stream = process.stdout
     if stream is None:
         return
+    printing = True
     for text in stream:
-        with lock:
-            out.write(_line(child.name, text.rstrip("\n"), colour))
-            out.write("\n")
-            out.flush()
+        if printing:
+            with lock:
+                printing = _write(out, _line(child.name, text.rstrip("\n"), colour) + "\n")
 
 
 def _signal(process, number: int) -> None:
@@ -218,24 +248,96 @@ def _signal(process, number: int) -> None:
         pass
 
 
+def _on_stop_signals(
+    handler: Callable[[int, object], None],
+    *,
+    names: tuple[str, ...] = STOP_SIGNALS,
+    platform: Optional[str] = None,
+) -> Callable[[], None]:
+    """Route the stop signals to ``handler`` until the returned function puts the old handlers back.
+
+    A signal that is ignored stays ignored: ``nohup docsgpt dev`` asks to outlive the terminal. Nothing is
+    installed on Windows, which has no SIGHUP and stops a console's processes together, or off the main
+    thread, where Python cannot install a handler.
+
+    Args:
+        handler: Called with the signal number and frame.
+        names: The signals, by name; one this platform lacks is skipped.
+        platform: A ``sys.platform`` value; this machine's when omitted.
+
+    Returns:
+        A function that restores the handlers that were there before.
+    """
+    if (platform or sys.platform) == "win32" or threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    previous: dict[int, object] = {}
+    for name in names:
+        number = getattr(signal, name, None)
+        if number is None or signal.getsignal(number) is signal.SIG_IGN:
+            continue
+        previous[number] = signal.signal(number, handler)
+
+    def restore() -> None:
+        for number, old in previous.items():
+            signal.signal(number, old)
+
+    return restore
+
+
+def _children_take_interrupts() -> Callable[[], None]:
+    """Let the children about to start be interrupted, even if this process was started ignoring SIGINT.
+
+    A process put in the background by a script starts with SIGINT ignored, and an ignored signal stays
+    ignored across ``exec``. SIGINT is how :func:`_stop` asks the children to finish, so a child that
+    inherited the ignore would only go on the kill. A handled signal is reset to its default by ``exec``,
+    so SIGINT is handled here while the children start. Nothing changes on Windows or off the main thread.
+
+    Returns:
+        A function that ignores SIGINT again, as it was; a no-op when nothing changed.
+    """
+    if (
+        sys.platform == "win32"
+        or threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+    ):
+        return lambda: None
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    return lambda: signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+def _raise_terminated(number: int, frame: object) -> None:
+    """Turn a stop signal into :class:`Terminated` in the main thread, so the session unwinds as on Ctrl-C."""
+    raise Terminated(number)
+
+
 def _stop(running: list[tuple[Child, object]], grace: float, sleep: Callable[[float], None]) -> None:
     """Interrupt the children, then insist if they are still there.
 
-    A second Ctrl-C lands while this is waiting. It means "stop waiting", not "give up": the wait
-    ends and the children are killed, rather than the interrupt escaping and leaving them running.
+    Another Ctrl-C, hangup or SIGTERM lands while this runs. It means "stop waiting", not "give up": the wait
+    ends and the children are killed. While this runs those signals only set a flag, so one arriving between
+    two children cannot escape and leave the rest running.
     """
-    for _, process in running:
-        if process.poll() is None:
-            _signal(process, signal.SIGINT)
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline and any(process.poll() is None for _, process in running):
-        try:
-            sleep(0.1)
-        except KeyboardInterrupt:
-            break
-    for _, process in running:
-        if process.poll() is None:
-            _signal(process, signal.SIGKILL)
+    hurry = threading.Event()
+    restore = _on_stop_signals(lambda number, frame: hurry.set(), names=("SIGINT", *STOP_SIGNALS))
+    try:
+        for _, process in running:
+            if process.poll() is None:
+                _signal(process, signal.SIGINT)
+        deadline = time.monotonic() + grace
+        while (
+            not hurry.is_set()
+            and time.monotonic() < deadline
+            and any(process.poll() is None for _, process in running)
+        ):
+            try:
+                sleep(0.1)
+            except KeyboardInterrupt:
+                break
+        for _, process in running:
+            if process.poll() is None:
+                _signal(process, signal.SIGKILL)
+    finally:
+        restore()
 
 
 def run(
@@ -247,11 +349,29 @@ def run(
     grace: float = STOP_GRACE,
     colour: Optional[bool] = None,
 ) -> int:
-    """Start the children and keep them running until one exits or the terminal interrupts."""
+    """Start the children and keep them running until one exits or the session is stopped.
+
+    Ctrl-C, the terminal closing (SIGHUP) and SIGTERM all stop it the same way: every child, and what each
+    started, is interrupted, given ``grace`` seconds and then killed. The children run in sessions of their
+    own, so this process is the only one the terminal or a ``kill`` reaches; it must not die before them.
+
+    Args:
+        children: What to run, in start order.
+        out: Where their prefixed output goes.
+        spawn: Starts a child; ``subprocess.Popen`` unless a test replaces it.
+        sleep: Waits between checks; ``time.sleep`` unless a test replaces it.
+        grace: Seconds the children have to exit after the interrupt.
+        colour: Whether to colour the prefixes; on when ``out`` is a terminal.
+
+    Returns:
+        0 when stopped, or the code of the child whose exit ended the session (1 for a clean exit).
+    """
     colour = out.isatty() if colour is None else colour
     lock = threading.Lock()
     running: list[tuple[Child, object]] = []
     pumps: list[threading.Thread] = []
+    restore = _on_stop_signals(_raise_terminated)
+    ignore_interrupts_again = _children_take_interrupts()
     try:
         for child in children:
             process = spawn(
@@ -269,25 +389,28 @@ def run(
             pump = threading.Thread(target=_pump, args=(child, process, out, lock, colour), daemon=True)
             pump.start()
             pumps.append(pump)
+        ignore_interrupts_again()
 
         while True:
             for child, process in running:
                 code = process.poll()
                 if code is not None:
                     with lock:
-                        out.write(_line(child.name, f"exited with {code}", colour))
-                        out.write("\n")
-                        out.flush()
+                        _write(out, _line(child.name, f"exited with {code}", colour) + "\n")
                     return code or 1
             sleep(0.2)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        reason = f" on {signal.Signals(exc.number).name}" if isinstance(exc, Terminated) else ""
         with lock:
-            out.write("\nStopping ...\n")
-            out.flush()
+            _write(out, f"\nStopping{reason} ...\n")
         return 0
     finally:
-        _stop(running, grace, sleep)
-        # Join the readers: a child's last lines are still in flight when it exits, and dropping
-        # them loses exactly the output that says why it stopped.
-        for pump in pumps:
-            pump.join(timeout=grace)
+        try:
+            _stop(running, grace, sleep)
+            # Join the readers: a child's last lines are still in flight when it exits, and dropping
+            # them loses exactly the output that says why it stopped.
+            for pump in pumps:
+                pump.join(timeout=grace)
+        finally:
+            ignore_interrupts_again()
+            restore()

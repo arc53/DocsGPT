@@ -855,7 +855,7 @@ def dev(args, context: Optional[Context] = None) -> int:
     print(f"\nAPI     http://{args.host}:{args.port}")
     if getattr(args, "ui", False):
         print(f"UI      http://localhost:{dev_module.UI_PORT}")
-    print("Ctrl-C stops everything.\n")
+    print("Ctrl-C, or closing this terminal, stops everything.\n")
     return dev_module.run(children)
 
 

@@ -2,8 +2,12 @@
 
 import argparse
 import io
+import os
 import signal
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -307,3 +311,289 @@ class TestReloadingCommand:
         command = dev._reloading_command(["/opt/my venv/bin/python", "-m", "docsgpt", "worker"], Path("/srv/pkg"))
         assert "'/opt/my venv/bin/python' -m docsgpt worker" in command
         assert command[-1] == "/srv/pkg"
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP, process groups and kill(2) are POSIX")
+
+
+def _stop_signals():
+    return [signal.SIGHUP, signal.SIGTERM] if sys.platform != "win32" else []
+
+
+@posix_only
+class TestStopSignals:
+    """Closing the terminal (SIGHUP) or a polite kill (SIGTERM) must stop the children, as Ctrl-C does.
+
+    The children run in their own sessions, so nothing else reaches them: a supervisor that dies of the
+    signal leaves the API, the worker and its beat running with ppid 1, holding the port and the beat lock.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _a_stray_signal_fails_the_test_instead_of_killing_pytest(self):
+        def fail(number, frame):
+            raise AssertionError(f"signal {number} reached the test instead of the supervisor")
+
+        saved = {number: signal.signal(number, fail) for number in _stop_signals()}
+        yield
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+    def _record(self, monkeypatch, *, exits_on=(signal.SIGINT, signal.SIGKILL)):
+        sent = []
+
+        def fake_signal(process, number):
+            sent.append(number)
+            if number in exits_on:
+                process.code = -number
+
+        monkeypatch.setattr(dev, "_signal", fake_signal)
+        return sent
+
+    def _spawn(self, processes):
+        made = iter(processes)
+        return lambda command, **kwargs: next(made)
+
+    @pytest.mark.parametrize("number", _stop_signals())
+    def test_the_signal_stops_every_child_like_an_interrupt(self, tmp_path, monkeypatch, number):
+        sent = self._record(monkeypatch)
+        out = io.StringIO()
+        delivered = []
+
+        def sleep(_):
+            if not delivered:
+                delivered.append(number)
+                os.kill(os.getpid(), number)
+
+        children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("llm", "api", "worker")]
+        processes = [FakeProcess() for _ in children]
+        code = dev.run(children, out=out, spawn=self._spawn(processes), sleep=sleep, colour=False, grace=5)
+        assert code == 0
+        assert sent == [signal.SIGINT] * 3, "each child is interrupted once, and none needs killing"
+        assert "Stopping" in out.getvalue()
+
+    @pytest.mark.parametrize("number", _stop_signals())
+    def test_the_previous_handlers_are_put_back(self, tmp_path, monkeypatch, number):
+        self._record(monkeypatch)
+        before = signal.getsignal(number)
+        dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(),
+                spawn=self._spawn([FakeProcess(code=0)]), sleep=lambda _: None, colour=False)
+        assert signal.getsignal(number) is before
+
+    def test_a_hangup_ignored_by_nohup_stays_ignored(self, tmp_path, monkeypatch):
+        """``nohup docsgpt dev`` asks to outlive the terminal; that choice is not overridden."""
+        sent = self._record(monkeypatch)
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            calls = []
+            seen = []
+
+            def sleep(_):
+                calls.append(1)
+                seen.append(signal.getsignal(signal.SIGHUP))
+                if len(calls) == 1:
+                    os.kill(os.getpid(), signal.SIGHUP)
+                elif len(calls) == 3:
+                    raise KeyboardInterrupt
+
+            dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(),
+                    spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False)
+            assert len(calls) >= 3, "the hangup did not stop the session"
+            assert set(seen) == {signal.SIG_IGN}, "SIGHUP stays ignored while the session runs"
+            assert sent == [signal.SIGINT]
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+
+    def test_children_can_be_interrupted_even_when_this_process_ignores_it(self, tmp_path):
+        """Started in the background by a script, a process begins with SIGINT ignored, and its children
+        inherit that. SIGINT is how the children are asked to stop, so they must start without it ignored."""
+        seen = []
+
+        def spawn(command, **kwargs):
+            seen.append(signal.getsignal(signal.SIGINT))
+            return FakeProcess(code=0)
+
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(), spawn=spawn,
+                    sleep=lambda _: None, colour=False)
+            after = signal.getsignal(signal.SIGINT)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        assert seen and signal.SIG_IGN not in seen, "a handled signal is reset to its default in the child"
+        assert after is signal.SIG_IGN, "and this process ignores it again afterwards"
+
+    def test_a_second_signal_during_shutdown_kills_without_waiting(self, tmp_path, monkeypatch):
+        """The second SIGTERM (or a hangup after it) means hurry, as a second Ctrl-C does."""
+        sent = self._record(monkeypatch, exits_on=(signal.SIGKILL,))
+        waits = []
+
+        def sleep(_):
+            waits.append(1)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=io.StringIO(),
+                       spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False, grace=30)
+        assert code == 0
+        assert sent == [signal.SIGINT, signal.SIGKILL]
+        assert len(waits) <= 3, "the second signal ends the grace period instead of waiting it out"
+
+    def test_a_signal_while_the_children_are_being_stopped_does_not_strand_the_rest(self, tmp_path, monkeypatch):
+        """A closing terminal can deliver SIGHUP more than once; every child still gets its interrupt."""
+        sent = []
+
+        def fake_signal(process, number):
+            sent.append(number)
+            if number == signal.SIGINT and len(sent) == 1:
+                os.kill(os.getpid(), signal.SIGHUP)
+            process.code = -number
+
+        monkeypatch.setattr(dev, "_signal", fake_signal)
+        delivered = []
+
+        def sleep(_):
+            if not delivered:
+                delivered.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        children = [dev.Child(name=name, command=["x"], cwd=tmp_path) for name in ("api", "worker", "ui")]
+        code = dev.run(children, out=io.StringIO(), spawn=self._spawn([FakeProcess() for _ in children]),
+                       sleep=sleep, colour=False, grace=5)
+        assert code == 0
+        assert sent.count(signal.SIGINT) == 3
+
+    def test_a_terminal_that_is_gone_does_not_stop_the_shutdown(self, tmp_path, monkeypatch):
+        """After a hangup the terminal answers writes with EIO; the children are stopped anyway."""
+        sent = self._record(monkeypatch)
+
+        class Gone(io.StringIO):
+            def write(self, text):
+                raise OSError(5, "Input/output error")
+
+        def sleep(_):
+            os.kill(os.getpid(), signal.SIGHUP)
+
+        code = dev.run([dev.Child(name="api", command=["x"], cwd=tmp_path)], out=Gone(),
+                       spawn=self._spawn([FakeProcess()]), sleep=sleep, colour=False, grace=5)
+        assert code == 0
+        assert sent == [signal.SIGINT]
+
+    def test_output_that_cannot_be_printed_is_still_drained(self, tmp_path):
+        """A child blocks on a full pipe if nobody reads it, and a blocked child cannot shut down."""
+
+        class Gone(io.StringIO):
+            def write(self, text):
+                raise OSError(5, "Input/output error")
+
+        lines = iter([f"line {number}\n" for number in range(500)])
+        process = FakeProcess()
+        process.stdout = lines
+        dev._pump(dev.Child(name="api", command=["x"], cwd=tmp_path), process, Gone(), threading.Lock(), False)
+        assert next(lines, None) is None, "every line was read"
+
+
+class TestStopSignalsElsewhere:
+    def test_windows_keeps_its_own_console_handling(self, monkeypatch):
+        """Windows has no SIGHUP and no process groups to signal; nothing is installed there."""
+        installed = []
+        monkeypatch.setattr(dev.signal, "signal", lambda *args: installed.append(args))
+        restore = dev._on_stop_signals(lambda *args: None, platform="win32")
+        restore()
+        assert installed == []
+
+    def test_off_the_main_thread_nothing_is_installed(self):
+        """``signal.signal`` raises off the main thread; run() is still usable from one."""
+        results = []
+
+        def body():
+            restore = dev._on_stop_signals(lambda *args: None)
+            restore()
+            results.append("ok")
+
+        thread = threading.Thread(target=body)
+        thread.start()
+        thread.join()
+        assert results == ["ok"]
+
+
+_SUPERVISOR = '''
+import sys
+from pathlib import Path
+
+from docsgpt.deploy import dev
+
+child = """
+import os, signal, subprocess, sys, time
+if sys.argv[1] == "stubborn":
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+print(f"pids {os.getpid()} {grandchild.pid}", flush=True)
+time.sleep(600)
+"""
+command = [sys.executable, "-c", child, sys.argv[2]]
+if sys.argv[3] == "launched-in-background":
+    # What `docsgpt dev &` in a non-interactive script starts with.
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+sys.exit(dev.run([dev.Child("api", command, Path.cwd())], grace=float(sys.argv[1]), colour=False))
+'''
+
+
+def _gone(pid: int, within: float) -> bool:
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@posix_only
+class TestRealProcesses:
+    """The supervisor as a real process, with a child that has a child of its own (a reloader, a beat)."""
+
+    @pytest.mark.parametrize(
+        "number, behaviour, terminal_gone, launched",
+        [
+            (signal.SIGHUP, "polite", False, "terminal"),
+            (signal.SIGHUP, "polite", True, "terminal"),
+            (signal.SIGTERM, "polite", False, "terminal"),
+            (signal.SIGTERM, "stubborn", False, "terminal"),
+            (signal.SIGTERM, "polite", False, "launched-in-background"),
+        ],
+        ids=["hangup", "hangup-terminal-gone", "terminate", "terminate-child-ignores-interrupt",
+             "terminate-launched-in-background"],
+    )
+    def test_the_whole_tree_is_gone(self, number, behaviour, terminal_gone, launched):
+        root = Path(dev.__file__).resolve().parents[2]
+        # A polite child must go on the interrupt, well inside the grace period, not on the kill after it.
+        grace = 1.0 if behaviour == "stubborn" else 30.0
+        supervisor = subprocess.Popen(
+            [sys.executable, "-c", _SUPERVISOR, str(grace), behaviour, launched], cwd=root,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
+        pids = []
+        try:
+            for line in supervisor.stdout:
+                if "pids " in line:
+                    pids = [int(pid) for pid in line.split("pids ", 1)[1].split()]
+                    break
+            assert len(pids) == 2, "the child reported itself and its own child"
+            if terminal_gone:
+                supervisor.stdout.close()
+            supervisor.send_signal(number)
+            supervisor.wait(timeout=10)
+            assert _gone(pids[0], 5), "the child outlived the supervisor"
+            assert _gone(pids[1], 5), "the child's own child outlived the supervisor"
+            if not terminal_gone:
+                assert supervisor.returncode == 0
+        finally:
+            for pid in pids:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                except OSError:
+                    pass
+            if supervisor.poll() is None:
+                supervisor.kill()
+                supervisor.wait()
