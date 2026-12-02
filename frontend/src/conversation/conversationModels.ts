@@ -1,3 +1,4 @@
+import type { ChatRequestView } from '../personRequests/chatRequest';
 import type { AnswerSource } from './chatCompanion';
 import { AnswerSegment } from './answerSegments';
 import type { JobArtifact } from './artifactChips';
@@ -10,6 +11,8 @@ export const TERMINATED_RESPONSE_PLACEHOLDER =
 export type MESSAGE_TYPE = 'QUESTION' | 'ANSWER' | 'ERROR';
 export type Status = 'idle' | 'loading' | 'failed' | 'awaiting_tool_actions';
 export type FEEDBACK = 'LIKE' | 'DISLIKE' | null;
+/** What a client tells the server it can render (the request's `capabilities`). */
+export type ClientCapability = 'forms';
 // Mirrors ``conversation_messages.status``.
 export type MessageStatus = 'pending' | 'streaming' | 'complete' | 'failed';
 
@@ -64,7 +67,8 @@ export interface WorkflowStep {
   nodeId: string;
   nodeType: string;
   title: string;
-  status: 'running' | 'completed' | 'failed';
+  /** `waiting`: an Ask a Person step the run stopped at; the turn ended there. */
+  status: 'running' | 'completed' | 'failed' | 'waiting';
   /** Client clock, in ms, for the elapsed and duration labels. */
   startedAt?: number;
   endedAt?: number;
@@ -128,8 +132,14 @@ export interface Query {
   // A workflow agent's steps as they run, so the chat can show which one is
   // working; see ``workflowProgress``.
   workflow?: WorkflowProgress;
+  // The request a workflow run stopped at (an Ask a Person step): the turn
+  // ended there and the chat shows its card; see ``personRequests/chatRequest``.
+  personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
+  // A compression summary an earlier version stored as a message. Not shown,
+  // but kept in place: edits and feedback address messages by index.
+  compressionSummary?: boolean;
   messageStatus?: MessageStatus;
   requestId?: string;
   lastHeartbeatAt?: string;
@@ -148,10 +158,11 @@ export interface Query {
 export interface RetrievalPayload {
   question: string;
   active_docs?: string | string[];
+  /** Whole knowledge folders (agentless chats), read live. */
+  active_folders?: string[];
   retriever?: string;
   conversation_id: string | null;
   prompt_id?: string | null;
-  chunks: string;
   isNoneDoc: boolean;
   index?: number;
   agent_id?: string;
@@ -159,4 +170,6 @@ export interface RetrievalPayload {
   save_conversation?: boolean;
   visibility?: 'listed' | 'hidden';
   model_id?: string;
+  /** What the client can render; `forms` lets the model ask clarifying questions. */
+  capabilities?: ClientCapability[];
 }

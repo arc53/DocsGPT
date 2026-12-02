@@ -1,17 +1,17 @@
 ---
 title: Per-Source Configuration
+sidebarTitle: 🎛️ Per-Source Configuration
 description: Tune how each knowledge source is chunked at ingest time and retrieved at query time — chunking strategy, retriever, exposure, top-k, relevance, LLM screening, review of chunks flagged for prompt injection, defaults for new sources and more.
 lastUpdated: 2026-10-24
 ---
 
-import { Callout } from 'nextra/components'
 import Image from 'next/image'
 
 # Per-Source Configuration
 
 Every source in DocsGPT carries its own **behavior contract** — a small config object that controls how that source is *chunked* when it is ingested and how it is *retrieved* when you ask a question. This lets you tune each source independently: a large reference manual can use a different chunking strategy and retriever than a short FAQ.
 
-You edit this config from a source's **Settings** in the UI (shown below), or through the API. The settings are flat groups: **Retrieval**, **Relevance** (when the relevance model is on), **Filtering**, the GraphRAG groups and **Chunking**. **Advanced settings** in the add forms (upload, website and a connector's sync) offer the same retrieval and chunking options, starting from the [defaults for new sources](#defaults-for-new-sources) an admin has set; the **Filtering** group is left out there, since it is easiest to tune after the first ingest, in the source's settings or in **Test retrieval**.
+You edit this config from a source's **Settings** in the UI (shown below), or through the API. The settings are flat groups: **Retrieval**, **Relevance** (when the relevance model is on), **Filtering**, the GraphRAG groups, **Scans and images** (where the deployment has OCR on) and **Chunking**. **Advanced settings** in the add forms (upload, website and a connector's sync) offer the same retrieval and chunking options, starting from the [defaults for new sources](#defaults-for-new-sources) an admin has set; the **Filtering** group is left out there, since it is easiest to tune after the first ingest, in the source's settings or in **Test retrieval**.
 
 <Image
   src="/sources-settings-screen.png"
@@ -20,18 +20,19 @@ You edit this config from a source's **Settings** in the UI (shown below), or th
   height={862}
 />
 
-<Callout type="info" emoji="ℹ️">
+<Callout type="info">
 Per-source retrieval is enabled by default. Operators can turn it off instance-wide with `PER_SOURCE_RETRIEVAL_ENABLED=false`, in which case all sources fall back to the classic retriever regardless of their stored config. Pre-screening and [relevance](#relevance) then do not run either, and the decision model is never called for retrieval.
 </Callout>
 
 ## Two kinds of settings: live vs. bake-time
 
-The config has two groups of settings that differ in *when* they take effect:
+The config's groups of settings differ in *when* they take effect:
 
 | Group | When it applies | Re-ingest needed? |
 | --- | --- | --- |
 | **Retrieval** (`retrieval.*`) | Query time — applied live on the next question | No |
 | **Chunking** (`chunking.*`) | Ingest time — baked into the stored chunks | **Yes** |
+| **Parsing** (`parsing.ocr`) | Ingest time — applied the next time a file is read | No |
 
 Changing a retrieval setting takes effect immediately. Changing a chunking setting only affects documents ingested *after* the change, so you must re-ingest the source to apply it to existing content. The API response includes a `requires_reingest` flag to make this explicit.
 
@@ -69,12 +70,35 @@ Chunking decides how a document is split into the pieces that get embedded and s
 | `parent_child` | Embeds small **child** chunks for precise matching but carries a larger **parent** window in metadata, so the model still sees surrounding context. |
 | `semantic` | Embeds sentences and splits where meaning shifts (at the 95th-percentile cosine-distance gap between adjacent sentences), falling back to `recursive` on failure. Produces topically coherent chunks at the cost of extra embedding calls during ingest. |
 
-<Callout type="warning" emoji="⚠️">
+<Callout type="warning">
 Chunking is bake-time. After changing `strategy`, `max_tokens`, `min_tokens`, `chunk_overlap`,
 or `duplicate_headers`, re-ingest the source so existing chunks are rebuilt. The first re-ingest of an uploaded
 source after the change rebuilds the chunks of every file; later ones re-embed only changed files. Re-ingesting a
 website, GitHub or connector source runs a sync of it, which fetches its pages or files again.
 </Callout>
+
+## Scans and images (OCR)
+
+A source reads scanned pages and images with [OCR](/Sources/ocr) when the deployment has it on (`OCR_ENABLED`). You can turn that off for one source, for example a large scanned archive whose OCR you don't want to pay for:
+
+```json
+{
+  "parsing": { "ocr": "off" }
+}
+```
+
+| Value | Behavior |
+| --- | --- |
+| `auto` (default) | Scanned pages and images are read with OCR when the deployment has it on. A config that leaves `parsing` out means this, and the API leaves it out of a source's config while it is the default. |
+| `off` | No OCR runs for the source. Files are read from the text they already hold; an image, a scanned PDF and the scanned pages of a mixed PDF are left out. |
+
+In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown.
+
+- The files left out are not failures. The source shows how many there are, and the API lists them as `ocr_skipped` with the reason `off`.
+- Turning it off parses nothing again and keeps the text OCR already extracted.
+- Turning it back to `auto` reads only the files that were left out or read from their text layer alone: on the next sync of a synced source, or on a re-ingest of an uploaded one (the settings dialog offers it, and the API answers `"reingest_for_ocr": true`).
+- A source whose files are all scans has nothing to index while OCR is off; its sync pauses until you turn the switch back on.
+- The setting belongs to sources. Chat attachments and the `read_document` tool follow the deployment's OCR settings.
 
 ## Retrieval configuration
 
@@ -133,7 +157,7 @@ Requests are also bounded: `chunks` is clamped to 0–500, and `0` still means
 - **`hybrid`** — Fuses vector search with full-text keyword search using Reciprocal Rank Fusion, which improves recall for exact terms, codes, and names that pure vector search can miss.
 - **`graphrag`** — Knowledge-graph retrieval. Set indirectly when you enable GraphRAG on a source. See [GraphRAG](/Sources/GraphRAG).
 
-<Callout type="warning" emoji="⚠️">
+<Callout type="warning">
 Keyword search for the **hybrid** retriever is currently implemented only for the **pgvector** vector store. On other stores (FAISS, Qdrant, Milvus, etc.) the keyword half returns nothing, so `hybrid` quietly behaves like `classic` (vector-only).
 </Callout>
 
@@ -366,7 +390,7 @@ The response echoes the stored config and a `requires_reingest` flag:
 
 Notes:
 
-- A group the body leaves out (`chunking`, `retrieval`, `graph`) keeps its saved value, so `{"retrieval": {...}}` alone changes only the retrieval settings. A group you send replaces the saved one: any field you leave out of it is reset to its default. To change one setting, send the source's current group (from `GET /api/sources`) with that setting changed. On a GraphRAG source, keep `"retriever": "graphrag"` in `retrieval`.
+- A group the body leaves out (`chunking`, `retrieval`, `graph`, `parsing`) keeps its saved value, so `{"retrieval": {...}}` alone changes only the retrieval settings. A group you send replaces the saved one: any field you leave out of it is reset to its default. To change one setting, send the source's current group (from `GET /api/sources`) with that setting changed. On a GraphRAG source, keep `"retriever": "graphrag"` in `retrieval`.
 - Invalid values are rejected with `400` (strict validation on write); a `retrieval` with both `reranker` and `prescreen` says so.
 - The `kind` field (classic / wiki / graphrag) cannot be changed through this endpoint — converting a source to a [Wiki](/Sources/Wiki-sources) or enabling [GraphRAG](/Sources/GraphRAG) uses dedicated endpoints.
 - Editing requires ownership of the source or a team `editor` grant; viewers receive `403`.

@@ -17,11 +17,12 @@
 </p>
 
 <p align="center">
+  <a href="https://www.docsgpt.cloud/">🌐 ウェブサイト</a> •
   <a href="https://docs.docsgpt.cloud/quickstart">⚡️ クイックスタート</a> •
   <a href="https://app.docsgpt.cloud/">☁️ クラウド</a> •
   <a href="https://docs.docsgpt.cloud/">📖 ドキュメント</a> •
   <a href="https://discord.gg/vN7YFfdMpj">💬 Discord</a> •
-  <a href="https://blog.docsgpt.cloud/">🗞 ブログ</a>
+  <a href="https://www.docsgpt.cloud/blog">🗞 ブログ</a>
 </p>
 
 <!-- languages:start -->
@@ -183,7 +184,7 @@ Issue、質問、プルリクエストを歓迎します。まず [CONTRIBUTING.
 - **バックエンド：** Starlette ASGI アプリ（uvicorn/gunicorn）上の Python、Flask、flask-restx、RedBeat を使用する Celery、Pydantic 設定。
 - **データ：** PostgreSQL（SQLAlchemy、Alembic）、Redis、およびベクター向けの FAISS、pgvector、Elasticsearch、Qdrant、Milvus、MongoDB。
 - **フロントエンド：** React、Vite、Redux Toolkit、Tailwind CSS、React Flow。
-- **ドキュメント：** Nextra を使用する Next.js。
+- **ドキュメント：** Fumadocs を使用する Next.js。
 
 プロジェクト構成：
 

@@ -245,6 +245,19 @@ class TestWorkflowRuns:
         assert len(flows) == 1
         assert flows[0]["agent_name"] == "Renewal Desk"
 
+    def test_a_waiting_run_stays_listed_and_says_it_waits(self, pg_conn):
+        workflow = self._workflow(pg_conn)
+        self._run(pg_conn, workflow)
+        pg_conn.execute(
+            text(
+                "INSERT INTO workflow_runs (workflow_id, user_id, status, started_at) "
+                "VALUES (CAST(:w AS uuid), 'u1', 'waiting', now() - interval '3 days')"
+            ),
+            {"w": workflow},
+        )
+        flows = [item for item in activity_now.build_now(pg_conn, "u1")["running"] if item["kind"] == "workflow"]
+        assert sorted(item["status"] for item in flows) == ["running", "waiting"]
+
     def _teammates_workflow(self, conn) -> tuple[str, str]:
         """u2's workflow under a private agent and, newer, a shared one; returns (workflow, shared)."""
         workflow = str(
@@ -359,6 +372,22 @@ class TestWorkflowRuns:
         by_kind = {item["kind"]: item for item in activity_now.build_now(pg_conn, "u1")["running"]}
         assert by_kind["webhook"]["workflow_progress"] == _PROGRESS
         assert by_kind["chat"]["workflow"] is False
+
+    def test_waiting_runs_never_push_running_ones_out(self, pg_conn):
+        # More waiting runs than the list holds, all older than the one run going on.
+        workflow = self._workflow(pg_conn)
+        pg_conn.execute(
+            text(
+                "INSERT INTO workflow_runs (workflow_id, user_id, status, started_at) "
+                "SELECT CAST(:w AS uuid), 'u1', 'waiting', now() - make_interval(hours => g) "
+                "FROM generate_series(1, :n) g"
+            ),
+            {"w": workflow, "n": activity_now.PER_KIND_LIMIT + 10},
+        )
+        self._run(pg_conn, workflow)
+        flows = [item for item in activity_now.build_now(pg_conn, "u1")["running"] if item["kind"] == "workflow"]
+        assert len(flows) == activity_now.PER_KIND_LIMIT
+        assert [item["status"] for item in flows].count("running") == 1
 
 
 class TestIngest:
@@ -523,8 +552,71 @@ class TestNeedsYou:
         assert approvals[0]["tools"] == ["send_email"]
         assert snap["approval_conversations"] == [conv]
 
+    def test_a_visitors_question_is_not_the_owners(self, pg_conn):
+        # A widget or agent-key turn is saved under the owner; the visitor answers its questions.
+        conv = _chat(pg_conn, "Widget visitor")
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "u1",
+            messages=[], tools_dict={}, tool_schemas=[], agent_config={"external_api_caller": True},
+            pending_tool_calls=[{"call_id": "c1", "tool_name": "ask_user", "pause_type": "awaiting_answer"}],
+        )
+        snap = activity_now.build_now(pg_conn, "u1")
+        assert snap["needs_you"] == []
+        assert snap["approval_conversations"] == []
+
     def test_a_client_tool_pause_is_not_an_approval(self, pg_conn):
         self._pending(pg_conn, _chat(pg_conn), pause_type="client_tool")
+        assert activity_now.build_now(pg_conn, "u1")["needs_you"] == []
+
+    def test_lists_turns_waiting_for_answers_as_questions(self, pg_conn):
+        conv = _chat(pg_conn, "Carrier onboarding")
+        self._pending(pg_conn, conv, pause_type="awaiting_answer")
+        snap = activity_now.build_now(pg_conn, "u1")
+        (item,) = snap["needs_you"]
+        assert item["kind"] == "question"
+        assert item["id"] == f"question:{conv}"
+        assert item["conversation_id"] == conv
+        assert item["title"] == "Carrier onboarding"
+        assert item["expires_at"] and item["created_at"]
+        assert "tools" not in item
+        # The chat gets the sidebar's waiting mark, as an approval's does.
+        assert snap["approval_conversations"] == [conv]
+
+    def test_a_turn_waiting_on_an_approval_and_questions_is_one_row(self, pg_conn):
+        conv = _chat(pg_conn, "Carrier onboarding")
+        PendingToolStateRepository(pg_conn).save_state(
+            conv, "u1",
+            messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+            pending_tool_calls=[
+                {"call_id": "c1", "tool_name": "send_email", "pause_type": "awaiting_approval"},
+                {"call_id": "c2", "tool_name": "ask_user", "pause_type": "awaiting_answer"},
+            ],
+        )
+        snap = activity_now.build_now(pg_conn, "u1")
+        # One turn, one row: the approval, which names the tool waiting.
+        [item] = snap["needs_you"]
+        assert item["kind"] == "approval"
+        assert item["id"] == f"approval:{conv}"
+        assert item["tools"] == ["send_email"]
+        assert snap["approval_conversations"] == [conv]
+
+    def test_turns_in_different_chats_keep_a_row_each(self, pg_conn):
+        approval, question = _chat(pg_conn, "Renewal"), _chat(pg_conn, "Onboarding")
+        self._pending(pg_conn, approval)
+        self._pending(pg_conn, question, pause_type="awaiting_answer")
+        snap = activity_now.build_now(pg_conn, "u1")
+        assert sorted((item["kind"], item["conversation_id"]) for item in snap["needs_you"]) == sorted(
+            [("approval", approval), ("question", question)]
+        )
+
+    def test_an_expired_question_pause_is_not_listed(self, pg_conn):
+        conv = _chat(pg_conn)
+        self._pending(pg_conn, conv, pause_type="awaiting_answer")
+        pg_conn.execute(
+            text("UPDATE pending_tool_state SET expires_at = now() - interval '1 minute' "
+                 "WHERE conversation_id = CAST(:id AS uuid)"),
+            {"id": conv},
+        )
         assert activity_now.build_now(pg_conn, "u1")["needs_you"] == []
 
     def test_lists_schedules_paused_after_failures(self, pg_conn, monkeypatch):
@@ -590,6 +682,16 @@ class TestFailures:
         run = runs.record_pending(str(schedule["id"]), "u1", agent, scheduled_for=_now())
         runs.update(str(run["id"]), {"status": "failed", "finished_at": _now()})
         assert activity_now.build_now(pg_conn, "u1")["stats"]["failed_24h"] == 1
+
+    def test_a_scheduled_run_a_request_ended_is_no_failure(self, pg_conn):
+        # Nobody answered in time, it was cancelled, or a person denied a tool call it needed.
+        agent = _agent(pg_conn)
+        schedule = SchedulesRepository(pg_conn).create("u1", agent, "recurring", "x", cron="0 7 * * *")
+        runs = ScheduleRunsRepository(pg_conn)
+        for reason in ("request_expired", "request_cancelled", "request_denied"):
+            run = runs.record_pending(str(schedule["id"]), "u1", agent, scheduled_for=_now())
+            runs.update(str(run["id"]), {"status": "failed", "finished_at": _now(), "error_type": reason})
+        assert activity_now.build_now(pg_conn, "u1")["stats"]["failed_24h"] == 0
 
     def test_marks_unread_chats_whose_last_job_failed(self, pg_conn):
         conv = _chat(pg_conn)

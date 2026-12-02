@@ -36,7 +36,7 @@ For instructions on setting up a development environment, please refer to our [D
 
 **Prerequisites:**
 
-- **Python 3.12** (`pyproject.toml` requires 3.12 or newer; CI runs 3.12).
+- **Python 3.12** (`pyproject.toml` requires 3.12 or newer; CI runs 3.12). `.python-versions` pins uv to 3.12; a local `.python-version` (gitignored), `UV_PYTHON` or `--python` overrides it.
 - **[uv](https://docs.astral.sh/uv/)** (recommended): `uv sync` installs the locked dependencies, the test tools and the `docsgpt` command. pip works too; see the guide.
 - **Node.js 22** for the frontend (`frontend/.nvmrc`).
 - **Docker**, or your own PostgreSQL and Redis, to run the app: `docker compose -f deployment/docker-compose-dev.yaml up -d` starts both.

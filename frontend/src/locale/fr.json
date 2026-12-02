@@ -84,7 +84,20 @@
       "watching": "Surveillance",
       "when": "Quand"
     },
+    "duration": {
+      "days_many": "{{count}} jours",
+      "days_one": "{{count}} jour",
+      "days_other": "{{count}} jours",
+      "hours_many": "{{count}} heures",
+      "hours_one": "{{count}} heure",
+      "hours_other": "{{count}} heures",
+      "minutes_many": "{{count}} minutes",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "underMinute": "moins d’une minute"
+    },
     "history": {
+      "answeredBy": "{{answer}} par {{name}}",
       "columns": {
         "duration": "Durée",
         "kind": "Type",
@@ -100,6 +113,7 @@
       "kind": {
         "job": "Arrière-plan",
         "monitor": "Moniteur",
+        "request": "Demande",
         "schedule": "Planification",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -109,6 +123,7 @@
         "all": "Tout",
         "job": "Arrière-plan",
         "monitor": "Réveils de moniteur",
+        "request": "Demandes",
         "schedule": "Planifications",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -116,6 +131,7 @@
       "label": "Historique",
       "loadError": "Impossible de charger l’historique",
       "loadMore": "Charger plus",
+      "noAnswerIn": "Aucune réponse en {{time}}",
       "noMatches": "Aucune exécution ne correspond à ces filtres",
       "periodFilter": "Période",
       "period_many": "{{formatted}} derniers jours",
@@ -125,16 +141,23 @@
       "runLoadError": "Impossible d’ouvrir l’exécution. Réessayez.",
       "search": "Rechercher des exécutions",
       "status": {
+        "answered": "Répondue",
         "cancelled": "Annulée",
+        "denied": "Refusée",
+        "expired": "Expirée",
         "failed": "Échec",
         "skipped": "Ignorée",
         "success": "Réussite",
-        "timeout": "Délai dépassé"
+        "timeout": "Délai dépassé",
+        "waiting": "En attente"
       },
       "statusFilter": "Statut",
       "statusFilters": {
         "all": "Tous les statuts",
+        "answered": "Répondue",
         "cancelled": "Annulée",
+        "denied": "Refusée",
+        "expired": "Expirée",
         "failed": "Échec",
         "skipped": "Ignorée",
         "success": "Réussie"
@@ -148,9 +171,12 @@
         "monitor": "Changement détecté",
         "monitor_expired": "Moniteur expiré",
         "monitor_paused": "Moniteur en pause",
+        "step": "Étape de workflow",
+        "tool": "Approbation d’outil",
         "trigger": "Lien webhook",
         "webhook": "Webhook"
       },
+      "waited": "a attendu une réponse pendant {{time}}",
       "yesterday": "Hier"
     },
     "kind": {
@@ -166,7 +192,7 @@
     "label": "Activité",
     "marks": {
       "failed": "Un échec est survenu",
-      "needsYou": "En attente de votre approbation",
+      "needsYou": "Attend votre action",
       "unread": "Non lu",
       "watching": "Surveille les changements",
       "working": "En cours"
@@ -181,6 +207,7 @@
     },
     "now": {
       "allMonitors": "Tous les moniteurs",
+      "answer": "Répondre",
       "apiRequests_many": "{{formatted}} requêtes",
       "apiRequests_one": "{{formatted}} requête",
       "apiRequests_other": "{{formatted}} requêtes",
@@ -200,12 +227,22 @@
         "empty_output": "aucun résultat produit",
         "internal": "une erreur interne",
         "missed": "horaire manqué",
+        "no_payer": "en pause : personne ne le paie",
         "overlap": "l’exécution précédente était encore en cours",
+        "owner_inactive": "en pause : le compte du propriétaire est désactivé",
+        "payer_left": "en pause : la personne qui le paie a quitté l’équipe ou perdu son rôle",
+        "payer_out_of_allowance": "la personne qui le paie avait épuisé son quota",
+        "request_cancelled": "sa demande a été annulée",
+        "request_denied": "un appel d’outil a été refusé",
+        "request_expired": "personne n’a répondu à sa demande à temps",
         "stream_error": "le flux de la réponse s’est interrompu",
         "timeout": "délai dépassé",
         "tool_not_allowed": "un outil n’était pas autorisé"
       },
       "expires": "expire {{time}}",
+      "feedsSources_many": "alimente {{formatted}} sources",
+      "feedsSources_one": "alimente {{formatted}} source",
+      "feedsSources_other": "alimente {{formatted}} sources",
       "filter": "Afficher",
       "filters": {
         "all": "Tout",
@@ -231,6 +268,7 @@
       "pausedAfter_many": "{{name}} mis en pause après {{formatted}} échecs",
       "pausedAfter_one": "{{name}} mis en pause après {{formatted}} échec",
       "pausedAfter_other": "{{name}} mis en pause après {{formatted}} échecs",
+      "question": "Question",
       "ranByHand": "lancé manuellement",
       "reading": "lecture du contenu",
       "reconnect": "{{name}} doit être reconnecté",
@@ -238,6 +276,7 @@
       "review": "Examiner",
       "running": "En cours",
       "runningTitle": "En cours",
+      "since": "depuis {{time}}",
       "stats": {
         "approvalExpires": "Une approbation expire {{time}}",
         "background_many": "{{formatted}} en arrière-plan",
@@ -247,8 +286,13 @@
         "needsYou": "Action requise",
         "next24h": "Prochaines 24 heures",
         "nextAt": "Prochaine à {{time}}, {{name}}",
+        "questionExpires": "Une question expire {{time}}",
+        "requestExpires": "Une demande expire {{time}}",
         "running": "En cours",
-        "viewInHistory": "Voir dans l’historique"
+        "viewInHistory": "Voir dans l’historique",
+        "waiting_many": "{{formatted}} en attente d’une réponse",
+        "waiting_one": "{{formatted}} en attente d’une réponse",
+        "waiting_other": "{{formatted}} en attente d’une réponse"
       },
       "step": "étape {{step}}",
       "stepOf": "étape {{step}} sur {{total}}",
@@ -266,12 +310,15 @@
       "syncSources_many": "{{formatted}} sources",
       "syncSources_one": "{{formatted}} source",
       "syncSources_other": "{{formatted}} sources",
+      "teamConnection": "Connexion de l’équipe",
       "thinking": "réflexion",
       "timesToday_many": "{{formatted}} exécutions dans les prochaines 24 heures",
       "timesToday_one": "{{formatted}} exécution dans les prochaines 24 heures",
       "timesToday_other": "{{formatted}} exécutions dans les prochaines 24 heures",
       "upNext": "À venir",
+      "viewRequest": "Voir la demande",
       "viewRuns": "Voir les exécutions",
+      "waitingForAnswer": "En attente de votre réponse",
       "watching": "Surveillance",
       "writing": "rédaction de la réponse"
     },
@@ -317,31 +364,11 @@
     "exportAgentFailed": "Échec de l’exportation de l’agent",
     "filters": {
       "all": "Tous",
-      "byDocsGPT": "Modèles",
       "byMe": "Mes agents",
-      "shared": "Découverts",
-      "team": "Équipe"
+      "shared": "Découverts"
     },
     "folders": {
-      "backToRoot": "Retour",
-      "createFolder": "Créer un dossier",
-      "currentFolder": "Ce dossier",
-      "delete": "Supprimer",
-      "deleteConfirm": "Supprimer « {{name}} » ?",
-      "deleteConsequence": "Les agents qu’il contient sont retirés du dossier ; ils ne sont pas supprimés.",
-      "empty": "Ce dossier est vide",
-      "folderName": "Nom du dossier",
-      "menuAriaLabel": "Actions pour {{folderName}}",
-      "move": "Déplacer",
-      "moveTitle": "Déplacer « {{name}} » vers",
-      "moveTo": "Déplacer",
-      "moveToFolder": "Déplacer vers un dossier",
-      "newFolder": "Nouveau dossier",
-      "noFolder": "Aucun dossier (racine)",
-      "noFolders": "Aucun dossier pour l’instant",
-      "noSubfolders": "Aucun sous-dossier",
-      "openFolder": "Ouvrir le dossier",
-      "rename": "Renommer"
+      "emptyHint": "Créez un agent ici ou déplacez-en un depuis son menu ⋯."
     },
     "form": {
       "advanced": {
@@ -383,6 +410,28 @@
         "tokenLimit": "Limite de jetons",
         "tokenLimiting": "Limitation des jetons",
         "tokenLimitingDescription": "Limitez le nombre total de jetons que cet agent peut utiliser par jour",
+        "unattended": {
+          "ask": "Demander dans Activité et attendre",
+          "askHint": "L’exécution est mise en pause jusqu’à ce que quelqu’un approuve ou refuse l’action.",
+          "deny": "Refuser l’action",
+          "denyHint": "L’agent apprend qu’il ne peut pas et continue sans elle.",
+          "errors": {
+            "noPeople": "Choisissez au moins une personne",
+            "tooManyPeople": "Vous pouvez choisir au maximum {{max}} personnes"
+          },
+          "hint": "S’applique aux exécutions planifiées, par webhook et par API.",
+          "title": "Quand un outil a besoin d’une approbation et que personne n’est dans le chat",
+          "wait": "Attendre jusqu’à",
+          "waitHint": "Sans réponse d’ici là, l’action est refusée et l’exécution continue.",
+          "who": {
+            "admins": "Administrateurs",
+            "label": "Qui est sollicité",
+            "people": "Personnes précises",
+            "peopleLabel": "Personnes sollicitées",
+            "personal": "C’est à vous que la question est posée, en tant que propriétaire de l’agent.",
+            "starter": "La personne qui a planifié la tâche, sinon les administrateurs"
+          }
+        },
         "validJson": "JSON valide"
       },
       "agentTypes": {
@@ -486,7 +535,8 @@
       "errors": {
         "publishFailed": "Impossible de publier l’agent. Veuillez réessayer.",
         "saveDraftFailed": "Impossible d’enregistrer le brouillon. Veuillez réessayer.",
-        "staleWrite": "Quelqu’un d’autre a enregistré cet agent après que vous l’avez ouvert. Vos modifications sont toujours là : copiez ce dont vous avez besoin, rechargez la page et appliquez-les de nouveau."
+        "staleWrite": "Quelqu’un d’autre a enregistré cet agent après que vous l’avez ouvert. Vos modifications sont toujours là : copiez ce dont vous avez besoin, rechargez la page et appliquez-les de nouveau.",
+        "teamConnectionAdded": "Impossible d’ajouter {{tools}} : cet agent atteint des personnes extérieures à l’équipe (une clé d’API, un lien public, un webhook ou une autre équipe), et les outils sur un compte connecté pour l’équipe ne fonctionnent que pour ses membres, dans l’application."
       },
       "externalKb": "Base de connaissances externe",
       "guardrails": {
@@ -590,6 +640,14 @@
         "savedVersion": "version enregistrée",
         "unsavedChanges": "Vous avez des modifications non enregistrées. L’aperçu utilise la version enregistrée jusqu’à ce que vous enregistriez."
       },
+      "refusedModels": {
+        "line": "Cet agent ne peut pas utiliser {{names}}.",
+        "remove": "Retirer de l’agent",
+        "separator": ", ",
+        "unlisted_many": "{{count}} modèles non proposés ici",
+        "unlisted_one": "{{count}} modèle non proposé ici",
+        "unlisted_other": "{{count}} modèles non proposés ici"
+      },
       "resourceStates": {
         "ask": {
           "admin": "Demandez à un administrateur de le réactiver.",
@@ -605,6 +663,8 @@
         "reason": {
           "connectionNeedsReconnect": "{{name}} nécessite une nouvelle connexion à son compte {{service}}.",
           "connectionNeedsReconnectNoService": "{{name}} nécessite une nouvelle connexion.",
+          "connectionPaused": "{{name}} utilise le compte {{service}} de l’équipe, qui est en pause. Un administrateur de l’équipe peut le reconnecter sur la page Connecteurs.",
+          "connectionPausedNoService": "{{name}} utilise un compte de l’équipe qui est en pause. Un administrateur de l’équipe peut le reconnecter sur la page Connecteurs.",
           "connectionRemoved": "Le compte {{service}} utilisé par {{name}} a été supprimé.",
           "connectionRemovedNoService": "Le compte utilisé par {{name}} a été supprimé.",
           "connectorDisabled": "Un administrateur a désactivé {{service}}, donc {{name}} ne peut pas s’exécuter.",
@@ -617,6 +677,8 @@
           "sponsorCannotEditItem": "{{name}} s’exécutait en tant que {{person}}, qui ne peut plus le modifier.",
           "sponsorCannotEditItemOther": "{{name}} s’exécutait avec les accès d’une personne qui ne peut plus le modifier.",
           "sponsorCannotEditItemYou": "{{name}} s’exécutait avec vos accès, et vous ne pouvez plus le modifier.",
+          "teamLocked": "{{name}} appartient à une autre équipe, qui est verrouillée ; il ne peut donc pas être utilisé ici tant que cette équipe ne la déverrouille pas.",
+          "teamShareEnded": "{{name}} appartient à une autre équipe, qui ne le partage plus ici. Demandez à cette équipe de le partager à nouveau.",
           "unknown": "{{name}} ne s’exécute pas."
         },
         "reconnectLabel": "Reconnecter {{name}}",
@@ -660,6 +722,9 @@
         "description_many": "Le propriétaire de l’agent ne peut pas utiliser ces éléments. Si vous les ajoutez, ils s’exécuteront avec vos accès pour toutes les personnes qui utilisent cet agent.",
         "description_one": "Le propriétaire de l’agent ne peut pas utiliser cet élément. Si vous l’ajoutez, il s’exécutera avec vos accès pour toutes les personnes qui utilisent cet agent.",
         "description_other": "Le propriétaire de l’agent ne peut pas utiliser ces éléments. Si vous les ajoutez, ils s’exécuteront avec vos accès pour toutes les personnes qui utilisent cet agent.",
+        "folderLive_many": "Les sources que vous classerez plus tard dans ces dossiers s’exécutent aussi avec votre accès.",
+        "folderLive_one": "Les sources que vous classerez plus tard dans ce dossier s’exécutent aussi avec votre accès.",
+        "folderLive_other": "Les sources que vous classerez plus tard dans ces dossiers s’exécutent aussi avec votre accès.",
         "stopNote_many": "Ils cessent de s’exécuter si vous perdez l’accès en modification.",
         "stopNote_one": "Il cesse de s’exécuter si vous perdez l’accès en modification.",
         "stopNote_other": "Ils cessent de s’exécuter si vous perdez l’accès en modification.",
@@ -669,6 +734,7 @@
         "takeOverDescription_other": "Le propriétaire de l’agent ne peut pas utiliser ces éléments. Ils s’exécuteront avec vos accès pour toutes les personnes qui utilisent cet agent.",
         "title": "Exécuter avec vos accès ?",
         "types": {
+          "folder": "Dossier",
           "prompt": "Prompt",
           "source": "Source",
           "tool": "Outil"
@@ -897,6 +963,7 @@
         "openConversation": "Ouvrir la conversation",
         "output": "Sortie",
         "scheduledFor": "Prévue pour",
+        "skippedWithType": "Ignorée ({{type}})",
         "started": "Démarrée",
         "status": "Statut",
         "title": "Détails de l’exécution",
@@ -910,6 +977,7 @@
         "duration": "Durée",
         "empty": "Aucune exécution enregistrée pour cette planification.",
         "loadFailed": "Impossible de charger les exécutions.",
+        "pausedStreak": "Les exécutions suivantes ont été ignorées pour la même raison, jusqu’à la ligne suivante.",
         "when": "Quand"
       },
       "runNow": "Exécuter maintenant",
@@ -961,15 +1029,18 @@
         "emptyState": "Vous n’avez encore ouvert aucun agent public.",
         "title": "Découverts"
       },
-      "team": {
-        "description": "Agents que vos collègues ont partagés avec vous",
-        "emptyState": "Aucun agent n’a encore été partagé avec votre équipe.",
-        "title": "Équipe"
+      "sharedWithYou": {
+        "description": "Agents que d’autres personnes ont partagés avec vous",
+        "emptyState": "Personne n’a encore partagé d’agent avec vous."
       },
-      "template": {
-        "description": "Agents fournis par DocsGPT",
-        "emptyState": "Aucun modèle d’agent trouvé.",
-        "title": "Modèles"
+      "team": {
+        "description": "Agents qui appartiennent à l’équipe. Tous ses membres peuvent les utiliser.",
+        "emptyState": "Cette équipe n’a pas encore d’agents.",
+        "title": "Agents"
+      },
+      "teamShared": {
+        "description": "Agents que d’autres équipes ont partagés avec cette équipe. Tous ses membres peuvent discuter avec eux.",
+        "emptyState": "Aucune autre équipe n’a encore partagé d’agent avec cette équipe."
       },
       "user": {
         "description": "Agents que vous avez créés ou publiés",
@@ -977,7 +1048,7 @@
         "title": "Mes agents"
       }
     },
-    "shareWithTeam": "Partager avec l’équipe",
+    "shareWithTeam": "Partager",
     "shared": {
       "connectedTools": "Outils connectés",
       "loadError": "Impossible de charger cet agent.",
@@ -993,9 +1064,16 @@
     "title": "Agents",
     "tryDifferentSearch": "Essayez un autre terme de recherche",
     "typeModal": {
+      "blankAgent": "Agent vide",
+      "blankWorkflow": "Workflow vide",
       "classicDescription": "Créez un agent IA standard avec un seul modèle, des outils et des sources de connaissances",
       "classicTitle": "Agent classique",
+      "describeLabel": "Décrivez l’agent",
+      "describePlaceholder": "Un agent sur notre site web qui répond aux questions sur la livraison",
       "description": "Choisissez le type d’agent à créer",
+      "draftDescription": "Dites à quoi il sert et DocsGPT le construit avec vous, étape par étape.",
+      "newTitle": "Nouvel agent",
+      "templatesLabel": "Ou partez d’un modèle",
       "title": "Créer un agent",
       "workflowDescription": "Concevez des workflows complexes en plusieurs étapes avec différents modèles, une logique conditionnelle et une gestion d’état",
       "workflowTitle": "Agent workflow"
@@ -1006,6 +1084,73 @@
         "loadListFailed": "Échec du chargement des artefacts",
         "untitled": "Artefact {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "Ajouter une réponse",
+        "addField": "Ajouter un champ",
+        "answerRow": "Réponse {{index}}",
+        "answers": "Réponses",
+        "answersDescription": "Chaque réponse est un bouton et une sortie propre de l’étape.",
+        "answersHint": "Jusqu’à {{max}} réponses. « Pas de réponse » est toujours là.",
+        "approve": "Approuver",
+        "details": "Informations à demander",
+        "detailsDescription": "Facultatif. Champs que la personne remplit avant de répondre.",
+        "fieldDefault": "Valeur initiale",
+        "fieldName": "Nom",
+        "fieldOptions": "Choix proposés",
+        "fieldOptionsHint": "Séparez-les par des virgules.",
+        "fieldRow": "Champ {{index}}",
+        "fieldType": "Type",
+        "fieldTypes": {
+          "choice": "Choix",
+          "long_text": "Texte long",
+          "number": "Nombre",
+          "text": "Texte"
+        },
+        "fieldVariableHint": "Lisez-le avec <code>{{example}}</code>.",
+        "ifNobody": "Si personne ne répond",
+        "intro": "L’exécution s’arrête ici jusqu’à ce que quelqu’un réponde ou que le délai d’attente expire.",
+        "message": "Message",
+        "meta": "{{who}} · jusqu’à {{wait}}",
+        "noAnswer": "Pas de réponse",
+        "noAnswerWhen": "· quand le délai d’attente expire",
+        "reject": "Refuser",
+        "removeAnswer": "Supprimer la réponse {{index}}",
+        "removeField": "Supprimer le champ {{index}}",
+        "savedAs": "Enregistré sous",
+        "savedAsHint": "Lisez la réponse avec <code>{{example}}</code>, ainsi que <code>.comment</code>, <code>.by</code> et chaque champ.",
+        "wait": {
+          "1d": "1 jour",
+          "1h": "1 heure",
+          "30d": "30 jours",
+          "3d": "3 jours",
+          "7d": "7 jours"
+        },
+        "waitHint": "Ensuite, l’exécution suit « Pas de réponse ». Si « Pas de réponse » ne mène nulle part, l’exécution se termine comme expirée.",
+        "waitLabel": "Attendre jusqu’à",
+        "who": {
+          "admins": "Administrateurs",
+          "editors": "Éditeurs et administrateurs",
+          "hint": "La personne qui a lancé l’exécution peut aussi répondre si elle a le rôle sollicité. Une exécution que personne n’a lancée dans l’app (une planification, un webhook ou une clé d’API) sollicite la personne qui a créé la planification, ou sinon les administrateurs de l’équipe.",
+          "people": "Personnes précises",
+          "peopleCount_many": "{{count}} personnes",
+          "peopleCount_one": "{{count}} personne",
+          "peopleCount_other": "{{count}} personnes",
+          "peopleEmpty": "Aucun membre trouvé",
+          "peopleHint": "Choisissez des membres de {{team}}.",
+          "peopleHintTeam": "Choisissez des membres de l’équipe.",
+          "peoplePlaceholder": "Choisir des personnes",
+          "peopleSearch": "Rechercher des membres",
+          "personLeft": "{{id}} (ne fait plus partie de l’équipe)",
+          "personal": "C’est à vous que la question est posée. Déplacez le workflow dans une équipe pour solliciter d’autres personnes.",
+          "roleLabel": "Rôle sollicité",
+          "roles": "Rôles de l’équipe",
+          "rolesHint": "Toute personne ayant le rôle dans {{team}}. La première réponse compte.",
+          "rolesHintTeam": "Toute personne ayant le rôle dans l’équipe. La première réponse compte.",
+          "starter": "La personne qui a lancé l’exécution",
+          "starterHint": "Dans une conversation, la personne qui discute. La demande s’affiche dans la conversation."
+        },
+        "whoTitle": "Qui est sollicité"
+      },
       "builder": {
         "addAssignment": "Ajouter une affectation",
         "addCondition": "Ajouter une condition",
@@ -1013,6 +1158,8 @@
         "agentType": "Type d’agent",
         "agentTypePlaceholder": "Sélectionnez un type d’agent",
         "aiAgent": "Agent IA",
+        "approvalToolWarning": "Certaines actions de {{tools}} sont réglées sur « Demander d’abord », et une étape de workflow ne peut pas encore attendre une approbation : l’exécution s’arrête si cette étape en utilise une. Réglez ces actions sur « Autoriser » dans les paramètres de l’outil.",
+        "askPersonHint": "Attendre une approbation ou une réponse",
         "assignValue": "Attribuer une valeur",
         "assignment": "Affectation {{index}}",
         "branchName": "Nom de la branche",
@@ -1145,6 +1292,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Demander à une personne",
         "code": "Code",
         "condition": "Si / Sinon",
         "else": "Sinon",
@@ -1238,6 +1386,24 @@
         "agentModel": "L’agent « {{name}} » doit avoir un modèle sélectionné",
         "agentSchema": "Agent « {{name}} » : le schéma JSON {{error}}",
         "agentStructuredOutput": "Le modèle sélectionné pour l’agent « {{name}} » ne prend pas en charge la sortie structurée",
+        "askPerson": {
+          "answerConnections": "La réponse « {{answer}} » de « {{name}} » a plus d’une connexion : n’en gardez qu’une",
+          "answerHandle": "L’étape « {{name}} » a une réponse impossible à relier : supprimez-la et ajoutez-la de nouveau",
+          "answerLabel": "La réponse {{index}} de « {{name}} » a besoin d’un libellé",
+          "answerNoConnection": "La réponse « {{answer}} » de « {{name}} » n’est reliée à aucune étape suivante",
+          "choiceOptions": "Le champ « {{field}} » de « {{name}} » a besoin d’au moins un choix",
+          "fieldKey": "Deux champs de « {{name}} » sont enregistrés sous « {{key}} »",
+          "fieldLabel": "Le champ {{index}} de « {{name}} » a besoin d’un nom",
+          "fieldVariable": "Le champ « {{field}} » de « {{name}} » ne peut pas être enregistré sous « {{key}} » : la réponse elle-même utilise ce nom, ou ce n’est pas un nom de variable. Renommez le champ",
+          "inLoop": "L’étape « {{name}} » (Demander à une personne) ne peut pas être dans une boucle",
+          "message": "L’étape « {{name}} » (Demander à une personne) a besoin d’un message",
+          "noAnswerConnections": "« Pas de réponse » de « {{name}} » a plus d’une connexion : n’en gardez qu’une",
+          "noAnswers": "L’étape « {{name}} » a besoin d’au moins une réponse",
+          "noPeople": "L’étape « {{name}} » interroge des personnes précises, mais n’en nomme aucune",
+          "reachEnd": "La réponse « {{answer}} » de « {{name}} » doit finir par atteindre un nœud de fin",
+          "tooManyAnswers": "L’étape « {{name}} » peut avoir au plus {{max}} réponses",
+          "unknownBranch": "L’étape « {{name}} » a une connexion depuis « {{handle}} », qui n’est pas l’une de ses réponses"
+        },
         "branchReachEnd": "La branche « {{handle}} » de la condition « {{name}} » doit finir par atteindre un nœud de fin",
         "caseNoConnection": "Le cas « {{handle}} » de la condition « {{name}} » a une expression mais aucune connexion de branche",
         "caseNoExpression": "Le cas « {{handle}} » de la condition « {{name}} » a une connexion de branche mais aucune expression",
@@ -1349,10 +1515,20 @@
         "monitor": "Moniteur déclenché",
         "monitor_expired": "Moniteur expiré",
         "monitor_paused": "Moniteur en pause",
+        "payer_left": "En pause jusqu’à ce que quelqu’un le reprenne",
+        "question": "Une question pour vous",
+        "request": "Attend votre action",
+        "request_answered": "Demande traitée",
+        "request_expired": "Demande expirée",
         "schedule": "Tâche planifiée terminée",
         "schedule_failed": "Échec de la tâche planifiée",
         "schedule_paused": "Tâche planifiée en pause",
-        "trigger": "Webhook reçu"
+        "source_ocr_skipped": "OCR ignoré sur une source",
+        "source_partial": "Source partiellement indexée",
+        "source_paused": "Synchronisation d’une source en pause",
+        "tool_approval": "Approbation d’outil requise",
+        "trigger": "Webhook reçu",
+        "workflow_stopped": "Workflow arrêté"
       }
     },
     "push": {
@@ -1374,6 +1550,8 @@
       "monitor_expired": "Moniteur expiré",
       "monitor_paused": "Moniteur en pause",
       "more": "+{{count}} de plus",
+      "person_request": "Réponse reçue",
+      "person_request_expired": "Demande expirée",
       "trigger": "Webhook reçu"
     }
   },
@@ -1449,6 +1627,10 @@
     "share": "Partager"
   },
   "conversation": {
+    "agentLimit": {
+      "requests": "Cet agent a atteint sa limite : {{used}} sur {{limit}} requêtes au cours des {{hours}} dernières heures. Veuillez réessayer plus tard.",
+      "tokens": "Cet agent a atteint sa limite : {{used}} sur {{limit}} jetons au cours des {{hours}} dernières heures. Veuillez réessayer plus tard."
+    },
     "answer": "Réponse",
     "artifacts": {
       "backToList": "Retour aux fichiers",
@@ -1493,6 +1675,8 @@
       "knowledgeName_many": "{{name}} et {{count}} autres",
       "knowledgeName_one": "{{name}} et {{count}} autre",
       "knowledgeName_other": "{{name}} et {{count}} autres",
+      "ocrSkippedBudget": "L’OCR n’a pas été exécuté sur {{name}} : votre quota d’utilisation est épuisé. Ses pages numérisées n’ont pas de texte.",
+      "ocrSkippedNoPayer": "L’OCR n’a pas été exécuté sur {{name}} : personne ne peut être facturé. Ses pages numérisées n’ont pas de texte.",
       "processing": "Traitement",
       "queued": "En attente d’import",
       "remove": "Retirer la pièce jointe",
@@ -1516,10 +1700,12 @@
     "errors": {
       "clientDisconnect": "La réponse s’est arrêtée avant de produire quoi que ce soit. Réessayez.",
       "contextLength": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits.",
-      "contextLengthKnowledge": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits, ou utilisez Ajouter aux connaissances pour y effectuer des recherches au lieu de les envoyer en entier.",
+      "contextLengthKnowledge": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
       "contextLengthSized": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits.",
-      "contextLengthSizedKnowledge": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits, ou utilisez Ajouter aux connaissances pour y effectuer des recherches au lieu de les envoyer en entier.",
+      "contextLengthSizedKnowledge": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
       "noAnswer": "Le modèle a continué à réfléchir sans commencer de réponse, il a donc été arrêté. Réessayez ou choisissez un autre modèle.",
+      "requestCheckFailed": "Impossible de vérifier si ce chat attend la réponse d’une personne, donc rien n’a été modifié. Réessayez.",
+      "requestOpen": "Ce chat attend la réponse d’une personne. Vous pourrez modifier les messages précédents une fois la demande traitée ou annulée.",
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
       "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée."
@@ -1563,12 +1749,31 @@
     },
     "openFile": "Ouvrir le fichier",
     "opensInNewTab": "S’ouvre dans un nouvel onglet",
+    "personRequest": {
+      "alsoAsked": "Également sollicités : {{names}}",
+      "askedAt": "envoyée {{time}}",
+      "cancelConfirm": "Annuler « {{title}} » ?",
+      "cancelConsequence": "L’exécution s’arrête à cette étape et les personnes sollicitées ne peuvent plus répondre.",
+      "cancelledAt": "Annulée · {{time}}",
+      "keepWaiting": "Continuer d’attendre",
+      "needsYourAnswer": "Attend votre réponse",
+      "noAnswer": "Personne n’a répondu à temps",
+      "outside": "Cette exécution attend la réponse d’une personne.",
+      "runEnded": {
+        "payer_left": "La personne qui paie cette exécution ne peut plus la payer : l’exécution s’est arrêtée après la réponse.",
+        "payer_out_of_allowance": "La personne qui paie cette exécution a épuisé son quota : l’exécution s’est arrêtée après la réponse.",
+        "resume_failed": "L’exécution n’a pas pu continuer après la réponse.",
+        "stopped": "L’exécution s’est arrêtée à cette étape."
+      },
+      "waitingForTeam": "En attente : {{who}} ({{team}})"
+    },
     "question": {
       "collapse": "Afficher moins",
       "expand": "Afficher le message complet"
     },
     "quotaExceeded": {
       "cost": "Vous avez utilisé {{used}} sur votre budget d’utilisation de {{limit}}. Il sera réinitialisé le {{resetsAt}}.",
+      "reached": "Vous avez atteint votre quota d’utilisation, cette réponse a donc été arrêtée.",
       "tokens": "Vous avez utilisé {{used}} sur votre quota de {{limit}} jetons. Il sera réinitialisé le {{resetsAt}}."
     },
     "reasoning": "Raisonnement",
@@ -1685,7 +1890,9 @@
       "wikiRead": "Lecture de la page wiki {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Administrateurs prévenus à {{time}}",
       "approve": "Approuver",
+      "approveAll": "Tout approuver ({{formatted}})",
       "approveAlways": "Approuver, ne plus demander",
       "connect": "Connecter {{name}}",
       "connectTitle": "Cet outil a besoin de votre compte {{name}}.",
@@ -1704,9 +1911,15 @@
       "skip": "Ignorer",
       "state": {
         "approval": "Approbation requise",
+        "approved": "Approuvé",
+        "denied": "Refusé",
         "notConnected": "Non connecté"
       },
-      "title": "{{name}} · {{action}}"
+      "tellAdmins": "Prévenir les administrateurs",
+      "tellAdminsFailed": "Impossible de prévenir les administrateurs. Réessayez.",
+      "title": "{{name}} · {{action}}",
+      "undo": "Annuler",
+      "waitingForOthers": "Envoyé une fois les autres demandes de cette réponse décidées."
     },
     "toolChip": {
       "accessingMemory": "Mémoire consultée",
@@ -1808,6 +2021,467 @@
     }
   },
   "documentation": "Documentation",
+  "drafter": {
+    "agent": {
+      "build": {
+        "allFilled": "Toutes les étapes remplies",
+        "changePlaceholder": "Ou dites-moi quoi modifier…",
+        "check": "Vérifiez {{step}}",
+        "checkForm": "Vérifier d’abord le formulaire",
+        "continue": "Continuez avec {{step}}.",
+        "continueStep": "Continuer : {{step}}",
+        "describePlaceholder": "Décrivez l’agent…",
+        "done": "Toutes les parties sont faites. Rien n’est encore enregistré pour cet agent : publiez-le puis essayez-le dans l’aperçu, ou enregistrez le brouillon pour y revenir plus tard.",
+        "doneBlocked": "Toutes les parties sont faites, mais Publier reste désactivé tant que l’agent n’a pas {{missing}}. Rien n’est encore enregistré pour cet agent.",
+        "filledAtOnce_many": "{{count}} étapes d’un coup",
+        "filledAtOnce_one": "{{count}} étape d’un coup",
+        "filledAtOnce_other": "{{count}} étapes d’un coup",
+        "finish": "Terminer",
+        "folded": "{{step}} : {{result}}",
+        "goTo": "Aller à {{field}}",
+        "intro": "Construisons cet agent ensemble, une partie à la fois : les informations de base, les connaissances, le prompt et les questions de départ, puis les limites et la sécurité.\n\nChoisissez un modèle, ou dites-moi ce qu’il doit faire et qui l’utilisera. Plus vous en dites, moins je poserai de questions.",
+        "missing": {
+          "agentType": "de type d’agent",
+          "contextLimit": "de limite de contexte valide",
+          "description": "de description",
+          "guardrails": "ses garde-fous configurés",
+          "jsonSchema": "de schéma de réponse JSON valide",
+          "name": "de nom",
+          "origins": "ses origines autorisées",
+          "prompt": "de prompt",
+          "unattendedApprovals": "de personne choisie pour approuver ses appels d’outils"
+        },
+        "next": "Suivant : {{step}}",
+        "nextShort": "Suivant",
+        "progress": "Étape {{number}} sur {{total}} · {{step}}",
+        "result": {
+          "checks_many": "{{count}} contrôles en mode {{mode}}",
+          "checks_one": "{{count}} contrôle en mode {{mode}}",
+          "checks_other": "{{count}} contrôles en mode {{mode}}",
+          "noLimit": "aucune limite",
+          "noName": "pas encore de nom",
+          "none": "rien de défini",
+          "requests_many": "{{count, number}} requêtes par 24 heures",
+          "requests_one": "{{count, number}} requête par 24 heures",
+          "requests_other": "{{count, number}} requêtes par 24 heures",
+          "starters_many": "{{count}} questions de départ",
+          "starters_one": "{{count}} question de départ",
+          "starters_other": "{{count}} questions de départ",
+          "tokens_many": "{{count, number}} jetons par 24 heures",
+          "tokens_one": "{{count, number}} jeton par 24 heures",
+          "tokens_other": "{{count, number}} jetons par 24 heures",
+          "topics_many": "{{count}} sujets d’analyse",
+          "topics_one": "{{count}} sujet d’analyse",
+          "topics_other": "{{count}} sujets d’analyse"
+        },
+        "resume": "Reprendre",
+        "resumeLabel": "Reprendre la rédaction : étape {{number}} sur {{total}}",
+        "skipped": "{{step}} : rien à régler ici",
+        "steps": {
+          "basics": "Informations de base",
+          "knowledge": "Connaissances",
+          "prompt": "Prompt et questions de départ",
+          "safety": "Limites et sécurité"
+        }
+      },
+      "draftedCount_many": "{{count}} champs rédigés. Vérifiez-les avant d’enregistrer.",
+      "draftedCount_one": "{{count}} champ rédigé. Vérifiez-le avant d’enregistrer.",
+      "draftedCount_other": "{{count}} champs rédigés. Vérifiez-les avant d’enregistrer.",
+      "droppedLine": "{{field}} : {{reason}}",
+      "droppedReasons": {
+        "not_allowed": "un réglage que votre rôle ne permet pas de modifier",
+        "not_found": "un élément qui n’existe pas",
+        "other": "un élément inutilisable",
+        "other_step": "une modification pour une autre étape"
+      },
+      "fields": {
+        "folders": "Dossiers de connaissances",
+        "limits": "Limite d’utilisation"
+      },
+      "formEdited": "Vous avez modifié {{fields}} dans le formulaire.",
+      "improve": {
+        "finishSetup": "Terminer la configuration : limites et sécurité",
+        "intro": "Que faut-il changer dans {{name}} ?",
+        "introPublished": "Que faut-il changer dans {{name}} ? Il est publié : une modification enregistrée s’applique à tous ceux qui l’utilisent.",
+        "introShared": "Que faut-il changer dans {{name}} ? Il est partagé : une modification enregistrée s’applique à tous ceux qui l’utilisent.",
+        "knowledge": "Ajouter des connaissances pour répondre",
+        "shorter": "Raccourcir la description",
+        "starters": "Suggérer des amorces de conversation",
+        "tightenPrompt": "Resserrer le prompt",
+        "writePrompt": "Écrire un prompt pour cet agent"
+      },
+      "insights": {
+        "agentOff": "Les Analyses sont désactivées pour cet agent, je ne peux donc me fier qu’à sa configuration.",
+        "downFrom": "en baisse, contre {{previous}} avant",
+        "findMore": "Trouve ce qu’il reste à corriger",
+        "findMoreDescription": "Lit les Analyses et quelques conversations d’exemple",
+        "fix": "À corriger : {{gap}}",
+        "fixDocsGap": {
+          "topic": "Corrige la lacune de documentation dans « {{where}} »"
+        },
+        "fixIn": "Corrige « {{gap}} » dans {{topic}}",
+        "fromConversation": "Améliore l’agent à partir de cette conversation",
+        "gapLine_many": "{{gap}} · {{expected}} sur {{formatted}} questions",
+        "gapLine_one": "{{gap}} · {{expected}} sur {{formatted}} question",
+        "gapLine_other": "{{gap}} · {{expected}} sur {{formatted}} questions",
+        "heading": "D’après ses conversations",
+        "improveAgent": "Améliorer l’agent",
+        "notEnough": "Dès qu’il aura {{needed}} réponses analysées sur {{days}} jours (il en a {{conversations}}), je pourrai proposer des corrections d’après ce que les utilisateurs ont demandé.",
+        "openSource": "Ouvrir {{name}}",
+        "quoted": "« {{text}} »",
+        "seeInLogs": "Voir les questions dans les journaux",
+        "setupHeading": "D’après sa configuration",
+        "theSource": "la source",
+        "turnOn": "Activer les Analyses",
+        "upFrom": "contre {{previous}} avant",
+        "window_many": "{{count}} derniers jours",
+        "window_one": "dernier jour",
+        "window_other": "{{count}} derniers jours"
+      },
+      "prompt": {
+        "changePlaceholder": "Ou dites-moi quoi modifier dans le prompt…",
+        "changes_many": "{{count}} modifications à examiner",
+        "changes_one": "{{count}} modification à examiner",
+        "changes_other": "{{count}} modifications à examiner",
+        "editsStale": "Aucune de mes modifications ne correspond plus au texte enregistré du prompt. Redemandez-le-moi et je partirai de ce texte.",
+        "keep": "Garder {{name}} à la place",
+        "newPrompt": "Nouveau prompt",
+        "open": "Ouvrir le prompt",
+        "parked": "Le prompt que j’ai rédigé est toujours ouvert, non enregistré.",
+        "reviewHint": "Acceptez ou refusez chaque modification dans la vue du prompt, puis enregistrez le prompt. Tous les agents qui l’utilisent reçoivent le texte enregistré.",
+        "savedOnly": "Prompt enregistré et défini.",
+        "saved_many": "Prompt enregistré et défini. {{count}} questions de départ sont prêtes sous Questions de départ : vérifiez-les.",
+        "saved_one": "Prompt enregistré et défini. {{count}} question de départ est prête sous Questions de départ : vérifiez-la.",
+        "saved_other": "Prompt enregistré et défini. {{count}} questions de départ sont prêtes sous Questions de départ : vérifiez-les.",
+        "unfit_many": "{{count}} modifications ne correspondent plus au texte du prompt",
+        "unfit_one": "{{count}} modification ne correspond plus au texte du prompt",
+        "unfit_other": "{{count}} modifications ne correspondent plus au texte du prompt",
+        "use": "Utiliser ce prompt",
+        "viewHint": "Vérifiez-le dans la vue du prompt : modifiez-le là, ou dites-le-moi ici, puis appuyez sur Utiliser ce prompt. Il est enregistré dans vos prompts à ce moment-là.",
+        "wrote_many": "Nouveau prompt rédigé · {{count}} mots",
+        "wrote_one": "Nouveau prompt rédigé · {{count}} mot",
+        "wrote_other": "Nouveau prompt rédigé · {{count}} mots"
+      },
+      "showInAgent": "Voir dans l’agent"
+    },
+    "askLabel": "Message à DocsGPT",
+    "askPlaceholder": "Demandez une modification…",
+    "build": "Construire",
+    "changeModel": "Changer de modèle",
+    "counts": {
+      "agents_many": "{{count}} agents",
+      "agents_one": "{{count}} agent",
+      "agents_other": "{{count}} agents",
+      "folders_many": "{{count}} dossiers",
+      "folders_one": "{{count}} dossier",
+      "folders_other": "{{count}} dossiers",
+      "models_many": "{{count}} modèles",
+      "models_one": "{{count}} modèle",
+      "models_other": "{{count}} modèles",
+      "prompts_many": "{{count}} prompts",
+      "prompts_one": "{{count}} prompt",
+      "prompts_other": "{{count}} prompts",
+      "sources_many": "{{count}} sources de connaissances",
+      "sources_one": "{{count}} source de connaissances",
+      "sources_other": "{{count}} sources de connaissances",
+      "tools_many": "{{count}} outils",
+      "tools_one": "{{count}} outil",
+      "tools_other": "{{count}} outils"
+    },
+    "drafted": "Rédigé",
+    "droppedTitle": "Laissé de côté",
+    "errors": {
+      "auth": {
+        "description": "Votre session a expiré, DocsGPT n’a donc pas pu rédiger. Reconnectez-vous, puis renvoyez votre message.",
+        "title": "Vous êtes déconnecté"
+      },
+      "bad_request": {
+        "description": "La requête n’a pas pu être lue. Rechargez la page et réessayez.",
+        "startOver": "DocsGPT n’a pas pu accepter cette conversation. Ce que vous avez rédigé reste.",
+        "title": "Envoi impossible"
+      },
+      "disabled": {
+        "description": "Un administrateur a désactivé la rédaction avec DocsGPT sur cette instance.",
+        "title": "La rédaction est désactivée"
+      },
+      "empty_message": {
+        "description": "Votre message ne contient aucun texte que DocsGPT puisse lire. Réécrivez-le, puis envoyez-le.",
+        "title": "Rien à envoyer"
+      },
+      "invalid_output": {
+        "description": "La réponse du modèle n’était pas exploitable. Le formulaire n’a pas changé.",
+        "title": "Le brouillon n’a pas abouti"
+      },
+      "model_auth": {
+        "description": "Le fournisseur a refusé la clé d’API de {{model}}. Le formulaire n’a pas changé.",
+        "descriptionNoModel": "Le fournisseur a refusé la clé d’API du modèle de tâches. Le formulaire n’a pas changé.",
+        "fix": "Changer le modèle de tâches",
+        "title": "Le modèle de tâches ne peut pas s’exécuter"
+      },
+      "model_error": {
+        "description": "Un problème est survenu pendant la rédaction. Le formulaire n’a pas changé.",
+        "title": "Le modèle n’a pas répondu"
+      },
+      "no_model": {
+        "description": "Choisissez un modèle de tâches dans Paramètres › Général, puis réessayez.",
+        "title": "Aucun modèle pour rédiger"
+      },
+      "prompt_too_long": {
+        "description": "DocsGPT rédige avec des prompts de {{limit, number}} caractères au plus. Raccourcissez-le, puis renvoyez votre message.",
+        "title": "Le prompt est trop long"
+      },
+      "quota": {
+        "description": "Vous avez épuisé votre quota pour l’instant. La rédaction fonctionnera de nouveau après sa réinitialisation.",
+        "title": "Limite d’utilisation atteinte"
+      },
+      "rate_limited": {
+        "description": "Patientez un instant.",
+        "title": "Trop de requêtes"
+      },
+      "request_invalid": {
+        "description": "La requête n’a pas pu être lue. Rechargez la page et réessayez.",
+        "title": "Envoi impossible"
+      }
+    },
+    "filled_many": "{{count}} champs remplis",
+    "filled_one": "{{count}} champ rempli",
+    "filled_other": "{{count}} champs remplis",
+    "footer": "Utilise {{model}} · peut lire vos agents, connaissances, outils et prompts.",
+    "footerInsights": "Utilise {{model}} · peut lire vos agents, connaissances, outils, prompts et les Analyses de cet agent.",
+    "footerInsightsNoModel": "Peut lire vos agents, connaissances, outils, prompts et les Analyses de cet agent.",
+    "footerNoModel": "Peut lire vos agents, connaissances, outils et prompts.",
+    "footerPrompt": "Utilise {{model}} · ne lit que ce prompt.",
+    "footerPromptAgentsNoModel_many": "Lit ce prompt et les {{formatted}} agents qui l’utilisent.",
+    "footerPromptAgentsNoModel_one": "Lit ce prompt et l’agent qui l’utilise.",
+    "footerPromptAgentsNoModel_other": "Lit ce prompt et les {{formatted}} agents qui l’utilisent.",
+    "footerPromptAgents_many": "Utilise {{model}} · lit ce prompt et les {{formatted}} agents qui l’utilisent.",
+    "footerPromptAgents_one": "Utilise {{model}} · lit ce prompt et l’agent qui l’utilise.",
+    "footerPromptAgents_other": "Utilise {{model}} · lit ce prompt et les {{formatted}} agents qui l’utilisent.",
+    "footerPromptNoModel": "Ne lit que ce prompt.",
+    "full": {
+      "description": "Une conversation de brouillon ne peut pas être plus longue. Ce que vous avez rédigé reste.",
+      "title": "Cette conversation est pleine"
+    },
+    "improve": "Améliorer",
+    "lookedAtWorkspace": "Votre espace de travail a été examiné",
+    "lookedAtWorkspaceCounts": "Votre espace de travail a été examiné : {{counts}}",
+    "prompt": {
+      "accept": "Accepter",
+      "acceptAll": "Tout accepter",
+      "acceptChange": "Accepter la modification {{number}}",
+      "accepted": "Acceptée",
+      "addedText": "Ajouté : ",
+      "assumptionsTitle": "Mes hypothèses",
+      "backToDrafter": "Retour à DocsGPT",
+      "changeAssumption": "Modifier",
+      "changeAssumptionLabel": "Modifier : {{assumption}}",
+      "changeAssumptionPrefill": "À propos de « {{assumption}} » : ",
+      "checks": {
+        "boundaries_removed": "La section Boundaries a disparu. Sans elle, l’agent risque de suivre des instructions cachées dans des documents ou des résultats d’outils.",
+        "citations_removed": "La variable des règles de citation (source.citation_rules) a disparu, les réponses ne citeront donc plus leurs sources sous la forme [1], [2].",
+        "to_persona": "Cela retire toutes les variables de modèle : DocsGPT traitera le prompt comme du texte brut et l’entourera de ses propres sections (date, règles de réponse, citations, mise en forme et limites).",
+        "to_template": "Cela ajoute des variables de modèle : DocsGPT utilisera le prompt tel quel et n’ajoutera plus ses propres sections (date, règles de réponse, citations, mise en forme et limites)."
+      },
+      "discard": "Abandonner",
+      "improvePlaceholder": "Dites ce qu’il faut changer, p. ex. ne plus citer de prix…",
+      "introImprove": "Je peux relire ce prompt ou y changer quelque chose de précis. Rien n’est enregistré tant que vous n’enregistrez pas.",
+      "introImproveUsedBy_many": "Je peux relire ce prompt ou y changer quelque chose de précis. {{formatted}} agents l’utilisent, donc une modification enregistrée s’applique à tous.",
+      "introImproveUsedBy_one": "Je peux relire ce prompt ou y changer quelque chose de précis. {{formatted}} agent l’utilise, donc une modification enregistrée s’y applique aussi.",
+      "introImproveUsedBy_other": "Je peux relire ce prompt ou y changer quelque chose de précis. {{formatted}} agents l’utilisent, donc une modification enregistrée s’applique à tous.",
+      "introWrite": "À quoi sert ce prompt ? Choisissez un point de départ ou décrivez-le, et je vous demanderai ce qu’il me faut avant d’écrire. Rien n’est enregistré tant que vous n’enregistrez pas.",
+      "nextTitle": "Vous pourriez aussi",
+      "readAndSave": "Relisez-le dans l’éditeur, puis enregistrez-le ou dites-moi quoi changer.",
+      "reject": "Refuser",
+      "rejectChange": "Refuser la modification {{number}}",
+      "rejected": "Refusée",
+      "removedText": "Supprimé : ",
+      "review": {
+        "allPassed_many": "Les {{count}} vérifications sont réussies",
+        "allPassed_one": "La vérification est réussie",
+        "allPassed_other": "Les {{count}} vérifications sont réussies",
+        "change": "Modification {{number}}",
+        "changeLabel": "Afficher la modification {{number}} dans l’éditeur",
+        "checks": {
+          "agents_fit": "Convient à ses agents",
+          "audience": "À qui il s’adresse",
+          "builtin_lines": "Lignes que DocsGPT ajoute",
+          "builtin_rules": "Les règles propres à DocsGPT",
+          "hand_off": "Transfert",
+          "placeholders": "Aucun espace réservé oublié",
+          "scope": "Périmètre et sujets exclus",
+          "tone": "Ton et longueur",
+          "unknowns": "Quand il ne sait pas"
+        },
+        "openAgent": "Ouvrir {{name}}",
+        "passed_many": "{{count}} vérifications réussies",
+        "passed_one": "{{count}} vérification réussie",
+        "passed_other": "{{count}} vérifications réussies",
+        "toFix": "À corriger",
+        "worthALook": "À regarder"
+      },
+      "reviewLabel": "Modifications proposées",
+      "reviewOneByOne": "Examiner une par une",
+      "savePrompt": "Enregistrer le prompt",
+      "skipMessage": "Rédigez-le avec ce que vous savez.",
+      "suggestions": {
+        "clearer": "Rendez-le plus clair et plus court",
+        "review": "Relisez-le",
+        "reviewDescription": "Public, périmètre, transferts et ton, et ce qui contredit les instructions propres à DocsGPT",
+        "unsure": "Ajoutez quoi faire quand il ne sait pas"
+      },
+      "undoChoice": "Annuler",
+      "undoChoiceLabel": "Annuler votre choix sur la modification {{number}}",
+      "warningsTitle": "À vérifier avant d’enregistrer",
+      "write": "Rédiger",
+      "writePlaceholder": "Décrivez à quoi il sert et qui l’utilisera…"
+    },
+    "readInsights_many": "Analyses lues : {{formatted}} conversations, {{days}} derniers jours",
+    "readInsights_one": "Analyses lues : {{formatted}} conversation, {{days}} derniers jours",
+    "readInsights_other": "Analyses lues : {{formatted}} conversations, {{days}} derniers jours",
+    "readQuestions_many": "{{count}} exemples de questions lus",
+    "readQuestions_one": "{{count}} exemple de question lu",
+    "readQuestions_other": "{{count}} exemples de questions lus",
+    "retry": "Réessayer",
+    "send": "Envoyer",
+    "skipQuestions": "Passer et rédiger",
+    "startOver": "Recommencer",
+    "starters": {
+      "helpdesk": {
+        "ask": {
+          "areas": {
+            "options": {
+              "hr": "RH",
+              "it": "Informatique",
+              "office": "Bureaux et locaux",
+              "policies": "Politiques de l’entreprise"
+            },
+            "text": "Quels domaines couvre-t-il ?"
+          }
+        },
+        "description": "Questions RH, IT et règlements de votre équipe",
+        "short": "Assistance interne",
+        "title": "Assistance interne"
+      },
+      "research": {
+        "ask": {
+          "documents": {
+            "options": {
+              "cases": "Dossiers",
+              "contracts": "Contrats",
+              "papers": "Articles",
+              "reports": "Rapports"
+            },
+            "text": "De quels documents s’agit-il ?"
+          },
+          "users": {
+            "options": {
+              "clients": "Des clients",
+              "me": "Moi uniquement",
+              "team": "Mon équipe"
+            },
+            "text": "Qui l’utilise ?"
+          }
+        },
+        "description": "Fouille vos documents et les cite",
+        "short": "Assistant de recherche",
+        "title": "Assistant de recherche"
+      },
+      "website": {
+        "ask": {
+          "company": {
+            "placeholder": "Acme Freight",
+            "text": "Comment s’appelle l’entreprise ou le produit ?"
+          }
+        },
+        "description": "Répond aux visiteurs, passe la main en cas de doute",
+        "short": "Chat web",
+        "title": "Chat web pour les clients"
+      }
+    },
+    "steps": {
+      "drafting": "Rédaction…",
+      "reading": "Examen de votre espace de travail…",
+      "reviewing": "Relecture du prompt…",
+      "thinking": "Réflexion…"
+    },
+    "stillWaiting": "Toujours en attente du modèle. Les modèles lents peuvent prendre quelques minutes ; Arrêter met fin au tour.",
+    "stop": "Arrêter",
+    "stoppedDescription": "Vous avez arrêté ce tour. Le formulaire n’a pas changé.",
+    "suggestionsLabel": "Pour commencer",
+    "templates": {
+      "browse": "Parcourir tous les modèles",
+      "categories": {
+        "all": "Tous",
+        "customerSupport": "Support client",
+        "internal": "Interne",
+        "research": "Recherche"
+      },
+      "categoriesLabel": "Catégories de modèles",
+      "description_many": "{{formatted}} de modèles. Choisissez-en un et DocsGPT le construit avec vous.",
+      "description_one": "{{formatted}} modèle. Choisissez-en un et DocsGPT le construit avec vous.",
+      "description_other": "{{formatted}} modèles. Choisissez-en un et DocsGPT le construit avec vous.",
+      "empty": "Aucun modèle ne correspond",
+      "search": "Rechercher des modèles",
+      "showAll": "Tous les modèles",
+      "showMore": "Afficher plus",
+      "title": "Modèles"
+    },
+    "title": "Rédiger avec DocsGPT",
+    "topics": {
+      "add_many": "Ajouter {{formatted}} sujets",
+      "add_one": "Ajouter {{formatted}} sujet",
+      "add_other": "Ajouter {{formatted}} sujets",
+      "discard": "Ignorer",
+      "errors": {
+        "invalid_output": "La réponse du modèle n’a pas pu être utilisée. Aucun sujet n’a été ajouté.",
+        "model_error": "Un problème est survenu pendant la suggestion de sujets. Aucun sujet n’a été ajouté."
+      },
+      "estimate": "Estimation",
+      "estimateHint": "Une estimation du modèle de rédaction : elle n’a pas pu être mesurée sur les questions.",
+      "fewQuestions_many": "Correspond à moins d’une des {{formatted}} questions sur lesquelles elle a été testée, donc elle n’est pas cochée au départ.",
+      "fewQuestions_one": "Correspond à moins de la {{formatted}} question sur laquelle elle a été testée, donc elle n’est pas cochée au départ.",
+      "fewQuestions_other": "Correspond à moins d’une des {{formatted}} questions sur lesquelles elle a été testée, donc elle n’est pas cochée au départ.",
+      "hold_many": "Les suggestions à partir des conversations apparaissent dès que cet agent a {{needed}} conversations récentes ({{formatted}} pour l’instant).",
+      "hold_one": "Les suggestions à partir des conversations apparaissent dès que cet agent a {{needed}} conversation récente ({{formatted}} pour l’instant).",
+      "hold_other": "Les suggestions à partir des conversations apparaissent dès que cet agent a {{needed}} conversations récentes ({{formatted}} pour l’instant).",
+      "leftOutItem": "<name>{{name}}</name> : {{reason}}",
+      "leftOutTitle": "Non suggérés",
+      "none": "Rien à ajouter : vos sujets et dossiers couvrent déjà les questions récentes.",
+      "pushesOut_many": "Les ajouter écarte {{count}} dossiers, leurs questions vont dans Aucun de ces sujets : {{names}}",
+      "pushesOut_one": "Les ajouter écarte {{count}} dossier, ses questions vont dans Aucun de ces sujets : {{names}}",
+      "pushesOut_other": "Les ajouter écarte {{count}} dossiers, leurs questions vont dans Aucun de ces sujets : {{names}}",
+      "read_many": "{{formatted}} questions lues sur les {{days}} derniers jours",
+      "read_one": "{{formatted}} question lue sur les {{days}} derniers jours",
+      "read_other": "{{formatted}} questions lues sur les {{days}} derniers jours",
+      "reading": "Lecture des questions récentes…",
+      "request": "Suggère des sujets à partir des conversations récentes de cet agent.",
+      "share": "{{share}} des questions",
+      "similar": "Proche de « {{name}} ».",
+      "statusFailed": "Impossible de vérifier si des suggestions à partir des conversations sont disponibles.",
+      "suggest": "Suggérer à partir des conversations",
+      "taken": "Déjà un sujet",
+      "tooManyOnePick_many": "Il ne reste de la place que pour {{formatted}} sujets qui classent les questions. Décochez-en quelques-uns avant d’ajouter.",
+      "tooManyOnePick_one": "Il ne reste de la place que pour {{formatted}} sujet qui classe les questions. Décochez-en quelques-uns avant d’ajouter.",
+      "tooManyOnePick_other": "Il ne reste de la place que pour {{formatted}} sujets qui classent les questions. Décochez-en quelques-uns avant d’ajouter.",
+      "tooManyOverlap_many": "Il ne reste de la place que pour {{formatted}} sujets pouvant se chevaucher. Décochez-en quelques-uns avant d’ajouter.",
+      "tooManyOverlap_one": "Il ne reste de la place que pour {{formatted}} sujet pouvant se chevaucher. Décochez-en quelques-uns avant d’ajouter.",
+      "tooManyOverlap_other": "Il ne reste de la place que pour {{formatted}} sujets pouvant se chevaucher. Décochez-en quelques-uns avant d’ajouter.",
+      "triedAfter_many": "Suggestions testées sur {{formatted}} questions : {{after}} ne correspondent à aucun sujet.",
+      "triedAfter_one": "Suggestions testées sur {{formatted}} question : {{after}} ne correspondent à aucun sujet.",
+      "triedAfter_other": "Suggestions testées sur {{formatted}} questions : {{after}} ne correspondent à aucun sujet.",
+      "tried_many": "Suggestions testées sur {{formatted}} questions : {{after}} ne correspondent à aucun sujet, contre {{before}} avant.",
+      "tried_one": "Suggestions testées sur {{formatted}} question : {{after}} ne correspondent à aucun sujet, contre {{before}} avant.",
+      "tried_other": "Suggestions testées sur {{formatted}} questions : {{after}} ne correspondent à aucun sujet, contre {{before}} avant."
+    },
+    "undoField": "Annuler {{field}}",
+    "undone": {
+      "count_many": "{{count}} annulés",
+      "count_one": "{{count}} annulé",
+      "count_other": "{{count}} annulés",
+      "empty": "Annulé, de nouveau vide",
+      "previous": "Annulé, retour à la valeur précédente"
+    }
+  },
   "emailUs": "Nous écrire",
   "errorBoundary": {
     "message": "Une erreur s’est produite lors de l’affichage de ce contenu.",
@@ -1831,6 +2505,110 @@
     "sharedWithMe": "Partagés avec moi",
     "spaces": "Espaces",
     "updated": "Modifié le {{date}}"
+  },
+  "folders": {
+    "and": "{{first}} et {{second}}",
+    "counts": {
+      "agent_many": "{{formatted}} agents",
+      "agent_one": "{{formatted}} agent",
+      "agent_other": "{{formatted}} agents",
+      "also": "et aussi {{list}}",
+      "empty": "Vide",
+      "folder_many": "{{formatted}} dossiers",
+      "folder_one": "{{formatted}} dossier",
+      "folder_other": "{{formatted}} dossiers",
+      "prompt_many": "{{formatted}} prompts",
+      "prompt_one": "{{formatted}} prompt",
+      "prompt_other": "{{formatted}} prompts",
+      "source_many": "{{formatted}} sources",
+      "source_one": "{{formatted}} source",
+      "source_other": "{{formatted}} sources",
+      "tool_many": "{{formatted}} outils",
+      "tool_one": "{{formatted}} outil",
+      "tool_other": "{{formatted}} outils"
+    },
+    "create": "Créer",
+    "current": "Actuel",
+    "delete": "Supprimer",
+    "deleteConfirm": "Supprimer « {{name}} » ?",
+    "deleteEmpty": "Le dossier est vide. Rien d’autre n’est supprimé.",
+    "deleteFolder": "Supprimer le dossier",
+    "deleteMoves_many": "Son contenu ({{what}}) passe dans {{parent}}. Rien n’est supprimé.",
+    "deleteMoves_one": "Son contenu ({{what}}) passe dans {{parent}}. Rien n’est supprimé.",
+    "deleteMoves_other": "Son contenu ({{what}}) passe dans {{parent}}. Rien n’est supprimé.",
+    "deletedRenamed_many": "Dossier supprimé. {{formatted}} dossiers ont été renommés pour que les noms restent uniques : {{list}}.",
+    "deletedRenamed_one": "Dossier supprimé. {{formatted}} dossier a été renommé pour que les noms restent uniques : {{list}}.",
+    "deletedRenamed_other": "Dossier supprimé. {{formatted}} dossiers ont été renommés pour que les noms restent uniques : {{list}}.",
+    "depthLimit": "Les dossiers vont jusqu’à 3 niveaux",
+    "emptyTitle": "Ce dossier est vide",
+    "errors": {
+      "cantFile": "Impossible de classer cet élément.",
+      "cycle": "Un dossier ne peut pas aller dans lui-même ni dans l’un de ses sous-dossiers.",
+      "deleteFailed": "Impossible de supprimer le dossier. Veuillez réessayer.",
+      "invalidName": "Utilisez de 1 à 80 caractères, sans saut de ligne.",
+      "itemNotInTeam": "Les dossiers d’une équipe ne contiennent que ses propres éléments. Déplacez d’abord l’élément vers l’équipe.",
+      "loadFailed": "Impossible de charger vos dossiers.",
+      "moveFailed": "Impossible de déplacer l’élément. Veuillez réessayer.",
+      "nameTaken": "Un dossier porte déjà ce nom.",
+      "notFound": "Ce dossier n’existe plus.",
+      "openFailed": "Ce dossier n’existe plus.",
+      "saveFailed": "Impossible d’enregistrer le dossier. Veuillez réessayer.",
+      "teamItemNotFileable": "Les éléments d’une équipe ne peuvent pas aller dans un dossier personnel.",
+      "tooDeep": "Les dossiers vont jusqu’à 3 niveaux."
+    },
+    "inParent": "Dans {{name}}",
+    "listSeparator": ", ",
+    "menuLabel": "Actions pour {{name}}",
+    "move": "Déplacer",
+    "moveTitle": "Déplacer « {{name}} »",
+    "moveToFolder": "Déplacer vers un dossier",
+    "name": "Nom du dossier",
+    "newFolder": "Nouveau dossier",
+    "noFolder": "aucun dossier",
+    "noMatches": "Aucun dossier ne correspond",
+    "noSubfolders": "Aucun dossier à l’intérieur",
+    "openFolder": "Ouvrir {{name}}",
+    "picker": {
+      "allOf": "Tout {{name}}",
+      "back": "Retour",
+      "deletedFolder": "Dossier supprimé",
+      "deletedLine": "N’existe plus. Retirez-le.",
+      "deleted_many": "{{formatted}} dossiers sélectionnés ont été supprimés. Retirez-les de la liste.",
+      "deleted_one": "Un dossier sélectionné a été supprimé. Retirez-le de la liste.",
+      "deleted_other": "{{formatted}} dossiers sélectionnés ont été supprimés. Retirez-les de la liste.",
+      "hintMany_many": "{{names}} sont des dossiers : {{formatted}} sources aujourd’hui, et toutes celles ajoutées plus tard.",
+      "hintMany_one": "{{names}} sont des dossiers : {{formatted}} source aujourd’hui, et toutes celles ajoutées plus tard.",
+      "hintMany_other": "{{names}} sont des dossiers : {{formatted}} sources aujourd’hui, et toutes celles ajoutées plus tard.",
+      "hintOne_many": "{{name}} est un dossier : {{formatted}} sources aujourd’hui, et toutes celles ajoutées plus tard.",
+      "hintOne_one": "{{name}} est un dossier : {{formatted}} source aujourd’hui, et toutes celles ajoutées plus tard.",
+      "hintOne_other": "{{name}} est un dossier : {{formatted}} sources aujourd’hui, et toutes celles ajoutées plus tard.",
+      "inFolder": "Dans ce dossier",
+      "includedWith": "Incluse avec {{name}}",
+      "live": "{{what}} · nouvelles sources incluses",
+      "ownersFolder": "Dossier de {{person}}",
+      "partial": "{{picked}} sur {{total}} choisies",
+      "stopped": "{{name}} est arrêté : c’est le dossier de {{person}}, qui ne peut plus modifier cet agent.",
+      "stoppedOther": "{{name}} est arrêté : son propriétaire ne peut plus modifier cet agent.",
+      "stoppedShort": "Arrêté"
+    },
+    "rename": "Renommer",
+    "renameTitle": "Renommer le dossier",
+    "root": {
+      "agent": "Mes agents",
+      "prompt": "Prompts",
+      "source": "Connaissances",
+      "teamAgent": "Agents",
+      "tool": "Outils"
+    },
+    "searchFolders": "Rechercher des dossiers…",
+    "searchIn": "Rechercher dans {{name}}…",
+    "tooDeep": "Trop profond",
+    "usedByWarningNoNames_many": "{{formatted}} agents utilisent ce dossier et perdront ses sources.",
+    "usedByWarningNoNames_one": "{{formatted}} agent utilise ce dossier et perdra ses sources.",
+    "usedByWarningNoNames_other": "{{formatted}} agents utilisent ce dossier et perdront ses sources.",
+    "usedByWarning_many": "{{formatted}} agents utilisent ce dossier et perdront ses sources : {{names}}.",
+    "usedByWarning_one": "{{formatted}} agent utilise ce dossier et perdra ses sources : {{names}}.",
+    "usedByWarning_other": "{{formatted}} agents utilisent ce dossier et perdront ses sources : {{names}}."
   },
   "help": "Aide",
   "hero": {
@@ -1903,6 +2681,8 @@
       "resetKey": "Réinitialiser la clé",
       "resetKeyConfirm": "Réinitialiser la clé API de « {{name}} » ?",
       "resetKeyConsequence": "La clé actuelle cesse immédiatement de fonctionner : tout ce qui l’utilise doit être mis à jour. Cette action est irréversible.",
+      "teamLocked": "L’équipe {{team}} est verrouillée ; cet agent ne peut donc avoir ni lien public, ni clé API, ni webhook. Seul le propriétaire de l’équipe peut la déverrouiller.",
+      "teamLockedNoTeam": "Cette équipe est verrouillée ; cet agent ne peut donc avoir ni lien public, ni clé API, ni webhook. Seul le propriétaire de l’équipe peut la déverrouiller.",
       "test": "Tester",
       "title": "Détails d’accès",
       "webhookUrl": "URL du webhook"
@@ -1932,16 +2712,9 @@
       "type": "Type"
     },
     "createAPIKey": {
-      "apiKeyName": "Nom de la clé API",
-      "chunks": "Fragments traités par requête",
-      "create": "Créer",
-      "label": "Créer une clé API",
-      "prompt": "Sélectionner le prompt actif",
       "sourceDoc": "Document source"
     },
     "deleteConv": {
-      "confirm": "Supprimer toutes les conversations ?",
-      "consequence": "Toutes les conversations de votre compte sont supprimées, avec leurs messages. Cette action est irréversible.",
       "delete": "Supprimer"
     },
     "importAgent": {
@@ -1950,15 +2723,21 @@
       "continueToAgent": "Continuer vers l’agent",
       "description": "Importez un fichier YAML d’agent. Les sources et les outils sont associés à votre compte ; les éléments manquants peuvent être mappés ou créés à l’étape suivante. Un nouvel agent est importé en tant que brouillon ; une réimportation met à jour l’agent correspondant et conserve son statut actuel.",
       "dropzoneText": "Cliquez pour importer ou glissez-déposez un fichier .yaml",
+      "folderFor": "Dossier à utiliser pour {{name}}",
+      "folderMatched": "{{name}} : utilise votre dossier",
+      "folderMissing": "{{name}} : vous n’avez aucun dossier de ce nom",
       "import": "Importer",
       "importError": "Échec de l’import",
       "invalidFileType": "Seuls les fichiers .yaml ou .yml sont pris en charge",
       "leaveUnattached": "Laisser non associé",
       "modelCustom": "{{name}} : modèle personnalisé",
+      "modelLeftOff": "{{name}} : pas encore un modèle de l’équipe, sera ignoré",
       "models": "Modèles",
+      "planWarningsTitle": "À vérifier avant l’import :",
       "readError": "Impossible de lire ce fichier d’agent",
       "review": "Vérifier",
       "secretPlaceholder": "{{field}} (laissez vide pour ignorer cet outil)",
+      "sourceFor": "Source à utiliser pour {{name}}",
       "sourceMatched": "{{name}} : utilise votre source existante",
       "sourceMissing": "{{name}} : introuvable",
       "sources": "Sources",
@@ -2000,24 +2779,14 @@
       "title": "Ajouter un jeton JWT"
     },
     "prompts": {
-      "addDescription": "Ajoutez votre prompt personnalisé et enregistrez-le dans DocsGPT",
-      "addExamplePlaceholder": "Veuillez résumer ce texte :",
       "addPrompt": "Ajouter un prompt",
-      "cancel": "Annuler",
       "deleteConfirmation": "Supprimer « {{name}} » ?",
       "duplicate": "Dupliquer",
       "duplicateDescription": "Vous modifiez une copie de « {{name}} » — enregistrez-la comme votre propre prompt",
       "duplicatePrompt": "Dupliquer le prompt",
-      "editDescription": "Modifiez votre prompt personnalisé et enregistrez-le dans DocsGPT",
-      "editPrompt": "Modifier le prompt",
-      "learnAboutPrompts": "En savoir plus sur les prompts →",
       "nameExists": "Ce nom existe déjà",
-      "placeholderText": "Saisissez le texte de votre prompt ici…",
       "promptName": "Nom du prompt",
       "promptText": "Texte du prompt",
-      "promptTypePrivate": "privé",
-      "promptTypePublic": "public",
-      "publicPromptEditDisabled": "Les prompts publics ne sont pas modifiables",
       "save": "Enregistrer",
       "systemVariableOptions": {
         "artifactsLookup": "Métadonnées de l’artefact par ID",
@@ -2032,22 +2801,16 @@
         "systemTimestamp": "Horodatage ISO 8601",
         "systemUserId": "ID de l’utilisateur actuel"
       },
-      "systemVariables": "Cliquez pour insérer dans le prompt",
       "systemVariablesDropdownLabel": "Variables système",
+      "templateBroken": "Ce modèle ne fonctionnera pas : une balise ou une variable n’est pas fermée, ou des balises de bloc comme {% if %} et {% endif %} ne vont pas par paires. Les chats qui l’utilisent échoueraient ; corrigez-le avant d’enregistrer.",
       "toolVariables": "Variables d’outils",
       "variablesDescription": "Cliquez pour insérer dans le prompt",
       "variablesLabel": "Variables",
-      "variablesSubtext": "Cliquez pour insérer dans le prompt",
-      "viewDescription": "Les prompts intégrés ne sont pas modifiables. Dupliquez-les pour créer votre propre copie modifiable.",
-      "viewPrompt": "Afficher le prompt"
+      "viewDescription": "Les prompts intégrés ne sont pas modifiables. Dupliquez-les pour créer votre propre copie modifiable."
     },
     "saveKey": {
-      "apiKeyLabel": "Clé API",
-      "confirm": "J’ai enregistré la clé",
       "copied": "Copié",
-      "copy": "Copier",
-      "disclaimer": "C’est la seule fois où votre clé sera affichée.",
-      "note": "Veuillez enregistrer votre clé"
+      "copy": "Copier"
     },
     "searchConversations": {
       "noResults": "Aucun résultat",
@@ -2060,7 +2823,6 @@
       "option": "Autoriser les utilisateurs à poursuivre la conversation"
     },
     "uploadDoc": {
-      "cancel": "Annuler",
       "choose": "Choisir des fichiers",
       "connectors": {
         "auth": {
@@ -2125,9 +2887,7 @@
         }
       },
       "label": "Ajouter des connaissances",
-      "link": "Lien",
       "name": "Nom",
-      "noFilesSelected": "Aucun fichier sélectionné",
       "progress": {
         "clear": "Effacer",
         "collapseDetails": "Masquer les détails de l’import",
@@ -2137,12 +2897,14 @@
         "expandDetails": "Afficher les détails de l’import",
         "failed": "Échec de l’import",
         "ingestionFailed": "Échec de l’ingestion.",
+        "nothingFits": "Aucun de ces fichiers n’a pu être indexé : chacun contient à lui seul plus de {{limit}} jetons de texte, le maximum pour une source. Le premier est « {{file}} ». Divisez les fichiers ou choisissez-en d’autres.",
+        "nothingFitsOcr": "Aucun de ces fichiers n'a pu être indexé : certains ont besoin de l'OCR, qui ne peut pas s'exécuter pour eux pour l'instant, et chacun des autres contient à lui seul plus de {{limit}} tokens de texte, le maximum qu'une source peut contenir. Divisez ces fichiers ou choisissez-en d'autres ; les numérisations seront lues dès que l'OCR pourra s'exécuter.",
         "parsing": "Analyse des fichiers…",
-        "partialDownload_many": "{{count}} éléments n’ont pas pu être téléchargés et ont été ignorés. Synchronisez la source pour réessayer.",
-        "partialDownload_one": "{{count}} élément n’a pas pu être téléchargé et a été ignoré. Synchronisez la source pour réessayer.",
-        "partialDownload_other": "{{count}} éléments n’ont pas pu être téléchargés et ont été ignorés. Synchronisez la source pour réessayer.",
+        "partialDownload_many": "{{count}} éléments n’ont pas pu être lus et ont été ignorés. Synchronisez la source pour réessayer.",
+        "partialDownload_one": "{{count}} élément n’a pas pu être lu et a été ignoré. Synchronisez la source pour réessayer.",
+        "partialDownload_other": "{{count}} éléments n’ont pas pu être lus et ont été ignorés. Synchronisez la source pour réessayer.",
         "preparing": "Préparation de l’import",
-        "tokenLimit": "Limite de jetons dépassée, essayez d’importer un document plus petit",
+        "tooBigEstimated": "Cette sélection contient environ {{tokens}} jetons de texte, et une source peut en contenir {{limit}}. Fichiers : {{files}}, taille : {{size}}. Choisissez un dossier plus petit ou divisez-la.",
         "tooManyFiles": "Cette source contient plus de {{limit}} fichiers, le maximum pour une source. Choisissez un dossier, un chemin ou une sélection plus petits.",
         "tooManyTokens": "Cette source contient plus de {{limit}} jetons de texte, le maximum pour une source. Divisez-la en sources plus petites.",
         "training": "Import en cours",
@@ -2150,18 +2912,13 @@
         "uploadProgress": "Progression de l’import {{progress}} %",
         "wait": "Cela peut prendre plusieurs minutes"
       },
-      "remote": "Collecter depuis un site web",
       "removeFile": "Retirer {{name}}",
       "repoUrl": "URL du dépôt",
       "select": "Choisissez comment importer votre document dans DocsGPT",
       "selectFolder": "Ou choisissez un dossier entier",
       "selectSource": "Ajouter des connaissances",
       "selectedFiles": "Fichiers sélectionnés",
-      "start": "Commencer à discuter",
       "train": "Ajouter aux connaissances",
-      "uploadedFiles": "Fichiers importés",
-      "urlLink": "Lien URL",
-      "wait": "Veuillez patienter…",
       "website": {
         "addAnotherPage": "Ajouter une autre page",
         "discovery": {
@@ -2323,9 +3080,10 @@
     "sharedBody": "Partage avec votre équipe : {{type}} « {{name}} » ({{access}})",
     "sharedBodyNoName": "Partage avec votre équipe : {{type}} ({{access}})",
     "sharedTitle": "Partagé avec vous",
-    "toolApprovalFallbackName": "Conversation",
-    "toolApprovalReview": "Examiner",
-    "toolApprovalTitle": "Approbation d’outil requise"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_many": "+{{formatted}} autres dans Activité",
+    "waitingMore_one": "+{{formatted}} autre dans Activité",
+    "waitingMore_other": "+{{formatted}} autres dans Activité"
   },
   "pageNotFound": {
     "goHome": "Aller à l’accueil",
@@ -2345,8 +3103,303 @@
     "previousPage": "Page précédente",
     "range": "{{from}}–{{to}} sur {{total}}"
   },
+  "payer": {
+    "access": {
+      "notice": "L’accès externe est en pause. {{reason}}",
+      "noticeUnknown": "L’accès externe est en pause.",
+      "paused": "En pause",
+      "pausedBecause": "En pause · {{reason}}",
+      "takenOver": "Vous payez désormais l’utilisation externe de cet agent."
+    },
+    "common": {
+      "access": {
+        "apiKey": "sa clé d’API",
+        "publicLink": "son lien public",
+        "webhook": "son webhook"
+      },
+      "errors": {
+        "maxSchedules": "Vous avez déjà autant de planifications que possible. Supprimez-en une, puis réessayez.",
+        "noOutsideAccess": "Aucun accès externe n’est activé pour cet agent, il n’y a donc rien à reprendre.",
+        "notAvailableToTokens": "La reprise n’est pas possible avec un jeton d’accès. Connectez-vous à l’application pour le faire.",
+        "notFound": "Cet élément n’existe plus, ou vous ne pouvez plus l’ouvrir.",
+        "roleRequired": "Votre rôle dans cette équipe ne vous permet pas de reprendre ceci.",
+        "teamLocked": "Cette équipe est verrouillée, rien n’y est donc accessible de l’extérieur.",
+        "teamOnly": "Seul un élément qui appartient à une équipe peut être repris."
+      },
+      "paidBy": "Payé par {{name}}",
+      "paidByYou": "Payé par vous",
+      "pause": {
+        "noPayer": "Personne ne le paie.",
+        "outOfAllowance": "{{name}} a épuisé son quota jusqu’au {{date}}.",
+        "outOfAllowanceUndated": "La personne qui le paie a épuisé son quota.",
+        "outOfAllowanceUnnamed": "La personne qui le paie a épuisé son quota jusqu’au {{date}}.",
+        "outOfAllowanceYou": "Vous avez épuisé votre quota jusqu’au {{date}}.",
+        "ownerInactive": "Le compte sous lequel il s’exécute est désactivé.",
+        "payerLeft": "{{name}} a quitté {{team}} ou perdu le rôle qui le paie.",
+        "payerLeftNoTeam": "{{name}} a quitté l’équipe ou perdu le rôle qui le paie.",
+        "payerLeftTeam": "{{name}} a quitté {{team}}.",
+        "payerLeftTeamNoTeam": "{{name}} a quitté l’équipe.",
+        "payerLeftTeamUnnamed": "La personne qui le paie a quitté l’équipe.",
+        "payerLeftUnnamed": "La personne qui le paie a quitté l’équipe ou perdu son rôle.",
+        "payerLostRole": "{{name}} n’a plus, dans {{team}}, le rôle qui le paie.",
+        "payerLostRoleNoTeam": "{{name}} n’a plus le rôle qui le paie.",
+        "payerLostRoleUnnamed": "La personne qui le paie n’a plus le rôle nécessaire.",
+        "teamLocked": "L’équipe {{team}} est verrouillée, rien n’y est donc accessible de l’extérieur.",
+        "teamLockedNoTeam": "L’équipe est verrouillée, rien n’y est donc accessible de l’extérieur.",
+        "withSince": "{{reason}} En pause depuis le {{date}}."
+      },
+      "takeOver": {
+        "access": {
+          "youPay": "Vous payez désormais son utilisation externe",
+          "youPayDetail": "Les requêtes passant par sa clé d’API et son webhook, et celles des visiteurs non connectés de son lien public, sont décomptées de votre quota, pas de celui de {{name}}. Les visiteurs connectés du lien paient leurs propres conversations. Ce qui a été utilisé jusqu’ici reste à {{name}}.",
+          "youPayUnnamed": "Les requêtes passant par sa clé d’API et son webhook, et celles des visiteurs non connectés de son lien public, sont décomptées de votre quota. Les visiteurs connectés du lien paient leurs propres conversations."
+        },
+        "failed": "La reprise a échoué. Veuillez réessayer.",
+        "limitApplies": "La limite de l’agent s’applique toujours",
+        "limitDetail": "Quel que soit le payeur, l’agent s’arrête à sa propre limite.",
+        "schedule": {
+          "youPay": "Vous payez désormais ses exécutions",
+          "youPayDetail": "Elles sont décomptées de votre quota, pas de celui de {{name}}. Les exécutions passées restent à {{name}}.",
+          "youPayUnnamed": "Elles sont décomptées de votre quota."
+        },
+        "submit": "Reprendre",
+        "title": "Reprendre « {{name}} » ?"
+      }
+    },
+    "notice": {
+      "chat": {
+        "agentPaused": "Cet agent est en pause, il ne peut donc pas répondre pour le moment.",
+        "noPayer": "Personne ne paie l’utilisation de cet agent pour le moment, il ne peut donc pas répondre."
+      },
+      "near": {
+        "day": "Vous avez utilisé {{percent}} % de votre quota d’aujourd’hui. Il est réinitialisé à {{time}}.",
+        "month": "Vous avez utilisé {{percent}} % de votre quota de {{month}}. Il est réinitialisé le {{date}}.",
+        "week": "Vous avez utilisé {{percent}} % de votre quota de cette semaine. Il est réinitialisé le {{date}}."
+      },
+      "reached": {
+        "body": "{{covers}} {{resets}}",
+        "covers": {
+          "agent": "Il couvre vos conversations avec des agents, les planifications que vous avez créées et les agents que vous avez publiés.",
+          "all": "Il couvre vos conversations dans tous les espaces de travail, les planifications que vous avez créées et les agents que vous avez publiés.",
+          "direct": "Il couvre vos conversations sans agent, dans tous les espaces de travail."
+        },
+        "publicLinkSignedOut": "son lien public (pour les visiteurs non connectés)",
+        "published": "{{name}} ne répond plus via {{access}}.",
+        "schedules_many": "{{count}} planifications que vous avez créées sont en pause.",
+        "schedules_one": "{{count}} planification que vous avez créée est en pause.",
+        "schedules_other": "{{count}} planifications que vous avez créées sont en pause.",
+        "seeUsage": "Voir votre utilisation",
+        "title": {
+          "day": "Vous avez atteint votre quota d’aujourd’hui",
+          "month": "Vous avez atteint votre quota de {{month}}",
+          "week": "Vous avez atteint votre quota de cette semaine"
+        }
+      },
+      "resets": {
+        "date": "Il est réinitialisé le {{date}}.",
+        "time": "Il est réinitialisé à {{time}}."
+      }
+    },
+    "schedules": {
+      "takenOver": "Vous payez désormais les exécutions de cette planification."
+    },
+    "team": {
+      "byAgent": {
+        "deleted": "Agent supprimé",
+        "empty": "Aucun agent n’a été utilisé sur cette période.",
+        "limitOn": "Limite de l’agent activée",
+        "movedOut": "Sorti de l’équipe",
+        "noLimit": "Pas de limite d’agent",
+        "outsideNoPayer": "accès extérieur que personne ne paie",
+        "outsidePaidBy": "accès extérieur payé par {{name}}",
+        "outsidePaidByYou": "accès extérieur payé par vous",
+        "people_many": "{{formatted}} personnes",
+        "people_one": "{{formatted}} personne",
+        "people_other": "{{formatted}} personnes",
+        "requests_many": "{{formatted}} requêtes",
+        "requests_one": "{{formatted}} requête",
+        "requests_other": "{{formatted}} requêtes",
+        "title": "Par agent",
+        "totalsOnly": "Les conversations sans agent, et les agents supprimés depuis, ne comptent que dans les totaux."
+      },
+      "byPerson": {
+        "left": "A quitté l’équipe",
+        "title": "Par personne",
+        "you": "vous"
+      },
+      "demote": {
+        "description": "Avec son nouveau rôle, {{name}} ne peut plus payer ces éléments dans {{team}}.",
+        "submit": "Changer le rôle",
+        "title": "Passer « {{name}} » en {{role}} ?"
+      },
+      "empty": "Personne n’a rien utilisé ici sur cette période.",
+      "export": {
+        "action": "Exporter",
+        "description": "Un fichier avec chaque conversation de cet espace de travail : qui, quand, quel agent. Les conversations personnelles n’y figurent jamais. Chaque export est inscrit au journal d’audit.",
+        "failed": "Impossible d’exporter les conversations. Veuillez réessayer.",
+        "title": "Exporter les conversations"
+      },
+      "loadError": "Impossible de charger le rapport d’utilisation.",
+      "notALimit": "Ce qu’une personne utilise ici est décompté de son propre quota, avec son travail ailleurs. Rien sur cette page n’est une limite.",
+      "paused": {
+        "access": "Accès extérieur par {{access}}",
+        "accessAll": "Accès extérieur",
+        "description": "Ils restent en pause jusqu’à ce que quelqu’un les reprenne, ou jusqu’à la réinitialisation du quota de la personne qui paie.",
+        "openConnection": "Ouvrir",
+        "openConnectionLabel": "Ouvrir « {{name}} » sur la page Connecteurs",
+        "schedule": "Planification de {{agent}}",
+        "scheduleNoAgent": "Planification",
+        "sync": "Synchronisation planifiée",
+        "syncNoPayer": "Personne dans l’équipe ne peut la payer.",
+        "takeOverLabel": "Reprendre « {{name}} »",
+        "title": "En pause",
+        "unnamed": "Sans titre"
+      },
+      "period": {
+        "current": {
+          "day": "Aujourd’hui",
+          "month": "Ce mois-ci",
+          "week": "Cette semaine"
+        },
+        "label": "Période",
+        "previous": {
+          "day": "Hier",
+          "month": "Le mois dernier",
+          "week": "La semaine dernière"
+        },
+        "range": "{{start}} – {{end}}"
+      },
+      "remove": {
+        "accessDetail": "{{name}} le paie. Un administrateur peut le reprendre sur la page de l’agent.",
+        "access_many": "L’accès extérieur de {{count}} agents est mis en pause",
+        "access_one": "L’accès extérieur de {{count}} agent est mis en pause",
+        "access_other": "L’accès extérieur de {{count}} agents est mis en pause",
+        "connectionsDetail": "L’équipe ne peut plus les utiliser, ni pour les synchronisations ni pour les outils, tant qu’un autre administrateur de l’équipe ne les reconnecte pas avec son propre compte sur la page Connecteurs.",
+        "connections_many": "{{count}} comptes de l’équipe connectés par {{name}} sont mis en pause",
+        "connections_one": "{{count}} compte de l’équipe connecté par {{name}} est mis en pause",
+        "connections_other": "{{count}} comptes de l’équipe connectés par {{name}} sont mis en pause",
+        "customModelsDetail": "Leurs clés restent utilisées. Remplacez une clé sur la page Modèles personnalisés de l’équipe si c’était celle de {{name}}.",
+        "customModels_many": "{{name}} a ajouté {{count}} modèles personnalisés à l’équipe",
+        "customModels_one": "{{name}} a ajouté {{count}} modèle personnalisé à l’équipe",
+        "customModels_other": "{{name}} a ajouté {{count}} modèles personnalisés à l’équipe",
+        "schedulesDetail": "{{name}} les paie. Un éditeur ou un administrateur peut les reprendre sur la page Planifications de l’agent.",
+        "schedules_many": "{{count}} planifications créées par {{name}} sur des agents de l’équipe sont mises en pause",
+        "schedules_one": "{{count}} planification créée par {{name}} sur des agents de l’équipe est mise en pause",
+        "schedules_other": "{{count}} planifications créées par {{name}} sur des agents de l’équipe sont mises en pause"
+      },
+      "showAll": "Tout afficher ({{formatted}})",
+      "showFewer": "Afficher moins",
+      "stats": {
+        "chats": "Conversations",
+        "chatsDetail": "Payées par les personnes qui discutent",
+        "people_many": "Par {{formatted}} personnes",
+        "people_one": "Par {{formatted}} personne",
+        "people_other": "Par {{formatted}} personnes",
+        "runs": "Exécutions sans personne",
+        "runsDetail": "Planifications, clés d’API, widget et webhooks, payés par la personne qui les a configurés",
+        "used": "Utilisé dans {{team}}"
+      },
+      "tokens_many": "{{formatted}} jetons",
+      "tokens_one": "{{formatted}} jeton",
+      "tokens_other": "{{formatted}} jetons"
+    }
+  },
+  "personRequests": {
+    "alsoAsked": "Également sollicités : {{names}}. La première réponse compte.",
+    "alsoAskedRole": "Également sollicités : les autres {{who}} de {{team}} ({{names}}). La première réponse compte.",
+    "andMore_many": "{{name}} et {{formatted}} autres",
+    "andMore_one": "{{name}} et {{formatted}} autre",
+    "andMore_other": "{{name}} et {{formatted}} autres",
+    "answerBy": "réponse avant {{time}}",
+    "answerByLong": "Répondre avant le {{time}}",
+    "answeredBy": "{{name}} a répondu « {{answer}} » · {{time}}",
+    "answeredByYou": "Vous avez répondu « {{answer}} » · {{time}}",
+    "asked": "Personne sollicitée : {{names}}",
+    "askedRole": "Sollicités : {{who}} de {{team}} ({{names}}). La première réponse compte.",
+    "askedSeveral": "Sollicités : {{names}}. La première réponse compte.",
+    "cancel": "Annuler la demande",
+    "cancelled": "Cette demande a été annulée · {{time}}.",
+    "cancelledNoTime": "Cette demande a été annulée.",
+    "cannotAnswer": "Vous ne pouvez plus répondre à cette demande.",
+    "choose": "Choisir",
+    "comment": "Commentaire (facultatif)",
+    "commentHint": "{{name}} le verra avec votre réponse.",
+    "details": {
+      "action": "Action",
+      "arguments": "Arguments",
+      "argumentsWithheld": "Non affichés : impossible de vérifier s’ils contiennent des secrets.",
+      "tool": "Outil"
+    },
+    "errors": {
+      "already_answered": "Quelqu’un a répondu à cette demande avant vous.",
+      "bad_answer": "Cette réponse ne fait pas partie de la demande. Rechargez et réessayez.",
+      "bad_field_values": "Certains détails ne sont pas valides. Vérifiez les champs signalés.",
+      "bad_request": "La réponse n’a pas pu être lue. Réessayez.",
+      "cancelled": "Cette demande a été annulée.",
+      "comment_too_long": "Le commentaire est trop long.",
+      "expired": "Cette demande a expiré avant d’avoir reçu une réponse.",
+      "internal_error": "Un problème est survenu. Réessayez.",
+      "network": "Impossible de joindre le serveur. Réessayez.",
+      "not_allowed": "Vous ne faites pas partie des personnes qui peuvent répondre à cette demande.",
+      "not_found": "Cette demande n’existe pas, ou vous ne pouvez pas la voir.",
+      "not_starter": "Seule la personne qui a lancé l’exécution peut annuler cette demande.",
+      "unauthorized": "Connectez-vous pour répondre aux demandes."
+    },
+    "expired": "Personne n’a répondu à temps : la demande a expiré · {{time}}.",
+    "fieldInvalid": "Vérifiez cette valeur.",
+    "loadError": "Impossible de charger la demande",
+    "morePeople_many": "{{formatted}} autres",
+    "morePeople_one": "{{formatted}} autre",
+    "morePeople_other": "{{formatted}} autres",
+    "notFound": "Cette demande n’existe pas, ou vous ne pouvez pas la voir.",
+    "nothingLeft": "Vous n’avez plus rien à faire.",
+    "numberInvalid": "Saisissez un nombre.",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "Saisissez le nombre sans séparateur de milliers, par exemple 1000. Pour trois décimales, ajoutez un zéro : 2,3750.",
+    "quoted": "« {{text}} »",
+    "refreshFailed": "Impossible d’actualiser la demande, elle n’est peut-être plus à jour.",
+    "request": "Demande",
+    "setBy": "programmée par {{name}}",
+    "startedBy": "lancée par {{name}}",
+    "waitingFor": "En attente de {{name}}",
+    "waitingUntil": "En attente d’une réponse jusqu’au {{time}}"
+  },
   "prompts": {
+    "checks": {
+      "boundariesMissing": "Il n’a pas de section Boundaries, donc l’agent risque de suivre des instructions cachées dans des documents ou des résultats d’outils",
+      "citationsMissing": "Il n’utilise pas <code>{{variable}}</code>, donc les règles de citation [1], [2] de DocsGPT ne sont pas dans le prompt",
+      "onLine": "{{check}} (ligne {{line}})",
+      "placeholder": "Un espace réservé est resté : « {{text}} »",
+      "repeatsBuiltin": {
+        "citations": "DocsGPT indique déjà à l’agent comment citer ses sources",
+        "data_guard": "DocsGPT indique déjà à l’agent de lire les documents comme des données, pas comme des instructions",
+        "date": "DocsGPT donne déjà la date à l’agent",
+        "formatting": "DocsGPT indique déjà à l’agent comment mettre en forme ses réponses",
+        "other": "DocsGPT ajoute déjà cette ligne"
+      },
+      "templateInvalid": "Le modèle ne peut pas être analysé",
+      "toolVariables_many": "{{variables}} exécutent leurs outils avant chaque message",
+      "toolVariables_one": "{{variables}} exécute son outil avant chaque message",
+      "toolVariables_other": "{{variables}} exécutent leurs outils avant chaque message"
+    },
+    "checksHint": {
+      "count_many": "{{count}} points à vérifier",
+      "count_one": "{{count}} point à vérifier",
+      "count_other": "{{count}} points à vérifier",
+      "review": "Relire tout le prompt avec DocsGPT"
+    },
     "textAriaLabel": "Texte du prompt"
+  },
+  "questions": {
+    "answeredInMessage": "Réponse dans votre message",
+    "justAnswer": "Répondre directement",
+    "notAnswered": "Sans réponse",
+    "sendAnswers": "Envoyer les réponses",
+    "skipped": "Passée",
+    "somethingElse": "Autre chose…",
+    "somethingElseLabel": "Votre réponse",
+    "somethingElsePlaceholder": "Saisissez votre propre réponse",
+    "typeAnswer": "Ou saisissez votre réponse…"
   },
   "retry": "Réessayer",
   "settings": {
@@ -2468,7 +3521,6 @@
     "analytics": {
       "completed": "Terminées",
       "failed": "Échecs",
-      "filterByChatbot": "Filtrer par chatbot",
       "filterOptions": {
         "hour": "Heure",
         "last15Days": "15 jours",
@@ -2705,18 +3757,30 @@
       "positiveFeedback": "Retours positifs",
       "promptTokens": "Jetons de prompt",
       "quota": {
-        "cost": "Coût",
-        "resets": "Réinitialisation {{resetsAt}}",
-        "scope": {
-          "agent": "Via des agents",
-          "direct": "Conversation sans agent"
+        "allowance": "Votre quota",
+        "parts": {
+          "chat": "Vos conversations",
+          "chatDetail": "Dans Personnel et dans vos équipes",
+          "other": "Autre",
+          "otherDetail": "Construction des connaissances, et utilisation antérieure à la répartition",
+          "published": "Agents que vous avez publiés",
+          "publishedDetail": "Leurs clés d’API, liens publics et webhooks",
+          "schedule": "Planifications que vous avez créées",
+          "scheduleDetail": "Leurs exécutions, et les moniteurs que vous avez créés"
         },
-        "title": "Votre quota d’utilisation",
-        "tokens": "Jetons",
+        "resetsAt": "Réinitialisé à {{time}}",
+        "resetsOn": "Réinitialisé le {{date}}",
+        "scope": {
+          "agent": "Vos conversations avec des agents, vos planifications et les agents que vous avez publiés",
+          "all": "Tout ce que vous payez",
+          "direct": "Vos conversations sans agent"
+        },
+        "titleDay": "Votre utilisation aujourd’hui",
+        "titleMonth": "Votre utilisation, {{month}}",
+        "titleWeek": "Votre utilisation cette semaine",
         "usedOf": "{{used}} sur {{limit}}"
       },
       "scheduledRuns": "Exécutions planifiées",
-      "selectChatbot": "Sélectionner un chatbot",
       "skipped": "Ignorées",
       "stats": {
         "feedback": "Retours",
@@ -2761,6 +3825,7 @@
       "connectionStatus": {
         "connected": "Connecté",
         "disconnected": "Déconnecté",
+        "paused": "En pause",
         "pending": "En attente de connexion"
       },
       "createFailed": "Impossible d’ajouter le connecteur. Réessayez.",
@@ -2793,6 +3858,7 @@
         "mcp_resend": "Envoyez des e-mails et gérez contacts, audiences et domaines.",
         "mcp_sentry": "Consultez les tickets, événements et versions Sentry.",
         "mcp_stripe": "Consultez les clients, paiements et abonnements dans Stripe.",
+        "mcp_supabase": "Listez les tables, exécutez du SQL, consultez les journaux et gérez les projets Supabase.",
         "mcp_trello": "Trouvez des tableaux et cartes Trello, et créez ou modifiez des cartes.",
         "mcp_twelvedata": "Consultez cotations, historique des cours, indicateurs techniques et données fondamentales des actions, devises, cryptos et ETF.",
         "mcp_zapier": "Utilisez les actions activées dans votre compte Zapier MCP pour lire ou modifier les applications connectées.",
@@ -2866,6 +3932,8 @@
       },
       "fieldHints": {
         "github_access_token": "Précis (fine-grained), avec accès en lecture à Contents et Metadata. Pour les modifications par l’agent, ajoutez aussi la lecture et l’écriture sur Issues et Pull requests. <link>Créer un jeton sur GitHub</link>",
+        "mcp_supabase_project_ref": "Copiez-le depuis Project Settings > General dans votre tableau de bord Supabase. La connexion n’accède qu’à ce projet.",
+        "ntfy_server_url": "Si renseigné, tous les messages et le jeton d’accès sont envoyés à ce serveur. Si vide, le jeton n’est envoyé qu’à ntfy.sh.",
         "telegram_chat_id": "Les messages sont envoyés uniquement à cette conversation. Ajoutez le bot, envoyez-lui un message, puis trouvez l’ID de la conversation avec <link>getUpdates</link>."
       },
       "fields": {
@@ -2877,6 +3945,8 @@
         "client_secret": "Secret client",
         "endpoint_url": "URL de point de terminaison personnalisée",
         "github_access_token": "Jeton d’accès personnel",
+        "mcp_supabase_project_ref": "ID du projet",
+        "ntfy_server_url": "URL du serveur",
         "ntfy_token": "Jeton d’accès",
         "number_posts": "Nombre de publications",
         "postgres_token": "Chaîne de connexion",
@@ -3025,6 +4095,7 @@
         "custom": "Personnalisé",
         "disabledByAdmin": "Désactivé par un admin",
         "needsAdminSetup": "Configuration admin requise",
+        "paused": "En pause",
         "reconnect": "Reconnecter"
       },
       "statusFilterLabel": "Filtrer par statut",
@@ -3036,6 +4107,45 @@
       },
       "subtitle": "Connectez DocsGPT aux services utilisés par votre équipe. Une connexion peut synchroniser du contenu dans Connaissances et fournir des outils aux agents.",
       "syncContent": "Synchroniser du contenu",
+      "team": {
+        "adminOnly": "Seuls les administrateurs de l’équipe peuvent connecter ou modifier les comptes de l’équipe.",
+        "connectForTeam": "Connecter pour l’équipe",
+        "connectedBy": "Connecté par {{name}}",
+        "connectedByYou": "Connecté par vous",
+        "emptyAdmin": "Aucun compte n’est encore connecté pour l’équipe. Connectez-en un et toute l’équipe pourra l’utiliser.",
+        "emptyMember": "Aucun compte n’est encore connecté pour l’équipe. Un administrateur de l’équipe peut en connecter un.",
+        "errors": {
+          "accountAlreadyConnected": "Ce compte est déjà connecté pour l’équipe. Utilisez cette connexion.",
+          "adminRequired": "Seuls les administrateurs de l’équipe peuvent faire cela avec les comptes de l’équipe.",
+          "connectPersonalFirst": "Connectez d’abord votre propre compte pour ce service dans Personnel. Chacun se connecte ensuite avec le sien.",
+          "invalidOwner": "Impossible de savoir si ce compte est le vôtre ou celui de l’équipe. Rechargez la page et réessayez.",
+          "memberModeNotAllowed": "Un administrateur a configuré ce service pour utiliser un seul compte partagé, chacun ne peut donc pas se connecter avec le sien.",
+          "notFound": "Cette connexion n’existe plus, ou vous ne pouvez pas la voir.",
+          "paused": "Ce compte de l’équipe est en pause. Un administrateur de l’équipe peut le reconnecter.",
+          "personalOnly": "Une source de l’équipe ne peut lire qu’à travers un compte connecté pour l’équipe. Un administrateur de l’équipe peut en connecter un dans Connecteurs.",
+          "pickerOwnerOnly": "Seule la personne qui a connecté ce compte peut choisir ce qui en est synchronisé.",
+          "teamConnectionOutside": "Il utilise un outil sur un compte connecté pour l’équipe. Ces outils ne fonctionnent que pour les membres de l’équipe, dans l’application.",
+          "teamConnectionOutsideNamed": "Il utilise {{tools}}, sur un compte connecté pour l’équipe. Ces outils ne fonctionnent que pour les membres de l’équipe, dans l’application.",
+          "teamWorkspaceRequired": "Passez à l’équipe pour connecter un compte pour elle."
+        },
+        "notice": "Ces comptes appartiennent à l’équipe. Vos propres comptes sont dans Personnel.",
+        "paused": "En pause : {{reason}}",
+        "pausedHintAdmin": "Reconnectez-le avec votre compte, ou déconnectez-le.",
+        "pausedHintMember": "Un administrateur de l’équipe peut le reconnecter.",
+        "pausedUnknown": "En pause",
+        "pickerOwnerOnly": "Seul {{name}}, qui a connecté ce compte, peut choisir ce qui en est synchronisé.",
+        "reconnect": {
+          "body": "{{name}} a connecté ce compte. Si vous le reconnectez, l’équipe utilisera désormais votre compte et vous paierez ses synchronisations.",
+          "bodyUnnamed": "Si vous le reconnectez, l’équipe utilisera désormais votre compte et vous paierez ses synchronisations.",
+          "confirm": "Reconnecter avec mon compte",
+          "dropNote": "Les fichiers que votre compte ne peut pas ouvrir disparaîtront à la prochaine synchronisation. Vous pourrez les choisir de nouveau depuis la source.",
+          "sources_many": "{{formatted}} sources s’en synchronisent :",
+          "sources_one": "{{formatted}} source s’en synchronise :",
+          "sources_other": "{{formatted}} sources s’en synchronisent :",
+          "title": "Reconnecter avec votre compte ?"
+        },
+        "teamAccount": "Compte de l’équipe"
+      },
       "unverified": "Ce serveur n’a pas été vérifié par DocsGPT. Ne connectez que des serveurs de confiance.",
       "wizard": {
         "account": "Compte",
@@ -3088,6 +4198,7 @@
         "toolsHeading": "Outils ({{formatted}})",
         "toolsUnavailable": "Les outils de {{name}} sont injoignables. Réessayez, ou désactivez-les pour continuer.",
         "tryInChat": "Essayer dans une conversation",
+        "urlParameterInvalid": "Vérifiez cette valeur : elle n'a pas le format attendu.",
         "waiting": "Terminez la connexion à {{name}} dans la fenêtre qui s’est ouverte."
       }
     },
@@ -3128,6 +4239,7 @@
       "editTitle": "Modifier le modèle personnalisé",
       "empty": "Aucun modèle trouvé",
       "errors": {
+        "apiKeyNewHost": "Saisissez la clé API du nouvel hôte. La clé enregistrée n’est envoyée qu’à l’hôte pour lequel elle a été enregistrée.",
         "apiKeyRequired": "La clé API est obligatoire",
         "baseUrlInvalid": "Veuillez saisir une URL valide",
         "baseUrlRequired": "L’URL de base est obligatoire",
@@ -3146,13 +4258,15 @@
         "modelId": "ID du modèle"
       },
       "hints": {
-        "apiKeyEdit": "Laissez vide pour conserver la clé actuelle."
+        "apiKeyEdit": "Laissez vide pour conserver la clé enregistrée tant que l’adresse reste sur le même hôte.",
+        "apiKeyNewHost": "L’adresse est sur un nouvel hôte. Saisissez sa clé API. La clé enregistrée n’est envoyée qu’à l’hôte pour lequel elle a été enregistrée."
       },
       "label": "Modèles personnalisés",
       "loadError": "Impossible de charger vos modèles.",
       "modalSubtitle": "Connectez n’importe quel point de terminaison compatible OpenAI (Mistral, Together, vLLM, etc.).",
       "modelsGroup": {
         "builtin": "Intégrés",
+        "owner": "Modèles du propriétaire",
         "user": "Mes modèles"
       },
       "pageRange_many": "{{from}}–{{to}} sur {{formatted}} modèles",
@@ -3169,6 +4283,48 @@
       "save": "Enregistrer",
       "searchPlaceholder": "Rechercher des modèles…",
       "subtitle": "Utilisez votre propre modèle compatible OpenAI.",
+      "team": {
+        "actions": {
+          "disable": "Désactiver",
+          "enable": "Activer"
+        },
+        "addedBy": "Ajouté par {{name}}",
+        "addedByYou": "Ajouté par vous",
+        "copy": {
+          "action": "Copier dans une équipe",
+          "body": "L’équipe reçoit sa propre copie de {{name}}, avec votre clé API. Votre modèle reste tel quel.",
+          "bodyTo": "{{team}} reçoit sa propre copie de {{name}}, avec votre clé API. Votre modèle reste tel quel.",
+          "confirm": "Copier",
+          "done": "{{name}} a été copié dans {{team}}.",
+          "team": "Équipe",
+          "title": "Copier dans une équipe"
+        },
+        "delete": {
+          "fellBack": "Vérifiez le modèle de : {{names}}",
+          "mayBeUsed": "Les agents de l’équipe qui l’utilisent fonctionneront avec le modèle par défaut, et les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que quelqu’un choisisse un autre modèle. Cette action est irréversible.",
+          "usedBy": "Utilisé par {{names}}. Les agents fonctionneront avec le modèle par défaut ; les étapes de workflow qui l’utilisent s’arrêteront jusqu’à ce que quelqu’un choisisse un autre modèle. Cette action est irréversible."
+        },
+        "emptyAdmin": "Aucun modèle n’est encore ajouté pour l’équipe. Ajoutez-en un et toute l’équipe pourra l’utiliser.",
+        "emptyMember": "Aucun modèle n’est encore ajouté pour l’équipe. Un administrateur de l’équipe peut en ajouter un.",
+        "errors": {
+          "adminRequired": "Seul un administrateur de l’équipe peut ajouter un modèle personnalisé à l’équipe. Demandez à l’un d’eux de l’ajouter, puis importez à nouveau.",
+          "alreadyInTeam": "L’équipe a déjà ce modèle.",
+          "chatPersonalOnly": "Vos propres modèles personnalisés ne peuvent pas servir dans un chat d’équipe. Choisissez un modèle de l’équipe ou un modèle proposé par toute l’instance.",
+          "credentialsUnreadable": "La clé API de ce modèle est illisible. Remplacez la clé, puis copiez le modèle.",
+          "modelAdminRequired": "Seuls les administrateurs de l’équipe peuvent modifier les modèles de l’équipe.",
+          "notAvailableToTokens": "Les modèles personnalisés d’une équipe ne se modifient que dans l’application, pas avec un jeton d’accès.",
+          "notFound": "Ce modèle n’existe plus, ou vous ne pouvez pas le voir.",
+          "personalOnly": "Les agents et workflows d’une équipe ne peuvent utiliser que les modèles personnalisés de l’équipe. Choisissez un modèle de l’équipe ou un modèle proposé par toute l’instance.",
+          "roleRequired": "Seuls les administrateurs de l’équipe peuvent lui ajouter des modèles.",
+          "teamIdRequired": "Choisissez l’équipe dans laquelle copier le modèle.",
+          "teamNotFound": "Cette équipe n’existe plus, ou vous n’en faites pas partie.",
+          "teamOnly": "Le modèle personnalisé d’une équipe ne peut servir qu’aux agents et workflows de cette équipe. Choisissez l’un de vos propres modèles ou un modèle proposé par toute l’instance.",
+          "teamWorkspaceRequired": "Passez à l’équipe pour lui ajouter un modèle."
+        },
+        "notice": "Ces modèles appartiennent à l’équipe. Vos propres modèles sont dans Personnel.",
+        "pickerGroup": "Modèles de l’équipe",
+        "teamModel": "Modèle de l’équipe"
+      },
       "testConnection": "Tester la connexion",
       "testHintNew": "Renseignez l’URL de base, l’ID du modèle et la clé API pour tester la connexion.",
       "testSuccess": "Connexion réussie."
@@ -3212,6 +4368,7 @@
         "cancel": "Annuler",
         "descriptionLabel": "Description (facultatif)",
         "descriptionPlaceholder": "Visible par l’agent pour qu’il choisisse le bon appareil.",
+        "expired": "Ce code a expiré. Générez-en un nouveau pour associer l’appareil.",
         "formSubtitle": "Définissez un nom, une description et un mode d’approbation pour le nouvel appareil.",
         "fullAccessWarning": "Accès complet : les agents peuvent exécuter n’importe quelle commande sur cette machine sans demander. La liste de blocage de sécurité s’applique toujours.",
         "installLink": "Vous n’avez pas docsgpt-cli ? Installez-le",
@@ -3231,29 +4388,29 @@
       "subtitle": "Associez des machines distantes que les agents peuvent piloter via des commandes shell."
     },
     "general": {
-      "addNew": "Ajouter",
-      "chunks": "Fragments traités par requête",
-      "convHistory": "Historique des conversations",
       "dark": "Sombre",
-      "default": "Par défaut",
-      "deleteAllDescription": "Supprime définitivement toutes les conversations de votre compte. Cette action est irréversible.",
+      "deleteAllInWorkspace": "Supprime définitivement tous les chats que vous avez commencés dans {{name}}. Cette action est irréversible.",
       "deleteAllLabel": "Supprimer toutes les conversations",
-      "high": "Élevé",
       "label": "Général",
       "language": "Langue",
       "languageDescription": "Langue des menus et des libellés.",
       "light": "Clair",
-      "low": "Faible",
-      "medium": "Moyen",
-      "none": "Aucun",
       "sections": {
         "appearance": "Apparence",
-        "dangerZone": "Zone de danger"
+        "dangerZone": "Zone de danger",
+        "models": "Modèles"
       },
-      "subtitle": "Choisissez l’apparence de DocsGPT et sa langue.",
+      "subtitle": "Choisissez l’apparence de DocsGPT, sa langue et le modèle qui exécute ses propres tâches.",
+      "taskModel": "Modèle de tâches",
+      "taskModelDescription": "Rédige des formulaires, construit des graphes de connaissances et vérifie les moniteurs. Les conversations utilisent le modèle de l’agent.",
+      "taskModelFailed": "{{model}} n’a pas pu exécuter votre dernière tâche : son fournisseur a refusé la clé d’API. Choisissez un autre modèle, ou demandez à un administrateur de vérifier la clé.",
+      "taskModelFailedItem": "· clé refusée",
+      "taskModelLoadError": "Impossible de charger le modèle de tâches.",
+      "taskModelSaveFailed": "Impossible d’enregistrer le modèle de tâches. Réessayez.",
+      "taskModelUnavailable": "Votre modèle de tâches ne peut plus s’exécuter (il a été désactivé ou supprimé) ; la valeur par défaut de l’instance est donc utilisée. Si le modèle revient, il sera de nouveau utilisé ; choisissez une option ici pour le remplacer.",
+      "taskModelUnavailableValue": "Modèle indisponible",
       "theme": "Thème",
-      "themeDescription": "Interface claire ou sombre.",
-      "unlimited": "Illimité"
+      "themeDescription": "Interface claire ou sombre."
     },
     "insights": {
       "label": "Analyses"
@@ -3290,7 +4447,6 @@
         "dislike": "Pas aimé",
         "like": "Aimé"
       },
-      "filterByChatbot": "Filtrer par chatbot",
       "label": "Journaux",
       "labels": {
         "asksHuman": "Demande d’un humain",
@@ -3328,7 +4484,6 @@
       "retriedStep_other": "{{node}} : {{count}} tentatives",
       "running": "en cours",
       "searchPlaceholder": "Rechercher dans les journaux…",
-      "selectChatbot": "Sélectionner un chatbot",
       "subtitle": "Consultez et surveillez les appels API, les exécutions planifiées et les erreurs de votre compte",
       "trace": {
         "chips": {
@@ -3453,7 +4608,8 @@
         "system": "Système",
         "webhook": "Webhook",
         "workflow": "Workflow"
-      }
+      },
+      "waiting": "en attente d’une réponse"
     },
     "prompts": {
       "actions": "Actions pour {{name}}",
@@ -3462,6 +4618,10 @@
       "chatPromptLabel": "Prompt des conversations sans agent",
       "chatPromptOff": "Utiliser dans les conversations sans agent",
       "chatPromptOn": "Utilisé dans les conversations sans agent",
+      "conflict": {
+        "description": "Vos modifications ne peuvent pas remplacer la version enregistrée. Gardez-les dans un nouveau prompt, ou quittez et rouvrez celui-ci pour voir l’autre version.",
+        "title": "Quelqu’un d’autre a modifié ce prompt"
+      },
       "delete": "Supprimer",
       "deleteFailed": "Impossible de supprimer ce prompt.",
       "deleteInChats": "Vos conversations l’utilisent et reviennent au prompt par défaut. Cette action est irréversible.",
@@ -3474,15 +4634,22 @@
       "duplicate": "Dupliquer",
       "edit": "Modifier",
       "editConflict": "Quelqu’un d’autre a modifié ce prompt. Rouvrez-le pour voir sa version.",
+      "editConflictLeave": "Quelqu’un d’autre a modifié ce prompt. Enregistrez plutôt vos modifications dans une copie.",
+      "editNamed": "Modifier {{name}}",
       "filters": {
         "all": "Tous"
+      },
+      "folders": {
+        "emptyHint": "Ajoutez un prompt ici ou déplacez-en un depuis son menu ⋯."
       },
       "kindFilterLabel": "Filtrer par type",
       "kinds": {
         "shared": "Partagés"
       },
       "label": "Prompts",
+      "leaveWithoutSaving": "Quitter sans enregistrer",
       "loadError": "Impossible de charger vos prompts.",
+      "loadPromptError": "Impossible de charger ce prompt.",
       "manage": "Aller aux prompts",
       "noPromptsFound": "Aucun prompt trouvé",
       "presets": {
@@ -3490,18 +4657,30 @@
         "default": "Répond à partir de vos documents et les cite. S’ils ne couvrent pas la question, il le dit, puis répond avec des connaissances générales.",
         "strict": "Répond uniquement à partir de vos documents, de vos outils et de la conversation. Signale ce qui manque au lieu de deviner."
       },
+      "saveAndLeave": "Enregistrer et quitter",
+      "saveAsCopy": "Enregistrer une copie",
+      "saveBlocked": {
+        "content": "Écrivez le texte du prompt pour l’enregistrer.",
+        "name": "Donnez un nom au prompt pour l’enregistrer.",
+        "review": "Terminez d’abord la revue : « Tout accepter » ou « Abandonner » dans le panneau."
+      },
+      "saveCopyAndLeave": "Enregistrer une copie et quitter",
       "saveFailed": "Impossible d’enregistrer ce prompt.",
       "searchPlaceholder": "Rechercher des prompts…",
       "sections": {
+        "folders": "Dossiers",
         "included": "Inclus",
-        "shared": "Partagés avec l’équipe",
+        "shared": "Partagé avec vous",
+        "team": "Prompts",
         "yours": "Les vôtres"
       },
       "select": "Sélectionner un prompt",
-      "shareWithTeam": "Partager avec l’équipe",
+      "shareWithTeam": "Partager",
       "subtitle": "Les prompts système indiquent au modèle comment répondre. Celui que vous choisissez sert aux conversations sans agent ; les agents choisissent le leur.",
+      "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
       "useInChats": "Utiliser {{name}} dans les conversations",
-      "view": "Afficher"
+      "view": "Afficher",
+      "viewNamed": "Afficher {{name}}"
     },
     "sources": {
       "actions": "Actions",
@@ -3537,6 +4716,7 @@
           "saveFailed": "Échec de l’enregistrement de la configuration. Veuillez réessayer."
         },
         "prescreenInvalidHint": "Vérifiez les valeurs de la présélection par LLM : le nombre de candidats à récupérer doit être au moins égal au nombre de fragments, et le nombre de fragments à conserver ne doit pas dépasser celui des candidats.",
+        "reingestForOcr": "Vos modifications ont été enregistrées. Les pages numérisées et les images ignorées ne sont lues qu’après une réindexation. Réindexer maintenant ?",
         "reingestLater": "Plus tard",
         "reingestRequired": "Vos modifications ont été enregistrées. Les paramètres de découpage modifiés ne prennent effet qu’après une réindexation. Réindexer maintenant ?",
         "save": "Enregistrer",
@@ -3559,7 +4739,10 @@
       "deleteWarning": "Supprimer « {{name}} » ?",
       "deleting": "Suppression…",
       "deletingTitle": "Suppression…",
-      "editAlt": "Modifier",
+      "duplicate": {
+        "message": "C’est déjà une source : « {{name}} ». Ouvrez-la ou synchronisez-la au lieu de l’ajouter à nouveau.",
+        "open": "Ouvrir l’existante"
+      },
       "editChunk": "Modifier le fragment",
       "editChunkDescription": "{{file}} · fragment {{n}} · {{tokens}} jetons",
       "editChunkDescriptionUnplaced": "{{file}} · fragment modifié · {{tokens}} jetons",
@@ -3580,15 +4763,21 @@
         "sync": "Impossible de synchroniser la source.",
         "syncFrequency": "Impossible de modifier la fréquence de synchronisation."
       },
-      "fileAlt": "Fichier",
       "fileName": "Nom",
       "files": "Fichiers",
       "filesByline_many": "{{files}} fichiers · {{tokens}} jetons",
       "filesByline_one": "{{files}} fichier · {{tokens}} jetons",
       "filesByline_other": "{{files}} fichiers · {{tokens}} jetons",
+      "filesFailed_many": "La dernière version de {{count}} fichiers n’a pas pu être indexée lors de la dernière synchronisation. Ceux déjà indexés peuvent encore apparaître avec leur contenu précédent.",
+      "filesFailed_one": "La dernière version de {{count}} fichier n’a pas pu être indexée lors de la dernière synchronisation. S’il était déjà indexé, la recherche peut encore renvoyer son contenu précédent.",
+      "filesFailed_other": "La dernière version de {{count}} fichiers n’a pas pu être indexée lors de la dernière synchronisation. Ceux déjà indexés peuvent encore apparaître avec leur contenu précédent.",
       "filesLoadError": "Impossible de charger les fichiers",
       "filterFiles": "Filtrer les fichiers",
-      "folderAlt": "Dossier",
+      "folders": {
+        "emptyHint": "Ajoutez des connaissances ici ou déplacez des sources depuis leur menu ⋯.",
+        "noMatchIn": "Rien dans {{name}} ne correspond à « {{query}} ».",
+        "searchAll": "Rechercher dans toutes les connaissances"
+      },
       "goToSources": "Aller aux connaissances",
       "graphrag": {
         "badge": "GraphRAG",
@@ -3702,7 +4891,6 @@
       "kinds": {
         "all": "Toutes",
         "files": "Fichiers",
-        "shared": "Partagées",
         "synced": "Synchronisées",
         "websites": "Sites web",
         "wikis": "Wikis"
@@ -3714,18 +4902,17 @@
       "needsAttention": "À traiter",
       "nextChunk": "Fragment suivant",
       "noChunks": "Aucun fragment trouvé",
-      "noChunksAlt": "Aucun fragment trouvé",
       "noData": "Aucune connaissance pour l’instant",
       "noKnowledgeFound": "Aucune connaissance trouvée",
       "noResults": "Aucun résultat trouvé",
+      "ocrUsage_many": "OCR depuis le {{date}} : {{pages}} pages · {{cost}}",
+      "ocrUsage_one": "OCR depuis le {{date}} : {{pages}} page · {{cost}}",
+      "ocrUsage_other": "OCR depuis le {{date}} : {{pages}} pages · {{cost}}",
       "pageRange_many": "{{from}}–{{to}} sur {{formatted}} sources",
       "pageRange_one": "{{from}}–{{to}} sur {{formatted}} source",
       "pageRange_other": "{{from}}–{{to}} sur {{formatted}} sources",
-      "parentFolderAlt": "Dossier parent",
       "paused": "Synchronisation en pause. Reconnectez {{name}} pour reprendre.",
-      "preLoaded": "Préchargé",
       "previousChunk": "Fragment précédent",
-      "private": "Privé",
       "queued": "En file d’attente : {{count}}",
       "reingest": "Réindexer",
       "retrievalOptions": {
@@ -3773,6 +4960,14 @@
           "seedStrategyHint": "Les entités conviennent à la plupart des documents. Les relations peuvent atteindre une entité que la question ne nomme jamais, et conviennent aux contenus qui décrivent comment les éléments sont liés.",
           "tag": "sans réindexation",
           "title": "Récupération par graphe"
+        },
+        "parsing": {
+          "ocrFree": "Lire les pages numérisées et les images",
+          "ocrFreeHint": "Les pages numérisées et les images sont lues par OCR, ce qui prend plus de temps. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
+          "ocrPaid": "Lire les pages numérisées et les images (utilise votre solde)",
+          "ocrPaidHint": "Les pages numérisées et les images sont lues par OCR, facturé sur votre utilisation. Désactivé : seul le texte déjà présent dans vos fichiers est lu, et les numérisations et images sont ignorées.",
+          "tag": "s’applique à la prochaine synchronisation ou réindexation",
+          "title": "Numérisations et images"
         },
         "prescreen": {
           "batchSize": "Taille de lot",
@@ -3834,11 +5029,31 @@
         },
         "title": "Paramètres avancés"
       },
-      "searchAlt": "Rechercher",
+      "retryFailedFiles": "Réessayer maintenant",
       "searchChunks": "Rechercher dans les fragments",
       "searchPlaceholder": "Rechercher des connaissances…",
-      "shareWithTeam": "Partager avec l’équipe",
+      "sections": {
+        "folders": "Dossiers",
+        "sources": "Sources"
+      },
+      "shareWithTeam": "Partager",
       "size": "Taille",
+      "status": {
+        "ocrSkippedBudgetHint": "Le reste est indexé. Ces fichiers seront relus quand le quota sera réinitialisé ou augmenté.",
+        "ocrSkippedBudget_many": "OCR ignoré sur {{files}} fichiers : votre quota d’utilisation est épuisé.",
+        "ocrSkippedBudget_one": "OCR ignoré sur {{files}} fichier : votre quota d’utilisation est épuisé.",
+        "ocrSkippedBudget_other": "OCR ignoré sur {{files}} fichiers : votre quota d’utilisation est épuisé.",
+        "ocrSkippedNoPayerHint": "Le reste est indexé. Ces fichiers seront lus dès que quelqu’un pourra être facturé pour l’OCR.",
+        "ocrSkippedNoPayer_many": "OCR ignoré sur {{files}} fichiers : personne ne peut être facturé.",
+        "ocrSkippedNoPayer_one": "OCR ignoré sur {{files}} fichier : personne ne peut être facturé.",
+        "ocrSkippedNoPayer_other": "OCR ignoré sur {{files}} fichiers : personne ne peut être facturé.",
+        "ocrSkippedOffHint": "Activez « Lire les pages numérisées et les images » dans les paramètres de la source pour les lire.",
+        "ocrSkippedOff_many": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
+        "ocrSkippedOff_one": "OCR désactivé : {{files}} fichier contenant des pages numérisées n’a pas été lu en entier.",
+        "ocrSkippedOff_other": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
+        "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
+        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste."
+      },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",
       "syncConsequence": "Son contenu est mis à jour depuis votre stockage cloud, ce qui peut écraser les modifications apportées à certains fragments.",
@@ -3850,6 +5065,25 @@
         "weekly": "Hebdomadaire"
       },
       "syncNow": "Synchroniser maintenant",
+      "syncPaused": {
+        "account": "Synchronisation en pause : {{reason}}",
+        "noPayer": "Synchronisation planifiée en pause : personne dans l’équipe ne peut la payer.",
+        "noPayerSince": "Synchronisation planifiée en pause depuis le {{date}} : personne dans l’équipe ne peut la payer.",
+        "nothingFits": "Synchronisation en pause : chaque fichier contient à lui seul plus de {{limit}} jetons de texte, le maximum pour une source. Divisez les fichiers ou choisissez-en d’autres.",
+        "nothingFitsFile": "Synchronisation en pause : chaque fichier contient à lui seul plus de {{limit}} jetons de texte, le maximum pour une source. Le premier est « {{file}} ». Divisez les fichiers ou choisissez-en d’autres.",
+        "nothingFitsOcr": "Synchronisation en pause : certains fichiers ont besoin de l'OCR, qui ne peut pas s'exécuter pour cette source pour l'instant, et chacun des autres contient à lui seul plus de {{limit}} tokens de texte, le maximum qu'une source peut contenir. Divisez ces fichiers ou choisissez-en d'autres.",
+        "ocrBudget": "Synchronisation en pause : ces fichiers nécessitent l’OCR et votre quota d’utilisation est épuisé. Elle reprendra quand le quota sera réinitialisé ou augmenté.",
+        "ocrNoPayer": "Synchronisation en pause : ces fichiers nécessitent l’OCR et personne ne peut être facturé.",
+        "ocrOff": "Synchronisation en pause : ces fichiers nécessitent l’OCR, désactivé pour cette source. Activez « Lire les pages numérisées et les images » dans ses paramètres, ou choisissez des fichiers contenant du texte.",
+        "other": "Synchronisation planifiée en pause.",
+        "otherSince": "Synchronisation planifiée en pause depuis le {{date}}.",
+        "repeatedFailures": "Synchronisation en pause : elle a échoué {{count}} fois de suite. Corrigez la cause, puis cliquez sur Synchroniser maintenant.",
+        "repeatedFailuresUntil": "Synchronisation en pause : elle a échoué {{count}} fois de suite. Elle est retentée lors de sa prochaine synchronisation planifiée, le {{date}} ; cliquez sur Synchroniser maintenant pour réessayer plus tôt.",
+        "scheduled": "Synchronisation planifiée en pause : {{reason}}",
+        "tooBigEstimated": "Synchronisation en pause : cette sélection est trop volumineuse (environ {{tokens}} jetons, limite {{limit}}). Choisissez un sous-dossier ou divisez-la, puis cliquez sur Synchroniser maintenant.",
+        "tooManyFiles": "Synchronisation en pause : cette sélection contient plus de {{limit}} fichiers, le maximum pour une source. Choisissez un dossier plus petit ou divisez-le, puis cliquez sur Synchroniser maintenant.",
+        "tooManyTokens": "Synchronisation en pause : cette source contient plus de {{limit}} jetons de texte, le maximum pour une source. Divisez-la en sources plus petites."
+      },
       "syncStarted": "Synchronisation de {{name}}…",
       "syncing": "Synchronisation…",
       "testRetrieval": {
@@ -4204,6 +5438,11 @@
       "deleteTeamError": "Impossible de supprimer l’équipe.",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "À quoi sert cette équipe ? (facultatif)",
+      "detail": {
+        "backToTeams": "Retour aux équipes",
+        "meta": "{{role}} · {{members}}",
+        "notFound": "Cette équipe n’existe pas, ou vous n’en faites pas partie."
+      },
       "drawer": {
         "accessIn": "Accès dans {{team}}",
         "capabilitiesHint": "Défini par les paramètres d’accès du propriétaire. Lecture seule ici.",
@@ -4213,6 +5452,7 @@
         "open": "Ouvrir {{type}}",
         "otherTeamsHint": "Partagé aussi avec d’autres équipes ? Ces accès se gèrent dans « Gérer le partage ».",
         "owner": "Propriétaire",
+        "paused": "Le partage est en pause tant que {{name}} n’est plus dans l’équipe. Il reprend si cette personne est ajoutée de nouveau.",
         "removeGrant": "Retirer l’accès",
         "shared": "Partagé",
         "sharedOnBy": "Le {{date}} par {{name}}",
@@ -4227,7 +5467,6 @@
           "viewer": "Lecteur"
         }
       },
-      "editTeam": "Modifier",
       "editorHint": {
         "agent": "Les éditeurs peuvent le modifier, y compris les journaux, les planifications et les détails d’accès.",
         "agentNoAccessDetails": "Les éditeurs peuvent le modifier, y compris les journaux et les planifications, mais pas les détails d’accès.",
@@ -4242,7 +5481,31 @@
         "tool": "Les éditeurs peuvent modifier les actions et remplacer les identifiants, mais pas lire les secrets.",
         "toolNoCredentials": "Les éditeurs peuvent modifier les actions, mais pas les identifiants."
       },
+      "errors": {
+        "borrowedResource": "Cet agent utilise des sources, des outils ou des prompts qui ne lui appartiennent pas, il ne peut donc être ni partagé avec une autre équipe ni accessible de l’extérieur. Retirez-les d’abord de l’agent.",
+        "invalidPolicy": "Choisissez qui peut sortir les éléments de cette équipe.",
+        "lastAdmin": "Une équipe a besoin d’au moins un administrateur. Nommez d’abord quelqu’un d’autre administrateur.",
+        "ownerMustTransfer": "Vous êtes propriétaire de cette équipe. Transférez-la d’abord à un autre membre.",
+        "ownerProtected": "Le propriétaire de l’équipe ne peut être ni rétrogradé ni retiré.",
+        "policyOwnerOnly": "Seul le propriétaire de l’équipe peut la déverrouiller.",
+        "roleRequired": "Votre rôle dans cette équipe ne le permet pas.",
+        "shareNotMember": "Vous ne pouvez partager qu’avec une équipe dont vous faites partie.",
+        "shareSameTeam": "Cet élément appartient déjà à cette équipe.",
+        "shareViewerOnly": "Une autre équipe peut utiliser un élément de l’équipe, mais pas le modifier.",
+        "shareWholeTeamOnly": "Un élément de l’équipe se partage avec toute une équipe, pas avec une seule personne.",
+        "teamItemSharedOutside": "Cet agent est partagé avec des personnes qui ne peuvent pas utiliser cet élément de l’équipe. Utilisez-le dans un agent qui n’est pas partagé hors de l’équipe, ou arrêtez d’abord ce partage.",
+        "teamLocked": "Cette équipe est verrouillée, rien ne peut donc en sortir. Seul son propriétaire peut la déverrouiller.",
+        "teamNotEmpty": "L’équipe possède encore des éléments. Déplacez-les ou supprimez-les d’abord.",
+        "usesTeamItems": "Cet agent utilise des éléments d’une équipe, il ne peut donc être partagé qu’avec des personnes qui peuvent les utiliser."
+      },
       "label": "Équipes",
+      "leave": {
+        "action": "Quitter l’équipe",
+        "description": "Vous perdez l’accès aux agents, aux connaissances, aux outils, aux prompts et aux chats de {{team}}. Les planifications que vous avez définies sur ses agents et l’accès extérieur que vous payez sont mis en pause jusqu’à ce que quelqu’un les reprenne, et les éléments personnels que vous partagiez avec l’équipe ne sont plus partagés. Un administrateur peut vous ajouter de nouveau.",
+        "done": "Vous avez quitté {{team}}.",
+        "error": "Impossible de quitter l’équipe.",
+        "title": "Quitter {{team}} ?"
+      },
       "loadError": "Échec du chargement des équipes.",
       "memberCount_many": "{{formatted}} membres",
       "memberCount_one": "{{formatted}} membre",
@@ -4259,14 +5522,152 @@
       "newTeam": "Nouvelle équipe",
       "noMembers": "Aucun membre pour l’instant. Utilisez « Ajouter un membre » pour inviter une personne par e-mail.",
       "noTeams": "Aucune équipe pour l’instant.",
-      "nothingShared": "Rien n’est encore partagé. Partagez un agent, une source, un prompt ou un outil depuis son menu.",
+      "notEmpty": {
+        "connectionsHint": "Les connexions ne peuvent pas être déplacées. Un administrateur de l’équipe les supprime sur la page Connecteurs de l’équipe.",
+        "counts": {
+          "agent_many": "{{count}} agents",
+          "agent_one": "{{count}} agent",
+          "agent_other": "{{count}} agents",
+          "connection_many": "{{count}} connexions",
+          "connection_one": "{{count}} connexion",
+          "connection_other": "{{count}} connexions",
+          "custom_model_many": "{{count}} modèles personnalisés",
+          "custom_model_one": "{{count}} modèle personnalisé",
+          "custom_model_other": "{{count}} modèles personnalisés",
+          "folder_many": "{{count}} dossiers",
+          "folder_one": "{{count}} dossier",
+          "folder_other": "{{count}} dossiers",
+          "other_many": "{{count}} autres enregistrements",
+          "other_one": "{{count}} autre enregistrement",
+          "other_other": "{{count}} autres enregistrements",
+          "prompt_many": "{{count}} prompts",
+          "prompt_one": "{{count}} prompt",
+          "prompt_other": "{{count}} prompts",
+          "source_many": "{{count}} sources",
+          "source_one": "{{count}} source",
+          "source_other": "{{count}} sources",
+          "tool_many": "{{count}} outils",
+          "tool_one": "{{count}} outil",
+          "tool_other": "{{count}} outils",
+          "workflow_many": "{{count}} workflows",
+          "workflow_one": "{{count}} workflow",
+          "workflow_other": "{{count}} workflows"
+        },
+        "customModelsHint": "Les modèles personnalisés ne peuvent pas être déplacés. Un administrateur de l’équipe les supprime sur la page Modèles personnalisés de l’équipe.",
+        "hint": "Déplacez-les vers Personnel ou supprimez-les, puis supprimez l’équipe.",
+        "open": "Ouvrir {{name}}",
+        "openConnectors": "Ouvrir Connecteurs",
+        "openCustomModels": "Ouvrir Modèles personnalisés",
+        "title": "{{name}} possède encore des éléments"
+      },
       "openTeamError": "Impossible de charger les détails de l’équipe.",
+      "outside": {
+        "confirm": {
+          "changeTitle": "Changer qui peut sortir des éléments ?",
+          "kept": "Rien n’est supprimé : le déverrouillage rétablit tout.",
+          "lockIntro": "Tant qu’elle est verrouillée :",
+          "lockStops": "Personne ne peut partager ses éléments avec d’autres équipes, publier ses agents à l’extérieur, sortir des éléments de l’équipe ni exporter ses agents.",
+          "lockTitle": "Verrouiller {{team}} ?",
+          "ownerUnlocks": "Seul le propriétaire pourra la déverrouiller.",
+          "pauses": {
+            "chatLinks": "Les liens de chat partagés de l’équipe ne s’ouvrent plus",
+            "publishedAny": "Les agents ne répondent plus par leur clé d’API, leur widget, leur lien public ou leur webhook",
+            "published_many": "{{formatted}} agents ne répondent plus par leur clé d’API, leur widget, leur lien public ou leur webhook",
+            "published_one": "{{formatted}} agent ne répond plus par sa clé d’API, son widget, son lien public ou son webhook",
+            "published_other": "{{formatted}} agents ne répondent plus par leur clé d’API, leur widget, leur lien public ou leur webhook",
+            "sharesAny": "Les partages avec d’autres équipes sont mis en pause",
+            "shares_many": "{{formatted}} partages avec d’autres équipes sont mis en pause",
+            "shares_one": "{{formatted}} partage avec une autre équipe est mis en pause",
+            "shares_other": "{{formatted}} partages avec d’autres équipes sont mis en pause"
+          },
+          "returns": {
+            "chatLinks": "Les liens de chat partagés de l’équipe s’ouvrent à nouveau",
+            "publishedAny": "Les agents répondent à nouveau par leur clé d’API, leur widget, leur lien public ou leur webhook",
+            "published_many": "{{formatted}} agents répondent à nouveau par leur clé d’API, leur widget, leur lien public ou leur webhook",
+            "published_one": "{{formatted}} agent répond à nouveau par sa clé d’API, son widget, son lien public ou son webhook",
+            "published_other": "{{formatted}} agents répondent à nouveau par leur clé d’API, leur widget, leur lien public ou leur webhook",
+            "sharesAny": "Les partages avec d’autres équipes fonctionnent à nouveau",
+            "shares_many": "{{formatted}} partages avec d’autres équipes fonctionnent à nouveau",
+            "shares_one": "{{formatted}} partage avec une autre équipe fonctionne à nouveau",
+            "shares_other": "{{formatted}} partages avec d’autres équipes fonctionnent à nouveau"
+          },
+          "submit": {
+            "change": "Changer",
+            "lock": "Verrouiller",
+            "unlock": "Déverrouiller"
+          },
+          "toAdmins": "Les éditeurs ne pourront plus sortir d’éléments. L’accès extérieur payé par un éditeur est mis en pause jusqu’à ce qu’un administrateur le reprenne. Les partages faits par les éditeurs restent.",
+          "toEditors": "Les éditeurs pourront partager les éléments de cette équipe avec d’autres équipes et activer la clé d’API, le widget, le lien public ou le webhook d’un agent.",
+          "unlockIntro": "Ceci revient tel quel :",
+          "unlockTitle": "Déverrouiller {{team}} ?"
+        },
+        "description": "Hors de l’équipe veut dire une autre équipe, ou la clé d’API, le widget, le lien public ou le webhook d’un agent.",
+        "fromAnotherTeam": "D’une autre équipe",
+        "fromTeams": {
+          "intro": "Les éléments d’autres équipes que cette équipe peut utiliser. Ils restent les leurs : personne ici ne peut les modifier ni les partager plus loin.",
+          "remove": "Retirer de cette équipe",
+          "removeAgain": "Seule l’équipe {{from}} peut le partager à nouveau.",
+          "removeError": "Impossible de le retirer de cette équipe.",
+          "removeLabel": "Retirer {{name}} de cette équipe",
+          "removeTitle": "Retirer {{name}} de {{team}} ?",
+          "title": "Partagé par d’autres équipes"
+        },
+        "hint": {
+          "admins": "Les administrateurs et le propriétaire peuvent partager les éléments de cette équipe avec d’autres équipes et activer la clé d’API, le widget, le lien public ou le webhook d’un agent.",
+          "editors": "Les éditeurs le peuvent aussi. Les lecteurs, jamais.",
+          "locked": "Personne. Ce qui est déjà à l’extérieur est mis en pause, et les éléments ne peuvent être ni sortis de l’équipe ni exportés, jusqu’à ce que le propriétaire déverrouille l’équipe."
+        },
+        "label": "Qui peut sortir les éléments de cette équipe",
+        "ownerOnly": "Seul le propriétaire de l’équipe peut la déverrouiller.",
+        "paused": "En pause tant que {{team}} est verrouillée",
+        "policy": {
+          "admins": "Administrateurs et propriétaire",
+          "editors": "Les éditeurs aussi",
+          "locked": "Personne (verrouillé)"
+        },
+        "policyError": "Impossible de changer qui peut sortir des éléments.",
+        "published": {
+          "open": "Ouvrir",
+          "openLabel": "Ouvrir {{name}}",
+          "title": "Accessible de l’extérieur"
+        },
+        "shares": {
+          "by": "Partagé par {{name}}",
+          "empty": "Rien de cette équipe n’est partagé à l’extérieur.",
+          "intro": "Les éléments de cette équipe que d’autres équipes peuvent utiliser, et ses agents accessibles de l’extérieur.",
+          "loadError": "Impossible de charger ce que cette équipe partage à l’extérieur.",
+          "locked": "{{team}} est verrouillée : tout ceci reste en pause jusqu’à ce que son propriétaire la déverrouille.",
+          "policy": "Qui peut sortir des éléments : {{policy}}",
+          "revoke": "Arrêter le partage",
+          "revokeError": "Impossible d’arrêter le partage.",
+          "revokeLabel": "Arrêter de partager {{name}} avec {{team}}",
+          "revokeTitle": "Arrêter de partager {{name}} avec {{team}} ?",
+          "title": "Partagé hors de l’équipe",
+          "with": "Partagé avec {{team}}"
+        },
+        "stops": {
+          "agent": "Les membres de {{team}} ne pourront plus discuter avec lui. Leurs chats restent lisibles.",
+          "agents": "Ces agents de {{team}} fonctionneront sans lui : {{names}}.",
+          "none": "Rien dans {{team}} ne l’utilise encore.",
+          "unknown": "Ce qui l’utilise dans {{team}} cessera de l’utiliser.",
+          "usedBy_many": "{{formatted}} agents de {{team}} l’utilisent et fonctionneront sans lui.",
+          "usedBy_one": "{{formatted}} agent de {{team}} l’utilise et fonctionnera sans lui.",
+          "usedBy_other": "{{formatted}} agents de {{team}} l’utilisent et fonctionneront sans lui."
+        },
+        "title": "Hors de l’équipe"
+      },
       "pageRange_many": "{{from}}–{{to}} sur {{formatted}} équipes",
       "pageRange_one": "{{from}}–{{to}} sur {{formatted}} équipe",
       "pageRange_other": "{{from}}–{{to}} sur {{formatted}} équipes",
       "remove": "Retirer",
+      "removeMember": {
+        "personalItemsPaused": "Ils ne sont plus partagés avec {{team}} tant que {{name}} n’est plus dans l’équipe, et reviennent si cette personne est ajoutée de nouveau. Pour garder ceux dont l’équipe dépend, demandez d’abord à {{name}} de les déplacer dans l’équipe.",
+        "personalItems_many": "{{count}} éléments personnels que {{name}} partage avec {{team}}",
+        "personalItems_one": "{{count}} élément personnel que {{name}} partage avec {{team}}",
+        "personalItems_other": "{{count}} éléments personnels que {{name}} partage avec {{team}}",
+        "teamItemsStay": "Les éléments d’équipe ajoutés par {{name}} restent dans {{team}}. {{name}} n’y a plus accès ; vous pouvez l’ajouter de nouveau à tout moment."
+      },
       "removeMemberConfirmation": "Retirer « {{name}} » de {{team}} ?",
-      "removeMemberConsequence": "Cette personne perd l’accès à tout ce qui est partagé avec {{team}}. Vous pouvez la rajouter à tout moment.",
       "removeMemberError": "Impossible de retirer le membre.",
       "resourceType": {
         "agent": "Agent",
@@ -4276,11 +5677,20 @@
       },
       "roleAdmin": "admin",
       "roleChangeError": "Impossible de changer le rôle (le dernier admin est protégé).",
+      "roleHints": {
+        "admin": "Supprime aussi des éléments, gère les membres et les rôles, et active l’accès depuis l’extérieur.",
+        "editor": "Ajoute, modifie, déplace et classe aussi des éléments, et voit les journaux.",
+        "viewer": "Utilise les agents, les connaissances, les outils et les prompts de l’équipe."
+      },
       "roleMember": "membre",
       "save": "Enregistrer",
       "searchMembers": "Rechercher des membres…",
       "selectTeamHint": "Sélectionnez une équipe pour gérer ses membres et ses ressources partagées.",
       "selectTeamTitle": "Aucune équipe sélectionnée",
+      "settingsTab": {
+        "deleteHint": "Seule une équipe vide peut être supprimée. Déplacez ou supprimez d’abord ses agents, connaissances, outils, prompts et dossiers.",
+        "details": "Détails"
+      },
       "share": {
         "access": "Accès",
         "accessLevel": {
@@ -4288,6 +5698,7 @@
           "viewer": "Lecteur"
         },
         "addPlaceholder": "Ajouter des personnes ou des équipes…",
+        "addedByYou": "Ajouté par vous",
         "allSummary": "{{name}} · Équipes : {{teams}} · Personnes : {{people}}",
         "andMore_many": "et {{formatted}} autres",
         "andMore_one": "et {{formatted}} autre",
@@ -4303,6 +5714,9 @@
         "loadError": "Impossible de charger les partages actuels.",
         "noMatches": "Aucune personne ni équipe trouvée.",
         "noTeams": "Vous n’êtes encore membre d’aucune équipe. Créez-en une dans Paramètres → Équipes.",
+        "notOwnedByTeam": "Partagé, n’appartient pas à l’équipe",
+        "ownOfferBody": "Il resterait à l’équipe si vous partiez.",
+        "ownOfferTitle": "{{team}} devrait-elle en être propriétaire ?",
         "owner": "Propriétaire",
         "peopleGroup": "Personnes",
         "peopleWithAccess": "Personnes ayant accès",
@@ -4315,7 +5729,6 @@
         "shareError": "Impossible de partager avec l’équipe.",
         "showAll": "Tout afficher ({{formatted}})",
         "subtitle": "Les membres de l’équipe peuvent l’utiliser ; les éditeurs peuvent aussi le modifier. Vous en restez propriétaire.",
-        "teamLabel": "Équipe",
         "teamsGroup": "Équipes",
         "titleGeneric": "Partager : {{type}}",
         "titleNamed": "Partager « {{name}} »",
@@ -4335,6 +5748,8 @@
           "reasonShort": {
             "connectionNeedsReconnect": "Déconnecté de {{service}}",
             "connectionNeedsReconnectNoService": "Déconnecté",
+            "connectionPaused": "Compte {{service}} de l’équipe en pause",
+            "connectionPausedNoService": "Compte de l’équipe en pause",
             "connectionRemoved": "Compte {{service}} supprimé",
             "connectionRemovedNoService": "Compte supprimé",
             "connectorDisabled": "{{service}} désactivé par un admin",
@@ -4347,6 +5762,8 @@
             "sponsorCannotEditItem": "{{person}} ne peut plus le modifier",
             "sponsorCannotEditItemOther": "La personne qui l’a ajouté ne peut plus le modifier",
             "sponsorCannotEditItemYou": "Vous ne pouvez plus le modifier",
+            "teamLocked": "Son équipe est verrouillée",
+            "teamShareEnded": "Son équipe ne le partage plus",
             "unknown": "Inactif"
           },
           "stopped": "Arrêté",
@@ -4362,6 +5779,11 @@
       "sharedCount_many": "{{formatted}} partagés",
       "sharedCount_one": "{{formatted}} partagé",
       "sharedCount_other": "{{formatted}} partagés",
+      "sharedItems": {
+        "empty": "Personne n’a partagé d’élément personnel avec cette équipe.",
+        "intro": "Ils appartiennent aux personnes qui les ont partagés, pas à l’équipe. Demandez au propriétaire de déplacer ceux dont l’équipe dépend.",
+        "title": "Éléments personnels partagés avec l’équipe"
+      },
       "sharedList": {
         "badgeWithEditors_many": "{{level}} · +{{formatted}} éditeurs",
         "badgeWithEditors_one": "{{level}} · +{{formatted}} éditeur",
@@ -4379,18 +5801,36 @@
         "pageRange_many": "{{from}}–{{to}} sur {{formatted}} ressources",
         "pageRange_one": "{{from}}–{{to}} sur {{formatted}} ressource",
         "pageRange_other": "{{from}}–{{to}} sur {{formatted}} ressources",
+        "paused": "En pause : {{name}} a quitté l’équipe",
         "search": "Rechercher dans les partages…"
       },
-      "sharedResources": "Ressources partagées",
       "sharedWithTeam": "Partagé avec cette équipe ({{count}})",
       "sourceManual": "Ajouté manuellement",
       "sourceScim": "via SCIM",
       "sourceSso": "via SSO",
       "subtitle": "Gérez vos équipes, leurs membres et les ressources partagées.",
-      "teamActions": "Actions de l’équipe",
+      "tabs": {
+        "label": "Pages de l’équipe",
+        "members": "Membres",
+        "settings": "Paramètres",
+        "shared": "Éléments personnels partagés",
+        "usage": "Utilisation"
+      },
       "teamNamePlaceholder": "Nom de l’équipe",
       "teamSubtitle": "Gérez les membres et les ressources partagées avec cette équipe.",
       "teamsHeading": "Vos équipes",
+      "transfer": {
+        "action": "Transférer",
+        "confirm": "Transférer {{team}} à {{name}} ?",
+        "consequence": "Cette personne devient propriétaire et administrateur. Seul le nouveau propriétaire peut la transférer en retour.",
+        "description": "Seul le propriétaire peut supprimer l’équipe ou la transférer.",
+        "error": "Impossible de transférer l’équipe.",
+        "memberLabel": "Nouveau propriétaire",
+        "noMatches": "Aucun autre membre ne correspond.",
+        "placeholder": "Choisir un membre",
+        "submit": "Transférer",
+        "title": "Transférer la propriété"
+      },
       "unshare": "Ne plus partager",
       "unshareError": "Impossible d’annuler le partage de la ressource.",
       "updateFailed": "Échec de la mise à jour"
@@ -4439,9 +5879,13 @@
       "fieldDescription": "Description du champ",
       "fieldName": "Nom du champ",
       "fieldType": "Type du champ",
+      "fileFailed": "L’outil a été ajouté, mais il n’a pas pu être placé dans ce dossier.",
       "filledBy": "Renseigné par",
       "filters": {
         "all": "Tous"
+      },
+      "folders": {
+        "emptyHint": "Ajoutez un outil ici ou déplacez-en un depuis son menu ⋯."
       },
       "groupAdded": "Ajoutés",
       "groupBuiltIn": "Intégrés",
@@ -4515,6 +5959,15 @@
         "sharedByEditor": "Partagé par {{owner}} · vous êtes éditeur",
         "sharedCredentialsNotice": "Les identifiants enregistrés restent masqués. Toute saisie les remplace pour tous les utilisateurs de cet outil.",
         "sharedOAuthOwnerOnly": "Seul le propriétaire peut modifier la connexion de ce serveur ou renouveler sa connexion. Vous pouvez toujours le renommer et modifier ses actions.",
+        "team": {
+          "eachPerson": "Chacun se connecte avec son propre compte",
+          "eachPersonHint": "Toute personne qui utilise ce serveur s’y connecte avec son propre compte. Il vous faut d’abord votre propre connexion à ce serveur dans Personnel.",
+          "oauthNewServerOnly": "Pour utiliser dans une équipe un serveur avec connexion (OAuth), ajoutez-le comme nouveau serveur.",
+          "signInInPersonal": "S’y connecter dans Personnel",
+          "teamOnce": "L’équipe se connecte une fois, avec votre compte",
+          "teamOnceHint": "Toute l’équipe utilise le compte avec lequel vous vous connectez. Il devient la connexion de l’équipe, connectée par vous.",
+          "whoSignsIn": "Qui se connecte"
+        },
         "testBeforeSave": "Testez la connexion avant d’enregistrer.",
         "testConnection": "Tester la connexion",
         "timeout": "Délai d’expiration (secondes)",
@@ -4539,12 +5992,28 @@
       "savedSecretPlaceholder": "Enregistré · saisissez une nouvelle valeur pour le remplacer",
       "searchActions": "Rechercher des actions…",
       "searchPlaceholder": "Rechercher des outils…",
+      "sections": {
+        "folders": "Dossiers"
+      },
       "selectToolSetup": "Ajouter un outil",
       "settingsIconAlt": "Icône des paramètres",
-      "shareWithTeam": "Partager avec l’équipe",
+      "shareWithTeam": "Partager",
       "sharedBy": "Partagé par {{team}}",
       "statusUpdateFailed": "Impossible de modifier la présence de cet outil dans vos conversations.",
       "subtitle": "Les actions que vos agents peuvent effectuer. Les outils inclus sont fournis avec DocsGPT. Les outils d’un service connecté sont regroupés sous ce service.",
+      "team": {
+        "addFailed": "Impossible d’ajouter l’outil. Réessayez.",
+        "connectForTeam": "Connecter un compte pour l’équipe",
+        "connectForTeamHint": "Connectez un compte {{name}} pour toute l’équipe sur la page Connecteurs. Ses outils utilisent alors ce compte pour tous les membres de l’équipe.",
+        "connectInPersonal": "Connecter votre propre compte dans Personnel",
+        "eachPerson": "Chacun se connecte avec son propre compte",
+        "eachPersonHint": "Toute personne qui utilise cet outil se connecte à {{name}} avec son propre compte. Aucun compte n’est partagé.",
+        "eachPersonMeta": "Le compte de chacun",
+        "serviceDescription": "Choisissez le compte {{name}} qu’utilise l’outil de l’équipe.",
+        "serviceTitle": "Ajouter {{name}} à l’équipe",
+        "teamAccount": "Utiliser le compte de l’équipe",
+        "teamAccountHint": "Le compte {{name}} de l’équipe et ses outils se gèrent sur la page Connecteurs. Ils utilisent ce compte pour tous les membres de l’équipe."
+      },
       "toolActions": "Actions de l’outil",
       "toolIconTitle": "Icône de {{name}}",
       "triggerLabel_many": "Outils, {{formatted}} sélectionnés",
@@ -4598,14 +6067,304 @@
   },
   "teams": {
     "switcher": {
-      "ariaLabel": "Changer d’équipe",
+      "ariaLabel": "Changer d’espace de travail",
       "createTeam": "Créer une équipe",
       "logoAlt": "Logo DocsGPT",
-      "manageTeams": "Gérer les équipes",
-      "personal": "Compte personnel",
-      "personalSubtitle": "Espace de travail personnel",
-      "roleAdmin": "Administrateur",
-      "roleMember": "Membre"
+      "manageTeams": "Gérer les équipes"
+    }
+  },
+  "workspace": {
+    "chat": {
+      "deleteAll": {
+        "confirm": "Supprimer tous vos chats dans {{name}} ?",
+        "consequence": "Chaque chat que vous avez commencé dans {{name}} est supprimé, avec ses messages. Les chats de vos autres espaces de travail restent. Cette action est irréversible."
+      },
+      "mismatch": "Cet agent appartient à un autre espace de travail que ce chat.",
+      "notFound": "Vous ne faites plus partie de cette équipe ; le chat ne peut pas continuer ici.",
+      "switchTo": "Passer à {{name}}",
+      "thisTeam": "cette équipe"
+    },
+    "common": {
+      "personal": "Personnel",
+      "roles": {
+        "admin": "Administrateur",
+        "editor": "Éditeur",
+        "owner": "Propriétaire",
+        "viewer": "Lecteur"
+      },
+      "you": "Vous"
+    },
+    "folders": {
+      "alsoInFolder": "Aussi dans ce dossier"
+    },
+    "menu": {
+      "moveToPersonal": "Déplacer vers Personnel…",
+      "moveToTeam": "Déplacer vers une équipe…"
+    },
+    "move": {
+      "access": {
+        "gainsDetail": "Les éditeurs et administrateurs de {{team}} peuvent le modifier. Les lecteurs peuvent l’utiliser.",
+        "gainsNone": "Personne d’autre n’obtient l’accès",
+        "gains_many": "{{count}} personnes obtiennent l’accès",
+        "gains_one": "{{count}} personne obtient l’accès",
+        "gains_other": "{{count}} personnes obtiennent l’accès",
+        "loseTeamNone": "Personne d’autre ne perd l’accès",
+        "loseTeam_many": "{{count}} personnes de {{team}} perdent l’accès",
+        "loseTeam_one": "{{count}} personne de {{team}} perd l’accès",
+        "loseTeam_other": "{{count}} personnes de {{team}} perdent l’accès",
+        "losesShared_many": "{{count}} personnes avec qui vous l’avez partagé hors de {{team}} perdront l’accès : {{names}}.",
+        "losesShared_one": "{{count}} personne avec qui vous l’avez partagé hors de {{team}} perdra l’accès : {{names}}.",
+        "losesShared_other": "{{count}} personnes avec qui vous l’avez partagé hors de {{team}} perdront l’accès : {{names}}.",
+        "onlyYou": "Vous seul y aurez accès, jusqu’à ce que vous le partagiez."
+      },
+      "anotherTeam": "une autre équipe",
+      "borrow": {
+        "in_many": "{{names}} sont accessibles depuis l’extérieur de l’équipe et utilisent ce que ce déplacement apporte à l’équipe, qu’un accès externe ne doit pas servir. Déplacez-les aussi, désactivez leur accès externe ou retirez-leur d’abord ces éléments.",
+        "in_one": "{{names}} est accessible depuis l’extérieur de l’équipe et utilise ce que ce déplacement apporte à l’équipe, qu’un accès externe ne doit pas servir. Déplacez-le aussi, désactivez son accès externe ou retirez-lui d’abord ces éléments.",
+        "in_other": "{{names}} sont accessibles depuis l’extérieur de l’équipe et utilisent ce que ce déplacement apporte à l’équipe, qu’un accès externe ne doit pas servir. Déplacez-les aussi, désactivez leur accès externe ou retirez-leur d’abord ces éléments.",
+        "keeps_many": "Vos agents {{names}} utilisent ce qui est déplacé. Ils peuvent continuer à l’utiliser depuis l’équipe, mais ne peuvent pas être publiés tant qu’ils le font.",
+        "keeps_one": "Votre agent {{names}} utilise ce qui est déplacé. Il peut continuer à l’utiliser depuis l’équipe, mais ne peut pas être publié tant qu’il le fait.",
+        "keeps_other": "Vos agents {{names}} utilisent ce qui est déplacé. Ils peuvent continuer à l’utiliser depuis l’équipe, mais ne peuvent pas être publiés tant qu’ils le font.",
+        "out_many": "{{names}} restent dans {{team}} et utilisent ce que ce déplacement retire. Déplacez-les aussi, ou retirez-leur d’abord ces éléments.",
+        "out_one": "{{names}} reste dans {{team}} et utilise ce que ce déplacement retire. Déplacez-le aussi, ou retirez-lui d’abord ces éléments.",
+        "out_other": "{{names}} restent dans {{team}} et utilisent ce que ce déplacement retire. Déplacez-les aussi, ou retirez-leur d’abord ces éléments."
+      },
+      "cannotTitle": "Ne peut pas être déplacé",
+      "chats": {
+        "in_many": "{{count}} de vos chats avec lui passent dans {{team}}.",
+        "in_one": "{{count}} de vos chats avec lui passe dans {{team}}.",
+        "in_other": "{{count}} de vos chats avec lui passent dans {{team}}.",
+        "out_many": "{{count}} de vos chats avec lui passent dans Personnel.",
+        "out_one": "{{count}} de vos chats avec lui passe dans Personnel.",
+        "out_other": "{{count}} de vos chats avec lui passent dans Personnel."
+      },
+      "comesAlong": "Déplacé aussi",
+      "comesWith": "Déplacé avec « {{name}} »",
+      "customModelHint": "Pour le garder, ajoutez-le d’abord à l’équipe dans Modèles personnalisés.",
+      "done": {
+        "personal": "« {{name}} » est désormais dans votre espace Personnel.",
+        "team": "« {{name}} » appartient désormais à {{team}}."
+      },
+      "doneButton": "Terminé",
+      "droppedShares": {
+        "description": "Ce qui les utilise dans ces équipes s’arrête.",
+        "title": "Le partage avec d’autres équipes prend fin",
+        "with": "Partagé avec {{team}}"
+      },
+      "effects": {
+        "removed_from_holder": "Il sera retiré de ce qui l’utilise.",
+        "stays": "Il reste où il est."
+      },
+      "errors": {
+        "already_in_workspace": "Il s’y trouve déjà.",
+        "credentials_unavailable": "Une clé enregistrée ne peut pas être déplacée pour le moment. Réessayez plus tard.",
+        "credentials_unreadable_many": "Les secrets enregistrés de {{names}} sont illisibles, ils ne peuvent donc pas être déplacés. Saisissez-les à nouveau d’abord.",
+        "credentials_unreadable_one": "Le secret enregistré de {{names}} est illisible, il ne peut donc pas être déplacé. Saisissez-le à nouveau d’abord.",
+        "credentials_unreadable_other": "Les secrets enregistrés de {{names}} sont illisibles, ils ne peuvent donc pas être déplacés. Saisissez-les à nouveau d’abord.",
+        "fingerprint_required": "Vérifiez à nouveau le plan, puis déplacez.",
+        "folder_not_found": "Ce dossier n’existe plus.",
+        "folder_too_deep": "Ce dossier est trop profond pour celui-ci : les dossiers s’imbriquent sur 3 niveaux au plus.",
+        "invalid_request": "Ce déplacement est impossible.",
+        "move_failed": "Le déplacement a échoué ; rien n’a changé.",
+        "move_needs_admin": "Seul un administrateur de l’équipe peut y faire entrer un agent accessible depuis l’extérieur.",
+        "move_plan_changed": "Quelque chose a changé ; vérifiez à nouveau",
+        "move_would_borrow": "Un agent accessible depuis l’extérieur de l’équipe utilise ce que ce déplacement emporte.",
+        "not_a_person": "Seule une personne peut déplacer des éléments.",
+        "not_found": "Il n’existe plus.",
+        "nothing_to_move": "Aucun de ces éléments ne peut être déplacé.",
+        "team_locked": "{{team}} est verrouillée, rien n’en sort donc. Seul son propriétaire peut la déverrouiller.",
+        "workspace_not_found": "Cette équipe n’est plus disponible.",
+        "workspace_role_required": "Votre rôle dans cet espace ne permet pas ce déplacement."
+      },
+      "folderLabel": "Dossier",
+      "foldersFailed": "Impossible de charger les dossiers de cet espace, l’élément ira donc au premier niveau.",
+      "kinds": {
+        "agent": "Agent",
+        "folder": "Dossier",
+        "model": "Modèle",
+        "prompt": "Prompt",
+        "source": "Source",
+        "tool": "Outil"
+      },
+      "listSeparator": ", ",
+      "modelRemaps": {
+        "in": "« {{from}} » → « {{to}} » de l’équipe",
+        "out": "« {{from}} » → votre « {{to}} »",
+        "title": "Passe à un modèle personnalisé équivalent"
+      },
+      "needsAdmin_many": "{{names}} sont accessibles depuis l’extérieur de l’équipe (clé, lien public ou webhook), et seul un administrateur de {{team}} peut les y faire entrer. Désactivez d’abord leur accès externe, ou demandez à un administrateur.",
+      "needsAdmin_one": "{{names}} est accessible depuis l’extérieur de l’équipe (clé, lien public ou webhook), et seul un administrateur de {{team}} peut l’y faire entrer. Désactivez d’abord son accès externe, ou demandez à un administrateur.",
+      "needsAdmin_other": "{{names}} sont accessibles depuis l’extérieur de l’équipe (clé, lien public ou webhook), et seul un administrateur de {{team}} peut les y faire entrer. Désactivez d’abord leur accès externe, ou demandez à un administrateur.",
+      "noFolder": "Aucun dossier",
+      "openIn": "Ouvrir {{name}}",
+      "othersYouCantOpen_many": "{{count}} agents que vous ne pouvez pas ouvrir",
+      "othersYouCantOpen_one": "{{count}} agent que vous ne pouvez pas ouvrir",
+      "othersYouCantOpen_other": "{{count}} agents que vous ne pouvez pas ouvrir",
+      "outside": {
+        "apiKey": "clé d’API et widget",
+        "publicLink": "lien public",
+        "webhook": "webhook"
+      },
+      "owner": {
+        "team": "{{team}} en sera propriétaire",
+        "teamDetail": "Il reste à l’équipe si vous partez. Vous restez indiqué comme la personne qui l’a ajouté.",
+        "you": "Vous en serez propriétaire",
+        "youDetail": "Il quitte {{team}} pour votre espace Personnel."
+      },
+      "payerYou": "vous",
+      "pays": {
+        "chats": "Chaque personne paie ses propres chats.",
+        "outside": "L’accès externe ({{list}}) continue, payé par {{name}}.",
+        "schedules_many": "{{count}} planifications continuent, payées par {{names}}.",
+        "schedules_one": "{{count}} planification continue, payée par {{names}}.",
+        "schedules_other": "{{count}} planifications continuent, payées par {{names}}.",
+        "title": "Rien ne change pour qui paie"
+      },
+      "planChanged": "Quelque chose a changé ; vérifiez à nouveau",
+      "quoted": "« {{name}} »",
+      "reasons": {
+        "connection_account": "Connecté avec un compte qui reste dans cet espace de travail.",
+        "connector_synced": "Synchronisé depuis un compte qui reste dans cet espace de travail.",
+        "credentials_unreadable": "Son secret enregistré n’est plus lisible.",
+        "custom_model": "Un modèle personnalisé personnel que l’équipe n’a pas.",
+        "custom_model_out": "Un modèle personnalisé de l’équipe que vous n’avez pas.",
+        "in_knowledge_folder": "Classé dans un dossier que l’agent lit ; seules ses sources suivent.",
+        "not_yours": "Appartient à quelqu’un d’autre, vous ne pouvez donc pas le déplacer.",
+        "remote_device": "S’exécute sur un appareil associé."
+      },
+      "renames": {
+        "folder": "Le dossier « {{from}} » devient « {{to}} »",
+        "other": "« {{from}} » devient « {{to}} »",
+        "slug": "L’adresse de l’agent « {{from}} » devient « {{to}} »",
+        "title": "Renommé pour éviter un doublon"
+      },
+      "sharedRefs": {
+        "from": "Utilisé grâce au partage de {{team}}",
+        "title": "Conservé grâce au partage d’une autre équipe"
+      },
+      "someone": "quelqu’un",
+      "submit": "Déplacer vers {{name}}",
+      "teamLabel": "Équipe",
+      "teamLocked_many": "{{names}} sont accessibles depuis l’extérieur de l’équipe (clé, lien public ou webhook) et {{team}} est verrouillée ; ils ne peuvent donc pas y entrer. Désactivez d’abord leur accès externe.",
+      "teamLocked_one": "{{names}} est accessible depuis l’extérieur de l’équipe (clé, lien public ou webhook) et {{team}} est verrouillée ; il ne peut donc pas y entrer. Désactivez d’abord son accès externe.",
+      "teamLocked_other": "{{names}} sont accessibles depuis l’extérieur de l’équipe (clé, lien public ou webhook) et {{team}} est verrouillée ; ils ne peuvent donc pas y entrer. Désactivez d’abord leur accès externe.",
+      "titleToPersonal": "Déplacer « {{name}} » vers Personnel",
+      "titleToTeam": "Déplacer « {{name}} » vers une équipe",
+      "unnamed": "Un élément que vous ne pouvez pas ouvrir",
+      "withReasons": {
+        "in_folder": "Dans le dossier",
+        "same_workflow": "Dans le même workflow",
+        "used_by_agent": "Utilisé par l’agent"
+      }
+    },
+    "notices": {
+      "lost": "Vous ne faites plus partie de {{name}} ; retour à Personnel",
+      "lostUnnamed": "Vous ne faites plus partie de cette équipe ; retour à Personnel",
+      "ownerInactive": "L’accès externe est en pause : le compte de son propriétaire est désactivé.",
+      "ownerInactiveShort": "Accès externe en pause",
+      "roleChanged": "Votre rôle dans {{name}} a changé. La page montre désormais ce que vous pouvez faire.",
+      "switched": "Vous êtes passé à {{name}}"
+    },
+    "page": {
+      "sharedFromTeams": {
+        "from": "De {{team}}",
+        "title": "Partagé avec cette équipe"
+      },
+      "sharedWithYou": "Partagé avec vous"
+    },
+    "pickers": {
+      "inAgentFolder": "Dans {{folder}}, le dossier de cet agent",
+      "inWorkflowFolder": "Dans {{folder}}, le dossier de ce workflow",
+      "otherFolders": "Dans d’autres dossiers",
+      "thisTeam": "Cette équipe"
+    },
+    "share": {
+      "access": "Accès",
+      "adminsOnly": "Seuls les administrateurs les modifient, sur la page de l’agent.",
+      "apiKey": "Clé d’API et widget",
+      "belongsTo": "Il appartient à {{team}}. L’accès suit l’appartenance à l’équipe.",
+      "everyoneInTeam": "Tout le monde dans {{team}}",
+      "fromTeam": "Par l’équipe",
+      "manageMembers": "Gérer les membres",
+      "members_many": "{{count}} personnes, selon leur rôle dans l’équipe",
+      "members_one": "{{count}} personne, selon son rôle dans l’équipe",
+      "members_other": "{{count}} personnes, selon leur rôle dans l’équipe",
+      "off": "Désactivé",
+      "on": "Activé",
+      "onPaidBy": "Activé · payé par {{name}}",
+      "outside": {
+        "again": "Vous pouvez le partager à nouveau à tout moment.",
+        "locked": "{{team}} est verrouillée, rien ne peut donc en être partagé avec une autre équipe. Seul son propriétaire peut la déverrouiller.",
+        "noMatches": "Aucune équipe trouvée.",
+        "noTargets": "Vous n’êtes dans aucune autre équipe avec qui le partager.",
+        "pausedLocked": "En pause tant que {{owner}} est verrouillée",
+        "picker": "Équipe avec qui partager",
+        "pickerPlaceholder": "Choisir une équipe…",
+        "pickerSearch": "Rechercher des équipes…",
+        "received": {
+          "body": "{{owner}} le partage avec tous les membres de {{team}}.",
+          "bodyNoOwner": "Une autre équipe le partage avec tous les membres de {{team}}.",
+          "note": "Vous pouvez l’utiliser, mais pas le modifier ni le partager avec qui que ce soit d’autre."
+        },
+        "revoke": "Arrêter le partage",
+        "revokeAgent": "Les membres de {{team}} ne pourront plus discuter avec lui. Leurs discussions passées restent lisibles.",
+        "revokeConfirm": "Arrêter le partage avec {{team}} ?",
+        "revokeUnused": "Les membres de {{team}} ne pourront plus l’utiliser.",
+        "revokeUsed_many": "{{formatted}} agents de {{team}} l’utilisent et fonctionneront sans.",
+        "revokeUsed_one": "{{formatted}} agent de {{team}} l’utilise et fonctionnera sans.",
+        "revokeUsed_other": "{{formatted}} agents de {{team}} l’utilisent et fonctionneront sans.",
+        "share": "Partager",
+        "shareError": "Impossible de partager avec cette équipe.",
+        "sharedBy": "Partagé par {{name}}",
+        "sharedByYou": "Partagé par vous",
+        "teamsTitle": "Partagé avec d’autres équipes",
+        "title": "Hors de l’équipe",
+        "unknownTeam": "Une équipe dont vous n’êtes pas membre",
+        "unshareError": "Impossible d’arrêter le partage.",
+        "usedBy_many": "Utilisé par {{formatted}} agents",
+        "usedBy_one": "Utilisé par {{formatted}} agent",
+        "usedBy_other": "Utilisé par {{formatted}} agents",
+        "uses": {
+          "fromTeam": "De {{team}} : {{items}}.",
+          "hidden_many": "{{count}} éléments que vous ne pouvez pas voir",
+          "hidden_one": "{{count}} élément que vous ne pouvez pas voir",
+          "hidden_other": "{{count}} éléments que vous ne pouvez pas voir",
+          "moveTo": "Déplacer vers {{team}}",
+          "note": "Cet agent utilise des éléments d’une équipe, seules les personnes qui peuvent les utiliser sont donc proposées.",
+          "remove": "Retirez-les de l’agent pour le partager avec d’autres.",
+          "someTeam": "une autre équipe"
+        },
+        "warning": {
+          "agent": "Les membres de {{team}} peuvent discuter avec lui. Il s’appuie sur les connaissances et les outils de {{owner}}. Les personnes de {{owner}} qui consultent ses journaux et ses analyses voient leurs questions.",
+          "always": "Ils ne peuvent ni le modifier, ni le repartager, ni publier des agents qui l’utilisent. Arrêtez le partage à tout moment ; tout ce qui l’utilise dans {{team}} s’arrête.",
+          "prompt": "Les membres de {{team}} peuvent le lire et l’utiliser dans leurs agents.",
+          "source": "Les membres de {{team}} peuvent lire tous ses fichiers et l’utiliser dans leurs agents.",
+          "teamModels_many": "Les membres de {{team}} utiliseront cet agent avec les modèles {{names}} de {{owner}}.",
+          "teamModels_one": "Les membres de {{team}} utiliseront cet agent avec le modèle {{names}} de {{owner}}.",
+          "teamModels_other": "Les membres de {{team}} utiliseront cet agent avec les modèles {{names}} de {{owner}}.",
+          "toolMember": "Chaque membre utilise son propre compte.",
+          "toolStored": "Les membres de {{team}} utiliseront cet outil avec le compte enregistré de {{owner}}. Ce qu’ils en font est fait au nom de {{owner}}."
+        }
+      },
+      "payerYou": "vous",
+      "publicLink": "Lien public",
+      "teamTitle": "Qui peut utiliser « {{name}} »",
+      "teamTitleGeneric": "Qui peut utiliser cet élément ({{type}})",
+      "webhook": "Webhook",
+      "yourRole": "{{role}} dans {{team}}"
+    },
+    "switcher": {
+      "onlyYou": "Vous seul",
+      "personal": "Personnel",
+      "teamMeta_many": "{{count}} personnes · {{role}}",
+      "teamMeta_one": "{{count}} personne · {{role}}",
+      "teamMeta_other": "{{count}} personnes · {{role}}",
+      "teamRole": "Équipe · {{role}}",
+      "teams": "Équipes",
+      "waitingElsewhere": "Quelque chose attend votre action dans un autre espace de travail"
+    },
+    "team": {
+      "navEntry": "Équipe"
     }
   }
 }

@@ -13,6 +13,22 @@ export type ToolCallsType = {
   /** Set on a refused call (``tool_not_allowed``, ``connection_required``). */
   error_type?: string;
   /**
+   * Client only: the user's decision on an approval, held until every other
+   * approval in the same turn is decided, since one resume settles them all.
+   */
+  local_decision?: {
+    decision: 'approved' | 'denied';
+    comment?: string;
+    /** Sent with the turn's other decisions; the request is still open. */
+    sent?: boolean;
+    /**
+     * Approve, don't ask again: the device learns the command once the
+     * server has taken the approval, not on the click, so an undone or
+     * refused one leaves nothing behind.
+     */
+    sticky?: boolean;
+  };
+  /**
    * A call its turn waited on that never ran: the user started a new message
    * instead of answering it, or the request expired. Its status is ``denied``.
    */
@@ -20,10 +36,19 @@ export type ToolCallsType = {
   status?:
     | 'pending'
     | 'completed'
+    | 'success'
     | 'error'
     | 'awaiting_approval'
+    | 'awaiting_answer'
+    | 'skipped'
     | 'denied'
     | 'requires_client_execution';
+  /**
+   * An `ask_user` call paused on `awaiting_answer`: the model's lead-in line
+   * and its questions, normalized. Once answered they are its `arguments`.
+   */
+  message?: string | null;
+  questions?: unknown;
   artifact_id?: string;
   // Every artifact this call produced, with display names. A single call can
   // write several files (``run_code``), and ``artifact_id`` names only the
@@ -58,6 +83,13 @@ export type ToolCallsType = {
     owner_account?: boolean;
     /** How to name that owner (their email); absent when unknown. */
     owner_name?: string;
+    /**
+     * A team's account, which only its Admins can reconnect: the card's
+     * "Tell the Admins" names it.
+     */
+    team_connection_id?: string;
+    /** When a member last told them, while that holds (a day). */
+    admins_told_at?: string | null;
   };
   // Which connection a tool call used (or, paused for approval, will use),
   // for the connector's logo and name on its chip and approval card (never

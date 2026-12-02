@@ -147,6 +147,17 @@ class TestDecisions:
         assert payload["kind"] == "approval"
         assert _unread(db, conversation_id) is not None
 
+    def test_a_push_about_a_request_keeps_its_own_place_on_the_device(
+        self, db, fake_redis, published, pushes, push_on
+    ):
+        _subscribe(db)
+        for request_id in ("r1", "r2"):
+            notify.notify_user(
+                user_id="u1", conversation_id=None, kind="request", title="Approve refund", body="Refunds",
+                url=f"/activity?request={request_id}", request_id=request_id,
+            )
+        assert [payload["tag"] for _user, payload in pushes] == ["docsgpt:request:r1", "docsgpt:request:r2"]
+
     def test_no_tab_and_no_subscription_leaves_only_the_mark(
         self, db, conversation_id, fake_redis, published, pushes, push_on
     ):

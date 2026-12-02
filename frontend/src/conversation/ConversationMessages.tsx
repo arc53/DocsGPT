@@ -36,8 +36,11 @@ import {
   Status,
   TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
+import { lastShownIndex } from './shownQueries';
 import { curatedErrorText } from './curatedError';
+import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
+import { pendingQuestionCall, type QuestionAction } from './questionCall';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -69,6 +72,8 @@ type ConversationMessagesProps = {
     decision: 'approved' | 'denied',
     comment?: string,
   ) => void;
+  /** Resumes a turn paused on clarifying questions; see ConversationBubble. */
+  onQuestionAction?: (callId: string, action: QuestionAction) => void;
   isSplitView?: boolean;
   /** Active agent id; threaded into SchedulerToolCallCard. */
   agentId?: string;
@@ -79,6 +84,12 @@ type ConversationMessagesProps = {
   canAddToKnowledge?: boolean;
   /** A failed turn's files were accepted as Knowledge; ``index`` is the turn. */
   onKnowledgeAdded?: (index: number) => void;
+  /**
+   * How a request a workflow run stopped at shows: `chat` (the default), its
+   * card, answered here; `outside`, only that the run waits (a shared chat,
+   * the agent preview), where nothing would pick the rest up.
+   */
+  personRequestMode?: 'chat' | 'outside';
 };
 
 // The backend's code for a turn that did not fit the model's window.
@@ -132,10 +143,12 @@ export default function ConversationMessages({
   headerContent,
   onOpenArtifact,
   onToolAction,
+  onQuestionAction,
   isSplitView = false,
   agentId,
   canAddToKnowledge = false,
   onKnowledgeAdded,
+  personRequestMode = 'chat',
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -151,7 +164,16 @@ export default function ConversationMessages({
   );
 
   const hasMessages = queries.length > 0;
-  const lastQuery = queries[queries.length - 1];
+  // A stored compression summary is not shown, so the last message is the
+  // last one that is.
+  const lastIndex = lastShownIndex(queries);
+  const lastQuery = queries[lastIndex];
+  // The last turn whose run waits for a person. Editing it, or any question
+  // before it, would cut the chat there and delete that turn while its request
+  // stays open in Activity.
+  const lastWaitingIndex = queries.findLastIndex(
+    (query) => query.personRequest?.status === 'open',
+  );
   const lastTurnContentLength =
     (lastQuery?.thought?.length ?? 0) + (lastQuery?.response?.length ?? 0);
   const stickToBottomRef = useRef(true);
@@ -369,33 +391,44 @@ export default function ConversationMessages({
     : 'w-full max-w-290 px-2 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12';
 
   const renderResponseView = (query: Query, index: number) => {
-    const isLastMessage = index === queries.length - 1;
     const bubbleMargin = DEFAULT_BUBBLE_MARGIN;
 
     // Error first; reconciler-failed rows may carry partial thought/
     // tool_calls and would otherwise fall into the answer branch.
     if (query.error) {
-      // A woken turn's prompt is the background event: retrying would send
-      // it as the user's own message.
-      const retryButton = query.wake ? undefined : (
-        <IconButton
-          label={t('conversation.retry')}
-          variant="ghost-muted"
-          size="icon-sm"
-          shape="pill"
-          disabled={status === 'loading'}
-          onClick={() => {
-            const questionToRetry = queries[index].prompt;
-            handleQuestion({
-              question: questionToRetry,
-              isRetry: true,
-              index,
-            });
-          }}
-        >
-          <RotateCcw aria-hidden="true" />
-        </IconButton>
+      // A resume the server refused leaves the questions or approvals
+      // waiting: answering them is the retry, and resending the prompt would
+      // start a new turn.
+      const waitingQuestions = pendingQuestionCall([query]) !== null;
+      const waitingApprovals = Boolean(
+        query.tool_calls?.some((call) => call.status === 'awaiting_approval'),
       );
+      // A woken turn's prompt is the background event: retrying would send
+      // it as the user's own message. A retry before a turn that waits for a
+      // person would delete that turn, as an edit would.
+      const retryButton =
+        query.wake ||
+        waitingQuestions ||
+        waitingApprovals ||
+        index <= lastWaitingIndex ? undefined : (
+          <IconButton
+            label={t('conversation.retry')}
+            variant="ghost-muted"
+            size="icon-sm"
+            shape="pill"
+            disabled={status === 'loading'}
+            onClick={() => {
+              const questionToRetry = queries[index].prompt;
+              handleQuestion({
+                question: questionToRetry,
+                isRetry: true,
+                index,
+              });
+            }}
+          >
+            <RotateCcw aria-hidden="true" />
+          </IconButton>
+        );
       // Files that overflowed the window are better searched than sent:
       // offer to make them Knowledge, then the question can be asked again.
       const knowledgeFiles =
@@ -418,7 +451,9 @@ export default function ConversationMessages({
       // and why.
       const showPartial =
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
-        Boolean(query.workflow?.steps.length);
+        Boolean(query.workflow?.steps.length) ||
+        waitingQuestions ||
+        waitingApprovals;
       return (
         <Fragment key={`${index}-ERROR`}>
           {showPartial ? (
@@ -437,6 +472,7 @@ export default function ConversationMessages({
               conversationArtifacts={conversationArtifacts}
               onOpenArtifact={onOpenArtifact}
               onToolAction={onToolAction}
+              onQuestionAction={onQuestionAction}
               agentId={agentId}
               messageId={query.messageId}
               isStreaming={false}
@@ -460,6 +496,8 @@ export default function ConversationMessages({
                   files={knowledgeFiles}
                   onAdded={() => onKnowledgeAdded?.(index)}
                 />
+              ) : query.errorCode === 'workspace_mismatch' ? (
+                <WorkspaceMismatchAction agentId={agentId} />
               ) : undefined
             }
           />
@@ -478,10 +516,11 @@ export default function ConversationMessages({
       query.notice ||
       // An artifact-only workflow run may produce no textual answer / tool_calls;
       // the run id alone is enough to render its produced artifacts.
-      query.workflow_run_id;
+      query.workflow_run_id ||
+      // A run that stopped to ask a person may have said nothing yet.
+      query.personRequest;
     if (hasContent) {
-      const isCurrentlyStreaming =
-        status === 'loading' && index === queries.length - 1;
+      const isCurrentlyStreaming = status === 'loading' && index === lastIndex;
       return (
         <Fragment key={`${index}-ANSWER`}>
           {query.notice ? (
@@ -504,10 +543,13 @@ export default function ConversationMessages({
             segments={query.segments}
             workflowRunId={query.workflow_run_id}
             workflow={query.workflow}
+            personRequest={query.personRequest}
+            personRequestMode={personRequestMode}
             research={query.research}
             conversationArtifacts={conversationArtifacts}
             onOpenArtifact={onOpenArtifact}
             onToolAction={onToolAction}
+            onQuestionAction={onQuestionAction}
             feedback={query.feedback}
             isStreaming={isCurrentlyStreaming}
             agentId={agentId}
@@ -522,7 +564,7 @@ export default function ConversationMessages({
       );
     }
 
-    if (status === 'loading' && index === queries.length - 1) {
+    if (status === 'loading' && index === lastIndex) {
       return (
         <div
           className={cn(
@@ -588,6 +630,7 @@ export default function ConversationMessages({
           >
             {headerContent}
             {queries.map((query, index) => {
+              if (query.compressionSummary) return null;
               const responseView = renderResponseView(query, index);
               return (
                 <Fragment key={`${index}-query-fragment`}>
@@ -612,6 +655,11 @@ export default function ConversationMessages({
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        // A turn whose run waits for a person is not edited,
+                        // nor any question before it: a new run would start
+                        // while the request stays open in Activity, and its
+                        // card would go.
+                        canEdit={index > lastWaitingIndex}
                         questionNumber={index}
                         sources={query.sources}
                         filesAttached={query.attachments}
@@ -621,11 +669,7 @@ export default function ConversationMessages({
                   {responseView && (
                     <MessageScrollerItem
                       messageId={`a-${index}`}
-                      ref={
-                        index === queries.length - 1
-                          ? setStreamingAnswer
-                          : undefined
-                      }
+                      ref={index === lastIndex ? setStreamingAnswer : undefined}
                     >
                       {responseView}
                     </MessageScrollerItem>

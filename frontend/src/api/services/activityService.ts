@@ -1,6 +1,7 @@
 import type { PlannedWindow } from '../../activity/calendar/types';
 import type { HistoryPage, HistoryQuery } from '../../activity/historyTypes';
 import type { NowSnapshot } from '../../activity/types';
+import type { WaitingList } from '../../notifications/waitingTypes';
 import apiClient from '../client';
 import endpoints from '../endpoints';
 
@@ -13,6 +14,22 @@ const activityService = {
     )) as Response;
     if (!r.ok) throw new Error(`Activity failed: ${r.status}`);
     return (await r.json()) as NowSnapshot;
+  },
+
+  /**
+   * What waits for the user in every workspace they belong to (requests
+   * they may answer, chat turns paused for them), whichever workspace is
+   * open: rows naming their workspace, for the "Waiting for you" toast's
+   * first load and its source of truth after events, and how many wait in
+   * each workspace, for the switcher's marks.
+   */
+  waitingForYou: async (token: string | null): Promise<WaitingList> => {
+    const r = (await apiClient.get(
+      endpoints.USER.ACTIVITY_WAITING_FOR_YOU,
+      token,
+    )) as Response;
+    if (!r.ok) throw new Error(`Waiting for you failed: ${r.status}`);
+    return (await r.json()) as WaitingList;
   },
 
   /**

@@ -112,6 +112,30 @@ class TestConfigRoute:
         assert data["graphrag_available"] is True
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("enabled, free, mode", [
+        (False, True, "off"), (False, False, "off"), (True, True, "free"), (True, False, "paid"),
+    ])
+    def test_says_what_ocr_a_source_can_switch(self, client, enabled, free, mode):
+        """off: nothing to switch; free: a local engine; paid: its pages are billed to the user's usage."""
+        with patch("docsgpt.app.settings") as mock_settings, patch(
+            "docsgpt.core.ocr_models.ocr_is_free", return_value=free
+        ):
+            mock_settings.AUTH_TYPE = None
+            mock_settings.OCR_ENABLED = enabled
+            response = client.get("/api/config")
+        assert json.loads(response.data)["source_ocr"] == mode
+
+    @pytest.mark.unit
+    def test_an_engine_that_cannot_be_resolved_is_not_called_free(self, client):
+        with patch("docsgpt.app.settings") as mock_settings, patch(
+            "docsgpt.core.ocr_models.ocr_is_free", side_effect=RuntimeError("no such engine")
+        ):
+            mock_settings.AUTH_TYPE = None
+            mock_settings.OCR_ENABLED = True
+            response = client.get("/api/config")
+        assert json.loads(response.data)["source_ocr"] == "paid"
+
+    @pytest.mark.unit
     def test_graphrag_unavailable_when_flag_off(self, client):
         with patch("docsgpt.app.settings") as mock_settings, patch(
             "docsgpt.graphrag.graphrag_available", return_value=False
@@ -377,7 +401,7 @@ class TestFlaskCors:
         response = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
         assert response.headers["Access-Control-Allow-Origin"] == "*"
         assert response.headers["Access-Control-Allow-Headers"] == (
-            "Content-Type, Authorization, Idempotency-Key"
+            "Content-Type, Authorization, Idempotency-Key, X-DocsGPT-Workspace"
         )
         assert response.headers["Access-Control-Allow-Methods"] == "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
@@ -394,7 +418,7 @@ class TestFlaskCors:
         assert response.status_code == 200
         assert response.headers["Access-Control-Allow-Origin"] == "*"
         assert response.headers["Access-Control-Allow-Headers"] == (
-            "Content-Type, Authorization, Idempotency-Key"
+            "Content-Type, Authorization, Idempotency-Key, X-DocsGPT-Workspace"
         )
         assert response.headers["Access-Control-Allow-Methods"] == "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 

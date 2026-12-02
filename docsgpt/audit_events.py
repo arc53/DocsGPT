@@ -44,6 +44,7 @@ _EXACT: dict[str, str] = {
     "connector_policy_set": "config",
     "source_defaults_set": "config",
     "agent_defaults_set": "config",
+    "model_defaults_set": "config",
     "guardrails_settings_set": "config",
 }
 
@@ -56,6 +57,11 @@ _NAMESPACES: dict[str, str] = {
     "monitor": "data",
     "device": "device",
     "guardrail": "safety",
+    "tool": "safety",
+    # A person (or an agent's API key) approving or denying a tool call.
+    "tool_call": "safety",
+    # A request a run makes of a person (Ask a Person): made, answered, expired or cancelled.
+    "request": "safety",
 }
 
 

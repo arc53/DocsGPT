@@ -663,6 +663,7 @@ def translate_response(
     answered_by: Optional[List[Dict[str, Any]]] = None,
     artifacts: Optional[List[Dict[str, Any]]] = None,
     attachments: Optional[List[Dict[str, Any]]] = None,
+    waiting: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Translate DocsGPT response to chat completions format.
 
@@ -681,6 +682,9 @@ def translate_response(
             its download URL (``docsgpt.artifacts``).
         attachments: The conversation's files with their ``F`` refs and
             attachment ids (``docsgpt.attachments``).
+        waiting: The workflow stopped at an Ask a Person step and waits for
+            an answer in the app (``docsgpt.waiting``: ``{status, request_id,
+            title, deadline}``); the content is what it said before.
 
     Returns:
         Dict in the standard chat completions response format.
@@ -752,6 +756,8 @@ def translate_response(
         docsgpt["artifacts"] = artifacts
     if attachments:
         docsgpt["attachments"] = attachments
+    if waiting:
+        docsgpt["waiting"] = waiting
     if answered_by:
         docsgpt.update(model_fields(answered_by[-1]))
         docsgpt["models"] = [model_fields(entry) for entry in answered_by]
@@ -951,8 +957,9 @@ def translate_stream_event(
                     }],
                 })
             )
-        elif status == "awaiting_approval":
-            # Extension: approval needed
+        elif status in ("awaiting_approval", "awaiting_answer"):
+            # Extension: approval or an answer needed (v1 callers never ask
+            # for question cards, so ``awaiting_answer`` is not expected)
             chunks.append(_make_docsgpt_chunk({"type": "tool_call", "data": tc_data}, completion_id, model_name))
         elif status in ("completed", "pending", "error", "denied", "skipped"):
             # Extension: tool call progress
@@ -973,6 +980,16 @@ def translate_stream_event(
                     "pending_tool_calls": event_data.get("data", {}).get("pending_tool_calls", []),
                 },
                 completion_id, model_name,
+            )
+        )
+
+    elif event_type == "person_request":
+        # Extension: the workflow stopped to ask a person in the app; the stream then ends as a normal stop.
+        from docsgpt.person_requests.chat import waiting_view
+
+        chunks.append(
+            _make_docsgpt_chunk(
+                {"type": "waiting", **waiting_view(event_data.get("request"))}, completion_id, model_name
             )
         )
 

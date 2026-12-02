@@ -706,6 +706,17 @@ class TestProcessDocument:
 
         assert result is None
 
+    def test_an_object_whose_ocr_is_refused_is_recorded_not_dropped_silently(self, s3_loader, tmp_path):
+        """A scan with no text without OCR, which may not run for this load: a sync must keep what it had of it."""
+        from docsgpt.parser.file.base_parser import OcrRefusedError
+
+        with patch("docsgpt.parser.file.bulk.SimpleDirectoryReader") as mock_reader_class:
+            mock_reader_class.return_value.load_data.side_effect = OcrRefusedError("budget", "Usage quota reached.")
+            result = s3_loader._process_document(b"%PDF scan", "scans/invoice.pdf")
+
+        assert result is None
+        assert s3_loader.ocr_refused == {"scans/invoice.pdf": "budget"}
+
     def test_process_document_cleans_up_temp_file(self, s3_loader):
         """Should clean up temporary file after processing."""
         with patch(

@@ -64,6 +64,24 @@ users_table = Table(
     Column("active", Boolean, nullable=False, server_default="true"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # ``user`` (a person), ``team`` (a team's principal, ``'__team__' || team_id``,
+    # which owns the team's items) or ``system`` (``__system__``). Migration 0065.
+    Column("kind", Text, nullable=False, server_default="user"),
+    Column("team_id", UUID(as_uuid=True), ForeignKey("teams.id", ondelete="RESTRICT")),
+    CheckConstraint("kind IN ('user', 'team', 'system')", name="users_kind_chk"),
+    CheckConstraint(
+        "((kind = 'team') = (team_id IS NOT NULL)) "
+        "AND (kind <> 'team' OR user_id = '__team__' || team_id::text) "
+        "AND (kind = 'team' OR left(user_id, 8) <> '__team__')",
+        name="users_team_principal_chk",
+    ),
+)
+
+Index(
+    "users_team_id_uidx",
+    users_table.c.team_id,
+    unique=True,
+    postgresql_where=users_table.c.team_id.isnot(None),
 )
 
 auth_events_table = Table(
@@ -116,6 +134,9 @@ teams_table = Table(
     Column("owner_id", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # Who may take the team's items outside the team (migration 0065, ``docsgpt/workspaces/outside.py``).
+    Column("outside_policy", Text, nullable=False, server_default="admins"),
+    CheckConstraint("outside_policy IN ('admins', 'editors', 'locked')", name="teams_outside_policy_chk"),
 )
 
 Index("teams_owner_idx", teams_table.c.owner_id)
@@ -133,10 +154,15 @@ team_members_table = Table(
     Column("granted_by", Text),
     Column("granted_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     PrimaryKeyConstraint("team_id", "user_id", "role", "source"),
-    CheckConstraint("role IN ('team_admin', 'team_member')", name="team_members_role_check"),
+    # The owner is ``teams.owner_id`` (with an admin row); migration 0065.
+    CheckConstraint(
+        "role IN ('team_admin', 'team_editor', 'team_viewer')", name="team_members_role_check"
+    ),
     CheckConstraint(
         "source IN ('manual', 'oidc_group', 'scim')", name="team_members_source_check"
     ),
+    # A team principal is never a member.
+    CheckConstraint("left(user_id, 8) <> '__team__'", name="team_members_person_chk"),
 )
 
 Index("team_members_user_idx", team_members_table.c.user_id)
@@ -167,6 +193,10 @@ team_resource_grants_table = Table(
     CheckConstraint(
         "access_level IN ('viewer', 'editor')", name="team_resource_grants_access_check"
     ),
+    # A team's own items are reached by team role, never by grant (migration 0065).
+    CheckConstraint(
+        "left(owner_id, 8) <> '__team__'", name="team_resource_grants_personal_owner_chk"
+    ),
 )
 
 # Functional unique dedup: a whole-team grant (target NULL → '') and each
@@ -189,6 +219,38 @@ Index(
     team_resource_grants_table.c.resource_type,
     team_resource_grants_table.c.resource_id,
 )
+
+# A team's agent, source, tool or prompt shared with a whole other team (migration 0065). Separate from
+# ``team_resource_grants``, whose readers assume a person's item: a team's share outlives its sharer.
+# ``resource_id`` has no FK (polymorphic); triggers drop the rows when the item is deleted or re-owned.
+team_item_shares_table = Table(
+    "team_item_shares",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    Column("owner_team_id", UUID(as_uuid=True), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False),
+    Column("team_id", UUID(as_uuid=True), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False),
+    Column("resource_type", Text, nullable=False),
+    Column("resource_id", UUID(as_uuid=True), nullable=False),
+    Column("shared_by", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("resource_type IN ('agent', 'source', 'tool', 'prompt')", name="team_item_shares_type_chk"),
+    CheckConstraint("owner_team_id <> team_id", name="team_item_shares_other_team_chk"),
+    CheckConstraint("left(shared_by, 8) <> '__team__'", name="team_item_shares_person_chk"),
+)
+
+Index(
+    "team_item_shares_team_resource_uidx",
+    team_item_shares_table.c.team_id,
+    team_item_shares_table.c.resource_type,
+    team_item_shares_table.c.resource_id,
+    unique=True,
+)
+Index(
+    "team_item_shares_resource_idx",
+    team_item_shares_table.c.resource_type,
+    team_item_shares_table.c.resource_id,
+)
+Index("team_item_shares_owner_team_idx", team_item_shares_table.c.owner_team_id)
 
 # Per-asset sharing switches set by the owner (migration 0038). A missing row
 # means every switch is at its default; keys are validated in
@@ -218,6 +280,8 @@ prompts_table = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("legacy_mongo_id", Text),
+    # The person who created it (migration 0065).
+    Column("created_by", Text),
 )
 
 user_tools_table = Table(
@@ -241,6 +305,10 @@ user_tools_table = Table(
     ),
     # Whose account a shared resource runs with: the owner's, or each member's.
     Column("credential_mode", Text, nullable=False, server_default="owner"),
+    # The person who created it (migration 0065).
+    Column("created_by", Text),
+    # The service of a member-mode tool that names no connection; written by the server only (migration 0065).
+    Column("connector_key", Text),
 )
 
 # A grantee's personal "In my chats" switch for a tool shared with them
@@ -298,6 +366,26 @@ token_usage_table = Table(
     # "no first token", not 0.
     Column("duration_ms", Integer),
     Column("ttft_ms", Integer),
+    # Added in ``0065_workspaces``. The workspace the call was made in (NULL =
+    # Personal; no FK, like ``agent_id``, so a deleted team's rows keep their
+    # id) and what kind of run it was part of. NULL on rows written before.
+    Column("team_id", UUID(as_uuid=True)),
+    Column("run_kind", Text),
+    # Added in ``0070_ocr_usage``. On a ``source = 'ocr'`` row (one request to
+    # a remote OCR engine), the pages it was billed for; NULL on model calls.
+    Column("billed_pages", Integer),
+    CheckConstraint(
+        "run_kind IS NULL OR run_kind IN ('chat', 'schedule', 'published', 'knowledge', 'monitor', 'drafter')",
+        name="token_usage_run_kind_chk",
+    ),
+)
+
+# A team's usage report: its rows in a window (0065).
+Index(
+    "token_usage_team_ts_idx",
+    token_usage_table.c.team_id,
+    token_usage_table.c.timestamp.desc(),
+    postgresql_where=token_usage_table.c.team_id.isnot(None),
 )
 
 user_logs_table = Table(
@@ -342,18 +430,57 @@ app_metadata_table = Table(
 
 # --- Agents, sources, attachments, artifacts --------------------------------
 
-agent_folders_table = Table(
-    "agent_folders",
+folders_table = Table(
+    "folders",
     metadata,
     Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
     Column("user_id", Text, nullable=False),
     Column("name", Text, nullable=False),
     Column("description", Text),
-    Column("parent_id", UUID(as_uuid=True), ForeignKey("agent_folders.id", ondelete="SET NULL")),
+    Column("parent_id", UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("legacy_mongo_id", Text),
+    # The person who created it (migration 0065).
+    Column("created_by", Text),
+    # The target of the ``folder_items`` FK: a filing sits in a folder of its own user.
+    UniqueConstraint("id", "user_id", name="folders_id_user_uniq"),
 )
+
+# One tree per owner (migration 0064; ``agent_folders`` before it): a folder holds
+# every kind, and sibling names are unique ignoring case.
+Index(
+    "folders_sibling_name_uidx",
+    folders_table.c.user_id,
+    func.coalesce(folders_table.c.parent_id, text("'00000000-0000-0000-0000-000000000000'::uuid")),
+    func.lower(folders_table.c.name),
+    unique=True,
+)
+
+# Filing: each user files an item into one of their own folders, once (migration 0064).
+folder_items_table = Table(
+    "folder_items",
+    metadata,
+    Column("user_id", Text, nullable=False),
+    Column("resource_type", Text, nullable=False),
+    Column("resource_id", UUID(as_uuid=True), nullable=False),
+    Column("folder_id", UUID(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    PrimaryKeyConstraint("user_id", "resource_type", "resource_id"),
+    CheckConstraint(
+        "resource_type IN ('agent', 'source', 'tool', 'prompt')", name="folder_items_resource_type_chk"
+    ),
+    ForeignKeyConstraint(
+        ["folder_id", "user_id"],
+        ["folders.id", "folders.user_id"],
+        name="folder_items_folder_fk",
+        ondelete="CASCADE",
+        onupdate="CASCADE",
+    ),
+)
+
+Index("folder_items_folder_idx", folder_items_table.c.folder_id)
+Index("folder_items_resource_idx", folder_items_table.c.resource_type, folder_items_table.c.resource_id)
 
 sources_table = Table(
     "sources",
@@ -376,6 +503,11 @@ sources_table = Table(
     Column("remote_data", JSONB),
     Column("directory_structure", JSONB),
     Column("file_name_map", JSONB),
+    # What a file sync stored: client path -> stored path and content hash,
+    # plus the generation the index was last built from (see
+    # ``docsgpt/api/user/sources/sync_manifest.py``). NULL until a sync runs.
+    Column("sync_manifest", JSONB),
+    Column("remote_files", JSONB),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("legacy_mongo_id", Text),
@@ -386,6 +518,8 @@ sources_table = Table(
     Column("credential_mode", Text, nullable=False, server_default="owner"),
     # A wiki's owner lets API-key and widget runs edit it (off: read only).
     Column("wiki_outside_edits", Boolean, nullable=False, server_default="false"),
+    # The person who created it (migration 0065).
+    Column("created_by", Text),
 )
 
 agents_table = Table(
@@ -425,7 +559,8 @@ agents_table = Table(
     # Up to four questions a new chat with the agent offers (migration 0061).
     Column("starters", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("default_model_id", Text),
-    Column("folder_id", UUID(as_uuid=True), ForeignKey("agent_folders.id", ondelete="SET NULL")),
+    # Source folders the agent reads live (migration 0064); a deleted folder drops out.
+    Column("knowledge_folder_ids", ARRAY(UUID(as_uuid=True)), nullable=False, server_default="{}"),
     Column("workflow_id", UUID(as_uuid=True), ForeignKey("workflows.id", ondelete="SET NULL")),
     Column("limited_token_mode", Boolean, nullable=False, server_default="false"),
     Column("token_limit", Integer),
@@ -440,8 +575,17 @@ agents_table = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("last_used_at", DateTime(timezone=True)),
     Column("legacy_mongo_id", Text),
+    # The person who created it (migration 0065).
+    Column("created_by", Text),
+    # Who pays for outside traffic (key, link, webhook) on a team agent; a person,
+    # NULL meaning the owner when the owner is a person (migration 0065).
+    Column("access_payer_id", Text),
     CheckConstraint("prompt_preset IN ('creative', 'strict')", name="agents_prompt_preset_chk"),
     CheckConstraint("prompt_id IS NULL OR prompt_preset IS NULL", name="agents_prompt_preset_exclusive_chk"),
+    CheckConstraint(
+        "access_payer_id IS NULL OR left(access_payer_id, 8) <> '__team__'",
+        name="agents_access_payer_person_chk",
+    ),
 )
 
 # Per-user uniqueness of the export/import slug. Mirrors the partial unique
@@ -459,6 +603,7 @@ Index(
 # Mirrors migration 0060.
 Index("agents_tools_gin_idx", agents_table.c.tools, postgresql_using="gin")
 Index("agents_extra_source_ids_gin_idx", agents_table.c.extra_source_ids, postgresql_using="gin")
+Index("agents_knowledge_folder_ids_gin_idx", agents_table.c.knowledge_folder_ids, postgresql_using="gin")
 
 user_custom_models_table = Table(
     "user_custom_models",
@@ -469,13 +614,15 @@ user_custom_models_table = Table(
     Column("display_name", Text, nullable=False),
     Column("description", Text, nullable=False, server_default=""),
     Column("base_url", Text, nullable=False),
-    # AES-CBC ciphertext (base64) keyed via per-user PBKDF2 in
-    # docsgpt.security.encryption.encrypt_credentials.
+    # v2 envelope (AES-GCM, see docsgpt.security.encryption.encrypt_tool_credentials);
+    # legacy v1 AES-CBC blobs remain readable via decrypt_tool_credentials.
     Column("api_key_encrypted", Text, nullable=False),
     Column("capabilities", JSONB, nullable=False, server_default="{}"),
     Column("enabled", Boolean, nullable=False, server_default="true"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # The person who added it; on a team's model, the Admin who did (migration 0065).
+    Column("created_by", Text),
 )
 
 attachments_table = Table(
@@ -512,6 +659,28 @@ Index(
     attachments_table.c.created_at,
     postgresql_where=text("(metadata->'archive'->>'status') = 'processing'"),
 )
+
+# Text parsed from a source file, reused when the same user ingests the same
+# bytes with the same parser settings again (migration 0067). ``content`` is
+# the parser's output (a string or a list of strings), NULL when a large one
+# lives in the storage backend at ``storage_path``.
+parsed_files_table = Table(
+    "parsed_files",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    Column("user_id", Text, nullable=False),
+    Column("content_sha256", Text, nullable=False),
+    Column("parser_key", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("last_used_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("page_count", Integer),
+    Column("billed_pages", Integer),
+    Column("content", JSONB),
+    Column("parser_metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("storage_path", Text),
+    UniqueConstraint("user_id", "content_sha256", "parser_key", name="parsed_files_user_content_parser_key"),
+)
+Index("parsed_files_last_used_idx", parsed_files_table.c.last_used_at)
 
 # Identity row, one per logical artifact. The stable ``id`` is the handle passed
 # around (chat/workflow state/message bodies carry only this reference, never
@@ -682,6 +851,14 @@ connector_sessions_table = Table(
     # Added in ``0041_connection_account_name``: what the user calls the
     # account; ``account_label`` stays its identity.
     Column("account_name", Text),
+    # The person who connected a team's account (the row is owned by the team's principal);
+    # NULL on anyone else's connection (migration 0065).
+    Column("connected_by", Text),
+    CheckConstraint(
+        "(left(user_id, 8) = '__team__') = (connected_by IS NOT NULL) "
+        "AND (connected_by IS NULL OR left(connected_by, 8) <> '__team__')",
+        name="connector_sessions_connected_by_chk",
+    ),
 )
 
 
@@ -713,6 +890,11 @@ connector_oauth_flows_table = Table(
     Column("return_origin", Text, nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # The team principal a sign-in connects for, NULL for the person's own; ``user_id`` must finish it
+    # (migration 0065).
+    Column("owner_id", Text),
+    # The sign-in replaces the account of an existing team connection in place (migration 0065).
+    Column("replace_account", Boolean, nullable=False, server_default="false"),
 )
 
 Index("connector_oauth_flows_expires_idx", connector_oauth_flows_table.c.expires_at)
@@ -744,6 +926,25 @@ conversations_table = Table(
     Column("read_at", DateTime(timezone=True)),
     # The latest turn's request ``passthrough`` values. See migration 0056.
     Column("passthrough", JSONB),
+    # The team workspace it was started in; NULL is Personal. See migration 0065.
+    Column("team_id", UUID(as_uuid=True), ForeignKey("teams.id", ondelete="CASCADE")),
+)
+
+# The sidebar query: one person's listed chats in one workspace, newest first (0065).
+Index(
+    "conversations_user_ws_listed_idx",
+    conversations_table.c.user_id,
+    conversations_table.c.team_id,
+    conversations_table.c.date.desc(),
+    postgresql_where=conversations_table.c.visibility == "listed",
+)
+
+# A team's chats by team: its chat export and the cascade when the team goes (0065).
+Index(
+    "conversations_team_idx",
+    conversations_table.c.team_id,
+    conversations_table.c.id,
+    postgresql_where=conversations_table.c.team_id.isnot(None),
 )
 
 conversation_messages_table = Table(
@@ -1122,6 +1323,15 @@ tool_call_attempts_table = Table(
     Column("status", Text, nullable=False),
     Column("attempted_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # Who approved or denied a call that waited for approval, and when (0069).
+    # ``decision`` is approved | denied; ``decided_by_kind`` is user (a person,
+    # ``decided_by`` their id) or api_key (a request carrying the agent's key,
+    # ``decided_by`` NULL). All four NULL for a call nobody was asked about;
+    # ``tool_call_attempts_decision_chk`` keeps them consistent.
+    Column("decision", Text),
+    Column("decided_by", Text),
+    Column("decided_by_kind", Text),
+    Column("decided_at", DateTime(timezone=True)),
 )
 
 # Per-source ingest checkpoint. Heartbeat thread bumps ``last_updated``
@@ -1166,6 +1376,8 @@ workflows_table = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("legacy_mongo_id", Text),
+    # The person who created it (migration 0065).
+    Column("created_by", Text),
 )
 
 workflow_nodes_table = Table(
@@ -1250,8 +1462,145 @@ workflow_runs_table = Table(
     Column("legacy_mongo_id", Text),
     # The step a running run is on (0053); kept after the run ends.
     Column("progress", JSONB),
+    # What a ``waiting`` run resumes from (0069); NULL for every other run. Its
+    # keys: ``docsgpt.agents.workflows.schemas.RunCheckpoint``.
+    Column("checkpoint", JSONB),
 )
 
+
+# --- Person requests (migration 0069) -----------------------------------------
+# One row per question a run puts to people: a workflow's Ask a Person step
+# (``step``) or a tool call waiting for approval with nobody in the chat
+# (``tool``). The CHECKs (kind, status, trigger, workspace, a whole answer,
+# ``closed_at`` exactly when not open) live in the migration.
+person_requests_table = Table(
+    "person_requests",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    # The workspace, as on the item it comes from: NULL is Personal.
+    Column("team_id", UUID(as_uuid=True), ForeignKey("teams.id", ondelete="CASCADE")),
+    # The Personal owner, or the team's principal.
+    Column("owner_id", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default="open"),
+    Column("workflow_run_id", UUID(as_uuid=True), ForeignKey("workflow_runs.id", ondelete="CASCADE")),
+    Column("node_id", Text),
+    # Deleting the chat leaves the request: the run still waits on it.
+    Column("conversation_id", UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")),
+    Column("agent_id", UUID(as_uuid=True), ForeignKey("agents.id", ondelete="SET NULL")),
+    # The person who started the run (a schedule's: who set it); NULL for outside access.
+    Column("starter_id", Text),
+    # ``app``, ``schedule``, ``webhook`` or ``api`` (an agent key, the widget, a public link).
+    Column("trigger", Text, nullable=False, server_default="app"),
+    Column("title", Text, nullable=False),
+    # Rendered once, when the request is made.
+    Column("message", Text, nullable=False, server_default=""),
+    Column("answers", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("fields", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("details", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    # The rule as applied (``mode``, ``role``, ``people``), re-checked at answer time.
+    Column("ask", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("asked_user_ids", ARRAY(Text), nullable=False),
+    Column("deadline", DateTime(timezone=True), nullable=False),
+    # The answer's handle (``answers[].sourceHandle``).
+    Column("answer", Text),
+    Column("answered_by", Text),
+    Column("answered_at", DateTime(timezone=True)),
+    Column("comment", Text),
+    Column("field_values", JSONB),
+    Column("closed_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+Index("person_requests_asked_gin", person_requests_table.c.asked_user_ids, postgresql_using="gin")
+Index(
+    "person_requests_open_deadline_idx",
+    person_requests_table.c.deadline,
+    postgresql_where=person_requests_table.c.status == "open",
+)
+Index(
+    "person_requests_open_run_uidx",
+    person_requests_table.c.workflow_run_id,
+    unique=True,
+    postgresql_where=text("status = 'open' AND workflow_run_id IS NOT NULL"),
+)
+Index(
+    "person_requests_run_idx",
+    person_requests_table.c.workflow_run_id,
+    person_requests_table.c.created_at,
+    postgresql_where=person_requests_table.c.workflow_run_id.isnot(None),
+)
+Index(
+    "person_requests_conversation_idx",
+    person_requests_table.c.conversation_id,
+    person_requests_table.c.created_at,
+    postgresql_where=person_requests_table.c.conversation_id.isnot(None),
+)
+Index(
+    "person_requests_starter_idx",
+    person_requests_table.c.starter_id,
+    person_requests_table.c.created_at.desc(),
+    postgresql_where=person_requests_table.c.starter_id.isnot(None),
+)
+Index(
+    "person_requests_closed_idx",
+    person_requests_table.c.closed_at.desc(),
+    postgresql_where=person_requests_table.c.closed_at.isnot(None),
+)
+Index(
+    "person_requests_team_idx",
+    person_requests_table.c.team_id,
+    postgresql_where=person_requests_table.c.team_id.isnot(None),
+)
+Index(
+    "person_requests_agent_idx",
+    person_requests_table.c.agent_id,
+    postgresql_where=person_requests_table.c.agent_id.isnot(None),
+)
+# The cap on an agent's open tool requests.
+Index(
+    "person_requests_open_tool_agent_idx",
+    person_requests_table.c.agent_id,
+    postgresql_where=text("status = 'open' AND kind = 'tool'"),
+)
+# The tool requests about a paused run (the reconcile and the pause sweep start from the pause).
+Index(
+    "person_requests_pause_idx",
+    person_requests_table.c.details["pause_id"].astext,
+    postgresql_where=person_requests_table.c.kind == "tool",
+)
+
+
+
+# --- Agent run pauses (migration 0069) ------------------------------------------
+# An agent run with nobody in the chat (scheduled, webhook, API) stopped at a
+# tool call that needs approval, while a ``tool`` request asks someone. The
+# CHECKs (status, trigger, a call id) live in the migration.
+agent_run_pauses_table = Table(
+    "agent_run_pauses",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    # The open request it waits on; NULL only between two calls of one turn.
+    Column("request_id", UUID(as_uuid=True), ForeignKey("person_requests.id", ondelete="CASCADE")),
+    # The call that request is about.
+    Column("current_call_id", Text, nullable=False),
+    # ``waiting``, or ``resuming`` once a resume claimed it.
+    Column("status", Text, nullable=False, server_default="waiting"),
+    # ``schedule``, ``webhook`` or ``api``.
+    Column("trigger", Text, nullable=False),
+    # The paused turn and what the run needs to go on (``person_requests.tool_pause``); ``json`` keeps key order.
+    Column("state", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+Index(
+    "agent_run_pauses_request_uidx",
+    agent_run_pauses_table.c.request_id,
+    unique=True,
+    postgresql_where=agent_run_pauses_table.c.request_id.isnot(None),
+)
+Index("agent_run_pauses_status_idx", agent_run_pauses_table.c.status, agent_run_pauses_table.c.updated_at)
 
 # --- Scheduler (migration 0010) ---------------------------------------------
 
@@ -1452,7 +1801,8 @@ quota_policies_table = Table(
     Column("bucket", Text, nullable=False, server_default="all"),
     Column("token_limit", BigInteger),
     Column("token_unlimited", Boolean, nullable=False, server_default="false"),
-    Column("cost_limit_usd", Numeric(12, 4)),
+    # Widened from (12, 4) in ``0071_cost_limit_precision``: the scale of ``token_usage.cost``.
+    Column("cost_limit_usd", Numeric(16, 8)),
     Column("cost_unlimited", Boolean, nullable=False, server_default="false"),
     Column("enabled", Boolean, nullable=False, server_default="true"),
     Column("note", Text),

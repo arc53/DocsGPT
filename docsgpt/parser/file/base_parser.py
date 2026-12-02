@@ -2,12 +2,29 @@
 
 import importlib.util
 import logging
+import re
 import sys
 from abc import abstractmethod
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
 logger = logging.getLogger(__name__)
+
+#: What docling exports for a picture it did not read: with OCR off, one per
+#: scanned page. A placeholder is not text, however many of them there are.
+IMAGE_PLACEHOLDER_RE = re.compile(r"<!--\s*image\s*-->")
+
+
+def text_chars(result: Union[str, List[str]]) -> int:
+    """Stripped character count of a parser's output (text or a list of rows), image placeholders left out."""
+    parts = result if isinstance(result, list) else [result]
+    return sum(len(IMAGE_PLACEHOLDER_RE.sub("", str(part)).strip()) for part in parts)
+
+
+def only_image_placeholders(result: Union[str, List[str]]) -> bool:
+    """Whether a parser's output is image placeholders and nothing else: a scan that was not read."""
+    parts = result if isinstance(result, list) else [result]
+    return any(IMAGE_PLACEHOLDER_RE.search(str(part)) for part in parts) and text_chars(result) == 0
 
 
 class DocumentParseError(Exception):
@@ -24,6 +41,34 @@ class DocumentParseError(Exception):
     ``AttachmentRejectedError``) — a poison file fails once instead of
     re-failing identically on every retry.
     """
+
+
+class TransientParseError(DocumentParseError):
+    """A parse failed for a reason that may pass on a later try.
+
+    A rate limit, a 5xx from a parsing service, a timeout or a refused
+    connection: the file itself may be fine. ``SimpleDirectoryReader`` lists
+    such files in ``transient_failures``, so an ingest can try them again
+    later instead of treating them as unreadable for good.
+    """
+
+
+class OcrRefusedError(DocumentParseError):
+    """Remote OCR was not run for a file: the run it would be billed to may not spend on it.
+
+    The file is fine and so is the engine. Its payer's allowance is used up,
+    or nobody can be billed (``docsgpt.parser.file.ocr_usage.ocr_refusal``).
+    Not a failure of the file: an ingest leaves the file out (or keeps the
+    text it has without OCR) and marks it, so it is read again once OCR may
+    run, and a chat is told why its attachment has no text.
+
+    Attributes:
+        reason: ``budget`` or ``no_payer`` (``ocr_usage.REFUSED_REASONS``).
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class NoTextLayerError(DocumentParseError):

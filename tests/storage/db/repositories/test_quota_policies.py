@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from sqlalchemy import text
 
@@ -21,7 +23,7 @@ def _team(conn, slug: str) -> str:
     )
 
 
-def _member(conn, team_id: str, user_id: str, role: str = "team_member", source: str = "manual") -> None:
+def _member(conn, team_id: str, user_id: str, role: str = "team_viewer", source: str = "manual") -> None:
     conn.execute(
         text(
             "INSERT INTO team_members (team_id, user_id, role, source) "
@@ -44,6 +46,27 @@ class TestUpsert:
         assert float(replaced["cost_limit_usd"]) == 2.5
         assert replaced["note"] is None
         assert (replaced["created_by"], replaced["updated_by"]) == ("admin1", "admin2")
+
+    @pytest.mark.parametrize(
+        "limit",
+        [
+            "0.00005",
+            "0.00003",
+            "0.00000001",
+            "0.1",
+            "2.5",
+            "1234567.12345678",
+            # Sixteen digits: sent as a float, Postgres would keep fifteen and store 12345678.12345680.
+            "12345678.12345678",
+            "99999999",
+        ],
+    )
+    def test_cost_limit_is_stored_to_eight_decimals(self, pg_conn, limit):
+        repo = _repo(pg_conn)
+        stored = repo.upsert(scope="user", subject_id="u1", cost_limit_usd=float(limit))
+        # Rows carry a numeric as its exact text.
+        assert Decimal(stored["cost_limit_usd"]) == Decimal(limit)
+        assert Decimal(repo.get("user", "u1")["cost_limit_usd"]) == Decimal(limit)
 
     def test_instance_row_is_a_singleton_per_bucket(self, pg_conn):
         repo = _repo(pg_conn)
@@ -103,9 +126,9 @@ class TestPoliciesForUser:
     def test_a_team_counts_once_however_many_memberships(self, pg_conn):
         repo = _repo(pg_conn)
         team = _team(pg_conn, "qp-multi")
-        _member(pg_conn, team, "u1", "team_member", "manual")
+        _member(pg_conn, team, "u1", "team_viewer", "manual")
         _member(pg_conn, team, "u1", "team_admin", "manual")
-        _member(pg_conn, team, "u1", "team_member", "oidc_group")
+        _member(pg_conn, team, "u1", "team_viewer", "oidc_group")
         repo.upsert(scope="team", subject_id=team, token_limit=7)
         assert [r["token_limit"] for r in repo.policies_for_user("u1")] == [7]
 

@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from docsgpt.core.model_settings import (
+    MODEL_KINDS,
     AvailableModel,
     ModelCapabilities,
     ModelProvider,
@@ -72,6 +73,7 @@ class _CapabilityFields(BaseModel):
     output_cost_per_million: Optional[float] = Field(default=None, ge=0)
     cached_input_cost_per_million: Optional[float] = Field(default=None, ge=0)
     cache_write_cost_per_million: Optional[float] = Field(default=None, ge=0)
+    cost_per_page: Optional[float] = Field(default=None, ge=0)
     first_token_timeout: Optional[float] = Field(default=None, gt=0)
     stall_timeout: Optional[float] = Field(default=None, gt=0)
     answer_timeout: Optional[float] = Field(default=None, gt=0)
@@ -79,6 +81,7 @@ class _CapabilityFields(BaseModel):
     api_flavor: Optional[str] = None
     tool_result_images: Optional[str] = None
     prompt_cache_breakpoints: Optional[bool] = None
+    send_reasoning_content: Optional[bool] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -139,6 +142,15 @@ class _ModelEntry(_CapabilityFields):
     base_url: Optional[str] = None
     upstream_model_id: Optional[str] = None
     aliases: List[str] = Field(default_factory=list)
+    # ``chat`` or ``ocr``. Unset: ``ocr`` in a ``provider: ocr`` catalog, ``chat`` in any other.
+    kind: Optional[str] = None
+
+    @field_validator("kind")
+    @classmethod
+    def _valid_kind(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in MODEL_KINDS:
+            raise ValueError(f"kind must be one of [{', '.join(MODEL_KINDS)}], got {v!r}")
+        return v
 
     @field_validator("id")
     @classmethod
@@ -258,7 +270,18 @@ def _build_model(
     source: Path,
     display_provider: Optional[str] = None,
 ) -> AvailableModel:
-    """Merge defaults + per-model overrides into a final ``AvailableModel``."""
+    """Merge defaults + per-model overrides into a final ``AvailableModel``.
+
+    Raises:
+        ModelYAMLError: An attachment alias is unknown, or a model of a
+            ``provider: ocr`` catalog is declared ``kind: chat``.
+    """
+    kind = entry.kind or ("ocr" if provider is ModelProvider.OCR else "chat")
+    if provider is ModelProvider.OCR and kind != "ocr":
+        raise ModelYAMLError(
+            f"{source} [model={entry.id}]: kind must be ocr in a provider: ocr catalog; "
+            "a chat model belongs in its provider's own YAML."
+        )
 
     def pick(field_name: str, fallback):
         v = getattr(entry, field_name)
@@ -289,6 +312,7 @@ def _build_model(
         output_cost_per_million=pick("output_cost_per_million", None),
         cached_input_cost_per_million=pick("cached_input_cost_per_million", None),
         cache_write_cost_per_million=pick("cache_write_cost_per_million", None),
+        cost_per_page=pick("cost_per_page", None),
         first_token_timeout=pick("first_token_timeout", None),
         stall_timeout=pick("stall_timeout", None),
         answer_timeout=pick("answer_timeout", None),
@@ -296,6 +320,7 @@ def _build_model(
         api_flavor=pick("api_flavor", "chat_completions"),
         tool_result_images=pick("tool_result_images", None),
         prompt_cache_breakpoints=pick("prompt_cache_breakpoints", False),
+        send_reasoning_content=pick("send_reasoning_content", True),
     )
 
     return AvailableModel(
@@ -308,6 +333,7 @@ def _build_model(
         base_url=entry.base_url,
         upstream_model_id=entry.upstream_model_id,
         display_provider=display_provider,
+        kind=kind,
     )
 
 
@@ -436,10 +462,16 @@ def load_model_yamls(directories: Sequence[Path]) -> List[ProviderCatalog]:
     When the same model ``id`` appears in more than one YAML across the
     directory list, a warning is logged. Order in the returned list
     preserves load order, so the registry's "later wins" merge gives the
-    later directory's definition.
+    later directory's definition. Chat and OCR models are separate lists
+    with separate winners, but usage is recorded by id alone, so one id may
+    not name a model of each kind.
+
+    Raises:
+        ModelYAMLError: A file is invalid, or an id is declared both as a
+            chat model and as an OCR model.
     """
     catalogs: List[ProviderCatalog] = []
-    seen_ids: Dict[str, Path] = {}
+    seen_ids: Dict[str, Tuple[Path, str]] = {}
 
     aliases: Dict[str, List[str]] = {}
     for d in directories:
@@ -459,13 +491,21 @@ def load_model_yamls(directories: Sequence[Path]) -> List[ProviderCatalog]:
             catalogs.append(catalog)
             for m in catalog.models:
                 prior = seen_ids.get(m.id)
-                if prior is not None and prior != path:
+                if prior is not None and prior[1] != m.kind:
+                    chat_path, ocr_path = (prior[0], path) if m.kind == "ocr" else (path, prior[0])
+                    raise ModelYAMLError(
+                        f"Model id {m.id!r} is declared both as a chat model ({chat_path}) and as an OCR "
+                        f"model ({ocr_path}). Usage is recorded by model id, so give the OCR model an id of "
+                        "its own (upstream_model_id can still name the same upstream model)."
+                    )
+                if prior is not None and prior[0] != path:
                     logger.warning(
-                        "Model id %r redefined: %s overrides %s (later wins)",
+                        "%s id %r redefined: %s overrides %s (later wins)",
+                        "OCR model" if m.kind == "ocr" else "Model",
                         m.id,
                         path,
-                        prior,
+                        prior[0],
                     )
-                seen_ids[m.id] = path
+                seen_ids[m.id] = (path, m.kind)
 
     return catalogs

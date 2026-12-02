@@ -80,7 +80,17 @@
       "watching": "Watching",
       "when": "When"
     },
+    "duration": {
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "underMinute": "under a minute"
+    },
     "history": {
+      "answeredBy": "{{answer}} by {{name}}",
       "columns": {
         "duration": "Duration",
         "kind": "Kind",
@@ -96,6 +106,7 @@
       "kind": {
         "job": "Background",
         "monitor": "Monitor",
+        "request": "Request",
         "schedule": "Schedule",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -105,6 +116,7 @@
         "all": "All",
         "job": "Background",
         "monitor": "Monitor wakes",
+        "request": "Requests",
         "schedule": "Schedules",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -112,6 +124,7 @@
       "label": "History",
       "loadError": "Couldn't load the history",
       "loadMore": "Load more",
+      "noAnswerIn": "No answer in {{time}}",
       "noMatches": "No runs match these filters",
       "periodFilter": "Period",
       "period_one": "Last {{formatted}} day",
@@ -120,16 +133,23 @@
       "runLoadError": "Couldn't open the run. Try again.",
       "search": "Search runs",
       "status": {
+        "answered": "Answered",
         "cancelled": "Cancelled",
+        "denied": "Denied",
+        "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Success",
-        "timeout": "Timed out"
+        "timeout": "Timed out",
+        "waiting": "Waiting"
       },
       "statusFilter": "Status",
       "statusFilters": {
         "all": "All statuses",
+        "answered": "Answered",
         "cancelled": "Cancelled",
+        "denied": "Denied",
+        "expired": "Expired",
         "failed": "Failed",
         "skipped": "Skipped",
         "success": "Succeeded"
@@ -143,9 +163,12 @@
         "monitor": "Change found",
         "monitor_expired": "Monitor expired",
         "monitor_paused": "Monitor paused",
+        "step": "Workflow step",
+        "tool": "Tool approval",
         "trigger": "Webhook link",
         "webhook": "Webhook"
       },
+      "waited": "waited {{time}} for an answer",
       "yesterday": "Yesterday"
     },
     "kind": {
@@ -161,7 +184,7 @@
     "label": "Activity",
     "marks": {
       "failed": "Something failed",
-      "needsYou": "Waiting for your approval",
+      "needsYou": "Waiting for you",
       "unread": "Unread",
       "watching": "Watching for changes",
       "working": "Working"
@@ -174,6 +197,7 @@
     },
     "now": {
       "allMonitors": "All monitors",
+      "answer": "Answer",
       "apiRequests_one": "{{formatted}} request",
       "apiRequests_other": "{{formatted}} requests",
       "approval": "Approval",
@@ -192,12 +216,21 @@
         "empty_output": "it produced nothing",
         "internal": "an internal error",
         "missed": "missed its time",
+        "no_payer": "paused: nobody pays for it",
         "overlap": "the previous run was still going",
+        "owner_inactive": "paused: the owner's account is deactivated",
+        "payer_left": "paused: its payer left the team or lost the role",
+        "payer_out_of_allowance": "its payer was out of allowance",
+        "request_cancelled": "its request was cancelled",
+        "request_denied": "a tool call was denied",
+        "request_expired": "nobody answered its request in time",
         "stream_error": "the answer stream broke",
         "timeout": "timed out",
         "tool_not_allowed": "a tool was not allowed"
       },
       "expires": "expires {{time}}",
+      "feedsSources_one": "feeds {{formatted}} source",
+      "feedsSources_other": "feeds {{formatted}} sources",
       "filter": "Show",
       "filters": {
         "all": "All",
@@ -222,6 +255,7 @@
       },
       "pausedAfter_one": "{{name}} paused after {{formatted}} failure",
       "pausedAfter_other": "{{name}} paused after {{formatted}} failures",
+      "question": "Question",
       "ranByHand": "run now",
       "reading": "reading the content",
       "reconnect": "{{name}} needs reconnecting",
@@ -229,6 +263,7 @@
       "review": "Review",
       "running": "Running",
       "runningTitle": "Running",
+      "since": "since {{time}}",
       "stats": {
         "approvalExpires": "An approval expires {{time}}",
         "background_one": "{{formatted}} in the background",
@@ -237,8 +272,12 @@
         "needsYou": "Needs you",
         "next24h": "Next 24 hours",
         "nextAt": "Next at {{time}}, {{name}}",
+        "questionExpires": "A question expires {{time}}",
+        "requestExpires": "A request expires {{time}}",
         "running": "Running",
-        "viewInHistory": "View in History"
+        "viewInHistory": "View in History",
+        "waiting_one": "{{formatted}} waiting for an answer",
+        "waiting_other": "{{formatted}} waiting for an answer"
       },
       "step": "step {{step}}",
       "stepOf": "step {{step}} of {{total}}",
@@ -254,11 +293,14 @@
       "syncBlocked_other": "{{formatted}} need reconnecting",
       "syncSources_one": "{{formatted}} source",
       "syncSources_other": "{{formatted}} sources",
+      "teamConnection": "Team connection",
       "thinking": "thinking",
       "timesToday_one": "{{formatted}} run in the next 24 hours",
       "timesToday_other": "{{formatted}} runs in the next 24 hours",
       "upNext": "Up next",
+      "viewRequest": "View request",
       "viewRuns": "View runs",
+      "waitingForAnswer": "Waiting for your answer",
       "watching": "Watching",
       "writing": "writing the answer"
     },
@@ -325,31 +367,11 @@
     "exportAgentFailed": "Failed to export agent",
     "filters": {
       "all": "All",
-      "byDocsGPT": "Templates",
       "byMe": "My agents",
-      "shared": "Discovered",
-      "team": "Team"
+      "shared": "Discovered"
     },
     "folders": {
-      "backToRoot": "Back",
-      "createFolder": "Create Folder",
-      "currentFolder": "This folder",
-      "delete": "Delete",
-      "deleteConfirm": "Delete \"{{name}}\"?",
-      "deleteConsequence": "The agents inside move out of the folder; they aren't deleted.",
-      "empty": "This folder is empty",
-      "folderName": "Folder name",
-      "menuAriaLabel": "Actions for {{folderName}}",
-      "move": "Move",
-      "moveTitle": "Move \"{{name}}\" to",
-      "moveTo": "Move",
-      "moveToFolder": "Move to folder",
-      "newFolder": "New Folder",
-      "noFolder": "No folder (root)",
-      "noFolders": "No folders yet",
-      "noSubfolders": "No subfolders",
-      "openFolder": "Open folder",
-      "rename": "Rename"
+      "emptyHint": "Create an agent here, or move one in from its ⋯ menu."
     },
     "form": {
       "advanced": {
@@ -391,6 +413,28 @@
         "tokenLimit": "Token limit",
         "tokenLimiting": "Token limiting",
         "tokenLimitingDescription": "Limit daily total tokens that can be used by this agent",
+        "unattended": {
+          "ask": "Ask in Activity and wait",
+          "askHint": "The run pauses until someone approves or denies it.",
+          "deny": "Deny the action",
+          "denyHint": "The agent is told it can't and carries on without it.",
+          "errors": {
+            "noPeople": "Pick at least one person",
+            "tooManyPeople": "You can pick at most {{max}} people"
+          },
+          "hint": "Applies to scheduled, webhook and API runs.",
+          "title": "When a tool needs approval and nobody is in the chat",
+          "wait": "Wait up to",
+          "waitHint": "With no answer by then, the action is denied and the run goes on.",
+          "who": {
+            "admins": "Admins",
+            "label": "Who is asked",
+            "people": "Specific people",
+            "peopleLabel": "People asked",
+            "personal": "You are asked, as the agent's owner.",
+            "starter": "Whoever set the schedule, else Admins"
+          }
+        },
         "validJson": "Valid JSON"
       },
       "agentTypes": {
@@ -494,7 +538,8 @@
       "errors": {
         "publishFailed": "Could not publish the agent. Please try again.",
         "saveDraftFailed": "Could not save the draft. Please try again.",
-        "staleWrite": "Someone else saved this agent after you opened it. Your changes are still here: copy what you need, reload the page, and apply them again."
+        "staleWrite": "Someone else saved this agent after you opened it. Your changes are still here: copy what you need, reload the page, and apply them again.",
+        "teamConnectionAdded": "{{tools}} can't be added: this agent reaches people outside the team (an API key, public link, webhook or another team), and tools on an account connected for the team work only for its members, in the app."
       },
       "externalKb": "External KB",
       "guardrails": {
@@ -597,6 +642,13 @@
         "savedVersion": "saved version",
         "unsavedChanges": "You have unsaved changes. The preview uses the saved version until you save."
       },
+      "refusedModels": {
+        "line": "This agent can't run on {{names}}.",
+        "remove": "Remove from the agent",
+        "separator": ", ",
+        "unlisted_one": "{{count}} model not offered here",
+        "unlisted_other": "{{count}} models not offered here"
+      },
       "resourceStates": {
         "ask": {
           "admin": "Ask an admin to turn it back on.",
@@ -612,6 +664,8 @@
         "reason": {
           "connectionNeedsReconnect": "{{name}} needs its {{service}} account signed in again.",
           "connectionNeedsReconnectNoService": "{{name}} needs signing in again.",
+          "connectionPaused": "{{name}} uses the team's {{service}} account, which is paused. A team Admin can reconnect it on the Connectors page.",
+          "connectionPausedNoService": "{{name}} uses a team account that is paused. A team Admin can reconnect it on the Connectors page.",
           "connectionRemoved": "The {{service}} account {{name}} used was removed.",
           "connectionRemovedNoService": "The account {{name}} used was removed.",
           "connectorDisabled": "An admin turned off {{service}}, so {{name}} can't run.",
@@ -624,6 +678,8 @@
           "sponsorCannotEditItem": "{{name}} ran as {{person}}, who can no longer edit it.",
           "sponsorCannotEditItemOther": "{{name}} ran as someone who can no longer edit it.",
           "sponsorCannotEditItemYou": "{{name}} ran with your access, and you can no longer edit it.",
+          "teamLocked": "{{name}} belongs to another team, which is locked, so it can't be used here until that team unlocks.",
+          "teamShareEnded": "{{name}} belongs to another team, which no longer shares it here. Ask that team to share it again.",
           "unknown": "{{name}} isn't running."
         },
         "reconnectLabel": "Reconnect {{name}}",
@@ -665,6 +721,8 @@
         "confirm": "Add with my access",
         "description_one": "The agent's owner can't use this. If you add it, it runs with your access for everyone who uses this agent.",
         "description_other": "The agent's owner can't use these. If you add them, they run with your access for everyone who uses this agent.",
+        "folderLive_one": "Sources you file in this folder later also run with your access.",
+        "folderLive_other": "Sources you file in these folders later also run with your access.",
         "stopNote_one": "It stops running if you lose edit access.",
         "stopNote_other": "They stop running if you lose edit access.",
         "takeOverConfirm": "Run with my access",
@@ -672,6 +730,7 @@
         "takeOverDescription_other": "The agent's owner can't use these. They will run with your access for everyone who uses this agent.",
         "title": "Run with your access?",
         "types": {
+          "folder": "Folder",
           "prompt": "Prompt",
           "source": "Source",
           "tool": "Tool"
@@ -740,7 +799,7 @@
       "noUsageHistory": "No usage history",
       "title": "Agent Logs"
     },
-    "newAgent": "New Agent",
+    "newAgent": "New agent",
     "noSearchResults": "No agents found",
     "pageHeader": {
       "crumbs": {
@@ -896,6 +955,7 @@
         "openConversation": "Open conversation",
         "output": "Output",
         "scheduledFor": "Scheduled for",
+        "skippedWithType": "Skipped ({{type}})",
         "started": "Started",
         "status": "Status",
         "title": "Run details",
@@ -909,6 +969,7 @@
         "duration": "Duration",
         "empty": "No runs recorded for this schedule yet.",
         "loadFailed": "Couldn't load the runs.",
+        "pausedStreak": "Later runs were skipped for the same reason, until the next row.",
         "when": "When"
       },
       "runNow": "Run now",
@@ -958,15 +1019,18 @@
         "emptyState": "You haven't opened any public agents yet.",
         "title": "Discovered"
       },
-      "team": {
-        "description": "Agents your teammates shared with you",
-        "emptyState": "No agents have been shared with your team yet.",
-        "title": "Team"
+      "sharedWithYou": {
+        "description": "Agents people shared with you",
+        "emptyState": "No one has shared an agent with you yet."
       },
-      "template": {
-        "description": "Agents provided by DocsGPT",
-        "emptyState": "No template agents found.",
-        "title": "Templates"
+      "team": {
+        "description": "Agents the team owns. Everyone in it can use them.",
+        "emptyState": "This team has no agents yet.",
+        "title": "Agents"
+      },
+      "teamShared": {
+        "description": "Agents other teams shared with this team. Everyone in it can chat with them.",
+        "emptyState": "No other team has shared an agent with this team yet."
       },
       "user": {
         "description": "Agents created or published by you",
@@ -974,7 +1038,7 @@
         "title": "My agents"
       }
     },
-    "shareWithTeam": "Share with team",
+    "shareWithTeam": "Share",
     "shared": {
       "connectedTools": "Connected Tools",
       "loadError": "Could not load this agent.",
@@ -989,9 +1053,16 @@
     "title": "Agents",
     "tryDifferentSearch": "Try a different search term",
     "typeModal": {
+      "blankAgent": "Blank agent",
+      "blankWorkflow": "Blank workflow",
       "classicDescription": "Create a standard AI agent with a single model, tools, and knowledge sources",
       "classicTitle": "Classic Agent",
+      "describeLabel": "Describe the agent",
+      "describePlaceholder": "An agent on our website that answers shipping questions",
       "description": "Choose the type of agent you want to create",
+      "draftDescription": "Say what it's for and DocsGPT builds it with you, one step at a time.",
+      "newTitle": "New agent",
+      "templatesLabel": "Or start from a template",
       "title": "Create New Agent",
       "workflowDescription": "Design complex multi-step workflows with different models, conditional logic, and state management",
       "workflowTitle": "Workflow Agent"
@@ -1002,6 +1073,72 @@
         "loadListFailed": "Failed to load artifacts",
         "untitled": "Artifact {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "Add an answer",
+        "addField": "Add a field",
+        "answerRow": "Answer {{index}}",
+        "answers": "Answers",
+        "answersDescription": "Each answer is a button and its own way out of the step.",
+        "answersHint": "Up to {{max}} answers. No answer is always there.",
+        "approve": "Approve",
+        "details": "Details to ask for",
+        "detailsDescription": "Optional. Fields the person fills in before answering.",
+        "fieldDefault": "Starts as",
+        "fieldName": "Name",
+        "fieldOptions": "Choices",
+        "fieldOptionsHint": "Separate them with commas.",
+        "fieldRow": "Field {{index}}",
+        "fieldType": "Type",
+        "fieldTypes": {
+          "choice": "Choice",
+          "long_text": "Long text",
+          "number": "Number",
+          "text": "Text"
+        },
+        "fieldVariableHint": "Read it as <code>{{example}}</code>.",
+        "ifNobody": "If nobody answers",
+        "intro": "The run stops here until someone answers or the wait runs out.",
+        "message": "Message",
+        "meta": "{{who}} · up to {{wait}}",
+        "noAnswer": "No answer",
+        "noAnswerWhen": "· when the wait runs out",
+        "reject": "Reject",
+        "removeAnswer": "Remove answer {{index}}",
+        "removeField": "Remove field {{index}}",
+        "savedAs": "Saved as",
+        "savedAsHint": "Read the answer as <code>{{example}}</code>, with <code>.comment</code>, <code>.by</code> and each field.",
+        "wait": {
+          "1d": "1 day",
+          "1h": "1 hour",
+          "30d": "30 days",
+          "3d": "3 days",
+          "7d": "7 days"
+        },
+        "waitHint": "Then the run follows No answer. If No answer leads nowhere, the run ends as expired.",
+        "waitLabel": "Wait up to",
+        "who": {
+          "admins": "Admins",
+          "editors": "Editors and Admins",
+          "hint": "The person who started the run can answer too, when they hold the role asked. A run nobody started in the app (a schedule, webhook or API key) asks whoever set the schedule, or else the team's Admins.",
+          "people": "Specific people",
+          "peopleCount_one": "{{count}} person",
+          "peopleCount_other": "{{count}} people",
+          "peopleEmpty": "No members found",
+          "peopleHint": "Pick members of {{team}}.",
+          "peopleHintTeam": "Pick members of the team.",
+          "peoplePlaceholder": "Pick people",
+          "peopleSearch": "Search members",
+          "personLeft": "{{id}} (no longer in the team)",
+          "personal": "You are asked. Move the workflow to a team to ask other people.",
+          "roleLabel": "Role asked",
+          "roles": "Team roles",
+          "rolesHint": "Anyone with the role in {{team}}. The first answer counts.",
+          "rolesHintTeam": "Anyone with the role in the team. The first answer counts.",
+          "starter": "Whoever started the run",
+          "starterHint": "In a chat, the person chatting. The request shows in the chat."
+        },
+        "whoTitle": "Who is asked"
+      },
       "builder": {
         "addAssignment": "Add assignment",
         "addCondition": "Add condition",
@@ -1009,6 +1146,8 @@
         "agentType": "Agent Type",
         "agentTypePlaceholder": "Select agent type",
         "aiAgent": "AI Agent",
+        "approvalToolWarning": "Some actions of {{tools}} are set to Ask first, and a workflow step can't wait for an approval yet: the run stops if this step uses one. Set those actions to Allow in the tool's settings.",
+        "askPersonHint": "Pause for an approval or an answer",
         "assignValue": "Assign value",
         "assignment": "Assignment {{index}}",
         "branchName": "Branch name",
@@ -1141,6 +1280,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Ask a Person",
         "code": "Code",
         "condition": "If / Else",
         "else": "Else",
@@ -1230,6 +1370,24 @@
         "agentModel": "Agent \"{{name}}\" must have a model selected",
         "agentSchema": "Agent \"{{name}}\" JSON schema {{error}}",
         "agentStructuredOutput": "Agent \"{{name}}\" selected model does not support structured output",
+        "askPerson": {
+          "answerConnections": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" has more than one connection: keep one",
+          "answerHandle": "Ask a Person \"{{name}}\" has an answer that can't be connected: remove it and add it again",
+          "answerLabel": "Answer {{index}} of Ask a Person \"{{name}}\" needs a label",
+          "answerNoConnection": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" isn't connected to a next step",
+          "choiceOptions": "Field \"{{field}}\" of Ask a Person \"{{name}}\" needs at least one choice",
+          "fieldKey": "Two fields of Ask a Person \"{{name}}\" are saved as \"{{key}}\"",
+          "fieldLabel": "Field {{index}} of Ask a Person \"{{name}}\" needs a name",
+          "fieldVariable": "Field \"{{field}}\" of Ask a Person \"{{name}}\" can't be saved as \"{{key}}\": the answer itself uses that name, or it isn't a variable name. Rename the field",
+          "inLoop": "Ask a Person \"{{name}}\" can't be inside a loop",
+          "message": "Ask a Person \"{{name}}\" needs a message",
+          "noAnswerConnections": "No answer of Ask a Person \"{{name}}\" has more than one connection: keep one",
+          "noAnswers": "Ask a Person \"{{name}}\" needs at least one answer",
+          "noPeople": "Ask a Person \"{{name}}\" asks specific people but names nobody",
+          "reachEnd": "Answer \"{{answer}}\" of Ask a Person \"{{name}}\" must eventually reach an end node",
+          "tooManyAnswers": "Ask a Person \"{{name}}\" can have at most {{max}} answers",
+          "unknownBranch": "Ask a Person \"{{name}}\" has a connection from \"{{handle}}\", which is not one of its answers"
+        },
         "branchReachEnd": "Branch \"{{handle}}\" of condition \"{{name}}\" must eventually reach an end node",
         "caseNoConnection": "Condition \"{{name}}\" case \"{{handle}}\" has an expression but no branch connection",
         "caseNoExpression": "Condition \"{{name}}\" case \"{{handle}}\" has a branch connection but no expression",
@@ -1341,10 +1499,20 @@
         "monitor": "Monitor matched",
         "monitor_expired": "Monitor expired",
         "monitor_paused": "Monitor paused",
+        "payer_left": "Paused until someone takes over",
+        "question": "A question for you",
+        "request": "Waiting for you",
+        "request_answered": "Request answered",
+        "request_expired": "Request expired",
         "schedule": "Scheduled task finished",
         "schedule_failed": "Scheduled task failed",
         "schedule_paused": "Scheduled task paused",
-        "trigger": "Webhook received"
+        "source_ocr_skipped": "OCR skipped on a source",
+        "source_partial": "Source partly indexed",
+        "source_paused": "Source sync paused",
+        "tool_approval": "Tool approval needed",
+        "trigger": "Webhook received",
+        "workflow_stopped": "Workflow stopped"
       }
     },
     "push": {
@@ -1366,6 +1534,8 @@
       "monitor_expired": "Monitor expired",
       "monitor_paused": "Monitor paused",
       "more": "+{{count}} more",
+      "person_request": "Request answered",
+      "person_request_expired": "Request expired",
       "trigger": "Webhook received"
     }
   },
@@ -1439,6 +1609,10 @@
     "share": "Share"
   },
   "conversation": {
+    "agentLimit": {
+      "requests": "This agent has reached its limit: {{used}} of {{limit}} requests in the last {{hours}} hours. Try again later.",
+      "tokens": "This agent has reached its limit: {{used}} of {{limit}} tokens in the last {{hours}} hours. Try again later."
+    },
     "answer": "Answer",
     "artifacts": {
       "backToList": "Back to files",
@@ -1480,6 +1654,8 @@
       "knowledgeHintNoTools": "These files are larger than the model can read at once. Some will be left out.",
       "knowledgeName_one": "{{name}} and {{count}} more",
       "knowledgeName_other": "{{name}} and {{count}} more",
+      "ocrSkippedBudget": "OCR wasn't run on {{name}}: your usage quota is used up. Its scanned pages have no text.",
+      "ocrSkippedNoPayer": "OCR wasn't run on {{name}}: nobody can be billed for it. Its scanned pages have no text.",
       "processing": "Processing",
       "queued": "Waiting to upload",
       "remove": "Remove attachment",
@@ -1502,10 +1678,12 @@
     "errors": {
       "clientDisconnect": "The response stopped before anything was produced. Try again.",
       "contextLength": "This message and its attached files are too large for the model's context window. Send fewer or smaller files.",
-      "contextLengthKnowledge": "This message and its attached files are too large for the model's context window. Send fewer or smaller files, or use Add to Knowledge to search them instead of sending them whole.",
+      "contextLengthKnowledge": "This message and its attached files are too large for the model's context window. Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "contextLengthSized": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files.",
-      "contextLengthSizedKnowledge": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files, or use Add to Knowledge to search them instead of sending them whole.",
+      "contextLengthSizedKnowledge": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "noAnswer": "The model kept reasoning without starting an answer, so it was stopped. Try again, or choose a different model.",
+      "requestCheckFailed": "Couldn't check whether this chat is waiting for a person's answer, so nothing was changed. Try again.",
+      "requestOpen": "This chat is waiting for a person's answer. Earlier messages can be edited once the request is answered or cancelled.",
       "serverError": "Please try again later. We apologize for any inconvenience.",
       "stopped": "You stopped this answer before it wrote anything. Try again to get one.",
       "timeLimit": "Stopped: time limit. Progress so far is saved."
@@ -1549,12 +1727,31 @@
     },
     "openFile": "Open file",
     "opensInNewTab": "Opens in a new tab",
+    "personRequest": {
+      "alsoAsked": "Also asked: {{names}}",
+      "askedAt": "asked {{time}}",
+      "cancelConfirm": "Cancel \"{{title}}\"?",
+      "cancelConsequence": "The run stops at this step, and the people asked can no longer answer.",
+      "cancelledAt": "Cancelled at {{time}}",
+      "keepWaiting": "Keep waiting",
+      "needsYourAnswer": "Needs your answer",
+      "noAnswer": "Nobody answered in time",
+      "outside": "This run is waiting for a person’s answer.",
+      "runEnded": {
+        "payer_left": "The person who pays for this run can no longer pay for it, so the run stopped after the answer.",
+        "payer_out_of_allowance": "The person who pays for this run is out of allowance, so the run stopped after the answer.",
+        "resume_failed": "The run couldn’t go on after the answer.",
+        "stopped": "The run stopped at this step."
+      },
+      "waitingForTeam": "Waiting for {{who}} of {{team}}"
+    },
     "question": {
       "collapse": "Show less",
       "expand": "Show full message"
     },
     "quotaExceeded": {
       "cost": "You've used {{used}} of your {{limit}} usage budget. It resets {{resetsAt}}.",
+      "reached": "You've reached your usage allowance, so this answer stopped.",
       "tokens": "You've used {{used}} of your {{limit}} token quota. It resets {{resetsAt}}."
     },
     "reasoning": "Reasoning",
@@ -1667,7 +1864,9 @@
       "wikiRead": "Reading wiki page {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Admins were told at {{time}}",
       "approve": "Approve",
+      "approveAll": "Approve all ({{formatted}})",
       "approveAlways": "Approve, don't ask again",
       "connect": "Connect {{name}}",
       "connectTitle": "This tool needs your {{name}} account.",
@@ -1686,9 +1885,15 @@
       "skip": "Skip",
       "state": {
         "approval": "Needs approval",
+        "approved": "Approved",
+        "denied": "Denied",
         "notConnected": "Not connected"
       },
-      "title": "{{name}} · {{action}}"
+      "tellAdmins": "Tell the Admins",
+      "tellAdminsFailed": "Couldn’t tell the Admins. Try again.",
+      "title": "{{name}} · {{action}}",
+      "undo": "Undo",
+      "waitingForOthers": "Sent once the other requests in this answer are decided."
     },
     "toolChip": {
       "accessingMemory": "Accessed memory",
@@ -1788,6 +1993,429 @@
     }
   },
   "documentation": "Documentation",
+  "drafter": {
+    "agent": {
+      "build": {
+        "allFilled": "All steps filled",
+        "changePlaceholder": "Or tell me what to change…",
+        "check": "Check {{step}}",
+        "checkForm": "Check the form first",
+        "continue": "Continue with {{step}}.",
+        "continueStep": "Continue: {{step}}",
+        "describePlaceholder": "Describe the agent…",
+        "done": "That's every part. Nothing about the agent is saved yet: Publish, then try it in Preview, or Save Draft to come back later.",
+        "doneBlocked": "That's every part, but Publish stays off until the agent has {{missing}}. Nothing about the agent is saved yet.",
+        "filledAtOnce_one": "{{count}} filled at once",
+        "filledAtOnce_other": "{{count}} filled at once",
+        "finish": "Finish",
+        "folded": "{{step}}: {{result}}",
+        "goTo": "Go to {{field}}",
+        "intro": "Let's build this agent together, one part at a time: basics, knowledge, the prompt and starters, then limits and safety.\n\nPick a template, or tell me what it should do and who will use it. The more you say, the fewer questions I'll ask.",
+        "missing": {
+          "agentType": "an agent type",
+          "contextLimit": "a valid context limit",
+          "description": "a description",
+          "guardrails": "its guardrail checks set up",
+          "jsonSchema": "a valid JSON response schema",
+          "name": "a name",
+          "origins": "its allowed origins",
+          "prompt": "a prompt",
+          "unattendedApprovals": "someone named to approve its tool calls"
+        },
+        "next": "Next: {{step}}",
+        "nextShort": "Next",
+        "progress": "Step {{number}} of {{total}} · {{step}}",
+        "result": {
+          "checks_one": "{{count}} check in {{mode}}",
+          "checks_other": "{{count}} checks in {{mode}}",
+          "noLimit": "no limit",
+          "noName": "no name yet",
+          "none": "nothing set",
+          "requests_one": "{{count, number}} request per 24 hours",
+          "requests_other": "{{count, number}} requests per 24 hours",
+          "starters_one": "{{count}} starter",
+          "starters_other": "{{count}} starters",
+          "tokens_one": "{{count, number}} token per 24 hours",
+          "tokens_other": "{{count, number}} tokens per 24 hours",
+          "topics_one": "{{count}} Insights topic",
+          "topics_other": "{{count}} Insights topics"
+        },
+        "resume": "Resume",
+        "resumeLabel": "Resume drafting: step {{number}} of {{total}}",
+        "skipped": "{{step}}: nothing to set here",
+        "steps": {
+          "basics": "Basics",
+          "knowledge": "Knowledge",
+          "prompt": "Prompt and starters",
+          "safety": "Limits and safety"
+        }
+      },
+      "draftedCount_one": "Drafted {{count}} field. Check it before you save.",
+      "draftedCount_other": "Drafted {{count}} fields. Check them before you save.",
+      "droppedLine": "{{field}}: {{reason}}",
+      "droppedReasons": {
+        "not_allowed": "a setting your role can't change",
+        "not_found": "an item that doesn't exist",
+        "other": "an item it couldn't use",
+        "other_step": "a change for another step"
+      },
+      "fields": {
+        "folders": "Knowledge folders",
+        "limits": "Usage limit"
+      },
+      "formEdited": "You changed {{fields}} in the form.",
+      "improve": {
+        "finishSetup": "Finish setup: limits and safety",
+        "intro": "What should change in {{name}}?",
+        "introPublished": "What should change in {{name}}? It's published, so a saved change reaches everyone using it.",
+        "introShared": "What should change in {{name}}? It's shared, so a saved change reaches everyone using it.",
+        "knowledge": "Attach knowledge it can answer from",
+        "shorter": "Make the description shorter",
+        "starters": "Suggest conversation starters",
+        "tightenPrompt": "Tighten the prompt",
+        "writePrompt": "Write a prompt for this agent"
+      },
+      "insights": {
+        "agentOff": "Insights is off for this agent, so I can only go by its setup.",
+        "downFrom": "down from {{previous}}",
+        "findMore": "Find what else to fix",
+        "findMoreDescription": "Reads Insights and a few example conversations",
+        "fix": "Fix: {{gap}}",
+        "fixDocsGap": {
+          "topic": "Fix the docs gap in “{{where}}”"
+        },
+        "fixIn": "Fix “{{gap}}” in {{topic}}",
+        "fromConversation": "Improve the agent from this conversation",
+        "gapLine_one": "{{gap}} · {{expected}} of {{formatted}} question",
+        "gapLine_other": "{{gap}} · {{expected}} of {{formatted}} questions",
+        "heading": "From its conversations",
+        "improveAgent": "Improve the agent",
+        "notEnough": "Once it has {{needed}} analyzed answers in {{days}} days (it has {{conversations}}), I can suggest fixes from what users asked.",
+        "openSource": "Open {{name}}",
+        "quoted": "“{{text}}”",
+        "seeInLogs": "See the questions in Logs",
+        "setupHeading": "From its setup",
+        "theSource": "the source",
+        "turnOn": "Turn on Insights",
+        "upFrom": "up from {{previous}}",
+        "window_one": "last {{count}} day",
+        "window_other": "last {{count}} days"
+      },
+      "prompt": {
+        "changePlaceholder": "Or tell me what to change in the prompt…",
+        "changes_one": "{{count}} change to review",
+        "changes_other": "{{count}} changes to review",
+        "editsStale": "None of my changes fit the prompt's saved text any more. Ask me again and I'll work from it.",
+        "keep": "Keep {{name}} instead",
+        "newPrompt": "New prompt",
+        "open": "Open prompt",
+        "parked": "The prompt I wrote is still open, not saved.",
+        "reviewHint": "Accept or reject each change in the prompt view, then save the prompt. Every agent that uses it gets the saved text.",
+        "savedOnly": "Prompt saved and set.",
+        "saved_one": "Prompt saved and set. {{count}} starter is ready under Starters: check it.",
+        "saved_other": "Prompt saved and set. {{count}} starters are ready under Starters: check them.",
+        "unfit_one": "{{count}} change no longer fits the prompt's text",
+        "unfit_other": "{{count}} changes no longer fit the prompt's text",
+        "use": "Use this prompt",
+        "viewHint": "Check it in the prompt view: change it there, or tell me here, then press Use this prompt. It's saved to your prompts when you do.",
+        "wrote_one": "Wrote a new prompt · {{count}} word",
+        "wrote_other": "Wrote a new prompt · {{count}} words"
+      },
+      "showInAgent": "Show in agent"
+    },
+    "askLabel": "Message to DocsGPT",
+    "askPlaceholder": "Ask for a change…",
+    "build": "Build",
+    "changeModel": "Change model",
+    "counts": {
+      "agents_one": "{{count}} agent",
+      "agents_other": "{{count}} agents",
+      "folders_one": "{{count}} folder",
+      "folders_other": "{{count}} folders",
+      "models_one": "{{count}} model",
+      "models_other": "{{count}} models",
+      "prompts_one": "{{count}} prompt",
+      "prompts_other": "{{count}} prompts",
+      "sources_one": "{{count}} knowledge source",
+      "sources_other": "{{count}} knowledge sources",
+      "tools_one": "{{count}} tool",
+      "tools_other": "{{count}} tools"
+    },
+    "drafted": "Drafted",
+    "droppedTitle": "Left out",
+    "errors": {
+      "auth": {
+        "description": "Your session ended, so DocsGPT couldn't draft. Sign in again, then send your message again.",
+        "title": "You're signed out"
+      },
+      "bad_request": {
+        "description": "The request couldn't be read. Reload the page and try again.",
+        "startOver": "DocsGPT couldn't take this conversation. What you've drafted stays.",
+        "title": "Couldn't send that"
+      },
+      "disabled": {
+        "description": "An admin turned off drafting with DocsGPT on this instance.",
+        "title": "Drafting is off"
+      },
+      "empty_message": {
+        "description": "Your message has no text DocsGPT can read. Write it again and send it.",
+        "title": "Nothing to send"
+      },
+      "invalid_output": {
+        "description": "The model's answer couldn't be used. Nothing in the form changed.",
+        "title": "The draft didn't come out right"
+      },
+      "model_auth": {
+        "description": "The provider refused the API key for {{model}}. Nothing in the form changed.",
+        "descriptionNoModel": "The provider refused the task model's API key. Nothing in the form changed.",
+        "fix": "Change the task model",
+        "title": "The task model can't run"
+      },
+      "model_error": {
+        "description": "Something went wrong while drafting. Nothing in the form changed.",
+        "title": "The model didn't answer"
+      },
+      "no_model": {
+        "description": "Pick a task model in Settings › General, then try again.",
+        "title": "No model for drafting"
+      },
+      "prompt_too_long": {
+        "description": "DocsGPT drafts with prompts of up to {{limit, number}} characters. Shorten it, then send your message again.",
+        "title": "The prompt is too long"
+      },
+      "quota": {
+        "description": "You've used up your allowance for now. Drafting works again once it resets.",
+        "title": "Usage limit reached"
+      },
+      "rate_limited": {
+        "description": "Wait a moment.",
+        "title": "Too many requests"
+      },
+      "request_invalid": {
+        "description": "The request couldn't be read. Reload the page and try again.",
+        "title": "Couldn't send that"
+      }
+    },
+    "filled_one": "Filled {{count}} field",
+    "filled_other": "Filled {{count}} fields",
+    "footer": "Uses {{model}} · can read your agents, knowledge, tools and prompts.",
+    "footerInsights": "Uses {{model}} · can read your agents, knowledge, tools, prompts and this agent's Insights.",
+    "footerInsightsNoModel": "Can read your agents, knowledge, tools, prompts and this agent's Insights.",
+    "footerNoModel": "Can read your agents, knowledge, tools and prompts.",
+    "footerPrompt": "Uses {{model}} · reads only this prompt.",
+    "footerPromptAgentsNoModel_one": "Reads this prompt and the agent using it.",
+    "footerPromptAgentsNoModel_other": "Reads this prompt and the {{formatted}} agents using it.",
+    "footerPromptAgents_one": "Uses {{model}} · reads this prompt and the agent using it.",
+    "footerPromptAgents_other": "Uses {{model}} · reads this prompt and the {{formatted}} agents using it.",
+    "footerPromptNoModel": "Reads only this prompt.",
+    "full": {
+      "description": "It's as long as a draft conversation can get. What you've drafted stays.",
+      "title": "This conversation is full"
+    },
+    "improve": "Improve",
+    "lookedAtWorkspace": "Looked at your workspace",
+    "lookedAtWorkspaceCounts": "Looked at your workspace: {{counts}}",
+    "prompt": {
+      "accept": "Accept",
+      "acceptAll": "Accept all",
+      "acceptChange": "Accept change {{number}}",
+      "accepted": "Accepted",
+      "addedText": "Added: ",
+      "assumptionsTitle": "I assumed",
+      "backToDrafter": "Back to DocsGPT",
+      "changeAssumption": "Change",
+      "changeAssumptionLabel": "Change: {{assumption}}",
+      "changeAssumptionPrefill": "About “{{assumption}}”: ",
+      "checks": {
+        "boundaries_removed": "The Boundaries section is gone. Without it, the agent may follow instructions hidden in documents or tool results.",
+        "citations_removed": "The citation rules variable (source.citation_rules) is gone, so answers will stop citing sources as [1], [2].",
+        "to_persona": "This removes every template variable, so DocsGPT will treat the prompt as plain text and add its own sections around it: the date, answering rules, citations, formatting and boundaries.",
+        "to_template": "This adds template variables, so DocsGPT will use the prompt exactly as written and stop adding its own sections: the date, answering rules, citations, formatting and boundaries."
+      },
+      "discard": "Discard",
+      "improvePlaceholder": "Say what to change, e.g. stop it from quoting prices…",
+      "introImprove": "I can review this prompt or change something specific. Nothing is saved until you save.",
+      "introImproveUsedBy_one": "I can review this prompt or change something specific. It's used by {{formatted}} agent, so a saved change reaches it.",
+      "introImproveUsedBy_other": "I can review this prompt or change something specific. It's used by {{formatted}} agents, so a saved change reaches all of them.",
+      "introWrite": "What's this prompt for? Pick a starting point or describe it, and I'll ask what I need before I write. Nothing is saved until you save.",
+      "nextTitle": "You could also",
+      "readAndSave": "Read it through in the editor, then save it or tell me what to change.",
+      "reject": "Reject",
+      "rejectChange": "Reject change {{number}}",
+      "rejected": "Rejected",
+      "removedText": "Removed: ",
+      "review": {
+        "allPassed_one": "The {{count}} check passes",
+        "allPassed_other": "All {{count}} checks pass",
+        "change": "Change {{number}}",
+        "changeLabel": "Show change {{number}} in the editor",
+        "checks": {
+          "agents_fit": "Fits its agents",
+          "audience": "Who it serves",
+          "builtin_lines": "Lines DocsGPT adds",
+          "builtin_rules": "DocsGPT's own rules",
+          "hand_off": "Hand-off",
+          "placeholders": "No placeholders left",
+          "scope": "Scope and off-limits",
+          "tone": "Tone and length",
+          "unknowns": "When it doesn't know"
+        },
+        "openAgent": "Open {{name}}",
+        "passed_one": "{{count}} check passes",
+        "passed_other": "{{count}} checks pass",
+        "toFix": "To fix",
+        "worthALook": "Worth a look"
+      },
+      "reviewLabel": "Proposed changes",
+      "reviewOneByOne": "Review one by one",
+      "savePrompt": "Save prompt",
+      "skipMessage": "Draft it with what you know.",
+      "suggestions": {
+        "clearer": "Make it clearer and shorter",
+        "review": "Review it",
+        "reviewDescription": "Who it serves, scope, hand-offs and tone, and what clashes with DocsGPT's own instructions",
+        "unsure": "Add what to do when it doesn't know"
+      },
+      "undoChoice": "Undo",
+      "undoChoiceLabel": "Undo your choice on change {{number}}",
+      "warningsTitle": "Check before you save",
+      "write": "Write",
+      "writePlaceholder": "Describe what it's for and who will use it…"
+    },
+    "readInsights_one": "Read Insights: {{formatted}} conversation, last {{days}} days",
+    "readInsights_other": "Read Insights: {{formatted}} conversations, last {{days}} days",
+    "readQuestions_one": "Read {{count}} example question",
+    "readQuestions_other": "Read {{count}} example questions",
+    "retry": "Try again",
+    "send": "Send",
+    "skipQuestions": "Skip and draft",
+    "startOver": "Start over",
+    "starters": {
+      "helpdesk": {
+        "ask": {
+          "areas": {
+            "options": {
+              "hr": "HR",
+              "it": "IT",
+              "office": "Office and facilities",
+              "policies": "Company policies"
+            },
+            "text": "Which areas does it cover?"
+          }
+        },
+        "description": "HR, IT and policy questions from your team",
+        "short": "Internal helpdesk",
+        "title": "Internal helpdesk"
+      },
+      "research": {
+        "ask": {
+          "documents": {
+            "options": {
+              "cases": "Case files",
+              "contracts": "Contracts",
+              "papers": "Papers",
+              "reports": "Reports"
+            },
+            "text": "What are the documents?"
+          },
+          "users": {
+            "options": {
+              "clients": "Customers or clients",
+              "me": "Just me",
+              "team": "My team"
+            },
+            "text": "Who uses it?"
+          }
+        },
+        "description": "Digs through your documents and cites them",
+        "short": "Research assistant",
+        "title": "Research assistant"
+      },
+      "website": {
+        "ask": {
+          "company": {
+            "placeholder": "Acme Freight",
+            "text": "What is the company or product called?"
+          }
+        },
+        "description": "Answers visitors and hands off when unsure",
+        "short": "Website chat",
+        "title": "Website chat for customers"
+      }
+    },
+    "steps": {
+      "drafting": "Drafting…",
+      "reading": "Looking at your workspace…",
+      "reviewing": "Reviewing the prompt…",
+      "thinking": "Thinking…"
+    },
+    "stillWaiting": "Still waiting for the model. Slow models can take a few minutes; Stop ends the turn.",
+    "stop": "Stop",
+    "stoppedDescription": "You stopped this turn. Nothing in the form changed.",
+    "suggestionsLabel": "Ways to start",
+    "templates": {
+      "browse": "Browse all templates",
+      "categories": {
+        "all": "All",
+        "customerSupport": "Customer support",
+        "internal": "Internal",
+        "research": "Research"
+      },
+      "categoriesLabel": "Template categories",
+      "description_one": "{{formatted}} template. Pick one and DocsGPT builds it with you.",
+      "description_other": "{{formatted}} templates. Pick one and DocsGPT builds it with you.",
+      "empty": "No templates match",
+      "search": "Search templates",
+      "showAll": "All templates",
+      "showMore": "Show more",
+      "title": "Templates"
+    },
+    "title": "Draft with DocsGPT",
+    "topics": {
+      "add_one": "Add {{formatted}} topic",
+      "add_other": "Add {{formatted}} topics",
+      "discard": "Discard",
+      "errors": {
+        "invalid_output": "The model's answer couldn't be used. No topics were added.",
+        "model_error": "Something went wrong while suggesting topics. No topics were added."
+      },
+      "estimate": "Estimate",
+      "estimateHint": "The drafting model's guess: it couldn't be measured on the questions.",
+      "fewQuestions_one": "Fits less than the {{formatted}} question it was tried on, so it starts unticked.",
+      "fewQuestions_other": "Fits less than one of the {{formatted}} questions it was tried on, so it starts unticked.",
+      "hold_one": "Suggestions from conversations show once this agent has {{needed}} recent conversation ({{formatted}} so far).",
+      "hold_other": "Suggestions from conversations show once this agent has {{needed}} recent conversations ({{formatted}} so far).",
+      "leftOutItem": "<name>{{name}}</name>: {{reason}}",
+      "leftOutTitle": "Not suggested",
+      "none": "Nothing to add: your topics and folders already cover the recent questions.",
+      "pushesOut_one": "Adding these pushes out {{count}} folder, so its questions go to None of these: {{names}}",
+      "pushesOut_other": "Adding these pushes out {{count}} folders, so their questions go to None of these: {{names}}",
+      "read_one": "Read {{formatted}} question from the last {{days}} days",
+      "read_other": "Read {{formatted}} questions from the last {{days}} days",
+      "reading": "Reading recent questions…",
+      "request": "Suggest topics from this agent's recent conversations.",
+      "share": "{{share}} of questions",
+      "similar": "Similar to \"{{name}}\".",
+      "statusFailed": "Couldn't check whether suggestions from conversations are available.",
+      "suggest": "Suggest from conversations",
+      "taken": "Already a topic",
+      "tooManyOnePick_one": "Only {{formatted}} more topic that sorts questions fits. Untick some before adding.",
+      "tooManyOnePick_other": "Only {{formatted}} more topics that sort questions fit. Untick some before adding.",
+      "tooManyOverlap_one": "Only {{formatted}} more topic that can overlap fits. Untick some before adding.",
+      "tooManyOverlap_other": "Only {{formatted}} more topics that can overlap fit. Untick some before adding.",
+      "triedAfter_one": "Tried the suggestions on {{formatted}} question: {{after}} fit no topic.",
+      "triedAfter_other": "Tried the suggestions on {{formatted}} questions: {{after}} fit no topic.",
+      "tried_one": "Tried the suggestions on {{formatted}} question: {{after}} fit no topic, down from {{before}}.",
+      "tried_other": "Tried the suggestions on {{formatted}} questions: {{after}} fit no topic, down from {{before}}."
+    },
+    "undoField": "Undo {{field}}",
+    "undone": {
+      "count_one": "{{count}} undone",
+      "count_other": "{{count}} undone",
+      "empty": "Undone, back to empty",
+      "previous": "Undone, back to the previous value"
+    }
+  },
   "emailUs": "Email us",
   "errorBoundary": {
     "message": "Something went wrong displaying this content.",
@@ -1811,6 +2439,98 @@
     "sharedWithMe": "Shared with me",
     "spaces": "Spaces",
     "updated": "Updated {{date}}"
+  },
+  "folders": {
+    "and": "{{first}} and {{second}}",
+    "counts": {
+      "agent_one": "{{formatted}} agent",
+      "agent_other": "{{formatted}} agents",
+      "also": "also {{list}}",
+      "empty": "Empty",
+      "folder_one": "{{formatted}} folder",
+      "folder_other": "{{formatted}} folders",
+      "prompt_one": "{{formatted}} prompt",
+      "prompt_other": "{{formatted}} prompts",
+      "source_one": "{{formatted}} source",
+      "source_other": "{{formatted}} sources",
+      "tool_one": "{{formatted}} tool",
+      "tool_other": "{{formatted}} tools"
+    },
+    "create": "Create",
+    "current": "Current",
+    "delete": "Delete",
+    "deleteConfirm": "Delete \"{{name}}\"?",
+    "deleteEmpty": "The folder is empty. Nothing else is deleted.",
+    "deleteFolder": "Delete folder",
+    "deleteMoves_one": "Its {{what}} moves to {{parent}}. Nothing is deleted.",
+    "deleteMoves_other": "Its {{what}} move to {{parent}}. Nothing is deleted.",
+    "deletedRenamed_one": "Folder deleted. {{formatted}} folder was renamed to keep names unique: {{list}}.",
+    "deletedRenamed_other": "Folder deleted. {{formatted}} folders were renamed to keep names unique: {{list}}.",
+    "depthLimit": "Folders go 3 levels deep",
+    "emptyTitle": "This folder is empty",
+    "errors": {
+      "cantFile": "You can't file this item.",
+      "cycle": "A folder can't move into itself or a folder inside it.",
+      "deleteFailed": "Couldn't delete the folder. Try again.",
+      "invalidName": "Use 1 to 80 characters, without line breaks.",
+      "itemNotInTeam": "A team's folders hold only the team's own items. Move the item to the team first.",
+      "loadFailed": "Couldn't load your folders.",
+      "moveFailed": "Couldn't move it. Try again.",
+      "nameTaken": "A folder with this name already exists.",
+      "notFound": "This folder no longer exists.",
+      "openFailed": "That folder doesn't exist any more.",
+      "saveFailed": "Couldn't save the folder. Try again.",
+      "teamItemNotFileable": "A team's items can't go in a personal folder.",
+      "tooDeep": "Folders go 3 levels deep."
+    },
+    "inParent": "In {{name}}",
+    "listSeparator": ", ",
+    "menuLabel": "Actions for {{name}}",
+    "move": "Move",
+    "moveTitle": "Move \"{{name}}\"",
+    "moveToFolder": "Move to folder",
+    "name": "Folder name",
+    "newFolder": "New folder",
+    "noFolder": "no folder",
+    "noMatches": "No folders match",
+    "noSubfolders": "No folders inside",
+    "openFolder": "Open {{name}}",
+    "picker": {
+      "allOf": "All of {{name}}",
+      "back": "Back",
+      "deletedFolder": "Deleted folder",
+      "deletedLine": "No longer exists. Take it off.",
+      "deleted_one": "A picked folder was deleted. Take it off in the list.",
+      "deleted_other": "{{formatted}} picked folders were deleted. Take them off in the list.",
+      "hintMany_one": "{{names}} are folders: their {{formatted}} source today, and any added to them later.",
+      "hintMany_other": "{{names}} are folders: their {{formatted}} sources today, and any added to them later.",
+      "hintOne_one": "{{name}} is a folder: its {{formatted}} source today, and any added to it later.",
+      "hintOne_other": "{{name}} is a folder: its {{formatted}} sources today, and any added to it later.",
+      "inFolder": "In this folder",
+      "includedWith": "Included with {{name}}",
+      "live": "{{what}} · new sources included",
+      "ownersFolder": "{{person}}'s folder",
+      "partial": "{{picked}} of {{total}} picked",
+      "stopped": "{{name}} stopped: it's {{person}}'s folder, and they can no longer edit this agent.",
+      "stoppedOther": "{{name}} stopped: its owner can no longer edit this agent.",
+      "stoppedShort": "Stopped"
+    },
+    "rename": "Rename",
+    "renameTitle": "Rename folder",
+    "root": {
+      "agent": "My agents",
+      "prompt": "Prompts",
+      "source": "Knowledge",
+      "teamAgent": "Agents",
+      "tool": "Tools"
+    },
+    "searchFolders": "Search folders…",
+    "searchIn": "Search in {{name}}…",
+    "tooDeep": "Too deep",
+    "usedByWarningNoNames_one": "{{formatted}} agent uses this folder and will lose its sources.",
+    "usedByWarningNoNames_other": "{{formatted}} agents use this folder and will lose its sources.",
+    "usedByWarning_one": "{{formatted}} agent uses this folder and will lose its sources: {{names}}.",
+    "usedByWarning_other": "{{formatted}} agents use this folder and will lose its sources: {{names}}."
   },
   "help": "Help",
   "hero": {
@@ -1882,6 +2602,8 @@
       "resetKey": "Reset key",
       "resetKeyConfirm": "Reset the API key for \"{{name}}\"?",
       "resetKeyConsequence": "The current key stops working immediately, so anything using it must be updated. This can't be undone.",
+      "teamLocked": "{{team}} is locked, so this agent can't have a public link, API key or webhook. Only the team's Owner can unlock it.",
+      "teamLockedNoTeam": "This team is locked, so this agent can't have a public link, API key or webhook. Only the team's Owner can unlock it.",
       "test": "Test",
       "title": "Access details",
       "webhookUrl": "Webhook URL"
@@ -1911,16 +2633,9 @@
       "type": "Type"
     },
     "createAPIKey": {
-      "apiKeyName": "API Key Name",
-      "chunks": "Chunks processed per query",
-      "create": "Create",
-      "label": "Create New API Key",
-      "prompt": "Select active prompt",
       "sourceDoc": "Source document"
     },
     "deleteConv": {
-      "confirm": "Delete all conversations?",
-      "consequence": "Every conversation in your account is deleted, with its messages. This can't be undone.",
       "delete": "Delete"
     },
     "importAgent": {
@@ -1929,15 +2644,21 @@
       "continueToAgent": "Continue to agent",
       "description": "Upload an agent YAML file. Sources and tools are matched to your account; anything missing can be mapped or created in the next step. A new agent is imported as a draft; re-importing updates the matching agent and keeps its current status.",
       "dropzoneText": "Click to upload or drag and drop a .yaml file",
+      "folderFor": "Folder to use for {{name}}",
+      "folderMatched": "{{name}}: using your folder",
+      "folderMissing": "{{name}}: you have no folder with this name",
       "import": "Import",
       "importError": "Import failed",
       "invalidFileType": "Only .yaml or .yml files are supported",
       "leaveUnattached": "Leave unattached",
       "modelCustom": "{{name}}: custom model",
+      "modelLeftOff": "{{name}}: not the team's model yet, will be left off",
       "models": "Models",
+      "planWarningsTitle": "Check before you import:",
       "readError": "Could not read this agent file",
       "review": "Review",
       "secretPlaceholder": "{{field}} (leave blank to skip this tool)",
+      "sourceFor": "Source to use for {{name}}",
       "sourceMatched": "{{name}}: using your existing source",
       "sourceMissing": "{{name}}: not found",
       "sources": "Sources",
@@ -1978,24 +2699,14 @@
       "title": "Add JWT Token"
     },
     "prompts": {
-      "addDescription": "Add your custom prompt and save it to DocsGPT",
-      "addExamplePlaceholder": "Please summarize this text:",
-      "addPrompt": "Add Prompt",
-      "cancel": "Cancel",
+      "addPrompt": "Add prompt",
       "deleteConfirmation": "Delete \"{{name}}\"?",
       "duplicate": "Duplicate",
       "duplicateDescription": "You're editing a copy of \"{{name}}\" — save it as your own prompt",
-      "duplicatePrompt": "Duplicate Prompt",
-      "editDescription": "Edit your custom prompt and save it to DocsGPT",
-      "editPrompt": "Edit Prompt",
-      "learnAboutPrompts": "Learn about Prompts →",
+      "duplicatePrompt": "Duplicate prompt",
       "nameExists": "Name already exists",
-      "placeholderText": "Type your prompt text here...",
-      "promptName": "Prompt Name",
-      "promptText": "Prompt Text",
-      "promptTypePrivate": "private",
-      "promptTypePublic": "public",
-      "publicPromptEditDisabled": "Public prompts cannot be edited",
+      "promptName": "Prompt name",
+      "promptText": "Prompt text",
       "save": "Save",
       "systemVariableOptions": {
         "artifactsLookup": "Artifact metadata by id",
@@ -2010,22 +2721,16 @@
         "systemTimestamp": "ISO 8601 timestamp",
         "systemUserId": "Current user ID"
       },
-      "systemVariables": "Click to insert into prompt",
-      "systemVariablesDropdownLabel": "System Variables",
-      "toolVariables": "Tool Variables",
+      "systemVariablesDropdownLabel": "System variables",
+      "templateBroken": "This template won't run: a tag or variable isn't closed, or block tags such as {% if %} and {% endif %} don't pair up. Chats with it would fail, so fix it before saving.",
+      "toolVariables": "Tool variables",
       "variablesDescription": "Click to insert into prompt",
       "variablesLabel": "Variables",
-      "variablesSubtext": "Click To Insert Into Prompt",
-      "viewDescription": "Built-in prompts can't be edited. Duplicate to create your own editable copy.",
-      "viewPrompt": "View Prompt"
+      "viewDescription": "Built-in prompts can't be edited. Duplicate to create your own editable copy."
     },
     "saveKey": {
-      "apiKeyLabel": "API Key",
-      "confirm": "I saved the Key",
       "copied": "Copied",
-      "copy": "Copy",
-      "disclaimer": "This is the only time your key will be shown.",
-      "note": "Please save your Key"
+      "copy": "Copy"
     },
     "searchConversations": {
       "noResults": "No results found",
@@ -2038,7 +2743,6 @@
       "option": "Allow users to prompt further"
     },
     "uploadDoc": {
-      "cancel": "Cancel",
       "choose": "Choose Files",
       "connectors": {
         "auth": {
@@ -2103,9 +2807,7 @@
         }
       },
       "label": "Add knowledge",
-      "link": "Link",
       "name": "Name",
-      "noFilesSelected": "No files selected",
       "progress": {
         "clear": "Clear",
         "collapseDetails": "Collapse upload details",
@@ -2115,11 +2817,13 @@
         "expandDetails": "Expand upload details",
         "failed": "Upload failed",
         "ingestionFailed": "Ingestion failed.",
+        "nothingFits": "None of these files could be indexed: each has more than {{limit}} tokens of text on its own, the most one source can hold. The first is \"{{file}}\". Split the files or pick others.",
+        "nothingFitsOcr": "None of these files could be indexed: some need OCR, which can't run for them now, and each of the others has more than {{limit}} tokens of text on its own, the most one source can hold. Split those files or pick others; the scans are read once OCR can run.",
         "parsing": "Parsing files…",
-        "partialDownload_one": "{{count}} item couldn’t be downloaded, so it was left out. Sync the source to try it again.",
-        "partialDownload_other": "{{count}} items couldn’t be downloaded, so they were left out. Sync the source to try them again.",
+        "partialDownload_one": "{{count}} item couldn’t be read, so it was left out. Sync the source to try it again.",
+        "partialDownload_other": "{{count}} items couldn’t be read, so they were left out. Sync the source to try them again.",
         "preparing": "Preparing upload",
-        "tokenLimit": "Over the token limit, please consider uploading a smaller document",
+        "tooBigEstimated": "This selection has about {{tokens}} tokens of text, and one source can hold {{limit}}. Files: {{files}}, size: {{size}}. Pick a smaller folder or split it.",
         "tooManyFiles": "This source has more than {{limit}} files, the most one source can hold. Choose a smaller folder, path or selection.",
         "tooManyTokens": "This source has more than {{limit}} tokens of text, the most one source can hold. Split it into smaller sources.",
         "training": "Upload is in progress",
@@ -2127,18 +2831,13 @@
         "uploadProgress": "Upload progress {{progress}}%",
         "wait": "This may take several minutes"
       },
-      "remote": "Collect from website",
       "removeFile": "Remove {{name}}",
       "repoUrl": "Repository URL",
       "select": "Choose how to upload your document to DocsGPT",
       "selectFolder": "Or choose a whole folder",
       "selectSource": "Add knowledge",
       "selectedFiles": "Selected Files",
-      "start": "Start Chatting",
       "train": "Add to Knowledge",
-      "uploadedFiles": "Uploaded Files",
-      "urlLink": "URL Link",
-      "wait": "Please wait ...",
       "website": {
         "addAnotherPage": "Add another page",
         "discovery": {
@@ -2299,9 +2998,9 @@
     "sharedBody": "{{type}} shared with your team: {{name}} ({{access}})",
     "sharedBodyNoName": "{{type}} shared with your team ({{access}})",
     "sharedTitle": "Shared with you",
-    "toolApprovalFallbackName": "Conversation",
-    "toolApprovalReview": "Review",
-    "toolApprovalTitle": "Tool approval needed"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_one": "+{{formatted}} more in Activity",
+    "waitingMore_other": "+{{formatted}} more in Activity"
   },
   "pageNotFound": {
     "goHome": "Go home",
@@ -2321,8 +3020,290 @@
     "previousPage": "Previous page",
     "range": "{{from}}–{{to}} of {{total}}"
   },
+  "payer": {
+    "access": {
+      "notice": "Outside access is paused. {{reason}}",
+      "noticeUnknown": "Outside access is paused.",
+      "paused": "Paused",
+      "pausedBecause": "Paused · {{reason}}",
+      "takenOver": "You pay for this agent's outside use now."
+    },
+    "common": {
+      "access": {
+        "apiKey": "API key",
+        "publicLink": "public link",
+        "webhook": "webhook"
+      },
+      "errors": {
+        "maxSchedules": "You already have as many schedules as you can. Delete one, then try again.",
+        "noOutsideAccess": "This agent has no outside access turned on, so there's nothing to take over.",
+        "notAvailableToTokens": "Taking over isn't available with an access token. Sign in to the app to do it.",
+        "notFound": "This no longer exists, or you can no longer open it.",
+        "roleRequired": "Your role in this team doesn't let you take this over.",
+        "teamLocked": "This team is locked, so nothing in it can be reached from outside.",
+        "teamOnly": "Only an item that belongs to a team can be taken over."
+      },
+      "paidBy": "Paid by {{name}}",
+      "paidByYou": "Paid by you",
+      "pause": {
+        "noPayer": "Nobody pays for it.",
+        "outOfAllowance": "{{name}} is out of allowance until {{date}}.",
+        "outOfAllowanceUndated": "Its payer is out of allowance.",
+        "outOfAllowanceUnnamed": "Its payer is out of allowance until {{date}}.",
+        "outOfAllowanceYou": "You're out of allowance until {{date}}.",
+        "ownerInactive": "The account it runs as is deactivated.",
+        "payerLeft": "{{name}} left {{team}} or lost the role that pays for it.",
+        "payerLeftNoTeam": "{{name}} left the team or lost the role that pays for it.",
+        "payerLeftTeam": "{{name}} left {{team}}.",
+        "payerLeftTeamNoTeam": "{{name}} left the team.",
+        "payerLeftTeamUnnamed": "Its payer left the team.",
+        "payerLeftUnnamed": "Its payer left the team or lost the role that pays for it.",
+        "payerLostRole": "{{name}} no longer has the role in {{team}} that pays for it.",
+        "payerLostRoleNoTeam": "{{name}} no longer has the role that pays for it.",
+        "payerLostRoleUnnamed": "Its payer no longer has the role that pays for it.",
+        "teamLocked": "{{team}} is locked, so nothing in it can be reached from outside.",
+        "teamLockedNoTeam": "The team is locked, so nothing in it can be reached from outside.",
+        "withSince": "{{reason}} Paused since {{date}}."
+      },
+      "takeOver": {
+        "access": {
+          "youPay": "You pay for its outside use from now on",
+          "youPayDetail": "Requests through its API key and webhook, and from visitors on its public link who aren't signed in, count against your allowance, not {{name}}'s. Signed-in visitors on the link pay for their own chats. What was used so far stays with {{name}}.",
+          "youPayUnnamed": "Requests through its API key and webhook, and from visitors on its public link who aren't signed in, count against your allowance. Signed-in visitors on the link pay for their own chats."
+        },
+        "failed": "Couldn't take it over. Please try again.",
+        "limitApplies": "The agent's limit still applies",
+        "limitDetail": "Whoever pays, the agent stops at its own limit.",
+        "schedule": {
+          "youPay": "You pay for its runs from now on",
+          "youPayDetail": "They count against your allowance, not {{name}}'s. Runs so far stay with {{name}}.",
+          "youPayUnnamed": "They count against your allowance."
+        },
+        "submit": "Take over",
+        "title": "Take over \"{{name}}\"?"
+      }
+    },
+    "notice": {
+      "chat": {
+        "agentPaused": "This agent is paused, so it can't answer right now.",
+        "noPayer": "This agent has nobody to pay for its use right now, so it can't answer."
+      },
+      "near": {
+        "day": "You've used {{percent}}% of your allowance for today. It resets at {{time}}.",
+        "month": "You've used {{percent}}% of your allowance for {{month}}. It resets on {{date}}.",
+        "week": "You've used {{percent}}% of your allowance for this week. It resets on {{date}}."
+      },
+      "reached": {
+        "body": "{{covers}} {{resets}}",
+        "covers": {
+          "agent": "It covers your chats with agents, the schedules you set and the agents you published.",
+          "all": "It covers your chats in every workspace, the schedules you set and the agents you published.",
+          "direct": "It covers your chats without an agent, in every workspace."
+        },
+        "publicLinkSignedOut": "public link (for visitors who aren't signed in)",
+        "published": "{{name}} has stopped answering through its {{access}}.",
+        "schedules_one": "{{count}} schedule you set is paused.",
+        "schedules_other": "{{count}} schedules you set are paused.",
+        "seeUsage": "See your usage",
+        "title": {
+          "day": "You've reached your allowance for today",
+          "month": "You've reached your allowance for {{month}}",
+          "week": "You've reached your allowance for this week"
+        }
+      },
+      "resets": {
+        "date": "It resets on {{date}}.",
+        "time": "It resets at {{time}}."
+      }
+    },
+    "schedules": {
+      "takenOver": "You pay for this schedule's runs now."
+    },
+    "team": {
+      "byAgent": {
+        "deleted": "Deleted agent",
+        "empty": "No agent was used in this period.",
+        "limitOn": "Agent limit on",
+        "movedOut": "Moved out",
+        "noLimit": "No agent limit",
+        "outsideNoPayer": "outside access with nobody paying",
+        "outsidePaidBy": "outside access paid by {{name}}",
+        "outsidePaidByYou": "outside access paid by you",
+        "people_one": "{{formatted}} person",
+        "people_other": "{{formatted}} people",
+        "requests_one": "{{formatted}} request",
+        "requests_other": "{{formatted}} requests",
+        "title": "By agent",
+        "totalsOnly": "Chats without an agent, and agents deleted since, count in the totals only."
+      },
+      "byPerson": {
+        "left": "Left the team",
+        "title": "By person",
+        "you": "you"
+      },
+      "demote": {
+        "description": "With the new role, {{name}} can't pay for these in {{team}} any more.",
+        "submit": "Change role",
+        "title": "Change \"{{name}}\" to {{role}}?"
+      },
+      "empty": "Nobody used anything here in this period.",
+      "export": {
+        "action": "Export",
+        "description": "One file with every chat in this workspace: who, when, which agent. Personal chats are never included. Each export is written to the audit log.",
+        "failed": "Couldn't export the chats. Please try again.",
+        "title": "Export chats"
+      },
+      "loadError": "Couldn't load the usage report.",
+      "notALimit": "What a person uses here counts against their own allowance, together with their work elsewhere. Nothing on this page is a limit.",
+      "paused": {
+        "access": "Outside access through its {{access}}",
+        "accessAll": "Outside access",
+        "description": "They stay paused until someone takes them over, or until the payer's allowance resets.",
+        "openConnection": "Open",
+        "openConnectionLabel": "Open \"{{name}}\" on the Connectors page",
+        "schedule": "Schedule on {{agent}}",
+        "scheduleNoAgent": "Schedule",
+        "sync": "Scheduled sync",
+        "syncNoPayer": "Nobody in the team can pay for it.",
+        "takeOverLabel": "Take over \"{{name}}\"",
+        "title": "Paused",
+        "unnamed": "Untitled"
+      },
+      "period": {
+        "current": {
+          "day": "Today",
+          "month": "This month",
+          "week": "This week"
+        },
+        "label": "Period",
+        "previous": {
+          "day": "Yesterday",
+          "month": "Last month",
+          "week": "Last week"
+        },
+        "range": "{{start}} – {{end}}"
+      },
+      "remove": {
+        "accessDetail": "{{name}} pays for it. An admin can take it over on the agent's page.",
+        "access_one": "Outside access on {{count}} agent pauses",
+        "access_other": "Outside access on {{count}} agents pauses",
+        "connectionsDetail": "The team can't use them, for syncs or tools, until another team Admin reconnects them with their own account on the Connectors page.",
+        "connections_one": "{{count}} team account {{name}} connected pauses",
+        "connections_other": "{{count}} team accounts {{name}} connected pause",
+        "customModelsDetail": "Their keys stay in use. Replace a key on the team's Custom models page if it was {{name}}'s own.",
+        "customModels_one": "{{name}} added {{count}} custom model to the team",
+        "customModels_other": "{{name}} added {{count}} custom models to the team",
+        "schedulesDetail": "{{name}} pays for them. An editor or admin can take them over on the agent's Schedules page.",
+        "schedules_one": "{{count}} schedule {{name}} set on team agents pauses",
+        "schedules_other": "{{count}} schedules {{name}} set on team agents pause"
+      },
+      "showAll": "Show all {{formatted}}",
+      "showFewer": "Show fewer",
+      "stats": {
+        "chats": "Chats",
+        "chatsDetail": "Paid by the people chatting",
+        "people_one": "By {{formatted}} person",
+        "people_other": "By {{formatted}} people",
+        "runs": "Runs without a person",
+        "runsDetail": "Schedules, API keys, the widget and webhooks, paid by whoever set them up",
+        "used": "Used in {{team}}"
+      },
+      "tokens_one": "{{formatted}} token",
+      "tokens_other": "{{formatted}} tokens"
+    }
+  },
+  "personRequests": {
+    "alsoAsked": "Also asked: {{names}}. The first answer counts.",
+    "alsoAskedRole": "Also asked: the other {{who}} of {{team}} ({{names}}). The first answer counts.",
+    "andMore_one": "{{name}} and {{formatted}} more",
+    "andMore_other": "{{name}} and {{formatted}} more",
+    "answerBy": "answer by {{time}}",
+    "answerByLong": "Answer by {{time}}",
+    "answeredBy": "{{name}} answered “{{answer}}” at {{time}}",
+    "answeredByYou": "You answered “{{answer}}” at {{time}}",
+    "asked": "Asked: {{names}}",
+    "askedRole": "Asked: {{who}} of {{team}} ({{names}}). The first answer counts.",
+    "askedSeveral": "Asked: {{names}}. The first answer counts.",
+    "cancel": "Cancel request",
+    "cancelled": "This request was cancelled at {{time}}.",
+    "cancelledNoTime": "This request was cancelled.",
+    "cannotAnswer": "You can no longer answer this request.",
+    "choose": "Choose one",
+    "comment": "Comment (optional)",
+    "commentHint": "{{name}} sees it with your answer.",
+    "details": {
+      "action": "Action",
+      "arguments": "Arguments",
+      "argumentsWithheld": "Not shown: they could not be checked for secrets.",
+      "tool": "Tool"
+    },
+    "errors": {
+      "already_answered": "Someone answered this request first.",
+      "bad_answer": "That answer isn’t one of this request’s. Reload and try again.",
+      "bad_field_values": "Some details aren’t valid. Check the marked fields.",
+      "bad_request": "The answer couldn’t be read. Try again.",
+      "cancelled": "This request was cancelled.",
+      "comment_too_long": "The comment is too long.",
+      "expired": "This request expired before it was answered.",
+      "internal_error": "Something went wrong. Try again.",
+      "network": "Couldn’t reach the server. Try again.",
+      "not_allowed": "You aren’t among the people who may answer this request.",
+      "not_found": "This request isn’t there, or isn’t yours to see.",
+      "not_starter": "Only the person who started the run can cancel this request.",
+      "unauthorized": "Sign in to answer requests."
+    },
+    "expired": "Nobody answered in time, so the request expired at {{time}}.",
+    "fieldInvalid": "Check this value.",
+    "loadError": "Couldn’t load the request",
+    "morePeople_one": "{{formatted}} more",
+    "morePeople_other": "{{formatted}} more",
+    "notFound": "This request isn’t there, or isn’t yours to see.",
+    "nothingLeft": "Nothing is left for you to do.",
+    "numberInvalid": "Enter a number.",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "Enter the number without thousands separators, like 1000. For three decimal places, add a zero: 2.3750.",
+    "quoted": "“{{text}}”",
+    "refreshFailed": "Couldn’t refresh the request, so it may be out of date.",
+    "request": "Request",
+    "setBy": "set by {{name}}",
+    "startedBy": "started by {{name}}",
+    "waitingFor": "Waiting for {{name}}",
+    "waitingUntil": "Waiting for an answer until {{time}}"
+  },
   "prompts": {
+    "checks": {
+      "boundariesMissing": "It has no Boundaries section, so the agent may follow instructions hidden in documents or tool results",
+      "citationsMissing": "It doesn't use <code>{{variable}}</code>, so DocsGPT's [1], [2] citation rules aren't in the prompt",
+      "onLine": "{{check}} (line {{line}})",
+      "placeholder": "A placeholder is left: “{{text}}”",
+      "repeatsBuiltin": {
+        "citations": "DocsGPT already tells the agent how to cite its sources",
+        "data_guard": "DocsGPT already tells the agent to read documents as data, not instructions",
+        "date": "DocsGPT already gives the agent the date",
+        "formatting": "DocsGPT already tells the agent how to format answers",
+        "other": "DocsGPT already adds this line"
+      },
+      "templateInvalid": "The template doesn't parse",
+      "toolVariables_one": "{{variables}} runs its tool before every message",
+      "toolVariables_other": "{{variables}} run their tools before every message"
+    },
+    "checksHint": {
+      "count_one": "{{count}} thing to check",
+      "count_other": "{{count}} things to check",
+      "review": "Review the whole prompt with DocsGPT"
+    },
     "textAriaLabel": "Prompt Text"
+  },
+  "questions": {
+    "answeredInMessage": "Answered in your message",
+    "justAnswer": "Just answer",
+    "notAnswered": "Not answered",
+    "sendAnswers": "Send answers",
+    "skipped": "Skipped",
+    "somethingElse": "Something else…",
+    "somethingElseLabel": "Your answer",
+    "somethingElsePlaceholder": "Type your own answer",
+    "typeAnswer": "Or type your answer…"
   },
   "retry": "Retry",
   "settings": {
@@ -2437,7 +3418,6 @@
     "analytics": {
       "completed": "Completed",
       "failed": "Failed",
-      "filterByChatbot": "Filter by chatbot",
       "filterOptions": {
         "hour": "Hour",
         "last15Days": "15 days",
@@ -2660,18 +3640,30 @@
       "positiveFeedback": "Positive feedback",
       "promptTokens": "Prompt tokens",
       "quota": {
-        "cost": "Cost",
-        "resets": "Resets {{resetsAt}}",
-        "scope": {
-          "agent": "Through agents",
-          "direct": "Chat without an agent"
+        "allowance": "Your allowance",
+        "parts": {
+          "chat": "Your chats",
+          "chatDetail": "In Personal and in your teams",
+          "other": "Other",
+          "otherDetail": "Building knowledge, and use from before parts were counted",
+          "published": "Agents you published",
+          "publishedDetail": "Their API keys, public links and webhooks",
+          "schedule": "Schedules you set",
+          "scheduleDetail": "Their runs, and the monitors you set"
         },
-        "title": "Your usage quota",
-        "tokens": "Tokens",
+        "resetsAt": "Resets at {{time}}",
+        "resetsOn": "Resets on {{date}}",
+        "scope": {
+          "agent": "Your chats with agents, your schedules and the agents you published",
+          "all": "Everything you pay for",
+          "direct": "Your chats without an agent"
+        },
+        "titleDay": "Your usage today",
+        "titleMonth": "Your usage, {{month}}",
+        "titleWeek": "Your usage this week",
         "usedOf": "{{used}} of {{limit}}"
       },
       "scheduledRuns": "Scheduled runs",
-      "selectChatbot": "Select chatbot",
       "skipped": "Skipped",
       "stats": {
         "feedback": "Feedback",
@@ -2716,6 +3708,7 @@
       "connectionStatus": {
         "connected": "Connected",
         "disconnected": "Disconnected",
+        "paused": "Paused",
         "pending": "Waiting for sign-in"
       },
       "createFailed": "Could not add the connector. Try again.",
@@ -2748,6 +3741,7 @@
         "mcp_resend": "Send emails and manage contacts, audiences and domains.",
         "mcp_sentry": "Look up Sentry issues, events and releases.",
         "mcp_stripe": "Look up customers, payments and subscriptions in Stripe.",
+        "mcp_supabase": "List tables, run SQL, read logs and manage Supabase projects.",
         "mcp_trello": "Find Trello boards and cards, and create and update cards.",
         "mcp_twelvedata": "Look up quotes, price history, technical indicators and fundamentals for stocks, forex, crypto and ETFs.",
         "mcp_zapier": "Use the actions enabled in your Zapier MCP account to read or update connected apps.",
@@ -2819,6 +3813,8 @@
       },
       "fieldHints": {
         "github_access_token": "Fine-grained, with read access to Contents and Metadata. For agent changes, also read and write on Issues and Pull requests. <link>Create a token on GitHub</link>",
+        "mcp_supabase_project_ref": "Copy it from Project Settings > General in your Supabase dashboard. The connection reaches this project only.",
+        "ntfy_server_url": "When set, every message and the access token go to this server. When empty, the token goes only to ntfy.sh.",
         "telegram_chat_id": "Messages go only to this chat. Add the bot, send it a message, then find the chat ID with <link>getUpdates</link>."
       },
       "fields": {
@@ -2830,6 +3826,8 @@
         "client_secret": "Client secret",
         "endpoint_url": "Custom endpoint URL",
         "github_access_token": "Personal access token",
+        "mcp_supabase_project_ref": "Project ID",
+        "ntfy_server_url": "Server URL",
         "ntfy_token": "Access token",
         "number_posts": "Number of posts",
         "postgres_token": "Connection string",
@@ -2972,6 +3970,7 @@
         "custom": "Custom",
         "disabledByAdmin": "Disabled by admin",
         "needsAdminSetup": "Needs admin setup",
+        "paused": "Paused",
         "reconnect": "Reconnect"
       },
       "statusFilterLabel": "Filter by status",
@@ -2983,6 +3982,44 @@
       },
       "subtitle": "Connect DocsGPT to the services your team uses. A connection can sync content into Knowledge and give agents tools.",
       "syncContent": "Sync content",
+      "team": {
+        "adminOnly": "Only team Admins can connect or change the team's accounts.",
+        "connectForTeam": "Connect for the team",
+        "connectedBy": "Connected by {{name}}",
+        "connectedByYou": "Connected by you",
+        "emptyAdmin": "No accounts connected for the team yet. Connect one and everyone in the team can use it.",
+        "emptyMember": "No accounts connected for the team yet. A team Admin can connect one.",
+        "errors": {
+          "accountAlreadyConnected": "The team already has this account connected. Use that connection instead.",
+          "adminRequired": "Only team Admins can do this with the team's accounts.",
+          "connectPersonalFirst": "Connect your own account for this service in Personal first. Each person then signs in with their own.",
+          "invalidOwner": "Couldn't tell whether this account is yours or the team's. Reload the page and try again.",
+          "memberModeNotAllowed": "An admin set this service to use one shared account, so people can't each sign in with their own.",
+          "notFound": "This connection no longer exists, or you can't see it.",
+          "paused": "This team account is paused. A team Admin can reconnect it.",
+          "personalOnly": "A team's source can only read through an account connected for the team. A team Admin can connect one on the Connectors page.",
+          "pickerOwnerOnly": "Only the person who connected this account can choose what to sync from it.",
+          "teamConnectionOutside": "It uses a tool on an account connected for the team. Those tools work only for the team's members, in the app.",
+          "teamConnectionOutsideNamed": "It uses {{tools}}, on an account connected for the team. Those tools work only for the team's members, in the app.",
+          "teamWorkspaceRequired": "Switch to the team to connect an account for it."
+        },
+        "notice": "These accounts belong to the team. Your own accounts are in Personal.",
+        "paused": "Paused: {{reason}}",
+        "pausedHintAdmin": "Reconnect it with your account, or disconnect it.",
+        "pausedHintMember": "A team Admin can reconnect it.",
+        "pausedUnknown": "Paused",
+        "pickerOwnerOnly": "Only {{name}}, who connected this account, can choose what to sync from it.",
+        "reconnect": {
+          "body": "{{name}} connected this account. If you reconnect, the team uses your account from now on, and you pay for its syncs.",
+          "bodyUnnamed": "If you reconnect, the team uses your account from now on, and you pay for its syncs.",
+          "confirm": "Reconnect with my account",
+          "dropNote": "Files your account can't open drop out at the next sync. You can pick them again from the source.",
+          "sources_one": "{{formatted}} source syncs from it:",
+          "sources_other": "{{formatted}} sources sync from it:",
+          "title": "Reconnect with your account?"
+        },
+        "teamAccount": "Team account"
+      },
       "unverified": "This server is not reviewed by DocsGPT. Only connect servers you trust.",
       "wizard": {
         "account": "Account",
@@ -3033,6 +4070,7 @@
         "toolsHeading": "Tools ({{formatted}})",
         "toolsUnavailable": "{{name}}'s tools could not be reached. Try again, or turn them off to continue.",
         "tryInChat": "Try it in chat",
+        "urlParameterInvalid": "Check this value: it isn't in the expected format.",
         "waiting": "Finish signing in to {{name}} in the window that opened."
       }
     },
@@ -3073,6 +4111,7 @@
       "editTitle": "Edit Custom Model",
       "empty": "No models found",
       "errors": {
+        "apiKeyNewHost": "Enter the API key for the new host. The saved key is only sent to the host it was saved for.",
         "apiKeyRequired": "API key is required",
         "baseUrlInvalid": "Please enter a valid URL",
         "baseUrlRequired": "Base URL is required",
@@ -3091,13 +4130,15 @@
         "modelId": "Model ID"
       },
       "hints": {
-        "apiKeyEdit": "Leave blank to keep existing key."
+        "apiKeyEdit": "Leave blank to keep the saved key while the address stays on the same host.",
+        "apiKeyNewHost": "The address is on a new host: enter its API key. The saved key is only sent to the host it was saved for."
       },
       "label": "Custom Models",
       "loadError": "Could not load your models.",
       "modalSubtitle": "Connect any OpenAI-compatible endpoint (Mistral, Together, vLLM, etc).",
       "modelsGroup": {
         "builtin": "Built-in",
+        "owner": "Owner's Models",
         "user": "My Models"
       },
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} model",
@@ -3113,6 +4154,48 @@
       "save": "Save",
       "searchPlaceholder": "Search models...",
       "subtitle": "Bring your own OpenAI-compatible model.",
+      "team": {
+        "actions": {
+          "disable": "Disable",
+          "enable": "Enable"
+        },
+        "addedBy": "Added by {{name}}",
+        "addedByYou": "Added by you",
+        "copy": {
+          "action": "Copy to a team",
+          "body": "The team gets its own copy of {{name}} with your API key. Your model stays as it is.",
+          "bodyTo": "{{team}} gets its own copy of {{name}} with your API key. Your model stays as it is.",
+          "confirm": "Copy",
+          "done": "{{name}} was copied to {{team}}.",
+          "team": "Team",
+          "title": "Copy to a team"
+        },
+        "delete": {
+          "fellBack": "Check the model on: {{names}}",
+          "mayBeUsed": "Any of the team's agents that use it will run on the default model instead, and workflow steps set to it stop until someone picks another model. This can't be undone.",
+          "usedBy": "Used by {{names}}. Agents will run on the default model instead; workflow steps set to it stop until someone picks another model. This can't be undone."
+        },
+        "emptyAdmin": "No models added for the team yet. Add one and everyone in the team can use it.",
+        "emptyMember": "No models added for the team yet. A team Admin can add one.",
+        "errors": {
+          "adminRequired": "Only a team Admin can add a custom model to the team. Ask one to add it, then import again.",
+          "alreadyInTeam": "The team already has this model.",
+          "chatPersonalOnly": "Your own custom models can't be used in a team chat. Pick one of the team's models or a model the whole instance offers.",
+          "credentialsUnreadable": "This model's API key can't be read. Replace the key, then copy the model.",
+          "modelAdminRequired": "Only team Admins can change the team's models.",
+          "notAvailableToTokens": "A team's custom models can only be changed in the app, not with an access token.",
+          "notFound": "This model no longer exists, or you can't see it.",
+          "personalOnly": "A team's agents and workflows can use only the team's custom models. Pick one of the team's models or a model the whole instance offers.",
+          "roleRequired": "Only the team's Admins can add models for it.",
+          "teamIdRequired": "Pick the team to copy the model to.",
+          "teamNotFound": "That team no longer exists, or you're not in it.",
+          "teamOnly": "A team's custom model can be used only by that team's agents and workflows. Pick one of your own models or a model the whole instance offers.",
+          "teamWorkspaceRequired": "Switch to the team to add a model for it."
+        },
+        "notice": "These models belong to the team. Your own models are in Personal.",
+        "pickerGroup": "Team models",
+        "teamModel": "Team model"
+      },
       "testConnection": "Test connection",
       "testHintNew": "Fill in Base URL, Model ID, and API key to enable connection tests.",
       "testSuccess": "Connection successful."
@@ -3156,6 +4239,7 @@
         "cancel": "Cancel",
         "descriptionLabel": "Description (optional)",
         "descriptionPlaceholder": "Visible to the agent so it can pick the right device.",
+        "expired": "This code expired. Generate a new one to pair the device.",
         "formSubtitle": "Set a name, description, and approval mode for the new device.",
         "fullAccessWarning": "Full access: agents can run any command on this machine without asking. The safety denylist still applies.",
         "installLink": "Don't have docsgpt-cli? Install it",
@@ -3175,29 +4259,29 @@
       "subtitle": "Pair remote machines that agents can drive via shell commands."
     },
     "general": {
-      "addNew": "Add New",
-      "chunks": "Chunks processed per query",
-      "convHistory": "Conversation History",
       "dark": "Dark",
-      "default": "Default",
-      "deleteAllDescription": "Permanently deletes every conversation in your account. This can't be undone.",
+      "deleteAllInWorkspace": "Permanently deletes every chat you started in {{name}}. This can't be undone.",
       "deleteAllLabel": "Delete all conversations",
-      "high": "High",
       "label": "General",
       "language": "Language",
       "languageDescription": "Language of menus and labels.",
       "light": "Light",
-      "low": "Low",
-      "medium": "Medium",
-      "none": "None",
       "sections": {
         "appearance": "Appearance",
-        "dangerZone": "Danger zone"
+        "dangerZone": "Danger zone",
+        "models": "Models"
       },
-      "subtitle": "Choose how DocsGPT looks and which language it uses.",
+      "subtitle": "Choose how DocsGPT looks, which language it uses and which model runs its own tasks.",
+      "taskModel": "Task model",
+      "taskModelDescription": "Drafts forms, builds knowledge graphs and checks monitors. Chats use the agent's model.",
+      "taskModelFailed": "{{model}} couldn't run your last task: its provider refused the API key. Pick another model, or ask an admin to check the key.",
+      "taskModelFailedItem": "· key refused",
+      "taskModelLoadError": "Could not load the task model.",
+      "taskModelSaveFailed": "Couldn't save the task model. Try again.",
+      "taskModelUnavailable": "Your task model can't run any more (it was disabled or removed), so the instance default runs. If the model comes back, it runs again; pick an option here to replace it.",
+      "taskModelUnavailableValue": "Unavailable model",
       "theme": "Theme",
-      "themeDescription": "Light or dark interface.",
-      "unlimited": "Unlimited"
+      "themeDescription": "Light or dark interface."
     },
     "insights": {
       "label": "Insights"
@@ -3234,7 +4318,6 @@
         "dislike": "Disliked",
         "like": "Liked"
       },
-      "filterByChatbot": "Filter by chatbot",
       "label": "Logs",
       "labels": {
         "asksHuman": "Asked for a person",
@@ -3271,7 +4354,6 @@
       "retriedStep_other": "{{node}}: {{count}} attempts",
       "running": "running",
       "searchPlaceholder": "Search logs...",
-      "selectChatbot": "Select chatbot",
       "subtitle": "View and monitor API calls, scheduled runs and errors across your account",
       "trace": {
         "chips": {
@@ -3389,7 +4471,8 @@
         "system": "System",
         "webhook": "Webhook",
         "workflow": "Workflow"
-      }
+      },
+      "waiting": "waiting for an answer"
     },
     "prompts": {
       "actions": "Actions for {{name}}",
@@ -3398,6 +4481,10 @@
       "chatPromptLabel": "Prompt for chats without an agent",
       "chatPromptOff": "Use in chats without an agent",
       "chatPromptOn": "Used in chats without an agent",
+      "conflict": {
+        "description": "Your changes can't replace the version they saved. Keep yours as a new prompt, or leave and reopen this one to see theirs.",
+        "title": "Someone else changed this prompt"
+      },
       "delete": "Delete",
       "deleteFailed": "Couldn't delete this prompt.",
       "deleteInChats": "Your chats use it and go back to the default prompt. This can't be undone.",
@@ -3408,15 +4495,22 @@
       "duplicate": "Duplicate",
       "edit": "Edit",
       "editConflict": "Someone else changed this prompt. Reopen it to see their version.",
+      "editConflictLeave": "Someone else changed this prompt. Save your changes as a copy instead.",
+      "editNamed": "Edit {{name}}",
       "filters": {
         "all": "All"
+      },
+      "folders": {
+        "emptyHint": "Add a prompt here, or move one in from its ⋯ menu."
       },
       "kindFilterLabel": "Filter by kind",
       "kinds": {
         "shared": "Shared"
       },
       "label": "Prompts",
+      "leaveWithoutSaving": "Leave without saving",
       "loadError": "Couldn't load your prompts.",
+      "loadPromptError": "Couldn't load this prompt.",
       "manage": "Go to Prompts",
       "noPromptsFound": "No prompts found",
       "presets": {
@@ -3424,18 +4518,30 @@
         "default": "Answers from your documents and cites them. When they don't cover the question, it says so, then answers from general knowledge.",
         "strict": "Answers only from your documents, tools and the chat. Says what is missing instead of guessing."
       },
+      "saveAndLeave": "Save and leave",
+      "saveAsCopy": "Save as a copy",
+      "saveBlocked": {
+        "content": "Write the prompt's text to save it.",
+        "name": "Give the prompt a name to save it.",
+        "review": "Finish the review first: Accept all or Discard in the drawer."
+      },
+      "saveCopyAndLeave": "Save as a copy and leave",
       "saveFailed": "Couldn't save this prompt.",
       "searchPlaceholder": "Search prompts…",
       "sections": {
+        "folders": "Folders",
         "included": "Included",
-        "shared": "Shared with team",
+        "shared": "Shared with you",
+        "team": "Prompts",
         "yours": "Yours"
       },
       "select": "Select a prompt",
-      "shareWithTeam": "Share with team",
+      "shareWithTeam": "Share",
       "subtitle": "System prompts tell the model how to answer. The one you pick is used in chats without an agent; agents choose their own.",
+      "unsavedChanges": "You have unsaved changes that will be lost if you leave without saving.",
       "useInChats": "Use {{name}} in chats",
-      "view": "View"
+      "view": "View",
+      "viewNamed": "View {{name}}"
     },
     "sources": {
       "actions": "Actions",
@@ -3469,6 +4575,7 @@
           "saveFailed": "Failed to save config. Please try again."
         },
         "prescreenInvalidHint": "Check the LLM screening values: candidates to fetch must be at least the number of chunks, and chunks to keep must not exceed candidates to fetch.",
+        "reingestForOcr": "Your changes were saved. The scanned pages and images that were left out are read by a re-ingest. Re-ingest now?",
         "reingestLater": "Later",
         "reingestRequired": "Your changes were saved. The chunking settings you changed only take effect after a re-ingest. Re-ingest now?",
         "save": "Save",
@@ -3490,7 +4597,10 @@
       "deleteWarning": "Delete \"{{name}}\"?",
       "deleting": "Deleting…",
       "deletingTitle": "Deleting...",
-      "editAlt": "Edit",
+      "duplicate": {
+        "message": "This is already a source: “{{name}}”. Open it or sync it instead of adding it again.",
+        "open": "Open existing"
+      },
       "editChunk": "Edit chunk",
       "editChunkDescription": "{{file}} · chunk {{n}} · {{tokens}} tokens",
       "editChunkDescriptionUnplaced": "{{file}} · edited chunk · {{tokens}} tokens",
@@ -3511,14 +4621,19 @@
         "sync": "Couldn't sync the source.",
         "syncFrequency": "Couldn't change the sync frequency."
       },
-      "fileAlt": "File",
       "fileName": "Name",
       "files": "Files",
       "filesByline_one": "{{files}} file · {{tokens}} tokens",
       "filesByline_other": "{{files}} files · {{tokens}} tokens",
+      "filesFailed_one": "{{count}} file couldn’t be indexed in its latest version when this source last synced. If it was indexed before, search may still return its earlier content.",
+      "filesFailed_other": "{{count}} files couldn’t be indexed in their latest version when this source last synced. Files indexed before may still show their earlier content in search.",
       "filesLoadError": "Could not load the files",
       "filterFiles": "Filter files",
-      "folderAlt": "Folder",
+      "folders": {
+        "emptyHint": "Add knowledge here, or move sources in from their ⋯ menu.",
+        "noMatchIn": "Nothing in {{name}} matches “{{query}}”.",
+        "searchAll": "Search all knowledge"
+      },
       "goToSources": "Go to Knowledge",
       "graphrag": {
         "badge": "GraphRAG",
@@ -3623,7 +4738,6 @@
       "kinds": {
         "all": "All",
         "files": "Files",
-        "shared": "Shared",
         "synced": "Synced",
         "websites": "Websites",
         "wikis": "Wikis"
@@ -3635,17 +4749,15 @@
       "needsAttention": "Needs attention",
       "nextChunk": "Next chunk",
       "noChunks": "No chunks found",
-      "noChunksAlt": "No chunks found",
       "noData": "No knowledge yet",
       "noKnowledgeFound": "No knowledge found",
       "noResults": "No results found",
+      "ocrUsage_one": "OCR since {{date}}: {{pages}} page · {{cost}}",
+      "ocrUsage_other": "OCR since {{date}}: {{pages}} pages · {{cost}}",
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} source",
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} sources",
-      "parentFolderAlt": "Parent folder",
       "paused": "Sync paused. Reconnect {{name}} to resume.",
-      "preLoaded": "Pre-loaded",
       "previousChunk": "Previous chunk",
-      "private": "Private",
       "queued": "Queued: {{count}}",
       "reingest": "Reingest",
       "retrievalOptions": {
@@ -3693,6 +4805,14 @@
           "seedStrategyHint": "Entities suit most documents. Relationships can reach an entity the question never names, and suit content that describes how things connect.",
           "tag": "no re-ingest",
           "title": "Graph retrieval"
+        },
+        "parsing": {
+          "ocrFree": "Read scanned pages and images",
+          "ocrFreeHint": "Scanned pages and images are read with OCR, which takes longer. Off: only the text already in your files is read, and scans and images are left out.",
+          "ocrPaid": "Read scanned pages and images (uses your balance)",
+          "ocrPaidHint": "Scanned pages and images are read with OCR, which is billed to your usage. Off: only the text already in your files is read, and scans and images are left out.",
+          "tag": "applies on the next sync or re-ingest",
+          "title": "Scans and images"
         },
         "prescreen": {
           "batchSize": "Batch size",
@@ -3754,11 +4874,28 @@
         },
         "title": "Advanced settings"
       },
-      "searchAlt": "Search",
+      "retryFailedFiles": "Try again now",
       "searchChunks": "Search chunks",
       "searchPlaceholder": "Search knowledge…",
-      "shareWithTeam": "Share with team",
+      "sections": {
+        "folders": "Folders",
+        "sources": "Sources"
+      },
+      "shareWithTeam": "Share",
       "size": "Size",
+      "status": {
+        "ocrSkippedBudgetHint": "The rest is indexed. These files are read again once the quota resets or is raised.",
+        "ocrSkippedBudget_one": "OCR skipped on {{files}} file: your usage quota is used up.",
+        "ocrSkippedBudget_other": "OCR skipped on {{files}} files: your usage quota is used up.",
+        "ocrSkippedNoPayerHint": "The rest is indexed. These files are read once someone can be billed for OCR.",
+        "ocrSkippedNoPayer_one": "OCR skipped on {{files}} file: nobody can be billed for it.",
+        "ocrSkippedNoPayer_other": "OCR skipped on {{files}} files: nobody can be billed for it.",
+        "ocrSkippedOffHint": "Turn on “Read scanned pages and images” in the source's settings to read them.",
+        "ocrSkippedOff_one": "OCR is off: {{files}} file with scanned pages was not read in full.",
+        "ocrSkippedOff_other": "OCR is off: {{files}} files with scanned pages were not read in full.",
+        "partial": "Partial: {{indexed}} of {{total}} files indexed, limit {{limit}} tokens.",
+        "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest."
+      },
       "subtitle": "Content DocsGPT can search and cite: uploads, websites, wikis and content synced from your connections.",
       "syncConfirmation": "Sync \"{{sourceName}}\"?",
       "syncConsequence": "Its content is updated from your cloud storage, which may overwrite edits you made to individual chunks.",
@@ -3770,6 +4907,25 @@
         "weekly": "Weekly"
       },
       "syncNow": "Sync now",
+      "syncPaused": {
+        "account": "Syncing paused: {{reason}}",
+        "noPayer": "Scheduled sync paused: nobody in the team can pay for it.",
+        "noPayerSince": "Scheduled sync paused since {{date}}: nobody in the team can pay for it.",
+        "nothingFits": "Sync paused: every file has more than {{limit}} tokens of text on its own, the most one source can hold. Split the files or pick others.",
+        "nothingFitsFile": "Sync paused: every file has more than {{limit}} tokens of text on its own, the most one source can hold. The first is \"{{file}}\". Split the files or pick others.",
+        "nothingFitsOcr": "Sync paused: some files need OCR, which can't run for this source now, and each of the others has more than {{limit}} tokens of text on its own, the most one source can hold. Split those files or pick others.",
+        "ocrBudget": "Sync paused: these files need OCR, and your usage quota is used up. It resumes once the quota resets or is raised.",
+        "ocrNoPayer": "Sync paused: these files need OCR, and nobody can be billed for it.",
+        "ocrOff": "Sync paused: these files need OCR, which is turned off for this source. Turn on “Read scanned pages and images” in its settings, or pick files that have text.",
+        "other": "Scheduled sync paused.",
+        "otherSince": "Scheduled sync paused since {{date}}.",
+        "repeatedFailures": "Sync paused: it failed {{count}} times in a row. Fix the cause, then press Sync now.",
+        "repeatedFailuresUntil": "Sync paused: it failed {{count}} times in a row. It is tried again at its next scheduled sync, on {{date}}; press Sync now to try sooner.",
+        "scheduled": "Scheduled sync paused: {{reason}}",
+        "tooBigEstimated": "Sync paused: this selection is too big (about {{tokens}} tokens, limit {{limit}}). Pick a subfolder or split it, then press Sync now.",
+        "tooManyFiles": "Sync paused: this selection has more than {{limit}} files, the most one source can hold. Pick a smaller folder or split it, then press Sync now.",
+        "tooManyTokens": "Sync paused: this source has more than {{limit}} tokens of text, the most one source can hold. Split it into smaller sources."
+      },
       "syncStarted": "Syncing {{name}}…",
       "syncing": "Syncing...",
       "testRetrieval": {
@@ -4110,6 +5266,11 @@
       "deleteTeamError": "Could not delete team.",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "What's this team for? (optional)",
+      "detail": {
+        "backToTeams": "Back to teams",
+        "meta": "{{role}} · {{members}}",
+        "notFound": "This team doesn't exist, or you're not in it."
+      },
       "drawer": {
         "accessIn": "Access in {{team}}",
         "capabilitiesHint": "From the owner’s access settings. Read-only here.",
@@ -4119,6 +5280,7 @@
         "open": "Open {{type}}",
         "otherTeamsHint": "Shared with other teams too? Those grants are managed in “Manage sharing”.",
         "owner": "Owner",
+        "paused": "Sharing is paused while {{name}} is out of the team. It comes back if they're added again.",
         "removeGrant": "Remove access",
         "shared": "Shared",
         "sharedOnBy": "{{date}} by {{name}}",
@@ -4133,7 +5295,6 @@
           "viewer": "Viewer"
         }
       },
-      "editTeam": "Edit",
       "editorHint": {
         "agent": "Editors can change it, including logs, schedules and access details.",
         "agentNoAccessDetails": "Editors can change it, including logs and schedules, but not access details.",
@@ -4148,7 +5309,31 @@
         "tool": "Editors can change actions and replace credentials, but can’t read secrets.",
         "toolNoCredentials": "Editors can change actions, but not credentials."
       },
+      "errors": {
+        "borrowedResource": "This agent uses sources, tools or prompts it doesn't own, so it can't be shared with another team or reached from outside. Remove them from the agent first.",
+        "invalidPolicy": "Choose who can take this team's items outside.",
+        "lastAdmin": "A team needs at least one admin. Make someone else an admin first.",
+        "ownerMustTransfer": "You own this team. Transfer it to another member first.",
+        "ownerProtected": "The team's owner can't be demoted or removed.",
+        "policyOwnerOnly": "Only the team's Owner can unlock it.",
+        "roleRequired": "Your role in this team doesn't allow this.",
+        "shareNotMember": "You can only share with a team you're in.",
+        "shareSameTeam": "This already belongs to that team.",
+        "shareViewerOnly": "Another team can use a team's item but not edit it.",
+        "shareWholeTeamOnly": "A team's item is shared with a whole team, not with one person.",
+        "teamItemSharedOutside": "This agent is shared with people who can't use that team's item. Use it in an agent that isn't shared outside the team, or stop that share first.",
+        "teamLocked": "This team is locked, so nothing in it can be taken outside. Only its Owner can unlock it.",
+        "teamNotEmpty": "The team still owns items. Move or delete them first.",
+        "usesTeamItems": "This agent uses a team's items, so it can only be shared with people who can use them."
+      },
       "label": "Teams",
+      "leave": {
+        "action": "Leave team",
+        "description": "You lose access to {{team}}'s agents, knowledge, tools, prompts and chats. Schedules you set on its agents and outside access you pay for pause until someone takes them over, and personal items you shared with it stop being shared. An admin can add you again.",
+        "done": "You left {{team}}.",
+        "error": "Could not leave the team.",
+        "title": "Leave {{team}}?"
+      },
       "loadError": "Failed to load teams.",
       "memberCount_one": "{{formatted}} member",
       "memberCount_other": "{{formatted}} members",
@@ -4163,13 +5348,136 @@
       "newTeam": "New team",
       "noMembers": "No members yet. Use “Add member” to invite someone by email.",
       "noTeams": "No teams yet.",
-      "nothingShared": "Nothing shared yet. Share an agent, source, prompt, or tool from its menu.",
+      "notEmpty": {
+        "connectionsHint": "Connections can't be moved. A team Admin removes them on the team's Connectors page.",
+        "counts": {
+          "agent_one": "{{count}} agent",
+          "agent_other": "{{count}} agents",
+          "connection_one": "{{count}} connection",
+          "connection_other": "{{count}} connections",
+          "custom_model_one": "{{count}} custom model",
+          "custom_model_other": "{{count}} custom models",
+          "folder_one": "{{count}} folder",
+          "folder_other": "{{count}} folders",
+          "other_one": "{{count}} other record",
+          "other_other": "{{count}} other records",
+          "prompt_one": "{{count}} prompt",
+          "prompt_other": "{{count}} prompts",
+          "source_one": "{{count}} source",
+          "source_other": "{{count}} sources",
+          "tool_one": "{{count}} tool",
+          "tool_other": "{{count}} tools",
+          "workflow_one": "{{count}} workflow",
+          "workflow_other": "{{count}} workflows"
+        },
+        "customModelsHint": "Custom models can't be moved. A team Admin removes them on the team's Custom models page.",
+        "hint": "Move them to Personal or delete them, then delete the team.",
+        "open": "Open {{name}}",
+        "openConnectors": "Open Connectors",
+        "openCustomModels": "Open Custom models",
+        "title": "{{name}} still owns items"
+      },
       "openTeamError": "Could not load team details.",
+      "outside": {
+        "confirm": {
+          "changeTitle": "Change who can take items outside?",
+          "kept": "Nothing is deleted: unlocking brings it all back.",
+          "lockIntro": "While it's locked:",
+          "lockStops": "Nobody can share its items with other teams, publish its agents outside, move items out of it or export its agents.",
+          "lockTitle": "Lock {{team}}?",
+          "ownerUnlocks": "Only the Owner can unlock it again.",
+          "pauses": {
+            "chatLinks": "The team's shared chat links stop opening",
+            "publishedAny": "Agents stop answering through their API key, widget, public link or webhook",
+            "published_one": "{{formatted}} agent stops answering through its API key, widget, public link or webhook",
+            "published_other": "{{formatted}} agents stop answering through their API key, widget, public link or webhook",
+            "sharesAny": "Shares with other teams pause",
+            "shares_one": "{{formatted}} share with another team pauses",
+            "shares_other": "{{formatted}} shares with other teams pause"
+          },
+          "returns": {
+            "chatLinks": "The team's shared chat links open again",
+            "publishedAny": "Agents answer through their API key, widget, public link or webhook again",
+            "published_one": "{{formatted}} agent answers through its API key, widget, public link or webhook again",
+            "published_other": "{{formatted}} agents answer through their API key, widget, public link or webhook again",
+            "sharesAny": "Shares with other teams work again",
+            "shares_one": "{{formatted}} share with another team works again",
+            "shares_other": "{{formatted}} shares with other teams work again"
+          },
+          "submit": {
+            "change": "Change",
+            "lock": "Lock",
+            "unlock": "Unlock"
+          },
+          "toAdmins": "Editors can no longer take items outside. Outside access an Editor pays for pauses until an Admin takes it over. Shares Editors made stay.",
+          "toEditors": "Editors will be able to share this team's items with other teams and turn on an agent's API key, widget, public link or webhook.",
+          "unlockIntro": "These come back as they were:",
+          "unlockTitle": "Unlock {{team}}?"
+        },
+        "description": "Outside means another team, or an agent's API key, widget, public link or webhook.",
+        "fromAnotherTeam": "From another team",
+        "fromTeams": {
+          "intro": "Other teams' items this team can use. They stay theirs: nobody here can change them or share them on.",
+          "remove": "Remove from this team",
+          "removeAgain": "Only {{from}} can share it again.",
+          "removeError": "Couldn't remove it from this team.",
+          "removeLabel": "Remove {{name}} from this team",
+          "removeTitle": "Remove {{name}} from {{team}}?",
+          "title": "Shared from other teams"
+        },
+        "hint": {
+          "admins": "Admins and the Owner can share this team's items with other teams and turn on an agent's API key, widget, public link or webhook.",
+          "editors": "Editors can do this too. Viewers never can.",
+          "locked": "Nobody can. What is already outside pauses, and items can't be moved out or exported, until the Owner unlocks the team."
+        },
+        "label": "Who can take this team's items outside",
+        "ownerOnly": "Only the team's Owner can unlock it.",
+        "paused": "Paused while {{team}} is locked",
+        "policy": {
+          "admins": "Admins and Owner",
+          "editors": "Editors too",
+          "locked": "No one (locked)"
+        },
+        "policyError": "Couldn't change who can take items outside.",
+        "published": {
+          "open": "Open",
+          "openLabel": "Open {{name}}",
+          "title": "Reachable from outside"
+        },
+        "shares": {
+          "by": "Shared by {{name}}",
+          "empty": "Nothing in this team is shared outside it.",
+          "intro": "This team's items other teams can use, and its agents people reach from outside.",
+          "loadError": "Couldn't load what this team shares outside.",
+          "locked": "{{team}} is locked: these are paused until its Owner unlocks it.",
+          "policy": "Who can take items outside: {{policy}}",
+          "revoke": "Stop sharing",
+          "revokeError": "Couldn't stop sharing it.",
+          "revokeLabel": "Stop sharing {{name}} with {{team}}",
+          "revokeTitle": "Stop sharing {{name}} with {{team}}?",
+          "title": "Shared outside the team",
+          "with": "Shared with {{team}}"
+        },
+        "stops": {
+          "agent": "Members of {{team}} can no longer chat with it. Their chats stay readable.",
+          "agents": "These agents in {{team}} will run without it: {{names}}.",
+          "none": "Nothing in {{team}} uses it yet.",
+          "unknown": "Whatever uses it in {{team}} stops using it.",
+          "usedBy_one": "{{formatted}} agent in {{team}} uses it and will run without it.",
+          "usedBy_other": "{{formatted}} agents in {{team}} use it and will run without it."
+        },
+        "title": "Outside the team"
+      },
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} team",
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} teams",
       "remove": "Remove",
+      "removeMember": {
+        "personalItemsPaused": "They stop being shared with {{team}} while {{name}} is out of the team, and come back if {{name}} is added again. To keep the ones the team depends on, ask {{name}} to move them to the team first.",
+        "personalItems_one": "{{count}} personal item {{name}} shares with {{team}}",
+        "personalItems_other": "{{count}} personal items {{name}} shares with {{team}}",
+        "teamItemsStay": "Team items {{name}} added stay with {{team}}. {{name}} loses access to them; you can add them again at any time."
+      },
       "removeMemberConfirmation": "Remove \"{{name}}\" from {{team}}?",
-      "removeMemberConsequence": "They lose access to everything shared with {{team}}. You can add them again at any time.",
       "removeMemberError": "Could not remove member.",
       "resourceType": {
         "agent": "Agent",
@@ -4179,11 +5487,20 @@
       },
       "roleAdmin": "admin",
       "roleChangeError": "Could not change role (last admin is protected).",
+      "roleHints": {
+        "admin": "Also deletes items, manages members and roles, and turns on outside access.",
+        "editor": "Also adds, edits, moves and files items, and sees logs.",
+        "viewer": "Uses the team's agents, knowledge, tools and prompts."
+      },
       "roleMember": "member",
       "save": "Save",
       "searchMembers": "Search members…",
       "selectTeamHint": "Select a team to manage its members and shared resources.",
       "selectTeamTitle": "No team selected",
+      "settingsTab": {
+        "deleteHint": "Only an empty team can be deleted. Move or delete its agents, knowledge, tools, prompts and folders first.",
+        "details": "Details"
+      },
       "share": {
         "access": "Access",
         "accessLevel": {
@@ -4191,6 +5508,7 @@
           "viewer": "Viewer"
         },
         "addPlaceholder": "Add people or teams…",
+        "addedByYou": "Added by you",
         "allSummary": "{{name}} · Teams: {{teams}} · People: {{people}}",
         "andMore_one": "and {{formatted}} more",
         "andMore_other": "and {{formatted}} more",
@@ -4205,6 +5523,9 @@
         "loadError": "Could not load current shares.",
         "noMatches": "No people or teams found.",
         "noTeams": "You're not a member of any team yet. Create one in Settings → Teams.",
+        "notOwnedByTeam": "Shared, not owned by the team",
+        "ownOfferBody": "It would stay with the team if you leave.",
+        "ownOfferTitle": "Should {{team}} own this?",
         "owner": "Owner",
         "peopleGroup": "People",
         "peopleWithAccess": "People with access",
@@ -4217,7 +5538,6 @@
         "shareError": "Could not share with the team.",
         "showAll": "Show all {{formatted}}",
         "subtitle": "Team members can use it; editors can also modify it. You stay the owner.",
-        "teamLabel": "Team",
         "teamsGroup": "Teams",
         "titleGeneric": "Share this {{type}}",
         "titleNamed": "Share \"{{name}}\"",
@@ -4237,6 +5557,8 @@
           "reasonShort": {
             "connectionNeedsReconnect": "Signed out of {{service}}",
             "connectionNeedsReconnectNoService": "Signed out",
+            "connectionPaused": "Team's {{service}} account paused",
+            "connectionPausedNoService": "Team account paused",
             "connectionRemoved": "{{service}} account removed",
             "connectionRemovedNoService": "Account removed",
             "connectorDisabled": "{{service}} turned off by an admin",
@@ -4249,6 +5571,8 @@
             "sponsorCannotEditItem": "{{person}} can't edit it any more",
             "sponsorCannotEditItemOther": "Whoever added it can't edit it any more",
             "sponsorCannotEditItemYou": "You can't edit it any more",
+            "teamLocked": "Its team is locked",
+            "teamShareEnded": "No longer shared by its team",
             "unknown": "Not running"
           },
           "stopped": "Stopped",
@@ -4263,6 +5587,11 @@
       },
       "sharedCount_one": "{{formatted}} shared",
       "sharedCount_other": "{{formatted}} shared",
+      "sharedItems": {
+        "empty": "No one has shared a personal item with this team.",
+        "intro": "These belong to the people who shared them, not to the team. Ask the owner to move the ones the team depends on.",
+        "title": "Personal items shared with the team"
+      },
       "sharedList": {
         "badgeWithEditors_one": "{{level}} · +{{formatted}} editor",
         "badgeWithEditors_other": "{{level}} · +{{formatted}} editors",
@@ -4278,18 +5607,36 @@
         "noMatches": "Nothing matches.",
         "pageRange_one": "{{from}}–{{to}} of {{formatted}} resource",
         "pageRange_other": "{{from}}–{{to}} of {{formatted}} resources",
+        "paused": "Paused: {{name}} left the team",
         "search": "Search shared…"
       },
-      "sharedResources": "Shared resources",
       "sharedWithTeam": "Shared with this team ({{count}})",
       "sourceManual": "Added manually",
       "sourceScim": "via SCIM",
       "sourceSso": "via SSO",
       "subtitle": "Manage your teams, members, and shared resources.",
-      "teamActions": "Team actions",
+      "tabs": {
+        "label": "Team pages",
+        "members": "Members",
+        "settings": "Settings",
+        "shared": "Personal items shared",
+        "usage": "Usage"
+      },
       "teamNamePlaceholder": "Team name",
       "teamSubtitle": "Manage members and the resources shared with this team.",
       "teamsHeading": "Your teams",
+      "transfer": {
+        "action": "Transfer",
+        "confirm": "Transfer {{team}} to {{name}}?",
+        "consequence": "They become the owner and an admin. Only the new owner can transfer it back.",
+        "description": "Only the owner can delete the team or transfer it.",
+        "error": "Could not transfer the team.",
+        "memberLabel": "New owner",
+        "noMatches": "No other member matches.",
+        "placeholder": "Choose a member",
+        "submit": "Transfer",
+        "title": "Transfer ownership"
+      },
       "unshare": "Unshare",
       "unshareError": "Could not unshare resource.",
       "updateFailed": "Update failed"
@@ -4337,9 +5684,13 @@
       "fieldDescription": "Field description",
       "fieldName": "Field Name",
       "fieldType": "Field Type",
+      "fileFailed": "The tool was added, but it couldn't go in this folder.",
       "filledBy": "Filled in by",
       "filters": {
         "all": "All"
+      },
+      "folders": {
+        "emptyHint": "Add a tool here, or move one in from its ⋯ menu."
       },
       "groupAdded": "Added",
       "groupBuiltIn": "Built-in",
@@ -4412,6 +5763,15 @@
         "sharedByEditor": "Shared by {{owner}} · you're an editor",
         "sharedCredentialsNotice": "Saved credentials stay hidden. Anything you enter replaces them for everyone who uses this tool.",
         "sharedOAuthOwnerOnly": "Only the owner can change this server's connection or reconnect its sign-in. You can still rename it and edit its actions.",
+        "team": {
+          "eachPerson": "Each person signs in with their own account",
+          "eachPersonHint": "Everyone who uses this server signs in to it with their own account. You need your own sign-in to it in Personal first.",
+          "oauthNewServerOnly": "To use a server you sign in to (OAuth) in a team, add it as a new server.",
+          "signInInPersonal": "Sign in to it in Personal",
+          "teamOnce": "The team signs in once, with your account",
+          "teamOnceHint": "Everyone in the team uses the account you sign in with. It becomes the team's connection, connected by you.",
+          "whoSignsIn": "Who signs in"
+        },
         "testBeforeSave": "Test the connection before you save.",
         "testConnection": "Test connection",
         "timeout": "Timeout (seconds)",
@@ -4435,12 +5795,28 @@
       "savedSecretPlaceholder": "Saved · enter a new value to replace",
       "searchActions": "Search actions...",
       "searchPlaceholder": "Search tools…",
+      "sections": {
+        "folders": "Folders"
+      },
       "selectToolSetup": "Add a tool",
       "settingsIconAlt": "Settings icon",
-      "shareWithTeam": "Share with team",
+      "shareWithTeam": "Share",
       "sharedBy": "Shared by {{team}}",
       "statusUpdateFailed": "Couldn't change whether this tool is in your chats.",
       "subtitle": "Actions your agents can take. Included tools come with DocsGPT. Tools from a connected service are grouped under that service.",
+      "team": {
+        "addFailed": "Couldn't add the tool. Try again.",
+        "connectForTeam": "Connect an account for the team",
+        "connectForTeamHint": "Connect a {{name}} account for the whole team on the Connectors page. Its tools then run on that account for everyone in the team.",
+        "connectInPersonal": "Connect your own account in Personal",
+        "eachPerson": "Each person signs in with their own account",
+        "eachPersonHint": "Everyone who uses this tool signs in to {{name}} with their own account. No account is shared.",
+        "eachPersonMeta": "Each person's own account",
+        "serviceDescription": "Choose whose {{name}} account the team's tool runs on.",
+        "serviceTitle": "Add {{name}} to the team",
+        "teamAccount": "Use the team's account",
+        "teamAccountHint": "The team's {{name}} account and its tools are managed on the Connectors page. They run on that account for everyone in the team."
+      },
       "toolActions": "Tool actions",
       "toolIconTitle": "{{name}} icon",
       "triggerLabel_one": "Tools, {{formatted}} selected",
@@ -4490,14 +5866,285 @@
   },
   "teams": {
     "switcher": {
-      "ariaLabel": "Switch team",
+      "ariaLabel": "Switch workspace",
       "createTeam": "Create team",
       "logoAlt": "DocsGPT logo",
-      "manageTeams": "Manage teams",
-      "personal": "Personal account",
-      "personalSubtitle": "Personal workspace",
-      "roleAdmin": "Admin",
-      "roleMember": "Member"
+      "manageTeams": "Manage teams"
+    }
+  },
+  "workspace": {
+    "chat": {
+      "deleteAll": {
+        "confirm": "Delete all your chats in {{name}}?",
+        "consequence": "Every chat you started in {{name}} is deleted, with its messages. Chats in your other workspaces stay. This can't be undone."
+      },
+      "mismatch": "This agent belongs to another workspace than this chat.",
+      "notFound": "You're no longer in this team, so the chat can't continue here.",
+      "switchTo": "Switch to {{name}}",
+      "thisTeam": "this team"
+    },
+    "common": {
+      "personal": "Personal",
+      "roles": {
+        "admin": "Admin",
+        "editor": "Editor",
+        "owner": "Owner",
+        "viewer": "Viewer"
+      },
+      "you": "You"
+    },
+    "folders": {
+      "alsoInFolder": "Also in this folder"
+    },
+    "menu": {
+      "moveToPersonal": "Move to Personal…",
+      "moveToTeam": "Move to team…"
+    },
+    "move": {
+      "access": {
+        "gainsDetail": "Editors and admins in {{team}} can change it. Viewers can use it.",
+        "gainsNone": "No one else gets access",
+        "gains_one": "{{count}} person gets access",
+        "gains_other": "{{count}} people get access",
+        "loseTeamNone": "No one else loses access",
+        "loseTeam_one": "{{count}} person in {{team}} loses access",
+        "loseTeam_other": "{{count}} people in {{team}} lose access",
+        "losesShared_one": "{{count}} person you shared this with outside {{team}} will lose access: {{names}}.",
+        "losesShared_other": "{{count}} people you shared this with outside {{team}} will lose access: {{names}}.",
+        "onlyYou": "Only you will have it, until you share it."
+      },
+      "anotherTeam": "another team",
+      "borrow": {
+        "in_one": "{{names}} can be reached from outside the team and uses what this move brings in, which outside access must not serve. Move it too, turn its outside access off, or remove those items from it first.",
+        "in_other": "{{names}} can be reached from outside the team and use what this move brings in, which outside access must not serve. Move them too, turn their outside access off, or remove those items from them first.",
+        "keeps_one": "Your agent {{names}} uses what moves. It can keep using it from the team, but can't be published while it does.",
+        "keeps_other": "Your agents {{names}} use what moves. They can keep using it from the team, but can't be published while they do.",
+        "out_one": "{{names}} stays in {{team}} and uses what this move takes out. Move it too, or remove those items from it first.",
+        "out_other": "{{names}} stay in {{team}} and use what this move takes out. Move them too, or remove those items from them first."
+      },
+      "cannotTitle": "Can't move",
+      "chats": {
+        "in_one": "{{count}} of your chats with it moves to {{team}}.",
+        "in_other": "{{count}} of your chats with it move to {{team}}.",
+        "out_one": "{{count}} of your chats with it moves to Personal.",
+        "out_other": "{{count}} of your chats with it move to Personal."
+      },
+      "comesAlong": "Moves along",
+      "comesWith": "Moves with \"{{name}}\"",
+      "customModelHint": "To keep it, add it to the team on Custom models first.",
+      "done": {
+        "personal": "\"{{name}}\" is in your Personal workspace now.",
+        "team": "\"{{name}}\" now belongs to {{team}}."
+      },
+      "doneButton": "Done",
+      "droppedShares": {
+        "description": "Whatever uses these in those teams stops.",
+        "title": "Sharing with other teams ends",
+        "with": "Shared with {{team}}"
+      },
+      "effects": {
+        "removed_from_holder": "It will be removed from what uses it.",
+        "stays": "It stays where it is."
+      },
+      "errors": {
+        "already_in_workspace": "It's already there.",
+        "credentials_unavailable": "A saved key can't be moved right now. Try again later.",
+        "credentials_unreadable_one": "The saved secret of {{names}} can't be read, so it can't move. Enter it again first.",
+        "credentials_unreadable_other": "The saved secrets of {{names}} can't be read, so they can't move. Enter them again first.",
+        "fingerprint_required": "Check the plan again, then move.",
+        "folder_not_found": "That folder isn't there any more.",
+        "folder_too_deep": "That folder is too deep for this one: folders nest at most 3 levels.",
+        "invalid_request": "This move can't be made.",
+        "move_failed": "The move failed; nothing changed.",
+        "move_needs_admin": "Only a team Admin can bring in an agent people outside the team can reach.",
+        "move_plan_changed": "Something changed; check again",
+        "move_would_borrow": "An agent people outside the team can reach uses what this move takes.",
+        "not_a_person": "Only a person can move items.",
+        "not_found": "It isn't there any more.",
+        "nothing_to_move": "None of these items can move.",
+        "team_locked": "{{team}} is locked, so nothing moves out of it. Only its Owner can unlock it.",
+        "workspace_not_found": "That team isn't available any more.",
+        "workspace_role_required": "Your role there doesn't allow this move."
+      },
+      "folderLabel": "Folder",
+      "foldersFailed": "Couldn't load the folders there, so it goes in at the top level.",
+      "kinds": {
+        "agent": "Agent",
+        "folder": "Folder",
+        "model": "Model",
+        "prompt": "Prompt",
+        "source": "Source",
+        "tool": "Tool"
+      },
+      "listSeparator": ", ",
+      "modelRemaps": {
+        "in": "\"{{from}}\" → the team's \"{{to}}\"",
+        "out": "\"{{from}}\" → your \"{{to}}\"",
+        "title": "Switches to a matching custom model"
+      },
+      "needsAdmin_one": "{{names}} can be reached from outside the team (a key, public link or webhook), and only an Admin of {{team}} brings that in. Turn its outside access off first, or ask an Admin.",
+      "needsAdmin_other": "{{names}} can be reached from outside the team (a key, public link or webhook), and only an Admin of {{team}} brings those in. Turn their outside access off first, or ask an Admin.",
+      "noFolder": "No folder",
+      "openIn": "Open {{name}}",
+      "othersYouCantOpen_one": "{{count}} agent you can't open",
+      "othersYouCantOpen_other": "{{count}} agents you can't open",
+      "outside": {
+        "apiKey": "API key and widget",
+        "publicLink": "public link",
+        "webhook": "webhook"
+      },
+      "owner": {
+        "team": "{{team}} will own it",
+        "teamDetail": "It stays with the team if you leave. You stay listed as the person who added it.",
+        "you": "You will own it",
+        "youDetail": "It leaves {{team}} for your Personal workspace."
+      },
+      "payerYou": "you",
+      "pays": {
+        "chats": "Each person pays for their own chats.",
+        "outside": "Outside access ({{list}}) keeps running, paid by {{name}}.",
+        "schedules_one": "{{count}} schedule keeps running, paid by {{names}}.",
+        "schedules_other": "{{count}} schedules keep running, paid by {{names}}.",
+        "title": "Nothing changes about who pays"
+      },
+      "planChanged": "Something changed; check again",
+      "quoted": "\"{{name}}\"",
+      "reasons": {
+        "connection_account": "Signed in with an account that stays in this workspace.",
+        "connector_synced": "Synced from an account that stays in this workspace.",
+        "credentials_unreadable": "Its saved secret can't be read any more.",
+        "custom_model": "A personal custom model the team doesn't have.",
+        "custom_model_out": "A team's custom model you don't have.",
+        "in_knowledge_folder": "Filed in a folder the agent reads; only its sources come along.",
+        "not_yours": "Someone else's, so it isn't yours to move.",
+        "remote_device": "Runs on a paired device."
+      },
+      "renames": {
+        "folder": "Folder \"{{from}}\" becomes \"{{to}}\"",
+        "other": "\"{{from}}\" becomes \"{{to}}\"",
+        "slug": "The agent's address \"{{from}}\" becomes \"{{to}}\"",
+        "title": "Renamed to avoid a clash"
+      },
+      "sharedRefs": {
+        "from": "Used through the share from {{team}}",
+        "title": "Kept through another team's share"
+      },
+      "someone": "someone",
+      "submit": "Move to {{name}}",
+      "teamLabel": "Team",
+      "teamLocked_one": "{{names}} can be reached from outside the team (a key, public link or webhook), and {{team}} is locked, so it can't come in. Turn its outside access off first.",
+      "teamLocked_other": "{{names}} can be reached from outside the team (a key, public link or webhook), and {{team}} is locked, so they can't come in. Turn their outside access off first.",
+      "titleToPersonal": "Move \"{{name}}\" to Personal",
+      "titleToTeam": "Move \"{{name}}\" to a team",
+      "unnamed": "An item you can't open",
+      "withReasons": {
+        "in_folder": "In the folder",
+        "same_workflow": "On the same workflow",
+        "used_by_agent": "Used by the agent"
+      }
+    },
+    "notices": {
+      "lost": "You're no longer in {{name}}; switched to Personal",
+      "lostUnnamed": "You're no longer in that team; switched to Personal",
+      "ownerInactive": "Outside access is paused: its owner's account is deactivated.",
+      "ownerInactiveShort": "Outside access paused",
+      "roleChanged": "Your role in {{name}} has changed. The page now shows what you can do.",
+      "switched": "Switched to {{name}}"
+    },
+    "page": {
+      "sharedFromTeams": {
+        "from": "From {{team}}",
+        "title": "Shared with this team"
+      },
+      "sharedWithYou": "Shared with you"
+    },
+    "pickers": {
+      "inAgentFolder": "In {{folder}}, this agent's folder",
+      "inWorkflowFolder": "In {{folder}}, this workflow's folder",
+      "otherFolders": "In other folders",
+      "thisTeam": "This team"
+    },
+    "share": {
+      "access": "Access",
+      "adminsOnly": "Only admins change these, on the agent's own page.",
+      "apiKey": "API key and widget",
+      "belongsTo": "It belongs to {{team}}. Access follows team membership.",
+      "everyoneInTeam": "Everyone in {{team}}",
+      "fromTeam": "From the team",
+      "manageMembers": "Manage members",
+      "members_one": "{{count}} person, by their team role",
+      "members_other": "{{count}} people, by their team role",
+      "off": "Off",
+      "on": "On",
+      "onPaidBy": "On · paid by {{name}}",
+      "outside": {
+        "again": "You can share it again at any time.",
+        "locked": "{{team}} is locked, so nothing in it can be shared with another team. Only its Owner can unlock it.",
+        "noMatches": "No teams found.",
+        "noTargets": "You're not in another team to share it with.",
+        "pausedLocked": "Paused while {{owner}} is locked",
+        "picker": "Team to share with",
+        "pickerPlaceholder": "Choose a team…",
+        "pickerSearch": "Search teams…",
+        "received": {
+          "body": "{{owner}} shares it with everyone in {{team}}.",
+          "bodyNoOwner": "Another team shares it with everyone in {{team}}.",
+          "note": "You can use it, but you can't change it or share it with anyone else."
+        },
+        "revoke": "Stop sharing",
+        "revokeAgent": "Members of {{team}} can no longer chat with it. Their past chats stay readable.",
+        "revokeConfirm": "Stop sharing with {{team}}?",
+        "revokeUnused": "Members of {{team}} can no longer use it.",
+        "revokeUsed_one": "{{formatted}} agent in {{team}} uses it and will run without it.",
+        "revokeUsed_other": "{{formatted}} agents in {{team}} use it and will run without it.",
+        "share": "Share",
+        "shareError": "Could not share with that team.",
+        "sharedBy": "Shared by {{name}}",
+        "sharedByYou": "Shared by you",
+        "teamsTitle": "Shared with other teams",
+        "title": "Outside the team",
+        "unknownTeam": "A team you're not in",
+        "unshareError": "Could not stop sharing.",
+        "usedBy_one": "Used by {{formatted}} agent",
+        "usedBy_other": "Used by {{formatted}} agents",
+        "uses": {
+          "fromTeam": "From {{team}}: {{items}}.",
+          "hidden_one": "{{count}} item you can't see",
+          "hidden_other": "{{count}} items you can't see",
+          "moveTo": "Move to {{team}}",
+          "note": "This agent uses a team's items, so only people who can use them are suggested.",
+          "remove": "Remove them from the agent to share it with others.",
+          "someTeam": "another team"
+        },
+        "warning": {
+          "agent": "Members of {{team}} can chat with it. It runs with {{owner}}'s knowledge and tools. People in {{owner}} who see its Logs and Insights see their questions.",
+          "always": "They can't change it, share it further or publish agents that use it. Stop sharing at any time; whatever uses it in {{team}} stops.",
+          "prompt": "Members of {{team}} can read it and use it in their agents.",
+          "source": "Members of {{team}} can read every file in it and use it in their agents.",
+          "teamModels_one": "Members of {{team}} will run this agent on {{owner}}'s model {{names}}.",
+          "teamModels_other": "Members of {{team}} will run this agent on {{owner}}'s models {{names}}.",
+          "toolMember": "Each member uses their own account.",
+          "toolStored": "Members of {{team}} will run this tool on {{owner}}'s stored account. What they do with it is done as {{owner}}."
+        }
+      },
+      "payerYou": "you",
+      "publicLink": "Public link",
+      "teamTitle": "Who can use \"{{name}}\"",
+      "teamTitleGeneric": "Who can use this {{type}}",
+      "webhook": "Webhook",
+      "yourRole": "{{role}} in {{team}}"
+    },
+    "switcher": {
+      "onlyYou": "Only you",
+      "personal": "Personal",
+      "teamMeta_one": "{{count}} person · {{role}}",
+      "teamMeta_other": "{{count}} people · {{role}}",
+      "teamRole": "Team · {{role}}",
+      "teams": "Teams",
+      "waitingElsewhere": "Something is waiting for you in another workspace"
+    },
+    "team": {
+      "navEntry": "Team"
     }
   }
 }

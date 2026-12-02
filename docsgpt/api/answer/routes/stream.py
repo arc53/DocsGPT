@@ -1,31 +1,89 @@
 import logging
 import traceback
+from typing import Any, List, Optional
 
-from flask import request, Response
+from flask import jsonify, make_response, request, Response
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
 from docsgpt.api import api
 
-from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource
+from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource, UsageRefused
 
 from docsgpt.api.answer.services.continuation_service import (
     NOT_PENDING_CODE,
     NOT_PENDING_MESSAGE,
     RESUME_IN_PROGRESS_MESSAGE,
     ContinuationNotPendingError,
+    InvalidToolActionsError,
     ResumeInProgressError,
 )
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
+from docsgpt.api.owner_pause import AgentPausedError
 from docsgpt.api.answer.services.stream_processor import (
+    ChatWorkspaceError,
     StreamProcessor,
     UnfinishedWorkflowError,
     flush_trace_after_request,
 )
 from docsgpt.error import bounded_error_text
+from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
+from docsgpt.storage.db.session import db_readonly
 from docsgpt.streaming.sse_keepalive import with_sse_keepalive
 
 logger = logging.getLogger(__name__)
+
+#: The code of a refused edit or retry that would delete a turn waiting for a person.
+REQUEST_OPEN_CODE = "request_open"
+#: The code of an edit or retry refused because its open requests could not be checked; it may be sent again.
+REQUEST_CHECK_FAILED_CODE = "request_check_failed"
+
+
+class OpenRequestCheckError(Exception):
+    """The open requests an edit would delete could not be looked up, so the edit may not go ahead."""
+
+
+def is_message_position(index: Any) -> bool:
+    """Whether ``index`` names a message position: a non-negative int, and not a bool.
+
+    Args:
+        index: The request's ``index`` value.
+
+    Returns:
+        True for a position an edit or retry may start at.
+    """
+    return isinstance(index, int) and not isinstance(index, bool) and index >= 0
+
+
+def open_requests_an_edit_deletes(conversation_id: Optional[str], user_id: Optional[str], index: Any) -> List[str]:
+    """The open person requests an edit or retry at ``index`` would delete the turns of.
+
+    Such a request would stay open in Activity while its turn is gone, and its answer would land in a
+    rewritten chat. Nothing else refuses the deletion, so a lookup that fails refuses the edit too.
+
+    Args:
+        conversation_id: The chat edited.
+        user_id: The caller; a chat they can't read finds nothing.
+        index: The first message position the edit replaces.
+
+    Returns:
+        The open requests' ids; empty when the edit may go ahead.
+
+    Raises:
+        OpenRequestCheckError: The lookup failed.
+    """
+    if not conversation_id or not user_id or not is_message_position(index):
+        return []
+    try:
+        with db_readonly() as conn:
+            conversation = ConversationsRepository(conn).get_any(str(conversation_id), user_id)
+            if conversation is None:
+                return []
+            return PersonRequestsRepository(conn).open_in_conversation_from(str(conversation["id"]), index)
+    except Exception as error:
+        logger.warning("Could not check chat %s for open requests before an edit", conversation_id, exc_info=True)
+        raise OpenRequestCheckError() from error
 
 
 @answer_ns.route("/stream")
@@ -61,6 +119,14 @@ class StreamResource(Resource, BaseAnswerResource):
             "active_docs": fields.String(
                 required=False, description="Active documents"
             ),
+            "active_folders": fields.List(
+                fields.String,
+                required=False,
+                description=(
+                    "Agentless chats only: the caller's own source folders to search as a whole, every source "
+                    "filed in them (subfolders included), unioned with active_docs. Ignored when an agent answers"
+                ),
+            ),
             "isNoneDoc": fields.Boolean(
                 required=False, description="Flag indicating if no document is used"
             ),
@@ -93,6 +159,17 @@ class StreamResource(Resource, BaseAnswerResource):
                 required=False,
                 description="Dynamic parameters to inject into prompt template",
             ),
+            "capabilities": fields.List(
+                fields.String,
+                required=False,
+                description=(
+                    "What this client can render. 'forms': the assistant may ask clarifying questions "
+                    "(ask_user), which pause the turn on an awaiting_answer tool call carrying `message` and "
+                    "`questions`; resume it with tool_actions [{call_id, answer}] or [{call_id, skipped: true}]. "
+                    "Optional and not enforced: unknown values are ignored, and without 'forms' the assistant "
+                    "never asks and answers as usual."
+                ),
+            ),
         },
     )
 
@@ -102,6 +179,12 @@ class StreamResource(Resource, BaseAnswerResource):
         data = request.get_json()
         if error := self.validate_request(data, "index" in data):
             return error
+        # An edit or retry deletes the messages from ``index`` on: a value that is no position (``true``
+        # would truncate after message 0) is refused before anything reads or writes the chat.
+        if data.get("index") is not None and not is_message_position(data["index"]):
+            return make_response(
+                jsonify({"success": False, "message": "index must be a non-negative integer"}), 400
+            )
         decoded_token = getattr(request, "decoded_token", None)
         processor = StreamProcessor(data, decoded_token, trace_source="stream")
         flush_trace_after_request(processor)
@@ -151,6 +234,7 @@ class StreamResource(Resource, BaseAnswerResource):
                                 "request_id": processor.request_id,
                                 "reasoning_content": reasoning_content,
                                 "prior_tool_calls": processor.prior_tool_calls,
+                                "prior_turn": processor.prior_turn,
                             },
                         ),
                     ),
@@ -158,6 +242,9 @@ class StreamResource(Resource, BaseAnswerResource):
                 )
 
             # ---- Normal mode ----
+            # Limits are checked as soon as the caller and agent are known,
+            # before setup reaches a model.
+            processor.setup_gate = self.setup_gate
             agent = processor.build_agent(data["question"])
             if not processor.decoded_token:
                 return Response(
@@ -165,11 +252,36 @@ class StreamResource(Resource, BaseAnswerResource):
                     status=401,
                     mimetype="text/event-stream",
                 )
+            try:
+                open_requests = open_requests_an_edit_deletes(
+                    processor.conversation_id, processor.decoded_token.get("sub"), data.get("index")
+                )
+            except OpenRequestCheckError:
+                return Response(
+                    self.error_stream_generate(
+                        "Could not check this chat for requests waiting for a person. Try again.",
+                        code=REQUEST_CHECK_FAILED_CODE,
+                    ),
+                    status=503,
+                    mimetype="text/event-stream",
+                )
+            if open_requests:
+                return Response(
+                    self.error_stream_generate(
+                        "This chat waits for a person's answer. Earlier messages can be edited once the "
+                        "request is answered or cancelled.",
+                        code=REQUEST_OPEN_CODE,
+                    ),
+                    status=409,
+                    mimetype="text/event-stream",
+                )
 
-            if error := self.check_usage(
-                processor.agent_config,
-                processor.decoded_token,
-                agent_id=processor.agent_id,
+            if processor.setup_gate_passed is not True and (
+                error := self.check_usage(
+                    processor.agent_config,
+                    processor.decoded_token,
+                    agent_id=processor.agent_id,
+                )
             ):
                 return error
             should_persist, visibility = resolve_persistence(
@@ -197,10 +309,14 @@ class StreamResource(Resource, BaseAnswerResource):
                         request_id=processor.request_id,
                         trace=processor.handoff_trace(),
                         passthrough=processor.passthrough,
+                        workspace_team_id=processor.workspace_team_id,
                     ),
                 ),
                 mimetype="text/event-stream",
             )
+        except UsageRefused as refused:
+            # A limit used up, found before setup reached a model.
+            return refused.response
         except ContextOverflowError as e:
             # Caught ahead of ``ValueError`` (its base class): a turn too big
             # for the window is not a malformed body.
@@ -217,6 +333,20 @@ class StreamResource(Resource, BaseAnswerResource):
                 status=400,
                 mimetype="text/event-stream",
             )
+        except AgentPausedError as e:
+            # The agent's owner is deactivated: its link and key are paused. Nothing ran.
+            return Response(
+                self.error_stream_generate(e.message, code=e.code),
+                status=403,
+                mimetype="text/event-stream",
+            )
+        except ChatWorkspaceError as e:
+            # A team the caller is not in, or an agent from another workspace. Nothing ran.
+            return Response(
+                self.error_stream_generate(e.message, code=e.code),
+                status=e.status,
+                mimetype="text/event-stream",
+            )
         except ContinuationNotPendingError:
             # A decision for a pause that is over: decided already, moved past
             # by a new turn, or expired (a stale tab). Nothing ran; the code
@@ -228,6 +358,21 @@ class StreamResource(Resource, BaseAnswerResource):
             return Response(
                 self.error_stream_generate(NOT_PENDING_MESSAGE, code=NOT_PENDING_CODE),
                 status=409,
+                mimetype="text/event-stream",
+            )
+        except InvalidToolActionsError as e:
+            # Actions that don't fit the calls the pause waits on (a decision
+            # for a question, say). Nothing ran and the pause still waits.
+            # Caught ahead of ``ValueError`` (its base class), so the client
+            # reads what is wrong instead of "Malformed request body".
+            logger.info(
+                "/stream - tool actions refused for conversation %s: %s",
+                data.get("conversation_id"),
+                e.message,
+            )
+            return Response(
+                self.error_stream_generate(e.message, code=e.code),
+                status=400,
                 mimetype="text/event-stream",
             )
         except ResumeInProgressError as e:

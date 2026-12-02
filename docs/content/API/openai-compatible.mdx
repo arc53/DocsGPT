@@ -1,10 +1,9 @@
 ---
 title: OpenAI-Compatible API
+sidebarTitle: 🔄 OpenAI-Compatible API
 description: Connect any OpenAI-compatible client to DocsGPT Agents via /v1/chat/completions — streaming, structured output, files and images, tool calling, reasoning, and idempotent retries.
 lastUpdated: 2026-10-27
 ---
-
-import { Callout, Tabs } from 'nextra/components';
 
 # OpenAI-Compatible API
 
@@ -13,7 +12,7 @@ DocsGPT exposes `/v1/chat/completions` following the standard chat completions p
 ## Quick Start
 
 <Tabs items={['Python', 'cURL']}>
-  <Tabs.Tab>
+  <Tab>
     ```python
     from openai import OpenAI
 
@@ -28,15 +27,15 @@ DocsGPT exposes `/v1/chat/completions` following the standard chat completions p
     )
     print(response.choices[0].message.content)
     ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
     ```bash
     curl -X POST http://localhost:7091/v1/chat/completions \
       -H "Authorization: Bearer your_agent_api_key" \
       -H "Content-Type: application/json" \
       -d '{"model":"docsgpt-agent","messages":[{"role":"user","content":"Summarize our refund policy"}]}'
     ```
-  </Tabs.Tab>
+  </Tab>
 </Tabs>
 
 The `model` field is accepted but ignored — the agent bound to your API key determines the model. The agent's prompt, sources, tools, and default model are loaded automatically.
@@ -51,7 +50,7 @@ The `model` field is accepted but ignored — the agent bound to your API key de
 Authenticate with `Authorization: Bearer <agent_api_key>`. Every `/v1` request is an agent-key request, even from the agent's owner.
 
 <Callout type="warning">
-Nobody can approve a tool action through `/v1`. A tool that needs approval comes back to you as an ordinary entry in `tool_calls`, as if it were one of your own client-side tools: whatever you post back as its `role: "tool"` message is used as its result, and the server-side tool never runs. To approve server-side tools, use the native [`/api/answer` or `/stream` with `tool_actions`](/API/agent-api#tools-that-need-approval).
+Nobody can approve a tool action through `/v1`. A tool that needs approval comes back to you as an ordinary entry in `tool_calls`, as if it were one of your own client-side tools, but a `role: "tool"` message you post back for it is not its result: the server-side tool never runs, the call is recorded as denied, and the model reads that it was not run because it needs approval. To approve server-side tools, use the native [`/api/answer` or `/stream` with `tool_actions`](/API/agent-api#tools-that-need-approval). With a **team** agent's key, a tool that needs approval is refused instead, or, when the agent asks in Activity, the turn ends waiting for someone there to answer: you get `docsgpt.waiting` (a `docsgpt` extension chunk of `"type": "waiting"` when streaming), not a `tool_calls` entry. See [Tools that need approval](/API/agent-api#tools-that-need-approval).
 
 Write actions that use the agent owner's connected accounts or saved credentials are refused unless the owner allows them in the agent's **Access Details > Changes others can make as you**. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes).
 </Callout>
@@ -100,7 +99,7 @@ Options DocsGPT can't honor are rejected with HTTP `400` (`invalid_request_error
 You can force the model to return JSON matching a schema, using either the OpenAI `response_format` field or the `response_schema` convenience field.
 
 <Tabs items={['response_format', 'response_schema']}>
-  <Tabs.Tab>
+  <Tab>
     ```json
     {
       "model": "docsgpt-agent",
@@ -122,8 +121,8 @@ You can force the model to return JSON matching a schema, using either the OpenA
       }
     }
     ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
     ```json
     {
       "model": "docsgpt-agent",
@@ -138,7 +137,7 @@ You can force the model to return JSON matching a schema, using either the OpenA
       }
     }
     ```
-  </Tabs.Tab>
+  </Tab>
 </Tabs>
 
 - `response_format` follows OpenAI Structured Outputs. `strict` defaults to `true`; set `strict: false` to relax enforcement.

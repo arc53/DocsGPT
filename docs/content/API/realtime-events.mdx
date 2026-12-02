@@ -1,10 +1,9 @@
 ---
 title: Realtime Events & Notifications
+sidebarTitle: 📡 Realtime Events
 description: Subscribe to DocsGPT's server-sent events channel for live notifications — ingestion progress, tool approvals, MCP OAuth completion — and reconnect to an in-flight chat answer.
-lastUpdated: 2026-11-02
+lastUpdated: 2026-11-18
 ---
-
-import { Callout } from 'nextra/components'
 
 # Realtime Events & Notifications
 
@@ -13,11 +12,11 @@ DocsGPT pushes realtime updates to the browser over **Server-Sent Events (SSE)**
 - **User events** — `GET /api/events`: a per-user notification stream (ingestion progress, tool approvals, MCP OAuth completion, …).
 - **Chat reconnect** — `GET /api/messages/<message_id>/events`: resume an answer stream that was interrupted mid-generation.
 
-<Callout type="info" emoji="ℹ️">
+<Callout type="info">
 Both channels require Redis (already a DocsGPT dependency). The publisher can be turned off instance-wide with `ENABLE_SSE_PUSH=false`.
 </Callout>
 
-<Callout type="warning" emoji="⚠️">
+<Callout type="warning">
 Adding an [MCP server that signs in with OAuth](/Tools/mcp-tools) needs `ENABLE_SSE_PUSH=true` (the default): the sign-in link and its result reach the web app only as `mcp.oauth.*` events. With the publisher off, the sign-in never starts in the browser.
 </Callout>
 
@@ -59,9 +58,12 @@ Event types:
 | `source.ingest.failed` | source | Ingestion failed, or a sync or page change you started didn't run. | `source_id`, `operation`, `error`; `reason` when it didn't run or was undone: `busy`, `wiki` or `gone` for a sync; `busy` for a page change; `out_of_scope` for a refreshed page that now leads outside the source and was removed; `no_files`, `busy`, `wiki` or `gone` for a re-ingest; `too_many_files` or `too_many_tokens`, with the cap as `limit`, for a source over [a size cap](/Deploying/Background-Jobs#large-sources) |
 | `graph.extract.progress`, `graph.extract.completed`, `graph.extract.failed` | source | [GraphRAG](/Sources/GraphRAG) extraction progressed, finished or failed. | `source_id`; `progress`: `current`, `total`, `nodes`, `edges`; `completed`: `nodes`, `edges`, `chunks_processed`, `skipped_over_cap`, `failed_chunks`; `failed`: `error` |
 | `attachment.queued`, `attachment.progress`, `attachment.completed`, `attachment.failed` | attachment | A chat attachment is being processed. | `attachment_id`, `filename` |
-| `tool.approval.required` | conversation | A turn paused on tools that need approval. | `conversation_id`, `message_id`, `pending_tool_calls` |
+| `tool.approval.required` | conversation | A turn paused on tools that need approval. | `conversation_id`, `message_id`, `pending_tool_calls`, `conversation_name`, and `workspace` (`id`, `name`; both null in Personal) |
 | `tool.approval.cleared` | conversation | A pending approval is gone: it expired, or the paused turn failed. | `conversation_id`, `reason` (`expired` or `failed`) |
-| `connection.reconnect_needed` | connection | A connected account needs signing in again. | `connection_id`, `connector_key`, `name`, `source_count`, `tool_count` |
+| `request.created` | person_request | A run asked people and waits for an answer: an [Ask a Person](/Agents/nodes#ask-a-person-node) step, or a tool that needs approval in a run with nobody in the chat. Sent to each person asked and to whoever started the run. | `request_id`, `kind` (`step` or `tool`), `title`, `status`, `deadline`, `workspace` (`id`, `name`), `source` (`kind`, `name`), `starter`, `trigger`, `url`, `you_are_asked`; for whoever started the run also `workflow_run_id` and `conversation_id` |
+| `request.answered`, `request.expired`, `request.cancelled` | person_request | The request was settled: someone answered, nobody did in time, or it was cancelled. Sent to the same people while they are still in the team. | The same fields, with `closed_at`, and on `answered` `answered_by` and `answer` (`id`, `label`, `is_first`) |
+| `conversation.request_ended` | conversation | A run stopped at its request without going on (its payer can no longer pay, or it could not be resumed). Sent to whoever started it from a chat. | `conversation_id`, `message_id`, `person_request` |
+| `connection.reconnect_needed` | connection | A connected account needs signing in again, or a member asked a team's Admins to reconnect it. | `connection_id`, `connector_key`, `name`, `source_count`, `tool_count`, and `requested_by` when a member asked |
 | `mcp.oauth.in_progress`, `mcp.oauth.awaiting_redirect`, `mcp.oauth.completed`, `mcp.oauth.failed` | mcp_oauth (`id` is the OAuth task id) | An MCP server's OAuth sign-in progressed. | `task_id` on every event; `message` on `in_progress` and `awaiting_redirect`; the `authorization_url` to open on `awaiting_redirect`; `tools` and `tools_count` on `completed`; `error` on `failed` |
 | `message.started`, `message.finished` | conversation | A chat answer started, or it ended (finished, failed or stopped). Sent only for chats listed in your sidebar, not for API, `/v1` or shared-agent answers. | `conversation_id`, `message_id` |
 | `job.updated` | conversation (`job` without a conversation) | A [background job](/Tools/background-jobs) changed status or progress. | `job_id`, `conversation_id`, `status`, `progress`, `tool_name`, `action_name`, `status_message`, `notices` |
@@ -71,12 +73,14 @@ Event types:
 | `monitor.updated` | monitor | A [monitor](/Tools/monitors) was checked, woke the agent, paused or ended. | `monitor_id`, `status`, `wakes_left`, `last_checked_at`, `conversation_id`, `check_count`, `last_error`, `paused_reason` |
 | `schedule.run.started` | schedule | A scheduled run started. | `run_id`, `schedule_id`, `agent_id`, `trigger_type`, `status` (`running`) |
 | `schedule.run.completed`, `schedule.run.failed` | schedule | A scheduled run finished. | `run_id`, `schedule_id`, `agent_id`, `status`, and `error_type`/`error` on failure |
+| `schedule.run.skipped` | schedule | A run that had already started was refused before it did anything: its payer ran out of allowance, or it has nobody to pay for it. | `run_id`, `schedule_id`, `agent_id`, `status` (`skipped`), `error_type` (`payer_out_of_allowance` or `no_payer`) |
 | `schedule.autopaused` | schedule | A schedule paused itself after repeated failures. | `run_id`, `schedule_id`, `consecutive_failure_count` |
 | `schedule.completed`, `schedule.resumed`, `schedule.cancelled` | schedule | A schedule's status changed. | `schedule_id`, `status` |
 | `schedule.message.appended` | conversation | A scheduled run added a message to a conversation. | `conversation_id`, `message_id`, `schedule_id`, `run_id` |
 | `activity.updated` | | A webhook run started or ended. | `kind` (`webhook`), `run_id`, `running` |
 | `workflow.run.step` | | A workflow run you started began a step. | `workflow_run_id`, `workflow_id`, `progress`: `done` (steps finished), `total` (`null` when the workflow branches), `current` (`node_id`, `title`, `type`, `started_at`) |
 | `team.member_added` | team | You were added to a team. | `team_id`, `team_name`, `role`, `added_by` |
+| `team.membership_changed` | team | Someone else removed you from a team or changed your role in it. Not sent when you leave or change your own role. | `team_id`, `role` (your new role; `null` when you were removed), `changed_by` |
 | `resource.shared` | resource | Something was shared with you through a team. | `resource_type`, `resource_id`, `resource_name`, `access_level`, `team_id`, `team_name`, `shared_by` |
 | `backlog.truncated` | | Your `Last-Event-ID` is older than what a replay can return (past `EVENTS_STREAM_MAXLEN` or `EVENTS_REPLAY_MAX_AGE_HOURS`) or is malformed. Clear your cursor and refetch state. | `oldest_retained_id` (empty for a malformed cursor) |
 
@@ -109,9 +113,11 @@ GET /api/messages/<message_id>/events
 
 Send the sequence number of the last event you processed (the `id:` line of each [`/stream` record](/API/agent-api#sse-event-types)) as the `Last-Event-ID` header or the `last_event_id` query parameter; without one, the replay starts at the beginning of the message. The route replays the message's events past that number and tails the rest live, with keepalive comments in between. It is backed by the Postgres `message_events` journal (retained for `MESSAGE_EVENTS_RETENTION_DAYS`, default 14).
 
-It takes a session token, or a personal access token with `conversations:read` or `chat:run` and no resource restrictions. Only the owner of the message can read it (others get `404`), and the connection counts toward the same per-user cap: over `SSE_MAX_CONCURRENT_PER_USER` it returns **HTTP 429**.
+It takes a session token, or a personal access token with `conversations:read` or `chat:run` and no resource restrictions. Only the owner of the message can read it (others get `404`), and the connection counts toward the same per-user cap. Over `SSE_MAX_CONCURRENT_PER_USER` it does not return 429: after a network drop the server keeps the user's dead connections until a write to them fails, so the reconnect evicts the user's oldest streams instead, and each evicted stream ends within a third of the lease lifetime (20 seconds by default). It returns **HTTP 429** only when no slot can be freed.
 
-<Callout type="warning" emoji="⚠️">
+The web app retries a dropped answer with backoff: it waits for the browser to come back online and treats 45 seconds without a byte (three missed keepalives) as a dead connection. If the answer still cannot be resumed, the app follows it by polling `GET /api/messages/<message_id>/tail` rather than showing an error, since the server keeps generating it.
+
+<Callout type="warning">
 Both channels need the API served through the ASGI app (`docsgpt.asgi:asgi_app`), as `docsgpt api`, `docsgpt dev` and the Docker images do. Under `flask run`, `GET /api/events` and `GET /api/messages/<message_id>/events` return 404. See [ASGI-only features](/Deploying/Development-Environment#asgi-only-features).
 </Callout>
 
@@ -130,6 +136,6 @@ Both channels need the API served through the ASGI app (`docsgpt.asgi:asgi_app`)
 | `EVENTS_REPLAY_BUDGET_WINDOW_SECONDS` | `60` | Replay budget window length. |
 | `MESSAGE_EVENTS_RETENTION_DAYS` | `14` | Retention for the chat-stream `message_events` journal. |
 
-<Callout type="info" emoji="ℹ️">
+<Callout type="info">
 Operators debugging delivery issues ("the toast never appeared", "the answer didn't reconnect") can follow the [SSE notifications runbook](/Deploying/Troubleshooting/sse-notifications).
 </Callout>

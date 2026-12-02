@@ -7,8 +7,8 @@ from google.genai import types
 
 from docsgpt.core.settings import settings
 
-from docsgpt.llm.base import BaseLLM
-from docsgpt.llm.credential_scope import GOOGLE_BASE_URL, check_credential_scope
+from docsgpt.llm.base import BaseLLM, optional_int
+from docsgpt.llm.credential_scope import GOOGLE_API_VERSION, GOOGLE_BASE_URL, check_credential_scope
 from docsgpt.llm.deadlines import provider_event
 from docsgpt.llm.handlers.google import _decode_thought_signature
 from docsgpt.llm.tool_images import follow_up_note, native_tool_images, reads_images, tool_result
@@ -66,13 +66,17 @@ class GoogleLLM(BaseLLM):
 
         # Pin the client to the endpoint just checked. Left to itself the SDK
         # takes GOOGLE_GEMINI_BASE_URL, or switches to Vertex AI on
-        # GOOGLE_GENAI_USE_VERTEXAI, and sends the key there.
+        # GOOGLE_GENAI_USE_VERTEXAI, and sends the key there. The API version
+        # is pinned too: google-genai 3 defaults to v1, which lacks the
+        # ``-latest`` aliases and some preview models.
         self.client = genai.Client(
             api_key=self.api_key,
             vertexai=False,
-            http_options={"base_url": GOOGLE_BASE_URL},
+            http_options={"base_url": GOOGLE_BASE_URL, "api_version": GOOGLE_API_VERSION},
         )
         self.storage = StorageCreator.get_storage()
+        self._last_usage = None
+        self._last_usage_claimed = False
 
     def get_supported_attachment_types(self):
         """
@@ -492,9 +496,20 @@ class GoogleLLM(BaseLLM):
         return bool(match) and int(match.group(1)) >= 3
 
     def _clean_schema(self, schema_obj):
-        """
-        Recursively remove unsupported fields from schema objects
-        and validate required properties.
+        """Convert a JSON schema to the subset Gemini's ``types.Schema`` takes.
+
+        Unsupported keywords are dropped at every depth. ``properties`` maps
+        names to schemas, so each value is cleaned and every name kept;
+        ``items`` and each ``anyOf``/``oneOf`` branch are cleaned as schemas.
+        A JSON-schema type list becomes one type, or an ``anyOf`` of types,
+        with ``"null"`` read as ``nullable``. ``required`` keeps only names
+        that are in ``properties``.
+
+        Args:
+            schema_obj: A JSON schema, or any value inside one.
+
+        Returns:
+            The cleaned schema; a non-dict value is returned unchanged.
         """
         if not isinstance(schema_obj, dict):
             return schema_obj
@@ -514,10 +529,27 @@ class GoogleLLM(BaseLLM):
 
         cleaned = {}
         for key, value in schema_obj.items():
-            if key not in allowed_fields:
+            if key in ("anyOf", "oneOf") and isinstance(value, list):
+                branches = [self._clean_schema(branch) for branch in value]
+                branches = [branch for branch in branches if branch]
+                if branches:
+                    cleaned["anyOf"] = cleaned.get("anyOf", []) + branches
+            elif key not in allowed_fields:
                 continue
             elif key == "type" and isinstance(value, str):
                 cleaned[key] = value.upper()
+            elif key == "type" and isinstance(value, list):
+                types_ = [str(t).upper() for t in value if t != "null"]
+                if "null" in value:
+                    cleaned["nullable"] = True
+                if len(types_) == 1:
+                    cleaned["type"] = types_[0]
+                elif types_:
+                    cleaned["anyOf"] = [{"type": t} for t in types_]
+            elif key == "properties" and isinstance(value, dict):
+                cleaned[key] = {name: self._clean_schema(sub) for name, sub in value.items()}
+            elif key in ("enum", "required"):
+                cleaned[key] = value
             elif isinstance(value, dict):
                 cleaned[key] = self._clean_schema(value)
             elif isinstance(value, list):
@@ -649,6 +681,37 @@ class GoogleLLM(BaseLLM):
             return bool(part.get("thought"))
         return bool(getattr(part, "thought", False))
 
+    def _record_usage(self, usage_metadata) -> None:
+        """Capture Gemini's provider-reported usage for the current call.
+
+        ``prompt_token_count`` already includes cached tokens, while
+        ``candidates_token_count`` excludes thinking tokens, which are billed
+        as output; both sit in billing-parity bins here. Streaming chunks
+        carry cumulative counts, so the latest one wins.
+        """
+        if usage_metadata is None:
+            return
+        try:
+            prompt = int(getattr(usage_metadata, "prompt_token_count", 0) or 0)
+            prompt += int(getattr(usage_metadata, "tool_use_prompt_token_count", 0) or 0)
+            completion = int(getattr(usage_metadata, "candidates_token_count", 0) or 0)
+            completion += int(getattr(usage_metadata, "thoughts_token_count", 0) or 0)
+            cached = optional_int(getattr(usage_metadata, "cached_content_token_count", None))
+        except (TypeError, ValueError):
+            return
+        if not prompt and not completion:
+            # A zeroed usage object must not clobber the tiktoken estimate.
+            return
+        result = {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+        }
+        if cached is not None:
+            result["prompt_tokens_details"] = {"cached_tokens": cached}
+        self._last_usage = result
+        self._last_usage_claimed = False
+
     def _apply_output_token_cap(self, config, kwargs) -> None:
         """Send ``max_output_tokens`` when the model sets one, lowered to a smaller requested limit."""
         if self._max_output_tokens() is None:
@@ -668,6 +731,7 @@ class GoogleLLM(BaseLLM):
         **kwargs,
     ):
         """Generate content using Google AI API without streaming."""
+        self._last_usage = None
         system_instruction = None
         if formatting == "openai":
             messages, system_instruction = self._clean_messages_google(messages, model)
@@ -690,6 +754,7 @@ class GoogleLLM(BaseLLM):
             contents=messages,
             config=config,
         )
+        self._record_usage(getattr(response, "usage_metadata", None))
 
         if tools:
             return response
@@ -713,6 +778,7 @@ class GoogleLLM(BaseLLM):
         **kwargs,
     ):
         """Generate content using Google AI API with streaming."""
+        self._last_usage = None
         system_instruction = None
         if formatting == "openai":
             messages, system_instruction = self._clean_messages_google(messages, model)
@@ -762,6 +828,7 @@ class GoogleLLM(BaseLLM):
         try:
             for chunk in response:
                 provider_event()
+                self._record_usage(getattr(chunk, "usage_metadata", None))
                 if hasattr(chunk, "candidates") and chunk.candidates:
                     for candidate in chunk.candidates:
                         self._note_finish_reason(candidate)

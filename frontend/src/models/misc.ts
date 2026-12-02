@@ -1,3 +1,8 @@
+import type { SourceOcr } from '../settings/ocrUsage';
+import type {
+  SourceIngestLimit,
+  SourceOcrSkipped,
+} from '../settings/sourceStatus';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
 
@@ -71,11 +76,21 @@ export type SourceGraphConfig = {
   gleanings?: number; // extra extraction passes per chunk, default 0
 };
 
+/**
+ * How a source's files are read. `ocr: 'off'` leaves scanned pages and
+ * images out (text layers only); `auto` reads them when the deployment has
+ * OCR on.
+ */
+export type SourceParsingConfig = {
+  ocr?: 'auto' | 'off';
+};
+
 export type SourceConfig = {
   kind?: string; // default 'classic'
   chunking?: SourceChunkingConfig;
   retrieval?: SourceRetrievalConfig;
   graph?: SourceGraphConfig;
+  parsing?: SourceParsingConfig;
 };
 
 export type Doc = {
@@ -106,12 +121,35 @@ export type Doc = {
   website?: { hosts: string[]; pages: number } | null;
   // How many files the source's tree holds; null for a flat source.
   files?: number | null;
+  // Files a connector source's last sync couldn't read (download or parse);
+  // left out of its index until a sync reads them (sources API).
+  filesFailed?: number;
+  // What the source's remote OCR was billed: its last ingest or sync, and
+  // the current quota period (sources API); null when none was.
+  ocr?: SourceOcr | null;
+  // Partly indexed: the files that fit under its token limit (sources API);
+  // null when everything fits.
+  ingest_limit?: SourceIngestLimit | null;
+  // Files waiting for OCR that may not run (sources API); null when none.
+  ocr_skipped?: SourceOcrSkipped | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;
   allowed_actions?: string[];
+  // Where it lives, how it reached this list (own, the team's, shared with
+  // the caller, or shared with the team by another team) and who added it
+  // (sources API).
+  workspace?: { kind: 'personal' | 'team'; team_id?: string | null } | null;
+  origin?: 'own' | 'team' | 'shared' | 'team_shared' | null;
+  created_by?: { user_id?: string | null; label?: string | null } | null;
+  // Another team's source shared with this team: the team it comes from.
+  shared_from?: { team_id: string; name: string | null } | null;
   // The agents that use it (both lists; absent from an older backend).
   used_by?: ResourceUsage;
+  // The caller's own filing: the source folder it is in (null: none) and that
+  // folder's trail, top-level folder first (sources API).
+  folder_id?: string | null;
+  folder_path?: { id: string; name: string }[];
 };
 
 /**
@@ -132,7 +170,16 @@ export type GetDocsResponse = {
   kindCounts?: Record<SourceKindFilter, number>;
   /** Sources per usage, the search and kind filters applied (paginated list). */
   usageCounts?: Record<UsageFilter, number>;
+  /** With a `folder`: the sources in its whole subtree (the counts' scope). */
+  subtreeTotal?: number;
 };
+
+/**
+ * Where the paginated listing looks: a folder's sources (`root`: the ones in
+ * no folder) with `direct`, or its whole subtree without it. Left out, every
+ * source the caller can see.
+ */
+export type SourceListScope = { folder: string; direct: boolean };
 
 /** The Knowledge page's usage filter, as `/api/sources/paginated` takes it. */
 export type UsageFilter = 'all' | 'in_use' | 'unused';
@@ -151,6 +198,10 @@ export type Prompt = {
   preview?: string;
   /** The agents that use it (`/api/get_prompts`). */
   used_by?: ResourceUsage | null;
+  /** How it reached this list; `team_shared` is another team's prompt shared with this team. */
+  origin?: 'own' | 'team' | 'shared' | 'team_shared' | null;
+  /** `team_shared` prompts: the team it comes from. */
+  shared_from?: { team_id: string; name: string | null } | null;
 };
 
 export type DocumentsProps = {

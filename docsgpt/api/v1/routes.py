@@ -10,18 +10,26 @@ import logging
 import threading
 import time
 import traceback
+import uuid
 from datetime import datetime
 from typing import Any, Dict, Generator, List, Optional
 
 from flask import Blueprint, current_app, jsonify, make_response, request, Response
 
-from docsgpt.api.answer.routes.base import BaseAnswerResource
+from docsgpt.api.answer.routes.base import (
+    BaseAnswerResource,
+    UsageReads,
+    UsageRefused,
+    _publisher_pays,
+    _run_billing,
+)
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.answer.services.continuation_service import (
     NOT_PENDING_CODE,
     NOT_PENDING_MESSAGE,
     ContinuationNotPendingError,
     ContinuationService,
+    InvalidToolActionsError,
     RESUME_IN_PROGRESS_MESSAGE,
     ResumeInProgressError,
     answered_call_ids,
@@ -32,6 +40,7 @@ from docsgpt.api.answer.services.stream_processor import (
     flush_trace_after_request,
 )
 from docsgpt.agents.context_overflow import ContextOverflowError
+from docsgpt.api.owner_pause import AgentPausedError, outside_access_refusal
 from docsgpt.api.v1 import idempotency as v1_idempotency
 from docsgpt.api.v1.attachments import NOT_STORED, InlineIngest, start_inline_files
 from docsgpt.api.v1.session_store import (
@@ -83,6 +92,24 @@ def _lookup_agent(api_key: str) -> Optional[Dict]:
         return None
 
 
+def _owner_paused(agent: Dict) -> Optional[AgentPausedError]:
+    """Why the key's agent refuses outside traffic: its owner or payer is deactivated, or nobody pays.
+
+    Args:
+        agent: The agent the key resolved to.
+
+    Returns:
+        The refusal (``code``, ``message``), or None. A failed read is not a
+        pause: the run's own check repeats it.
+    """
+    try:
+        with db_readonly() as conn:
+            return outside_access_refusal(conn, agent)
+    except Exception:
+        logger.warning("Failed to read the agent owner's account state", exc_info=True)
+        return None
+
+
 def _get_model_name(agent: Optional[Dict], api_key: str) -> str:
     """Return agent name for display as model name."""
     if agent:
@@ -122,7 +149,41 @@ def _context_length_response(error: BaseException) -> Response:
     return make_response(jsonify(_context_length_error(message)), 400)
 
 
-def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[InlineIngest]:
+def _inline_file_billing(
+    decoded_token: Dict[str, Any], agent_id: Optional[str], api_key: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """The billing this request's stream will open, for the parses of its inline files.
+
+    Resolved the way the stream resolves its own (``_run_billing``): the same
+    payer, run kind and workspace, so OCR of a file counts toward the same
+    budget as the chat it came with.
+
+    Args:
+        decoded_token: The request's identity (the agent's owner).
+        agent_id: The agent the request runs.
+        api_key: The agent key it came with.
+
+    Returns:
+        ``{payer, kind, team_id}``, or None when it could not be read (the
+        parse task then finds the agent's payer itself). The route adds the
+        turn's ``request_id``.
+    """
+    try:
+        payer, run_kind, team_id = _run_billing(
+            # A key holder is outside traffic, as in ``_serve``.
+            outside=_publisher_pays(True, decoded_token), decoded_token=decoded_token, team_id=None,
+            agent_id=agent_id, user_api_key=api_key,
+        )
+    except Exception as exc:
+        logger.warning("Could not resolve who pays for the request's inline files: %s", bounded_error_text(exc))
+        return None
+    return {"payer": payer, "kind": run_kind, "team_id": team_id}
+
+
+def _start_inline_files(
+    internal_data: Dict[str, Any], user: str, agent_id: Optional[str] = None,
+    billing: Optional[Dict[str, Any]] = None,
+) -> Optional[InlineIngest]:
     """Reuse, store and queue the request's inline files as ``user``'s attachments.
 
     The quick part only: parses run on the worker and are awaited by
@@ -131,6 +192,8 @@ def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[In
     Args:
         internal_data: The translated request; its ``inline_files`` are taken.
         user: The owner of the rows.
+        agent_id: The agent the request runs, whose payer any OCR of the files bills.
+        billing: The billing the request's stream opens (:func:`_inline_file_billing`).
 
     Returns:
         The ingest, or None when the request sent no inline files.
@@ -139,7 +202,7 @@ def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[In
     if not files:
         return None
     try:
-        return start_inline_files(files, user)
+        return start_inline_files(files, user, agent_id, billing)
     except Exception as exc:
         logger.warning("Could not store the request's inline files: %s", bounded_error_text(exc))
         return InlineIngest(files=list(files), skipped={f.content_hash: NOT_STORED for f in files})
@@ -305,7 +368,57 @@ def _response_finish_reason(agent: Any) -> str:
 
 class _V1AnswerHelper(BaseAnswerResource):
     """Thin wrapper to access complete_stream / process_response_stream."""
-    pass
+
+    def check_usage(
+        self,
+        agent_config: Dict,
+        decoded_token: Optional[Dict] = None,
+        agent_id: Optional[str] = None,
+        *,
+        reads: Optional[UsageReads] = None,
+    ) -> Optional[Response]:
+        """``BaseAnswerResource.check_usage``, with a paused agent's refusal in the ``/v1`` error shape.
+
+        Args:
+            agent_config: The run's agent config.
+            decoded_token: The run's identity.
+            agent_id: The agent the request runs through.
+            reads: Filled with what the check read, for the turn's billing to reuse.
+
+        Returns:
+            None, or the refusal.
+        """
+        refusal = super().check_usage(agent_config, decoded_token, agent_id=agent_id, reads=reads)
+        return _openai_pause(refusal) if refusal is not None else None
+
+
+def _openai_pause(response: Response) -> Response:
+    """A paused agent's refusal (``agent_paused``, ``no_payer``) in the OpenAI error shape other ``/v1`` errors use.
+
+    The status and the ``Retry-After`` / ``x-should-retry`` headers are kept;
+    any other refusal is returned as it is.
+
+    Args:
+        response: ``check_usage``'s refusal.
+
+    Returns:
+        The refusal to send.
+    """
+    from docsgpt.api.owner_pause import PAUSED_CODE
+    from docsgpt.quotas.payer import NO_PAYER_CODE
+
+    body = response.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("code") not in (PAUSED_CODE, NO_PAYER_CODE):
+        return response
+    kind = "rate_limit_error" if response.status_code == 429 else "permission_error"
+    reshaped = make_response(
+        jsonify({"error": {"message": body.get("message"), "type": kind, "code": body["code"]}}),
+        response.status_code,
+    )
+    for header in ("Retry-After", "x-should-retry"):
+        if header in response.headers:
+            reshaped.headers[header] = response.headers[header]
+    return reshaped
 
 
 @v1_bp.route("/chat/completions", methods=["POST"])
@@ -331,6 +444,12 @@ def chat_completions():
         return make_response(
             jsonify({"error": {"message": "Invalid API key", "type": "auth_error"}}),
             401,
+        )
+    paused = _owner_paused(agent_doc)
+    if paused is not None:
+        return make_response(
+            jsonify({"error": {"message": paused.message, "type": "permission_error", "code": paused.code}}),
+            403,
         )
     options_error = _validate_request_options(data, agent_doc)
     if options_error is not None:
@@ -415,10 +534,14 @@ def chat_completions():
 
     # Storing inline files and queueing their parses costs storage and worker
     # time, so an exhausted quota refuses the request before either happens.
-    # ``_serve`` checks again once the agent is built.
+    # ``_serve`` checks again once the agent is built. The key holder is
+    # outside traffic: a refusal says only that the agent is paused, never
+    # the payer's numbers.
     if internal_data.get("inline_files"):
         usage_error = _V1AnswerHelper().check_usage(
-            {"user_api_key": api_key}, decoded_token, agent_id=agent_id_value or None
+            {"user_api_key": api_key, "external_api_caller": True},
+            decoded_token,
+            agent_id=agent_id_value or None,
         )
         if usage_error:
             # Nothing is claimed or stored yet: the idempotency claim is taken in ``_serve``.
@@ -427,7 +550,18 @@ def chat_completions():
     # Files and images sent inline become the owner's attachment rows, so the
     # attachment planner, manifest and attachments tool handle them. A
     # streamed request waits for the parses inside its stream.
-    ingest = _start_inline_files(internal_data, decoded_token["sub"])
+    inline_billing = (
+        _inline_file_billing(decoded_token, agent_id_value or None, api_key)
+        if internal_data.get("inline_files") else None
+    )
+    # One request id for the turn and for the parses of its files, made here
+    # because the files are queued before the stream exists: the OCR rows of
+    # a file are then found by the request that sent it.
+    inline_request_id = None
+    if inline_billing is not None:
+        inline_request_id = str(uuid.uuid4())
+        inline_billing["request_id"] = inline_request_id
+    ingest = _start_inline_files(internal_data, decoded_token["sub"], agent_id_value or None, inline_billing)
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
         _finish_inline_files(internal_data, ingest)
@@ -440,6 +574,10 @@ def chat_completions():
         """Run the request once its files are attachment rows."""
         # Set when this request took the resume claim, so a refusal can release it.
         claimed_conversation_id = None
+        helper = _V1AnswerHelper()
+        # A built agent's limits are checked as soon as the caller and agent
+        # are known, before setup reaches a model.
+        processor.setup_gate = helper.setup_gate
 
         if internal_data.get("tool_actions"):
             conversation_id = internal_data.get("conversation_id")
@@ -511,6 +649,7 @@ def chat_completions():
                 "reserved_message_id": processor.reserved_message_id,
                 "request_id": processor.request_id,
                 "prior_tool_calls": getattr(processor, "prior_tool_calls", []),
+                "prior_turn": getattr(processor, "prior_turn", {}),
             }
             question = ""
         else:
@@ -526,13 +665,14 @@ def chat_completions():
             )
         agent.client_disconnected = client_gone
 
-        helper = _V1AnswerHelper()
         if claimed_conversation_id:
             usage_error = helper.check_usage_on_resume(processor, claimed_conversation_id)
-        else:
+        elif processor.setup_gate_passed is not True:
             usage_error = helper.check_usage(
                 processor.agent_config, processor.decoded_token, agent_id=processor.agent_id
             )
+        else:
+            usage_error = None
         if usage_error:
             return usage_error
 
@@ -624,6 +764,9 @@ def chat_completions():
         """The response for an error raised while setting up or running the request."""
         try:
             raise error
+        except UsageRefused as refused:
+            # A limit used up, found before setup reached a model; nothing was claimed.
+            return refused.response
         except ResumeInProgressError:
             if idem_key:
                 v1_idempotency.release(idem_key)
@@ -652,6 +795,13 @@ def chat_completions():
                 }),
                 409,
             )
+        except InvalidToolActionsError as e:
+            # Actions that don't fit the calls the pause waits on: nothing ran
+            # and the pause still waits.
+            if idem_key:
+                v1_idempotency.release(idem_key)
+            logger.info("/v1/chat/completions tool actions refused: %s", e.message)
+            return _invalid_request(e.message, e.code)
         except ContextOverflowError as e:
             if idem_key:
                 v1_idempotency.release(idem_key)
@@ -684,6 +834,9 @@ def chat_completions():
         # The token is the owner's, so tell the processor the caller is a key
         # holder: their writes on the owner's accounts need the allowlist.
         processor = StreamProcessor(internal_data, decoded_token, trace_source="v1", external_caller=True)
+        if inline_request_id:
+            # A resumed run takes its own id back in setup; a new one keeps this.
+            processor.request_id = inline_request_id
         flush_trace_after_request(processor)
         if parse_in_stream:
             # The stream writes the trace, or flushes it on a refusal.
@@ -867,6 +1020,7 @@ def _non_stream_response(
         answered_by=_answered_by(agent),
         artifacts=result.get("artifacts"),
         attachments=result.get("attachments"),
+        waiting=extra.get("waiting") if isinstance(extra, dict) else None,
     )
     return make_response(jsonify(response), 200)
 

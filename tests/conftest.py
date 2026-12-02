@@ -51,6 +51,10 @@ os.environ.setdefault("AUTO_VECTOR_SCHEMA", "false")
 os.environ.setdefault("TRACES_ENABLED", "false")
 # A dev .env often turns conversation insights on; tests that need them say so.
 os.environ.setdefault("DECISION_ANALYTICS_ENABLED", "false")
+# The parse cache reads and writes ``parsed_files`` through its own DB session,
+# which would reach the operator's dev database from any test that parses a
+# file. Off by default; the parse-cache tests switch it on against pg_conn.
+os.environ.setdefault("PARSE_CACHE_ENABLED", "false")
 # Importing ``docsgpt.app`` pins the embedding model in whatever database
 # ``POSTGRES_URI`` names, unless the environment names the model. Name the
 # settings default, so importing the app from a test writes to no database
@@ -417,6 +421,20 @@ def _no_worker_delegation(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_request_preflight(monkeypatch):
+    """Create connector sources without listing their selection first.
+
+    A request that creates one lists the selection through the real connector
+    to size it (``INGEST_PREFLIGHT_TIMEOUT``), which no route test has a
+    provider for: the listing would try the network and wait out the client's
+    retries. Tests of the check turn it back on with a stand-in loader.
+    """
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "INGEST_PREFLIGHT_TIMEOUT", 0, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _decisions_off(monkeypatch):
     """Run with the decision model off (``DECISION_MODE=none``), a fresh client and unwritten usage counts.
 
@@ -568,6 +586,27 @@ def _graphrag_off_by_default(monkeypatch):
     from docsgpt.core.settings import settings
 
     monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", False, raising=False)
+
+
+@pytest.fixture
+def syncs_due(monkeypatch):
+    """A scheduled source the scheduler has not handled yet is due now.
+
+    ``sync_worker`` queues a source at its own slot, at the earliest a full
+    period after its last sync, so a source a test has just made is not due
+    for a day or more. For the tests of what a tick does with a source
+    (who pays, what is skipped, how it is queued), this makes the first tick
+    after the source is made find it due. Once handled it is on its real
+    schedule again: a second tick does not queue it twice.
+    """
+    from docsgpt.parser import sync_schedule
+
+    real = sync_schedule.next_due
+
+    def _due(source_id, frequency, *, scheduled_at, synced_at):
+        return real(source_id, frequency, scheduled_at=scheduled_at, synced_at=synced_at if scheduled_at else None)
+
+    monkeypatch.setattr(sync_schedule, "next_due", _due)
 
 
 @pytest.fixture
@@ -725,3 +764,13 @@ def flask_app():
 
     app = Flask(__name__)
     return app
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ocr_limiters():
+    """Start every test with no OCR request limiter, so a 429 one test halved never slows another."""
+    from docsgpt.parser.file.ocr_limiter import reset_limiters
+
+    reset_limiters()
+    yield
+    reset_limiters()

@@ -2,10 +2,16 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
+// The caller's role in the current workspace (null reads as Personal).
+const mockWorkspace: { role: string | null } = { role: null };
 vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
   useSelector: (selector: { name?: string }) =>
-    selector.name === 'selectToken' ? 'token' : [],
+    selector.name === 'selectToken'
+      ? 'token'
+      : selector.name === 'selectWorkspaceRoleOrNull'
+        ? mockWorkspace.role
+        : [],
 }));
 
 const mockT = (key: string) => key;
@@ -193,7 +199,6 @@ const api = vi.hoisted(() => ({
   getWorkflow: vi.fn(),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
-  updateWorkflow: vi.fn(),
 }));
 vi.mock('../../api/services/userService', () => ({
   default: {
@@ -205,7 +210,6 @@ vi.mock('../../api/services/userService', () => ({
       }),
     createAgent: (...a: unknown[]) => api.createAgent(...a),
     updateAgent: (...a: unknown[]) => api.updateAgent(...a),
-    updateWorkflow: (...a: unknown[]) => api.updateWorkflow(...a),
     getUserTools: () => ok({ tools: api.tools }),
     getWorkflow: (...a: unknown[]) => api.getWorkflow(...a),
   },
@@ -250,9 +254,6 @@ describe('WorkflowBuilder canvas', () => {
       .mockImplementation(() => ok({ success: true, data: api.workflow }));
     api.createAgent.mockReset();
     api.updateAgent.mockReset().mockImplementation(() => ok({ id: 'a1' }));
-    api.updateWorkflow
-      .mockReset()
-      .mockImplementation(() => ok({ success: true }));
     panel.props = null;
     sheet.props = null;
     dialogs.props = [];
@@ -742,7 +743,6 @@ describe('WorkflowBuilder canvas', () => {
       await act(async () => button('agents.form.buttons.saveDraft')!.click());
       await act(async () => undefined);
       expect(api.createAgent).toHaveBeenCalledTimes(1);
-      expect(api.updateWorkflow).not.toHaveBeenCalled();
       expect(sent[0]).toMatchObject({
         name: 'New Workflow',
         description: '',
@@ -760,6 +760,29 @@ describe('WorkflowBuilder canvas', () => {
       expect(unsaved()).toBe(false);
       expect(container.textContent).toContain('agents.card.draft');
       expect(button('agents.form.buttons.publish')).toBeDefined();
+    });
+
+    it("makes Save draft the main button for a team's Editor, who can't publish", async () => {
+      mockWorkspace.role = 'editor';
+      try {
+        await render(NEW);
+        expect(button('agents.form.buttons.publish')).toBeUndefined();
+        expect(button('agents.form.buttons.saveDraft')?.dataset.variant).toBe(
+          'default',
+        );
+      } finally {
+        mockWorkspace.role = null;
+      }
+    });
+
+    it("keeps Publish for a team's Admin", async () => {
+      mockWorkspace.role = 'admin';
+      try {
+        await render(NEW);
+        expect(button('agents.form.buttons.publish')).toBeDefined();
+      } finally {
+        mockWorkspace.role = null;
+      }
     });
 
     it('asks before a new workflow runs something with the caller access, then creates it', async () => {
@@ -814,7 +837,6 @@ describe('WorkflowBuilder canvas', () => {
         'agent',
         'end',
       ]);
-      expect(api.updateWorkflow).not.toHaveBeenCalled();
       expect(container.textContent).toContain('agents.form.status.published');
       expect(button('agents.form.buttons.saveDraft')).toBeUndefined();
       expect(button('agents.form.buttons.save')!.disabled).toBe(true);
@@ -1112,6 +1134,131 @@ describe('WorkflowBuilder canvas', () => {
           'agents.workflow.builder.unsavedChanges',
         ),
       ).toBe(true);
+    });
+  });
+
+  describe('an Ask a Person step', () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === label,
+      );
+    const ASK_CONFIG = {
+      message: 'Refund {{ agent.amount }}?',
+      answers: [
+        { label: 'Approve', sourceHandle: 'approve' },
+        { label: 'Reject', sourceHandle: 'reject' },
+      ],
+      fields: [
+        {
+          key: 'refund_amount',
+          label: 'Refund amount',
+          type: 'number',
+          default: '{{ agent.amount }}',
+          options: [],
+        },
+      ],
+      ask: { mode: 'roles', role: 'admin', people: [] },
+      wait: '3d',
+      output_variable: 'review',
+    };
+    const withAsk = (edges: Record<string, unknown>[]) => ({
+      workflow: { name: 'Refunds', description: '' },
+      nodes: [
+        {
+          id: 'start',
+          type: 'start',
+          title: 'Start',
+          position: { x: 0, y: 0 },
+        },
+        {
+          id: 'agent',
+          type: 'agent',
+          title: 'Agent',
+          position: { x: 0, y: 100 },
+          data: { model_id: 'm1', llm_name: 'openai', prompt_template: 'Hi' },
+        },
+        {
+          id: 'ask',
+          type: 'ask_person',
+          title: 'Approve refund',
+          position: { x: 0, y: 200 },
+          data: ASK_CONFIG,
+        },
+        { id: 'end', type: 'end', title: 'End', position: { x: 0, y: 300 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'agent' },
+        { id: 'e2', source: 'agent', target: 'ask' },
+        ...edges,
+      ],
+    });
+
+    const publishAsk = async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+        { id: 'e4', source: 'ask', target: 'end', sourceHandle: 'reject' },
+      ]);
+      api.updateAgent.mockImplementation(async () =>
+        json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      await render();
+      expect(button('agents.form.buttons.publish')!.disabled).toBe(false);
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; type: string; data: { ask: unknown } }[];
+      };
+      return graph.nodes.find((n) => n.id === 'ask')!;
+    };
+
+    it('asks whoever started the run once the workflow is in Personal', async () => {
+      // Moved from a team: the saved step still asks the Admins, which the
+      // backend refuses in Personal.
+      const ask = await publishAsk();
+      expect(ask.data.ask).toEqual({ ...ASK_CONFIG.ask, mode: 'starter' });
+    });
+
+    it('saves its config as the node data, as it was loaded', async () => {
+      api.agentExtra = { workspace: { kind: 'team', team_id: 't1' } };
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+        { id: 'e4', source: 'ask', target: 'end', sourceHandle: 'reject' },
+      ]);
+      api.updateAgent.mockImplementation(async () =>
+        json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      await render();
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; type: string; data: unknown }[];
+      };
+      const ask = graph.nodes.find((n) => n.id === 'ask')!;
+      expect(ask.type).toBe('ask_person');
+      expect(ask.data).toEqual(ASK_CONFIG);
+    });
+
+    it('refuses to publish while an answer leads nowhere', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+      ]);
+      await render();
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      expect(api.updateAgent).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')!.textContent).toContain(
+        'agents.workflow.validation.askPerson.answerNoConnection',
+      );
     });
   });
 });

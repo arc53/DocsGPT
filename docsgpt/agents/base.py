@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import logging
@@ -21,10 +22,15 @@ from docsgpt.agents.attachment_dispatch import AttachmentDispatch
 from docsgpt.agents.cannot_complete import CANNOT_COMPLETE_MARKER
 from docsgpt.agents.context_overflow import SAFETY_SHARE, ContextOverflowError, turn_message_budget
 from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabilities
+from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
+from docsgpt.agents.approval_recheck import approved_call_refusal
+from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
+    record_refused_call,
+    refusal_texts,
     trace_unexecuted_tool_call,
     result_status,
     truncate_tool_result,
@@ -63,6 +69,17 @@ from docsgpt.logging import (
 
 logger = logging.getLogger(__name__)
 
+#: What the model reads for a call that waited for approval and got a tool result instead of a decision.
+APPROVAL_NOT_GIVEN_BY_RESULT = "Not run: this action needs approval, and a tool result can't stand in for one."
+
+#: The same, for a ``/v1`` client: its tool message is the only answer it can send, and it can't approve.
+APPROVAL_NOT_GIVEN_ON_V1 = (
+    "Not run: this action needs approval, and approval can't be given through the OpenAI-compatible API."
+)
+
+#: What the model reads for a paused call whose action carried neither a known decision nor a result.
+NO_DECISION_GIVEN = "Not run: no decision was given for this call."
+
 
 def _parse_epoch(value: Any) -> Optional[datetime]:
     """Parse a compression timestamp as stored anywhere it lands.
@@ -97,6 +114,11 @@ def _cache_key_for_user(user_id: Any) -> Optional[str]:
     if not user_id:
         return None
     return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:32]
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    """``value`` when it is an int (a bool is not), else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _epoch_text(value: Any) -> Optional[str]:
@@ -803,6 +825,14 @@ class BaseAgent(ABC):
 
         actions_by_id = {a["call_id"]: a for a in tool_actions}
 
+        # The answers to question cards are the user's words: screen them with
+        # the input controls first, so a block ends the turn before any call
+        # in the pause runs or anything reaches the model.
+        answers, blocked = self._screen_question_answers(pending_tool_calls, actions_by_id)
+        if blocked is not None:
+            yield blocked
+            return
+
         # Build a single assistant message containing all tool calls so
         # the message history matches the format LLM providers expect
         # (one assistant message with N tool_calls, followed by N tool results).
@@ -846,7 +876,18 @@ class BaseAgent(ABC):
                     "comment": "No response provided",
                 }
 
-            if action.get("decision") == "approved":
+            if ask_user.is_awaiting_answer(pending):
+                yield from self._resume_question_call(pending, answers.get(call_id, ""), messages)
+
+            elif action.get("decision") == "approved" and (
+                refusal := approved_call_refusal(self.tool_executor, tools_dict, pending)
+            ):
+                # The tool or action was switched off while the call waited:
+                # the saved copy is not run. The approval is still recorded,
+                # on the call's failed row, with why it did not run.
+                yield from self._refuse_approved_call(pending, refusal, messages)
+
+            elif action.get("decision") == "approved":
                 approved = getattr(self.tool_executor, "approved_call_ids", None)
                 if isinstance(approved, set):
                     approved.add(call_id)
@@ -886,6 +927,10 @@ class BaseAgent(ABC):
                             "status": "error",
                         },
                     }
+                finally:
+                    # After the run, which journals the call: the decision
+                    # is stamped on that row, however the run ended.
+                    record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
                 tool_response = _bound_tool_response_for_llm(tool_response)
@@ -900,24 +945,20 @@ class BaseAgent(ABC):
                     if comment
                     else "Tool execution denied by user."
                 )
-                tc = ToolCall(
-                    id=call_id, name=pending["name"], arguments=args
-                )
-                messages.append(
-                    self.llm_handler.create_tool_message(tc, denial)
-                )
-                denied_data = {
-                    "tool_name": pending.get("tool_name", "unknown"),
-                    "call_id": call_id,
-                    "action_name": pending.get("llm_name", pending["name"]),
-                    "arguments": args,
-                    # Replayed to the model on later turns, so it keeps the decision.
-                    "result": truncate_tool_result(denial),
-                    "status": "denied",
-                }
-                trace_unexecuted_tool_call(tc, {**denied_data, "error": comment or None})
-                self.tool_calls.append(denied_data)
-                yield {"type": "tool_call", "data": denied_data}
+                # A denial the server words itself (a tool request nobody answered in
+                # time, or one that was cancelled); never one a client sends.
+                worded = getattr(self.tool_executor, "denial_texts", None)
+                if isinstance(worded, dict) and isinstance(worded.get(call_id), str):
+                    denial = worded[call_id]
+                yield from self._deny_paused_call(pending, denial, messages, comment=comment or None)
+
+            elif pending.get("pause_type") == "awaiting_approval" and "result" in action:
+                # A reply never stands in for an approval: the tool does not
+                # run and the caller's text is not its output. Native clients
+                # are refused before the resume (``question_action_problem``);
+                # a /v1 client can only send a tool message, so it lands here.
+                denial = APPROVAL_NOT_GIVEN_ON_V1 if self.is_v1 else APPROVAL_NOT_GIVEN_BY_RESULT
+                yield from self._deny_paused_call(pending, denial, messages)
 
             elif "result" in action:
                 # Images in a client's result are shown to the model, not
@@ -956,6 +997,12 @@ class BaseAgent(ABC):
                 self.tool_calls.append(client_data)
                 yield {"type": "tool_call", "data": client_data}
 
+            else:
+                # No known decision and no result. The routes refuse this
+                # before the resume; should one get here, the call is still
+                # answered, so the transcript never holds an open call.
+                yield from self._deny_paused_call(pending, NO_DECISION_GIVEN, messages)
+
         # Resume the LLM loop with the updated messages
         llm_response = self._llm_gen(messages, preserve_responses_state=True)
         yield from self._handle_response(
@@ -967,6 +1014,153 @@ class BaseAgent(ABC):
         yield {"sources": self.retrieved_docs}
         yield {"tool_calls": self._get_truncated_tool_calls()}
         yield from self._emit_responses_metadata()
+
+    def _deny_paused_call(
+        self,
+        pending: Dict[str, Any],
+        denial: str,
+        messages: List[Dict],
+        *,
+        comment: Optional[str] = None,
+    ) -> Generator[Dict, None, None]:
+        """Answer a paused call that will not run with ``denial``, and record it as denied.
+
+        Args:
+            pending: The paused call, as the pause saved it.
+            denial: What the model and the chat read instead of a result.
+            messages: The resumed messages; the tool result is appended.
+            comment: The person's reason, when they gave one (for the trace).
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        call_id = pending["call_id"]
+        args = pending["arguments"]
+        tc = ToolCall(id=call_id, name=pending["name"], arguments=args)
+        messages.append(self.llm_handler.create_tool_message(tc, denial))
+        denied_data = {
+            "tool_name": pending.get("tool_name", "unknown"),
+            "call_id": call_id,
+            "action_name": pending.get("llm_name", pending["name"]),
+            "arguments": args,
+            # Replayed to the model on later turns, so it keeps the decision.
+            "result": truncate_tool_result(denial),
+            "status": "denied",
+        }
+        trace_unexecuted_tool_call(tc, {**denied_data, "error": comment})
+        record_tool_decision(self.tool_executor, pending, DENIED, error=denial)
+        self.tool_calls.append(denied_data)
+        yield {"type": "tool_call", "data": denied_data}
+
+    def _refuse_approved_call(
+        self, pending: Dict[str, Any], reason: str, messages: List[Dict]
+    ) -> Generator[Dict, None, None]:
+        """Answer an approved call that may no longer run with ``reason``, as a refused call.
+
+        It is journaled and kept on the message as a failed call, like a call
+        refused before it paused, and the approval is recorded with why the
+        call did not run.
+
+        Args:
+            pending: The paused call, as the pause saved it.
+            reason: Why it may not run (:func:`approved_call_refusal`).
+            messages: The resumed messages; the tool result is appended.
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        model_text, journal_error = refusal_texts(self.tool_executor, reason)
+        entry = record_refused_call(
+            self.tool_executor,
+            {**pending, "error_type": "tool_not_allowed"},
+            reason=reason,
+            model_text=model_text,
+            journal_error=journal_error,
+        )
+        tc = ToolCall(id=pending["call_id"], name=pending["name"], arguments=pending["arguments"])
+        messages.append(self.llm_handler.create_tool_message(tc, model_text))
+        trace_unexecuted_tool_call(tc, {**entry, "status": "denied"})
+        record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
+        yield {"type": "tool_call", "data": dict(entry)}
+
+    def _screen_question_answers(
+        self, pending_tool_calls: List[Dict[str, Any]], actions_by_id: Dict[str, Dict[str, Any]]
+    ) -> Tuple[Dict[str, str], Optional[Dict]]:
+        """The user's answers to the pause's question cards, cleaned, capped and run through the input controls.
+
+        An answer is what the user typed or picked, so it gets the controls a
+        typed message gets: a redaction is what the model reads and the call
+        keeps, and a block ends the turn as an input block on a message does.
+
+        Args:
+            pending_tool_calls: The calls the pause waits on.
+            actions_by_id: The client's actions, by call id.
+
+        Returns:
+            ``({call id: answer}, block event)``: an answer is ``""`` when the
+            questions were skipped; the event is set when an input control
+            blocked an answer, and the answers are then not to be used.
+        """
+        from docsgpt.agents.questions import ANSWER_CHARS
+        from docsgpt.drafter.fencing import clean_text
+
+        answers: Dict[str, str] = {}
+        for pending in pending_tool_calls:
+            if not ask_user.is_awaiting_answer(pending):
+                continue
+            call_id = pending["call_id"]
+            action = actions_by_id.get(call_id) or {}
+            raw = action.get("answer") if action.get("skipped") is not True else None
+            # Cut before cleaning, which reads every character; the headroom
+            # covers what cleaning drops.
+            answer = clean_text(raw[: ANSWER_CHARS * 2] if isinstance(raw, str) else raw, ANSWER_CHARS)
+            if answer:
+                answer, decision = self.apply_input_guardrails(answer)
+                if decision is not None and decision.blocked:
+                    return {}, self._guardrail_block_event(
+                        decision, decision.block_message or GUARDRAIL_DEFAULT_MESSAGE
+                    )
+            answers[call_id] = answer
+        return answers, None
+
+    def _resume_question_call(
+        self, pending: Dict[str, Any], answer: str, messages: List[Dict]
+    ) -> Generator[Dict, None, None]:
+        """Answer a paused ``ask_user`` call with what the user replied, or with their skipping it.
+
+        The answer was screened by the input controls
+        (:meth:`_screen_question_answers`); it is also scanned like a client's
+        tool result. The call is kept on the message with the normalized
+        questions as its arguments, so a reload can draw the cards.
+
+        Args:
+            pending: The paused call (``awaiting_answer``).
+            answer: The screened answer, or ``""`` when the questions were skipped.
+            messages: The resumed messages; the tool result is appended.
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        from docsgpt.agents.tools.ask_user import SKIPPED_TEXT
+
+        call_id = pending["call_id"]
+        if answer:
+            result, status = self._guard_tool_result_text(answer), "success"
+        else:
+            result, status = SKIPPED_TEXT, "skipped"
+        tc = ToolCall(id=call_id, name=pending["name"], arguments=pending["arguments"])
+        messages.append(self.llm_handler.create_tool_message(tc, _bound_tool_response_for_llm(result)))
+        data = {
+            "tool_name": pending.get("tool_name") or "ask_user",
+            "call_id": call_id,
+            "action_name": pending.get("llm_name", pending["name"]),
+            "arguments": ask_user.question_payload(pending),
+            "result": truncate_tool_result(result),
+            "status": status,
+        }
+        trace_unexecuted_tool_call(tc, data)
+        self.tool_calls.append(data)
+        yield {"type": "tool_call", "data": data}
 
     # ---- Tool delegation (thin wrappers around ToolExecutor) ----
 
@@ -1009,15 +1203,47 @@ class BaseAgent(ABC):
 
             if any(isinstance(t, dict) and eligible(self.tool_executor, t) for t in tools_dict.values()):
                 add_check_job_tool(tools_dict)
+        # An interactive chat turn can ask the user clarifying questions, beside
+        # its other tools: a turn with none calls the model without tools, so
+        # its answers stay cacheable and it pays no tokens for the tool.
+        from docsgpt.agents.tools.ask_user import ASK_USER, add_ask_user_tool
+
+        has_other_tools = any(
+            isinstance(t, dict) and (t.get("name") != ASK_USER or t.get("client_side")) for t in tools_dict.values()
+        )
+        add_ask_user_tool(tools_dict, enabled=has_other_tools and self._offers_questions())
         # The executor gates tool calls itself, so it needs this run's engine,
         # and the search tools screen their hits as retrieved documents and
         # the source names their result lists as those documents' names.
         self.tool_executor.guardrail_engine = self.guardrails
         self.tool_executor.retrieval_screen = self._screen_docs
         self.tool_executor.source_name_screen = self._screen_names_one_by_one
+        # Question cards are shown to the user as the model wrote them, so
+        # they get the output controls an answer gets.
+        self.tool_executor.question_screen = self._screen_questions
         self.tools = self.tool_executor.prepare_tools_for_llm(tools_dict)
         self.turn_capabilities = self._compute_turn_capabilities(tools_dict)
         self._sync_attachments_tool()
+
+    def _offers_questions(self) -> bool:
+        """Whether this turn offers ``ask_user``.
+
+        Only an interactive chat turn whose client draws question forms
+        (``ToolExecutor.offers_questions``), on a model that takes tools. Never a
+        headless run, a workflow node (its tools are an explicit scope) or a
+        turn whose answer must be structured output.
+
+        Returns:
+            True when the tool is attached.
+        """
+        executor = self.tool_executor
+        if getattr(executor, "offers_questions", False) is not True:
+            return False
+        if getattr(executor, "headless", False) is True or getattr(executor, "allowed_tool_ids", None) is not None:
+            return False
+        if self.json_schema is not None or self.json_object:
+            return False
+        return self._llm_supports_tools()
 
     def _add_attachments_tool(self, tools_dict: Dict) -> None:
         """Add the server-side attachments tool when the conversation has files.
@@ -1762,7 +1988,7 @@ class BaseAgent(ABC):
         docs = getattr(self, "retrieved_docs", None) or []
         if decision.blocked:
             self.retrieved_docs = [
-                {**doc, "text": self.RETRIEVAL_WITHHELD_TEXT}
+                self._retrieval_doc_with_guarded_text(doc, self.RETRIEVAL_WITHHELD_TEXT)
                 if isinstance(doc, dict)
                 else doc
                 for doc in docs
@@ -1790,10 +2016,36 @@ class BaseAgent(ABC):
             per_doc = engine.evaluate(
                 str(doc["text"]), Stage.RETRIEVAL, controls=redacting
             )
-            scrubbed.append(
-                {**doc, "text": per_doc.text} if per_doc.redacted else doc
+            guarded = (
+                self._retrieval_doc_with_guarded_text(
+                    doc, per_doc.text, preserve_guarded_citation=True
+                )
+                if per_doc.redacted
+                else doc
             )
+            scrubbed.append(guarded)
         self.retrieved_docs = scrubbed
+
+    @staticmethod
+    def _retrieval_doc_with_guarded_text(
+        doc: Dict, text: str, *, preserve_guarded_citation: bool = False
+    ) -> Dict:
+        """Replace a guarded document's text and discard its unscreened child snippet.
+
+        Args:
+            doc: A retrieved document whose text was blocked or redacted.
+            text: The withheld or redacted text to retain.
+            preserve_guarded_citation: Keep a separately screened citation
+                when a parent is redacted. Blocked documents must discard it.
+
+        Returns:
+            A copy with guarded ``text`` and no stale ``matched_text``.
+        """
+        guarded = {**doc, "text": text}
+        guarded.pop("matched_text", None)
+        if not preserve_guarded_citation:
+            guarded.pop("_guarded_citation_text", None)
+        return guarded
 
     EMBEDDED_WITHHELD_ERROR = (
         "Retrieved sources were withheld by a content policy and this "
@@ -1844,6 +2096,11 @@ class BaseAgent(ABC):
             text = doc.get("text") if not doc.get("withheld") else None
             if isinstance(text, str) and key(doc) not in cache:
                 first.setdefault(key(doc), doc)
+            matched_text = doc.get("matched_text")
+            if isinstance(matched_text, str) and matched_text:
+                child = {**doc, "text": matched_text}
+                if key(child) not in cache:
+                    first.setdefault(key(child), child)
             name = one_line(doc.get("source_name"))
             if name:
                 names.setdefault(str(doc.get("source_id") or ""), name)
@@ -1857,8 +2114,37 @@ class BaseAgent(ABC):
         for doc in docs:
             text = doc.get("text") if isinstance(doc, dict) else None
             decision = cache.get(key(doc)) if isinstance(text, str) else None
+            matched_text = doc.get("matched_text") if isinstance(doc, dict) else None
+            if isinstance(matched_text, str) and matched_text:
+                child_key = key({**doc, "text": matched_text})
+                child_decision = cache.get(child_key)
+                if child_decision is not None and child_decision.blocked and not (
+                    decision is not None and decision.blocked
+                ):
+                    doc = {**doc}
+                    doc.pop("matched_text", None)
             if decision is not None and decision.blocked and not doc.get("withheld"):
-                doc = {**doc, "text": self.RETRIEVAL_WITHHELD_TEXT, "withheld": "policy"}
+                matched_text = doc.get("matched_text")
+                if isinstance(matched_text, str) and matched_text:
+                    child = {**doc, "text": matched_text}
+                    child_key = key(child)
+                    if child_key not in cache:
+                        hint = (_retrieval_hints([child]) or [None])[0]
+                        self._score_retrieval_items(
+                            [(child_key, matched_text, _chunk_ref(child), hint)]
+                        )
+                    child_decision = cache.get(child_key)
+                    if child_decision is not None and not child_decision.blocked:
+                        doc = {**doc, "text": matched_text}
+                        doc.pop("matched_text", None)
+                        decision = child_decision
+                    elif child_decision is not None:
+                        decision = child_decision
+                if decision.blocked:
+                    doc = {
+                        **self._retrieval_doc_with_guarded_text(doc, self.RETRIEVAL_WITHHELD_TEXT),
+                        "withheld": "policy",
+                    }
             name = one_line(doc.get("source_name")) if isinstance(doc, dict) else ""
             if name and self._source_name_blocked(str(doc.get("source_id") or ""), name):
                 doc = {k: v for k, v in doc.items() if k != "source_name"}
@@ -1910,8 +2196,39 @@ class BaseAgent(ABC):
         if not docs:
             return 0
         screened = self._screen_docs(docs)
+        screened = self._screen_retrieval_citations(screened)
         self.retrieved_docs = screened
         return sum(1 for before, after in zip(docs, screened) if after is not before)
+
+    def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:
+        """Independently guard citation snippets before they can leave the server.
+
+        ``matched_text`` is rendered to the client as a citation rather than
+        prompt context, so parent screening alone cannot protect it. Apply
+        retrieval redaction controls to each child and replace the raw field
+        with a typed, already-screened citation value.
+        """
+        from docsgpt.connectors.attribution import GuardedCitationText
+
+        engine = self.guardrails
+        redacting = [
+            control
+            for control in engine.config.controls_for(Stage.RETRIEVAL)
+            if control.action is Action.REDACT
+        ] if engine is not None else []
+        if not redacting:
+            return docs
+        screened = []
+        for doc in docs:
+            matched_text = doc.get("matched_text") if isinstance(doc, dict) else None
+            if not isinstance(matched_text, str) or not matched_text:
+                screened.append(doc)
+                continue
+            result = engine.evaluate(matched_text, Stage.RETRIEVAL, controls=redacting)
+            guarded = {**doc, "_guarded_citation_text": GuardedCitationText(result.text)}
+            guarded.pop("matched_text", None)
+            screened.append(guarded)
+        return screened
 
     def _screen_attachments(self) -> None:
         """Withhold, one by one, the attached files an attachment control blocks.
@@ -2480,7 +2797,9 @@ class BaseAgent(ABC):
             lists the ids an attachment control withheld, which the resume
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
-            recorded) and ``context_window_limit``; all JSON-safe.
+            recorded), ``context_window_limit``, ``questions`` (whether the
+            turn offers questions) and ``questions_asked``;
+            all JSON-safe.
         """
         current = [_attachment_id(a) for a in (self.attachments or []) if isinstance(a, dict)]
         earlier = [
@@ -2504,6 +2823,7 @@ class BaseAgent(ABC):
                 "withheld": sorted(self.withheld_attachments),
             }
         backup_models = getattr(self.llm, "_backup_models", None)
+        executor = getattr(self, "tool_executor", None)
         return {
             "attachments": files,
             "last_compression_at": _epoch_text(getattr(self, "last_compression_at", None)),
@@ -2512,6 +2832,13 @@ class BaseAgent(ABC):
             ),
             "decisions": decision_record.snapshot(),
             "context_window_limit": getattr(self, "context_window_limit", None),
+            # What the turn's history held when it began, so a compression
+            # after the resume covers no row answered during the pause.
+            "history_bound": _int_or_none(getattr(self, "history_bound", None)),
+            # Whether the turn offers questions, and whether it asked already:
+            # one question round per user message, resumes included.
+            "questions": getattr(executor, "offers_questions", False) is True,
+            "questions_asked": getattr(executor, "questions_asked", False) is True,
         }
 
     def resume_paused_attachments(
@@ -2805,6 +3132,12 @@ class BaseAgent(ABC):
                     # message instead of appending a copy server-side.
                     state = self._previous_responses_state() or {}
                     self.llm._chain_system_hash = state.get("system_hash")
+                    # The calls the chained response waits on (none after a
+                    # finished answer), so the coverage guard checks this
+                    # turn's first request too, not only later rounds.
+                    if "call_ids" in state and hasattr(self.llm, "_chain_call_ids_known"):
+                        self.llm._last_response_call_ids = set(state.get("call_ids") or ())
+                        self.llm._chain_call_ids_known = True
                     # And the tools block it last saw, so a changed one is
                     # logged (``responses_prefix_changed``).
                     if hasattr(self.llm, "_chain_tools_hash"):
@@ -2933,6 +3266,64 @@ class BaseAgent(ABC):
             yield self._guardrail_block_event(
                 step.decisions[-1], step.block_message or GUARDRAIL_DEFAULT_MESSAGE
             )
+
+    def _screen_questions(
+        self, message: Optional[str], questions: List[Dict[str, Any]]
+    ) -> Tuple[Optional[str], List[Dict[str, Any]], Optional[Dict]]:
+        """Run ``ask_user`` question cards through the output controls before they are shown or kept.
+
+        The cards are the model's words shown to the user, as an answer is, so
+        a redaction is what the cards show and a block withholds them all (the
+        turn then ends as a blocked answer does). Every shown string is scanned
+        together, one per line, the way source names are; when a redaction no
+        longer lines up with the strings, each is screened on its own.
+
+        Args:
+            message: The cards' lead-in line.
+            questions: The normalized questions (:func:`docsgpt.agents.questions.normalize_questions`).
+
+        Returns:
+            ``(message, questions, block event)``: the screened message and
+            questions (copies, when anything was redacted), or the event that
+            ends the turn when a control blocked them.
+        """
+        engine = self.guardrails
+        if engine is None or not engine.has_stage(Stage.OUTPUT):
+            return message, questions, None
+        self._refresh_sources_before_output()
+        screened = copy.deepcopy(questions)
+        lead = {"message": message}
+        slots: List[Tuple[Dict[str, Any], str]] = [(lead, "message")]
+        for question in screened:
+            slots += [(question, "text"), (question, "note"), (question, "placeholder")]
+            for option in question.get("options") or []:
+                if isinstance(option, dict):
+                    slots += [(option, "label"), (option, "input")]
+        slots = [(holder, key) for holder, key in slots if isinstance(holder.get(key), str) and holder[key]]
+        texts = [holder[key] for holder, key in slots]
+        if not texts:
+            return message, questions, None
+
+        def blocked(decision) -> Dict:
+            return self._guardrail_block_event(decision, decision.block_message or GUARDRAIL_DEFAULT_MESSAGE)
+
+        decision = self._guardrail_stage("\n".join(texts), Stage.OUTPUT)
+        if decision is None or not (decision.blocked or decision.redacted):
+            return message, questions, None
+        if decision.blocked:
+            return None, [], blocked(decision)
+        redacted = decision.text.split("\n")
+        if len(redacted) != len(texts):
+            # A string held a line break, or a redaction spanned one.
+            redacted = []
+            for text in texts:
+                one = self._guardrail_stage(text, Stage.OUTPUT)
+                if one is not None and one.blocked:
+                    return None, [], blocked(one)
+                redacted.append(one.text if one is not None and one.redacted else text)
+        for (holder, key), text in zip(slots, redacted):
+            holder[key] = text
+        return lead["message"], screened, None
 
     def _guarded_complete_answer(self, text: str, answer_event):
         """Scan a whole (non-streamed) answer before releasing it."""

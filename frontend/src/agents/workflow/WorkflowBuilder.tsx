@@ -31,9 +31,17 @@ import modelService from '../../api/services/modelService';
 import userService from '../../api/services/userService';
 import AgentDetailsModal from '../../modals/AgentDetailsModal';
 import ConfirmationModal from '../../modals/ConfirmationModal';
+import { isCustomModelSaveRefusal } from '../../models/customModelErrors';
 import { ActiveState } from '../../models/misc';
+import { isCatalogModel } from '../../models/modelGroups';
 import ShareToTeamModal from '../../teams/ShareToTeamModal';
-import { can } from '../../utils/accessUtils';
+import { can, canOpenShare, canPublish } from '../../utils/accessUtils';
+import {
+  selectCurrentOutsidePolicyOrNull,
+  selectWorkspaceId,
+  selectWorkspaceRoleOrNull,
+  selectWorkspaces,
+} from '../../workspace/workspaceSlice';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
 import { ActionMenu } from '@/components/ui/dropdown-menu';
@@ -53,6 +61,7 @@ import type { SponsorAudience } from '../sponsorConsent';
 import { Agent, AgentConfig, ResourceSponsor, ResourceState } from '../types';
 import { analyticsOf } from '../analyticsConfig';
 import { largestModelWindow } from '../contextLimit';
+import type { FolderRefDetail } from '../../components/folders/pickedFolders';
 import { cleanStarters } from '../starters';
 import { useAnalyticsAvailability } from '../../settings/insights/useAnalyticsAvailability';
 import { ConditionCase, RetryConfig, WorkflowNode } from '../types/workflow';
@@ -83,7 +92,18 @@ import { extractUpstreamVariables } from './components/PromptTextArea';
 import { toDocumentVariableOptions } from './documentConfig';
 import { useUndoRedo, WorkflowSnapshot } from './hooks/useUndoRedo';
 import {
+  askPersonConfigToSave,
+  askPersonProblems,
+  askPersonSavedFieldKeys,
+  askPersonWorkspace,
+  createDefaultAskPersonConfig,
+  NO_ANSWER_HANDLE,
+  normalizeAskPersonConfig,
+} from './askPersonConfig';
+import { AskPersonWorkspaceContext } from './AskPersonWorkspaceContext';
+import {
   AgentNode,
+  AskPersonNode,
   CodeNode,
   ConditionNode,
   EndNode,
@@ -96,7 +116,9 @@ import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
+import type { ItemWorkspace } from '../../components/pickerScope';
 import AgentPanel from './panels/AgentPanel';
+import AskPersonPanel from './panels/AskPersonPanel';
 import CodePanel from './panels/CodePanel';
 import ConditionPanel from './panels/ConditionPanel';
 import LoopPanel from './panels/LoopPanel';
@@ -208,19 +230,27 @@ function canReachEnd(
 }
 
 // Types whose saved ``data`` is the node's config rather than its canvas data.
-const CONFIG_DATA_TYPES = new Set(['agent', 'condition', 'state', 'loop']);
+const CONFIG_DATA_TYPES = new Set([
+  'agent',
+  'condition',
+  'state',
+  'loop',
+  'ask_person',
+]);
 
 /**
  * A canvas node as the workflow API stores it: the type's config (or the
  * node's data), plus the loop it sits in and a loop's canvas size.
  */
-function serializeNode(node: Node): WorkflowNode {
+function serializeNode(node: Node, personal: boolean): WorkflowNode {
   const data =
     node.type === 'code'
       ? serializeCodeConfig(node.data.config)
-      : CONFIG_DATA_TYPES.has(node.type ?? '')
-        ? node.data.config
-        : node.data;
+      : node.type === 'ask_person'
+        ? askPersonConfigToSave(node.data.config, personal)
+        : CONFIG_DATA_TYPES.has(node.type ?? '')
+          ? node.data.config
+          : node.data;
   const extra = containerData(node);
   return {
     id: node.id,
@@ -234,7 +264,8 @@ function serializeNode(node: Node): WorkflowNode {
 /**
  * What a save sends, and what the unsaved-changes check compares: the
  * agent's name, description and starters (cleaned, as the server stores
- * them), and the workflow's graph.
+ * them), and the workflow's graph. In Personal an Ask a Person step is sent
+ * asking whoever started the run, the only choice the backend takes there.
  */
 function createWorkflowPayload(
   name: string,
@@ -243,6 +274,7 @@ function createWorkflowPayload(
   workflowNodes: Node[],
   workflowEdges: Edge[],
   retryDefaults: RetryConfig | null,
+  personal = false,
 ) {
   return {
     name,
@@ -250,7 +282,7 @@ function createWorkflowPayload(
     starters: cleanStarters(starters),
     // Always sent, so clearing the defaults saves too.
     retry_defaults: normalizeRetryConfig(retryDefaults) ?? null,
-    nodes: workflowNodes.map(serializeNode),
+    nodes: workflowNodes.map((node) => serializeNode(node, personal)),
     edges: workflowEdges.map((edge) => ({
       id: edge.id,
       source: edge.source,
@@ -329,12 +361,17 @@ const NODE_TYPES: NodeTypes = {
   condition: ConditionNode,
   code: CodeNode,
   loop: LoopNode,
+  ask_person: AskPersonNode,
 };
 
 function WorkflowBuilderInner() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const token = useSelector(selectToken);
+  const workspaceRole = useSelector(selectWorkspaceRoleOrNull);
+  const outsidePolicy = useSelector(selectCurrentOutsidePolicyOrNull);
+  const appWorkspaceId = useSelector(selectWorkspaceId);
+  const workspaceRows = useSelector(selectWorkspaces);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const previewStatus = useSelector(selectWorkflowPreviewStatus);
   const { agentId } = useParams<{ agentId?: string }>();
@@ -420,12 +457,39 @@ function WorkflowBuilderInner() {
   const [currentAgent, setCurrentAgent] = useState<Agent>(
     createEmptyWorkflowAgent(),
   );
+  const holderWorkspace = (currentAgent as { workspace?: ItemWorkspace })
+    .workspace;
+  // Where the workflow lives: Ask a Person asks only its starter in Personal.
+  const askWorkspace = useMemo(
+    () => askPersonWorkspace(holderWorkspace, appWorkspaceId, workspaceRows),
+    [holderWorkspace, appWorkspaceId, workspaceRows],
+  );
+  const askPersonal = askWorkspace.personal;
+  // Read by the graph load, which must not run again when it changes.
+  const askPersonalRef = useRef(askPersonal);
+  askPersonalRef.current = askPersonal;
   const [imageFile, setImageFile] = useState<File | null>(null);
   // The config keys changed in Workflow details (insights, context limit),
   // laid over the saved config with the next save; null when none changed.
   const [pendingConfig, setPendingConfig] = useState<AgentConfig | null>(null);
   const analyticsAvailability = useAnalyticsAvailability();
-  const [availableModels, setAvailableModels] = useState<Model[]>([]);
+  const [listedModels, setListedModels] = useState<Model[]>([]);
+  // A node's model resolves in the owner's account, so a team editor picks
+  // from the owner's custom models, not their own (the save refuses those).
+  // Null for the owner.
+  const [ownerModels, setOwnerModels] = useState<Model[] | null>(null);
+  const availableModels = useMemo(
+    () =>
+      ownerModels
+        ? [
+            // The catalog from the list; every custom model is the owner's
+            // (a team's own models come with the list too: not twice).
+            ...listedModels.filter(isCatalogModel),
+            ...ownerModels,
+          ]
+        : listedModels,
+    [listedModels, ownerModels],
+  );
   const modelNames = useMemo(
     () =>
       Object.fromEntries(
@@ -446,7 +510,8 @@ function WorkflowBuilderInner() {
   const [nodeRefNames, setNodeRefNames] = useState<{
     tools: { id: string; label: string; name?: string }[];
     sources: { id: string; label: string }[];
-  }>({ tools: [], sources: [] });
+    folders: FolderRefDetail[];
+  }>({ tools: [], sources: [], folders: [] });
   const [agentJsonSchemaDrafts, setAgentJsonSchemaDrafts] = useState<
     Record<string, string>
   >({});
@@ -480,6 +545,7 @@ function WorkflowBuilderInner() {
         nodes,
         edges,
         retryDefaults,
+        askPersonal,
       ),
     [
       workflowName,
@@ -488,6 +554,7 @@ function WorkflowBuilderInner() {
       nodes,
       edges,
       retryDefaults,
+      askPersonal,
     ],
   );
 
@@ -517,6 +584,7 @@ function WorkflowBuilderInner() {
     dirty: hasUnsavedWork,
     hasBaseline,
     markSaved,
+    baseline: savedPayload,
   } = useBuilderDirtyState(workflowPayloadSignature, {
     ready: opensNew,
     extras:
@@ -525,6 +593,12 @@ function WorkflowBuilderInner() {
       takeovers.length > 0 ||
       pendingSchemaNodes.length > 0,
   });
+  // Each Ask a Person step's field keys as last loaded or saved: a renamed
+  // field keeps those, since later steps may read them.
+  const savedFieldKeys = useMemo(
+    () => askPersonSavedFieldKeys(savedPayload),
+    [savedPayload],
+  );
   // Saves wait for what they would replace: the graph (or, for a draft with
   // none yet, the agent) has loaded, and no load failed.
   const canSave = hasBaseline && !loadFailed;
@@ -708,6 +782,13 @@ function WorkflowBuilderInner() {
       } else if (type === 'note') {
         baseNode.data.title = 'Note';
         baseNode.data.label = 'Note';
+      } else if (type === 'ask_person') {
+        baseNode.data.title = t('agents.workflow.nodes.askPerson');
+        baseNode.data.label = baseNode.data.title;
+        baseNode.data.config = createDefaultAskPersonConfig({
+          approve: t('agents.workflow.askPerson.approve'),
+          reject: t('agents.workflow.askPerson.reject'),
+        });
       } else if (type === 'loop') {
         baseNode.data.title = 'Loop';
         baseNode.data.label = 'Loop';
@@ -721,7 +802,7 @@ function WorkflowBuilderInner() {
 
       setNodes((nds) => nds.concat(baseNode));
     },
-    [availableModels, defaultAgentModelId, takeSnapshot],
+    [availableModels, defaultAgentModelId, takeSnapshot, t],
   );
 
   const onDrop = useCallback(
@@ -1165,7 +1246,7 @@ function WorkflowBuilderInner() {
           const transformedModels = modelService.transformModels(
             modelsData.models || [],
           );
-          setAvailableModels(transformedModels);
+          setListedModels(transformedModels);
           const preferredDefaultModel =
             transformedModels.find(
               (model) => model.id === modelsData.default_model_id,
@@ -1382,6 +1463,11 @@ function WorkflowBuilderInner() {
           ref_details: refDetails,
         } = responseData.data;
         applyResourceDetails(responseData.data);
+        setOwnerModels(
+          responseData.data.owner_models
+            ? modelService.transformModels(responseData.data.owner_models)
+            : null,
+        );
         setNodeRefNames({
           tools: (refDetails?.tools ?? []).map(
             (tool: { id: string; name?: string; display_name?: string }) => ({
@@ -1396,6 +1482,7 @@ function WorkflowBuilderInner() {
               label: source.name || '',
             }),
           ),
+          folders: Array.isArray(refDetails?.folders) ? refDetails.folders : [],
         });
         // The agent's own fields when there is one (an older agent's may
         // differ from its workflow's), else the workflow's.
@@ -1427,6 +1514,11 @@ function WorkflowBuilderInner() {
               };
             } else if (n.type === 'state' && n.data) {
               nodeData.config = savedData;
+            } else if (n.type === 'ask_person') {
+              nodeData.config = normalizeAskPersonConfig(
+                savedData,
+                askPersonalRef.current,
+              );
             } else if (n.type === 'code') {
               nodeData.config = normalizeCodeConfig(savedData);
             } else if (n.data) {
@@ -1475,6 +1567,7 @@ function WorkflowBuilderInner() {
               mappedNodes,
               mappedEdges,
               nextRetryDefaults,
+              askPersonalRef.current,
             ),
           ),
         );
@@ -1794,6 +1887,34 @@ function WorkflowBuilderInner() {
       }
     });
 
+    nodes
+      .filter((n) => n.type === 'ask_person')
+      .forEach((node) => {
+        const name = node.data?.title || node.id;
+        askPersonProblems(node, edges, askPersonal).forEach(({ key, values }) =>
+          errors.push(t(key, { ...NO_ESCAPE, ...values, name })),
+        );
+        // Each way out, No answer included, must lead to an End.
+        const answers = normalizeAskPersonConfig(node.data?.config).answers;
+        edges
+          .filter((edge) => edge.source === node.id)
+          .forEach((edge) => {
+            if (canReachEnd(edge.target, edges, nodeIds, endNodeIds)) return;
+            const answer =
+              edge.sourceHandle === NO_ANSWER_HANDLE
+                ? t('agents.workflow.askPerson.noAnswer')
+                : answers.find((a) => a.sourceHandle === edge.sourceHandle)
+                    ?.label || edge.sourceHandle;
+            errors.push(
+              t('agents.workflow.validation.askPerson.reachEnd', {
+                ...NO_ESCAPE,
+                name,
+                answer,
+              }),
+            );
+          });
+      });
+
     if (!isValidRetryConfig(retryDefaults)) {
       errors.push(t('agents.workflow.validation.retryDefaults'));
     }
@@ -1828,6 +1949,7 @@ function WorkflowBuilderInner() {
     agentJsonSchemaErrors,
     availableModels,
     retryDefaults,
+    askPersonal,
     t,
   ]);
 
@@ -1968,10 +2090,13 @@ function WorkflowBuilderInner() {
         );
         if (result.status === 'cancelled') return 'cancelled';
         if (result.status === 'failed') {
-          // A graph the server can't run lists each problem.
+          // A graph the server can't run lists each problem; a refused
+          // custom model is one line, already in the reader's words.
           const listed = (result.body as { errors?: unknown } | null)?.errors;
           setPublishErrors(
-            Array.isArray(listed) && listed.length > 0
+            Array.isArray(listed) &&
+              listed.length > 0 &&
+              !isCustomModelSaveRefusal(result.body)
               ? listed.map(String)
               : [result.message],
           );
@@ -2156,9 +2281,13 @@ function WorkflowBuilderInner() {
   }, [detailsSaveRequested, persistWorkflow, isPublished]);
 
   // Save on a published workflow is an edit and needs a change; Publish on a
-  // new or draft one doesn't. A new workflow has no access fields, so it
-  // reads as the owner's. Without the right the button isn't rendered.
-  const canSubmit = can(currentAgent, isPublished ? 'edit' : 'publish');
+  // new or draft one doesn't. A new workflow has no access fields: it is the
+  // workspace's, which in a team its outside policy says who publishes.
+  // Without the right the button isn't rendered, and Save draft is the main
+  // button instead.
+  const canSubmit = isPublished
+    ? can(currentAgent, 'edit')
+    : canPublish(currentAgent, workspaceRole, outsidePolicy);
   const isPrimaryActionDisabled =
     isPublishing || !canSave || (isPublished && !hasUnsavedWork);
   const primaryActionLabel = isPublished
@@ -2400,7 +2529,7 @@ function WorkflowBuilderInner() {
             {canSaveDraft && (
               <Button
                 type="button"
-                variant="outline"
+                variant={canSubmit ? 'outline' : 'default'}
                 size="field"
                 shape="pill"
                 onClick={handleSaveDraft}
@@ -2460,7 +2589,7 @@ function WorkflowBuilderInner() {
                       },
                     ]
                   : []),
-                ...(canManageAgent && can(currentAgent, 'share')
+                ...(canManageAgent && canOpenShare(currentAgent)
                   ? [
                       {
                         label: t('agents.shareWithTeam'),
@@ -2559,33 +2688,35 @@ function WorkflowBuilderInner() {
               </div>
             ) : (
               <WorkflowModelsContext.Provider value={modelNames}>
-                <ReactFlow
-                  nodes={nodes}
-                  edges={edges}
-                  onNodesChange={onNodesChange}
-                  onEdgesChange={onEdgesChange}
-                  onConnect={onConnect}
-                  onEdgeClick={onEdgeClick}
-                  onDrop={onDrop}
-                  onDragOver={onDragOver}
-                  onNodeClick={handleNodeClick}
-                  onPaneClick={handlePaneClick}
-                  onNodeDragStart={snapshotBeforeCanvasChange}
-                  onSelectionDragStart={snapshotBeforeCanvasChange}
-                  nodeTypes={nodeTypes}
-                  nodeDragThreshold={1}
-                  deleteKeyCode={null}
-                  proOptions={{ hideAttribution: true }}
-                  fitView
-                >
-                  <Background />
-                  <CanvasControls
-                    onUndo={undo}
-                    onRedo={redo}
-                    canUndo={canUndo}
-                    canRedo={canRedo}
-                  />
-                </ReactFlow>
+                <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                  <ReactFlow
+                    nodes={nodes}
+                    edges={edges}
+                    onNodesChange={onNodesChange}
+                    onEdgesChange={onEdgesChange}
+                    onConnect={onConnect}
+                    onEdgeClick={onEdgeClick}
+                    onDrop={onDrop}
+                    onDragOver={onDragOver}
+                    onNodeClick={handleNodeClick}
+                    onPaneClick={handlePaneClick}
+                    onNodeDragStart={snapshotBeforeCanvasChange}
+                    onSelectionDragStart={snapshotBeforeCanvasChange}
+                    nodeTypes={nodeTypes}
+                    nodeDragThreshold={1}
+                    deleteKeyCode={null}
+                    proOptions={{ hideAttribution: true }}
+                    fitView
+                  >
+                    <Background />
+                    <CanvasControls
+                      onUndo={undo}
+                      onRedo={redo}
+                      canUndo={canUndo}
+                      canRedo={canRedo}
+                    />
+                  </ReactFlow>
+                </AskPersonWorkspaceContext.Provider>
               </WorkflowModelsContext.Provider>
             )}
           </div>
@@ -2605,9 +2736,11 @@ function WorkflowBuilderInner() {
                   nodes={nodes}
                   edges={edges}
                   availableModels={availableModels}
+                  modelsFromOwner={ownerModels !== null}
                   availableTools={availableTools}
                   attachedTools={nodeRefNames.tools}
                   attachedSources={nodeRefNames.sources}
+                  attachedFolders={nodeRefNames.folders}
                   documentOptions={selectedAgentDocumentOptions}
                   jsonSchemaText={selectedAgentJsonSchemaText}
                   jsonSchemaError={selectedAgentJsonSchemaError}
@@ -2622,6 +2755,10 @@ function WorkflowBuilderInner() {
                   onReconnect={(connection, mcpToolId) =>
                     signInAgain.reconnect(connection, mcpToolId)
                   }
+                  holderWorkspace={
+                    (currentAgent as { workspace?: ItemWorkspace }).workspace
+                  }
+                  holderFolderId={currentAgent.folder_id ?? folderId}
                 />
               )}
               {selectedNode.type === 'note' && (
@@ -2641,6 +2778,17 @@ function WorkflowBuilderInner() {
                   node={selectedNode}
                   onUpdate={handleUpdateNodeData}
                   onRemoveBranch={handleRemoveConditionBranch}
+                />
+              )}
+              {selectedNode.type === 'ask_person' && (
+                <AskPersonPanel
+                  node={selectedNode}
+                  onUpdate={handleUpdateNodeData}
+                  nodes={nodes}
+                  edges={edges}
+                  workspace={askWorkspace}
+                  onRemoveBranch={handleRemoveConditionBranch}
+                  savedFieldKeys={savedFieldKeys[selectedNode.id]}
                 />
               )}
               {selectedNode.type === 'loop' && (
@@ -2718,7 +2866,9 @@ function WorkflowBuilderInner() {
               name: workflowName,
               description: workflowDescription,
               retry_defaults: normalizeRetryConfig(retryDefaults) ?? null,
-              nodes: nodes.filter((n) => n.type !== 'note').map(serializeNode),
+              nodes: nodes
+                .filter((n) => n.type !== 'note')
+                .map((n) => serializeNode(n, askPersonal)),
               edges: edges.map((e) => ({
                 id: e.id,
                 source: e.source,
@@ -2756,6 +2906,8 @@ function WorkflowBuilderInner() {
             resourceId={effectiveAgentId}
             resourceName={workflowName}
             onClose={() => setShareModalOpen(false)}
+            // Moved to a team, it is that workspace's: back to the list.
+            onMoved={() => navigate(agentsListPath())}
             onOpenAccessDetails={
               canManageAgent && can(currentAgent, 'manage_access_details')
                 ? () => {

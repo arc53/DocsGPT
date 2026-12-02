@@ -10,6 +10,7 @@ import zh from '../locale/zh.json';
 import zhTW from '../locale/zh-TW.json';
 import {
   humanTitle,
+  isWaitingNotice,
   NOTIFICATION_KINDS,
   WAKE_SOURCES,
   notificationHeadingKey,
@@ -50,6 +51,16 @@ describe('notification kinds', () => {
       'schedule_paused',
       'schedule_failed',
       'docs_gaps',
+      'payer_left',
+      'source_paused',
+      'source_partial',
+      'source_ocr_skipped',
+      'tool_approval',
+      'question',
+      'request',
+      'request_answered',
+      'request_expired',
+      'workflow_stopped',
     ]);
     expect(notificationHeadingKey('schedule')).toBe(
       'backgroundJobs.notify.title.schedule',
@@ -62,6 +73,12 @@ describe('notification kinds', () => {
     );
     expect(notificationHeadingKey('docs_gaps')).toBe(
       'backgroundJobs.notify.title.docs_gaps',
+    );
+    expect(notificationHeadingKey('payer_left')).toBe(
+      'backgroundJobs.notify.title.payer_left',
+    );
+    expect(notificationHeadingKey('source_paused')).toBe(
+      'backgroundJobs.notify.title.source_paused',
     );
   });
 
@@ -118,6 +135,15 @@ describe('notification kinds', () => {
       'backgroundJobs.wake.monitor_expired',
     );
     expect(wakeLabelKey('event')).toBe('backgroundJobs.wake.default');
+  });
+
+  it('labels the rest of a workflow run by how its request ended', () => {
+    expect(wakeLabelKey('person_request', 'answered')).toBe(
+      'backgroundJobs.wake.person_request',
+    );
+    expect(wakeLabelKey('person_request', 'expired')).toBe(
+      'backgroundJobs.wake.person_request_expired',
+    );
   });
 
   it('has a heading for every kind and a row label for every wake source in every locale', () => {
@@ -279,5 +305,28 @@ describe('humanTitle', () => {
     );
     expect(humanTitle('BTC below $50k')).toBe('BTC below $50k');
     expect(humanTitle('Docs page: expired')).toBe('Docs page: expired');
+  });
+});
+
+describe('isWaitingNotice', () => {
+  it('is a notice of an approval, a question or a request', () => {
+    for (const kind of ['tool_approval', 'question', 'request']) {
+      expect(
+        isWaitingNotice({ type: 'notification.created', payload: { kind } }),
+      ).toBe(true);
+    }
+  });
+
+  it('is not another notice, nor another event', () => {
+    expect(
+      isWaitingNotice({
+        type: 'notification.created',
+        payload: { kind: 'job' },
+      }),
+    ).toBe(false);
+    expect(isWaitingNotice({ type: 'notification.created' })).toBe(false);
+    expect(
+      isWaitingNotice({ type: 'job.updated', payload: { kind: 'question' } }),
+    ).toBe(false);
   });
 });

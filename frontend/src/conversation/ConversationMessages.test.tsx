@@ -16,7 +16,15 @@ vi.mock('./ConversationBubble', () => ({
     toolCalls,
     research,
     workflow,
+    type,
+    canEdit,
+    personRequest,
+    personRequestMode,
   }: {
+    type?: string;
+    canEdit?: boolean;
+    personRequest?: { title: string };
+    personRequestMode?: string;
     message?: string;
     retryBtn?: React.ReactNode;
     errorCode?: string;
@@ -27,7 +35,13 @@ vi.mock('./ConversationBubble', () => ({
     conversationArtifacts?: { id: string }[];
     onOpenArtifact?: (artifact: { id: string; toolName: string }) => void;
   }) => (
-    <div data-error-code={errorCode}>
+    <div
+      data-error-code={errorCode}
+      data-type={type}
+      data-can-edit={type === 'QUESTION' ? String(canEdit ?? true) : undefined}
+      data-request-mode={personRequest ? personRequestMode : undefined}
+    >
+      {personRequest && <span>{personRequest.title}</span>}
       {message}
       {retryBtn}
       {errorAction}
@@ -143,6 +157,86 @@ describe('ConversationMessages', () => {
   const action = () =>
     container.querySelector('[data-testid="add-to-knowledge"]');
 
+  describe('a turn whose workflow run waits for a person', () => {
+    const waiting: Query = {
+      prompt: 'Refund INV-20418',
+      response: '',
+      personRequest: {
+        id: 'r1',
+        status: 'open',
+        title: 'Approve refund over €500',
+        deadline: null,
+        you_are_asked: true,
+      },
+    };
+    const question = () =>
+      container.querySelector<HTMLElement>('[data-type="QUESTION"]')!;
+
+    it('shows the request though the run said nothing yet', () => {
+      render([waiting]);
+      const answer = container.querySelector<HTMLElement>(
+        '[data-type="ANSWER"]',
+      );
+      expect(answer?.textContent).toContain('Approve refund over €500');
+      expect(answer?.dataset.requestMode).toBe('chat');
+    });
+
+    it('is not edited while the request is open: it would start a second run', () => {
+      render([waiting]);
+      expect(question().dataset.canEdit).toBe('false');
+    });
+
+    it('keeps the questions before it from being edited: an edit would delete its turn', () => {
+      render([
+        { prompt: 'Hello', response: 'Hi' },
+        waiting,
+        { prompt: 'Meanwhile', response: 'Sure' },
+      ]);
+      const canEdit = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-type="QUESTION"]'),
+      ).map((el) => el.dataset.canEdit);
+      expect(canEdit).toEqual(['false', 'false', 'true']);
+    });
+
+    it('offers no retry on a failed turn before it: a retry would delete its turn', () => {
+      const failed: Query = { prompt: 'Hello', error: 'Something broke.' };
+      const retry = () =>
+        container.querySelector('[aria-label="conversation.retry"]');
+      render([failed, waiting]);
+      expect(retry()).toBeNull();
+      render([waiting, failed]);
+      expect(retry()).not.toBeNull();
+    });
+
+    it('is edited again once the request is settled', () => {
+      render([
+        {
+          ...waiting,
+          personRequest: { ...waiting.personRequest!, status: 'answered' },
+        },
+      ]);
+      expect(question().dataset.canEdit).toBe('true');
+    });
+
+    it('passes how the request shows to the bubble', () => {
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[waiting]}
+            status="idle"
+            personRequestMode="outside"
+          />,
+        );
+      });
+      expect(
+        container.querySelector<HTMLElement>('[data-type="ANSWER"]')?.dataset
+          .requestMode,
+      ).toBe('outside');
+    });
+  });
+
   it('offers Add to Knowledge under an overflow error of a turn with files', () => {
     render([overflow], true);
     expect(container.textContent).toContain(
@@ -180,6 +274,28 @@ describe('ConversationMessages', () => {
       'conversation.errors.contextLength',
     );
     expect(container.textContent).not.toContain('Knowledge');
+  });
+
+  it('hides a stored compression summary but keeps the turns after it in place', () => {
+    onKnowledgeAdded.mockReset();
+    render(
+      [
+        { prompt: 'first question', response: 'first answer' },
+        {
+          prompt: '[Context Compression Summary]',
+          response: 'summary text',
+          compressionSummary: true,
+        },
+        overflow,
+      ],
+      true,
+    );
+    expect(container.textContent).not.toContain('Context Compression Summary');
+    expect(container.textContent).not.toContain('summary text');
+    expect(container.textContent).toContain('first answer');
+    // The overflow turn keeps its stored index for actions on it.
+    act(() => (action() as HTMLButtonElement).click());
+    expect(onKnowledgeAdded).toHaveBeenCalledWith(2);
   });
 
   it("shows the server's text for an error it has no wording for", () => {
@@ -625,6 +741,57 @@ describe('ConversationMessages', () => {
         container.querySelector('[aria-label="conversation.retry"]'),
       ).not.toBeNull();
     });
+  });
+
+  // A resume the server refused (a 429, no connection) leaves the turn's
+  // questions waiting: they stay in view to answer again, and Retry, which
+  // would send the prompt as a new turn, is not offered.
+  it('keeps waiting questions in view beside a refused resume error', () => {
+    render([
+      {
+        prompt: 'write the QBR deck',
+        error: 'Too many requests',
+        tool_calls: [
+          {
+            call_id: 'ask-1',
+            tool_name: 'ask_user',
+            action_name: 'ask_user',
+            arguments: {},
+            status: 'awaiting_answer',
+            questions: [{ id: 'q1', text: 'Which quarter?', options: [] }],
+          },
+        ],
+      },
+    ]);
+    expect(container.textContent).toContain('ask-1');
+    expect(container.textContent).toContain('Too many requests');
+    expect(
+      container.querySelector('[aria-label="conversation.retry"]'),
+    ).toBeNull();
+  });
+
+  // The same for approvals: deciding the cards again is the retry.
+  it('keeps waiting approvals in view beside a refused resume error', () => {
+    render([
+      {
+        prompt: 'create two issues',
+        error: 'Too many requests',
+        tool_calls: [
+          {
+            call_id: 'approve-1',
+            tool_name: 'github',
+            action_name: 'create_issue',
+            arguments: {},
+            status: 'awaiting_approval',
+          },
+        ],
+      },
+    ]);
+    expect(container.textContent).toContain('approve-1');
+    expect(container.textContent).toContain('Too many requests');
+    expect(
+      container.querySelector('[aria-label="conversation.retry"]'),
+    ).toBeNull();
   });
 
   it('keeps a timed-out message partial answer visible beside its error', () => {

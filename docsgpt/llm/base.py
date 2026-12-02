@@ -18,7 +18,8 @@ from docsgpt.llm.deadlines import (
     is_thought,
     timed_stream,
 )
-from docsgpt.error import bounded_error_text
+from docsgpt.error import bounded_error_text, provider_failure_text
+from docsgpt.quotas.payer import current_run_billing
 from docsgpt.usage import gen_token_usage, stream_token_usage
 
 logger = logging.getLogger(__name__)
@@ -40,8 +41,8 @@ class StreamDeadlines(NamedTuple):
 # retries — RateLimitError needs backoff, BadRequestError won't get any
 # better on retry, and the existing fallback handles both.
 # Both HTTP stacks are listed because the providers are split across them and
-# the two libraries' exception classes are unrelated types: openai, anthropic
-# and the MCP client run on httpx2, while google-genai, elevenlabs,
+# the two libraries' exception classes are unrelated types: openai, anthropic,
+# google-genai and the MCP client run on httpx2, while elevenlabs,
 # qdrant-client and daytona are still on httpx. Naming only one silently stops
 # matching for half the providers — the retry just never fires.
 _TRANSPORT_ERROR_NAMES = (
@@ -59,6 +60,17 @@ _STREAM_RETRYABLE_TRANSPORT_ERRORS = tuple(
     for module in (httpx2, httpx)
     for name in _TRANSPORT_ERROR_NAMES
 ) + (openai.APIConnectionError,)
+
+
+def _check_run_limits() -> None:
+    """Refuse the next model call of the run in progress when one of its limits is used up.
+
+    Raises:
+        RunLimitReached: From the run's ``RunLimits.check_call``.
+    """
+    billing = current_run_billing()
+    if billing is not None and billing.limits is not None:
+        billing.limits.check_call()
 
 
 def fallback_reason(error: BaseException) -> str:
@@ -116,6 +128,16 @@ def optional_int(value) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _clear_finish(llm: Any) -> None:
+    """Forget the finish signal of ``llm``'s previous streamed call before the next one starts.
+
+    Args:
+        llm: The LLM about to stream.
+    """
+    llm._stream_reached_finish = False
+    llm._last_finish_reason = None
 
 
 class BaseLLM(ABC):
@@ -723,6 +745,10 @@ class BaseLLM(ABC):
         """
 
         check_round()
+        # The run's limits, before the primary and again before a retry or a
+        # fallback: the call that crossed a limit has completed, so the next
+        # one is refused.
+        _check_run_limits()
 
         def decorated_method():
             method = getattr(self, method_name)
@@ -746,16 +772,17 @@ class BaseLLM(ABC):
             if is_budget_exhausted(e):
                 raise
             if not self.fallback_llm:
-                logger.error(f"Primary LLM failed and no fallback configured: {str(e)}")
+                logger.error("Primary LLM failed and no fallback configured: %s", provider_failure_text(e))
                 raise
             fallback = self.fallback_llm
             fallback_kwargs = self._fallback_request(fallback, kwargs, e)
             if fallback_kwargs is None:
                 raise
+            # The primary may have recorded usage before it failed.
+            _check_run_limits()
             self._responding_provider = fallback.provider_name
             logger.warning(
-                f"Primary LLM failed. Falling back to "
-                f"{fallback.model_id}. Error: {str(e)}"
+                "Primary LLM failed. Falling back to %s. Error: %s", fallback.model_id, provider_failure_text(e)
             )
 
             # Mirror the streaming path: emit the fallback's own start event so
@@ -897,6 +924,12 @@ class BaseLLM(ABC):
         as before.
         """
         self._responding_provider = self.provider_name
+        # A finish signal belongs to the call that received it. Adapters clear
+        # the flag only once their own setup has run, so an error before that
+        # (building the request) would read the previous call's finish and be
+        # taken for a trailing-frame failure: no fallback, and an empty answer
+        # kept as complete.
+        _clear_finish(self)
         chunks_yielded = 0
         # Reasoning alone is not the answer: a fallback after it repeats nothing.
         answer_yielded = reasoned = False
@@ -939,6 +972,7 @@ class BaseLLM(ABC):
                     f"Primary LLM transport error before any output; "
                     f"retrying once. Error: {str(e)}"
                 )
+                _check_run_limits()
                 # Emit a fresh stream-start so dashboards get one start/
                 # finish pair per attempt (stream_token_usage fires a
                 # finish per decorated_method invocation).
@@ -985,18 +1019,18 @@ class BaseLLM(ABC):
                 logger.warning(f"Primary LLM stalled after delivering output; not engaging fallback. Error: {str(e)}")
                 raise e
             if not self.fallback_llm:
-                logger.error(
-                    f"Primary LLM failed and no fallback configured: {str(e)}"
-                )
+                logger.error("Primary LLM failed and no fallback configured: %s", provider_failure_text(e))
                 raise
             fallback = self.fallback_llm
             fallback_kwargs = self._fallback_request(fallback, kwargs, e)
             if fallback_kwargs is None:
                 raise
+            # The primary may have recorded usage before it failed.
+            _check_run_limits()
             self._responding_provider = fallback.provider_name
             logger.warning(
-                f"Primary LLM failed mid-stream. Falling back to "
-                f"{fallback.model_id}. Error: {str(e)}"
+                "Primary LLM failed mid-stream. Falling back to %s. Error: %s",
+                fallback.model_id, provider_failure_text(e),
             )
             # Apply decorators to fallback's raw stream method directly —
             # calling fallback.gen_stream() would re-enter the orchestrator
@@ -1015,6 +1049,7 @@ class BaseLLM(ABC):
             fallback_method = getattr(fallback, method_name)
             for decorator in decorators:
                 fallback_method = decorator(fallback_method)
+            _clear_finish(fallback)
             fallback_stream = fallback._timed_stream(lambda: fallback_method(fallback, *args, **fallback_kwargs))
             if reasoned:
                 fallback_stream = _after_primary_reasoning(fallback_stream)

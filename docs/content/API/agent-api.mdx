@@ -1,10 +1,9 @@
 ---
 title: Interacting with Agents via API
+sidebarTitle: 🔌 Agent API
 description: Learn how to programmatically interact with DocsGPT Agents using the streaming and non-streaming API endpoints.
-lastUpdated: 2026-11-01
+lastUpdated: 2026-11-26
 ---
-
-import { Callout, Tabs } from 'nextra/components';
 
 # Interacting with Agents via API
 
@@ -77,10 +76,12 @@ Common request body fields:
 | `passthrough` | `object` | No | `/api/answer`, `/stream` | Values for the prompt's `{{ passthrough.* }}` variables, such as the end user's id. Strings, numbers, booleans and `null` are kept with the conversation and on each turn's [Logs](/Using/analytics-and-logs) row. |
 | `prompt_id` | `string` | No | `/api/answer`, `/stream` | Ignored when `api_key` already defines prompt. Without it, a chat without an agent uses `default`, not the prompt picked on **Settings → Prompts** (the web app sends that one itself). |
 | `active_docs` | `string` or `string[]` | No | `/api/answer`, `/stream` | Overrides active docs when not using key-owned source config. |
+| `active_folders` | `string[]` | No | `/api/answer`, `/stream` | Knowledge folder ids for a chat without an agent: the sources you filed anywhere in each folder, added to `active_docs`. Only your own folders count; others are ignored. Ignored when `api_key` or `agent_id` selects an agent, which brings its own folders. See [Pick a whole folder](/Sources/adding-knowledge#pick-a-whole-folder). |
 | `retriever` | `string` | No | `/api/answer`, `/stream` | Retriever type (for example `classic`). Ignored when `api_key` or `agent_id` selects an agent: the agent's retriever is used. |
 | `chunks` | `number` | No | `/api/answer`, `/stream` | Retrieval chunk count, default `6`: a total for the request, split across its sources. Clamped to `0`-`500`; `0` skips retrieval. Ignored when `api_key` or `agent_id` selects an agent (the agent's value is used), and when a source has its own chunk count configured (the source's value wins). |
 | `isNoneDoc` | `boolean` | No | `/api/answer`, `/stream` | Skip document retrieval. |
 | `agent_id` | `string` | No | `/api/answer`, `/stream` | Alternative to `api_key` when using authenticated user context. |
+| `capabilities` | `string[]` | No | `/api/answer`, `/stream` | What your client can render. `["forms"]` lets the assistant ask clarifying questions, which pause the turn so your client can show them. Optional: unknown values are ignored, and without `"forms"` the assistant never asks. See [Clarifying questions](#clarifying-questions). |
 
 Streaming-only fields:
 
@@ -88,7 +89,7 @@ Streaming-only fields:
 | --- | --- | --- | --- |
 | `attachments` | `string[]` | No | List of attachment IDs from `/api/task_status` success result. |
 | `attachments_mode` | `string` | No | `"auto"` (default) or `"reference"`. In reference mode none of the turn's files go into the prompt; the model reads, searches or processes them with its tools by their `F` ref. Any other value is treated as `"auto"`. See [Reference mode](/API/openai-compatible#reference-mode). |
-| `index` | `number` | No | Update an existing query index. If provided, `conversation_id` is required. |
+| `index` | `number` | No | Update an existing query index. If provided, `conversation_id` is required. The turns from that index on are replaced, so it is refused with HTTP `409` and an `error` event with `code: "request_open"` while one of them waits for a person's answer. |
 
 To resume a turn that paused for tool approval, send `conversation_id` and `tool_actions` instead of `question`; see [Tools that need approval](#tools-that-need-approval).
 
@@ -117,14 +118,14 @@ An error during the run returns HTTP `400` with `{"error": "..."}`. A chat with 
 ### Examples
 
 <Tabs items={['cURL', 'Python', 'JavaScript']}>
-  <Tabs.Tab>
+  <Tab>
     ```bash
     curl -X POST http://localhost:7091/api/answer \
     -H "Content-Type: application/json" \
     -d '{"question":"your question here","api_key":"your_agent_api_key"}'
     ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
     ```python
     import requests
 
@@ -143,8 +144,8 @@ An error during the run returns HTTP `400` with `{"error": "..."}`. A chat with 
         print(f"Error: {response.status_code}")
         print(response.text)
     ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
     ```javascript
     const apiUrl = 'http://localhost:7091/api/answer';
     const apiKey = 'your_agent_api_key';
@@ -173,7 +174,7 @@ An error during the run returns HTTP `400` with `{"error": "..."}`. A chat with 
 
     getAnswer();
     ```
-  </Tabs.Tab>
+  </Tab>
 </Tabs>
 
 ---
@@ -192,7 +193,7 @@ Each `data:` frame is JSON with `type`:
 | `answer` | `answer` | Incremental answer chunk. |
 | `thought` | `thought` | Reasoning chunk (model and agent dependent). |
 | `source` | `source` | The retrieved sources and chunks. |
-| `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
+| `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
 | `tool_calls_pending` | `data.pending_tool_calls` | The turn paused on tools that need approval or client-side execution. See [Tools that need approval](#tools-that-need-approval). |
 | `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active). |
@@ -219,15 +220,15 @@ If the connection drops, the answer keeps generating on the server. Reopen it wi
 ### Examples
 
 <Tabs items={['cURL', 'Python', 'JavaScript']}>
-  <Tabs.Tab>
+  <Tab>
     ```bash
     curl -X POST http://localhost:7091/stream \
     -H "Content-Type: application/json" \
     -H "Accept: text/event-stream" \
     -d '{"question":"your question here","api_key":"your_agent_api_key"}'
     ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
     ```python
     import requests
     import json
@@ -249,8 +250,8 @@ If the connection drops, the answer keeps generating on the server. Reopen it wi
                     except json.JSONDecodeError:
                         pass
     ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
     ```javascript
     const apiUrl = 'http://localhost:7091/stream';
     const apiKey = 'your_agent_api_key';
@@ -302,7 +303,7 @@ If the connection drops, the answer keeps generating on the server. Reopen it wi
 
     getStream();
     ```
-  </Tabs.Tab>
+  </Tab>
 </Tabs>
 
 ---
@@ -353,6 +354,8 @@ Each action names a `call_id` and one of:
 - `"decision": "denied"`, with an optional `comment`: the model is told the call was denied, and why.
 - `"result": ...`: for a client-side tool, the output your code produced.
 
+A call that waits for approval never takes a `result`, and an action with neither a `result` nor a `decision` of `approved` or `denied` is not an answer. Either is refused with HTTP `400` and `"code": "invalid_tool_actions"`; nothing runs and the turn stays paused.
+
 A pending call you leave out is treated as denied. The turn then continues and streams or returns as usual, and may pause again. A second resume of the same conversation while one is running returns HTTP `409` (`"code": "resume_in_progress"` on `/api/answer`). A conversation that belongs to another agent can't be resumed with this agent's key.
 
 A pause ends without an answer in two cases:
@@ -363,6 +366,23 @@ A pause ends without an answer in two cases:
 Either way the paused turn is saved as complete. Its text so far and the calls that ran stay on its message. The calls it waited on never run: they are recorded with `"status": "denied"`, a `not_run` of `"moved_on"` or `"expired"`, and a `result` saying why, and the model reads them that way on later turns. Resuming a pause that has ended returns HTTP `409` with `"code": "tool_call_not_pending"` (on `/stream`, an `error` event with that code), and nothing runs. So does a resume whose `call_id`s belong to an earlier pause than the one waiting now.
 
 Write actions on the owner's accounts or credentials never reach this pause for an API-key caller: they are refused outright unless the owner allowed them (see below).
+
+A **team** agent called with its API key runs as the team, and nobody can approve a call for the team in the conversation, so it never pauses there: a call that needs approval is refused, with a reason the model reads. When the agent's `config.unattended_approvals` asks (**Ask in Activity and wait**, see [Agents](/Agents/basics#core-components-of-an-agent)), the call is asked about in the team's Activity instead, and the turn ends waiting: `/stream` sends a `person_request` event whose `request` holds only `id`, `status`, `title` and `deadline`, `/api/answer` returns `"waiting": {"status": "waiting", "request_id", "title", "deadline"}`, and `/v1/chat/completions` returns the same under `docsgpt.waiting` (a `docsgpt` extension chunk of `"type": "waiting"` when streaming). Nothing calls you back: once someone answers, the rest of the turn is added to the conversation as a new message. A turn that sends `client_tools`, or one that may ask clarifying questions, keeps refusing the call.
+
+## Clarifying questions
+
+When an answer depends on something neither the conversation nor the sources settle, the assistant can ask the user up to three short questions, once per user message. It does so only for a client that says it can show them, with `"capabilities": ["forms"]` on the request (and on the request that resumes the turn). Without it, which is the default, the assistant never asks and answers as usual, so an existing integration sees no change. An agent with no tools and no sources never asks either.
+
+With `"forms"`, the turn pauses as in [Tools that need approval](#tools-that-need-approval). The `tool_call` event has `"status": "awaiting_answer"`, a `message` (the lead-in, or `null`) and a `questions` list; the pending call's `pause_type` is `awaiting_answer`.
+
+Each entry in `questions` has an `id` (`q1`, `q2`, `q3`), its `text`, an optional `note`, `multi` (whether several options may be picked) and `options`, each with an `id` (`a`, `b`, ...), a `label`, `input` and `exclusive`. `input` is the placeholder of a field that picking the option opens for the rest (send the answer as `<label>: <typed text>`), or `null`. `exclusive` is `true` for at most one option of a `multi` question, listed last: picking it rules out the others ("None of these"). A question with no options takes a typed answer and may carry a `placeholder`.
+
+Resume with `tool_actions`, one action for the call:
+
+- `"answer": "..."`: the user's answers as text, one line per question (for example `Team size? → 11-50`), or whatever they typed instead. At most 4000 characters reach the model.
+- `"skipped": true`: the model goes ahead with its best assumptions and says what it assumed.
+
+A question call takes only `answer` or `skipped`, and an approval or client-side call never does; a mixed-up action is refused with HTTP `400`, `"code": "invalid_tool_actions"` and an `error` naming the problem (on `/stream`, an `error` event with that code). Nothing runs and the turn stays paused, so you can send the corrected action. Questions nobody answers end like any pause: they are recorded as not answered.
 
 ## Letting API callers make changes
 
@@ -375,7 +395,7 @@ The owner allows actions in the agent's **Access Details > Changes others can ma
 - Only the owner can change the list. When a team editor updates the agent, the stored list is kept whatever the request sends.
 - An allowed action runs **without an approval prompt** for these callers, even if the tool asks for approval in the owner's chats.
 
-`config` holds `api_write_allowlist` next to the agent's [allowed origins](#restricting-which-websites-can-use-the-key), its [guardrails](/Agents/guardrails), its insights settings, its [`context_window_limit`](/Agents/context-compression#per-agent-context-limit) and its [`history_token_limit`](/Agents/context-compression#per-agent-history-limit), and `PUT /api/update_agent/<agent_id>` replaces the whole `config`. Read it first and send it all back, or you clear the rest:
+`config` holds `api_write_allowlist` next to the agent's [allowed origins](#restricting-which-websites-can-use-the-key), its [guardrails](/Agents/guardrails), its insights settings, its [`context_window_limit`](/Agents/context-compression#per-agent-context-limit), its [`history_token_limit`](/Agents/context-compression#per-agent-history-limit) and its [`unattended_approvals`](/Agents/basics#core-components-of-an-agent), and `PUT /api/update_agent/<agent_id>` replaces the whole `config`. Read it first and send it all back, or you clear the rest:
 
 ```python
 import requests
@@ -625,10 +645,10 @@ On an update the file is authoritative: fields it sets are written even when tha
 | Part | Statuses |
 | --- | --- |
 | `target` | `action`: `create`, or `update` with the `agent_id` it matched and `matched_by` (`id` or `slug`) |
-| `sources` | `matched` (one of your sources has that name; the oldest wins when several do) or `missing` (left unattached) |
+| `sources` | `matched` (one of your sources has that name; the oldest wins when several do) or `missing` (left unattached). A Knowledge folder the agent uses is an entry with `"type": "folder"` and a `key` (`folder-0`, `folder-1`, ...), matched to one of your own folders by its path, then by its name. The path is exported only for the exporter's own folder: someone else's folder, such as the owner's folder when an editor exports, or a teammate's folder on your agent, carries its name alone |
 | `tools` | `builtin`, `reuse` (one of your tools matches its type and name), `create` (a new tool is created; `requires_secrets` lists what you must supply) or `unavailable` |
-| `prompt` | `reuse`, `create` or `default` |
-| `models` | `matched` or `unavailable` for built-in models; `reuse` or `create` for custom models (a new custom model needs an `api_key`) |
+| `prompt` | `reuse`, `update` (the agent's own prompt takes the file's text), `create` or `default` |
+| `models` | `matched` or `unavailable` for built-in models; `reuse` or `create` for custom models (a new custom model needs an `api_key`). Into a team, a custom model is reused only from the team's own, matched by base URL and model ID; one the team doesn't have is created only by a team Admin, and is otherwise `unavailable` with `reason` `custom_model_admin_required` (`not_available_to_tokens` for a token) and left off |
 | `workflow` | For a workflow agent: `create` or `update` with node and edge counts, `delete` when the import would remove the workflow, or `null` |
 
 Each tool in the plan has a `key` (`tool-0`, `tool-1`, ... in file order) that the resolution refers to.
@@ -645,19 +665,21 @@ Each tool in the plan has a `key` (`tool-0`, `tool-1`, ... in file order) that t
     "tool-1": { "decision": "create", "secrets": { "api_key": "..." } },
     "tool-2": { "decision": "skip" }
   },
-  "models": { "My custom model": { "api_key": "..." } }
+  "models": { "My custom model": { "api_key": "..." } },
+  "folders": { "Carriers": "<id of one of your Knowledge folders>" }
 }
 ```
 
 - `sources` maps a source name in the file to one of your source ids.
 - `tools` takes a decision per tool key: `reuse` an existing tool, `create` a new one with the given secrets, or `skip` it.
 - `models` supplies the API key for a custom model that has to be created, keyed by its display name.
+- `folders` maps a Knowledge folder name in the file to one of your Knowledge folder ids. A folder that matches none of yours is left unattached with a warning.
 
-Ids you pass must belong to you; any other id is ignored with a warning. Prompts are not resolvable: the file's prompt is reused when you already have one with the same name and content, and created otherwise.
+Ids you pass must belong to you; any other id is ignored with a warning. Prompts are not resolvable: the file's prompt is reused when you already have one with the same name and content. Otherwise, when the file updates an agent whose prompt has the same name and no other agent uses it, that prompt is edited to the file's text, as an edit in the web app would be; anywhere else it is selected, such as your chat settings, follows. In every other case a new prompt is created.
 
 ### Workflow agents
 
-A workflow agent exports its graph under `spec.workflow`, and import checks its shape (up to 200 nodes and 400 edges) and creates the workflow or adds a new version of it. The full [graph rules](/Agents/nodes#graph-rules) apply when the agent it updates is published or can otherwise run, as for a builder save; a new agent lands as a draft, so an unfinished workflow exported from a draft imports again. Tools, sources and custom models used inside the nodes are resolved like the agent's own.
+A workflow agent exports its graph under `spec.workflow`, and import checks its shape (up to 200 nodes and 400 edges) and creates the workflow or adds a new version of it. The full [graph rules](/Agents/nodes#graph-rules) apply when the agent it updates is published or can otherwise run, as for a builder save; a new agent lands as a draft, so an unfinished workflow exported from a draft imports again. Tools, sources, Knowledge folders and custom models used inside the nodes are resolved like the agent's own. A node names a folder by its entry's `key`, so two folders with the same name stay apart; a file exported before folders had keys names them, and each name resolves to the first folder of that name.
 
 Leaving `workflow` out of a file changes nothing. An explicit `workflow: null` imported over a draft workflow agent **deletes** its workflow, with its run history and artifacts; the plan's `workflow` block shows `"action": "delete"` first. A published workflow agent keeps its workflow.
 

@@ -262,6 +262,40 @@ class TestListForUser:
         assert with_agent["agent_name"] == "a"
 
 
+class TestOwnerInactiveFlag:
+    """A schedule says it is paused while its agent's owner is deactivated."""
+
+    def _get(self, app, pg_conn, resource, url, *args):
+        with _patch_db(pg_conn), app.test_request_context(url, method="GET"):
+            from flask import request
+            request.decoded_token = {"sub": "member"}
+            return resource().get(*args)
+
+    def test_the_list_and_the_detail_flag_it(self, app, pg_conn):
+        from docsgpt.api.user.schedules.routes import ScheduleResource, UserSchedules
+        from docsgpt.storage.db.repositories.users import UsersRepository
+
+        repo = SchedulesRepository(pg_conn)
+        paused = repo.create(
+            user_id="member", agent_id=_make_agent(pg_conn, "owner"), trigger_type="recurring",
+            instruction="on the owner's agent", cron="* * * * *",
+        )
+        repo.create(
+            user_id="member", agent_id=_make_agent(pg_conn, "member"), trigger_type="recurring",
+            instruction="on my agent", cron="* * * * *",
+        )
+        UsersRepository(pg_conn).upsert("owner")
+        pg_conn.execute(text("UPDATE users SET active = false WHERE user_id = 'owner'"))
+
+        rows = self._get(app, pg_conn, UserSchedules, "/api/schedules").get_json()["schedules"]
+        flags = {r["instruction"]: r["owner_inactive"] for r in rows}
+        assert flags == {"on the owner's agent": True, "on my agent": False}
+        detail = self._get(
+            app, pg_conn, ScheduleResource, f"/api/schedules/{paused['id']}", str(paused["id"]),
+        ).get_json()["schedule"]
+        assert detail["owner_inactive"] is True
+
+
 class TestListForUserImages:
     def test_never_returns_a_storage_path_for_the_agent_image(self, app, pg_conn):
         from docsgpt.api.user.schedules.routes import UserSchedules
@@ -664,9 +698,11 @@ class TestPutRunAt:
 
     def test_naive_run_at_uses_the_effective_timezone(self, app, pg_conn):
         s = self._once(pg_conn, tz="UTC")
+        # Noon is never ambiguous or skipped: a run two days out can land on a
+        # DST transition, where the 1-3am wall clock reads as two UTC instants.
         local = (_now() + timedelta(days=2)).astimezone(
             __import__("zoneinfo").ZoneInfo("America/New_York"),
-        ).replace(microsecond=0, tzinfo=None)
+        ).replace(hour=12, minute=0, second=0, microsecond=0, tzinfo=None)
         resp = self._put(
             app, pg_conn, str(s["id"]),
             {"run_at": local.isoformat(), "timezone": "America/New_York"},

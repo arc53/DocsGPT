@@ -1,15 +1,28 @@
-import { Activity, ChevronRight, ThumbsDown, ThumbsUp } from 'lucide-react';
+import {
+  Activity,
+  ChevronRight,
+  ThumbsDown,
+  ThumbsUp,
+  WandSparkles,
+} from 'lucide-react';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import {
   selectActivityRevision,
   selectRunningKey,
 } from '../activity/activitySlice';
 import { formatElapsed, workflowStep } from '../activity/format';
+import {
+  agentImprovePath,
+  canImproveAgent,
+  useKnownAgent,
+} from '../agents/improveLink';
+import type { Agent } from '../agents/types';
 import userService from '../api/services/userService';
+import { useDrafterConfig } from '../drafter/useDrafterConfig';
 import CopyButton from '../components/CopyButton';
 import SearchInput from '../components/SearchInput';
 import SkeletonLoader from '../components/SkeletonLoader';
@@ -38,6 +51,7 @@ import {
 } from '../components/ui/select';
 import { useLoaderState } from '../hooks';
 import { cn } from '../lib/utils';
+import { isUuid } from '../utils/wireGuards';
 import {
   selectAnalyticsEnabled,
   selectToken,
@@ -59,6 +73,12 @@ import { AgentTopic, LogData, TraceRef } from './types';
  * shared agent send their events to them, not to the owner. */
 const RUNNING_POLL_MS = 30_000;
 
+/** A refresh an activity change asked for that failed is tried again this
+ * many times, after 2, 4 and 8 seconds: a page showing only runs that wait
+ * for an answer has no poll to catch up. */
+const EVENT_REFRESH_RETRIES = 3;
+const EVENT_REFRESH_RETRY_MS = 2_000;
+
 /** Rows per page. */
 const PAGE_SIZE = 10;
 /** A log's own keys that its Copy leaves out; the rest is the record. */
@@ -70,10 +90,6 @@ const MAX_REQUEST_ROWS = 100;
 /** The most pages read looking for a linked message before giving up. */
 const MAX_TARGET_PAGES = 10;
 
-/** A conversation id as the API takes it: a UUID, else it refuses the call. */
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** The label filter's keys under `settings.logs.labels`. */
 const LABEL_KEYS: Record<(typeof LOG_LABELS)[number], string> = {
   not_answered: 'notAnswered',
@@ -84,8 +100,20 @@ const LABEL_KEYS: Record<(typeof LOG_LABELS)[number], string> = {
   negative_sentiment: 'negativeSentiment',
 };
 
+/**
+ * Labels that make a row worth improving the agent from: a docs gap, or an
+ * answer that needs attention (not answered, asked for a person). A
+ * thumbs-down counts too.
+ */
+const IMPROVE_LABELS = ['docs_gap', 'not_answered', 'asks_human'];
+
 type LogsProps = {
   agentId?: string;
+  /**
+   * The agent whose page this is (its access fields say who may improve
+   * it); the account's Logs find each row's agent among those it holds.
+   */
+  agent?: Agent;
   /**
    * An agent's analytics: whether its conversations are labelled (the label
    * filter shows only then) and its topics, offered as filters; those that
@@ -94,9 +122,36 @@ type LogsProps = {
   analytics?: { enabled: boolean; topics: AgentTopic[] };
 };
 
-export default function Logs({ agentId, analytics }: LogsProps) {
+export default function Logs({ agentId, analytics, agent }: LogsProps) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
+  // An answer that went wrong opens its agent's drawer on that one
+  // conversation ("Improve the agent"): for a role that may edit the
+  // agent, while the drafter is on.
+  const drafterConfig = useDrafterConfig();
+  const knownAgent = useKnownAgent();
+  const improvePathOf = (log: LogData): string | null => {
+    if (drafterConfig?.enabled !== true) return null;
+    if (log.event_type !== 'chat' || log.running) return null;
+    const conversationId = log.conversation_id;
+    if (!conversationId || !isUuid(conversationId)) return null;
+    const flagged =
+      log.feedback?.text === 'dislike' ||
+      (log.labels ?? []).some((label) => IMPROVE_LABELS.includes(label));
+    if (!flagged) return null;
+    const id = log.agent_id || agentId;
+    if (!id) return null;
+    const record = agent?.id === id ? agent : knownAgent(id);
+    if (!canImproveAgent(record)) return null;
+    // The answer the row is on, so the drafter reads that one.
+    const messageId =
+      log.message_id && isUuid(log.message_id) ? log.message_id : null;
+    return agentImprovePath(id, {
+      kind: 'conversation',
+      conversation_id: conversationId,
+      ...(messageId ? { message_id: messageId } : {}),
+    });
+  };
   // The drill-down filters live in the URL, so a docs-gap example or a
   // shared link opens Logs already narrowed: `label`, `conversation` and the
   // `message` to open.
@@ -107,7 +162,7 @@ export default function Logs({ agentId, analytics }: LogsProps) {
   // it and leave an error with no way out.
   const rawConversation = searchParams.get('conversation');
   const conversationFilter =
-    rawConversation && UUID_RE.test(rawConversation) ? rawConversation : null;
+    rawConversation && isUuid(rawConversation) ? rawConversation : null;
   const messageTarget = searchParams.get('message') || null;
   // The server's flag from Redux (read at start-up), so the filter row is
   // whole on the first paint instead of growing a select later.
@@ -331,14 +386,16 @@ export default function Logs({ agentId, analytics }: LogsProps) {
   // The latest refresh. The poll and an activity change can each start one;
   // an older one answering last would put back runs that have ended.
   const refreshSeqRef = useRef(0);
-  const refreshLoadedPages = async () => {
+  // Resolves false when the pages could not be read (a failed status or a
+  // throw), true otherwise: read, or left to a newer refresh or filter.
+  const refreshLoadedPages = async (): Promise<boolean> => {
     const issuedKey = filterKey;
     const seq = ++refreshSeqRef.current;
     const loaded = logsByPageRef.current;
     const pages = Math.max(
       1,
       ...Object.entries(loaded)
-        .filter(([, rows]) => rows.some((log) => log.running))
+        .filter(([, rows]) => rows.some((log) => log.running || log.waiting))
         .map(([n]) => Number(n)),
     );
     const rows = pages * PAGE_SIZE;
@@ -350,7 +407,7 @@ export default function Logs({ agentId, analytics }: LogsProps) {
               requestPage(i + 1, MAX_REQUEST_ROWS),
             ),
       );
-      if (responses.some((response) => !response.ok)) return;
+      if (responses.some((response) => !response.ok)) return false;
       const parts = await Promise.all(
         responses.map((response) => response.json()),
       );
@@ -372,11 +429,11 @@ export default function Logs({ agentId, analytics }: LogsProps) {
         logs: parts.length > 1 ? newestFirst(joined) : joined,
         has_more: last.has_more || last.logs.length > keep,
       };
-      if (issuedKey !== filterKeyRef.current) return;
+      if (issuedKey !== filterKeyRef.current) return true;
       parts.forEach((part) => addTagNames(part.tag_names));
-      if (seq !== refreshSeqRef.current) return;
+      if (seq !== refreshSeqRef.current) return true;
       const previous = logsByPageRef.current;
-      if (!previous[1]) return;
+      if (!previous[1]) return true;
       const merged = mergeLoadedPages(
         previous,
         data.logs,
@@ -390,18 +447,35 @@ export default function Logs({ agentId, analytics }: LogsProps) {
         setLogsByPage(merged.pages);
         setPage(pages);
         setHasMore(true);
-        return;
+        return true;
       }
       // Merged against the latest state: a page may have landed meanwhile.
       setLogsByPage(
         (prev) =>
           mergeLoadedPages(prev, data.logs, pages, PAGE_SIZE, false).pages,
       );
+      return true;
     } catch (error) {
-      // The next event or poll tries again.
+      // The next event or poll, or the event's retry, tries again.
       console.error(error);
+      return false;
     }
   };
+
+  // The poll and the retries call this render's refresh, not the one they
+  // started with: that one's token may have been renewed since.
+  const refreshRef = useRef(refreshLoadedPages);
+  refreshRef.current = refreshLoadedPages;
+
+  // An event's failed refresh is tried again, a few times with growing
+  // waits; a newer event, another filter or leaving the page ends the tries.
+  const retryChainRef = useRef(0);
+  const retryTimerRef = useRef<number | undefined>(undefined);
+  const stopRetrying = () => {
+    retryChainRef.current += 1;
+    window.clearTimeout(retryTimerRef.current);
+  };
+  useEffect(() => stopRetrying, [filterKey]);
 
   // The cue to refresh: the activity revision moves when a run ends (or a
   // poll found news), the running key when a run starts or ends. A run that
@@ -411,13 +485,20 @@ export default function Logs({ agentId, analytics }: LogsProps) {
     const now = `${activityRevision}#${runningKey}`;
     if (seen.current === now) return;
     seen.current = now;
-    void refreshLoadedPages();
+    stopRetrying();
+    const chain = retryChainRef.current;
+    const attempt = async (tries: number) => {
+      if (await refreshRef.current()) return;
+      if (chain !== retryChainRef.current || tries >= EVENT_REFRESH_RETRIES) {
+        return;
+      }
+      retryTimerRef.current = window.setTimeout(
+        () => void attempt(tries + 1),
+        EVENT_REFRESH_RETRY_MS * 2 ** tries,
+      );
+    };
+    void attempt(0);
   }, [activityRevision, runningKey]);
-
-  // The poll calls this render's refresh, not the one it started with: that
-  // one's token may have been renewed since.
-  const refreshRef = useRef(refreshLoadedPages);
-  refreshRef.current = refreshLoadedPages;
   const showsRunning = logs.some((log) => log.running);
   useEffect(() => {
     if (!showsRunning) return;
@@ -592,6 +673,7 @@ export default function Logs({ agentId, analytics }: LogsProps) {
           }
           targetMessageId={messageTarget}
           tagNames={tagNames}
+          improvePathOf={improvePathOf}
         />
       </div>
       <TraceSheet
@@ -630,6 +712,8 @@ type LogsTableProps = {
   /** A message to open and bring into view once its row has loaded. */
   targetMessageId: string | null;
   tagNames: Record<string, string>;
+  /** Where a row's "Improve the agent" goes; null offers none. */
+  improvePathOf: (log: LogData) => string | null;
 };
 function LogsTable({
   logs,
@@ -642,6 +726,7 @@ function LogsTable({
   emptyTitle,
   targetMessageId,
   tagNames,
+  improvePathOf,
 }: LogsTableProps) {
   const { t } = useTranslation();
   const [openLogId, setOpenLogId] = useState<string | null>(null);
@@ -728,6 +813,7 @@ function LogsTable({
             onToggle={handleLogToggle}
             onViewTrace={onViewTrace}
             tagNames={tagNames}
+            improvePath={improvePathOf(log)}
           />
         ))}
         <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
@@ -759,17 +845,21 @@ function Log({
   onToggle,
   onViewTrace,
   tagNames,
+  improvePath,
 }: {
   log: LogData;
   isOpen: boolean;
   onToggle: (id: string) => void;
   onViewTrace: (ref: TraceRef) => void;
   tagNames: Record<string, string>;
+  /** The agent form's drawer on this conversation; null offers none. */
+  improvePath: string | null;
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
   const clock = useClock(Boolean(log.running));
-  const step = log.running ? workflowStep(log.workflow_progress) : null;
+  const step =
+    log.running || log.waiting ? workflowStep(log.workflow_progress) : null;
   // A failed workflow run keeps the step it was on (0053): say where it stopped.
   const failedStep =
     log.event_type === 'workflow' && log.status === 'failed'
@@ -959,12 +1049,18 @@ function Log({
               </span>
             )}
             <span className="text-warning text-xs">{`[${log.action}]`}</span>
-            {log.running && (
+            {(log.running || log.waiting) && (
               <>
-                <span className="text-info text-xs">
-                  {t('settings.logs.running')}
-                </span>
-                {log.started_at && (
+                {log.running ? (
+                  <span className="text-info text-xs">
+                    {t('settings.logs.running')}
+                  </span>
+                ) : (
+                  <span className="text-warning text-xs">
+                    {t('settings.logs.waiting')}
+                  </span>
+                )}
+                {log.running && log.started_at && (
                   <span className="text-muted-foreground text-xs tabular-nums">
                     {formatElapsed(log.started_at, clock)}
                   </span>
@@ -1040,24 +1136,36 @@ function Log({
       <Collapsible open={isOpen} id={bodyId}>
         {opened && (
           <div className="bg-secondary rounded-b-xl px-4 py-3">
-            {log.trace && (
+            {(log.trace || improvePath) && (
               <div className="flex flex-wrap items-center gap-2 px-2 pb-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => log.trace && onViewTrace(log.trace.ref)}
-                >
-                  <Activity />
-                  {log.trace.count > 1
-                    ? t('settings.logs.trace.viewRounds', {
-                        count: log.trace.count,
-                      })
-                    : t('settings.logs.trace.view')}
-                </Button>
-                <TraceChips
-                  durationMs={log.trace.duration_ms}
-                  counts={log.trace.summary}
-                />
+                {log.trace && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => log.trace && onViewTrace(log.trace.ref)}
+                  >
+                    <Activity />
+                    {log.trace.count > 1
+                      ? t('settings.logs.trace.viewRounds', {
+                          count: log.trace.count,
+                        })
+                      : t('settings.logs.trace.view')}
+                  </Button>
+                )}
+                {improvePath && (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to={improvePath} data-slot="improve-agent">
+                      <WandSparkles />
+                      {t('drafter.agent.insights.improveAgent')}
+                    </Link>
+                  </Button>
+                )}
+                {log.trace && (
+                  <TraceChips
+                    durationMs={log.trace.duration_ms}
+                    counts={log.trace.summary}
+                  />
+                )}
               </div>
             )}
             {detailRows.length > 0 && (

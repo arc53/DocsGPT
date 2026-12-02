@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -14,6 +14,7 @@ class NodeType(str, Enum):
     CONDITION = "condition"
     CODE = "code"
     LOOP = "loop"
+    ASK_PERSON = "ask_person"
 
 
 # Key in a node's config naming the loop whose body the node belongs to. Body
@@ -21,7 +22,7 @@ class NodeType(str, Enum):
 # source checks, export, adoption) sees them; only the walk treats them apart.
 PARENT_ID_KEY = "parent_id"
 
-# Node types a loop body may hold.
+# Node types a loop body may hold. Not ``ask_person``: items run side by side, and a run waits on one request.
 LOOP_BODY_NODE_TYPES = frozenset({"agent", "code", "state", "condition", "note"})
 
 # Names a loop's item variable may not take: template namespaces and the
@@ -53,8 +54,80 @@ class AgentType(str, Enum):
 class ExecutionStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
+    # Stopped at an Ask a Person step until someone answers; the run row's
+    # ``checkpoint`` holds what the resume needs. Not finished, not failed.
+    WAITING = "waiting"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class RunCheckpoint(TypedDict, total=False):
+    """``workflow_runs.checkpoint``: what a ``waiting`` run is rebuilt from when its request is settled.
+
+    Written by the engine when the run stops at an Ask a Person step, read by
+    ``resume_workflow_run``; NULL for every other run. Every key is JSON.
+
+    Keys:
+        version: The shape's version, ``1``.
+        node_id: The Ask a Person node the run stopped at.
+        request_id: The ``person_requests`` row it waits on, decided before the run is saved waiting.
+        state: The run's state at the stop (serialized as the run's ``result`` is).
+        documents_published: ``state["documents"]`` is the engine's list of the run's documents, kept
+            without their text; the resume drops it so the documents are read again on first use.
+        step_count: Steps executed so far, so the per-run step cap carries over.
+        payer: The person billed, fixed when the run started (``quotas.payer``); None for the owner's default.
+        trigger: ``app``, ``schedule``, ``webhook`` or ``api`` (as ``person_requests.trigger``).
+        starter_id: The person who started it (a schedule's: who set it), if any.
+        workflow_owner_id: The workflow's owner (a person, or a team's principal).
+        workflow_id: The workflow.
+        agent_id: The agent that ran it, if any.
+        conversation_id: The chat it was started from, if any.
+        message_id: The chat message the run answers, if any.
+        schedule_id: The schedule that started it, if any.
+        query: The run's input.
+        passthrough: The request's passthrough values, if any.
+        paused_at: When it stopped (ISO 8601).
+        graph: The graph the run walks, in the embedded shape (``{name, description, retry_defaults,
+            nodes: [{id, type, title, description, position, data}], edges: [{id, source, target,
+            sourceHandle, targetHandle}]}``): a resume walks the graph the run started on, even after the
+            workflow is edited (saving drops older versions).
+        run_user_id: The run row's owner (the person who started it; the agent's owner for outside access).
+        run_kind: The billing's run kind (``chat``, ``schedule``, ``published``), as ``quotas.payer.RUN_KINDS``.
+        team_id: The workspace the run's spend belongs to (the billing's), or None for Personal.
+        model_id: The model the run's agent ran on.
+        caller: The caller's rules for tools: ``{external_caller, public_link_caller, tool_allowlist}``.
+        schedule_run_id: The ``schedule_runs`` row that started it, for a scheduled run.
+        webhook_task_id: The webhook's Celery task id, for a webhook run.
+        resumed_at: When the last resume claimed the run (ISO 8601); the stale sweep times a resumed run from it.
+    """
+
+    version: int
+    node_id: str
+    request_id: str
+    state: Dict[str, Any]
+    documents_published: bool
+    step_count: int
+    payer: Optional[str]
+    trigger: str
+    starter_id: Optional[str]
+    workflow_owner_id: str
+    workflow_id: str
+    agent_id: Optional[str]
+    conversation_id: Optional[str]
+    message_id: Optional[str]
+    schedule_id: Optional[str]
+    query: str
+    passthrough: Optional[Dict[str, Any]]
+    paused_at: str
+    graph: Dict[str, Any]
+    run_user_id: str
+    run_kind: Optional[str]
+    team_id: Optional[str]
+    model_id: Optional[str]
+    caller: Dict[str, Any]
+    schedule_run_id: Optional[str]
+    webhook_task_id: Optional[str]
+    resumed_at: str
 
 
 class Position(BaseModel):
@@ -73,6 +146,8 @@ class AgentNodeConfig(BaseModel):
     stream_to_user: bool = True
     tools: List[str] = Field(default_factory=list)
     sources: List[str] = Field(default_factory=list)
+    # Source folders read live: their owner's filed sources at run time.
+    folders: List[str] = Field(default_factory=list)
     chunks: str = "6"
     retriever: str = ""
     model_id: Optional[str] = None
@@ -136,6 +211,125 @@ class StateOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expression: str = ""
     target_variable: str = ""
+
+
+#: The handle of an Ask a Person step's way out when nobody answers in time; no answer may take it.
+NO_ANSWER_HANDLE = "no_answer"
+
+#: Most answers (buttons) an Ask a Person step offers.
+ASK_PERSON_MAX_ANSWERS = 4
+
+#: How long an Ask a Person step (or a tool approval) may wait.
+WaitChoice = Literal["1h", "1d", "3d", "7d", "30d"]
+
+#: How long an Ask a Person step may wait, by its ``wait`` choice. The one place a choice becomes seconds.
+WAIT_SECONDS: Dict[str, int] = {
+    "1h": 3600,
+    "1d": 86400,
+    "3d": 3 * 86400,
+    "7d": 7 * 86400,
+    "30d": 30 * 86400,
+}
+DEFAULT_WAIT: WaitChoice = "3d"
+
+#: Types of the fields an Ask a Person step asks for.
+AskFieldType = Literal["text", "long_text", "choice", "number"]
+ASK_FIELD_TYPES = get_args(AskFieldType)
+
+#: Who an Ask a Person step (or a tool approval) asks: whoever started the run, team roles, or named people.
+AskMode = Literal["starter", "roles", "people"]
+ASK_MODES = get_args(AskMode)
+
+#: The roles a ``roles`` ask names: ``admin`` (Admins) or ``editor`` (Editors and Admins).
+AskRole = Literal["admin", "editor"]
+ASK_ROLES = get_args(AskRole)
+
+#: Keys the answer's state holds besides the fields, which no field key may take.
+ASK_PERSON_RESERVED_KEYS = frozenset({"answer", "answer_id", "comment", "by", "by_id", "at", "expired"})
+
+
+def wait_seconds(wait: Optional[str]) -> int:
+    """How many seconds an Ask a Person ``wait`` choice allows.
+
+    Args:
+        wait: ``1h``, ``1d``, ``3d``, ``7d`` or ``30d``; None or empty is the default (``3d``).
+
+    Returns:
+        int: The seconds.
+
+    Raises:
+        ValueError: Any other value.
+    """
+    choice = wait or DEFAULT_WAIT
+    if choice not in WAIT_SECONDS:
+        raise ValueError(f"not a wait choice: {wait!r}")
+    return WAIT_SECONDS[choice]
+
+
+def _default_answers() -> List["AskPersonAnswer"]:
+    return [
+        AskPersonAnswer(label="Approve", sourceHandle="approve"),
+        AskPersonAnswer(label="Reject", sourceHandle="reject"),
+    ]
+
+
+class AskPersonAnswer(BaseModel):
+    """One answer: a button, and the node's way out with the same handle."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    label: str
+    source_handle: str = Field(..., alias="sourceHandle")
+
+
+class AskPersonField(BaseModel):
+    """A detail the person fills in; kept under ``key`` in the answer's state."""
+
+    model_config = ConfigDict(extra="allow")
+    key: str
+    label: str = ""
+    type: AskFieldType = "text"
+    # A template ("Starts as"), rendered with the run's state when the request is made.
+    default: str = ""
+    # Only for ``choice``.
+    options: List[str] = Field(default_factory=list)
+
+    @field_validator("default", mode="before")
+    @classmethod
+    def _default_as_text(cls, value: Any) -> Any:
+        if value is None:
+            return ""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+        return value
+
+
+class AskPersonAsk(BaseModel):
+    """Who is asked. ``role`` is read only for ``roles``, ``people`` only for ``people``; Personal is always
+    ``starter``."""
+
+    model_config = ConfigDict(extra="allow")
+    mode: AskMode = "starter"
+    role: AskRole = "admin"
+    people: List[str] = Field(default_factory=list)
+
+
+class AskPersonNodeConfig(BaseModel):
+    """An Ask a Person step: stop the run until a person answers, or the wait runs out.
+
+    Each answer is a way out of the node (its ``sourceHandle``); ``no_answer``
+    is the way out when nobody answers in time. The answer lands under
+    ``output_variable`` (and ``node_<id>_output``) as
+    ``{answer, answer_id, comment, by, by_id, at, <field key>…}``.
+    """
+
+    model_config = ConfigDict(extra="allow")
+    message: str = ""
+    answers: List[AskPersonAnswer] = Field(default_factory=_default_answers)
+    fields: List[AskPersonField] = Field(default_factory=list)
+    ask: AskPersonAsk = Field(default_factory=AskPersonAsk)
+    wait: WaitChoice = DEFAULT_WAIT
+    output_variable: Optional[str] = None
+    stream_output: StreamOutput = "summary"
 
 
 class WorkflowEdgeCreate(BaseModel):
@@ -235,8 +429,9 @@ class WorkflowGraph(BaseModel):
             count_end: Whether the end node counts as a step.
 
         Returns:
-            The step count, or None when the path meets a condition (the
-            count depends on the branch taken), loops, or there is no start.
+            The step count, or None when the path meets a condition or an
+            Ask a Person step (the count depends on the way out taken), loops,
+            or there is no start.
         """
         node = self.get_start_node()
         if node is None:
@@ -244,7 +439,7 @@ class WorkflowGraph(BaseModel):
         seen: set = set()
         count = 0
         while node is not None:
-            if node.id in seen or node.type == NodeType.CONDITION:
+            if node.id in seen or node.type in (NodeType.CONDITION, NodeType.ASK_PERSON):
                 return None
             seen.add(node.id)
             if node.type not in (NodeType.START, NodeType.NOTE) and (count_end or node.type != NodeType.END):

@@ -32,6 +32,9 @@ class FakeRedis:
             self.expiry.pop(key, None)
         return key in self.kv or key in self.hashes
 
+    def get(self, key):
+        return self.kv.get(key) if self._alive(key) else None
+
     def set(self, key, value, ex=None):
         self.kv[key] = _b(value)
         self.hashes.pop(key, None)
@@ -97,11 +100,3 @@ def redis(monkeypatch):
     return fake
 
 
-@pytest.fixture(autouse=True)
-def _no_beat(monkeypatch):
-    """Keep the snapshot and calendar off the real RedBeat: no sync times
-    unless a test sets its own."""
-    from docsgpt.activity import now, planned
-
-    monkeypatch.setattr(now, "next_sync_times", lambda: {})
-    monkeypatch.setattr(planned, "sync_schedule", lambda: {})

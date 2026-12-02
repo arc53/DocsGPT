@@ -7,27 +7,36 @@ import os
 import posixpath
 import re
 import tempfile
+import time
 import uuid
 import zipfile
-from typing import Container, Optional
+from contextlib import ExitStack, contextmanager
+from typing import Any, Container, Iterator, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
+from sqlalchemy import Connection
 from sqlalchemy import text as sql_text
 
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
+from docsgpt.api.user.folders.service import FolderError, ingest_folder
 from docsgpt.api.user.idempotency import _synthesize_guard_key
+from docsgpt.api.user.sources import duplicates
 from docsgpt.api.user.tasks import ingest, ingest_connector_task, ingest_remote
-from docsgpt.api.user.resource_access import AccessDenied
+from docsgpt.api.user.resource_access import AccessDenied, workspace_mismatch_refusal, workspace_mismatches
 from docsgpt.api.user.task_owners import TaskOwnersUnavailable, get_task_owner
 from docsgpt.api.user.sources.access import SYNC_FREQUENCIES, denied_response, load_source
+from docsgpt.api.user.sources import sync_manifest
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.source_ids import derive_source_id as _derive_source_id
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
+from docsgpt.parser.connectors.preflight import preflight_selection
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
+from docsgpt.parser.ingest_limits import IngestTooLarge, refusal_body
 from docsgpt.parser.remote.base import normalize_page_url
 from docsgpt.parser.remote.github_loader import GitHubLoader
 from docsgpt.parser.remote.website_loader import parse_website_config
@@ -55,10 +64,19 @@ from docsgpt.stt.upload_limits import (
 )
 from docsgpt.upload_limits import (
     copy_upload_to_path,
+    read_upload_limited,
     upload_limit_message,
     UploadTooLargeError,
 )
 from docsgpt.utils import check_required_fields, safe_filename
+from docsgpt.workspaces.context import (
+    PERSONAL,
+    Workspace,
+    WorkspaceError,
+    current_workspace,
+    parse_workspace_ref,
+    require_workspace_role,
+)
 
 
 sources_upload_ns = Namespace(
@@ -67,6 +85,135 @@ sources_upload_ns = Namespace(
 
 
 _IDEMPOTENCY_KEY_MAX_LEN = 256
+
+#: Error code of a source that would read through a person's own connected account, asked for in a team
+#: workspace: a team's source reads only through a connection the team itself holds.
+CODE_CONNECTOR_PERSONAL_ONLY = "connector_personal_only"
+
+
+def connector_personal_only() -> Response:
+    """The 403 for a source in a team workspace that would read through a personal connection."""
+    message = (
+        "A team's source can only read through an account connected for the team. Connect it for the team, "
+        "or add the source in your Personal workspace."
+    )
+    return make_response(
+        jsonify({"success": False, "error": CODE_CONNECTOR_PERSONAL_ONLY, "code": CODE_CONNECTOR_PERSONAL_ONLY,
+                 "message": message}),
+        403,
+    )
+
+
+def connection_paused(err: Any) -> Response:
+    """The 409 for a team's account that can't be used now, saying why.
+
+    Args:
+        err: The ``ConnectionUnavailable`` (``status="paused"``) that refused it.
+
+    Returns:
+        ``{success: false, error: "connection_paused", code, message, paused_for, connection_id}``.
+    """
+    from docsgpt.connectors.team import CONNECTION_PAUSED
+
+    return make_response(
+        jsonify({
+            "success": False, "error": CONNECTION_PAUSED, "code": CONNECTION_PAUSED, "message": str(err),
+            "paused_for": getattr(err, "paused_for", None), "connection_id": getattr(err, "connection_id", None),
+        }),
+        409,
+    )
+
+
+def team_connection_for_new_source(
+    conn: Connection, user: str, owner: str, connection_id: Any, connector_key: str,
+) -> tuple[Optional[dict], Optional[Response]]:
+    """The team's connection a new team source will read through, when ``user`` may build one from it.
+
+    Only the person who connected the team's account (while an Admin) picks
+    what it shares, so only they create sources from it. Any other connection,
+    a person's own included, is refused as before.
+
+    Args:
+        conn: Open connection.
+        user: The caller.
+        owner: The team's principal (the new source's owner).
+        connection_id: The connection the request names.
+        connector_key: The kind of source asked for (``google_drive``, ``s3``, ...).
+
+    Returns:
+        ``(row, None)``, or ``(None, refusal)``: 403 ``connector_personal_only`` for a connection that isn't
+        this team's; the ``resolve_request_connection(..., action="pick")`` refusal (403 ``connection_picker_owner_only`` or
+        ``connection_admin_required``); 401 for a connection of another service; 409 ``connection_paused``.
+    """
+    from docsgpt.connectors import catalog, service
+    from docsgpt.connectors.team import ConnectionDenied
+
+    row = None
+    if connection_id and looks_like_uuid(str(connection_id)):
+        try:
+            row = service.resolve_request_connection(user, None, {"connection_id": str(connection_id)}, action="pick")
+        except ConnectionDenied as err:
+            return None, err.response()
+    if row is None or str(row.get("user_id")) != str(owner):
+        # None of the caller's teams', or a person's own (theirs, or another team's).
+        return None, connector_personal_only()
+    if catalog.connector_key_for_row(row) != connector_key:
+        return None, make_response(jsonify({"success": False, "error": "Invalid or unauthorized connection"}), 401)
+    try:
+        service.ensure_account_usable(conn, row)
+    except service.ConnectionUnavailable as err:
+        return None, connection_paused(err)
+    return row, None
+
+
+def request_workspace(user: str, conn: Optional[Connection] = None) -> Workspace:
+    """The workspace a list or create names, checked against the caller's membership.
+
+    No header (and no ``workspace`` parameter) is Personal and reads nothing,
+    so old clients, scripts and tests without a database keep working.
+
+    Args:
+        user: The caller.
+        conn: An open connection; one is opened when a team is named and none is given.
+
+    Returns:
+        Workspace: Personal, or the named team with the caller's role.
+
+    Raises:
+        WorkspaceError: 404 ``workspace_not_found`` for a team the caller isn't in.
+    """
+    if parse_workspace_ref() is None:
+        return Workspace(kind=PERSONAL, team_id=None, owner_id=user, role="owner")
+    if conn is not None:
+        return current_workspace(conn)
+    with db_readonly() as own:
+        return current_workspace(own)
+
+
+def creation_workspace(user: str) -> tuple[Optional[Workspace], Optional[Response]]:
+    """Where a new source goes: Personal, or a team where the caller is an Editor or above.
+
+    Args:
+        user: The caller.
+
+    Returns:
+        tuple: ``(workspace, None)``, or ``(None, refusal)``: 404 ``workspace_not_found``,
+        403 ``workspace_role_required``.
+    """
+    try:
+        workspace = request_workspace(user)
+        require_workspace_role(workspace, "editor")
+    except WorkspaceError as err:
+        return None, err.response()
+    return workspace, None
+
+
+def owner_task_kwargs(owner: str, user: str) -> dict:
+    """``{"actor_id": user}`` when a task runs as an owner other than the caller (a team's source), else ``{}``.
+
+    Left out otherwise so a personal task's call shape is unchanged.
+    """
+    return {"actor_id": user} if owner != user else {}
 
 
 def _website_config_error(err: ValueError) -> Response:
@@ -319,7 +466,11 @@ def _remote_in_flight_key(user: str, loader: str, source_data, connection_id: Op
     Returns:
         ``{user}:ingest-in-flight:{digest}``, or ``None``.
     """
-    identity = _remote_source_identity(loader, source_data, connection_id)
+    return _in_flight_key(user, _remote_source_identity(loader, source_data, connection_id))
+
+
+def _in_flight_key(user: str, identity: Optional[str]) -> Optional[str]:
+    """The marker key of ``user``'s ingest of the source ``identity`` names; ``None`` without an identity."""
     if identity is None:
         return None
     secret = settings.JWT_SECRET_KEY
@@ -328,6 +479,109 @@ def _remote_in_flight_key(user: str, loader: str, source_data, connection_id: Op
     else:
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return f"{user}:ingest-in-flight:{digest}"
+
+
+def join_in_flight_selection(
+    owner: str,
+    identity: Optional[str],
+    task_name: str,
+    claimed_key: Optional[str],
+    task_id: Optional[str],
+    source_id: str,
+) -> tuple[Optional[str], Optional[str], Optional[dict]]:
+    """Make this the one ingest in flight of a selection, or find the one that already is.
+
+    A new source's row exists only when its first ingest ends, hours later
+    for a big folder: until then a second request for the same selection
+    would start a second ingest of it. The first is found through its
+    ``task_dedup`` row instead (``_join_in_flight_ingest``).
+
+    Args:
+        owner: The new source's owner.
+        identity: ``duplicates.selection_identity`` of what it reads; ``None`` joins nothing.
+        task_name: The ingest task, for the guard key of a request without an idempotency key.
+        claimed_key: The ``task_dedup`` key the request holds a claim on, if it sent a key.
+        task_id: The Celery task id that claim was made with.
+        source_id: The id the new source was given.
+
+    Returns:
+        ``(claimed_key, task_id, joined)``: the key and task id the ingest
+        must be queued under (made here for a request without a key), and
+        ``{"task_id", "source_id"}`` of the ingest already in flight, when
+        there is one: the caller then releases its claim and queues nothing.
+    """
+    marker = _in_flight_key(owner, identity)
+    if marker is None:
+        return claimed_key, task_id, None
+    joined = None
+    try:
+        if claimed_key is None:
+            # Keyless: claim the guard key the worker makes from source_id, so
+            # the ingest counts as in flight while it is queued.
+            claimed_key = _synthesize_guard_key(task_name, {"source_id": source_id})
+            task_id = str(uuid.uuid4())
+            with db_session() as conn:
+                IdempotencyRepository(conn).claim_task(key=claimed_key, task_name=task_name, task_id=task_id)
+        joined = _join_in_flight_ingest(marker, claimed_key, task_id, source_id)
+    except Exception:  # noqa: BLE001 - a guard: without it the ingest is queued as it always was
+        current_app.logger.warning("Could not look for an ingest of the same selection in flight", exc_info=True)
+    return claimed_key, task_id, joined
+
+
+def source_copy(owner: str, source_type: str, selection: Any, connection_id: Any = None) -> Optional[Response]:
+    """The 409 for a selection the owner already has a source of.
+
+    Args:
+        owner: The new source's owner: a person, or a team's principal.
+        source_type: The loader the request names.
+        selection: What the new source would read.
+        connection_id: The connection it would read through, if any.
+
+    Returns:
+        The refusal naming the existing source (``duplicates.duplicate_response``);
+        ``None`` for a selection that is new, and when the owner's sources
+        could not be read: the check never fails a request itself.
+    """
+    existing = _existing_copy(owner, source_type, selection, connection_id)
+    return duplicates.duplicate_response(existing) if existing else None
+
+
+def _existing_copy(owner: str, source_type: str, selection: Any, connection_id: Any = None) -> Optional[dict]:
+    """``{"id", "name", "type"}`` of the owner's source of this selection; None for none, or when unreadable."""
+    try:
+        with db_readonly() as conn:
+            return duplicates.find_duplicate(conn, owner, source_type, selection, connection_id)
+    except Exception:  # noqa: BLE001 - not this check's to report
+        current_app.logger.warning("Could not look for a copy of the selection", exc_info=True)
+        return None
+
+
+def copy_after_claim(
+    claimed_key: Optional[str], owner: str, source_type: str, selection: Any, connection_id: Any = None,
+) -> Optional[dict]:
+    """The source a selection became while this request was checked, with the request's claim released.
+
+    The copy check runs before the listing and the claim. A first ingest of
+    the same selection that ends in between leaves no source to find then
+    and no ingest to join after. Asked once this request holds the
+    selection's in-flight marker, it closes that gap: a first ingest still
+    running would have been joined, and one that ended has its source row
+    written before its claim was released.
+
+    Args:
+        claimed_key: The ``task_dedup`` key this request holds, released when a source is found.
+        owner: The new source's owner.
+        source_type: The loader the request names.
+        selection: What the new source would read.
+        connection_id: The connection it would read through, if any.
+
+    Returns:
+        ``{"id", "name", "type"}`` of that source, or None to queue the ingest.
+    """
+    existing = _existing_copy(owner, source_type, selection, connection_id)
+    if existing is not None and claimed_key:
+        _release_claim(claimed_key)
+    return existing
 
 
 def _join_in_flight_ingest(marker_key: str, task_key: str, task_id: str, source_id: str) -> Optional[dict]:
@@ -371,15 +625,12 @@ def _safe_relative_upload_path(filename: str, folder_names: dict[str, str]) -> s
     (``docs/guide/a.md``). Keeping it gives the source the same tree a ZIP of
     that folder would. Backslashes count as separators, and empty, ``.`` and
     ``..`` parts are dropped, so the path can never leave the source
-    directory. Every part goes through ``safe_filename``.
+    directory. Every part is made safe by ``_safe_part``.
 
     Args:
         filename: The name the client sent, possibly with folders in it.
         folder_names: Safe path already chosen for each folder path in this
-            upload; new folders are added as they appear. ``safe_filename``
-            makes up a random name for a part it cannot keep (one written
-            only in non-Latin letters), so reusing the choice keeps every file
-            of such a folder together. Two folders whose names clean up to
+            upload; new folders are added as they appear. Two folders whose names clean up to
             the same name (``my docs`` and ``my_docs``) get different safe
             paths, so their files never mix.
 
@@ -396,11 +647,22 @@ def _safe_relative_upload_path(filename: str, folder_names: dict[str, str]) -> s
         folder = "/".join(parts[:depth])
         if folder not in folder_names:
             folder_names[folder] = _unique_upload_path(
-                posixpath.join(safe_folder, safe_filename(part)),
+                posixpath.join(safe_folder, _safe_part(part)),
                 folder_names.values(),
             )
         safe_folder = folder_names[folder]
-    return posixpath.join(safe_folder, safe_filename(parts[-1]))
+    return posixpath.join(safe_folder, _safe_part(parts[-1]))
+
+
+def _safe_part(part: str) -> str:
+    """One folder or file name made safe for storage.
+
+    A part ``safe_filename`` cannot keep (one written only in non-Latin
+    letters) is named after its hash rather than at random, so the same
+    upload lands at the same paths every time and a sync does not embed such
+    files again. An empty part has nothing to hash and gets a random name.
+    """
+    return sync_manifest.stable_name(part) if part else safe_filename(part)
 
 
 def _unique_upload_path(path: str, taken: Container[str]) -> str:
@@ -490,6 +752,8 @@ class _UploadStager:
 
     Attributes:
         pending: ``(local path, path relative to the source)`` for each staged file.
+        client_paths: The path each staged file was sent under (a ZIP member's path
+            inside its archive, under the archive's folder), by its relative path.
         file_name_map: The name each loose file was sent with, by its relative path.
         current_name: The file being staged, for an error message.
     """
@@ -497,6 +761,7 @@ class _UploadStager:
     def __init__(self, temp_dir: str) -> None:
         self.temp_dir = temp_dir
         self.pending: list[tuple[str, str]] = []
+        self.client_paths: dict[str, str] = {}
         self.file_name_map: dict[str, str] = {}
         self.current_name = "uploaded archive"
 
@@ -548,13 +813,410 @@ class _UploadStager:
                             claimed_paths,
                         )
                         claimed_paths.add(rel_path)
+                        self.client_paths[rel_path] = sync_manifest.normalize_path(
+                            posixpath.join(
+                                posixpath.dirname(sync_manifest.normalize_path(original_path)),
+                                os.path.relpath(local_path, extract_dir).replace(os.sep, "/"),
+                            )
+                        )
                         self.pending.append((local_path, rel_path))
             else:
                 rel_path = _unique_file_path(safe_path, claimed_paths)
                 claimed_paths.add(rel_path)
+                self.client_paths[rel_path] = sync_manifest.normalize_path(original_path)
                 if original_filename:
                     self.file_name_map[rel_path] = original_filename
                 self.pending.append((temp_file_path, rel_path))
+
+
+class SourceFilesBusy(Exception):
+    """Another request is changing this source's files and did not finish in time."""
+
+
+#: First key of the advisory lock that guards a source's stored files.
+_FILES_LOCK_NAMESPACE = 0x73796E63
+#: How long a request waits for another one changing the same source's files.
+_FILES_LOCK_WAIT_SECONDS = 30.0
+#: Largest manifest a sync may send.
+_MANIFEST_MAX_BYTES = 16 * 1024 * 1024
+
+
+@contextmanager
+def _source_files_lock(source_id: str, wait_seconds: float = _FILES_LOCK_WAIT_SECONDS) -> Iterator[None]:
+    """Hold one source's files lock for the block.
+
+    Every request that changes a source's stored files runs inside it, so two
+    of them never interleave their writes and the ``sync_manifest`` record
+    always describes what one whole request left. It is a transaction-scoped
+    Postgres advisory lock on a connection of its own: no row is locked, so
+    the block reads and writes the source row in short transactions.
+
+    Args:
+        source_id: The source's UUID.
+        wait_seconds: How long to wait for the lock.
+
+    Raises:
+        SourceFilesBusy: The lock was still held after ``wait_seconds``.
+    """
+    deadline = time.monotonic() + wait_seconds
+    with ExitStack() as held:
+        while True:
+            # A waiter gives its connection back between tries: a queue of
+            # them must not use up the pool the holder needs for its own
+            # transactions.
+            with ExitStack() as attempt:
+                conn = attempt.enter_context(db_session())
+                locked = conn.execute(
+                    sql_text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext(:key))"),
+                    {"namespace": _FILES_LOCK_NAMESPACE, "key": str(source_id)},
+                ).scalar()
+                if locked:
+                    # Keep this transaction, and with it the lock, for the block.
+                    held.push(attempt.pop_all())
+                    break
+            if time.monotonic() >= deadline:
+                raise SourceFilesBusy(str(source_id))
+            time.sleep(0.25)
+        yield
+
+
+def _files_busy_response() -> Response:
+    """The 409 for a source whose files another request is changing."""
+    return make_response(
+        jsonify(
+            {
+                "success": False,
+                "code": "source_files_busy",
+                "message": "Another change to this source's files is still running; try again shortly",
+            }
+        ),
+        409,
+    )
+
+
+def _stored_files(storage, source_file_path: str) -> dict[str, str]:
+    """The files under a source's folder: path relative to the source, to its storage path."""
+    stored: dict[str, str] = {}
+    for storage_path in storage.list_files(source_file_path):
+        # Local storage on Windows lists with backslashes. Stored names
+        # never contain one (staging splits on it), so it is always a
+        # separator here.
+        rel_path = posixpath.relpath(storage_path.replace("\\", "/"), source_file_path)
+        # A store that lists by bare prefix can name another source's files
+        # (``src`` matching ``src-2/...``): those are not this source's.
+        if rel_path == ".." or rel_path.startswith("../") or storage_path.endswith("/"):
+            continue
+        stored[rel_path] = storage_path
+    return stored
+
+
+def _remove_empty_folders(storage, source_file_path: str, removed: list[str]) -> None:
+    """Remove the folders a sync's deletions left empty.
+
+    Local storage keeps a folder after its last file is gone, and a later
+    file of that name could then never be written there. A store without
+    real folders has none to remove.
+
+    Args:
+        storage: The file storage.
+        source_file_path: The source's folder in storage.
+        removed: The removed files, relative to the source.
+    """
+    folders = set()
+    for rel_path in removed:
+        parts = rel_path.split("/")[:-1]
+        folders.update("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+    # Deepest first, so a folder emptied by removing its subfolder goes too.
+    for folder in sorted(folders, key=lambda path: path.count("/"), reverse=True):
+        full_path = f"{source_file_path}/{folder}"
+        if storage.is_directory(full_path) and not storage.list_files(full_path):
+            storage.remove_directory(full_path)
+
+
+def _file_sha256(path: str) -> str:
+    """The SHA-256 of a local file, as lowercase hex."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _allocate_stored_path(client_path: str, folder_names: dict[str, str], taken: set[str]) -> str:
+    """A stored path for a file new to the source, clear of the ``taken`` ones."""
+    return _unique_file_path(_safe_relative_upload_path(client_path, folder_names), taken)
+
+
+def _note_files_changing(source_id: str, owner: str, written: Container[str] = (), done: bool = False) -> None:
+    """Record that a source's stored files are about to change outside a sync.
+
+    Moves the ``sync_manifest`` generation, so the index counts as stale until
+    a reingest reads the new files, and drops the hash of every stored path
+    in ``written``, so the next sync uploads those again instead of trusting
+    what it stored there before.
+
+    Called again with ``done`` once the change is over. In between the record
+    says ``writing``: a reingest that reads it then saw only part of the
+    change and does not mark the index current, also when the request died
+    before saying it was done.
+
+    Args:
+        source_id: The source's UUID.
+        owner: The source's owner.
+        written: Stored paths (relative to the source) about to be written.
+        done: The change is over.
+    """
+    with db_session() as conn:
+        repo = SourcesRepository(conn)
+        row = repo.get_for_update(source_id, owner)
+        if row is None:
+            return
+        # A source without a record gets an empty one: a new source's upload
+        # record is written a moment after the source appears, and must not
+        # then vouch for a file this change replaced (it is only written
+        # where there is none).
+        state = sync_manifest.load_state(row.get("sync_manifest"))
+        repo.update(
+            source_id, owner,
+            {
+                "sync_manifest": sync_manifest.state_touched(
+                    state, written, sync_manifest.new_generation(), writing=not done,
+                )
+            },
+        )
+
+
+class _ManifestUpload:
+    """The files of one manifest sync request, staged and checked.
+
+    Each ``file`` part is named after the SHA-256 of its content rather than
+    its path, so a path in any script, with quotes or with backslashes
+    arrives intact (it travels in the manifest's JSON) and one upload serves
+    every manifest file with that content.
+
+    Attributes:
+        entries: The manifest's files.
+        local_paths: Staged file by content hash.
+    """
+
+    def __init__(self, temp_dir: str) -> None:
+        self.temp_dir = temp_dir
+        self.entries: list[sync_manifest.ManifestEntry] = []
+        self.local_paths: dict[str, str] = {}
+
+    def stage(self, raw_manifest: Any, files) -> None:
+        """Read the manifest and stage ``files``.
+
+        Raises:
+            sync_manifest.ManifestError: A bad manifest, or a file that is
+                not in it, repeats another, or does not match its hash.
+            UploadTooLargeError: A file is over ``UPLOAD_MAX_FILE_BYTES``.
+            AudioFileTooLargeError: An audio file is over the transcription limit.
+        """
+        self.entries = sync_manifest.parse_manifest(raw_manifest, settings.UPLOAD_MAX_ARCHIVE_FILES)
+        paths_by_hash: dict[str, list[str]] = {}
+        for entry in self.entries:
+            paths_by_hash.setdefault(entry.sha256, []).append(entry.path)
+        for index, file in enumerate(files):
+            digest = (file.filename or "").strip().lower()
+            if digest not in paths_by_hash:
+                raise sync_manifest.ManifestError(
+                    "Each uploaded file must be named after the sha256 of a manifest file"
+                )
+            if digest in self.local_paths:
+                raise sync_manifest.ManifestError("A file was uploaded twice")
+            local_path = os.path.join(self.temp_dir, str(index))
+            copy_upload_to_path(file, local_path)
+            if _file_sha256(local_path) != digest:
+                raise sync_manifest.ManifestError(
+                    "An uploaded file does not match its sha256; it may have changed while it was read"
+                )
+            for client_path in paths_by_hash[digest]:
+                _enforce_audio_path_size_limit(local_path, posixpath.basename(client_path))
+            self.local_paths[digest] = local_path
+
+    @property
+    def uploaded(self) -> set[str]:
+        """The manifest paths this request brought content for."""
+        return {entry.path for entry in self.entries if entry.sha256 in self.local_paths}
+
+
+def _staged_records(stager: _UploadStager) -> tuple[dict[str, dict[str, Optional[str]]], dict[str, str]]:
+    """What a staged upload stores, as ``sync_manifest`` file entries.
+
+    Args:
+        stager: The staged upload; its files must still be on disk.
+
+    Returns:
+        The entries by client path, and the staged file of each. A client
+        path two staged files share (a loose file and a ZIP member) is kept
+        for the first; the others are recorded under ``/<stored path>``, which
+        no manifest can name.
+    """
+    records: dict[str, dict[str, Optional[str]]] = {}
+    local_paths: dict[str, str] = {}
+    for local_path, rel_path in stager.pending:
+        client_path = stager.client_paths.get(rel_path) or f"/{rel_path}"
+        if client_path in records:
+            client_path = f"/{rel_path}"
+        records[client_path] = {"path": rel_path, "sha256": _file_sha256(local_path)}
+        local_paths[client_path] = local_path
+    return records, local_paths
+
+
+def _legacy_sync_plan(stager: _UploadStager, present: Container[str]) -> tuple[sync_manifest.SyncPlan, dict[str, str]]:
+    """The plan of a sync whose upload is the whole file set.
+
+    Args:
+        stager: The staged upload.
+        present: The stored paths the source's folder holds now.
+
+    Returns:
+        The plan, and the staged file of each of its client paths.
+    """
+    plan = sync_manifest.SyncPlan()
+    plan.files, local_paths = _staged_records(stager)
+    plan.writes = [(client_path, entry["path"]) for client_path, entry in plan.files.items()]
+    synced = {rel_path for _, rel_path in stager.pending}
+    plan.deletes = sorted(set(present) - synced)
+    return plan, local_paths
+
+
+def _apply_sync(
+    *,
+    storage,
+    source_id: str,
+    owner: str,
+    source_file_path: str,
+    make_plan,
+    file_name_map,
+) -> tuple[sync_manifest.SyncPlan, list[tuple[str, str]], bool]:
+    """Run one sync request against a source's stored files.
+
+    The order is what keeps the ``sync_manifest`` record true whatever
+    interrupts the request: the record first forgets the hash of every path
+    about to be written, then the files are stored, then their hashes are
+    recorded, and only a request that leaves the source holding the whole
+    file set removes the files it no longer has. The generation moves once
+    more at the end, so a reingest that started while the files were changing
+    cannot mark the index current.
+
+    Args:
+        storage: The file storage.
+        source_id: The source's UUID.
+        owner: The source's owner.
+        source_file_path: The source's folder in storage.
+        make_plan: ``(state, present) -> (plan, local file by client path)``.
+        file_name_map: ``(plan) -> the source's new file_name_map``, used
+            when the plan is complete.
+
+    Returns:
+        ``(plan, removed, reingest)``: ``removed`` pairs each removed stored
+        path with the path it was sent under (the stored path again when
+        that is not known); ``reingest`` is whether the index has to be
+        brought up to date with the stored files.
+
+    Raises:
+        SourceFilesBusy: Another request held the source's files lock.
+        LookupError: The source is gone.
+    """
+    generation = sync_manifest.new_generation()
+    with _source_files_lock(source_id):
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_for_update(source_id, owner)
+            if row is None:
+                raise LookupError(source_id)
+            state = sync_manifest.load_state(row.get("sync_manifest"))
+            present = _stored_files(storage, source_file_path)
+            # The path each stored file was sent under, to name removed ones by.
+            client_paths = {
+                entry["path"]: client_path
+                for client_path, entry in state["files"].items()
+                if not client_path.startswith("/")
+            }
+            plan, local_paths = make_plan(state, present)
+            changing = bool(plan.writes) or (plan.complete and bool(plan.deletes))
+            if changing:
+                repo.update(
+                    source_id, owner,
+                    {"sync_manifest": sync_manifest.state_before_writes(state, plan, generation)},
+                )
+
+        for client_path, stored_path in plan.writes:
+            with open(local_paths[client_path], "rb") as staged_file:
+                storage.save_file(staged_file, f"{source_file_path}/{stored_path}")
+
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_for_update(source_id, owner)
+            if row is None:
+                raise LookupError(source_id)
+            state = sync_manifest.load_state(row.get("sync_manifest"))
+            fields: dict[str, Any] = {}
+            if changing:
+                state = sync_manifest.state_after_writes(state, plan, generation)
+                fields["sync_manifest"] = state
+            elif plan.complete and state["files"] != plan.files:
+                # Nothing to store or remove, but the record still lists
+                # paths an earlier, unfinished sync left: only the manifest's
+                # files are the source's.
+                state = {**state, "files": {path: dict(entry) for path, entry in plan.files.items()}}
+                fields["sync_manifest"] = state
+            if plan.complete:
+                fields["file_name_map"] = file_name_map(plan)
+            if fields:
+                repo.update(source_id, owner, fields)
+
+        removed: list[tuple[str, str]] = []
+        if plan.complete:
+            for rel_path in plan.deletes:
+                # ``False`` is also what a store answers for a file already
+                # gone; only a file that is still there was not removed.
+                if storage.delete_file(present[rel_path]) is False and storage.file_exists(present[rel_path]):
+                    raise OSError(f"Could not remove {present[rel_path]} from storage")
+                removed.append((rel_path, client_paths.get(rel_path, rel_path)))
+            _remove_empty_folders(storage, source_file_path, [rel_path for rel_path, _ in removed])
+        if changing or state["writing"]:
+            # Done; also on behalf of a request that died before saying so
+            # (this one holds the lock, so nothing else is writing).
+            _note_files_changing(source_id, owner, done=True)
+    reingest = plan.complete and (changing or not sync_manifest.index_is_current(state))
+    return plan, removed, reingest
+
+
+def _requested_folder(
+    user: str, raw: Any, owner: Optional[str] = None
+) -> tuple[Optional[str], Optional[Response]]:
+    """The source folder an ingest request asks to file its new source in.
+
+    The folder must be in the new source's owner's tree: the caller's own in
+    Personal, the team's in a team workspace.
+
+    Args:
+        user: The uploader.
+        raw: The request's ``folder_id`` (empty for none).
+        owner: The new source's owner (a team's principal); the uploader when None.
+
+    Returns:
+        tuple: ``(folder_id, None)``; ``(None, 400 workspace_mismatch)`` for a
+        folder of another workspace on a team upload; ``(None, 404 folder_not_found)``
+        when it isn't in the owner's tree.
+    """
+    if raw in (None, "", "null"):
+        return None, None
+    owner = owner or user
+    try:
+        with db_readonly() as conn:
+            raw_id = str(raw).strip()
+            if looks_like_uuid(raw_id):
+                mismatched = workspace_mismatches(conn, owner, [("folder", raw_id)])
+                if mismatched:
+                    body, status = workspace_mismatch_refusal(conn, mismatched, user)
+                    return None, make_response(jsonify(body), status)
+            return ingest_folder(conn, owner, raw), None
+    except FolderError as err:
+        return None, err.response()
 
 
 def _audit_source_created(
@@ -600,6 +1262,9 @@ class UploadFile(Resource):
                 "user": fields.String(required=True, description="User ID"),
                 "name": fields.String(required=True, description="Job name"),
                 "file": fields.Raw(required=True, description="File(s) to upload"),
+                "folder_id": fields.String(
+                    required=False, description="One of the caller's source folders to file the new source in",
+                ),
             },
         )
     )
@@ -623,6 +1288,14 @@ class UploadFile(Resource):
         )
         if config_error is not None:
             return config_error
+        # In a team the source is the team's (its principal owns it) and the uploader is recorded as its creator.
+        workspace, workspace_refusal = creation_workspace(user)
+        if workspace_refusal is not None:
+            return workspace_refusal
+        owner = workspace.owner_id
+        folder_id, folder_refusal = _requested_folder(user, request.form.get("folder_id"), owner)
+        if folder_refusal is not None:
+            return folder_refusal
         # User-scoped to avoid cross-user collisions; also feeds
         # ``_derive_source_id`` so uuid5 stays user-disjoint.
         scoped_key = _scoped_idempotency_key(idempotency_key, user)
@@ -654,7 +1327,8 @@ class UploadFile(Resource):
 
         # Create safe versions for filesystem operations
 
-        safe_user = safe_filename(user)
+        # Stored under the owner, like the rest of the owner's sources.
+        safe_user = safe_filename(owner)
         dir_name = safe_filename(job_name)
         base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{dir_name}"
         file_name_map = {}
@@ -670,6 +1344,16 @@ class UploadFile(Resource):
                 stager = _UploadStager(temp_dir)
                 stager.stage(files)
                 file_name_map = stager.file_name_map
+                # What the new source will hold, for the worker to record once
+                # it has indexed these files: a sync of the same files then
+                # uploads nothing.
+                generation = sync_manifest.new_generation()
+                stored_manifest = {
+                    "version": sync_manifest.MANIFEST_VERSION,
+                    "generation": generation,
+                    "indexed_generation": generation,
+                    "files": _staged_records(stager)[0],
+                }
                 for local_path, rel_path in stager.pending:
                     with open(local_path, "rb") as staged_file:
                         storage.save_file(staged_file, f"{base_path}/{rel_path}")
@@ -687,16 +1371,20 @@ class UploadFile(Resource):
                     settings.UPLOAD_FOLDER,
                     list(SUPPORTED_SOURCE_EXTENSIONS),
                     job_name,
-                    user,
+                    owner,
                 ),
                 kwargs={
                     "file_path": base_path,
                     "filename": dir_name,
                     "file_name_map": file_name_map,
+                    "sync_manifest": stored_manifest,
                     "config": source_config,
                     # Scoped so the worker dedup row matches the HTTP claim.
                     "idempotency_key": scoped_key or idempotency_key,
                     "source_id": str(source_uuid),
+                    # Only when given, so the task's call shape is unchanged otherwise.
+                    **({"folder_id": folder_id} if folder_id else {}),
+                    **owner_task_kwargs(owner, user),
                 },
             )
             if predetermined_task_id is not None:
@@ -769,7 +1457,7 @@ class UploadFile(Resource):
         return make_response(jsonify(response_payload), 200)
 
 
-def _remote_credentials(user, source, config):
+def _remote_credentials(user, source, config, team_owner=None):
     """Split an S3 / Reddit request into loader config and the connection holding its keys.
 
     A request naming a ``connection_id`` uses that connection's stored keys.
@@ -777,6 +1465,10 @@ def _remote_credentials(user, source, config):
     connection, so they are entered once and never land in
     ``sources.remote_data``. When a multi-user install still runs on the
     public default encryption key, the keys stay with the source as before.
+
+    ``team_owner`` (a team workspace's principal): only a connection the team
+    holds may be named, by the person who connected it; pasted keys are
+    refused, since they would be stored on the caller's own connection.
 
     Returns:
         ``(source_data, connection_id, error_response)``.
@@ -787,6 +1479,16 @@ def _remote_credentials(user, source, config):
     credential_keys = {f.key for f in definition.credential_fields}
     public = {k: v for k, v in config.items() if k not in credential_keys and k != "connection_id"}
     connection_id = config.get("connection_id")
+    if team_owner:
+        if any(config.get(k) not in (None, "") for k in credential_keys):
+            return None, None, connector_personal_only()
+        if not connection_id:
+            return config, None, None
+        with db_readonly() as conn:
+            row, refusal = team_connection_for_new_source(conn, user, team_owner, connection_id, source)
+        if refusal is not None:
+            return None, None, refusal
+        return public, str(row["id"]), None
     if connection_id:
         with db_readonly() as conn:
             row = ConnectorSessionsRepository(conn).get_for_user(str(connection_id), user)
@@ -806,6 +1508,152 @@ def _remote_credentials(user, source, config):
     except (service.EncryptionKeyNotConfigured, ValueError):
         return config, None, None
     return public, str(row["id"]), None
+
+
+def task_claimed(key: Optional[str]) -> bool:
+    """Whether an idempotency key already names a task: a repeat of a request that was taken.
+
+    Args:
+        key: The request's scoped idempotency key, or ``None`` when it sent none.
+    """
+    if not key:
+        return False
+    with db_readonly() as conn:
+        return IdempotencyRepository(conn).get_task(key) is not None
+
+
+def _new_source_connection(
+    user: str, owner: str, workspace: Any, source: str, config: dict,
+) -> tuple[Optional[dict], Optional[Response]]:
+    """The connection a new connector source will read through.
+
+    A team's source reads only through the team's own connection, a personal
+    one never through a team's.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner (the caller, or the team's principal).
+        workspace: The workspace the request creates in.
+        source: The connector (``google_drive``...).
+        config: The request's ``data``, naming a ``connection_id`` or a legacy ``session_token``.
+
+    Returns:
+        ``(row, None)``; ``(None, refusal)`` for a team connection the caller
+        may not build from; ``(None, None)`` when the request names no
+        connection of the owner's.
+    """
+    from docsgpt.connectors import service as connection_service
+
+    if workspace.is_team:
+        with db_readonly() as conn:
+            return team_connection_for_new_source(conn, user, owner, config.get("connection_id"), source)
+    row = connection_service.resolve_request_connection(user, source, config)
+    if row is not None and str(row.get("user_id")) != owner:
+        row = None
+    return row, None
+
+
+def _selection_ids(value: Any) -> list:
+    """A request's ``file_ids`` or ``folder_ids`` as a list; a comma-separated string is split.
+
+    Args:
+        value: What the request sent; anything but a list or a string reads as none.
+    """
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value if isinstance(value, list) else []
+
+
+def _oversized_connector_selection(user: str, owner: str, workspace: Any, data: Any) -> Optional[Response]:
+    """Size the selection a request asks to ingest, before the request claims its idempotency key.
+
+    Claimed first, the key would answer a duplicate request arriving while
+    the selection is listed with a task that, after a refusal, never runs.
+    Only a request the route would otherwise accept is listed: whatever else
+    is wrong with it, the route says so itself.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner.
+        workspace: The workspace the request creates in.
+        data: The request's form.
+
+    Returns:
+        The 413 for a selection over a size cap, else ``None``.
+    """
+    try:
+        config = json.loads(data["data"])
+        if not isinstance(config, dict) or not (config.get("connection_id") or config.get("session_token")):
+            return None
+        connection, _ = _new_source_connection(user, owner, workspace, data["source"], config)
+        if connection is None:
+            return None
+        preflight_selection(
+            data["source"], str(connection["id"]),
+            {
+                "file_ids": _selection_ids(config.get("file_ids", [])),
+                "folder_ids": _selection_ids(config.get("folder_ids", [])),
+                "recursive": config.get("recursive", False),
+            },
+            owner,
+        )
+    except IngestTooLarge as too_large:
+        return ingest_too_large_response(too_large)
+    except Exception:  # noqa: BLE001 - not this check's to report
+        return None
+    return None
+
+
+def _connector_selection(config: dict, source: str) -> dict:
+    """A connector request's selection, as ``duplicates.selection_identity`` reads it."""
+    return {
+        "provider": source,
+        "file_ids": _selection_ids(config.get("file_ids", [])),
+        "folder_ids": _selection_ids(config.get("folder_ids", [])),
+        "recursive": config.get("recursive", False),
+    }
+
+
+def _duplicate_connector_selection(user: str, owner: str, workspace: Any, data: Any) -> Optional[Response]:
+    """The 409 for a connector selection the owner already has a source of, before anything is listed or claimed.
+
+    As for the size check, only a request the route would otherwise accept
+    is looked at: whatever else is wrong with it, the route says so itself.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner.
+        workspace: The workspace the request creates in.
+        data: The request's form.
+
+    Returns:
+        The 409 naming the existing source, else ``None``.
+    """
+    try:
+        config = json.loads(data["data"])
+        if not isinstance(config, dict) or not (config.get("connection_id") or config.get("session_token")):
+            return None
+        connection, _ = _new_source_connection(user, owner, workspace, data["source"], config)
+        if connection is None:
+            return None
+        selection = _connector_selection(config, data["source"])
+    except Exception:  # noqa: BLE001 - not this check's to report
+        return None
+    return source_copy(owner, data["source"], selection, str(connection["id"]))
+
+
+def ingest_too_large_response(error: IngestTooLarge) -> Response:
+    """The 413 a request gets when the selection it asks to ingest is over a size cap.
+
+    Args:
+        error: The cap it is over.
+
+    Returns:
+        ``{"success": false, "error", "code", "limit"}``, with the listing's
+        ``estimate`` (``files``, ``bytes``, ``unknown_size_files``, ``tokens``)
+        when the selection was refused on it.
+    """
+    return make_response(jsonify({"success": False, **refusal_body(error)}), 413)
 
 
 @sources_upload_ns.route("/remote")
@@ -831,6 +1679,15 @@ class UploadRemote(Resource):
                 "sync_frequency": fields.String(
                     description="How often to re-fetch: never (default), daily, weekly or monthly",
                 ),
+                "folder_id": fields.String(
+                    description="One of the caller's source folders to file the new source in",
+                ),
+                "allow_duplicate": fields.Boolean(
+                    description=(
+                        "Add the source although the owner already has one of the same selection (409 "
+                        "duplicate_source otherwise): two chunking configs of one folder, say"
+                    ),
+                ),
             },
         )
     )
@@ -838,7 +1695,15 @@ class UploadRemote(Resource):
         description=(
             "Uploads remote source for vectorization. Honors an optional "
             "``Idempotency-Key`` header: a repeat request with the same key "
-            "within 24h returns the original cached response without re-enqueuing."
+            "within 24h returns the original cached response without re-enqueuing. "
+            "A connector selection (Google Drive, SharePoint...) is listed first: one with more files "
+            "than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is "
+            "refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. "
+            "A selection the owner (the caller, or the team it creates in) already has a source of is "
+            "refused with 409, code duplicate_source and source: {id, name, type} of that source: the same "
+            "connector account, files, folders and subfolder setting; the same repository; the same bucket "
+            "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
+            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true."
         ),
     )
     def post(self):
@@ -856,6 +1721,13 @@ class UploadRemote(Resource):
             return config_error
         scoped_key = _scoped_idempotency_key(idempotency_key, user)
         data = request.form
+        workspace, workspace_refusal = creation_workspace(user)
+        if workspace_refusal is not None:
+            return workspace_refusal
+        owner = workspace.owner_id
+        folder_id, folder_refusal = _requested_folder(user, data.get("folder_id"), owner)
+        if folder_refusal is not None:
+            return folder_refusal
         required_fields = ["user", "source", "name", "data"]
         missing_fields = check_required_fields(data, required_fields)
         if missing_fields:
@@ -868,6 +1740,22 @@ class UploadRemote(Resource):
             if data.get("source") in ConnectorCreator.get_supported_connectors()
             else "ingest_remote"
         )
+        # ``allow_duplicate`` adds a selection the owner already has a source
+        # of (the same folder under another chunking config, say).
+        allow_copy = duplicates.allows_duplicate(data.get("allow_duplicate"))
+        # A connector selection is sized from its listing before anything is
+        # queued, and before the key is claimed: one over a cap is refused
+        # here, with the numbers, instead of failing hours into its download.
+        # A repeat of a request already taken is answered from its key below.
+        if task_name_for_dedup == "ingest_connector_task" and not task_claimed(scoped_key):
+            if not allow_copy:
+                # Before the listing: a copy is refused without reading the folder again.
+                copy = _duplicate_connector_selection(user, owner, workspace, data)
+                if copy is not None:
+                    return copy
+            too_large = _oversized_connector_selection(user, owner, workspace, data)
+            if too_large is not None:
+                return too_large
         predetermined_task_id = None
         if scoped_key:
             predetermined_task_id, cached = _claim_task_or_get_cached(
@@ -908,7 +1796,9 @@ class UploadRemote(Resource):
             elif data["source"] in ["crawler", "url", "sitemap"]:
                 source_data = config.get("url")
             elif data["source"] in ("reddit", "s3"):
-                source_data, connection_id, error = _remote_credentials(user, data["source"], config)
+                source_data, connection_id, error = _remote_credentials(
+                    user, data["source"], config, team_owner=owner if workspace.is_team else None,
+                )
                 if error is not None:
                     if scoped_key:
                         _release_claim(scoped_key)
@@ -926,9 +1816,11 @@ class UploadRemote(Resource):
                         ),
                         400,
                     )
-                from docsgpt.connectors import service as connection_service
-
-                connector_session = connection_service.resolve_request_connection(user, data["source"], config)
+                connector_session, refusal = _new_source_connection(user, owner, workspace, data["source"], config)
+                if refusal is not None:
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    return refusal
                 if connector_session is None:
                     if scoped_key:
                         _release_claim(scoped_key)
@@ -936,29 +1828,34 @@ class UploadRemote(Resource):
                         jsonify({"success": False, "error": "Invalid or unauthorized session"}),
                         401,
                     )
-                # Process file_ids
-
-                file_ids = config.get("file_ids", [])
-                if isinstance(file_ids, str):
-                    file_ids = [id.strip() for id in file_ids.split(",") if id.strip()]
-                elif not isinstance(file_ids, list):
-                    file_ids = []
-                # Process folder_ids
-
-                folder_ids = config.get("folder_ids", [])
-                if isinstance(folder_ids, str):
-                    folder_ids = [
-                        id.strip() for id in folder_ids.split(",") if id.strip()
-                    ]
-                elif not isinstance(folder_ids, list):
-                    folder_ids = []
+                file_ids = _selection_ids(config.get("file_ids", []))
+                folder_ids = _selection_ids(config.get("folder_ids", []))
                 config["file_ids"] = file_ids
                 config["folder_ids"] = folder_ids
+                if not allow_copy:
+                    # The same selection still in its first ingest has no
+                    # source row to be found by: it is joined, not started again.
+                    claimed_key, predetermined_task_id, joined = join_in_flight_selection(
+                        owner,
+                        duplicates.selection_identity(
+                            data["source"], _connector_selection(config, data["source"]), str(connector_session["id"]),
+                        ),
+                        "ingest_connector_task", claimed_key, predetermined_task_id, str(source_uuid),
+                    )
+                    if joined is not None:
+                        _release_claim(claimed_key)
+                        return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
+                    existing = copy_after_claim(
+                        claimed_key, owner, data["source"], _connector_selection(config, data["source"]),
+                        str(connector_session["id"]),
+                    )
+                    if existing is not None:
+                        return duplicates.duplicate_response(existing)
 
                 connector_kwargs = {
                     "kwargs": {
                         "job_name": data["name"],
-                        "user": user,
+                        "user": owner,
                         "source_type": data["source"],
                         "connection_id": str(connector_session["id"]),
                         "file_ids": file_ids,
@@ -970,6 +1867,8 @@ class UploadRemote(Resource):
                         "source_id": str(source_uuid),
                         # Validated above; stored on the new source so its syncs run on schedule.
                         "sync_frequency": sync_frequency,
+                        **({"folder_id": folder_id} if folder_id else {}),
+                        **owner_task_kwargs(owner, user),
                     },
                 }
                 if predetermined_task_id is not None:
@@ -997,7 +1896,16 @@ class UploadRemote(Resource):
             # The same user submitting a source already being ingested (a
             # double click, a second tab) joins that ingest instead of
             # starting another.
-            in_flight_key = _remote_in_flight_key(user, data["source"], source_data, connection_id)
+            if not allow_copy:
+                # A repository, a bucket or a site the owner already has a source of.
+                copy = source_copy(owner, data["source"], source_data, connection_id)
+                if copy is not None:
+                    if claimed_key:
+                        _release_claim(claimed_key)
+                    return copy
+            in_flight_key = (
+                None if allow_copy else _remote_in_flight_key(owner, data["source"], source_data, connection_id)
+            )
             if in_flight_key:
                 if claimed_key is None:
                     # Keyless: claim the guard key the worker makes from
@@ -1014,17 +1922,22 @@ class UploadRemote(Resource):
                 if joined is not None:
                     _release_claim(claimed_key)
                     return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
+                existing = copy_after_claim(claimed_key, owner, data["source"], source_data, connection_id)
+                if existing is not None:
+                    return duplicates.duplicate_response(existing)
             remote_kwargs = {
                 "kwargs": {
                     "source_data": source_data,
                     "connection_id": connection_id,
                     "job_name": data["name"],
-                    "user": user,
+                    "user": owner,
                     "loader": data["source"],
                     "config": source_config,
                     "idempotency_key": scoped_key or idempotency_key,
                     "source_id": str(source_uuid),
                     "sync_frequency": sync_frequency,
+                    **({"folder_id": folder_id} if folder_id else {}),
+                    **owner_task_kwargs(owner, user),
                 },
             }
             if predetermined_task_id is not None:
@@ -1065,8 +1978,18 @@ class ManageSourceFiles(Resource):
                 "operation": fields.String(
                     required=True,
                     description=(
-                        "Operation: 'add', 'remove', 'remove_directory', or 'sync' (the uploaded files and ZIPs "
-                        "become the source's whole file set; files not in the upload are removed)"
+                        "Operation: 'add', 'remove', 'remove_directory', 'sync' (the uploaded files and ZIPs "
+                        "become the source's whole file set; files not in the upload are removed), or "
+                        "'sync_manifest' (the same, uploading only the files the source lacks)"
+                    ),
+                ),
+                "manifest": fields.Raw(
+                    required=False,
+                    description=(
+                        "For sync_manifest, as a file part: JSON "
+                        "{\"version\": 1, \"files\": [{\"path\": \"guide/intro.md\", \"sha256\": \"<64 lowercase hex>\"}]} "
+                        "listing the whole file set. The reply names the paths the source lacks (status "
+                        "'needs_files'); only those are uploaded, each file part named after its sha256."
                     ),
                 ),
                 "file_paths": fields.List(
@@ -1118,12 +2041,12 @@ class ManageSourceFiles(Resource):
                 ),
                 400,
             )
-        if operation not in ["add", "remove", "remove_directory", "sync"]:
+        if operation not in ["add", "remove", "remove_directory", "sync", "sync_manifest"]:
             return make_response(
                 jsonify(
                     {
                         "success": False,
-                        "message": "operation must be 'add', 'remove', 'remove_directory', or 'sync'",
+                        "message": "operation must be 'add', 'remove', 'remove_directory', 'sync', or 'sync_manifest'",
                     }
                 ),
                 400,
@@ -1240,23 +2163,36 @@ class ManageSourceFiles(Resource):
                         )
 
                     # All files are bounded before the first storage mutation.
-                    for (
-                        staged_path,
-                        file_path,
-                        safe_filename_str,
-                        original_filename,
-                    ) in staged_files:
-                        with open(staged_path, "rb") as staged_file:
-                            storage.save_file(staged_file, file_path)
-                        added_files.append(safe_filename_str)
-                        if original_filename:
-                            relative_key = (
-                                f"{parent_dir}/{safe_filename_str}"
-                                if parent_dir
-                                else safe_filename_str
-                            )
-                            file_name_map[relative_key] = original_filename
-                            map_updated = True
+                    # A sync's record of these paths stops vouching for them
+                    # first, under the lock syncs hold.
+                    with _source_files_lock(resolved_source_id):
+                        _note_files_changing(
+                            resolved_source_id, owner,
+                            {
+                                # As storage resolves it: ``docs/`` and
+                                # ``./docs`` are the folder ``docs``.
+                                sync_manifest.normalize_path(f"{parent_dir}/{staged[2]}")
+                                for staged in staged_files
+                            },
+                        )
+                        for (
+                            staged_path,
+                            file_path,
+                            safe_filename_str,
+                            original_filename,
+                        ) in staged_files:
+                            with open(staged_path, "rb") as staged_file:
+                                storage.save_file(staged_file, file_path)
+                            added_files.append(safe_filename_str)
+                            if original_filename:
+                                relative_key = (
+                                    f"{parent_dir}/{safe_filename_str}"
+                                    if parent_dir
+                                    else safe_filename_str
+                                )
+                                file_name_map[relative_key] = original_filename
+                                map_updated = True
+                        _note_files_changing(resolved_source_id, owner, done=True)
 
                 if map_updated:
                     with db_session() as conn:
@@ -1297,8 +2233,14 @@ class ManageSourceFiles(Resource):
                     ),
                     200,
                 )
-            elif operation == "sync":
+            elif operation in ("sync", "sync_manifest"):
                 files = [file for file in request.files.getlist("file") if file.filename]
+                # A sync by manifest is its own operation rather than a field
+                # of ``sync``: a server without it refuses the request, where
+                # a ``sync`` that ignored the manifest would take the changed
+                # files it came with for the whole set and remove the rest.
+                by_manifest = operation == "sync_manifest"
+                manifest_part = request.files.get("manifest")
                 if parent_dir:
                     return make_response(
                         jsonify(
@@ -1317,7 +2259,18 @@ class ManageSourceFiles(Resource):
                         jsonify({"success": False, "message": "This source keeps no files to sync"}),
                         400,
                     )
-                if not files:
+                if by_manifest and manifest_part is None and not request.form.get("manifest"):
+                    return make_response(
+                        jsonify(
+                            {
+                                "success": False,
+                                "code": "bad_manifest",
+                                "message": "sync_manifest needs a manifest file part",
+                            }
+                        ),
+                        400,
+                    )
+                if not by_manifest and not files:
                     return make_response(
                         jsonify({"success": False, "message": "No files provided for sync operation"}),
                         400,
@@ -1338,46 +2291,103 @@ class ManageSourceFiles(Resource):
                         return make_response(jsonify(cached), 200)
 
                 # Every file is validated before the first storage write, and
-                # files the upload no longer has are removed only once the new
+                # files the source no longer has are removed only once the new
                 # ones are in place. The reingest re-embeds only what changed.
                 with tempfile.TemporaryDirectory() as temp_dir:
-                    stager = _UploadStager(temp_dir)
-                    stager.stage(files)
-                    if not stager.pending:
-                        # An empty ZIP, or one of folders only: syncing it
-                        # would remove every file of the source.
-                        if scoped_key:
-                            _release_claim(scoped_key)
-                        return make_response(
-                            jsonify({"success": False, "message": "The upload holds no files to sync"}),
-                            400,
-                        )
-                    synced = {rel_path for _, rel_path in stager.pending}
-                    for local_path, rel_path in stager.pending:
-                        with open(local_path, "rb") as staged_file:
-                            storage.save_file(staged_file, f"{source_file_path}/{rel_path}")
-                removed_files = []
-                for storage_path in storage.list_files(source_file_path):
-                    # Local storage on Windows lists with backslashes. Stored
-                    # names never contain one (staging splits on it), so it is
-                    # always a separator here.
-                    rel_path = posixpath.relpath(storage_path.replace("\\", "/"), source_file_path)
-                    # A store that lists by bare prefix can name another
-                    # source's files (``src`` matching ``src-2/...``): never
-                    # delete outside this source's folder.
-                    if rel_path == ".." or rel_path.startswith("../"):
-                        continue
-                    if storage_path.endswith("/") or rel_path in synced:
-                        continue
-                    storage.delete_file(storage_path)
-                    removed_files.append(rel_path)
-                removed_files.sort()
+                    if by_manifest:
+                        # The client lists its files and uploads only the
+                        # ones the source lacks; see ``sync_manifest``.
+                        raw_manifest: Any = request.form.get("manifest")
+                        if manifest_part is not None:
+                            try:
+                                raw_manifest = read_upload_limited(manifest_part, _MANIFEST_MAX_BYTES)
+                            except UploadTooLargeError:
+                                if scoped_key:
+                                    _release_claim(scoped_key)
+                                return make_response(
+                                    jsonify(
+                                        {
+                                            "success": False,
+                                            "code": "manifest_too_large",
+                                            "message": upload_limit_message(_MANIFEST_MAX_BYTES).replace(
+                                                "File", "Manifest", 1
+                                            ),
+                                        }
+                                    ),
+                                    413,
+                                )
+                        upload = _ManifestUpload(temp_dir)
+                        upload.stage(raw_manifest, files)
 
-                with db_session() as conn:
-                    SourcesRepository(conn).update(
-                        resolved_source_id, owner,
-                        {"file_name_map": dict(stager.file_name_map)},
+                        def make_plan(state, present):
+                            plan = sync_manifest.plan_sync(
+                                state, present, upload.entries, upload.uploaded, _allocate_stored_path,
+                            )
+                            hashes = {entry.path: entry.sha256 for entry in upload.entries}
+                            return plan, {
+                                client_path: upload.local_paths[hashes[client_path]]
+                                for client_path, _ in plan.writes
+                            }
+
+                        def new_file_name_map(plan):
+                            return {
+                                entry["path"]: posixpath.basename(client_path)
+                                for client_path, entry in plan.files.items()
+                            }
+                    else:
+                        stager = _UploadStager(temp_dir)
+                        stager.stage(files)
+                        if not stager.pending:
+                            # An empty ZIP, or one of folders only: syncing it
+                            # would remove every file of the source.
+                            if scoped_key:
+                                _release_claim(scoped_key)
+                            return make_response(
+                                jsonify({"success": False, "message": "The upload holds no files to sync"}),
+                                400,
+                            )
+
+                        def make_plan(state, present):
+                            return _legacy_sync_plan(stager, present)
+
+                        def new_file_name_map(plan):
+                            return dict(stager.file_name_map)
+
+                    plan, removed, reingest = _apply_sync(
+                        storage=storage,
+                        source_id=resolved_source_id,
+                        owner=owner,
+                        source_file_path=source_file_path,
+                        make_plan=make_plan,
+                        file_name_map=new_file_name_map,
                     )
+
+                result = {
+                    "success": True,
+                    "source_id": resolved_source_id,
+                    "files": sorted(entry["path"] for entry in plan.files.values()),
+                    "removed_files": [stored_path for stored_path, _ in removed],
+                    # The same files, by the path the client sent each under.
+                    "removed": [client_path for _, client_path in removed],
+                    "uploaded": len(plan.writes),
+                    "unchanged": len(plan.kept),
+                }
+                if not plan.complete:
+                    # Nothing was removed and the index is untouched: the
+                    # client uploads these and asks again.
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    result.update(
+                        status="needs_files",
+                        needed=plan.needed,
+                        message=f"{len(plan.needed)} files are needed",
+                    )
+                    return make_response(jsonify(result), 200)
+                if not reingest:
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    result.update(status="unchanged", message="The source already holds these files")
+                    return make_response(jsonify(result), 200)
 
                 from docsgpt.api.user.tasks import reingest_source_task
 
@@ -1392,19 +2402,13 @@ class ManageSourceFiles(Resource):
                 )
                 claim_transferred = True
 
-                return make_response(
-                    jsonify(
-                        {
-                            "success": True,
-                            "message": f"Synced {len(synced)} files",
-                            "files": sorted(synced),
-                            "removed_files": removed_files,
-                            "reingest_task_id": task.id,
-                            "source_id": resolved_source_id,
-                        }
-                    ),
-                    200,
+                result.update(
+                    status="synced",
+                    message=f"Synced {len(plan.files)} files",
+                    reingest_task_id=task.id,
                 )
+                return make_response(jsonify(result), 200)
+
             elif operation == "remove":
                 file_paths_str = request.form.get("file_paths")
                 if not file_paths_str:
@@ -1467,17 +2471,22 @@ class ManageSourceFiles(Resource):
 
                 removed_files = []
                 map_updated = False
-                for file_path in file_paths:
-                    full_path = f"{source_file_path}/{file_path}"
+                # Under the lock syncs hold: a sync must not plan to keep a
+                # file this is about to remove.
+                with _source_files_lock(resolved_source_id):
+                    _note_files_changing(resolved_source_id, owner)
+                    for file_path in file_paths:
+                        full_path = f"{source_file_path}/{file_path}"
 
-                    # Remove from storage
+                        # Remove from storage
 
-                    if storage.file_exists(full_path):
-                        storage.delete_file(full_path)
-                        removed_files.append(file_path)
-                    if file_path in file_name_map:
-                        file_name_map.pop(file_path, None)
-                        map_updated = True
+                        if storage.file_exists(full_path):
+                            storage.delete_file(full_path)
+                            removed_files.append(file_path)
+                        if file_path in file_name_map:
+                            file_name_map.pop(file_path, None)
+                            map_updated = True
+                    _note_files_changing(resolved_source_id, owner, done=True)
 
                 if map_updated and isinstance(file_name_map, dict):
                     with db_session() as conn:
@@ -1576,7 +2585,11 @@ class ManageSourceFiles(Resource):
                         cached["source_id"] = resolved_source_id
                         return make_response(jsonify(cached), 200)
 
-                success = storage.remove_directory(full_directory_path)
+                # Under the lock syncs hold, as ``remove`` is.
+                with _source_files_lock(resolved_source_id):
+                    _note_files_changing(resolved_source_id, owner)
+                    success = storage.remove_directory(full_directory_path)
+                    _note_files_changing(resolved_source_id, owner, done=True)
 
                 if not success:
                     current_app.logger.error(
@@ -1643,6 +2656,16 @@ class ManageSourceFiles(Resource):
                     ),
                     200,
                 )
+        except sync_manifest.ManifestError as err:
+            if scoped_key and not claim_transferred:
+                _release_claim(scoped_key)
+            return make_response(
+                jsonify({"success": False, "code": "bad_manifest", "message": err.public_message}), 400
+            )
+        except SourceFilesBusy:
+            if scoped_key and not claim_transferred:
+                _release_claim(scoped_key)
+            return _files_busy_response()
         except (UploadTooLargeError, AudioFileTooLargeError) as err:
             if scoped_key and not claim_transferred:
                 _release_claim(scoped_key)
@@ -1720,10 +2743,13 @@ class TaskStatus(Resource):
         try:
             from docsgpt.celery_init import celery
 
-            task = celery.AsyncResult(task_id)
-            task_meta = task.info
+            # One fetch for both: ``AsyncResult.status`` and ``.info`` each read the backend again until
+            # the task is final, so a task finishing between them answered SUCCESS with no result.
+            snapshot = celery.backend.get_task_meta(task_id)
+            task_status = snapshot["status"]
+            task_meta = snapshot.get("result")
 
-            if task.status == "PENDING":
+            if task_status == "PENDING":
                 inspect = celery.control.inspect()
                 active_workers = inspect.ping()
                 if not active_workers:
@@ -1741,4 +2767,4 @@ class TaskStatus(Resource):
         except Exception as err:
             current_app.logger.error(f"Error getting task status: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
-        return make_response(jsonify({"status": task.status, "result": task_meta}), 200)
+        return make_response(jsonify({"status": task_status, "result": task_meta}), 200)

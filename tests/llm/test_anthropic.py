@@ -628,6 +628,14 @@ class TestRawGen:
         llm._raw_gen(llm, model="m", messages=[{"role": "user", "content": "hi"}])
         assert llm._last_finish_reason == "length"
 
+    def test_context_window_exceeded_maps_to_length(self, llm):
+        llm.anthropic.messages.response = fake_message(
+            [text_block("partial")], stop_reason="model_context_window_exceeded"
+        )
+        text = llm._raw_gen(llm, model="m", messages=[{"role": "user", "content": "hi"}])
+        assert text == "partial"
+        assert llm._last_finish_reason == "length"
+
 
 # ---------------------------------------------------------------------------
 # OpenAI-shaped request params (docsgpt/api/v1/translator.py forwards the
@@ -920,6 +928,15 @@ class TestRawGenStream:
         assert llm._stream_reached_finish is True
         assert llm._last_finish_reason == "stop"
 
+    def test_stream_context_window_exceeded_maps_to_length(self, llm):
+        llm.anthropic.messages.stream_events = [
+            ev_text_delta(0, "partial"),
+            ev_message_delta("model_context_window_exceeded"),
+        ]
+        chunks = list(llm._raw_gen_stream(llm, model="m", messages=[{"role": "user", "content": "q"}]))
+        assert chunks == ["partial"]
+        assert llm._last_finish_reason == "length"
+
     def test_tool_stream_sets_tool_calls_finish_reason(self, llm):
         llm.anthropic.messages.stream_events = [
             ev_block_start(
@@ -1168,7 +1185,7 @@ class TestStructuredOutput:
 
         status = llm.prepare_structured_output_format(schema)["schema"]["properties"]["status"]
 
-        assert status == {"type": "string", "enum": ["open", "closed"]}
+        assert status == {"enum": ["open", "closed"]}
 
     def test_prepare_type_list_splits_enum_values_by_type(self, llm):
         schema = {
@@ -1181,14 +1198,8 @@ class TestStructuredOutput:
 
         props = llm.prepare_structured_output_format(schema)["schema"]["properties"]
 
-        assert props["status"]["anyOf"] == [
-            {"type": "string", "enum": ["open"]},
-            {"type": "null"},
-        ]
-        assert props["code"]["anyOf"] == [
-            {"type": "integer", "enum": [1]},
-            {"type": "string", "enum": ["a"]},
-        ]
+        assert props["status"]["anyOf"] == [{"enum": ["open"]}, {"type": "null"}]
+        assert props["code"]["anyOf"] == [{"enum": [1]}, {"enum": ["a"]}]
 
     def test_prepare_type_list_enum_matching_no_type_returns_none(self, llm):
         """No value satisfies such a schema; it goes out unenforced rather
@@ -1210,7 +1221,7 @@ class TestStructuredOutput:
 
         kind = llm.prepare_structured_output_format(schema)["schema"]["properties"]["kind"]
 
-        assert kind["anyOf"][0] == {"type": "string", "enum": ["a"]}
+        assert kind["anyOf"][0] == {"enum": ["a"]}
         assert {branch["type"] for branch in kind["anyOf"][1]["anyOf"]} == {"integer", "null"}
 
     def test_prepare_typeless_enum_of_containers_returns_none(self, llm):
@@ -1236,10 +1247,10 @@ class TestStructuredOutput:
 
         kind = llm.prepare_structured_output_format(schema)["schema"]["properties"]["kind"]
 
-        assert kind["enum"] == ["invoice"]
-        assert kind["type"] == "string"
+        assert kind == {"enum": ["invoice"]}
 
-    def test_prepare_typeless_enum_gets_its_type(self, llm):
+    def test_prepare_typeless_enum_is_kept(self, llm):
+        """The SDK sends ``enum`` and ``const`` without a ``type`` beside them (anthropic 2.7)."""
         schema = {
             "type": "object",
             "properties": {"status": {"enum": ["open", "closed"]}},
@@ -1247,7 +1258,7 @@ class TestStructuredOutput:
 
         status = llm.prepare_structured_output_format(schema)["schema"]["properties"]["status"]
 
-        assert status == {"type": "string", "enum": ["open", "closed"]}
+        assert status == {"enum": ["open", "closed"]}
 
     def test_prepare_definitions_become_defs(self, llm):
         """Draft-07 ``definitions`` would otherwise land in a description and

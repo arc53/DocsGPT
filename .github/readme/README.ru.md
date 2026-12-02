@@ -17,11 +17,12 @@
 </p>
 
 <p align="center">
+  <a href="https://www.docsgpt.cloud/">🌐 Сайт</a> •
   <a href="https://docs.docsgpt.cloud/quickstart">⚡️ Быстрый старт</a> •
   <a href="https://app.docsgpt.cloud/">☁️ Облако</a> •
   <a href="https://docs.docsgpt.cloud/">📖 Документация</a> •
   <a href="https://discord.gg/vN7YFfdMpj">💬 Discord</a> •
-  <a href="https://blog.docsgpt.cloud/">🗞 Блог</a>
+  <a href="https://www.docsgpt.cloud/blog">🗞 Блог</a>
 </p>
 
 <!-- languages:start -->
@@ -183,7 +184,7 @@ docsgpt down       # остановка (данные и настройки со
 - **Backend:** Python, Flask и flask-restx за приложением Starlette ASGI (uvicorn/gunicorn), Celery с RedBeat, настройки Pydantic.
 - **Данные:** PostgreSQL (SQLAlchemy, Alembic), Redis и FAISS, pgvector, Elasticsearch, Qdrant, Milvus или MongoDB для векторов.
 - **Frontend:** React, Vite, Redux Toolkit, Tailwind CSS и React Flow.
-- **Документация:** Next.js с Nextra.
+- **Документация:** Next.js с Fumadocs.
 
 Структура проекта:
 
