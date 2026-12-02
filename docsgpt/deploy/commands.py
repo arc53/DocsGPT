@@ -855,8 +855,8 @@ def dev(args, context: Optional[Context] = None) -> int:
     print(f"\nAPI     http://{args.host}:{args.port}")
     if getattr(args, "ui", False):
         print(f"UI      http://localhost:{dev_module.UI_PORT}")
-    print("Ctrl-C stops everything.\n")
-    return dev_module.run(children)
+    print("Ctrl-C, or closing this terminal, stops everything.\n")
+    return dev_module.session(children)
 
 
 @dataclass
@@ -871,28 +871,251 @@ class Check:
 MARKS = {"ok": "ok  ", "warn": "warn", "fail": "FAIL"}
 
 
-def _migration_head() -> Optional[str]:
-    """The newest revision shipped with this package, or None when alembic cannot say."""
+def _alembic_ini() -> Path:
+    """The ``alembic.ini`` shipped with this package."""
+    return Path(__file__).resolve().parents[1] / "alembic.ini"
+
+
+def _migration_script() -> Optional[Any]:
+    """This package's alembic script directory, or None when alembic is missing or cannot read it."""
     try:
         from alembic.config import Config
         from alembic.script import ScriptDirectory
     except ImportError:
         return None
-    ini = Path(__file__).resolve().parents[1] / "alembic.ini"
+    ini = _alembic_ini()
     if not ini.is_file():
         return None
-    config = Config(str(ini))
-    config.set_main_option("script_location", str(ini.parent / "alembic"))
     try:
-        return ScriptDirectory.from_config(config).get_current_head()
+        # Setting an option parses the file, so an alembic.ini that does not parse fails here.
+        config = Config(str(ini))
+        config.set_main_option("script_location", str(ini.parent / "alembic"))
+        return ScriptDirectory.from_config(config)
+    except Exception:  # noqa: BLE001 - a broken alembic.ini or script directory is a doctor finding, not a crash
+        return None
+
+
+def _migration_head() -> Optional[str]:
+    """The newest revision shipped with this package, or None when alembic cannot say.
+
+    It cannot when the migrations are unreadable, or when they have several heads (two branches that each
+    added a migration of the same number); :func:`_no_single_head` says which.
+    """
+    script = _migration_script()
+    if script is None:
+        return None
+    try:
+        return script.get_current_head()
     except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
         return None
 
 
-def _check_postgres(uri: Optional[str]) -> Check:
-    """Connect, and say whether the schema is the one this version expects."""
+def _no_single_head() -> str:
+    """Why :func:`_migration_head` has no answer, and what to do about it, for a doctor finding.
+
+    Startup migrates to that head with the same scripts, so it cannot migrate either.
+
+    Returns:
+        The reason and its remedy, such as "this installation cannot read its migrations; reinstall ...".
+    """
+    script = _migration_script()
+    heads: list[str] = []
+    if script is not None:
+        try:
+            heads = sorted(script.get_heads())
+        except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
+            heads = []
+    if len(heads) > 1:
+        return (f"this checkout's migrations have several migration heads ({', '.join(heads)}); add a merge "
+                "revision (`alembic merge heads`), or, for one not released yet, point its down_revision at "
+                "the other; then run `docsgpt migrate`")
+    return "this installation cannot read its migrations; reinstall DocsGPT, then run `docsgpt migrate`"
+
+
+def _revision_known(revision: str) -> bool:
+    """Whether ``revision`` is one of this package's migrations, so migrating from it reaches head.
+
+    A database stamped by a newer version, or by another branch, is not: ``alembic upgrade`` cannot start from
+    it, and the backend fails to start rather than migrating it.
+
+    Args:
+        revision: The ``version_num`` the database holds.
+
+    Returns:
+        True when this package ships that revision; False when it does not, or alembic cannot say.
+    """
+    script = _migration_script()
+    if script is None:
+        return False
+    try:
+        return script.get_revision(revision) is not None
+    except Exception:  # noqa: BLE001 - alembic raises CommandError for an unknown revision, and more
+        return False
+
+
+def _overlapping(revisions: list[str]) -> Optional[tuple[str, str]]:
+    """A stored revision beside one of its own ancestors, which alembic refuses to migrate from.
+
+    ``alembic_version`` holds one row per branch. Rows on branches that merge later are fine; a row that is an
+    ancestor of another is not, and the backend's migration at startup stops on it.
+
+    Args:
+        revisions: The rows of ``alembic_version``, each a revision this package ships.
+
+    Returns:
+        ``(revision, ancestor)`` for the first such pair, or None when there is none or alembic cannot say.
+    """
+    script = _migration_script()
+    if script is None or len(revisions) < 2:
+        return None
+    try:
+        for revision in revisions:
+            ancestors = {step.revision for step in script.iterate_revisions(revision, "base")} - {revision}
+            for other in revisions:
+                if other in ancestors:
+                    return revision, other
+    except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
+        return None
+    return None
+
+
+#: The settings that say what the backend does to its database on start.
+_SETUP_SETTINGS = ("AUTO_CREATE_DB", "AUTO_MIGRATE")
+
+
+class _NotABoolean(ValueError):
+    """A boolean setting the backend cannot read, so it does not start."""
+
+    def __init__(self, name: str, value: str) -> None:
+        super().__init__(f"{name} is not a boolean: {value!r}")
+
+
+def _setting_off(env: Mapping[str, str], name: str) -> bool:
+    """Whether the settings file turns a boolean setting off; unset leaves it at its default, on.
+
+    The value is read by pydantic's own bool rules, and the name matched without regard to case, as the
+    backend's settings read and match them.
+
+    Args:
+        env: The stack's settings file.
+        name: The setting, such as ``AUTO_MIGRATE``.
+
+    Returns:
+        True when the file sets it to a value pydantic reads as false.
+
+    Raises:
+        _NotABoolean: The file sets it to something pydantic rejects (empty, ``disabled``, `` false ``), so the
+            backend fails at startup.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    # The last one wins where the file spells the name more than one way, as a later line does in dotenv.
+    value = next((env[key] for key in reversed(list(env)) if key.upper() == name.upper()), None)
+    if value is None:
+        return False
+    try:
+        return not TypeAdapter(bool).validate_python(value)
+    except ValidationError:
+        raise _NotABoolean(name, value) from None
+
+
+def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Check]:
+    """What to say when the server answers but has no database of that name yet.
+
+    The backend creates and migrates its database when it starts (``AUTO_CREATE_DB``, ``AUTO_MIGRATE``), so
+    on a first run this is not a fault. It is one when a setting stops the backend from doing that, or when
+    the role may not create databases. Asked of the server's own ``postgres`` database, with the same
+    credentials.
+
+    Args:
+        uri: The ``POSTGRES_URI`` whose database is missing.
+        env: The stack's settings file, its AUTO_CREATE_DB and AUTO_MIGRATE already checked by ``_check_postgres``.
+
+    Returns:
+        The check, or None when the server could not be asked and the connection error should stand.
+    """
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    try:
+        name = conninfo_to_dict(uri).get("dbname")
+        with psycopg.connect(make_conninfo(uri, dbname="postgres", connect_timeout=5)) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select current_setting('server_version'), rolcreatedb or rolsuper "
+                    "from pg_roles where rolname = current_user"
+                )
+                version, may_create = cursor.fetchone()
+    except (psycopg.Error, OSError, ValueError, TypeError):
+        return None
+    if not name:
+        # libpq fell back to the role's name; startup creates only the database POSTGRES_URI names.
+        return Check("postgres", "fail", f"PostgreSQL {version}, and POSTGRES_URI names no database; add one, "
+                                         "as in postgresql://user:password@host:5432/docsgpt")
+    missing = f'PostgreSQL {version}, database "{name}" does not exist'
+    # What neither startup nor ``docsgpt migrate`` gets past comes first: both create the database with this
+    # role, then migrate it with the same scripts.
+    if not may_create:
+        return Check("postgres", "fail", f"{missing} and the role may not create it; create the database "
+                                         "or grant the role CREATEDB")
+    if _migration_head() is None:
+        return Check("postgres", "fail", f"{missing}, and {_no_single_head()}")
+    for setting in _SETUP_SETTINGS:
+        if _setting_off(env, setting):
+            return Check("postgres", "fail", f"{missing} and {setting} is off; run `docsgpt migrate`")
+    return Check("postgres", "warn", f"{missing} yet; DocsGPT creates it on first start, or run "
+                                     "`docsgpt migrate` now")
+
+
+def _schema_not_at_head(version: str, current: Optional[str], head: str, env: Mapping[str, str]) -> Check:
+    """What to say about a database whose schema is empty or behind this version, or from elsewhere.
+
+    The backend migrates its database when it starts (``AUTO_MIGRATE``), so an empty schema or one at an
+    older revision of this package is not a fault while that is on. It is one while it is off, as in
+    production, where ``docsgpt migrate`` is run by hand. A revision this package does not ship (a newer
+    version's, or another branch's) fails either way: migrating cannot start from it.
+
+    Args:
+        version: The server's version.
+        current: The revision the database is at; None when nothing has been migrated into it.
+        head: The revision this version wants.
+        env: The stack's settings file, its AUTO_MIGRATE already checked by ``_check_postgres``.
+
+    Returns:
+        The ``postgres`` line of the report.
+    """
+    if current is None:
+        state = f"PostgreSQL {version}, no schema yet"
+    elif _revision_known(current):
+        state = f"PostgreSQL {version} at {current}, behind this version's {head}"
+    else:
+        return Check("postgres", "fail", f"PostgreSQL {version} at {current}, which this version does not know "
+                                         f"(a newer version or another branch migrated it) and cannot migrate to "
+                                         f"{head}; run the version that migrated it")
+    if not _setting_off(env, "AUTO_MIGRATE"):
+        return Check("postgres", "warn", f"{state}; DocsGPT migrates it on start, or run `docsgpt migrate` now")
+    return Check("postgres", "fail", f"{state}, and AUTO_MIGRATE is off; run `docsgpt migrate`")
+
+
+def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None) -> Check:
+    """Connect, and say whether the schema is the one this version expects.
+
+    Args:
+        uri: The database to check.
+        env: The stack's settings file; what it says about creating a missing database and migrating it.
+
+    Returns:
+        The ``postgres`` line of the report.
+    """
     if not uri:
         return Check("postgres", "fail", "POSTGRES_URI is not set")
+    env = env or {}
+    for setting in _SETUP_SETTINGS:
+        # Whatever state the database is in: the backend's settings reject the value, so it does not start.
+        try:
+            _setting_off(env, setting)
+        except _NotABoolean as exc:
+            return Check("postgres", "fail", f"{exc}, so the backend does not start; set it to true or false")
     try:
         import psycopg
     except ImportError:
@@ -905,21 +1128,93 @@ def _check_postgres(uri: Optional[str]) -> Check:
             # lives wherever search_path puts it. Asserting public would call a migrated database empty.
             cursor.execute("select to_regclass('alembic_version')")
             applied = cursor.fetchone()[0] is not None
-            current = None
             if applied:
-                # The same relation the check above resolved, by the same rules.
+                # The same relation the check above resolved, by the same rules. A row per branch: all of them.
                 cursor.execute("select version_num from alembic_version")
-                row = cursor.fetchone()
-                current = row[0] if row else None
+                revisions: list[str] = sorted(row[0] for row in cursor.fetchall())
+            else:
+                revisions = []
+            if revisions:
+                # Migrated before: the tables and extensions are there already.
+                schema, may_create_tables, may_create_extensions, citext_hidden = None, True, True, False
+            else:
+                # Where the first migration would create its tables, and whether this role may: since
+                # PostgreSQL 15 only the database owner may create in public unless granted. It also creates
+                # the pgcrypto and citext extensions, which takes CREATE on the database, unless they exist;
+                # an existing citext is skipped, and its type must then resolve unqualified, as the tables
+                # name it.
+                cursor.execute(
+                    "select current_schema(), has_schema_privilege(current_schema(), 'CREATE'), "
+                    "has_database_privilege(current_database(), 'CREATE') or (select count(*) = 2 "
+                    "from pg_extension where extname in ('pgcrypto', 'citext')), "
+                    "exists (select 1 from pg_extension where extname = 'citext') "
+                    "and to_regtype('citext') is null"
+                )
+                schema, may_create_tables, may_create_extensions, citext_hidden = cursor.fetchone()
     except (psycopg.Error, OSError, ValueError) as exc:
+        from docsgpt.storage.db.bootstrap import _is_missing_database
+
+        not_created = _database_not_created_yet(uri, env) if _is_missing_database(exc) else None
+        if not_created:
+            return not_created
         return Check("postgres", "fail", f"cannot connect to {_endpoint(uri)}: {_scrub(str(exc).strip(), uri)}")
     head = _migration_head()
-    if not current:
-        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet; run `docsgpt migrate`")
-    if head and current != head:
-        return Check("postgres", "fail", f"PostgreSQL {version} at {current}, this version wants {head}; "
-                                         "run `docsgpt migrate`")
-    return Check("postgres", "ok", f"PostgreSQL {version}, schema at {current}")
+    if not head:
+        # Startup migrates with the same scripts, so it cannot either, whatever revision the database is at.
+        state = f"at {', '.join(revisions)}" if revisions else "no schema yet"
+        return Check("postgres", "fail", f"PostgreSQL {version}, {state}, and {_no_single_head()}")
+    if revisions == [head]:
+        return Check("postgres", "ok", f"PostgreSQL {version}, schema at {head}")
+    if not may_create_tables:
+        # Migrating starts by creating alembic_version, so neither startup nor ``docsgpt migrate`` gets anywhere.
+        where = (f'may not create tables in schema "{schema}"; grant it CREATE on that schema, or make it the '
+                 "database's owner" if schema else "has no schema on its search_path to create tables in")
+        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the role {where}")
+    if citext_hidden:
+        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the citext extension is "
+                                         "installed in a schema outside the role's search_path, so the first "
+                                         "migration cannot find its type; add that schema to the role's "
+                                         "search_path")
+    if not may_create_extensions:
+        return Check("postgres", "fail", f"PostgreSQL {version}, no schema yet, and the role may not create the "
+                                         "pgcrypto and citext extensions the first migration needs; grant it "
+                                         "CREATE on the database, or create both extensions as a superuser")
+    # One revision this version does not know stops the migration, wherever it is among several; otherwise
+    # the database is behind, at any revision that is not the head.
+    unknown = [revision for revision in revisions if not _revision_known(revision)]
+    overlap = None if unknown else _overlapping(revisions)
+    if overlap:
+        return Check("postgres", "fail", f"PostgreSQL {version} at {', '.join(revisions)}: {overlap[1]} is an "
+                                         f"ancestor of {overlap[0]}, a set of revisions alembic cannot migrate from; "
+                                         f"delete the {overlap[1]} row from alembic_version")
+    behind = [revision for revision in revisions if revision != head]
+    return _schema_not_at_head(version, (unknown or behind or [None])[0], head, env)
+
+
+def _for_the_database_checked(check: Check, elsewhere: bool, settings_file: Optional[Path] = None) -> Check:
+    """The ``postgres`` line, saying where advice to migrate applies when doctor checked another database.
+
+    ``docsgpt migrate`` and the backend's startup use POSTGRES_URI from the default settings file, so for a
+    database given with ``--postgres-uri``, or found in the settings file of another ``--dir``, they would
+    migrate a different one. The URI is not repeated: it can hold a password. The file's path is.
+
+    Args:
+        check: What ``_check_postgres`` said.
+        elsewhere: Whether ``--postgres-uri`` differs from the configured URI. As strings: a query parameter
+            alone can differ, so the reminder is conditional.
+        settings_file: The settings file doctor read, when it is not the one ``docsgpt migrate`` reads.
+
+    Returns:
+        The check, with that said when it advises migrating.
+    """
+    if "docsgpt migrate" not in check.detail:
+        return check
+    notes = []
+    if settings_file is not None:
+        notes.append(f"run it with DOCSGPT_ENV_FILE={settings_file}: it reads another settings file otherwise")
+    if elsewhere:
+        notes.append("if the database checked here is not the one in the settings, first set POSTGRES_URI to it")
+    return Check(check.name, check.level, f"{check.detail} ({'; '.join(notes)})") if notes else check
 
 
 def _endpoint(url: str) -> str:
@@ -1384,13 +1679,25 @@ def doctor(args, context: Optional[Context] = None) -> int:
         except FileNotFoundError as exc:
             raise DeployError(str(exc)) from exc
     env = envfile.read(env_path)
+    try:
+        default_settings: Optional[Path] = paths.env_file()
+    except FileNotFoundError:
+        default_settings = None
+    # ``docsgpt migrate`` reads the default settings file; one ``--dir`` points elsewhere needs naming.
+    other_settings = env_path if args.dir and (
+        default_settings is None or env_path.resolve() != default_settings.resolve()
+    ) else None
     directory = stack.stack_dir(args.dir)
     docker = _mode(directory) == "docker" and (directory / stack.COMPOSE_FILE).is_file()
     redis_urls = _redis_to_check(args, env)
     checks = [
         Check("settings", "ok" if env_path.is_file() else "warn",
               f"{env_path}" if env_path.is_file() else f"{env_path} does not exist yet; defaults are in use"),
-        _check_postgres(args.postgres_uri or env.get("POSTGRES_URI")),
+        _for_the_database_checked(
+            _check_postgres(args.postgres_uri or env.get("POSTGRES_URI"), env),
+            elsewhere=bool(args.postgres_uri) and args.postgres_uri != env.get("POSTGRES_URI"),
+            settings_file=other_settings,
+        ),
         _check_redis(redis_urls),
         _check_provider(env),
         _check_model(env),

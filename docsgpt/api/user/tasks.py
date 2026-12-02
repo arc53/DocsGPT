@@ -11,7 +11,6 @@ from docsgpt.parser.connectors.base import ConnectorAuthError
 from docsgpt.parser.file.base_parser import DocumentParseError
 from docsgpt.parser.ingest_limits import IngestTooLarge
 from docsgpt.parser.remote.github_loader import GitHubRateLimited
-from docsgpt.parser.sync_schedule import TICK_SECONDS as SYNC_TICK_SECONDS
 from docsgpt.worker import (
     AttachmentRejectedError,
     agent_webhook_worker,
@@ -905,7 +904,8 @@ for _resume_task in (resume_workflow_run, resume_tool_request):
 def expire_person_requests(self):
     """Expire the person requests nobody answered in time, then carry their runs on.
 
-    Every ``PERSON_REQUEST_SWEEP_SECONDS``; at most ``EXPIRE_BATCH`` per run, the next tick takes the rest.
+    Every ``PERSON_REQUEST_SWEEP_SECONDS`` (``docsgpt/periodic_tasks.py``); at most ``EXPIRE_BATCH`` per run,
+    the next tick takes the rest.
     Two beats or two workers racing are safe: each overdue request is expired, announced and resumed by
     exactly one of them (``PersonRequestsRepository.expire_overdue`` skips rows another one holds).
     Without beat, requests never expire.
@@ -1085,174 +1085,8 @@ def cleanup_background_jobs(self):
     return cleanup()
 
 
-#: How often the person-request expiry sweep runs.
-PERSON_REQUEST_SWEEP_SECONDS = 60
-
-
-@celery.on_after_configure.connect
-def setup_periodic_tasks(sender, **kwargs):
-    from docsgpt.core.settings import settings
-
-    # Source syncs: one entry queues the sources whose sync is due, each at
-    # its own time of its day, week or 30 days (``sync_schedule``). It
-    # replaces ``schedule-syncs-daily`` / ``-weekly`` / ``-monthly``, which
-    # queued every source of a frequency at the same moment; RedBeat drops
-    # those entries from Redis when beat next starts, as it does every entry
-    # no longer registered. ``expires`` drops a tick a worker receives a
-    # whole interval late, so a backlog does not run ticks back to back.
-    sender.add_periodic_task(
-        timedelta(seconds=SYNC_TICK_SECONDS),
-        schedule_due_syncs.s(),
-        name="schedule-due-syncs",
-        expires=SYNC_TICK_SECONDS,
-    )
-    # Replaces Mongo's TTL index on pending_tool_state.expires_at.
-    sender.add_periodic_task(
-        timedelta(seconds=60),
-        cleanup_pending_tool_state.s(),
-        name="cleanup-pending-tool-state",
-    )
-    # Pure housekeeping for ``task_dedup`` / ``webhook_dedup`` — the
-    # upsert paths already handle stale rows, so cadence only bounds
-    # table size. Hourly is plenty for typical traffic.
-    sender.add_periodic_task(
-        timedelta(hours=1),
-        cleanup_idempotency_dedup.s(),
-        name="cleanup-idempotency-dedup",
-    )
-    sender.add_periodic_task(
-        timedelta(seconds=30),
-        reconciliation_task.s(),
-        name="reconciliation",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=7),
-        version_check_task.s(),
-        name="version-check",
-    )
-    # Bound ``message_events`` growth — every streamed SSE chunk writes
-    # one row, so retained chats accumulate hundreds of rows per
-    # message. Reconnect-replay is only meaningful for streams the user
-    # could plausibly still be waiting on, so 14 days is generous.
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_message_events.s(),
-        name="cleanup-message-events",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_guardrail_events.s(),
-        name="cleanup-guardrail-events",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_decision_usage.s(),
-        name="cleanup-decision-usage",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_content_scores.s(),
-        name="cleanup-content-scores",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_traces.s(),
-        name="cleanup-traces",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_orphan_memories.s(),
-        name="cleanup-orphan-memories",
-    )
-    # Scheduler dispatcher and run-log trim.
-    sender.add_periodic_task(
-        timedelta(seconds=max(15, settings.SCHEDULE_DISPATCHER_INTERVAL)),
-        dispatch_scheduled_runs.s(),
-        name="dispatch-scheduled-runs",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_schedule_runs.s(),
-        name="cleanup-schedule-runs",
-    )
-    # Open SSE connections and Celery queue depth, wait and in-flight, once a
-    # minute; the sweep is a few SCAN / pipelined round-trips.
-    sender.add_periodic_task(
-        timedelta(seconds=60),
-        sse_connections_gauge_task.s(),
-        name="sse-connections-gauge",
-    )
-    # Close idle-past-TTL sandbox sessions roughly every minute. The on-open
-    # opportunistic reap still runs in the API processes; this covers worker
-    # processes (and quiet periods where no new session is opened).
-    sender.add_periodic_task(
-        timedelta(seconds=60),
-        reap_sandbox_sessions.s(),
-        name="reap-sandbox-sessions",
-    )
-    # Fail workflow runs stranded in ``running`` (client disconnect / crash) so
-    # they don't linger forever. Every few minutes is plenty; the cutoff is hours.
-    sender.add_periodic_task(
-        timedelta(seconds=300),
-        reap_stale_workflow_runs.s(),
-        name="reap-stale-workflow-runs",
-    )
-    # Background jobs: lost leases and blown deadlines every
-    # BACKGROUND_RECONCILE_INTERVAL_SECONDS, retention once a day.
-    sender.add_periodic_task(
-        timedelta(seconds=max(10, int(settings.BACKGROUND_RECONCILE_INTERVAL_SECONDS))),
-        sweep_background_jobs.s(),
-        name="sweep-background-jobs",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_background_jobs.s(),
-        name="cleanup-background-jobs",
-    )
-    sender.add_periodic_task(timedelta(hours=24), cleanup_trigger_hits.s(), name="cleanup-trigger-hits")
-    # Vectors of ingests that ended without a source, once they are
-    # INGEST_ORPHAN_TTL_HOURS old.
-    sender.add_periodic_task(timedelta(hours=1), cleanup_orphaned_ingests.s(), name="cleanup-orphaned-ingests")
-    # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
-    sender.add_periodic_task(timedelta(hours=24), cleanup_parsed_files.s(), name="cleanup-parsed-files")
-    # Person requests past their deadline: expired, and their runs go on down No answer. A request's
-    # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
-    sender.add_periodic_task(
-        timedelta(seconds=PERSON_REQUEST_SWEEP_SECONDS),
-        expire_person_requests.s(),
-        name="expire-person-requests",
-        expires=PERSON_REQUEST_SWEEP_SECONDS,
-    )
-    # Conversation analytics (``docsgpt.analytics.tasks``). The sweep and the
-    # digest run on ANALYTICS_QUEUE and are only scheduled while
-    # DECISION_ANALYTICS_ENABLED is on (beat reads it when it starts; RedBeat
-    # drops entries no longer registered). ``expires`` only drops a message a
-    # worker receives too late, so a backlog does not run sweeps back to back
-    # or send a digest per stale message: the Redis broker checks it on
-    # receipt, and an unconsumed queue keeps every message. Label retention
-    # runs on ``docsgpt`` regardless, so labels made while analytics was on are
-    # still purged after it goes off.
-    from docsgpt.analytics.tasks import analytics_gap_digest, analytics_sweep, cleanup_conversation_labels
-
-    analytics_on = bool(settings.DECISION_ANALYTICS_ENABLED)
-    if analytics_on:
-        sweep_every = max(60, settings.ANALYTICS_SWEEP_SECONDS)
-        sender.add_periodic_task(
-            timedelta(seconds=sweep_every),
-            analytics_sweep.s(),
-            name="analytics-sweep",
-            expires=sweep_every,
-        )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_conversation_labels.s(),
-        name="cleanup-conversation-labels",
-        expires=24 * 3600,
-    )
-    if analytics_on:
-        sender.add_periodic_task(
-            timedelta(weeks=1), analytics_gap_digest.s(), name="analytics-gap-digest", expires=6 * 3600
-        )
+# The periodic tasks are scheduled in ``docsgpt/periodic_tasks.py``, by task name: a schedule registered
+# from here reaches only the app object of the process that imported this module.
 
 
 # Bound time limits so a hung OAuth discovery (user never finishes the

@@ -19,6 +19,14 @@ def _installed_native(tmp_path, services):
 
 
 class TestDevCommand:
+    @pytest.fixture(autouse=True)
+    def _never_leave(self, monkeypatch):
+        """``leave`` flushes the real stdout and can ``os._exit``, which would end pytest itself with status 0."""
+        from docsgpt.deploy import dev as dev_module
+
+        monkeypatch.setattr(dev_module, "leave", lambda *args, **kwargs: pytest.fail("reached dev.leave"))
+        monkeypatch.setattr(dev_module.os, "_exit", lambda code: pytest.fail("reached os._exit"))
+
     def _checkout(self, monkeypatch, tmp_path):
         from docsgpt.core import paths
 
@@ -42,7 +50,7 @@ class TestDevCommand:
 
         self._checkout(monkeypatch, tmp_path)
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
             held.bind(("127.0.0.1", 0))
             held.listen(1)
@@ -58,7 +66,7 @@ class TestDevCommand:
 
         self._checkout(monkeypatch, tmp_path)
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         with pytest.raises(DeployError, match="not a port number"):
             _run(["dev", "--port", port], _context())
         assert started == []
@@ -71,7 +79,7 @@ class TestDevCommand:
         (tmp_path / "scripts").mkdir()
         (tmp_path / "scripts" / "mock_llm.py").write_text("", encoding="utf-8")
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
             held.bind(("127.0.0.1", 0))
             held.listen(1)
@@ -88,7 +96,7 @@ class TestDevCommand:
         (tmp_path / "scripts").mkdir()
         (tmp_path / "scripts" / "mock_llm.py").write_text("", encoding="utf-8")
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         monkeypatch.setattr(dev_module, "MOCK_LLM_PORT", self._free_port())
         with pytest.raises(DeployError, match="mock LLM listens"):
             _run(["dev", "--mock-llm", "--port", str(dev_module.MOCK_LLM_PORT)], _context())
@@ -100,7 +108,7 @@ class TestDevCommand:
         self._checkout(monkeypatch, tmp_path)
         monkeypatch.setattr("docsgpt.cli.needs_analytics_worker", lambda platform=None: False)
         started = []
-        monkeypatch.setattr(dev_module, "run", lambda children, **kwargs: started.append(children) or 0)
+        monkeypatch.setattr(dev_module, "session", lambda children, **kwargs: started.append(children) or 0)
         port = self._free_port()
         assert _run(["dev", "--port", str(port)], _context()) == 0
         assert [child.name for child in started[0]] == ["api", "worker"]
@@ -341,10 +349,16 @@ class TestChecks:
 
 
 class FakeCursor:
-    """Answers doctor's three queries in order: server version, whether the table is there, the revision."""
+    """Answers doctor's queries in order: server version, whether the table is there, then what is in it.
 
-    def __init__(self, version, table, revision):
-        self.answers = [(version,), (table,), (revision,) if revision else None]
+    ``revision`` is one revision, several (a list), or None for an empty table.
+    """
+
+    def __init__(self, version, table, revision, schema=("public", True, True, False)):
+        revisions = list(revision) if isinstance(revision, list) else [revision] if revision else []
+        # With no revision, the last query asks where alembic would create its tables, and whether the role may.
+        self.answers = [(version,), (table,)] + ([[(name,) for name in revisions]] if table else [])
+        self.answers += [] if revisions else [schema]
         self.given = 0
         self.statements = []
 
@@ -355,6 +369,8 @@ class FakeCursor:
         answer = self.answers[self.given]
         self.given += 1
         return answer
+
+    fetchall = fetchone
 
     def __enter__(self):
         return self
@@ -377,12 +393,16 @@ class FakeConnection:
         return False
 
 
-def _postgres_answering(monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x"):
+def _postgres_answering(
+    monkeypatch, version="16.2", table="alembic_version", revision="0031_x", head="0031_x", known=("0031_x",),
+    schema=("public", True, True, False),
+):
     import psycopg
 
-    cursor = FakeCursor(version, table, revision)
+    cursor = FakeCursor(version, table, revision, schema)
     monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
     monkeypatch.setattr(commands, "_migration_head", lambda: head)
+    monkeypatch.setattr(commands, "_revision_known", lambda name: name in known)
     return cursor
 
 
@@ -405,19 +425,143 @@ class TestPostgresCheck:
             "neither query may pin a schema alembic never promised"
         )
 
-    def test_a_database_with_no_schema_yet(self, monkeypatch):
-        """The commonest first-run state: the database exists, nothing has been migrated into it."""
+    @pytest.mark.parametrize("env", [{}, {"AUTO_MIGRATE": "true"}, {"AUTO_MIGRATE": "1"}])
+    def test_an_empty_database_is_migrated_on_start(self, monkeypatch, env):
+        """The commonest first-run state: the database exists, nothing has been migrated into it yet, and the
+        backend migrates it when it starts (``AUTO_MIGRATE`` is on unless the settings file turns it off)."""
         _postgres_answering(monkeypatch, table=None, revision=None)
-        check = commands._check_postgres("postgresql://localhost/d")
-        assert check.level == "fail"
-        assert "docsgpt migrate" in check.detail
+        check = commands._check_postgres("postgresql://localhost/d", env)
+        assert check.level == "warn"
+        assert "no schema yet" in check.detail
+        assert "migrates it on start" in check.detail and "docsgpt migrate" in check.detail
 
-    def test_a_schema_behind_this_version(self, monkeypatch):
-        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x")
-        check = commands._check_postgres("postgresql://localhost/d")
+    @pytest.mark.parametrize("off", ["false", "0", "off", "No"])
+    def test_an_empty_database_fails_while_auto_migrate_is_off(self, monkeypatch, off):
+        """Nothing will migrate it: production runs this way, and runs ``docsgpt migrate`` itself."""
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": off})
         assert check.level == "fail"
-        assert "0029_old" in check.detail and "0031_x" in check.detail
-        assert "docsgpt migrate" in check.detail
+        assert "no schema yet" in check.detail
+        assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
+
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_an_auto_migrate_the_backend_cannot_read_fails(self, monkeypatch, value):
+        """The backend's settings reject these and it does not start, so nothing will migrate the database."""
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": value})
+        assert check.level == "fail"
+        assert f"AUTO_MIGRATE is not a boolean: {value!r}" in check.detail
+
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_a_behind_schema_with_an_unreadable_auto_migrate_fails(self, monkeypatch, value):
+        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": value})
+        assert check.level == "fail"
+        assert f"AUTO_MIGRATE is not a boolean: {value!r}" in check.detail
+
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_a_database_at_head_still_fails_a_setting_the_backend_cannot_read(self, monkeypatch, setting, value):
+        """The schema is current, but the backend's settings reject the value, so it does not start."""
+        _postgres_answering(monkeypatch)
+        check = commands._check_postgres("postgresql://localhost/d", {setting: value})
+        assert check.level == "fail"
+        assert f"{setting} is not a boolean: {value!r}" in check.detail
+
+    def test_an_empty_schema_fails_when_this_install_cannot_read_its_migrations(self, monkeypatch):
+        """Startup migrates with the same migration scripts; without them it cannot, whatever AUTO_MIGRATE says."""
+        _postgres_answering(monkeypatch, table=None, revision=None, head=None)
+        check = commands._check_postgres("postgresql://localhost/d", {})
+        assert check.level == "fail"
+        assert "no schema yet" in check.detail and "migrates it on start" not in check.detail
+
+    @pytest.mark.parametrize("key", ["auto_migrate", "Auto_Migrate"])
+    def test_the_setting_is_found_whatever_the_case_of_its_name(self, monkeypatch, key):
+        """The backend's settings match names case-insensitively, so ``auto_migrate=false`` turns it off."""
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {key: "false"})
+        assert check.level == "fail"
+        assert "AUTO_MIGRATE is off" in check.detail
+
+    @pytest.mark.parametrize("value", ["yes", "on", "TRUE", "1"])
+    def test_every_spelling_the_backend_reads_as_on_is_on(self, monkeypatch, value):
+        _postgres_answering(monkeypatch, table=None, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": value})
+        assert check.level == "warn"
+
+    def test_an_empty_alembic_table_counts_as_no_schema(self, monkeypatch):
+        _postgres_answering(monkeypatch, revision=None)
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "false"})
+        assert check.level == "fail"
+        assert "no schema yet" in check.detail
+
+    def test_a_schema_behind_this_version_is_migrated_on_start(self, monkeypatch):
+        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {})
+        assert check.level == "warn"
+        assert "0029_old" in check.detail and "0031_x" in check.detail and "behind" in check.detail
+        assert "migrates it on start" in check.detail and "docsgpt migrate" in check.detail
+
+    def test_a_schema_behind_this_version_fails_while_auto_migrate_is_off(self, monkeypatch):
+        _postgres_answering(monkeypatch, revision="0029_old", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "false"})
+        assert check.level == "fail"
+        assert "0029_old" in check.detail and "0031_x" in check.detail and "behind" in check.detail
+        assert "AUTO_MIGRATE is off" in check.detail and "docsgpt migrate" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate", ["true", "false"])
+    def test_an_empty_schema_the_role_may_not_create_tables_in_fails(self, monkeypatch, auto_migrate):
+        """PostgreSQL 15 and later no longer let every role create tables in ``public``; migrating would fail."""
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", False, True, False))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": auto_migrate})
+        assert check.level == "fail"
+        assert 'may not create tables in schema "public"' in check.detail
+        assert "migrates it on start" not in check.detail
+
+    def test_an_empty_alembic_table_the_role_may_not_create_tables_beside_fails(self, monkeypatch):
+        """The first migration still creates every other table there."""
+        _postgres_answering(monkeypatch, revision=None, schema=("public", False, True, False))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert 'may not create tables in schema "public"' in check.detail
+
+    def test_an_empty_schema_the_role_may_not_create_the_extensions_for_fails(self, monkeypatch):
+        """The first migration creates pgcrypto and citext, which takes CREATE on the database itself."""
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", True, False, False))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert "pgcrypto" in check.detail and "CREATE on the database" in check.detail
+
+    def test_a_citext_the_search_path_does_not_reach_fails(self, monkeypatch):
+        """The first migration skips an installed extension, then names the CITEXT type unqualified."""
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=("public", True, True, True))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert "citext" in check.detail and "search_path" in check.detail
+
+    def test_an_empty_schema_with_no_schema_on_the_search_path_fails(self, monkeypatch):
+        _postgres_answering(monkeypatch, table=None, revision=None, schema=(None, None, True, False))
+        check = commands._check_postgres("postgresql://localhost/d", {})
+        assert check.level == "fail"
+        assert "search_path" in check.detail
+
+    def test_an_unknown_revision_among_several_fails(self, monkeypatch):
+        """``alembic_version`` holds a row per branch; one this version does not know stops the migration."""
+        _postgres_answering(monkeypatch, revision=["0029_old", "0040_newer"], head="0031_x",
+                            known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+        assert check.level == "fail"
+        assert "0040_newer" in check.detail and "does not know" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate", ["true", "false"])
+    def test_a_revision_this_version_does_not_know_fails(self, monkeypatch, auto_migrate):
+        """Migrated by a newer version, or by another branch: migrating on start cannot fix it."""
+        _postgres_answering(monkeypatch, revision="0040_newer", head="0031_x", known=("0029_old", "0031_x"))
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": auto_migrate})
+        assert check.level == "fail"
+        assert "0040_newer" in check.detail and "0031_x" in check.detail
+        assert "does not know" in check.detail
+        assert "migrates it on start" not in check.detail
 
     def test_a_database_that_does_not_answer(self, monkeypatch):
         import psycopg
@@ -452,6 +596,344 @@ class TestPostgresCheck:
         check = commands._check_postgres(None)
         assert check.level == "fail"
         assert "POSTGRES_URI" in check.detail
+
+
+MISSING = (
+    'connection failed: connection to server at "127.0.0.1", port 5432 failed: '
+    'FATAL:  database "docsgpt" does not exist'
+)
+
+
+class MaintenanceCursor:
+    """The ``postgres`` database of a server whose role may, or may not, create databases."""
+
+    def __init__(self, may_create, version="17.2"):
+        self.rows = [(version, may_create)]
+
+    def execute(self, statement):
+        self.statement = statement
+
+    def fetchone(self):
+        return self.rows.pop(0)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+
+def _database_missing(monkeypatch, may_create=True, maintenance_error=None):
+    """A server that answers, without the database POSTGRES_URI names. Returns the conninfos it was asked for."""
+    import psycopg
+
+    asked = []
+
+    def connect(conninfo, **kwargs):
+        asked.append(conninfo)
+        if len(asked) == 1:
+            raise psycopg.OperationalError(MISSING)
+        if maintenance_error:
+            raise psycopg.OperationalError(maintenance_error)
+        return FakeConnection(MaintenanceCursor(may_create))
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    return asked
+
+
+class TestPostgresCheckBeforeTheDatabaseExists:
+    """A first run against a server that has no such database yet: the backend creates it when it starts."""
+
+    URI = "postgresql://docsgpt:hunter2@localhost:5432/docsgpt"
+
+    def test_a_uri_that_names_no_database_says_so_rather_than_promising_one(self, monkeypatch):
+        """libpq then tries the role's name, and startup refuses to create a database it was not named."""
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres("postgresql://docsgpt:hunter2@localhost:5432/", {})
+
+        assert check.level == "fail"
+        assert "names no database" in check.detail
+        assert "None" not in check.detail and "creates it" not in check.detail and "hunter2" not in check.detail
+
+    def test_it_is_not_a_failure_when_the_backend_will_create_it(self, monkeypatch):
+        asked = _database_missing(monkeypatch)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "warn"
+        assert 'database "docsgpt" does not exist yet' in check.detail
+        assert "creates it on first start" in check.detail
+        assert "17.2" in check.detail
+        assert "hunter2" not in check.detail
+        # Asked the server's own database, with the same credentials.
+        assert "dbname=postgres" in asked[1] and "user=docsgpt" in asked[1] and "host=localhost" in asked[1]
+
+    def test_a_role_that_may_not_create_databases_fails(self, monkeypatch):
+        _database_missing(monkeypatch, may_create=False)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert "may not create" in check.detail and "CREATEDB" in check.detail
+
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    @pytest.mark.parametrize("off", ["false", "0", "off", "No"])
+    def test_it_fails_when_the_backend_is_told_not_to_set_the_database_up(self, monkeypatch, setting, off):
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres(self.URI, {setting: off})
+
+        assert check.level == "fail"
+        assert setting in check.detail and "docsgpt migrate" in check.detail
+
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    @pytest.mark.parametrize("value", ["", "disabled", " false ", "2"])
+    def test_a_setting_the_backend_cannot_read_fails(self, monkeypatch, setting, value):
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres(self.URI, {setting: value})
+
+        assert check.level == "fail"
+        assert f"{setting} is not a boolean: {value!r}" in check.detail
+
+    @pytest.mark.parametrize("setting", ["AUTO_CREATE_DB", "AUTO_MIGRATE"])
+    def test_a_setting_that_is_off_does_not_hide_a_role_that_may_not_create_it(self, monkeypatch, setting):
+        """``docsgpt migrate`` creates the database with the same role, so it is no remedy for that."""
+        _database_missing(monkeypatch, may_create=False)
+
+        check = commands._check_postgres(self.URI, {setting: "false"})
+
+        assert check.level == "fail"
+        assert "may not create" in check.detail and "run `docsgpt migrate`" not in check.detail
+
+    def test_a_setting_that_is_off_does_not_hide_migrations_that_cannot_be_read(self, monkeypatch):
+        _database_missing(monkeypatch)
+        monkeypatch.setattr(commands, "_migration_head", lambda: None)
+
+        check = commands._check_postgres(self.URI, {"AUTO_CREATE_DB": "false"})
+
+        assert check.level == "fail"
+        assert "cannot read its migrations" in check.detail
+
+    def test_it_fails_when_this_install_cannot_read_its_migrations(self, monkeypatch):
+        """Startup would create the database and then fail to migrate it."""
+        _database_missing(monkeypatch)
+        monkeypatch.setattr(commands, "_migration_head", lambda: None)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert "cannot read its migrations" in check.detail
+
+    def test_it_fails_when_the_server_cannot_be_asked(self, monkeypatch):
+        """No ``postgres`` database to ask, or no access to it: nothing says the database can be created."""
+        _database_missing(monkeypatch, maintenance_error="FATAL:  no pg_hba.conf entry for database postgres")
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert check.detail.startswith(f"cannot connect to {commands._endpoint(self.URI)}")
+        assert "does not exist" in check.detail and "hunter2" not in check.detail
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            'connection to server at "127.0.0.1", port 5432 failed: Connection refused',
+            'FATAL:  password authentication failed for user "docsgpt"',
+            'FATAL:  role "docsgpt" does not exist',
+            "could not translate host name \"db.internal\" to address: nodename nor servname provided",
+        ],
+    )
+    def test_a_wrong_host_password_or_role_still_fails_without_asking_further(self, monkeypatch, error):
+        import psycopg
+
+        asked = []
+
+        def refuse(conninfo, **kwargs):
+            asked.append(conninfo)
+            raise psycopg.OperationalError(error)
+
+        monkeypatch.setattr(psycopg, "connect", refuse)
+
+        check = commands._check_postgres(self.URI, {})
+
+        assert check.level == "fail"
+        assert check.detail.startswith("cannot connect to")
+        assert len(asked) == 1
+
+
+class TestPostgresCheckAgainstAServer:
+    """The same, asked of a real server."""
+
+    def _uri(self, proc, database, user=None):
+        return f"postgresql://{user or proc.user}:{proc.password or ''}@{proc.host}:{proc.port}/{database}"
+
+    def test_a_missing_database_the_role_can_create(self, postgresql_proc):
+        check = commands._check_postgres(self._uri(postgresql_proc, "doctor_not_created_yet"), {})
+
+        assert check.level == "warn", check.detail
+        assert 'database "doctor_not_created_yet" does not exist yet' in check.detail
+
+    def test_a_missing_database_the_role_cannot_create(self, postgresql_proc):
+        import psycopg
+
+        proc = postgresql_proc
+        admin = dict(host=proc.host, port=proc.port, user=proc.user, password=proc.password, dbname="postgres")
+        with psycopg.connect(**admin, autocommit=True) as conn:
+            conn.execute("DROP ROLE IF EXISTS doctor_plain_role")
+            conn.execute("CREATE ROLE doctor_plain_role LOGIN NOCREATEDB")
+        try:
+            check = commands._check_postgres(self._uri(proc, "doctor_not_created_yet", "doctor_plain_role"), {})
+        finally:
+            with psycopg.connect(**admin, autocommit=True) as conn:
+                conn.execute("DROP ROLE IF EXISTS doctor_plain_role")
+
+        assert check.level == "fail", check.detail
+        assert "may not create" in check.detail
+
+    def _admin(self, proc):
+        return dict(host=proc.host, port=proc.port, user=proc.user, password=proc.password, dbname="postgres")
+
+    def _database(self, proc, name, revision=None):
+        """A database of that name, empty or with ``alembic_version`` stamped at ``revision``."""
+        import psycopg
+
+        with psycopg.connect(**self._admin(proc), autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+            conn.execute(f'CREATE DATABASE "{name}" TEMPLATE template0')
+        if revision:
+            with psycopg.connect(**{**self._admin(proc), "dbname": name}, autocommit=True) as conn:
+                conn.execute("CREATE TABLE alembic_version (version_num varchar(64) PRIMARY KEY)")
+                conn.execute("INSERT INTO alembic_version VALUES (%s)", (revision,))
+        return self._uri(proc, name)
+
+    def _drop(self, proc, name):
+        import psycopg
+
+        with psycopg.connect(**self._admin(proc), autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+
+    def test_an_empty_database_the_role_may_not_create_tables_in(self, postgresql_proc):
+        """A database the administrator owns: since PostgreSQL 15 other roles may not create tables in public."""
+        import psycopg
+
+        self._database(postgresql_proc, "doctor_not_ours")
+        admin = self._admin(postgresql_proc)
+        with psycopg.connect(**admin, autocommit=True) as conn:
+            conn.execute("DROP ROLE IF EXISTS doctor_tenant_role")
+            conn.execute("CREATE ROLE doctor_tenant_role LOGIN")
+        try:
+            with psycopg.connect(**{**admin, "dbname": "doctor_not_ours"}, autocommit=True) as conn:
+                conn.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")  # the default from 15 on
+            check = commands._check_postgres(self._uri(postgresql_proc, "doctor_not_ours", "doctor_tenant_role"),
+                                             {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_not_ours")
+            with psycopg.connect(**admin, autocommit=True) as conn:
+                conn.execute("DROP ROLE IF EXISTS doctor_tenant_role")
+
+        assert check.level == "fail", check.detail
+        assert 'may not create tables in schema "public"' in check.detail
+
+    @pytest.mark.parametrize("extensions_there", [False, True])
+    def test_an_empty_database_the_role_may_not_create_extensions_in(self, postgresql_proc, extensions_there):
+        """CREATE on public is not enough: ``CREATE EXTENSION`` takes CREATE on the database, unless they exist."""
+        import psycopg
+
+        self._database(postgresql_proc, "doctor_no_extensions")
+        admin = self._admin(postgresql_proc)
+        with psycopg.connect(**admin, autocommit=True) as conn:
+            conn.execute("DROP ROLE IF EXISTS doctor_schema_role")
+            conn.execute("CREATE ROLE doctor_schema_role LOGIN")
+        try:
+            with psycopg.connect(**{**admin, "dbname": "doctor_no_extensions"}, autocommit=True) as conn:
+                conn.execute("GRANT CREATE ON SCHEMA public TO doctor_schema_role")
+                conn.execute("REVOKE CREATE ON DATABASE doctor_no_extensions FROM PUBLIC")
+                if extensions_there:
+                    conn.execute('CREATE EXTENSION IF NOT EXISTS "pgcrypto"')
+                    conn.execute('CREATE EXTENSION IF NOT EXISTS "citext"')
+            uri = self._uri(postgresql_proc, "doctor_no_extensions", "doctor_schema_role")
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_no_extensions")
+            with psycopg.connect(**admin, autocommit=True) as conn:
+                conn.execute("DROP ROLE IF EXISTS doctor_schema_role")
+
+        if extensions_there:
+            assert check.level == "warn", check.detail
+        else:
+            assert check.level == "fail", check.detail
+            assert "pgcrypto" in check.detail and "CREATE on the database" in check.detail
+
+    def test_an_empty_database_with_citext_outside_the_search_path(self, postgresql_proc):
+        import psycopg
+
+        self._database(postgresql_proc, "doctor_hidden_citext")
+        admin = self._admin(postgresql_proc)
+        try:
+            with psycopg.connect(**{**admin, "dbname": "doctor_hidden_citext"}, autocommit=True) as conn:
+                conn.execute("CREATE SCHEMA extensions")
+                conn.execute('CREATE EXTENSION "citext" SCHEMA extensions')
+                conn.execute('CREATE EXTENSION "pgcrypto" SCHEMA extensions')
+            check = commands._check_postgres(self._uri(postgresql_proc, "doctor_hidden_citext"),
+                                             {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_hidden_citext")
+
+        assert check.level == "fail", check.detail
+        assert "citext" in check.detail and "search_path" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
+    def test_an_empty_database(self, postgresql_proc, auto_migrate, level):
+        uri = self._database(postgresql_proc, "doctor_empty")
+        try:
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": auto_migrate})
+        finally:
+            self._drop(postgresql_proc, "doctor_empty")
+
+        assert check.level == level, check.detail
+        assert "no schema yet" in check.detail
+
+    @pytest.mark.parametrize("auto_migrate, level", [("true", "warn"), ("false", "fail")])
+    def test_a_database_at_an_older_revision(self, postgresql_proc, auto_migrate, level):
+        """Against this package's own migrations: the revision before head is known, and behind."""
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        head = commands._migration_head()
+        ini = commands._alembic_ini()
+        config = Config(str(ini))
+        config.set_main_option("script_location", str(ini.parent / "alembic"))
+        older = ScriptDirectory.from_config(config).get_revision(head).down_revision
+        uri = self._database(postgresql_proc, "doctor_behind", older)
+        try:
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": auto_migrate})
+        finally:
+            self._drop(postgresql_proc, "doctor_behind")
+
+        assert check.level == level, check.detail
+        assert older in check.detail and head in check.detail and "behind" in check.detail
+
+    def test_a_database_at_a_revision_this_version_does_not_know(self, postgresql_proc):
+        uri = self._database(postgresql_proc, "doctor_unknown", "9999_from_another_branch")
+        try:
+            check = commands._check_postgres(uri, {"AUTO_MIGRATE": "true"})
+        finally:
+            self._drop(postgresql_proc, "doctor_unknown")
+
+        assert check.level == "fail", check.detail
+        assert "9999_from_another_branch" in check.detail and "does not know" in check.detail
+
+    def test_a_server_that_is_not_there(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+
+        check = commands._check_postgres(f"postgresql://docsgpt@127.0.0.1:{port}/docsgpt", {})
+
+        assert check.level == "fail"
+        assert check.detail.startswith("cannot connect to")
 
 
 class TestRedisCheck:
@@ -533,6 +1015,126 @@ class TestMigrationHead:
         assert head[0].isdigit(), head
 
 
+def _two_heads(tmp_path, monkeypatch):
+    """Point doctor at a migrations directory with two heads, as two branches each adding the same number leave.
+
+    Returns:
+        The two head revisions.
+    """
+    versions = tmp_path / "alembic" / "versions"
+    versions.mkdir(parents=True)
+    (tmp_path / "alembic.ini").write_text("[alembic]\n")
+    for revision, down in (("0001_base", None), ("0002_ours", "0001_base"), ("0002_theirs", "0001_base")):
+        (versions / f"{revision}.py").write_text(
+            f"revision = {revision!r}\ndown_revision = {down!r}\nbranch_labels = None\ndepends_on = None\n"
+        )
+    monkeypatch.setattr(commands, "_alembic_ini", lambda: tmp_path / "alembic.ini")
+    return "0002_ours", "0002_theirs"
+
+
+class TestUnreadableMigrations:
+    def test_an_alembic_ini_that_does_not_parse_is_a_finding_not_a_crash(self, tmp_path, monkeypatch):
+        (tmp_path / "alembic").mkdir()
+        (tmp_path / "alembic.ini").write_text("[alembic\nscript_location = alembic\n")
+        monkeypatch.setattr(commands, "_alembic_ini", lambda: tmp_path / "alembic.ini")
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres("postgresql://docsgpt@localhost:5432/docsgpt", {})
+
+        assert check.level == "fail"
+        assert "cannot read its migrations" in check.detail
+
+
+def _branched_and_merged(tmp_path, monkeypatch):
+    """Point doctor at migrations that branch from 0001 into 0002a and 0002b and merge again in 0003."""
+    versions = tmp_path / "alembic" / "versions"
+    versions.mkdir(parents=True)
+    (tmp_path / "alembic.ini").write_text("[alembic]\n")
+    for revision, down in (("0001_base", None), ("0002a", "0001_base"), ("0002b", "0001_base"),
+                           ("0003_merge", ("0002a", "0002b"))):
+        (versions / f"{revision}.py").write_text(
+            f"revision = {revision!r}\ndown_revision = {down!r}\nbranch_labels = None\ndepends_on = None\n"
+        )
+    monkeypatch.setattr(commands, "_alembic_ini", lambda: tmp_path / "alembic.ini")
+
+
+class TestSeveralStoredRevisions:
+    """``alembic_version`` holds a row per branch; doctor judges the set as alembic does."""
+
+    def _answering(self, monkeypatch, revisions):
+        import psycopg
+
+        cursor = FakeCursor("16.2", "alembic_version", revisions)
+        monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection(cursor))
+
+    def test_two_branches_that_merge_ahead_are_behind(self, tmp_path, monkeypatch):
+        _branched_and_merged(tmp_path, monkeypatch)
+        self._answering(monkeypatch, ["0002a", "0002b"])
+
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+
+        assert check.level == "warn", check.detail
+        assert "behind" in check.detail and "0003_merge" in check.detail
+
+    def test_a_revision_beside_its_own_ancestor_fails(self, tmp_path, monkeypatch):
+        """Alembic refuses to migrate from such a set, so startup could not do what a warning would promise."""
+        _branched_and_merged(tmp_path, monkeypatch)
+        self._answering(monkeypatch, ["0001_base", "0002a"])
+
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+
+        assert check.level == "fail", check.detail
+        assert "0001_base" in check.detail and "0002a" in check.detail and "ancestor" in check.detail
+
+
+class TestSeveralMigrationHeads:
+    """A checkout with two migrations of the same number (before one is rebased) has no single head.
+
+    Startup cannot migrate it either, but the installation is not broken: reinstalling would not help.
+    """
+
+    def test_there_is_no_head(self, tmp_path, monkeypatch):
+        _two_heads(tmp_path, monkeypatch)
+
+        assert commands._migration_head() is None
+
+    def test_a_missing_database_names_the_heads(self, tmp_path, monkeypatch):
+        ours, theirs = _two_heads(tmp_path, monkeypatch)
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres("postgresql://docsgpt@localhost:5432/docsgpt", {})
+
+        assert check.level == "fail"
+        assert ours in check.detail and theirs in check.detail and "several migration heads" in check.detail
+        assert "reinstall" not in check.detail
+        # A new revision id alone leaves both heads; one must follow the other, or a merge join them.
+        assert "renumber" not in check.detail and "alembic merge heads" in check.detail
+        # Moving a released revision would rewrite history other databases are already stamped with.
+        assert "not released yet" in check.detail
+
+    def test_an_empty_schema_names_the_heads(self, tmp_path, monkeypatch):
+        ours, theirs = _two_heads(tmp_path, monkeypatch)
+        _postgres_answering(monkeypatch, table=None, revision=None, head=None)
+
+        check = commands._check_postgres("postgresql://localhost/d", {})
+
+        assert check.level == "fail"
+        assert "no schema yet" in check.detail and "several migration heads" in check.detail
+        assert ours in check.detail and theirs in check.detail
+        assert "reinstall" not in check.detail
+
+    def test_a_schema_at_one_of_the_heads_fails_rather_than_counting_as_behind(self, tmp_path, monkeypatch):
+        """Migrating cannot pick a head either, so nothing the backend does on start would bring it up."""
+        ours, theirs = _two_heads(tmp_path, monkeypatch)
+        _postgres_answering(monkeypatch, revision=ours, head=None, known=(ours, theirs))
+
+        check = commands._check_postgres("postgresql://localhost/d", {"AUTO_MIGRATE": "true"})
+
+        assert check.level == "fail", check.detail
+        assert f"at {ours}" in check.detail and "several migration heads" in check.detail
+        assert "behind" not in check.detail
+
+
 class TestRedisSelection:
     def test_redis_url_replaces_every_endpoint(self):
         """Overriding only the broker would still ping a stale backend, and one failure fails all."""
@@ -577,7 +1179,7 @@ class TestRedisUrlErrors:
 
 class TestDoctor:
     def _only(self, monkeypatch, postgres, redis):
-        monkeypatch.setattr(commands, "_check_postgres", lambda uri: postgres)
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: postgres)
         monkeypatch.setattr(commands, "_check_redis", lambda urls: redis)
 
     def test_it_reports_every_check_and_succeeds_when_they_pass(self, tmp_path, capsys, monkeypatch):
@@ -602,6 +1204,66 @@ class TestDoctor:
         captured = capsys.readouterr()
         assert "FAIL" in captured.out
         assert "1 problem" in captured.err
+
+    def test_advice_to_migrate_another_database_says_to_point_the_settings_at_it(self, tmp_path, capsys, monkeypatch):
+        """``docsgpt migrate`` and startup use POSTGRES_URI from the settings, not doctor's --postgres-uri."""
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "other" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/configured\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path), "--postgres-uri", "postgresql://u:secret@localhost/other"],
+             _context())
+        out = capsys.readouterr().out
+        assert "first set POSTGRES_URI to it" in out
+        assert "secret" not in out and "postgresql://" not in out
+        # The URIs differ as strings, which a query parameter alone can make; that is no proof of another database.
+        assert "it is not the one" not in out
+
+    def test_advice_to_migrate_with_another_settings_file_names_it(self, tmp_path, capsys, monkeypatch):
+        """``docsgpt migrate`` reads the default settings file, not the one ``--dir`` pointed doctor at."""
+        from docsgpt.core import paths
+
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "preview" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        monkeypatch.setattr(paths, "env_file", lambda: tmp_path / "default" / ".env")
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/preview\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path)], _context())
+        out = capsys.readouterr().out
+        assert f"DOCSGPT_ENV_FILE={tmp_path / '.env'}" in out
+
+    def test_advice_with_both_another_settings_file_and_a_given_uri_says_both(self, tmp_path, capsys, monkeypatch):
+        from docsgpt.core import paths
+
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "preview" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        monkeypatch.setattr(paths, "env_file", lambda: tmp_path / "default" / ".env")
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/preview\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path), "--postgres-uri",
+              "postgresql://u:pw@localhost/preview?application_name=doctor"], _context())
+        out = capsys.readouterr().out
+        assert f"DOCSGPT_ENV_FILE={tmp_path / '.env'}" in out and "first set POSTGRES_URI to it" in out
+
+    @pytest.mark.parametrize("flag", [[], ["--postgres-uri", "postgresql://u:pw@localhost/configured"]])
+    def test_advice_for_the_configured_database_is_left_as_it_is(self, tmp_path, capsys, monkeypatch, flag):
+        from docsgpt.core import paths
+
+        monkeypatch.setattr(paths, "env_file", lambda: tmp_path / ".env")
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "configured" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/configured\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path), *flag], _context())
+        assert "set POSTGRES_URI" not in capsys.readouterr().out
 
     def test_a_hand_edited_port_is_reported_not_raised(self, tmp_path, monkeypatch):
         """Doctor exists to explain a broken setup, so it must not traceback on one."""
@@ -863,7 +1525,7 @@ class TestDoctorDecisions:
         assert "authorization" in seen[0].headers
 
     def test_it_is_a_row_of_the_report(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setattr(commands, "_check_postgres", lambda uri: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
         monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
         (tmp_path / ".env").write_text("LLM_PROVIDER=docsgpt\n", encoding="utf-8")
         _run(["doctor", "--dir", str(tmp_path)], _context())
@@ -994,7 +1656,7 @@ class TestDoctorAnalytics:
         assert check.level == "warn" and "the settings do not load" in check.detail
 
     def test_it_is_a_row_of_the_report(self, tmp_path, capsys, monkeypatch, broker):
-        monkeypatch.setattr(commands, "_check_postgres", lambda uri: commands.Check("postgres", "ok", "fine"))
+        monkeypatch.setattr(commands, "_check_postgres", lambda uri, env=None: commands.Check("postgres", "ok", "fine"))
         monkeypatch.setattr(commands, "_check_redis", lambda urls: commands.Check("redis", "ok", "fine"))
         broker.lists = {"analytics": 9}
         (tmp_path / ".env").write_text(
