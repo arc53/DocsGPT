@@ -1209,13 +1209,12 @@ def _for_the_database_checked(check: Check, elsewhere: bool, settings_file: Opti
     """
     if "docsgpt migrate" not in check.detail:
         return check
-    if elsewhere:
-        return Check(check.name, check.level, f"{check.detail} (if the database checked here is not the one "
-                                              "in the settings, first set POSTGRES_URI to it)")
+    notes = []
     if settings_file is not None:
-        return Check(check.name, check.level, f"{check.detail} (with DOCSGPT_ENV_FILE={settings_file}: it "
-                                              "reads another settings file otherwise)")
-    return check
+        notes.append(f"run it with DOCSGPT_ENV_FILE={settings_file}: it reads another settings file otherwise")
+    if elsewhere:
+        notes.append("if the database checked here is not the one in the settings, first set POSTGRES_URI to it")
+    return Check(check.name, check.level, f"{check.detail} ({'; '.join(notes)})") if notes else check
 
 
 def _endpoint(url: str) -> str:

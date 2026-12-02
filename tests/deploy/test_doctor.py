@@ -1236,6 +1236,21 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert f"DOCSGPT_ENV_FILE={tmp_path / '.env'}" in out
 
+    def test_advice_with_both_another_settings_file_and_a_given_uri_says_both(self, tmp_path, capsys, monkeypatch):
+        from docsgpt.core import paths
+
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "preview" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        monkeypatch.setattr(paths, "env_file", lambda: tmp_path / "default" / ".env")
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/preview\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path), "--postgres-uri",
+              "postgresql://u:pw@localhost/preview?application_name=doctor"], _context())
+        out = capsys.readouterr().out
+        assert f"DOCSGPT_ENV_FILE={tmp_path / '.env'}" in out and "first set POSTGRES_URI to it" in out
+
     @pytest.mark.parametrize("flag", [[], ["--postgres-uri", "postgresql://u:pw@localhost/configured"]])
     def test_advice_for_the_configured_database_is_left_as_it_is(self, tmp_path, capsys, monkeypatch, flag):
         from docsgpt.core import paths
