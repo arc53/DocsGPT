@@ -1633,6 +1633,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 # 2) Add chunks from new and edited files
                 added = 0
                 files_to_embed = added_files + modified_files
+                # Whether any file is read this run (each read records what waits for OCR).
+                files_read = False
                 if files_to_embed:
                     try:
                         # Build list of local files for added and edited files only
@@ -1643,6 +1645,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 added_local_files.append(local_path)
 
                         if added_local_files:
+                            files_read = True
                             reader_new = SimpleDirectoryReader(
                                 input_files=added_local_files,
                                 exclude_hidden=True,
@@ -1764,6 +1767,11 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             f"add failed: {str(e)[:200]}"
                         )
                         unsynced.update(files_to_embed)
+                if not files_read:
+                    # A file waiting for OCR has no hash and is read on every
+                    # reingest, so a run that reads none leaves none waiting:
+                    # the last was removed.
+                    _save_ocr_skipped(str(source_id), user, None, actor_id)
 
                 if undeleted:
                     inner_warnings.append(f"chunks of {len(undeleted)} files could not be deleted")

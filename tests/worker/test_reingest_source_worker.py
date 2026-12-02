@@ -457,6 +457,25 @@ class TestReingestDetectsEditedFiles:
 
         assert seen == [(off, ["a.md"])]
 
+    def test_removing_the_last_file_waiting_for_ocr_clears_the_sources_ocr_state(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
+    ):
+        """A file waiting for OCR is stored without a hash and read on every reingest: one that reads none has none left."""
+        stored_files.update({"plain.md": b"typed"})
+        src = _hashed_source(
+            pg_conn, {"plain.md": b"typed"},
+            **{"scan.png": {"type": "image/png", "size_bytes": 9, "token_count": 0}},
+        )
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(src["id"]), "alice", "ocr_skipped", {"reason": "budget", "files": 1, "since": "2026-11-01T00:00:00+00:00"},
+        )
+        chunk_store.append({"doc_id": "p", "text": "typed", "metadata": {"source": "plain.md"}})
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["removed_files"] == ["scan.png"] and result["added_files"] == result["modified_files"] == []
+        assert "ocr_skipped" not in SourcesRepository(pg_conn).get(str(src["id"]), "alice")["metadata"]
+
     def test_a_file_stored_without_a_hash_counts_as_edited_once(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
     ):
