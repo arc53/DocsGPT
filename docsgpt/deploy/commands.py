@@ -1048,6 +1048,10 @@ def _database_not_created_yet(uri: str, env: Mapping[str, str]) -> Optional[Chec
                 version, may_create = cursor.fetchone()
     except (psycopg.Error, OSError, ValueError, TypeError):
         return None
+    if not name:
+        # libpq fell back to the role's name; startup creates only the database POSTGRES_URI names.
+        return Check("postgres", "fail", f"PostgreSQL {version}, and POSTGRES_URI names no database; add one, "
+                                         "as in postgresql://user:password@host:5432/docsgpt")
     missing = f'PostgreSQL {version}, database "{name}" does not exist'
     # What neither startup nor ``docsgpt migrate`` gets past comes first: both create the database with this
     # role, then migrate it with the same scripts.

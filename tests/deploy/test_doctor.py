@@ -646,6 +646,16 @@ class TestPostgresCheckBeforeTheDatabaseExists:
 
     URI = "postgresql://docsgpt:hunter2@localhost:5432/docsgpt"
 
+    def test_a_uri_that_names_no_database_says_so_rather_than_promising_one(self, monkeypatch):
+        """libpq then tries the role's name, and startup refuses to create a database it was not named."""
+        _database_missing(monkeypatch)
+
+        check = commands._check_postgres("postgresql://docsgpt:hunter2@localhost:5432/", {})
+
+        assert check.level == "fail"
+        assert "names no database" in check.detail
+        assert "None" not in check.detail and "creates it" not in check.detail and "hunter2" not in check.detail
+
     def test_it_is_not_a_failure_when_the_backend_will_create_it(self, monkeypatch):
         asked = _database_missing(monkeypatch)
 
