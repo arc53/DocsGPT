@@ -131,16 +131,15 @@ class MarkdownParser(BaseParser):
                 current_text = ""
             else:
                 current_text += line + "\n"
+        if current_header is None:
+            # Trailing line breaks end the document. Internal breaks stay in each chunk.
+            current_text = current_text.rstrip("\n")
         markdown_tups = self.tups_chunk_append(markdown_tups, current_header, current_text)
 
         if current_header is not None:
             markdown_tups = [
                 (None if key is None else re.sub(r"#", "", key).strip(), _strip_html(value))
                 for key, value in markdown_tups
-            ]
-        else:
-            markdown_tups = [
-                (key, re.sub("\n", "", value)) for key, value in markdown_tups
             ]
 
         return markdown_tups
