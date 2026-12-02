@@ -1788,6 +1788,13 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 # Nothing was read (none of the files is on disk), or the read
                 # failed: their old chunks go, as before; the failed are unsynced.
                 _delete_stale(edited_undeleted - kept_for_ocr)
+                if kept_for_ocr:
+                    # Their old chunks are what the index holds of them, so their old counts are too.
+                    old_entries = _structure_files(old_directory_structure)
+                    kept_entries = _structure_files(directory_structure)
+                    for rel_path in kept_for_ocr:
+                        if rel_path in old_entries and rel_path in kept_entries:
+                            kept_entries[rel_path]["token_count"] = old_entries[rel_path].get("token_count") or 0
                 if not files_read:
                     # A file waiting for OCR has no hash and is read on every
                     # reingest, so a run that reads none leaves none waiting:

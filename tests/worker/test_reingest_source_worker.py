@@ -462,6 +462,9 @@ class TestReingestDetectsEditedFiles:
     ):
         """Its replacement has no text without OCR: deleting the old chunks first would leave it unsearchable."""
         src = _hashed_source(pg_conn, {"scan.md": b"v1", "plain.md": b"p1", "gone.md": b"bye"})
+        SourcesRepository(pg_conn).update(str(src["id"]), "alice", {"directory_structure": {
+            **src["directory_structure"], "scan.md": {**src["directory_structure"]["scan.md"], "token_count": 40},
+        }})
         stored_files.update({"scan.md": b"v2 scan", "plain.md": b"p2 edited"})
         chunk_store.extend([
             {"doc_id": "s", "text": "v1 recognised", "metadata": {"source": "scan.md"}},
@@ -488,6 +491,9 @@ class TestReingestDetectsEditedFiles:
         structure = SourcesRepository(pg_conn).get(str(src["id"]), "alice")["directory_structure"]
         # No hash: the next reingest reads it again, with OCR once it may run.
         assert "sha256" not in structure["scan.md"] and structure["plain.md"]["sha256"] == _sha(b"p2 edited")
+        # Its old chunks are still indexed, and so still counted.
+        row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
+        assert structure["scan.md"]["token_count"] == 40 and int(row["tokens"]) >= 40
 
     def test_removing_the_last_file_waiting_for_ocr_clears_the_sources_ocr_state(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
