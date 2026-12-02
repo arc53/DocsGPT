@@ -429,3 +429,77 @@ class TestOneAgentHoweverReached:
         self._seed(pg_conn, repo)
         assert repo.count_in_range(api_key="k-agent", agent_id=self.AGENT, **self._window()) == 3
         assert repo.count_in_range(agent_id=self.AGENT, **self._window()) == 2
+
+
+class TestOcrRows:
+    """A billed OCR request is a row like a model call's: same payer, same totals, its own line in reports."""
+
+    DAY = datetime(2026, 11, 27, 13, 0, tzinfo=timezone.utc)
+
+    def _seed(self, repo: TokenUsageRepository) -> None:
+        repo.insert(user_id="u-ocr", prompt_tokens=100, generated_tokens=20, cost=0.5, model_id="gpt-5.5",
+                    request_id="chat-1", run_kind="chat", timestamp=self.DAY)
+        # A page-billed batch: no tokens, a cost and its pages.
+        repo.insert(user_id="u-ocr", source="ocr", model_id="per-page", cost=0.12, billed_pages=30,
+                    request_id="ingest-1", run_kind="knowledge", timestamp=self.DAY)
+        # A token-billed page.
+        repo.insert(user_id="u-ocr", source="ocr", model_id="novita/deepseek/deepseek-ocr-2", prompt_tokens=950,
+                    generated_tokens=400, cost=0.0000405, billed_pages=1, request_id="ingest-1",
+                    run_kind="knowledge", timestamp=self.DAY)
+
+    def _window(self) -> dict:
+        return {"timestamp_gte": self.DAY - timedelta(days=1), "timestamp_lt": self.DAY + timedelta(days=1)}
+
+    def test_ocr_spend_counts_toward_the_payers_totals(self, pg_conn):
+        repo = _repo(pg_conn)
+        self._seed(repo)
+        tokens, cost = repo.usage_totals(user_id="u-ocr", start=self.DAY - timedelta(days=1), bucket="direct")
+        assert tokens == 120 + 1350
+        assert cost == pytest.approx(0.5 + 0.12 + 0.0000405)
+
+    def test_an_ocr_request_is_not_a_chat_request(self, pg_conn):
+        repo = _repo(pg_conn)
+        self._seed(repo)
+        requests = repo.count_in_range(
+            start=self.DAY - timedelta(days=1), end=self.DAY + timedelta(days=1), user_id="u-ocr",
+        )
+        assert requests == 1
+
+    def test_grouped_by_flow_ocr_is_its_own_line(self, pg_conn):
+        repo = _repo(pg_conn)
+        self._seed(repo)
+        rows = repo.bucketed_totals(bucket_unit="day", user_id="u-ocr", group_by="source", **self._window())
+        by_flow = {row["group_key"]: row for row in rows}
+        assert set(by_flow) == {"agent_stream", "ocr"}
+        assert by_flow["ocr"]["cost"] == pytest.approx(0.1200405)
+        assert (by_flow["ocr"]["prompt_tokens"], by_flow["ocr"]["generated_tokens"]) == (950, 400)
+
+    def test_grouped_by_model_each_ocr_model_is_a_line(self, pg_conn):
+        repo = _repo(pg_conn)
+        self._seed(repo)
+        rows = repo.bucketed_totals(bucket_unit="day", user_id="u-ocr", group_by="model", **self._window())
+        by_model = {row["group_key"]: row["cost"] for row in rows}
+        assert by_model == {
+            "gpt-5.5": pytest.approx(0.5), "per-page": pytest.approx(0.12),
+            "novita/deepseek/deepseek-ocr-2": pytest.approx(0.0000405),
+        }
+
+    def test_ocr_is_shown_without_asking_for_background_tokens(self, pg_conn):
+        """It is spend the user caused, not a side channel like a title."""
+        assert "ocr" not in TokenUsageRepository.SIDE_CHANNEL_SOURCES
+        assert "ocr" not in TokenUsageRepository.ROLLUP_SOURCES
+
+    def test_knowledge_spend_is_split_out_by_kind(self, pg_conn):
+        repo = _repo(pg_conn)
+        self._seed(repo)
+        by_kind = repo.usage_by_kind("u-ocr", self.DAY - timedelta(days=1))
+        assert by_kind["knowledge"] == (1350, pytest.approx(0.1200405))
+        assert by_kind["chat"] == (120, pytest.approx(0.5))
+
+    def test_pages_can_be_summed(self, pg_conn):
+        repo = _repo(pg_conn)
+        self._seed(repo)
+        pages = pg_conn.execute(
+            text("SELECT COALESCE(SUM(billed_pages), 0) FROM token_usage WHERE user_id = 'u-ocr' AND source = 'ocr'")
+        ).scalar()
+        assert pages == 31

@@ -11,6 +11,7 @@ from docsgpt.parser.connectors.base import ConnectorAuthError
 from docsgpt.parser.file.base_parser import DocumentParseError
 from docsgpt.parser.ingest_limits import IngestTooLarge
 from docsgpt.parser.remote.github_loader import GitHubRateLimited
+from docsgpt.parser.sync_schedule import TICK_SECONDS as SYNC_TICK_SECONDS
 from docsgpt.worker import (
     AttachmentRejectedError,
     agent_webhook_worker,
@@ -299,9 +300,21 @@ def extract_graph(self, source_id, user, idempotency_key=None, chunk_ids=None, s
 # idempotent. We keep these early-ACK so the broker doesn't replay a
 # dispatch that already enqueued downstream work.
 @celery.task(bind=True, acks_late=False)
+def schedule_due_syncs(self):
+    """Queue the scheduled sources whose sync is due (``sync_worker``); beat runs it every five minutes."""
+    return sync_worker(self)
+
+
+@celery.task(bind=True, acks_late=False)
 def schedule_syncs(self, frequency):
-    resp = sync_worker(self, frequency)
-    return resp
+    """The per-frequency tick of releases before ``schedule_due_syncs``, kept for their beat.
+
+    While an upgrade is rolling out, a beat of the release before still sends
+    this, once per frequency. It runs the same pass over the due sources, so
+    such a message neither fails as an unknown task nor queues every source
+    of a frequency at once. Nothing in this release schedules it.
+    """
+    return sync_worker(self)
 
 
 # Each attempt walks the whole selection again, so what fails the same way every time is not retried.
@@ -1080,20 +1093,18 @@ PERSON_REQUEST_SWEEP_SECONDS = 60
 def setup_periodic_tasks(sender, **kwargs):
     from docsgpt.core.settings import settings
 
+    # Source syncs: one entry queues the sources whose sync is due, each at
+    # its own time of its day, week or 30 days (``sync_schedule``). It
+    # replaces ``schedule-syncs-daily`` / ``-weekly`` / ``-monthly``, which
+    # queued every source of a frequency at the same moment; RedBeat drops
+    # those entries from Redis when beat next starts, as it does every entry
+    # no longer registered. ``expires`` drops a tick a worker receives a
+    # whole interval late, so a backlog does not run ticks back to back.
     sender.add_periodic_task(
-        timedelta(days=1),
-        schedule_syncs.s("daily"),
-        name="schedule-syncs-daily",
-    )
-    sender.add_periodic_task(
-        timedelta(weeks=1),
-        schedule_syncs.s("weekly"),
-        name="schedule-syncs-weekly",
-    )
-    sender.add_periodic_task(
-        timedelta(days=30),
-        schedule_syncs.s("monthly"),
-        name="schedule-syncs-monthly",
+        timedelta(seconds=SYNC_TICK_SECONDS),
+        schedule_due_syncs.s(),
+        name="schedule-due-syncs",
+        expires=SYNC_TICK_SECONDS,
     )
     # Replaces Mongo's TTL index on pending_tool_state.expires_at.
     sender.add_periodic_task(

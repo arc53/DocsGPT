@@ -1158,6 +1158,47 @@ describe('Sources access', () => {
     expect(container.textContent).not.toContain('settings.sources.filesFailed');
   });
 
+  it('an opened source shows what its OCR was billed this period', async () => {
+    await openView(
+      doc({
+        type: 'connector:file',
+        syncFrequency: 'weekly',
+        ocr: {
+          pages: 240,
+          cost_usd: 0.96,
+          last_run_at: '2026-11-27T13:02:00+00:00',
+          period_start: '2026-11-01T00:00:00+00:00',
+          period_pages: 1240,
+          period_cost_usd: 4.96,
+        },
+      }),
+    );
+    expect(container.textContent).toContain('settings.sources.ocrUsage');
+  });
+
+  it('a source with no OCR billed this period shows no such line', async () => {
+    await openView(
+      doc({
+        type: 'connector:file',
+        syncFrequency: 'weekly',
+        ocr: {
+          pages: 240,
+          cost_usd: 0.96,
+          last_run_at: '2026-10-27T13:02:00+00:00',
+          period_start: '2026-11-01T00:00:00+00:00',
+          period_pages: 0,
+          period_cost_usd: 0,
+        },
+      }),
+    );
+    expect(container.textContent).not.toContain('settings.sources.ocrUsage');
+  });
+
+  it('a source never billed OCR shows no such line', async () => {
+    await openView(doc({ type: 'connector:file', syncFrequency: 'weekly' }));
+    expect(container.textContent).not.toContain('settings.sources.ocrUsage');
+  });
+
   it('Delete from the opened source returns to the list', async () => {
     const handleDeleteDocument = vi.fn(async () => undefined);
     const listed = doc({

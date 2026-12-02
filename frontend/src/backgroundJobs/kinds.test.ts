@@ -52,6 +52,9 @@ describe('notification kinds', () => {
       'schedule_failed',
       'docs_gaps',
       'payer_left',
+      'source_paused',
+      'source_partial',
+      'source_ocr_skipped',
       'tool_approval',
       'question',
       'request',
@@ -73,6 +76,9 @@ describe('notification kinds', () => {
     );
     expect(notificationHeadingKey('payer_left')).toBe(
       'backgroundJobs.notify.title.payer_left',
+    );
+    expect(notificationHeadingKey('source_paused')).toBe(
+      'backgroundJobs.notify.title.source_paused',
     );
   });
 

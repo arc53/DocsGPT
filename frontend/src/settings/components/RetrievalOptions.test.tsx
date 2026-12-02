@@ -9,6 +9,8 @@ import {
   chunkingChanged,
   scoreThresholdHidden,
   sourceHasFileLinks,
+  sourceOcrMode,
+  sourceReadsFiles,
   DEFAULT_RETRIEVAL_OPTIONS,
   MAX_CHUNK_TOKENS,
   NO_DECISION_FEATURES,
@@ -185,6 +187,9 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
         extraction_model: null,
         max_chunks: null,
         gleanings: 0,
+      },
+      parsing: {
+        ocr: 'off',
       },
     };
     expect(configToOptions(optionsToConfig(v))).toEqual(v);
@@ -474,5 +479,54 @@ describe('scoreThresholdHidden', () => {
   it('hides the threshold for hybrid and graphrag', () => {
     expect(scoreThresholdHidden('hybrid')).toBe(true);
     expect(scoreThresholdHidden('graphrag')).toBe(true);
+  });
+});
+
+describe('parsing.ocr (read scanned pages and images)', () => {
+  it('is on unless the source turned it off', () => {
+    expect(configToOptions(undefined).parsing.ocr).toBe('auto');
+    expect(configToOptions({}).parsing.ocr).toBe('auto');
+    expect(configToOptions({ parsing: { ocr: 'off' } }).parsing.ocr).toBe(
+      'off',
+    );
+  });
+
+  it('is saved with the rest of the config, and round-trips', () => {
+    expect(optionsToConfig(DEFAULT_RETRIEVAL_OPTIONS).parsing).toEqual({
+      ocr: 'auto',
+    });
+    const off = clone(DEFAULT_RETRIEVAL_OPTIONS);
+    off.parsing.ocr = 'off';
+    expect(optionsToConfig(off).parsing).toEqual({ ocr: 'off' });
+    expect(configToOptions(optionsToConfig(off))).toEqual(off);
+  });
+
+  it('is not a chunking change: nothing has to be re-ingested for it', () => {
+    const off = clone(DEFAULT_RETRIEVAL_OPTIONS);
+    off.parsing.ocr = 'off';
+    expect(chunkingChanged(DEFAULT_RETRIEVAL_OPTIONS, off)).toBe(false);
+  });
+
+  it.each([
+    ['local', true],
+    ['connector:file', true],
+    ['s3', true],
+    [undefined, true],
+    ['crawler', false],
+    ['github', false],
+    ['url', false],
+    ['reddit', false],
+  ])('applies to a %s source: %s', (type, applies) => {
+    expect(sourceReadsFiles(type)).toBe(applies);
+  });
+
+  it.each([
+    ['paid', 'paid'],
+    ['free', 'free'],
+    ['off', 'off'],
+    [undefined, 'off'],
+    ['something else', 'off'],
+  ])("reads the deployment's OCR (%s) from /api/config as %s", (raw, mode) => {
+    expect(sourceOcrMode({ source_ocr: raw })).toBe(mode);
   });
 });

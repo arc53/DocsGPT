@@ -31,7 +31,7 @@ from docsgpt.activity.common import (
 )
 from docsgpt.activity.flags import list_runs
 from docsgpt.activity.labels import tool_labels
-from docsgpt.activity.syncs import LATE_GRACE, due_batches, next_sync_times
+from docsgpt.activity.syncs import LATE_GRACE, due_batches
 from docsgpt.agents.scheduler_utils import ScheduleValidationError, cron_runs
 from docsgpt.background.service import job_summary
 from docsgpt.core.settings import settings
@@ -1098,13 +1098,15 @@ def build_now(
     requests = _open_requests(conn, user_id, team_id)
     needs_you = requests + approvals + questions + _autopaused_schedules(conn, user_id, team_id)
     up_next = _up_next(conn, user_id, current, team_id)
-    # Knowledge syncs join the schedules: one batch per frequency due today.
-    syncs = due_batches(conn, owner, current, current + UP_NEXT_WINDOW, next_sync_times())
+    # Knowledge syncs join the schedules: the sources due today, batched by frequency and hour.
+    syncs = due_batches(conn, owner, current, current + UP_NEXT_WINDOW)
     for batch in syncs:
         # As on the calendar: a time more than LATE_GRACE late (beat behind or
         # stopped) plans nothing. It is still listed, as overdue.
         at = as_datetime(batch["next_run_at"])
-        batch["runs_in_window"] = 0 if at is not None and at < current - LATE_GRACE else 1
+        late = at is not None and at < current - LATE_GRACE
+        # A batch whose every source is blocked is listed too, and runs nothing.
+        batch["runs_in_window"] = 0 if late or not batch["sources"] else 1
     up_next = sorted(up_next + syncs, key=lambda item: as_datetime(item["next_run_at"]) or current)
     return {
         "running": running,

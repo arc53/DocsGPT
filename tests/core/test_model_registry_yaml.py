@@ -66,6 +66,14 @@ EXPECTED_IDS = {
     "docsgpt": {"docsgpt-local"},
 }
 
+# The OCR catalog (``provider: ocr``): price records of the remote OCR
+# engines. They are stored in usage rows, so a rename loses their history;
+# no chat listing ever holds one (``tests/core/test_ocr_models.py``).
+EXPECTED_OCR_IDS = {
+    "novita/deepseek/deepseek-ocr-2",
+    "deepinfra/deepseek-ai/DeepSeek-OCR",
+}
+
 # Providers whose catalog is an open extension point. ``openai_compatible``
 # is the zero-Python way to add an OpenAI-shaped endpoint — copy
 # ``examples/mistral.yaml.example`` next to the built-ins and it loads — so
@@ -127,7 +135,14 @@ class TestYAMLLoader:
     def test_loader_produces_expected_provider_set(self):
         catalogs = load_model_yamls([BUILTIN_MODELS_DIR])
         providers = {c.provider for c in catalogs}
-        assert providers == set(EXPECTED_IDS.keys())
+        assert providers == set(EXPECTED_IDS.keys()) | {"ocr"}
+
+    def test_the_ocr_catalog_has_the_expected_ids(self):
+        grouped = _by_provider(load_model_yamls([BUILTIN_MODELS_DIR]))
+        # Local ``*_internal.yaml`` files are operator extensions, not the canonical catalog (as below).
+        models = [m for c in grouped["ocr"] if not c.source_path.stem.endswith("_internal") for m in c.models]
+        assert {m.id for m in models} == EXPECTED_OCR_IDS
+        assert {m.kind for m in models} == {"ocr"}
 
     def test_each_provider_has_expected_ids(self):
         grouped = _by_provider(load_model_yamls([BUILTIN_MODELS_DIR]))

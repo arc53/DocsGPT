@@ -85,7 +85,7 @@ def _post(pg_conn, body, processor, helper, ingest=None, pending=False, consume=
         created["data"] = data
         return processor
 
-    def _start(files, user):
+    def _start(files, user, agent_id=None, billing=None):
         started.append(_FakeIngest(files, user, ingest or _default_ingest, pending=pending))
         return started[-1]
 
@@ -109,12 +109,35 @@ class TestFilePartsBecomeAttachments:
         response, _, data, ingested = _post(pg_conn, BODY, processor, helper)
 
         assert response.status_code == 200
-        files, user = ingested.call_args.args
+        files, user, agent_id, billing = ingested.call_args.args
         assert [f.filename for f in files] == ["PRILOGA_1.pdf"]
         assert user == "u-test"
+        # The agent the request runs, and the billing its stream opens: OCR of
+        # its files lands in the same budget as the chat they came with.
+        assert agent_id
+        assert (billing["payer"], billing["kind"]) == ("u-test", "published")
         assert data["attachments"] == ["att-0"]
         assert "multimodal_content" not in data
         assert "inline_files" not in data
+
+    def test_the_files_and_the_turn_share_one_request_id(self, pg_conn):
+        """The OCR rows of a file are found by the request that sent it."""
+        processor, helper = _processor(), _helper(['data: {"type": "end"}'])
+
+        _, _, _, ingested = _post(pg_conn, BODY, processor, helper)
+
+        billing = ingested.call_args.args[3]
+        assert billing["request_id"] and processor.request_id == billing["request_id"]
+
+    def test_a_request_without_files_leaves_the_request_id_to_the_stream(self, pg_conn):
+        processor, helper = _processor(), _helper(['data: {"type": "end"}'])
+        processor.request_id = None
+        body = {**BODY, "messages": [{"role": "user", "content": "no files here"}]}
+
+        _, _, _, ingested = _post(pg_conn, body, processor, helper)
+
+        ingested.assert_not_called()
+        assert processor.request_id is None
 
     def test_the_turn_is_persisted_with_its_attachment_ids(self, pg_conn):
         processor, helper = _processor(), _helper(['data: {"type": "end"}'])
@@ -195,7 +218,7 @@ class TestParsesWaitInsideTheStream:
             assert release.wait(5), "the parse was awaited before the stream started"
             return _default_ingest(files, user, **kwargs)
 
-        def _start(files, user):
+        def _start(files, user, agent_id=None, billing=None):
             started.append(_FakeIngest(files, user, _slow_ingest, pending=True))
             return started[-1]
 

@@ -60,7 +60,8 @@ class LLMCreator:
         class has a fixed endpoint of its own.
 
         Raises:
-            ModelNotAvailableError: ``model_id`` is not registered and the
+            ModelNotAvailableError: ``model_id`` names an OCR model
+                (``kind: ocr``). Or it is not registered and the
                 request has no endpoint of its own to go to: the provider is
                 ``openai_compatible`` (each of its models carries its own
                 endpoint and key), or the id is a custom model's that does not
@@ -102,6 +103,13 @@ class LLMCreator:
                 # window lookups (``get_token_limit``) find the same model.
                 model_user_id = user_id
             model = ModelRegistry.get_instance().get_model(model_id, user_id=user_id)
+            if model is None and ModelRegistry.get_instance().is_ocr_model(model_id):
+                # Registered, but to price the OCR engine's requests: it has
+                # no chat endpoint, and sending it one would bill a chat as OCR.
+                raise ModelNotAvailableError(
+                    model_id,
+                    "it is an OCR model, which reads scanned pages and cannot answer a chat.",
+                )
             if model is None:
                 # Fail closed. Without a registered model there is no
                 # endpoint to pair the key with: the OpenAI client would

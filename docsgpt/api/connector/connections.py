@@ -12,7 +12,9 @@ Responses never include tokens or secrets.
 
 from __future__ import annotations
 
-from flask import current_app, jsonify, make_response, request
+from typing import Any, Callable, Optional, Union
+
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
 import uuid
@@ -374,15 +376,39 @@ class ConnectionSetup(Resource):
     @api.doc(
         description=(
             "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, "
-            "sync?: {items, frequency, name?, config?, folder_id?}}. allow_writes points GitHub's tool at its "
-            "write endpoint. config is the synced source's retrieval settings, validated like an upload's; "
+            "sync?: {items, frequency, name?, config?, folder_id?, allow_duplicate?}}. allow_writes points GitHub's "
+            "tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; "
             "folder_id files the new source in one of the owner's source folders (404 folder_not_found). "
             "Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only "
             "by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while "
-            "the account is paused. The source and tools are the team's."
+            "the account is paused. The source and tools are the team's. A file or folder selection is listed "
+            "before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, "
+            "is refused with 413 and code too_many_files or too_big_estimated (with the estimate). That check "
+            "needs the listing to finish in time (INGEST_PREFLIGHT_TIMEOUT; 0 turns it off): without it the sync "
+            "is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection "
+            "the owner already has a source of is refused with 409, code duplicate_source and source: "
+            "{id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first "
+            "ingest answers with that ingest's source."
         )
     )
-    def post(self, connection_id: str):
+    def post(self, connection_id: str) -> Response:
+        """Create the connection's tools and queue its first sync, as the connect wizard asks.
+
+        The sync is checked first (``_prepare_sync``): a bad request, a copy
+        of a source the owner has, or a selection over a size cap is answered
+        before any tool is discovered or made. Then the tools are made, then
+        the sync is queued.
+
+        Args:
+            connection_id: The connection being set up.
+
+        Returns:
+            200 ``{success, tools, sources}``; a source may be the ingest
+            already running for the same selection. Otherwise the refusal:
+            401, 403, 404, 409 (``reconnect``, ``connection_paused``,
+            ``duplicate_source``), 413 (a size cap), 502 (the service's tools
+            could not be read) or 500.
+        """
         user_id = _user_id()
         if not user_id:
             return _unauthorized()
@@ -417,6 +443,18 @@ class ConnectionSetup(Resource):
                               code="writes_forbidden")
             if disabled:
                 return _error("This connector is turned off by an admin", 403, code="disabled")
+            queue_sync = None
+            if body.get("sync"):
+                # Checked before any tool is made: a sync that is refused (a bad
+                # request, a copy, a selection over a size cap) answers without
+                # the tools, so it must not leave any behind.
+                checked = _prepare_sync(access.owner_id, row, body["sync"], actor=user_id)
+                if isinstance(checked, Response):
+                    return checked
+                if isinstance(checked, tuple):
+                    message, status, *code = checked
+                    return _error(message, status, **({"code": code[0]} if code else {}))
+                queue_sync = checked
             if discover:
                 # GitHub's tool is its MCP server, and so is an MCP preset's
                 # (rebuilt after it was deleted): read its actions before the
@@ -434,7 +472,10 @@ class ConnectionSetup(Resource):
                     return _error("The service's tools could not be reached. Try again.", 502,
                                   code="tools_unavailable")
             with db_session() as conn:
-                access, refused = _access(conn, connection_id, user_id, "manage")
+                # Asked again, now that the listing and the discovery are done:
+                # a team's account another Admin reconnected meanwhile is no
+                # longer this caller's to pick from, and their sync is not queued.
+                access, refused = _access(conn, connection_id, user_id, "pick" if queue_sync else "manage")
                 if refused is not None:
                     return refused
                 row = dict(access.row)
@@ -447,41 +488,56 @@ class ConnectionSetup(Resource):
                     )
                 account_parameters = service.connection_parameters(row)
                 tool_payload = [service.serialize_tool(tool, account_parameters) for tool in tools]
-            sources = []
-            if body.get("sync"):
-                started = _start_sync(access.owner_id, row, body["sync"], actor=user_id)
-                if isinstance(started, tuple):
-                    message, status, *code = started
-                    return _error(message, status, **({"code": code[0]} if code else {}))
-                sources.append(started)
+            sources = [queue_sync()] if queue_sync is not None else []
         except Exception as err:
             current_app.logger.error(f"Error setting up connection: {err}", exc_info=True)
             return _error("Failed to set up connection", 500)
         return make_response(jsonify({"success": True, "tools": tool_payload, "sources": sources}), 200)
 
 
-def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None):
-    """Queue the first ingest of a source synced from ``row``.
+def _prepare_sync(
+    user_id: str, row: dict, sync: dict, *, actor: str | None = None,
+) -> Union[Response, tuple, Callable[[], dict]]:
+    """Check the first ingest of a source synced from ``row``, and return what queues it.
+
+    Everything that can refuse the sync runs here, before the caller makes
+    the connection's tools; nothing is claimed or queued until the returned
+    function is called.
 
     Args:
         user_id: The connection's owner, and so the new source's: the person, or a team's principal.
         row: The connection row.
-        sync: ``{items, frequency, name?, config?, folder_id?}``. ``config`` is the source's
-            retrieval settings (a ``SourceConfig``), applied as an upload's are; ``folder_id`` one of
-            the owner's source folders to file the new source in.
+        sync: ``{items, frequency, name?, config?, folder_id?, allow_duplicate?}``. ``config`` is the
+            source's retrieval settings (a ``SourceConfig``), applied as an upload's are; ``folder_id``
+            one of the owner's source folders to file the new source in; ``allow_duplicate`` adds a
+            selection the owner already has a source of.
         actor: The person asking, when not the owner (a team's Admin): the source records them as
             who added it, they pay for it and hear its events.
 
     Returns:
-        The source summary, or ``(message, status)`` on a bad request.
+        ``(message, status)`` or ``(message, status, code)`` on a bad request,
+        the 409 response naming the source the owner already has of this
+        selection, or the 413 response for a connector selection over a size
+        cap. Otherwise a function that queues the ingest and returns the
+        source summary (of the ingest already in flight, when the same
+        selection is still in its first one).
     """
+    from docsgpt.api.user.sources import duplicates
     from docsgpt.api.user.sources.upload import (
         _claim_task_or_get_cached,
         _derive_source_id,
         _parse_source_config,
         _read_idempotency_key,
+        _release_claim,
         _scoped_idempotency_key,
+        copy_after_claim,
+        ingest_too_large_response,
+        join_in_flight_selection,
+        source_copy,
+        task_claimed,
     )
+    from docsgpt.parser.connectors.preflight import preflight_selection
+    from docsgpt.parser.ingest_limits import IngestTooLarge
     from docsgpt.api.user.tasks import ingest_connector_task, ingest_remote
 
     definition = catalog.get_definition(catalog.connector_key_for_row(row))
@@ -523,6 +579,18 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             return (str(err), 400)
         name = name or linear.selection_name(items)
     name = name or definition.name
+    idempotency_key, _ = _read_idempotency_key()
+    scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
+    allow_copy = duplicates.allows_duplicate(sync.get("allow_duplicate"))
+    # A repeat of a request already taken is answered from its key below.
+    repeat = task_claimed(scoped_key)
+
+    def _copy_of(selection: Any) -> Optional[Response]:
+        """The 409 for a selection the owner already has a source of; None for a new one or a copy asked for."""
+        if allow_copy or repeat:
+            return None
+        return source_copy(user_id, definition.sync_ingestor, selection, str(row["id"]))
+
     # Validate before claiming the idempotency key: a rejected request must
     # leave the key free for the corrected retry.
     if definition.auth_kind == "oauth":
@@ -530,6 +598,26 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         folder_ids = [str(i) for i in items.get("folder_ids") or [] if i]
         if not file_ids and not folder_ids:
             return ("Pick at least one file or folder", 400)
+        selection: Any = {
+            "provider": definition.sync_ingestor, "file_ids": file_ids, "folder_ids": folder_ids,
+            "recursive": bool(items.get("recursive", True)),
+        }
+        # Before the listing: a copy is refused without reading the folder again.
+        copy = _copy_of(selection)
+        if copy is not None:
+            return copy
+        # Sized from the listing before the idempotency key is claimed or
+        # anything queued: a selection over a cap is refused with the numbers.
+        # A repeat of a request already taken is answered from its key below.
+        if not repeat:
+            try:
+                preflight_selection(
+                    definition.sync_ingestor, str(row["id"]),
+                    {"file_ids": file_ids, "folder_ids": folder_ids, "recursive": bool(items.get("recursive", True))},
+                    user_id,
+                )
+            except IngestTooLarge as too_large:
+                return ingest_too_large_response(too_large)
         task_fn = ingest_connector_task
         kwargs = {
             "job_name": name,
@@ -552,6 +640,10 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
             missing = [f.label for f in definition.setup_fields if f.required and f.key not in source_data]
             if missing:
                 return (f"Missing: {', '.join(missing)}", 400)
+        selection = source_data
+        copy = _copy_of(selection)
+        if copy is not None:
+            return copy
         task_fn = ingest_remote
         kwargs = {
             "source_data": source_data,
@@ -564,21 +656,52 @@ def _start_sync(user_id: str, row: dict, sync: dict, *, actor: str | None = None
         }
     if actor and actor != user_id:
         kwargs["actor_id"] = actor
-    idempotency_key, _ = _read_idempotency_key()
-    scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
-    task_id = None
-    if scoped_key:
-        task_id, cached = _claim_task_or_get_cached(scoped_key, "connection_setup_sync")
-        if cached is not None:
-            return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": name}
-    source_id = str(_derive_source_id(scoped_key)) if scoped_key else str(uuid.uuid4())
-    options = {"task_id": task_id} if task_id else {}
-    if folder_id:
-        kwargs["folder_id"] = folder_id
-    task = task_fn.apply_async(
-        kwargs={**kwargs, "idempotency_key": scoped_key, "source_id": source_id}, **options,
-    )
-    return {"id": source_id, "task_id": task_id or task.id, "name": name, "sync_frequency": frequency}
+
+    def _queue() -> dict:
+        """Claim the request's key, join the same selection's first ingest or queue this one."""
+        task_id = None
+        if scoped_key:
+            task_id, cached = _claim_task_or_get_cached(scoped_key, "connection_setup_sync")
+            if cached is not None:
+                return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": name}
+        source_id = str(_derive_source_id(scoped_key)) if scoped_key else str(uuid.uuid4())
+        claimed_key = scoped_key
+        if not allow_copy:
+            # The same selection still in its first ingest has no source row to
+            # be found by: that ingest is joined, not started again.
+            claimed_key, task_id, joined = join_in_flight_selection(
+                user_id, duplicates.selection_identity(definition.sync_ingestor, selection, str(row["id"])),
+                "ingest_connector_task" if task_fn is ingest_connector_task else "ingest_remote",
+                claimed_key, task_id, source_id,
+            )
+            if joined is not None:
+                _release_claim(claimed_key)
+                return {
+                    "id": joined["source_id"], "task_id": joined["task_id"], "name": name, "sync_frequency": frequency,
+                }
+            # A first ingest that ended since the copy check above: its source
+            # is answered, as an ingest in flight is. Not refused: the
+            # connection's tools are already made.
+            existing = copy_after_claim(claimed_key, user_id, definition.sync_ingestor, selection, str(row["id"]))
+            if existing is not None:
+                return {"id": existing["id"], "task_id": None, "name": existing.get("name") or name,
+                        "sync_frequency": frequency}
+        options = {"task_id": task_id} if task_id else {}
+        if folder_id:
+            kwargs["folder_id"] = folder_id
+        try:
+            task = task_fn.apply_async(
+                kwargs={**kwargs, "idempotency_key": scoped_key, "source_id": source_id}, **options,
+            )
+        except Exception:
+            # Nothing was queued: a claim left behind would answer a retry with
+            # the same key as if this task were running, for a day.
+            if claimed_key:
+                _release_claim(claimed_key)
+            raise
+        return {"id": source_id, "task_id": task_id or task.id, "name": name, "sync_frequency": frequency}
+
+    return _queue
 
 
 @connections_ns.route("/connections/<string:connection_id>/repositories")
