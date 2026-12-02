@@ -819,6 +819,8 @@ class TestSignalGroups:
     def test_stop_signals_every_group_whatever_its_leader_did(self, monkeypatch):
         sent = []
         monkeypatch.setattr(dev, "_signal", lambda process, number: sent.append((process.pid, number)))
+        # The ids are made up: a real group with one of them must not hold the wait open.
+        monkeypatch.setattr(dev, "_group_alive", lambda process: False)
         running, exited = FakeProcess(), FakeProcess(code=0)
         running.pid, exited.pid = 101, 102
         running.code = None
