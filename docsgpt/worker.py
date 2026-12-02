@@ -2366,7 +2366,10 @@ def _ocr_refused_files(
 
 
 def _worst_ocr_refusal(reasons: Iterable[str]) -> Optional[str]:
-    """The refusal to name among files OCR did not run on: ``budget``, else ``no_payer``, else ``off``; None for none."""
+    """The refusal to name among files OCR did not run on.
+
+    ``budget``, else ``no_payer``, else ``off``; None for none.
+    """
     found = set(reasons)
     for reason in (ocr_usage.REFUSED_BUDGET, ocr_usage.REFUSED_NO_PAYER, ocr_usage.REFUSED_OFF):
         if reason in found:

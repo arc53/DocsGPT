@@ -962,7 +962,9 @@ class TestOneNoticePerStateChange:
         harness.sync()
         assert [n.kind for n in notices] == ["source_ocr_skipped", "source_ocr_skipped"]
 
-    def test_skipped_ocr_is_announced_in_a_new_period_with_nothing_changed(self, harness, allowance, notices, monkeypatch):
+    def test_skipped_ocr_is_announced_in_a_new_period_with_nothing_changed(
+        self, harness, allowance, notices, monkeypatch,
+    ):
         """An unchanged selection whose scans still wait is announced again once a new period begins."""
         from datetime import datetime, timezone
 
