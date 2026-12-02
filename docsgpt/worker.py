@@ -1207,7 +1207,7 @@ def ingest_worker(
 
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
             tokens = count_tokens_docs(docs)
-            check_token_count(tokens)
+            check_token_count(tokens, token_limit_for(user))
 
             vector_store_path = os.path.join(temp_dir, "vector_store")
             os.makedirs(vector_store_path, exist_ok=True)
@@ -2695,7 +2695,7 @@ def remote_worker(
         docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
         tokens = count_tokens_docs(docs)
         logging.info("Total tokens calculated: %d", tokens)
-        check_token_count(tokens)
+        check_token_count(tokens, token_limit_for(user))
 
         # Build directory structure from loaded documents
         # Format matches local file uploads: nested structure with type, size_bytes, token_count
