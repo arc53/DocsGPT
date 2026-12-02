@@ -926,8 +926,9 @@ def _no_single_head() -> str:
         except Exception:  # noqa: BLE001 - a broken script directory is a doctor finding, not a crash
             heads = []
     if len(heads) > 1:
-        return (f"this checkout's migrations have several migration heads ({', '.join(heads)}); merge or "
-                "renumber them, then run `docsgpt migrate`")
+        return (f"this checkout's migrations have several migration heads ({', '.join(heads)}); point one's "
+                "down_revision at the other, or add a merge revision (`alembic merge heads`), then run "
+                "`docsgpt migrate`")
     return "this installation cannot read its migrations; reinstall DocsGPT, then run `docsgpt migrate`"
 
 

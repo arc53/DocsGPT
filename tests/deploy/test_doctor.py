@@ -1078,7 +1078,7 @@ class TestSeveralStoredRevisions:
 
 
 class TestSeveralMigrationHeads:
-    """A checkout with two migrations of the same number (before one is renumbered) has no single head.
+    """A checkout with two migrations of the same number (before one is rebased) has no single head.
 
     Startup cannot migrate it either, but the installation is not broken: reinstalling would not help.
     """
@@ -1097,6 +1097,8 @@ class TestSeveralMigrationHeads:
         assert check.level == "fail"
         assert ours in check.detail and theirs in check.detail and "several migration heads" in check.detail
         assert "reinstall" not in check.detail
+        # A new revision id alone leaves both heads; one must follow the other, or a merge join them.
+        assert "renumber" not in check.detail and "down_revision" in check.detail
 
     def test_an_empty_schema_names_the_heads(self, tmp_path, monkeypatch):
         ours, theirs = _two_heads(tmp_path, monkeypatch)
