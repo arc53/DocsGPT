@@ -1,4 +1,4 @@
-"""0070 cost limit precision — a cost limit to eight decimal places, as costs are recorded.
+"""0071 cost limit precision — a cost limit to eight decimal places, as costs are recorded.
 
 ``quota_policies.cost_limit_usd`` was ``NUMERIC(12,4)``, so no limit could be
 under $0.0001, and a smaller one was rounded on the way in: $0.00003 was
@@ -20,14 +20,14 @@ scale. Downgrade goes back to four places, rounding up so that a limit under
 $0.0001 becomes $0.0001 and not a block, and capping at the most the narrower
 column holds.
 
-Revision ID: 0070_cost_limit_precision
-Revises: 0069_human_in_the_loop
+Revision ID: 0071_cost_limit_precision
+Revises: 0070_ocr_usage
 """
 
 from alembic import op
 
-revision = "0070_cost_limit_precision"
-down_revision = "0069_human_in_the_loop"
+revision = "0071_cost_limit_precision"
+down_revision = "0070_ocr_usage"
 branch_labels = None
 depends_on = None
 

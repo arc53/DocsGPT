@@ -1,4 +1,4 @@
-"""Migration 0070 stores ``quota_policies.cost_limit_usd`` to eight decimals, and can go back to four."""
+"""Migration 0071 stores ``quota_policies.cost_limit_usd`` to eight decimals, and can go back to four."""
 
 import importlib
 from contextlib import contextmanager
@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 
 @contextmanager
 def _migration(conn):
-    migration = importlib.import_module("docsgpt.alembic.versions.0070_cost_limit_precision")
+    migration = importlib.import_module("docsgpt.alembic.versions.0071_cost_limit_precision")
     with patch.object(migration, "op", Operations(MigrationContext.configure(conn))):
         yield migration
 

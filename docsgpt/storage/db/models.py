@@ -1801,7 +1801,7 @@ quota_policies_table = Table(
     Column("bucket", Text, nullable=False, server_default="all"),
     Column("token_limit", BigInteger),
     Column("token_unlimited", Boolean, nullable=False, server_default="false"),
-    # Widened from (12, 4) in ``0070_cost_limit_precision``: the scale of ``token_usage.cost``.
+    # Widened from (12, 4) in ``0071_cost_limit_precision``: the scale of ``token_usage.cost``.
     Column("cost_limit_usd", Numeric(16, 8)),
     Column("cost_unlimited", Boolean, nullable=False, server_default="false"),
     Column("enabled", Boolean, nullable=False, server_default="true"),
