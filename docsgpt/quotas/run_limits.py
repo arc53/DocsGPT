@@ -13,6 +13,14 @@ The agent limit is checked before the payer's allowance, and the first one
 used up is named. Only the agent's token limit applies inside a run: a run is
 one request, so the run that crosses the request limit completes.
 
+A deployment's own budget (``QuotaDefaultsProvider.run_budget_exceeded``) is
+asked after those, at most once every :data:`PROVIDER_CHECK_SECONDS` per run,
+and stops the run the same way.
+
+Remote OCR is checked like a model call: each request to a remote OCR engine
+checks the limits of the run it is billed to first
+(``docsgpt.parser.file.ocr_usage.ocr_refusal``).
+
 The check costs no query while neither the payer nor the agent has a limit,
 and one read per call otherwise. A database error allows the call, as the
 pre-run check does: a quota outage must not take chat down. A team principal
@@ -23,6 +31,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import time
 from typing import Any, Mapping, Optional, Union
 
 from sqlalchemy import text
@@ -53,6 +62,14 @@ AGENT_LIMIT_ERROR_TYPE = "budget_exceeded"
 
 #: The ``error_type`` values a headless run stopped mid-way by a limit returns.
 RUN_LIMIT_ERROR_TYPES = (PAYER_OUT_OF_ALLOWANCE, AGENT_LIMIT_ERROR_TYPE)
+
+#: How often, at most, one run asks the deployment's provider about a budget of its own.
+PROVIDER_CHECK_SECONDS = 30.0
+
+
+def _monotonic() -> float:
+    """Seam for tests."""
+    return time.monotonic()
 
 
 class RunLimitReached(QuotaExceededError):
@@ -148,6 +165,8 @@ class RunLimits:
     Attributes:
         payer: The person the run bills.
         outside: The run is outside traffic on a published agent.
+        kind: What the run is, for the provider's own budget; None reads
+            it from the run's billing when a call is checked.
         reached: The stop, once a call was refused; every later call is
             refused with it, without another query.
     """
@@ -161,8 +180,12 @@ class RunLimits:
         resets_at: Optional[datetime.datetime] = None,
         agent: Optional[_AgentTokenLimit] = None,
         outside: bool = False,
+        kind: Optional[str] = None,
     ) -> None:
         self.payer = payer
+        self.kind = kind
+        # When the provider's own budget was last asked about (``_monotonic``).
+        self._provider_checked_at: Optional[float] = None
         # Only the buckets with a limit; checked in order (``all`` first).
         self._limits = {bucket: resolved for bucket, resolved in (limits or {}).items() if not resolved.unlimited}
         self._window_start = window_start
@@ -183,6 +206,7 @@ class RunLimits:
         outside: bool = False,
         now: Optional[datetime.datetime] = None,
         policy_memo: Optional[dict[str, list[dict]]] = None,
+        kind: Optional[str] = None,
     ) -> Optional["RunLimits"]:
         """Resolve a run's limits as it starts.
 
@@ -197,6 +221,7 @@ class RunLimits:
             now: Reference instant, for tests.
             policy_memo: Policy rows already read in this request, by payer
                 (:func:`~docsgpt.quotas.service.policy_rows`).
+            kind: What the run is; left out, the run's billing says.
 
         Returns:
             The run's limits, or None when there is no payer to check.
@@ -231,7 +256,8 @@ class RunLimits:
             logger.exception("run limits could not be read; the run is not checked", extra={"user_id": payer})
             resolved = {}
         return cls(
-            payer, limits=resolved, window_start=start, resets_at=resets_at, agent=agent_limit, outside=outside
+            payer, limits=resolved, window_start=start, resets_at=resets_at, agent=agent_limit, outside=outside,
+            kind=kind,
         )
 
     def fresh(self) -> "RunLimits":
@@ -240,10 +266,15 @@ class RunLimits:
         Returns:
             A new :class:`RunLimits` over the same budgets, window and agent limit.
         """
-        renewed = RunLimits(self.payer, agent=self._agent, outside=self.outside)
+        renewed = RunLimits(self.payer, agent=self._agent, outside=self.outside, kind=self.kind)
         renewed._limits = dict(self._limits)
         renewed._window_start, renewed._resets_at = self._window_start, self._resets_at
         return renewed
+
+    @property
+    def agent_id(self) -> Optional[str]:
+        """The id of the agent whose token limit the run is held to; None without one, or known by key alone."""
+        return self._agent.agent_id if self._agent is not None else None
 
     @property
     def limited(self) -> bool:
@@ -251,25 +282,52 @@ class RunLimits:
         return bool(self._limits) or self._agent is not None
 
     def check_call(self) -> None:
-        """Refuse the next model call when a limit is used up.
+        """Refuse the next paid call (a model call, a remote OCR request) when a limit is used up.
 
-        Costs no query when nothing is limited, or once the run was stopped.
+        The stored limits first, then the deployment's own budget
+        (``QuotaDefaultsProvider.run_budget_exceeded``), which is asked at
+        most once every :data:`PROVIDER_CHECK_SECONDS`. Costs no query when
+        nothing is limited, or once the run was stopped.
 
         Raises:
-            RunLimitReached: The agent's token limit or the payer's allowance is used up.
+            RunLimitReached: The agent's token limit, the payer's allowance or
+                the deployment's own budget is used up.
         """
         if self.reached is not None:
             raise self.reached
-        if not self.limited:
-            return
-        try:
-            exceeded = self._exceeded()
-        except Exception:
-            logger.exception("run limit check failed; allowing the call", extra={"user_id": self.payer})
-            return
+        exceeded: Optional[Union[QuotaExceeded, AgentLimitExceeded]] = None
+        if self.limited:
+            try:
+                exceeded = self._exceeded()
+            except Exception:
+                logger.exception("run limit check failed; allowing the call", extra={"user_id": self.payer})
+                return
+        if exceeded is None:
+            exceeded = self._provider_exceeded()
         if exceeded is not None:
             self.reached = RunLimitReached(exceeded, outside=self.outside)
             raise self.reached
+
+    def _provider_exceeded(self) -> Optional[QuotaExceeded]:
+        """The deployment's own budget when it is used up; asked at most every ``PROVIDER_CHECK_SECONDS``."""
+        now = _monotonic()
+        last = self._provider_checked_at
+        if last is not None and now - last < PROVIDER_CHECK_SECONDS:
+            return None
+        self._provider_checked_at = now
+        kind = self.kind
+        if kind is None:
+            from docsgpt.quotas.payer import current_run_billing
+
+            billing = current_run_billing()
+            kind = billing.kind if billing is not None else None
+        try:
+            from docsgpt.quotas.providers import get_defaults_provider
+
+            return get_defaults_provider().run_budget_exceeded(self.payer, kind)
+        except Exception:
+            logger.exception("the provider's run budget check failed; allowing the call", extra={"user_id": self.payer})
+            return None
 
     def _exceeded(self) -> Optional[Union[QuotaExceeded, AgentLimitExceeded]]:
         """The agent limit used up, else the payer's first budget used up, else None (one connection)."""

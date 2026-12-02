@@ -9,14 +9,17 @@ after repeated failures passes ``schedule_paused`` (``schedule_failed`` for
 its first failure, when that is switched on), and the weekly docs-gap digest
 passes ``docs_gaps``, and a team's admins hear ``payer_left`` when removing
 or demoting a member pauses the schedules or outside access that member paid
-for, and a chat turn that paused for the user passes ``tool_approval`` (a
-tool call to approve) or ``question`` (the assistant's questions; see
-:mod:`docsgpt.notifications.paused_turn`), and the people a run asks get
-``request`` (``docsgpt.person_requests.notices``), whose starter, when the
-run has no chat, hears ``request_answered`` or ``request_expired`` once it is
-settled, and ``workflow_stopped`` when the run could not go on after the
-answer, or (a run with no chat) went on and failed at a later step
-(``docsgpt.person_requests.resume``); another caller may pass
+for, and a source's owner hears ``source_paused``, ``source_partial`` and
+``source_ocr_skipped`` once each time its sync pauses itself, it first
+becomes partly indexed, or OCR is first skipped on it in a quota period
+(``docsgpt/parser/sync_health.py``), and a chat turn that paused for the
+user passes ``tool_approval`` (a tool call to approve) or ``question`` (the
+assistant's questions; see :mod:`docsgpt.notifications.paused_turn`), and the
+people a run asks get ``request`` (``docsgpt.person_requests.notices``), whose
+starter, when the run has no chat, hears ``request_answered`` or
+``request_expired`` once it is settled, and ``workflow_stopped`` when the run
+could not go on after the answer, or (a run with no chat) went on and failed
+at a later step (``docsgpt.person_requests.resume``); another caller may pass
 its own word. A known kind gets
 a fixed heading: the web app shows its translated heading on the toast
 (``backgroundJobs.notify.title.<kind>``) and Web Push, which the server words
@@ -44,6 +47,9 @@ KIND_HEADINGS: Dict[str, str] = {
     "schedule_failed": "Scheduled task failed",
     "docs_gaps": "Weekly docs-gap summary",
     "payer_left": "Paused until someone takes over",
+    "source_paused": "Source sync paused",
+    "source_partial": "Source partly indexed",
+    "source_ocr_skipped": "OCR skipped on a source",
     "tool_approval": "Tool approval needed",
     "question": "A question for you",
     "request": "Waiting for you",

@@ -230,12 +230,18 @@ def paused_items(conn, team_id: str) -> list[dict]:
     for item, payer in found:
         item["paid_by"] = person_ref(payer, labels)
         items.append(item)
+    from docsgpt.parser.sync_health import FAILURE_PAUSE_REASONS
+
+    # Paused for want of a payer. A sync that paused itself after failing
+    # shares the key, and is shown on the source, not here.
     sources = conn.execute(
         text(
             "SELECT id, name, metadata -> 'sync_paused' AS paused FROM sources "
-            "WHERE user_id = :principal AND jsonb_typeof(metadata -> 'sync_paused') = 'object' ORDER BY name, id"
+            "WHERE user_id = :principal AND jsonb_typeof(metadata -> 'sync_paused') = 'object' "
+            "AND NOT (COALESCE(metadata -> 'sync_paused' ->> 'reason', '') = ANY(:failure_reasons)) "
+            "ORDER BY name, id"
         ),
-        {"principal": principal},
+        {"principal": principal, "failure_reasons": list(FAILURE_PAUSE_REASONS)},
     ).mappings().fetchall()
     for row in sources:
         paused: dict[str, Any] = row["paused"] or {}

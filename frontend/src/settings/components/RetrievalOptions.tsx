@@ -193,6 +193,11 @@ export type RetrievalOptionsValue = {
     max_chunks: number | null;
     gleanings: number;
   };
+  // `auto`: scanned pages and images are read with OCR when the deployment
+  // has it on. `off`: text layers only.
+  parsing: {
+    ocr: 'auto' | 'off';
+  };
 };
 
 export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
@@ -231,7 +236,44 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
     max_chunks: null,
     gleanings: 0,
   },
+  parsing: {
+    ocr: 'auto',
+  },
 };
+
+/**
+ * What OCR is on this deployment, for the "Read scanned pages and images"
+ * switch (`/api/config`, `source_ocr`): `paid` when its pages are billed to
+ * the user's usage, `free` when it runs on the operator's own hardware at no
+ * cost, `off` when the deployment has OCR off (there is nothing to switch).
+ */
+export type SourceOcrMode = 'paid' | 'free' | 'off';
+
+/** Read `source_ocr` from `/api/config`; `off` for anything else. */
+export function sourceOcrMode(config: unknown): SourceOcrMode {
+  const raw = (config as { source_ocr?: unknown } | null)?.source_ocr;
+  return raw === 'paid' || raw === 'free' ? raw : 'off';
+}
+
+// Source types whose content is not files a parser reads (pages, repos,
+// posts, issues): OCR has nothing to do there.
+const NO_FILE_SOURCE_TYPES = new Set([
+  'crawler',
+  'url',
+  'sitemap',
+  'github',
+  'reddit',
+  'linear',
+]);
+
+/**
+ * Whether a source of this type reads files (an upload, a connector's
+ * drive, an S3 bucket), so that turning OCR off or on means something.
+ * An unknown type counts: the switch is harmless where nothing is scanned.
+ */
+export function sourceReadsFiles(type?: string | null): boolean {
+  return !type || !NO_FILE_SOURCE_TYPES.has(type);
+}
 
 const CHUNKING_STRATEGIES: ChunkingStrategy[] = [
   'classic_chunk',
@@ -385,6 +427,9 @@ export function configToOptions(config?: SourceConfig): RetrievalOptionsValue {
       max_chunks: graph.max_chunks ?? d.graph.max_chunks,
       gleanings: graph.gleanings ?? d.graph.gleanings,
     },
+    parsing: {
+      ocr: config?.parsing?.ocr === 'off' ? 'off' : d.parsing.ocr,
+    },
   };
 }
 
@@ -444,6 +489,9 @@ export function optionsToConfig(value: RetrievalOptionsValue): SourceConfig {
         : null,
       max_chunks: value.graph.max_chunks,
       gleanings: value.graph.gleanings,
+    },
+    parsing: {
+      ocr: value.parsing.ocr,
     },
   };
 }
@@ -518,6 +566,10 @@ type RetrievalOptionsProps = {
   // Shows the file-link switch: the source is synced from a service whose
   // files have web links (see `sourceHasFileLinks`).
   linksAvailable?: boolean;
+  // Shows the "Read scanned pages and images" switch: what OCR is on this
+  // deployment (see `SourceOcrMode`), for a source that reads files.
+  // `off`, the default, leaves it out: there is nothing to switch.
+  sourceOcr?: SourceOcrMode;
 };
 
 /**
@@ -541,6 +593,7 @@ export default function RetrievalOptions({
   decision = NO_DECISION_FEATURES,
   variant = 'default',
   linksAvailable = false,
+  sourceOcr = 'off',
 }: RetrievalOptionsProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -1177,6 +1230,41 @@ export default function RetrievalOptions({
                       raw === '' ? null : Math.max(1, Number(raw) || 1),
                   });
                 }}
+              />
+            </SettingRow>
+          </SettingRows>
+        </div>
+      )}
+
+      {/* Parsing group: whether scans and images are read (next sync) */}
+      {sourceOcr !== 'off' && (
+        <div className={cn('flex flex-col gap-3', ingestHidden && 'hidden')}>
+          <GroupHeader title={tr('parsing.title')} tag={tag('parsing.tag')} />
+          <SettingRows>
+            <SettingRow
+              label={tr(
+                sourceOcr === 'paid' ? 'parsing.ocrPaid' : 'parsing.ocrFree',
+              )}
+              description={tr(
+                sourceOcr === 'paid'
+                  ? 'parsing.ocrPaidHint'
+                  : 'parsing.ocrFreeHint',
+              )}
+              htmlFor="parsing-ocr"
+            >
+              <Switch
+                id="parsing-ocr"
+                checked={value.parsing.ocr !== 'off'}
+                disabled={disabled}
+                onCheckedChange={(checked) =>
+                  onChange({
+                    ...value,
+                    parsing: {
+                      ...value.parsing,
+                      ocr: checked ? 'auto' : 'off',
+                    },
+                  })
+                }
               />
             </SettingRow>
           </SettingRows>

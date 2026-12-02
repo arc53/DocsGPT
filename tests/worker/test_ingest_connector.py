@@ -776,6 +776,58 @@ class TestConnectorDownloadFailures:
 
 
 @pytest.mark.unit
+class TestConnectorSkippedByTheListingFilter:
+    """What the connector's filter left out is reported by reason, and is not a failure."""
+
+    def test_the_result_and_the_event_carry_the_counts(
+        self, task_self, published, monkeypatch, _mock_connector_pipeline,
+    ):
+        _mock_connector_pipeline.download_to_directory.return_value = {
+            "files_downloaded": 2, "files_failed": 0, "folders_failed": 0, "files_skipped": 7, "empty_result": False,
+            "skipped": {"excluded_dir": 1, "excluded_type": 5, "file_too_big": 1},
+        }
+        _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        expected = {"excluded_dir": 1, "excluded_type": 5, "file_too_big": 1}
+        assert result["status"] == "complete" and "partial" not in result
+        assert result["skipped"] == expected
+        kind, payload = published[-1]
+        assert kind == "source.ingest.completed"
+        assert payload["skipped"] == expected
+        assert "files_failed" not in payload
+
+    def test_a_selection_skipped_whole_says_why_it_is_empty(
+        self, task_self, published, monkeypatch, _mock_connector_pipeline,
+    ):
+        _mock_connector_pipeline.download_to_directory.return_value = {
+            "files_downloaded": 0, "files_failed": 0, "folders_failed": 0, "files_skipped": 1, "empty_result": True,
+            "skipped": {"file_too_big": 1},
+        }
+        uploads = _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        assert result["skipped"] == {"file_too_big": 1}
+        kind, payload = published[-1]
+        assert kind == "source.ingest.completed"
+        assert payload["no_changes"] is True and payload["skipped"] == {"file_too_big": 1}
+        assert uploads == []
+
+    def test_nothing_skipped_adds_no_field(self, task_self, published, monkeypatch, _mock_connector_pipeline):
+        _mock_connector_pipeline.download_to_directory.return_value = {
+            "files_downloaded": 2, "files_skipped": 3, "empty_result": False, "skipped": {},
+        }
+        _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        assert "skipped" not in result
+        assert "skipped" not in published[-1][1]
+
+
+@pytest.mark.unit
 class TestConnectorUnparsedFiles:
     """A downloaded file that cannot be parsed is skipped and reported, not fatal to the source (ledger #90)."""
 

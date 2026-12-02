@@ -305,3 +305,111 @@ def test_celery_runs_this_scheduler():
     from docsgpt import celeryconfig
 
     assert symbol_by_name(celeryconfig.beat_scheduler) is beat_scheduler.DocsGPTScheduler
+
+
+# An upgrade that replaces beat entries: the three per-frequency sync ticks became one (``schedule-due-syncs``).
+
+
+class DictRedis:
+    """Redis as RedBeat's ``setup_schedule`` uses it: hashes, one sorted set and one set, in dicts."""
+
+    def __init__(self):
+        self.hashes, self.zset, self.sets = {}, {}, {}
+
+    def smembers(self, key):
+        return set(self.sets.get(key, set()))
+
+    def sadd(self, key, *members):
+        self.sets.setdefault(key, set()).update(members)
+
+    def srem(self, key, *members):
+        self.sets.get(key, set()).difference_update(members)
+
+    def hget(self, key, field):
+        return self.hashes.get(key, {}).get(field)
+
+    def hset(self, key, field, value):
+        self.hashes.setdefault(key, {})[field] = value
+
+    def hsetnx(self, key, field, value):
+        self.hashes.setdefault(key, {}).setdefault(field, value)
+
+    def zadd(self, key, scores):
+        self.zset.update(scores)
+
+    def zrem(self, key, member):
+        self.zset.pop(member, None)
+
+    def delete(self, key):
+        self.hashes.pop(key, None)
+
+    def pipeline(self):
+        return _Pipeline(self)
+
+
+class _Pipeline:
+    """Runs each command as it is given, and hands the results back from ``execute``."""
+
+    def __init__(self, redis):
+        self.redis, self.results = redis, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __getattr__(self, name):
+        command = getattr(self.redis, name)
+        return lambda *args, **kwargs: self.results.append(command(*args, **kwargs))
+
+    def execute(self):
+        results, self.results = self.results, []
+        return results
+
+
+def _beat(schedule, redis, monkeypatch):
+    """A beat starting with ``schedule`` registered, on ``redis``."""
+    import redbeat.schedulers
+
+    app = Celery("beat-upgrade", set_as_current=False)
+    app.conf.redbeat_key_prefix = "redbeat:test:"
+    app.conf.redbeat_redis_url = "redis://unused"
+    app.conf.beat_schedule = schedule
+    monkeypatch.setattr(redbeat.schedulers, "get_redis", lambda app=None: redis)
+    DocsGPTScheduler(app, lazy=True, lock_timeout=90).setup_schedule()
+
+
+@pytest.mark.unit
+def test_entries_a_release_no_longer_registers_are_dropped_from_redis_when_beat_starts(monkeypatch):
+    """The three per-frequency sync ticks must not go on firing beside the one entry that replaced them."""
+    from docsgpt.api.user.tasks import setup_periodic_tasks
+
+    redis = DictRedis()
+    before = {
+        f"schedule-syncs-{frequency}": {
+            "task": "docsgpt.api.user.tasks.schedule_syncs", "schedule": every, "args": (frequency,),
+        }
+        for frequency, every in (("daily", timedelta(days=1)), ("weekly", timedelta(weeks=1)),
+                                 ("monthly", timedelta(days=30)))
+    }
+    before["reconciliation"] = {"task": "docsgpt.api.user.tasks.reconciliation_task", "schedule": timedelta(seconds=30)}
+    _beat(before, redis, monkeypatch)
+    old_keys = {f"redbeat:test:schedule-syncs-{frequency}" for frequency in ("daily", "weekly", "monthly")}
+    assert old_keys <= set(redis.hashes) and old_keys <= set(redis.zset)
+
+    # This release's entries, as ``setup_periodic_tasks`` registers them.
+    sender = MagicMock()
+    setup_periodic_tasks(sender)
+    now = {
+        call.kwargs["name"]: {"task": call.args[1].task, "schedule": call.args[0], "args": call.args[1].args}
+        for call in sender.add_periodic_task.call_args_list
+    }
+    _beat(now, redis, monkeypatch)
+
+    # Gone from the entries, from the set beat reads what is due from, and from the names it tracks.
+    assert not old_keys & set(redis.hashes) and not old_keys & set(redis.zset)
+    assert not {name for name in redis.sets["redbeat:test::statics"] if name.startswith("schedule-syncs-")}
+    assert "redbeat:test:schedule-due-syncs" in redis.hashes and "redbeat:test:schedule-due-syncs" in redis.zset
+    # An entry both releases register is kept.
+    assert "redbeat:test:reconciliation" in redis.hashes
