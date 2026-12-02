@@ -37,6 +37,7 @@ from typing import Any, Mapping, Optional, Union
 from sqlalchemy import text
 
 from docsgpt.core.settings import settings
+from docsgpt.pricing import format_usd
 from docsgpt.quotas.agent_limits import WINDOW_HOURS, AgentLimitExceeded, _flag
 from docsgpt.quotas.pause import PAYER_OUT_OF_ALLOWANCE
 from docsgpt.quotas.resolver import ResolvedLimits, resolve_limits
@@ -114,7 +115,7 @@ class RunLimitReached(QuotaExceededError):
             return PAUSED_MESSAGE
         exceeded = self.exceeded
         if exceeded.budget == "cost":
-            amounts = f"${exceeded.usage:.2f} of ${exceeded.limit:.2f}"
+            amounts = f"{format_usd(exceeded.usage)} of {format_usd(exceeded.limit)}"
         else:
             amounts = f"{int(exceeded.usage):,} of {int(exceeded.limit):,} tokens"
         return f"Usage quota reached ({amounts}). It resets at {exceeded.resets_at.isoformat()}."

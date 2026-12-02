@@ -125,6 +125,13 @@ class TestTheToolLoopStops:
                 list(llm.gen_stream(model="m", messages=MESSAGES))
         assert llm.calls == 0
 
+    def test_a_tiny_cost_limit_is_named_in_the_message(self):
+        exceeded = QuotaExceeded(
+            user_id="dana", bucket="all", budget="cost", usage=0.00006, limit=0.00005, source="user",
+            source_id=None, resets_at=datetime.datetime(2026, 10, 1, tzinfo=datetime.timezone.utc),
+        )
+        assert "$0.00006 of $0.00005" in RunLimitReached(exceeded).message
+
     def test_the_request_bucket_counts(self, db):
         _limit(db, tokens=50, bucket="agent")
         _spend(db, tokens=50, api_key="k-any")

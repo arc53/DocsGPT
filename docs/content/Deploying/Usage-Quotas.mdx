@@ -147,7 +147,7 @@ A `PUT` body sets, per budget, a limit or the unlimited flag; leave both out to 
 | --- | --- | --- | --- |
 | `token_limit` | integer or `null` | `null` | Token budget per window. `0` blocks the user. |
 | `token_unlimited` | boolean | `false` | No token limit at this layer. |
-| `cost_limit_usd` | number or `null` | `null` | Cost budget per window, in USD (stored to 4 decimal places). `0` blocks the user. |
+| `cost_limit_usd` | number or `null` | `null` | Cost budget per window, in USD, stored to 8 decimal places like the cost of each call, so a limit can be as small as `0.00000001`. `0` blocks the user. |
 | `cost_unlimited` | boolean | `false` | No cost limit at this layer. |
 | `enabled` | boolean | `true` | `false` keeps the policy but ignores it, so the next layer applies. |
 | `bucket` | string | `all` | `all`, `direct` or `agent` (see below). |
@@ -155,7 +155,8 @@ A `PUT` body sets, per budget, a limit or the unlimited flag; leave both out to 
 
 A `PUT` replaces the whole policy for that layer and bucket, so send every field you want to keep. It returns
 `400` when a budget has both a limit and its unlimited flag set, when neither budget has a limit or an unlimited
-flag (delete the policy instead), when a value has the wrong type or is out of range (negative or too large), or when
-`bucket` isn't one of `all`, `direct` or `agent`.
+flag (delete the policy instead), when a value has the wrong type or is out of range (negative or too large), when
+a cost limit above zero is too small to store (it would round to `0`, a block), or when `bucket` isn't one of
+`all`, `direct` or `agent`.
 
 `bucket` (default `all`) narrows a policy to `direct` traffic (chat without an agent) or `agent` traffic (anything that runs through an agent, whether or not the agent has an API key). A request must fit both its own bucket and `all`. The dashboard edits `all`.

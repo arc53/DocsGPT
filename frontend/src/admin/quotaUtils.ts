@@ -38,6 +38,27 @@ export type QuotaForm = {
   note: string;
 };
 
+/** Decimal places a USD amount is stored to: a call's cost, and a cost limit. */
+export const COST_DECIMALS = 8;
+
+/**
+ * A cost limit as it would be typed: `0.00000001`, where `String` gives
+ * `1e-8`.
+ */
+function plainAmount(value: number): string {
+  const fixed = value.toFixed(COST_DECIMALS);
+  return fixed.replace(/\.?0+$/, '');
+}
+
+/**
+ * Fraction digits for a USD amount: two, or all that are stored for an
+ * amount under a cent, which two would show as $0.00.
+ */
+export function usdFractionDigits(value?: number | null): number {
+  const amount = Math.abs(value ?? 0);
+  return amount > 0 && amount < 0.01 ? COST_DECIMALS : 2;
+}
+
 const mode = (limit: number | null, unlimited: boolean): BudgetMode => {
   if (unlimited) return 'unlimited';
   return limit === null || limit === undefined ? 'inherit' : 'limit';
@@ -53,7 +74,7 @@ export function policyToForm(policy?: QuotaPolicy | null): QuotaForm {
       ? mode(policy.cost_limit_usd, policy.cost_unlimited)
       : 'inherit',
     costLimit:
-      policy?.cost_limit_usd != null ? String(policy.cost_limit_usd) : '',
+      policy?.cost_limit_usd != null ? plainAmount(policy.cost_limit_usd) : '',
     note: policy?.note ?? '',
   };
 }
@@ -110,7 +131,10 @@ export function fmtUsd(value?: number | null): string {
   return new Intl.NumberFormat(undefined, {
     style: 'currency',
     currency: 'USD',
-    maximumFractionDigits: value != null && value < 1 ? 4 : 2,
+    maximumFractionDigits: Math.max(
+      usdFractionDigits(value),
+      value != null && value < 1 ? 4 : 2,
+    ),
   }).format(value ?? 0);
 }
 

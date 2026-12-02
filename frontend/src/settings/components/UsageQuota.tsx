@@ -9,7 +9,7 @@ import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { usagePercent } from '../../admin/quotaUtils';
+import { usagePercent, usdFractionDigits } from '../../admin/quotaUtils';
 import type {
   QuotaBucket,
   QuotaPartKind,
@@ -76,10 +76,12 @@ export default function UsageQuota() {
   const used = bucket[budget].used;
   const isCost = budget === 'cost';
   const format = isCost
-    ? new Intl.NumberFormat(intlLocale(language), {
-        style: 'currency',
-        currency: 'USD',
-      }).format
+    ? (amount: number) =>
+        new Intl.NumberFormat(intlLocale(language), {
+          style: 'currency',
+          currency: 'USD',
+          maximumFractionDigits: usdFractionDigits(amount),
+        }).format(amount)
     : new Intl.NumberFormat(intlLocale(language)).format;
   const percent = usagePercent(used, limit);
   const tone =

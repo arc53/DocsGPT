@@ -208,7 +208,7 @@ export default function QuotaEditor({
       <BudgetField
         label="Cost (USD)"
         hint="e.g. 25"
-        step="0.01"
+        step="any"
         mode={form.costMode}
         value={form.costLimit}
         onMode={(costMode) => patch({ costMode })}
