@@ -7261,6 +7261,65 @@ def _sync_connector_changes(
     )
 
 
+def _give_back_deferred_credit(
+    to_download: List[FileEntry],
+    read: set,
+    manifest: Dict[str, Dict[str, Any]],
+    removed_ids: set,
+    replaced: Dict[str, int],
+    changed: List[Tuple[Dict[str, Any], FileEntry]],
+    tokens_by_path: Dict[str, int],
+    token_limit: int,
+    held_tokens: int,
+    over_limit: Dict[str, Optional[int]],
+    by_path_maps: Tuple[Dict[str, Any], ...],
+) -> None:
+    """Leave out, for the token limit, the files admitted against the room a deferred change was credited with.
+
+    Admission credits a changed file with what its new version gives back. A
+    file deferred after that (it waits for another to give up its path) keeps
+    its old chunks, so the credit is void: the files read last that add
+    tokens are left out (``over_limit``), latest first, until what the index
+    would hold is within the limit again, or no larger than what it holds now
+    (an index over a lowered limit takes in nothing new, but is kept). The
+    sync then goes on with the rest, removals and moves included.
+
+    Args:
+        to_download: The changed and added files, in the order they were admitted.
+        read: The ids read and admitted; updated in place.
+        manifest: The records of the indexed files.
+        removed_ids: The files the sync removes.
+        replaced: What each changed file's old version holds.
+        changed: The plan's ``(record, entry)`` of changed files.
+        tokens_by_path: What each read file adds to the index.
+        token_limit: The owner's token limit.
+        held_tokens: What the index holds once the removed files are gone.
+        over_limit: The files left out for the limit; updated in place.
+        by_path_maps: Per-path maps a file left out is dropped from (docs, tokens, tree entries).
+    """
+    replaced_ids = {entry.id for _, entry in changed if entry.id in read}
+    total = sum(
+        int(record.get("tokens") or 0)
+        for file_id, record in manifest.items()
+        if file_id not in removed_ids and file_id not in replaced_ids
+    ) + sum(tokens_by_path.get(entry.path, 0) for entry in to_download if entry.id in read)
+    for entry in reversed(to_download):
+        if total <= token_limit or total <= held_tokens:
+            return
+        if entry.id not in read:
+            continue
+        tokens = tokens_by_path.get(entry.path, 0)
+        adds = tokens - replaced.get(entry.id, 0)
+        if adds <= 0:
+            continue
+        # A changed file left out keeps its old chunks, as one cut at admission does.
+        read.discard(entry.id)
+        over_limit[entry.id] = tokens
+        for by_path in by_path_maps:
+            by_path.pop(entry.path, None)
+        total -= adds
+
+
 def _apply_connector_plan(
     task: Any,
     *,
@@ -7495,6 +7554,11 @@ def _apply_connector_plan(
         if entry.id in deferred:
             # Shown with the failed files; the next sync plans it again.
             failures[entry.id] = (incremental.TRANSIENT, "waits for the file that held its path to be read")
+    if limited and deferred:
+        _give_back_deferred_credit(
+            to_download, read, manifest, removed_ids, replaced, plan.changed, tokens_by_path, token_limit,
+            held_tokens, over_limit, (docs_by_path, tokens_by_path, new_structure),
+        )
     # Indexed without every page (OCR left some out): kept, and tried again.
     partly = {
         by_path[path].id: failure

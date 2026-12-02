@@ -2029,6 +2029,46 @@ class TestIncrementalSyncOverTheBudget:
         assert harness.store.by_source()[old_path] == before
         assert _skipped(harness)["id2"]["tokens"] > limit and new[0] in harness.row()["remote_files"]["files"]
 
+    def test_a_deferred_change_takes_back_the_room_it_was_credited_with(self, harness, monkeypatch):
+        """Admission counts a shrinking file's credit; deferred, it keeps its old chunks, so what used it must go.
+
+        Without that the last guard refused the whole sync, removals included.
+        """
+        loader = harness.loader
+        loader.files.clear()
+        big, small = "# A\n\nalpha " * 300, "# A\n\nalpha2 " * 30
+        loader.files.update({
+            "A": {"path": "a.md", "version": "v1", "text": big},
+            "H": {"path": "h.md", "version": "v1", "text": "# H\n\nhotel " * 40},
+            "C": {"path": "c.md", "version": "v1", "text": "# C\n\ncharlie " * 10},
+            # Probes, to learn what the new versions come to; removed by the sync under test.
+            "PA": {"path": "pa.md", "version": "v1", "text": small},
+            "PN": {"path": "pn.md", "version": "v1", "text": "# N\n\nnovel " * 300},
+        })
+        harness.sync()
+        tokens = {file_id: record["tokens"] for file_id, record in harness.row()["remote_files"]["files"].items()}
+        harness.reset()
+        # A shrinks and takes H's name; H moves on, but its new version can't be downloaded: A waits for it.
+        loader.files["A"].update(version="v2", path="h.md", text=small)
+        loader.files["H"].update(version="v2", path="z.md", text="# H\n\nhotel2 " * 40)
+        loader.download_failures["H"] = "transient"
+        loader.files["N"] = {"path": "n.md", "version": "v1", "text": loader.files["PN"]["text"]}
+        for gone in ("C", "PA", "PN"):
+            del loader.files[gone]
+        # Room for N only with A's shrink counted.
+        _limit(monkeypatch, tokens["H"] + tokens["PA"] + tokens["PN"])
+
+        result = harness.sync()
+
+        assert result["files_deferred"] == 1 and result["files_removed"] == 3 and result["status"] == "partial"
+        by_path = harness.store.by_source()
+        assert "c.md" not in by_path and "n.md" not in by_path
+        assert all("alpha " in harness.store.chunks[c]["text"] for c in by_path["a.md"])
+        assert "N" in _skipped(harness)
+        assert sum(record["tokens"] for record in harness.row()["remote_files"]["files"].values()) <= (
+            tokens["H"] + tokens["PA"] + tokens["PN"]
+        )
+
     def test_a_file_left_out_for_the_limit_gives_up_a_path_another_file_takes(self, harness, monkeypatch):
         """Nothing waits on a file that may never fit: it is listed as left out, like one that failed for good."""
         each = _file_tokens(harness)
