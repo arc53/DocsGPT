@@ -299,9 +299,21 @@ def extract_graph(self, source_id, user, idempotency_key=None, chunk_ids=None, s
 # idempotent. We keep these early-ACK so the broker doesn't replay a
 # dispatch that already enqueued downstream work.
 @celery.task(bind=True, acks_late=False)
+def schedule_due_syncs(self):
+    """Queue the scheduled sources whose sync is due (``sync_worker``); beat runs it every five minutes."""
+    return sync_worker(self)
+
+
+@celery.task(bind=True, acks_late=False)
 def schedule_syncs(self, frequency):
-    resp = sync_worker(self, frequency)
-    return resp
+    """The per-frequency tick of releases before ``schedule_due_syncs``, kept for their beat.
+
+    While an upgrade is rolling out, a beat of the release before still sends
+    this, once per frequency. It runs the same pass over the due sources, so
+    such a message neither fails as an unknown task nor queues every source
+    of a frequency at once. Nothing in this release schedules it.
+    """
+    return sync_worker(self)
 
 
 # Each attempt walks the whole selection again, so what fails the same way every time is not retried.

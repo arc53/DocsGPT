@@ -654,6 +654,21 @@ class TestInFlightIngest:
         assert self._mark(repo, "u:k2", "t2", "s2") is not None
         assert repo.in_flight_ingest("u:ingest-in-flight:x") == {"task_id": "t2", "source_id": "s2"}
 
+    def test_a_retry_under_the_same_key_takes_its_own_marker_back(self, pg_conn):
+        """The broker refused the first try and its claim was released: the retry must not join itself."""
+        repo = _repo(pg_conn)
+        repo.claim_task("u:k1", "ingest_remote", "t1")
+        self._mark(repo, "u:k1", "t1")
+        pg_conn.execute(text("DELETE FROM task_dedup WHERE idempotency_key = 'u:k1'"))
+
+        repo.claim_task("u:k1", "ingest_remote", "t1-retry")
+
+        assert self._mark(repo, "u:k1", "t1-retry", "s1") is not None
+        assert repo.in_flight_ingest("u:ingest-in-flight:x") == {"task_id": "t1-retry", "source_id": "s1"}
+        # Another submit of the same source still joins it.
+        repo.claim_task("u:k2", "ingest_remote", "t2")
+        assert self._mark(repo, "u:k2", "t2", "s2") is None
+
     def test_markers_are_never_swept_as_stuck_tasks(self, pg_conn):
         from docsgpt.storage.db.repositories.reconciliation import ReconciliationRepository
 

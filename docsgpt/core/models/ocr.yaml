@@ -1,0 +1,36 @@
+# OCR models: the price records of the remote OCR engines.
+#
+# An entry here is never offered for chat and never dispatched through
+# LLMCreator. It carries the rates a request to the OCR engine is recorded
+# at: `cost_per_page` (USD) for an engine billed by the page, or the two
+# per-million token rates for one billed by the token.
+#
+# Which entry prices a deployment's OCR is `OCR_MODEL`. Unset, it follows
+# from `OCR_ENGINE`: for `deepseek` the id is
+# `<OCR_DEEPSEEK_PROVIDER>/<model sent to the endpoint>`. Local engines
+# (tesseract, ocrmac, rapidocr) and DeepSeek-OCR on a local Ollama or vLLM
+# have no entry and cost nothing.
+#
+# An entry without a rate is recorded at cost 0, with a warning at startup.
+# Add or override entries in a `MODELS_CONFIG_DIR` YAML with `provider: ocr`.
+provider: ocr
+
+models:
+  # https://novita.ai: $0.03 per 1M input tokens, $0.03 per 1M output tokens (2026-11).
+  - id: novita/deepseek/deepseek-ocr-2
+    display_name: DeepSeek-OCR 2 (Novita)
+    description: DeepSeek-OCR 2 on Novita's hosted API; OCR_DEEPSEEK_PROVIDER=novita
+    upstream_model_id: deepseek/deepseek-ocr-2
+    input_cost_per_million: 0.03
+    output_cost_per_million: 0.03
+
+  # $0.03 per 1M input tokens, $0.10 per 1M output tokens (2026-11). This
+  # rate could not be confirmed on DeepInfra's own page when the entry was
+  # written: check it against your invoice, and correct it in a
+  # MODELS_CONFIG_DIR YAML if it differs.
+  - id: deepinfra/deepseek-ai/DeepSeek-OCR
+    display_name: DeepSeek-OCR (DeepInfra)
+    description: DeepSeek-OCR on DeepInfra's hosted API; OCR_DEEPSEEK_PROVIDER=deepinfra
+    upstream_model_id: deepseek-ai/DeepSeek-OCR
+    input_cost_per_million: 0.03
+    output_cost_per_million: 0.10

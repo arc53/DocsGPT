@@ -10,12 +10,19 @@ import logging
 import threading
 import time
 import traceback
+import uuid
 from datetime import datetime
 from typing import Any, Dict, Generator, List, Optional
 
 from flask import Blueprint, current_app, jsonify, make_response, request, Response
 
-from docsgpt.api.answer.routes.base import BaseAnswerResource, UsageReads, UsageRefused
+from docsgpt.api.answer.routes.base import (
+    BaseAnswerResource,
+    UsageReads,
+    UsageRefused,
+    _publisher_pays,
+    _run_billing,
+)
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.answer.services.continuation_service import (
     NOT_PENDING_CODE,
@@ -142,7 +149,41 @@ def _context_length_response(error: BaseException) -> Response:
     return make_response(jsonify(_context_length_error(message)), 400)
 
 
-def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[InlineIngest]:
+def _inline_file_billing(
+    decoded_token: Dict[str, Any], agent_id: Optional[str], api_key: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """The billing this request's stream will open, for the parses of its inline files.
+
+    Resolved the way the stream resolves its own (``_run_billing``): the same
+    payer, run kind and workspace, so OCR of a file counts toward the same
+    budget as the chat it came with.
+
+    Args:
+        decoded_token: The request's identity (the agent's owner).
+        agent_id: The agent the request runs.
+        api_key: The agent key it came with.
+
+    Returns:
+        ``{payer, kind, team_id}``, or None when it could not be read (the
+        parse task then finds the agent's payer itself). The route adds the
+        turn's ``request_id``.
+    """
+    try:
+        payer, run_kind, team_id = _run_billing(
+            # A key holder is outside traffic, as in ``_serve``.
+            outside=_publisher_pays(True, decoded_token), decoded_token=decoded_token, team_id=None,
+            agent_id=agent_id, user_api_key=api_key,
+        )
+    except Exception as exc:
+        logger.warning("Could not resolve who pays for the request's inline files: %s", bounded_error_text(exc))
+        return None
+    return {"payer": payer, "kind": run_kind, "team_id": team_id}
+
+
+def _start_inline_files(
+    internal_data: Dict[str, Any], user: str, agent_id: Optional[str] = None,
+    billing: Optional[Dict[str, Any]] = None,
+) -> Optional[InlineIngest]:
     """Reuse, store and queue the request's inline files as ``user``'s attachments.
 
     The quick part only: parses run on the worker and are awaited by
@@ -151,6 +192,8 @@ def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[In
     Args:
         internal_data: The translated request; its ``inline_files`` are taken.
         user: The owner of the rows.
+        agent_id: The agent the request runs, whose payer any OCR of the files bills.
+        billing: The billing the request's stream opens (:func:`_inline_file_billing`).
 
     Returns:
         The ingest, or None when the request sent no inline files.
@@ -159,7 +202,7 @@ def _start_inline_files(internal_data: Dict[str, Any], user: str) -> Optional[In
     if not files:
         return None
     try:
-        return start_inline_files(files, user)
+        return start_inline_files(files, user, agent_id, billing)
     except Exception as exc:
         logger.warning("Could not store the request's inline files: %s", bounded_error_text(exc))
         return InlineIngest(files=list(files), skipped={f.content_hash: NOT_STORED for f in files})
@@ -507,7 +550,18 @@ def chat_completions():
     # Files and images sent inline become the owner's attachment rows, so the
     # attachment planner, manifest and attachments tool handle them. A
     # streamed request waits for the parses inside its stream.
-    ingest = _start_inline_files(internal_data, decoded_token["sub"])
+    inline_billing = (
+        _inline_file_billing(decoded_token, agent_id_value or None, api_key)
+        if internal_data.get("inline_files") else None
+    )
+    # One request id for the turn and for the parses of its files, made here
+    # because the files are queued before the stream exists: the OCR rows of
+    # a file are then found by the request that sent it.
+    inline_request_id = None
+    if inline_billing is not None:
+        inline_request_id = str(uuid.uuid4())
+        inline_billing["request_id"] = inline_request_id
+    ingest = _start_inline_files(internal_data, decoded_token["sub"], agent_id_value or None, inline_billing)
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
         _finish_inline_files(internal_data, ingest)
@@ -780,6 +834,9 @@ def chat_completions():
         # The token is the owner's, so tell the processor the caller is a key
         # holder: their writes on the owner's accounts need the allowlist.
         processor = StreamProcessor(internal_data, decoded_token, trace_source="v1", external_caller=True)
+        if inline_request_id:
+            # A resumed run takes its own id back in setup; a new one keeps this.
+            processor.request_id = inline_request_id
         flush_trace_after_request(processor)
         if parse_in_stream:
             # The stream writes the trace, or flushes it on a refusal.

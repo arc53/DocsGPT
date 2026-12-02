@@ -1,138 +1,110 @@
-"""Knowledge syncs for Activity: when each frequency syncs next, and which of a
-user's sources sync then.
+"""Knowledge syncs for Activity: when each of a user's sources syncs next.
 
-Sources don't sync on a clock time of their own: each frequency has one beat
-entry (``schedule-syncs-daily`` / ``-weekly`` / ``-monthly``) that, when it
-fires, dispatches every source of that frequency. RedBeat keeps each entry's
-last run in Redis, so the next one is that plus the entry's interval. That is
-not aligned to the wall clock (it counts from when beat first ran), but it is
-known.
+Each source syncs at its own slot of its period (a day, a week, 30 days),
+fixed by a hash of its id (``docsgpt/parser/sync_schedule.py``), and the
+scheduler queues it at the first tick after that. So the times here are read
+from the sources themselves, with the same rule the scheduler uses: nothing
+is read from beat.
+
+Sources of one frequency that sync close together are shown as one batch:
+"Daily sync · 3 sources". Close together is the same hour, or the same day
+in a window longer than :data:`HOURLY_WINDOW` (a month view).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from docsgpt.parser import sync_schedule
 from docsgpt.storage.db.base_repository import row_to_dict
 
 logger = logging.getLogger(__name__)
 
-#: Sync frequencies, each with its beat entry in ``docsgpt/periodic_tasks.py``.
-FREQUENCIES = ("daily", "weekly", "monthly")
+#: Sync frequencies a source can be scheduled at.
+FREQUENCIES = tuple(sync_schedule.PERIODS)
 
-#: Sync slots one frequency may add to a calendar window.
-MAX_SLOTS_PER_FREQUENCY = 100
+#: Sync events one frequency may add to a calendar window.
+MAX_SLOTS_PER_FREQUENCY = 200
 
-#: How late a next time may be and still count as about to fire: beat runs an
-#: entry a little after its time and only then moves ``last_run_at``. Later
-#: than this, beat is taken as behind or stopped.
+#: How late a next time may be and still count as about to run: the scheduler
+#: runs every five minutes and queues a few sources at a time. Later than
+#: this, the source is taken as overdue (beat behind or stopped).
 LATE_GRACE = timedelta(minutes=15)
 
-#: How long one process reuses what it read from beat: every Now load and
-#: calendar window asks, and the entries move at most once a day.
-SCHEDULE_CACHE_SECONDS = 60
-
-#: ``(read at, schedule)`` from the last read of beat, on ``time.monotonic``.
-_cached: Optional[Tuple[float, Dict[str, Tuple[datetime, timedelta]]]] = None
+#: The longest calendar window whose syncs are batched by the hour; a longer one batches them by the day.
+HOURLY_WINDOW = timedelta(days=8)
 
 #: Remote loaders that can only read with a connection; mirrors
 #: ``docsgpt.worker._CONNECTION_ONLY_LOADERS`` (a test keeps them equal).
 CONNECTION_ONLY_LOADERS = frozenset({"linear"})
 
 
-def _load_entry(name: str) -> Any:
-    """The RedBeat entry ``name``, or None when beat hasn't stored it."""
-    from redbeat.schedulers import RedBeatSchedulerEntry, ensure_conf
-
-    from docsgpt.celery_init import celery
-
-    ensure_conf(celery)
-    try:
-        return RedBeatSchedulerEntry.from_key(RedBeatSchedulerEntry.generate_key(celery, name), app=celery)
-    except KeyError:
-        return None
-
-
-def sync_schedule(load: Optional[Callable[[str], Any]] = None) -> Dict[str, Tuple[datetime, timedelta]]:
-    """When each sync frequency fires next, and how often it fires.
+def next_sync_at(row: Dict[str, Any]) -> Optional[datetime]:
+    """When a source's next scheduled sync is due (``sync_schedule.next_due``).
 
     Args:
-        load: Reads a beat entry by name (tests). Without it, RedBeat is read
-            at most once per ``SCHEDULE_CACHE_SECONDS``.
+        row: A source row with ``id``, ``sync_frequency``, ``metadata`` and ``date``.
 
     Returns:
-        ``{frequency: (next time, interval)}`` for the frequencies beat has
-        run at least once. A next time in the past means beat is behind or
-        not running (RedBeat's own ``due_at`` would say "now" instead).
-        Unknown frequencies are left out: no beat, no Redis, or an entry
-        that never ran.
+        The time, in the past for a source the scheduler has not come to
+        yet; None for a source that is not scheduled.
     """
-    global _cached
-    if load is not None:
-        return _read_schedule(load)
-    current = time.monotonic()
-    cached = _cached
-    if cached is not None and current - cached[0] < SCHEDULE_CACHE_SECONDS:
-        return dict(cached[1])
-    schedule = _read_schedule(_load_entry)
-    _cached = (current, schedule)
-    return dict(schedule)
+    return sync_schedule.next_due(
+        row.get("id"), row.get("sync_frequency"),
+        scheduled_at=sync_schedule.scheduled_at(row.get("metadata")),
+        synced_at=sync_schedule.parse_time(row.get("date")),
+    )
 
 
-def _read_schedule(load: Callable[[str], Any]) -> Dict[str, Tuple[datetime, timedelta]]:
-    """``sync_schedule`` read through ``load``, uncached."""
-    schedule: Dict[str, Tuple[datetime, timedelta]] = {}
-    for frequency in FREQUENCIES:
-        try:
-            entry = load(f"schedule-syncs-{frequency}")
-            last = getattr(entry, "last_run_at", None) if entry is not None else None
-            every = getattr(getattr(entry, "schedule", None), "run_every", None)
-            if last is None or every is None:
-                continue
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=timezone.utc)
-            schedule[frequency] = (last + every, every)
-        except Exception:
-            logger.warning("activity: reading the %s sync schedule failed", frequency, exc_info=True)
-    return schedule
+def _bucket(at: datetime, size: timedelta) -> datetime:
+    """The start of the hour, or of the UTC day, ``at`` falls in."""
+    at = at.astimezone(timezone.utc)
+    if size >= timedelta(days=1):
+        return at.replace(hour=0, minute=0, second=0, microsecond=0)
+    return at.replace(minute=0, second=0, microsecond=0)
 
 
-def next_sync_times(load: Optional[Callable[[str], Any]] = None) -> Dict[str, datetime]:
-    """When each sync frequency fires next (see ``sync_schedule``).
+def _blocked(row: Dict[str, Any], at: Optional[datetime] = None) -> bool:
+    """Whether the sync worker would skip this source at its slot ``at`` (it needs a reconnect, or is paused).
+
+    Mirrors ``sync_worker``: a source whose sync paused itself after failing
+    (``docsgpt/parser/sync_health.py``), a connector source with no
+    connection, a source whose connection needs signing in again, a
+    connection-only loader whose connection was removed.
+
+    A pause for repeated failures ends by itself: the worker tries the source
+    again at its first slot once the wait is over (``retry_after``). At a
+    slot from then on it is not blocked.
 
     Args:
-        load: Reads a beat entry by name (tests); without it, the cached read.
-
-    Returns:
-        ``{frequency: time}`` for the frequencies with a known time.
+        row: The source row.
+        at: The slot asked about; left out, a pause counts whatever its wait.
     """
-    return {frequency: at for frequency, (at, _) in sync_schedule(load).items()}
+    from docsgpt.parser.sync_health import PAUSED_KEY, REPEATED_FAILURES, is_failure_pause
 
-
-def _blocked(row: Dict[str, Any]) -> bool:
-    """Whether the sync worker would skip this source (it needs a reconnect).
-
-    Mirrors ``sync_worker``: a connector source with no connection, a source
-    whose connection needs signing in again, a connection-only loader whose
-    connection was removed.
-    """
     source_type = row.get("type") or ""
     has_connection = bool(row.get("connection_id"))
-    if source_type.startswith("connector"):
-        return not has_connection
     metadata = row.get("metadata")
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata)
         except ValueError:
             metadata = {}
+    pause = metadata.get(PAUSED_KEY) if isinstance(metadata, dict) else None
+    if is_failure_pause(pause):
+        retry_after = (
+            sync_schedule.parse_time(pause.get("retry_after")) if pause.get("reason") == REPEATED_FAILURES else None
+        )
+        if at is None or retry_after is None or at < retry_after:
+            return True
+    if source_type.startswith("connector"):
+        return not has_connection
     if has_connection and isinstance(metadata, dict) and metadata.get("sync_state") == "paused_reconnect":
         return True
     return source_type in CONNECTION_ONLY_LOADERS and not has_connection
@@ -161,42 +133,45 @@ def due_batches(
     user_id: str,
     start: datetime,
     end: datetime,
-    times: Dict[str, datetime],
 ) -> List[Dict[str, Any]]:
-    """The user's sync batches due before ``end``, one per frequency.
+    """The user's sources whose next sync is due before ``end``, batched by frequency and hour.
 
     Args:
         conn: A read-only connection.
         user_id: Whose sources.
         start: The window start; an earlier time is overdue and still listed.
         end: The window end (exclusive).
-        times: ``next_sync_times()``.
 
     Returns:
         Items for Up next, soonest first: ``{kind: "sync", id, frequency,
         next_run_at, sources, blocked}``, where ``sources`` names the sources
         that sync and ``blocked`` the ones that need a reconnect first.
+        ``next_run_at`` is the first of the batch's times.
     """
-    due = {frequency: at for frequency, at in times.items() if at < end}
-    if not due:
-        return []
-    rows = _members(conn, user_id, list(due))
-    batches = []
-    for frequency, at in sorted(due.items(), key=lambda item: item[1]):
-        members = [row for row in rows if row.get("sync_frequency") == frequency]
-        if not members:
+    batches: Dict[Tuple[str, datetime], List[Tuple[datetime, Dict[str, Any]]]] = {}
+    for row in _members(conn, user_id, list(FREQUENCIES)):
+        at = next_sync_at(row)
+        if at is None or at >= end:
             continue
-        batches.append(
+        if at.year < 2000:
+            # No time to count from at all: due now.
+            at = start
+        batches.setdefault((row["sync_frequency"], _bucket(at, timedelta(hours=1))), []).append((at, row))
+    items = []
+    for (frequency, hour), members in batches.items():
+        first = min(at for at, _ in members)
+        items.append(
             {
                 "kind": "sync",
-                "id": f"sync:{frequency}",
+                "id": f"sync:{frequency}:{hour.isoformat()}",
                 "frequency": frequency,
-                "next_run_at": at.isoformat(),
-                "sources": [row.get("name") for row in members if not _blocked(row)],
-                "blocked": [row.get("name") for row in members if _blocked(row)],
+                "next_run_at": first.isoformat(),
+                "sources": [row.get("name") for at, row in members if not _blocked(row, at)],
+                "blocked": [row.get("name") for at, row in members if _blocked(row, at)],
             }
         )
-    return batches
+    items.sort(key=lambda item: (item["next_run_at"], item["id"]))
+    return items
 
 
 def calendar_slots(
@@ -204,70 +179,76 @@ def calendar_slots(
     user_id: str,
     start: datetime,
     end: datetime,
-    schedule: Dict[str, Tuple[datetime, timedelta]],
     *,
     now: datetime,
 ) -> List[Dict[str, Any]]:
-    """The user's sync batches as calendar events, each time one fires in the window.
+    """The user's syncs as calendar events: each time a batch of sources syncs in the window.
 
-    Only future firings: a sync's outcome isn't recorded per run, and a next
-    time past by more than ``LATE_GRACE`` (beat behind or stopped) plans
-    nothing. One less late is about to fire and keeps its time.
+    Only future times: a sync's outcome isn't recorded per run. A source
+    whose next time is past by more than ``LATE_GRACE`` (beat behind or
+    stopped) is planned from its next slot on; one less late is about to be
+    queued and keeps its time.
 
     Args:
         conn: A read-only connection.
         user_id: Whose sources.
         start: Window start.
         end: Window end (exclusive).
-        schedule: ``sync_schedule()``.
         now: The current time.
 
     Returns:
         Events shaped like the calendar's schedule slots (``kind: "sync"``,
-        ``schedule_id: "sync:<frequency>"`` as the series key, ``state:
-        "planned"``) plus ``frequency`` and ``sources``: ``{id, name, type,
-        blocked, last_synced_at}`` per source.
+        ``schedule_id: "sync:<frequency>:<n>"`` as the series key of the
+        sources that sync in the same hour (or day) of their period,
+        ``state: "planned"``) plus ``frequency`` and ``sources``: ``{id, name,
+        type, blocked, last_synced_at}`` per source. ``at`` is the first of
+        the batch's times.
     """
-    upcoming = {
-        frequency: plan for frequency, plan in schedule.items() if now - LATE_GRACE <= plan[0] < end
-    }
-    if not upcoming:
-        return []
-    rows = _members(conn, user_id, list(upcoming))
-    events = []
-    for frequency, (first, every) in upcoming.items():
-        members = [row for row in rows if row.get("sync_frequency") == frequency]
-        if not members or every <= timedelta(0):
+    size = timedelta(hours=1) if end - start <= HOURLY_WINDOW else timedelta(days=1)
+    batches: Dict[Tuple[str, datetime], List[Tuple[datetime, Dict[str, Any]]]] = {}
+    for row in _members(conn, user_id, list(FREQUENCIES)):
+        frequency = row["sync_frequency"]
+        every = sync_schedule.period_of(frequency)
+        at = next_sync_at(row)
+        if at is None or every is None:
             continue
-        sources = [
-            {
-                "id": str(row["id"]),
-                "name": row.get("name"),
-                "type": row.get("type"),
-                "blocked": _blocked(row),
-                "last_synced_at": row.get("date"),
-            }
-            for row in members
-        ]
-        at = first
+        if at < now - LATE_GRACE:
+            # Overdue: the scheduler takes it when it gets to it, and its next slot is the next time known.
+            at = sync_schedule.slot_at_or_after(row["id"], frequency, now)
         if at < start:
             at += every * -(-(start - at) // every)
-        count = 0
-        while at < end and count < MAX_SLOTS_PER_FREQUENCY:
-            events.append(
-                {
-                    "kind": "sync",
-                    "schedule_id": f"sync:{frequency}",
-                    "name": None,
-                    "agent_id": None,
-                    "agent_name": None,
-                    "frequent": False,
-                    "at": at.isoformat(),
-                    "state": "planned",
-                    "frequency": frequency,
-                    "sources": sources,
-                }
-            )
+        while at < end:
+            batches.setdefault((frequency, _bucket(at, size)), []).append((at, row))
             at += every
-            count += 1
+    events = []
+    counts: Dict[str, int] = {}
+    for (frequency, bucket), members in sorted(batches.items(), key=lambda item: (item[0][1], item[0][0])):
+        if counts.get(frequency, 0) >= MAX_SLOTS_PER_FREQUENCY:
+            continue
+        counts[frequency] = counts.get(frequency, 0) + 1
+        every = sync_schedule.PERIODS[frequency]
+        series = int(bucket.timestamp() // size.total_seconds()) % max(1, int(every / size))
+        events.append(
+            {
+                "kind": "sync",
+                "schedule_id": f"sync:{frequency}:{series}",
+                "name": None,
+                "agent_id": None,
+                "agent_name": None,
+                "frequent": False,
+                "at": min(at for at, _ in members).isoformat(),
+                "state": "planned",
+                "frequency": frequency,
+                "sources": [
+                    {
+                        "id": str(row["id"]),
+                        "name": row.get("name"),
+                        "type": row.get("type"),
+                        "blocked": _blocked(row, at),
+                        "last_synced_at": row.get("date"),
+                    }
+                    for at, row in sorted(members, key=lambda member: (member[0], str(member[1].get("name"))))
+                ],
+            }
+        )
     return events

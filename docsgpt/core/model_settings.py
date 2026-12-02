@@ -21,6 +21,15 @@ class ModelProvider(str, Enum):
     GOOGLE = "google"
     DOCSGPT = "docsgpt"
     NOVITA = "novita"
+    # Not an LLM provider: the catalog of OCR models (``kind: ocr``), which
+    # are priced like any model and never dispatched through ``LLMCreator``.
+    OCR = "ocr"
+
+
+#: What a registered model does: answer chats, or read scanned pages. An
+#: ``ocr`` model is a price record for the OCR engine; nothing lists it for
+#: people to pick, and a chat request that names one is refused.
+MODEL_KINDS = ("chat", "ocr")
 
 
 @dataclass
@@ -44,6 +53,10 @@ class ModelCapabilities:
     # those tokens at ``input_cost_per_million``.
     cached_input_cost_per_million: Optional[float] = None
     cache_write_cost_per_million: Optional[float] = None
+    # OCR models only: USD per page, for engines billed by the page. Engines
+    # billed by the token use the two per-million rates above. ``None`` means
+    # "not declared" (see ``docsgpt.pricing.resolve_ocr_rates``).
+    cost_per_page: Optional[float] = None
     # OpenAI reasoning-model effort hint (none/minimal/low/medium/high/xhigh;
     # the accepted subset is model-dependent). Consumed by OpenAILLM — sent
     # top-level on Chat Completions and nested under ``reasoning`` on the
@@ -90,6 +103,10 @@ class AvailableModel:
     # "builtin" for catalog YAMLs, "user" for a person's BYOM records,
     # "team" for a team's (owned by its principal).
     source: str = "builtin"
+    # One of ``MODEL_KINDS``. The registry keeps ``ocr`` models apart from the
+    # chat catalog, so every listing and lookup of models to chat with holds
+    # ``chat`` ones only.
+    kind: str = "chat"
     # Decrypted/resolved at registry-merge time. Never serialized.
     api_key: Optional[str] = field(default=None, repr=False, compare=False)
 

@@ -114,7 +114,8 @@ class TestBeatSchedule:
         names = list(periodic_tasks.beat_schedule())
 
         assert all(names), names
-        assert names[:3] == ["schedule-syncs-daily", "schedule-syncs-weekly", "schedule-syncs-monthly"]
+        assert names[0] == "schedule-due-syncs"
+        assert not [name for name in names if name.startswith("schedule-syncs-")], "the per-frequency ticks are gone"
 
     def test_entries_and_intervals(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
@@ -127,9 +128,7 @@ class TestBeatSchedule:
         tasks = "docsgpt.api.user.tasks."
         analytics = "docsgpt.analytics.tasks."
         expected = {
-            "schedule-syncs-daily": (tasks + "schedule_syncs", timedelta(days=1), ("daily",), {}),
-            "schedule-syncs-weekly": (tasks + "schedule_syncs", timedelta(weeks=1), ("weekly",), {}),
-            "schedule-syncs-monthly": (tasks + "schedule_syncs", timedelta(days=30), ("monthly",), {}),
+            "schedule-due-syncs": (tasks + "schedule_due_syncs", timedelta(seconds=300), (), {"expires": 300}),
             "cleanup-pending-tool-state": (tasks + "cleanup_pending_tool_state", timedelta(seconds=60), (), {}),
             "cleanup-idempotency-dedup": (tasks + "cleanup_idempotency_dedup", timedelta(hours=1), (), {}),
             "reconciliation": (tasks + "reconciliation_task", timedelta(seconds=30), (), {}),
@@ -194,7 +193,7 @@ class TestBeatSchedule:
 
         assert not ANALYTICS_ONLY & set(schedule)
         assert "cleanup-conversation-labels" in schedule
-        assert len(schedule) == 25
+        assert len(schedule) == 23
 
     def test_every_entry_names_a_registered_task(self, monkeypatch):
         """Entries name tasks as strings, so a renamed task would otherwise only fail when beat sends it."""
@@ -227,7 +226,7 @@ class TestScheduleReachesEveryProcess:
         """Every entry is there. A module imported earlier may have added its own with ``add_periodic_task``."""
         expected = periodic_tasks.beat_schedule()
 
-        assert len(expected) >= 25
+        assert len(expected) >= 23
         assert {name: celeryconfig.beat_schedule.get(name) for name in expected} == expected
 
     def test_an_app_rebuilt_from_its_pickle_has_it(self):
@@ -250,7 +249,7 @@ class TestScheduleReachesEveryProcess:
 
         assert seen["imported_app"] is False
         assert seen["imported_tasks"] is False
-        assert len(seen["names"]) == (27 if analytics else 25)
+        assert len(seen["names"]) == (25 if analytics else 23)
         assert ANALYTICS_ONLY <= set(seen["names"]) if analytics else not ANALYTICS_ONLY & set(seen["names"])
         assert {name for name, queue in seen["queues"].items() if queue != "docsgpt"} == (
             ANALYTICS_ONLY if analytics else set()

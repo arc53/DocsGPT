@@ -1991,9 +1991,12 @@ class WorkflowEngine:
                     "Workflow node: parse budget exhausted; skipping %s", artifact_id
                 )
                 return None
+        from docsgpt.quotas.payer import with_billing
+
         try:
             async_result = parse_document.apply_async(
-                args=[artifact_id, {"workflow_run_id": self.workflow_run_id}, user_id, options],
+                # The parse may OCR a scan: it bills the run that reads the document.
+                args=[artifact_id, {"workflow_run_id": self.workflow_run_id}, user_id, with_billing(options)],
                 queue=queue,
                 **parse_task_time_limits(timeout),
             )

@@ -14,6 +14,7 @@ from datetime import timedelta
 from typing import Any
 
 from docsgpt.core.settings import settings
+from docsgpt.parser.sync_schedule import TICK_SECONDS as SYNC_TICK_SECONDS  # standard library only
 
 _TASKS = "docsgpt.api.user.tasks."
 _ANALYTICS_TASKS = "docsgpt.analytics.tasks."
@@ -47,9 +48,10 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         The periodic tasks by name, as Celery's ``beat_schedule`` setting.
     """
     schedule = {
-        "schedule-syncs-daily": _entry(_TASKS + "schedule_syncs", timedelta(days=1), "daily"),
-        "schedule-syncs-weekly": _entry(_TASKS + "schedule_syncs", timedelta(weeks=1), "weekly"),
-        "schedule-syncs-monthly": _entry(_TASKS + "schedule_syncs", timedelta(days=30), "monthly"),
+        # Queues the scheduled sources whose sync is due. ``expires`` drops a backlog of stale ticks.
+        "schedule-due-syncs": _entry(
+            _TASKS + "schedule_due_syncs", timedelta(seconds=SYNC_TICK_SECONDS), expires=SYNC_TICK_SECONDS
+        ),
         # Replaces Mongo's TTL index on pending_tool_state.expires_at.
         "cleanup-pending-tool-state": _entry(_TASKS + "cleanup_pending_tool_state", timedelta(seconds=60)),
         # Pure housekeeping for ``task_dedup`` / ``webhook_dedup`` — the

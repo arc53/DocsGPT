@@ -120,6 +120,38 @@ class TestReuse:
             {k: v for k, v in d.extra_info.items() if k not in strip} for d in second_docs
         ]
 
+    def test_a_scan_stored_as_its_pages_placeholders_is_parsed_again(self, tmp_path, cache_db, monkeypatch):
+        """Stored before a parse told placeholders from text: reusing it would index them for good."""
+        old = CountingParser(output="<!-- image -->\n\n<!-- image -->\n\n<!-- image -->\n\n<!-- image -->")
+        with monkeypatch.context() as before:
+            # As the cache stored it then: nothing told placeholders from text.
+            before.setattr(parse_cache, "only_image_placeholders", lambda content: False)
+            _read(_folder(tmp_path, "one", {"scan.pdf": b"%PDF four scanned pages"}), old)
+        assert _rows(cache_db) == 1
+        now = CountingParser(output=["page one, read at last"])
+
+        reader, docs = _read(_folder(tmp_path, "two", {"scan.pdf": b"%PDF four scanned pages"}), now)
+
+        assert (now.calls, reader.cache_hits) == (1, 0)
+        assert [d.text for d in docs] == ["page one, read at last"]
+        # What it read replaces the stored placeholders.
+        again, _ = _read(_folder(tmp_path, "three", {"scan.pdf": b"%PDF four scanned pages"}), now)
+        assert (now.calls, again.cache_hits) == (1, 1)
+
+    def test_a_parse_that_is_only_placeholders_is_not_stored(self, tmp_path, cache_db):
+        """A scan nothing read (OCR off): a lookup would never return it."""
+        parser = CountingParser(output=["<!-- image -->", " <!--image-->\n"])
+        _read(_folder(tmp_path, "one", {"scan.pdf": b"%PDF two scanned pages"}), parser)
+        assert _rows(cache_db) == 0
+        reader, _ = _read(_folder(tmp_path, "two", {"scan.pdf": b"%PDF two scanned pages"}), parser)
+        assert (parser.calls, reader.cache_hits, _rows(cache_db)) == (2, 0, 0)
+
+    def test_text_beside_a_placeholder_is_a_parse_like_any_other(self, tmp_path, cache_db):
+        parser = CountingParser(output="<!-- image -->\n\nA caption under the picture.")
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), parser)
+        reader, _ = _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), parser)
+        assert (parser.calls, reader.cache_hits) == (1, 1)
+
     def test_a_hit_skips_the_parser_init_too(self, tmp_path, cache_db):
         _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), CountingParser())
         fresh = CountingParser()
@@ -300,3 +332,106 @@ class TestCleanup:
         assert parse_cache.cleanup_stale_parses(90) == {"deleted": 1, "ttl_days": 90}
         assert storage.files == {}
         assert _rows(cache_db) == 1
+
+
+SHA = "a" * 64
+
+
+class TestRecognisedPagesOfAnUnfinishedParse:
+    """A file whose OCR stopped part way keeps its recognised pages across runs, as a record that is never a hit."""
+
+    def test_pages_round_trip_for_the_same_user_and_content(self, cache_db):
+        cache = parse_cache.ParseCache("alice")
+        assert cache.load_pages(SHA) == {}
+
+        assert cache.store_pages(SHA, {0: "page one", 3: "page four"}) is True
+
+        assert parse_cache.ParseCache("alice").load_pages(SHA) == {0: "page one", 3: "page four"}
+        assert _rows(cache_db) == 1
+
+    def test_a_later_store_replaces_the_record(self, cache_db):
+        cache = parse_cache.ParseCache("alice")
+        cache.store_pages(SHA, {0: "one"})
+        cache.store_pages(SHA, {0: "one", 1: "two"})
+        assert cache.load_pages(SHA) == {0: "one", 1: "two"} and _rows(cache_db) == 1
+
+    def test_another_user_and_other_bytes_see_nothing(self, cache_db):
+        parse_cache.ParseCache("alice").store_pages(SHA, {0: "one"})
+        assert parse_cache.ParseCache("bob").load_pages(SHA) == {}
+        assert parse_cache.ParseCache("alice").load_pages("b" * 64) == {}
+
+    @pytest.mark.parametrize("setting,value", [
+        ("OCR_ENGINE", "deepseek"), ("OCR_RENDER_DPI", 300), ("OCR_DEEPSEEK_PROMPT", "Other prompt."),
+    ])
+    def test_pages_recognised_under_other_ocr_settings_are_not_resumed_from(
+        self, cache_db, monkeypatch, setting, value,
+    ):
+        parse_cache.ParseCache("alice").store_pages(SHA, {0: "one"})
+        monkeypatch.setattr(settings, setting, value)
+        assert parse_cache.ParseCache("alice").load_pages(SHA) == {}
+
+    def test_it_is_never_returned_as_a_whole_parse(self, tmp_path, cache_db):
+        folder = _folder(tmp_path, "a", {"scan.pdf": b"%PDF scan"})
+        parser = CountingParser()
+        sha = SimpleDirectoryReader(input_dir=str(folder), file_extractor={".pdf": parser})._file_hash(
+            folder / "scan.pdf"
+        )
+        cache = parse_cache.ParseCache("alice")
+        cache.store_pages(sha, {0: "page one"})
+
+        assert cache.lookup(sha, parser) is None
+        _read(folder, parser)
+        assert parser.calls == 1
+
+    def test_dropping_it_removes_the_row_and_its_file(self, cache_db, storage, monkeypatch):
+        monkeypatch.setattr(parse_cache, "INLINE_MAX_BYTES", 10)
+        cache = parse_cache.ParseCache("alice")
+        cache.store_pages(SHA, {0: "a page long enough to go to storage"})
+        assert len(storage.files) == 1 and cache.load_pages(SHA) == {0: "a page long enough to go to storage"}
+
+        cache.drop_pages(SHA)
+
+        assert _rows(cache_db) == 0 and storage.files == {} and cache.load_pages(SHA) == {}
+
+    def test_a_replaced_record_leaves_one_file(self, cache_db, storage, monkeypatch):
+        monkeypatch.setattr(parse_cache, "INLINE_MAX_BYTES", 10)
+        cache = parse_cache.ParseCache("alice")
+        cache.store_pages(SHA, {0: "a page long enough to go to storage"})
+        cache.store_pages(SHA, {0: "a page long enough to go to storage", 1: "and another"})
+        assert len(storage.files) == 1
+
+    def test_nothing_to_keep_stores_nothing(self, cache_db):
+        assert parse_cache.ParseCache("alice").store_pages(SHA, {}) is False and _rows(cache_db) == 0
+
+    def test_a_database_failure_costs_only_the_resume(self, cache_db, monkeypatch):
+        @contextmanager
+        def _down():
+            raise RuntimeError("database is down")
+            yield  # pragma: no cover
+
+        cache = parse_cache.ParseCache("alice")
+        cache.store_pages(SHA, {0: "one"})
+        monkeypatch.setattr(parse_cache, "db_session", _down)
+        assert cache.load_pages(SHA) == {} and cache.store_pages(SHA, {1: "two"}) is False
+        cache.drop_pages(SHA)
+
+    def test_the_parse_in_progress_reaches_them_through_the_reader(self, cache_db):
+        cache = parse_cache.ParseCache("alice")
+        assert parse_cache.current_kept_pages() is None
+        with parse_cache.keeping_pages(cache, SHA) as kept:
+            assert parse_cache.current_kept_pages() is kept and kept.load() == {}
+            kept.save({0: "one"})
+            assert kept.load() == {0: "one"}
+        assert parse_cache.current_kept_pages() is None
+        assert parse_cache.ParseCache("alice").load_pages(SHA) == {0: "one"}
+        with parse_cache.keeping_pages(parse_cache.ParseCache("alice"), SHA) as kept:
+            assert kept.load() == {0: "one"}
+            # The parse finished: nothing is left to resume from.
+            kept.save({})
+        assert _rows(cache_db) == 0
+
+    def test_a_finished_parse_that_never_had_any_makes_no_query(self, cache_db, monkeypatch):
+        with parse_cache.keeping_pages(parse_cache.ParseCache("alice"), SHA) as kept:
+            kept.load()
+            monkeypatch.setattr(parse_cache, "db_session", lambda: pytest.fail("a query for nothing"))
+            kept.save({})

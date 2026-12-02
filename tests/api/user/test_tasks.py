@@ -177,14 +177,25 @@ class TestScheduleSyncsTask:
     @pytest.mark.unit
     @patch("docsgpt.api.user.tasks.sync_worker")
     def test_calls_sync_worker(self, mock_worker):
+        from docsgpt.api.user.tasks import schedule_due_syncs
+
+        mock_worker.return_value = {"status": "ok"}
+
+        result = schedule_due_syncs()
+
+        mock_worker.assert_called_once_with(ANY)
+        assert result == {"status": "ok"}
+
+    @pytest.mark.unit
+    @patch("docsgpt.api.user.tasks.sync_worker")
+    def test_the_tick_of_the_release_before_runs_the_same_pass(self, mock_worker):
+        """A beat not upgraded yet still sends ``schedule_syncs(frequency)``: not unknown, not every source at once."""
         from docsgpt.api.user.tasks import schedule_syncs
 
         mock_worker.return_value = {"status": "ok"}
 
-        result = schedule_syncs("daily")
-
-        mock_worker.assert_called_once_with(ANY, "daily")
-        assert result == {"status": "ok"}
+        assert schedule_syncs("weekly") == {"status": "ok"}
+        mock_worker.assert_called_once_with(ANY)
 
 
 class TestSyncSourceTask:
@@ -470,6 +481,7 @@ class TestDurableTaskRetryPolicy:
     @pytest.mark.parametrize(
         "task_name",
         [
+            "schedule_due_syncs",
             "schedule_syncs",
             "sync_source",
             "mcp_oauth_task",
@@ -1219,6 +1231,7 @@ INGEST_LANE_TASKS = (
 CONTROL_LANE_TASKS = (
     "docsgpt.api.user.tasks.reconciliation_task",
     "docsgpt.api.user.tasks.dispatch_scheduled_runs",
+    "docsgpt.api.user.tasks.schedule_due_syncs",
     "docsgpt.api.user.tasks.schedule_syncs",
     "docsgpt.api.user.tasks.store_attachment",
     "docsgpt.api.user.tasks.store_archive_member",

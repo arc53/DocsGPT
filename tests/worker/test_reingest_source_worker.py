@@ -402,6 +402,122 @@ class TestReingestDetectsEditedFiles:
         row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
         assert row["directory_structure"]["a.md"]["sha256"] == _sha(b"alpha, edited")
 
+    def test_the_ocr_of_a_re_read_file_bills_whoever_asked(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch,
+    ):
+        from docsgpt.parser.file import ocr_usage
+        from docsgpt.quotas.payer import current_run_billing
+
+        src = _hashed_source(pg_conn, {"a.md": b"alpha"})
+        stored_files.update({"a.md": b"alpha, edited"})
+        chunk_store.append({"doc_id": "old-a", "text": "alpha", "metadata": {"source": "a.md"}})
+        seen = []
+        real_load = worker.SimpleDirectoryReader.load_data
+
+        def _load(reader, *args, **kwargs):
+            seen.append((current_run_billing(), ocr_usage.current_tally()))
+            return real_load(reader, *args, **kwargs)
+
+        monkeypatch.setattr(worker.SimpleDirectoryReader, "load_data", _load)
+
+        worker.reingest_source_worker(task_self, str(src["id"]), "alice", actor_id="erin")
+
+        ((run, tally),) = seen
+        assert (run.payer, run.kind, run.team_id) == ("erin", "knowledge", None)
+        assert tally.source_id == str(src["id"])
+
+    @pytest.mark.parametrize("config, off", [
+        ({"parsing": {"ocr": "off"}}, True),
+        ({}, False),
+        # A section that no longer validates must not turn OCR back on: the
+        # whole config then parses to its defaults, and the default is OCR on.
+        ({"parsing": {"ocr": "off"}, "retrieval": {"chunks": "a setting from a release long gone"}}, True),
+    ])
+    def test_the_files_are_re_read_with_or_without_ocr_as_the_source_says(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch, config, off,
+    ):
+        """A file left out while OCR was off has no hash: the reingest after it is turned on reads it, with OCR."""
+        from docsgpt.parser.file import ocr_usage
+
+        stored_files.update({"a.md": b"alpha", "b.md": b"beta"})
+        src = _hashed_source(
+            pg_conn, {"b.md": b"beta"}, **{"a.md": {"type": "text/markdown", "size_bytes": 5, "token_count": 1}},
+        )
+        SourcesRepository(pg_conn).update(str(src["id"]), "alice", {"config": config})
+        seen = []
+        real_load = worker.SimpleDirectoryReader.load_data
+
+        def _load(reader, *args, **kwargs):
+            seen.append((ocr_usage.ocr_is_off(), [path.name for path in reader.input_files]))
+            return real_load(reader, *args, **kwargs)
+
+        monkeypatch.setattr(worker.SimpleDirectoryReader, "load_data", _load)
+
+        worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert seen == [(off, ["a.md"])]
+
+    def test_an_edited_scan_ocr_is_refused_for_keeps_its_old_chunks_until_it_is_read(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch,
+    ):
+        """Its replacement has no text without OCR: deleting the old chunks first would leave it unsearchable."""
+        src = _hashed_source(pg_conn, {"scan.md": b"v1", "plain.md": b"p1", "gone.md": b"bye"})
+        SourcesRepository(pg_conn).update(str(src["id"]), "alice", {"directory_structure": {
+            **src["directory_structure"], "scan.md": {**src["directory_structure"]["scan.md"], "token_count": 40},
+        }})
+        stored_files.update({"scan.md": b"v2 scan", "plain.md": b"p2 edited"})
+        chunk_store.extend([
+            {"doc_id": "s", "text": "v1 recognised", "metadata": {"source": "scan.md"}},
+            {"doc_id": "p", "text": "p1", "metadata": {"source": "plain.md"}},
+            {"doc_id": "g", "text": "bye", "metadata": {"source": "gone.md"}},
+        ])
+        real_load = worker.SimpleDirectoryReader.load_data
+
+        def _load(reader, *args, **kwargs):
+            docs = real_load(reader, *args, **kwargs)
+            # As the reader does for a scan whose OCR is refused: no document, and a record of why.
+            scan = next(path for path in reader.input_files if path.name == "scan.md")
+            reader.ocr_refused = {str(scan.resolve()): "budget"}
+            return [doc for doc in docs if not str((doc.extra_info or {}).get("source", "")).endswith("scan.md")]
+
+        monkeypatch.setattr(worker.SimpleDirectoryReader, "load_data", _load)
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert sorted(result["modified_files"]) == ["plain.md", "scan.md"] and result["removed_files"] == ["gone.md"]
+        ids = [c["doc_id"] for c in chunk_store]
+        assert "s" in ids and "p" not in ids and "g" not in ids
+        assert any("edited" in c["text"] for c in chunk_store if c["metadata"]["source"] == "plain.md")
+        structure = SourcesRepository(pg_conn).get(str(src["id"]), "alice")["directory_structure"]
+        # No hash: the next reingest reads it again, with OCR once it may run.
+        assert "sha256" not in structure["scan.md"] and structure["plain.md"]["sha256"] == _sha(b"p2 edited")
+        # Its old chunks are still indexed, and so still counted.
+        row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
+        assert structure["scan.md"]["token_count"] == 40 and int(row["tokens"]) >= 40
+
+    def test_removing_the_last_file_waiting_for_ocr_clears_the_sources_ocr_state(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
+    ):
+        """A file waiting for OCR is stored without a hash and read on every reingest.
+
+        So a reingest that reads none has none left waiting.
+        """
+        stored_files.update({"plain.md": b"typed"})
+        src = _hashed_source(
+            pg_conn, {"plain.md": b"typed"},
+            **{"scan.png": {"type": "image/png", "size_bytes": 9, "token_count": 0}},
+        )
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(src["id"]), "alice", "ocr_skipped",
+            {"reason": "budget", "files": 1, "since": "2026-11-01T00:00:00+00:00"},
+        )
+        chunk_store.append({"doc_id": "p", "text": "typed", "metadata": {"source": "plain.md"}})
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["removed_files"] == ["scan.png"] and result["added_files"] == result["modified_files"] == []
+        assert "ocr_skipped" not in SourcesRepository(pg_conn).get(str(src["id"]), "alice")["metadata"]
+
     def test_a_file_stored_without_a_hash_counts_as_edited_once(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
     ):

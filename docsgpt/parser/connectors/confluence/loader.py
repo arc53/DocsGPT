@@ -1,12 +1,14 @@
 import functools
 import logging
 import os
+from dataclasses import replace
 from typing import Any, Dict, Iterable, List, Optional
 
 import requests
 
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.confluence.auth import ConfluenceAuth
+from docsgpt.parser.connectors.listing_filter import ListingFilter, listed_size
 from docsgpt.parser.schema.base import Document
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,8 @@ class ConfluenceLoader(BaseConnectorLoader):
         # The last listed selection: entries by id, and each attachment's download link.
         self._listed: Dict[str, FileEntry] = {}
         self._listed_downloads: Dict[str, str] = {}
+        # What a listing or a download leaves out of the attachments; each walk starts a new one.
+        self._filter = ListingFilter.from_settings()
 
     def _headers(self) -> Dict[str, str]:
         return {
@@ -142,6 +146,7 @@ class ConfluenceLoader(BaseConnectorLoader):
         folder_ids = config.get("folder_ids", [])
         files_downloaded = 0
         self._file_links = {}
+        self._filter = ListingFilter.from_settings()
 
         os.makedirs(local_dir, exist_ok=True)
 
@@ -160,6 +165,9 @@ class ConfluenceLoader(BaseConnectorLoader):
 
         return {
             "files_downloaded": files_downloaded,
+            # Attachments the listing filter left out: an excluded type, or over the size cap.
+            "files_skipped": self._filter.total,
+            "skipped": self._filter.counts(),
             "directory_path": local_dir,
             "empty_result": files_downloaded == 0,
             "source_type": "confluence",
@@ -175,7 +183,14 @@ class ConfluenceLoader(BaseConnectorLoader):
         return data if isinstance(data, dict) else {}
 
     def _list_page(self, page: Dict[str, Any], entries: List[FileEntry], links: Dict[str, str]) -> bool:
-        """Add a page and its supported attachments to ``entries``; False when its attachments can't be listed."""
+        """Add a page and its supported attachments to ``entries``; False when its attachments can't be listed.
+
+        An attachment lists its ``fileSize`` and ``mediaType``, so one the
+        listing filter leaves out (an excluded type, a size over the cap) is
+        counted in ``self._filter`` and not listed. A page lists neither.
+        """
+        # Outside the ``except`` below: a deadline ends the whole listing.
+        self._check_listing_deadline()
         page_id = str(page.get("id"))
         page_links = page.get("_links") if isinstance(page.get("_links"), dict) else {}
         entries.append(FileEntry(
@@ -193,6 +208,8 @@ class ConfluenceLoader(BaseConnectorLoader):
                     params["cursor"] = cursor
                 data = self._get_json(f"/pages/{page_id}/attachments", params)
                 for att in data.get("results", []):
+                    if self._filter.skips_file(att.get("title"), att.get("mediaType"), att.get("fileSize")):
+                        continue
                     if att.get("mediaType", "") not in SUPPORTED_ATTACHMENT_TYPES:
                         continue
                     att_links = att.get("_links") if isinstance(att.get("_links"), dict) else {}
@@ -203,6 +220,8 @@ class ConfluenceLoader(BaseConnectorLoader):
                         id=entry_id,
                         path=_attachment_file_name(att.get("title", att.get("id", "attachment"))),
                         version=_version_number(att),
+                        size=listed_size(att.get("fileSize")),
+                        mime_type=att.get("mediaType") or None,
                     ))
                     self._listed_downloads[entry_id] = str(att_links["download"])
                     if att_links.get("webui"):
@@ -238,7 +257,9 @@ class ConfluenceLoader(BaseConnectorLoader):
         links: Dict[str, str] = {}
         unread = 0
         self._listed_downloads = {}
+        self._filter = ListingFilter.from_settings()
         for page_id in file_ids:
+            self._check_listing_deadline()
             try:
                 page = self._get_json(f"/pages/{page_id}")
             except requests.exceptions.HTTPError as e:
@@ -257,6 +278,7 @@ class ConfluenceLoader(BaseConnectorLoader):
         for space_id in folder_ids:
             cursor = None
             while True:
+                self._check_listing_deadline()
                 params: Dict[str, Any] = {"limit": 250}
                 if cursor:
                     params["cursor"] = cursor
@@ -286,8 +308,10 @@ class ConfluenceLoader(BaseConnectorLoader):
             link = links.get(entry.id)
             if link and not link.startswith(absolute):
                 link = f"{base.rstrip('/')}/{link.lstrip('/')}" if base else None
-            resolved[entry.path] = FileEntry(id=entry.id, path=entry.path, version=entry.version, url=link)
-        listing = SelectionListing(entries=list(resolved.values()), complete=not unread, unread=unread).deduplicated()
+            resolved[entry.path] = replace(entry, url=link)
+        listing = SelectionListing(
+            entries=list(resolved.values()), complete=not unread, unread=unread, skipped=self._filter.counts(),
+        ).deduplicated()
         self._listed = listing.by_id()
         return listing
 
@@ -599,6 +623,8 @@ class ConfluenceLoader(BaseConnectorLoader):
 
                 for att in data.get("results", []):
                     media_type = att.get("mediaType", "")
+                    if self._filter.skips_file(att.get("title"), media_type, att.get("fileSize")):
+                        continue
                     if media_type not in SUPPORTED_ATTACHMENT_TYPES:
                         continue
 

@@ -22,6 +22,7 @@ import os
 import re
 import tempfile
 import zipfile
+from contextvars import ContextVar
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -36,6 +37,11 @@ logger = logging.getLogger(__name__)
 FORMAT_VERSION = 1
 
 CELL_SEPARATOR = " | "
+
+# Set by the configured parser while one document is read: ``{reason, pages}``
+# when OCR was refused for some of its scanned pages (the payer is out of
+# allowance, or there is none), so the lines are not the whole document.
+_ocr_skipped: ContextVar[Optional[Dict[str, Any]]] = ContextVar("docsgpt_doclines_ocr_skipped", default=None)
 
 _TEXT_SUFFIXES = frozenset({".txt", ".md", ".mdx", ".rst", ".log", ".json", ".xml", ".yaml", ".yml"})
 _CSV_SUFFIXES = frozenset({".csv", ".tsv"})
@@ -122,8 +128,24 @@ def extract_document_lines(data: bytes, filename: str, mime_type: Optional[str] 
 
     Returns:
         ``{"lines": [...], "tables": [{"first_line", "last_line", "header"}]}``
-        with 1-based line numbers, or ``{"error": message}``.
+        with 1-based line numbers, or ``{"error": message}``. A scan read
+        without the OCR some of its pages need (it was refused for the run)
+        also carries ``ocr_skipped: {reason, pages}``: its lines are not the
+        whole document, and must not be kept for a later run.
     """
+    token = _ocr_skipped.set(None)
+    try:
+        result = _extract_document_lines(data, filename, mime_type)
+        skipped = _ocr_skipped.get()
+    finally:
+        _ocr_skipped.reset(token)
+    if skipped and "error" not in result:
+        result = {**result, "ocr_skipped": skipped}
+    return result
+
+
+def _extract_document_lines(data: bytes, filename: str, mime_type: Optional[str]) -> Dict[str, Any]:
+    """:func:`extract_document_lines`, without the note of pages OCR was refused for."""
     from docsgpt.parser.document_reader import _reject_zip_bomb
 
     safe_name = safe_filename(filename) or "document"
@@ -300,6 +322,7 @@ def _parse_with_configured_parser(data: bytes, safe_name: str, suffix: str) -> s
     """Text from the parser ``DOC_PARSER_ENGINE`` picks for ``suffix`` (OCR as configured)."""
     from docsgpt.parser.document_reader import (
         _effective_engine,
+        _ocr_skipped_note,
         _parse_to_text,
         _pick_parser,
         _resolve_ocr_enabled,
@@ -312,7 +335,12 @@ def _parse_with_configured_parser(data: bytes, safe_name: str, suffix: str) -> s
         tmp_path.write_bytes(data)
         if parser is None:
             return tmp_path.read_text(errors="ignore")
-        return _parse_to_text(parser, tmp_path)
+        text = _parse_to_text(parser, tmp_path)
+        # Read before the file is removed: the parser reports it by path.
+        skipped = _ocr_skipped_note(parser, tmp_path).get("ocr_skipped")
+        if skipped:
+            _ocr_skipped.set(skipped)
+        return text
     finally:
         try:
             tmp_path.unlink(missing_ok=True)
