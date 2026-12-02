@@ -1121,6 +1121,10 @@ class TestManageSourceFiles:
         src = _seed_source(pg_conn, user=user, file_path="/data/src")
 
         fake_storage = MagicMock()
+        # ``2024_2.pdf`` is already stored: the repeated name must skip it.
+        fake_storage.file_exists.side_effect = (
+            lambda path: path == "/data/src/2024_2.pdf"
+        )
         with _patch_db(pg_conn), patch(
             "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
             return_value=fake_storage,
@@ -1143,9 +1147,9 @@ class TestManageSourceFiles:
             request.decoded_token = {"sub": user}
             response = ManageSourceFiles().post()
         assert response.status_code == 200
-        assert response.json["added_files"] == ["2024.pdf", "2024_2.pdf"]
+        assert response.json["added_files"] == ["2024.pdf", "2024_3.pdf"]
         saved = [call.args[1] for call in fake_storage.save_file.call_args_list]
-        assert saved == ["/data/src/2024.pdf", "/data/src/2024_2.pdf"]
+        assert saved == ["/data/src/2024.pdf", "/data/src/2024_3.pdf"]
 
     def test_each_keyless_change_dispatches_its_own_reingest_key(self, app, pg_conn):
         """Without an Idempotency-Key, two file changes must not share a key:
