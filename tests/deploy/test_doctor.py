@@ -1216,8 +1216,10 @@ class TestDoctor:
         _run(["doctor", "--dir", str(tmp_path), "--postgres-uri", "postgresql://u:secret@localhost/other"],
              _context())
         out = capsys.readouterr().out
-        assert "set POSTGRES_URI to the database checked here" in out
+        assert "first set POSTGRES_URI to it" in out
         assert "secret" not in out and "postgresql://" not in out
+        # The URIs differ as strings, which a query parameter alone can make; that is no proof of another database.
+        assert "it is not the one" not in out
 
     def test_advice_to_migrate_with_another_settings_file_names_it(self, tmp_path, capsys, monkeypatch):
         """``docsgpt migrate`` reads the default settings file, not the one ``--dir`` pointed doctor at."""

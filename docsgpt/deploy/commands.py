@@ -1200,7 +1200,8 @@ def _for_the_database_checked(check: Check, elsewhere: bool, settings_file: Opti
 
     Args:
         check: What ``_check_postgres`` said.
-        elsewhere: Whether ``--postgres-uri`` named a database other than the configured one.
+        elsewhere: Whether ``--postgres-uri`` differs from the configured URI. As strings: a query parameter
+            alone can differ, so the reminder is conditional.
         settings_file: The settings file doctor read, when it is not the one ``docsgpt migrate`` reads.
 
     Returns:
@@ -1209,8 +1210,8 @@ def _for_the_database_checked(check: Check, elsewhere: bool, settings_file: Opti
     if "docsgpt migrate" not in check.detail:
         return check
     if elsewhere:
-        return Check(check.name, check.level, f"{check.detail} (first set POSTGRES_URI to the database checked "
-                                              "here: it is not the one in the settings)")
+        return Check(check.name, check.level, f"{check.detail} (if the database checked here is not the one "
+                                              "in the settings, first set POSTGRES_URI to it)")
     if settings_file is not None:
         return Check(check.name, check.level, f"{check.detail} (with DOCSGPT_ENV_FILE={settings_file}: it "
                                               "reads another settings file otherwise)")
