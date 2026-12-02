@@ -1602,9 +1602,9 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     # any sync left: a rechunk, too, starts from a current one.
                     repo.clear_sync_indexed(source_id)
 
-                # 1) Delete chunks of removed files, of edited files before
-                # their new content is embedded, and any an earlier run that
-                # died left for the files being added
+                # 1) Delete chunks of removed files, and any an earlier run
+                # that died left for the files being added. An edited file's
+                # are deleted once it is read (``_delete_stale`` below).
                 deleted = 0
                 # Files whose chunks may not match their content after this run.
                 # They are stored without a hash, so the next reingest counts
@@ -1612,15 +1612,19 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 unsynced: set = set()
                 # Files with a chunk that could not be deleted.
                 undeleted: set = set()
-                stale_files = set(removed_files) | set(modified_files) | set(added_files)
-                if stale_files:
+
+                def _delete_stale(paths: set) -> None:
+                    """Delete the chunks of ``paths``, counting them; a failure leaves the edited ones unsynced."""
+                    nonlocal deleted
+                    if not paths:
+                        return
                     try:
-                        deleted, undeleted = incremental.delete_chunk_ids(
-                            vector_store, incremental.chunk_ids_by_path(vector_store, stale_files),
+                        count, missed = incremental.delete_chunk_ids(
+                            vector_store, incremental.chunk_ids_by_path(vector_store, paths),
                         )
-                        logging.info(
-                            f"Deleted {deleted} chunks of {len(stale_files)} removed, edited or added files"
-                        )
+                        deleted += count
+                        undeleted.update(missed)
+                        logging.info(f"Deleted {count} chunks of {len(paths)} removed, edited or added files")
                     except Exception as e:
                         logging.error(
                             f"Error during deletion of removed file chunks: {e}",
@@ -1630,7 +1634,13 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             f"deletion failed: {str(e)[:200]}"
                         )
                         # Their old chunks may remain beside the new ones.
-                        unsynced.update(modified_files)
+                        unsynced.update(paths & set(modified_files))
+
+                _delete_stale(set(removed_files) | set(added_files))
+                # Edited files whose old chunks are still in the index, and
+                # those of them kept there because OCR was refused for their new text.
+                edited_undeleted = set(modified_files)
+                kept_for_ocr: set = set()
 
                 # 2) Add chunks from new and edited files
                 added = 0
@@ -1685,10 +1695,16 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             _save_ocr_skipped(str(source_id), user, ocr_tally.refused(), actor_id)
                             unsynced.update(unread)
                             scanned_all = scanned_all and not unread
+                            # The old chunks of an edited file go before its new ones
+                            # are added, but not those of one OCR was refused for that
+                            # has no text without it: until OCR runs (it has no hash, so
+                            # the next reingest reads it again), they keep it searchable.
+                            kept_for_ocr = edited_undeleted & set(ocr_left_out)
+                            _delete_stale(edited_undeleted - kept_for_ocr)
+                            edited_undeleted = set(kept_for_ocr)
                             if unread:
-                                # Their old chunks are gone: the completed event says so.
-                                # Reported only: they are stored without a hash, so
-                                # the next reingest tries them again anyway.
+                                # The completed event says so. Reported only: they are
+                                # stored without a hash, so the next reingest tries them again.
                                 read_notes.append(f"{len(unread)} edited file(s) could not be read and were left out")
                             chunker_new = ChunkerCreator.create_chunker(
                                 cfg.chunking.strategy,
@@ -1769,6 +1785,9 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             f"add failed: {str(e)[:200]}"
                         )
                         unsynced.update(files_to_embed)
+                # Nothing was read (none of the files is on disk), or the read
+                # failed: their old chunks go, as before; the failed are unsynced.
+                _delete_stale(edited_undeleted - kept_for_ocr)
                 if not files_read:
                     # A file waiting for OCR has no hash and is read on every
                     # reingest, so a run that reads none leaves none waiting:

@@ -457,6 +457,38 @@ class TestReingestDetectsEditedFiles:
 
         assert seen == [(off, ["a.md"])]
 
+    def test_an_edited_scan_ocr_is_refused_for_keeps_its_old_chunks_until_it_is_read(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch,
+    ):
+        """Its replacement has no text without OCR: deleting the old chunks first would leave it unsearchable."""
+        src = _hashed_source(pg_conn, {"scan.md": b"v1", "plain.md": b"p1", "gone.md": b"bye"})
+        stored_files.update({"scan.md": b"v2 scan", "plain.md": b"p2 edited"})
+        chunk_store.extend([
+            {"doc_id": "s", "text": "v1 recognised", "metadata": {"source": "scan.md"}},
+            {"doc_id": "p", "text": "p1", "metadata": {"source": "plain.md"}},
+            {"doc_id": "g", "text": "bye", "metadata": {"source": "gone.md"}},
+        ])
+        real_load = worker.SimpleDirectoryReader.load_data
+
+        def _load(reader, *args, **kwargs):
+            docs = real_load(reader, *args, **kwargs)
+            # As the reader does for a scan whose OCR is refused: no document, and a record of why.
+            scan = next(path for path in reader.input_files if path.name == "scan.md")
+            reader.ocr_refused = {str(scan.resolve()): "budget"}
+            return [doc for doc in docs if not str((doc.extra_info or {}).get("source", "")).endswith("scan.md")]
+
+        monkeypatch.setattr(worker.SimpleDirectoryReader, "load_data", _load)
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert sorted(result["modified_files"]) == ["plain.md", "scan.md"] and result["removed_files"] == ["gone.md"]
+        ids = [c["doc_id"] for c in chunk_store]
+        assert "s" in ids and "p" not in ids and "g" not in ids
+        assert any("edited" in c["text"] for c in chunk_store if c["metadata"]["source"] == "plain.md")
+        structure = SourcesRepository(pg_conn).get(str(src["id"]), "alice")["directory_structure"]
+        # No hash: the next reingest reads it again, with OCR once it may run.
+        assert "sha256" not in structure["scan.md"] and structure["plain.md"]["sha256"] == _sha(b"p2 edited")
+
     def test_removing_the_last_file_waiting_for_ocr_clears_the_sources_ocr_state(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store,
     ):
