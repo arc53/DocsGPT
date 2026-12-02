@@ -3025,9 +3025,29 @@ def _sync_remote_changes(
     manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
     if manifest is None:
         return None
-    plan = incremental.plan_content_sync(manifest, {path: group["sha256"] for path, group in content_files.items()})
+    # Files the loader left out because OCR was refused for this load (an S3
+    # scan with no text without it) are still there: their chunks, record and
+    # tree entry stay as they are, and the next load with OCR reads them again.
+    refused = getattr(remote_loader, "ocr_refused", None)
+    kept = {
+        path: record for path, record in manifest.items()
+        if isinstance(refused, dict) and path in refused and path not in content_files and record.get("sha256")
+    }
+    plan = incremental.plan_content_sync(
+        manifest,
+        {
+            **{path: group["sha256"] for path, group in content_files.items()},
+            **{path: record["sha256"] for path, record in kept.items()},
+        },
+    )
     now = datetime.datetime.now(datetime.timezone.utc)
-    new_manifest = incremental.build_manifest("content", key, _content_manifest(content_files))
+    new_manifest = incremental.build_manifest("content", key, {**_content_manifest(content_files), **kept})
+    if kept:
+        old_tree = incremental.structure_files(row.get("directory_structure"))
+        directory_structure = incremental.structure_from_files({
+            **incremental.structure_files(directory_structure),
+            **{path: old_tree[path] for path in kept if path in old_tree},
+        })
     fields = {"directory_structure": directory_structure, "tokens": tokens, "date": now}
     deleted = added = 0
     if not plan.empty:

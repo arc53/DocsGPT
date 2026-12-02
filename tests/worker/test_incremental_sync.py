@@ -3136,6 +3136,31 @@ class TestRemoteIncrementalSync:
         assert remote.sync()["incremental"] is True
         assert "ocr_skipped" not in remote.row()["metadata"]
 
+    def test_a_scan_whose_ocr_is_refused_keeps_its_chunks_and_record(self, remote, monkeypatch):
+        """Left out of this load for OCR, not gone from the bucket: removing it would lose its text until OCR runs."""
+        monkeypatch.setattr(sync_health, "send_notice", lambda notice: None)
+        remote.sync()
+        # An incremental sync, which stores the tree (the harness's full one does not).
+        remote.sync()
+        before = remote.store.by_source()
+        record = remote.row()["remote_files"]["files"]["guide/p2.md"]
+        scan = remote.loader.pages.pop("guide/p2.md")
+        remote.loader.ocr_refused = {"guide/p2.md": "budget"}
+        del remote.loader.pages["guide/p3.md"]
+
+        result = remote.sync()
+
+        assert result["incremental"] is True and result["files_removed"] == 1
+        after = remote.store.by_source()
+        assert after["guide/p2.md"] == before["guide/p2.md"] and "guide/p3.md" not in after
+        files = remote.row()["remote_files"]["files"]
+        assert files["guide/p2.md"] == record and "guide/p3.md" not in files
+        assert "p2.md" in remote.row()["directory_structure"]["guide"]
+        # OCR runs on the next sync: the scan is read again, and unchanged.
+        remote.loader.pages["guide/p2.md"] = scan
+        remote.loader.ocr_refused = {}
+        assert remote.sync()["files_changed"] == 0
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()
