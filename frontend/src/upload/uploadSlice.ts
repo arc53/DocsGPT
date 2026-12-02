@@ -66,6 +66,12 @@ export interface Attachment {
   /** Why a ``failed`` attachment failed, when known (server or client gate). */
   errorMessage?: string;
   /**
+   * The draft key of the chat the file was attached to, when the composer
+   * keeps drafts: a file still uploading stays with its own chat after a
+   * switch, and is neither shown in nor sent with another chat.
+   */
+  draftKey?: string;
+  /**
    * How many ``attachment.queued`` / ``attachment.progress`` events the row
    * has taken, live or replayed. The composer's processing watchdog reads a
    * change as a sign of life, so it fails only a file that went silent.
@@ -430,6 +436,27 @@ export const uploadSlice = createSlice({
         (att) => att.status === 'uploading' || att.status === 'processing',
       );
     },
+    // Opening a chat: its saved draft's files replace the last chat's. Files
+    // still uploading stay, since their upload is still running. Running it
+    // twice gives the same list, so a remount does not duplicate chips.
+    restoreDraftAttachments: (state, action: PayloadAction<Attachment[]>) => {
+      const attachments = action.payload;
+      // Uploads still running stay, and so do finished files of any chat
+      // that are not in its saved draft yet (storage refused the write):
+      // the composer hands them to their draft, and drops them, once a
+      // write succeeds.
+      const kept = state.attachments.filter(
+        (att) =>
+          att.status === 'uploading' ||
+          att.status === 'processing' ||
+          (att.status === 'completed' && !!att.draftKey),
+      );
+      const keptIds = new Set(kept.map((att) => att.id));
+      state.attachments = [
+        ...kept,
+        ...attachments.filter((att) => !keptIds.has(att.id)),
+      ];
+    },
     addUploadTask: (state, action: PayloadAction<UploadTask>) => {
       state.tasks.unshift(action.payload);
     },
@@ -642,6 +669,7 @@ export const {
   removeAttachment,
   reorderAttachments,
   clearAttachments,
+  restoreDraftAttachments,
   addUploadTask,
   updateUploadTask,
   dismissUploadTask,
