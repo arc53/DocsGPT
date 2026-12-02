@@ -48,6 +48,7 @@ import yaml
 from flask import current_app, has_request_context, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
+from docsgpt.agents.unattended_approvals import forget_named_people
 from docsgpt.agents.default_tools import (
     default_tool_id,
     is_synthesized_tool_id,
@@ -71,6 +72,7 @@ from docsgpt.connectors.resolve import carry_removed_connection
 from docsgpt.core.model_registry import ModelRegistry
 from docsgpt.core.model_utils import validate_model_id
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
 from docsgpt.storage.db import agent_defaults
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -958,6 +960,10 @@ def _serialize_workflow(
             if cfg.get("model_id"):
                 cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]))
             _strip_shadowed_ref_keys(config)
+        elif n.get("node_type") == "ask_person":
+            # The people an Ask a Person step names are this workspace's users: their ids stay here, and
+            # the step asks Admins instead (``personal=False``: where the file lands is not known yet).
+            forget_ask_people(_effective_node_config(config).get("ask"))
         nodes_out.append(
             {
                 "id": n["node_id"],
@@ -1028,7 +1034,7 @@ def _valid_parts(raw: dict) -> dict:
     return parts
 
 
-def _import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
+def _import_config(spec: dict, current: Optional[dict], warnings: list, *, personal: bool = False) -> dict:
     """Validate a spec's ``config`` through the same gate as the API.
 
     A YAML is hand-editable, so it must not be a way to install a control the
@@ -1040,11 +1046,21 @@ def _import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
     config, can't open the agent's key to any origin. A setting the file
     states, ``restrict_origins: false`` included, is applied.
 
+    The people the tool approvals setting names are forgotten, as on export
+    (a hand-edited file could name anyone), and in Personal it asks the owner
+    (``forget_named_people``): the save would refuse roles or people there.
+
     Args:
         spec: The file's ``spec``.
         current: The matched agent's stored config on an update, None on create.
         warnings: Gets a note when the config is not imported as written.
+        personal: The agent lands in Personal.
     """
+    return forget_named_people(_validated_import_config(spec, current, warnings), personal=personal)
+
+
+def _validated_import_config(spec: dict, current: Optional[dict], warnings: list) -> dict:
+    """The spec's ``config`` through the API's gate, as :func:`_import_config` describes; arguments the same."""
     from docsgpt.api.user.agents.routes import normalize_agent_config
 
     raw = spec.get("config")
@@ -1125,7 +1141,8 @@ def serialize_agent(
         },
         "json_schema": agent.get("json_schema"),
         "allow_system_prompt_override": bool(agent.get("allow_system_prompt_override", False)),
-        "config": agent.get("config") or {},
+        # The people named to approve unattended tool calls are this workspace's users: their ids stay here.
+        "config": forget_named_people(agent.get("config") or {}),
     }
     if is_workflow:
         spec["workflow"] = workflow_block
@@ -2263,6 +2280,7 @@ def _apply_workflow(
     warnings: list,
     folder_ids_by_name: Optional[dict] = None,
     created_by: Optional[str] = None,
+    personal: bool = False,
 ):
     """Write the imported graph for ``user`` (the workspace's owner); returns the workflow id, None, or the sentinel.
 
@@ -2278,6 +2296,13 @@ def _apply_workflow(
     otherwise a new workflow is created, naming ``created_by``. A node that
     would still name an item from outside the workspace refuses the whole
     import (:class:`ImportWorkspaceMismatch`) before anything is written.
+
+    An Ask a Person step forgets the people it names, as on export (a
+    hand-edited file could name anyone), before the graph is checked: in a
+    team specific people become Admins, and in Personal (``personal``) every
+    step asks whoever started the run, as the save would refuse roles or
+    people there (``forget_ask_people``, the rule the tool approvals setting
+    follows in :func:`_import_config`).
     """
     if "workflow" not in spec:
         return _WORKFLOW_UNCHANGED
@@ -2313,6 +2338,8 @@ def _apply_workflow(
                 folder_ids_by_name,
             )
             _strip_shadowed_ref_keys(config)
+        elif node.get("type") == "ask_person":
+            forget_ask_people(_effective_node_config(config).get("ask"), personal=personal)
         position = node.get("position")
         nodes_data.append(
             {
@@ -2593,6 +2620,7 @@ def apply_import(
         "allow_system_prompt_override": bool(spec.get("allow_system_prompt_override")),
         "config": _import_config(
             spec, (agents_repo.get(exclude_id, owner) or {}).get("config") if is_update else None, warnings,
+            personal=not ws.is_team,
         ),
         "slug": slug,
     }
@@ -2628,6 +2656,7 @@ def apply_import(
             warnings,
             folder_ids_by_name,
             created_by=created_by,
+            personal=not ws.is_team,
         )
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it
@@ -2701,7 +2730,9 @@ def apply_import(
     file_config = spec.get("config")
     if not _config_valid(file_config):
         file_config = authoritative["config"]
-    created_config = _import_config({"config": agent_defaults.seed(conn, file_config)}, None, [])
+    created_config = _import_config(
+        {"config": agent_defaults.seed(conn, file_config)}, None, [], personal=not ws.is_team
+    )
     # A team's agent names who added it: the trigger fills that in for a person only.
     row = agents_repo.create(
         owner, spec.get("name"), "draft",

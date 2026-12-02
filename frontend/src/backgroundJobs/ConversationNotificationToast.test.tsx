@@ -153,6 +153,25 @@ describe('ConversationNotificationToast', () => {
     expect(buttonByText('backgroundJobs.notify.open')).toBeDefined();
   });
 
+  it.each(['tool_approval', 'question', 'request'])(
+    'leaves a %s notice to the Waiting for you toast',
+    async (kind) => {
+      // WaitingToast lists what waits; the notice only marks the chat and
+      // pushes, so the person never sees it twice.
+      store.dispatch(
+        sseEventReceived(
+          notification('n1', {
+            kind,
+            title: 'Carrier onboarding',
+            body: 'Which carrier should I use?',
+          }),
+        ),
+      );
+      await renderAt('/');
+      expect(cards()).toHaveLength(0);
+    },
+  );
+
   it('drops the job id from the title', async () => {
     store.dispatch(
       sseEventReceived(

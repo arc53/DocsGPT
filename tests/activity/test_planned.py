@@ -212,15 +212,23 @@ class TestMonitorsAndSyncs:
         assert [m["description"] for m in week["monitors"]] == ["Rotterdam congestion"]
         assert week["monitors"][0]["interval_seconds"] == 1800
 
-    def test_syncs_are_events_at_their_times(self, pg_conn, monkeypatch):
-        SourcesRepository(pg_conn).create("Carrier contracts", user_id="u1", sync_frequency="daily")
+    def test_syncs_are_events_at_their_times(self, pg_conn):
+        from docsgpt.parser import sync_schedule
+
+        source_id = "6f0d1c1e-52a4-4b62-9d0e-0c8c4c5f2a10"
+        SourcesRepository(pg_conn).create(
+            "Carrier contracts", user_id="u1", sync_frequency="daily", source_id=source_id, date=NOW,
+        )
         SourcesRepository(pg_conn).create("Static PDF", user_id="u1", sync_frequency="never")
-        wednesday = MONDAY + timedelta(days=2, hours=3, minutes=12)
-        monkeypatch.setattr(planned, "sync_schedule", lambda: {"daily": (wednesday, timedelta(days=1))})
+        # Handled at its slot before now: it syncs next at its slot within a day, then daily.
+        handled = sync_schedule.slot_at_or_before(source_id, "daily", NOW)
+        SourcesRepository(pg_conn).move_sync_slot(source_id, handled.isoformat(), None)
         week = _week(pg_conn)
         syncs = [e for e in week["events"] if e["kind"] == "sync"]
-        # Wed to Sun at 03:12; next Monday is outside the window.
-        assert [e["at"] for e in syncs] == [(wednesday + timedelta(days=n)).isoformat() for n in range(5)]
+        # From its next slot to the end of the week (the following Monday is outside the window).
+        days = [handled + timedelta(days=n) for n in range(1, 8)]
+        expected = [at for at in days if at < MONDAY + timedelta(days=7)]
+        assert [e["at"] for e in syncs] == [at.isoformat() for at in expected] and len(syncs) in (5, 6)
         assert syncs[0]["frequency"] == "daily"
         assert [source["name"] for source in syncs[0]["sources"]] == ["Carrier contracts"]
         assert "syncs" not in week

@@ -1,8 +1,13 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+const translate = vi.hoisted(() =>
+  vi.fn<(key: string, options?: Record<string, unknown>) => string>(
+    (key) => key,
+  ),
+);
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: translate }),
 }));
 
 import type { Attachment } from '../../upload/uploadSlice';
@@ -228,5 +233,80 @@ describe('AttachmentChipList states', () => {
     expect(
       document.body.querySelector('[data-slot="tooltip-content"]')?.textContent,
     ).toContain('Upload failed. The file could not be read.');
+  });
+});
+
+describe('AttachmentChipList OCR that was not run', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  const render = async (attachments: Attachment[]) => {
+    await act(async () => {
+      root.render(
+        <AttachmentChipList
+          attachments={attachments}
+          draggingId={null}
+          onRemove={() => {}}
+          onDragStart={() => {}}
+          onDragOver={() => {}}
+          onDropOn={() => {}}
+        />,
+      );
+    });
+  };
+
+  const line = () =>
+    container.querySelector('[data-slot="attachment-ocr-skipped"]');
+
+  it.each([
+    ['budget', 'conversation.attachments.ocrSkippedBudget'],
+    ['no_payer', 'conversation.attachments.ocrSkippedNoPayer'],
+  ])(
+    'says why a stored file was read without OCR (%s)',
+    async (reason, key) => {
+      await render([
+        att({
+          status: 'completed',
+          errorMessage: undefined,
+          ocrRefused: reason,
+        }),
+      ]);
+      expect(line()?.textContent).toBe(key);
+      expect(line()?.getAttribute('role')).toBe('status');
+    },
+  );
+
+  it('names the file as it is, not escaped a second time', async () => {
+    await render([
+      att({
+        fileName: 'Q&A <draft>.pdf',
+        status: 'completed',
+        errorMessage: undefined,
+        ocrRefused: 'budget',
+      }),
+    ]);
+    expect(translate).toHaveBeenCalledWith(
+      'conversation.attachments.ocrSkippedBudget',
+      { name: 'Q&A <draft>.pdf', interpolation: { escapeValue: false } },
+    );
+  });
+
+  it('says nothing for a file read whole, or one still processing', async () => {
+    await render([
+      att({ status: 'completed', errorMessage: undefined }),
+      att({ id: 'a2', status: 'processing', ocrRefused: 'budget' }),
+    ]);
+    expect(line()).toBeNull();
   });
 });

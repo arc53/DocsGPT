@@ -1203,6 +1203,17 @@ describe('Upload source-type tiles', () => {
       'settings.connectors.team.errors.paused',
     ],
     [
+      'the numbers of a selection refused for its size',
+      JSON.stringify({
+        success: false,
+        error: 'This selection has about 84M tokens of text (limit 20M)…',
+        code: 'too_big_estimated',
+        limit: 20_000_000,
+        estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+      }),
+      'modals.uploadDoc.progress.tooBigEstimated',
+    ],
+    [
       'a generic line otherwise',
       '<html>Bad Request</html>',
       'common.actionFailed',

@@ -26,6 +26,11 @@ const PALETTE: PaletteEntry[] = [
     group: 'logic',
     hintKey: 'agents.workflow.builder.conditionHint',
   },
+  {
+    type: 'ask_person',
+    group: 'logic',
+    hintKey: 'agents.workflow.builder.askPersonHint',
+  },
   { type: 'code', group: 'logic', hintKey: 'agents.workflow.builder.codeHint' },
   { type: 'loop', group: 'logic', hintKey: 'agents.workflow.builder.loopHint' },
 ];

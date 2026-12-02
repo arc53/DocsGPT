@@ -272,3 +272,89 @@ describe('a team source whose team account is paused', () => {
     );
   });
 });
+
+// One status line per source, worst first: a sync that paused itself after
+// failing, else a source that is indexed but not whole.
+describe('a source that paused itself, is partly indexed, or had OCR skipped', () => {
+  const PARTIAL = {
+    state: 'partial' as const,
+    indexed_files: 3120,
+    total_files: 4048,
+    skipped_files: 928,
+    indexed_tokens: 19_900_000,
+    limit: 20_000_000,
+  };
+  const SKIPPED = { reason: 'budget', files: 214, since: null };
+  const status = () => card()?.querySelector('[data-source-status]');
+
+  it('says why its sync paused, with the numbers', async () => {
+    await mount(
+      teamDoc({
+        reason: 'too_big_estimated',
+        since: null,
+        detail: { tokens: 84_100_000, limit: 20_000_000 },
+      }),
+    );
+    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
+      'settings.sources.syncPaused.tooBigEstimated(tokens=84M,limit=20M)',
+    );
+  });
+
+  it('says how much of a partly indexed source is in', async () => {
+    await mount({ ...teamDoc(null), ingest_limit: PARTIAL });
+    expect(status()?.getAttribute('data-source-status')).toBe('partial');
+    expect(status()?.textContent).toBe(
+      'settings.sources.status.partial(indexed=3,120,total=4,048,limit=20M)',
+    );
+    expect(status()?.className).toContain('text-warning');
+    expect(status()?.getAttribute('title')).toBe(
+      'settings.sources.status.partialHint',
+    );
+  });
+
+  it('counts the files whose OCR was skipped', async () => {
+    await mount({ ...teamDoc(null), ocr_skipped: SKIPPED });
+    expect(status()?.getAttribute('data-source-status')).toBe('ocrSkipped');
+    expect(status()?.textContent).toBe(
+      'settings.sources.status.ocrSkippedBudget(count=214,files=214)',
+    );
+  });
+
+  it('shows one line: the pause before the partial index, the partial index before skipped OCR', async () => {
+    await mount({
+      ...teamDoc({
+        reason: 'repeated_failures',
+        since: null,
+        detail: { count: 3 },
+      }),
+      ingest_limit: PARTIAL,
+      ocr_skipped: SKIPPED,
+    });
+    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
+      'settings.sources.syncPaused.repeatedFailures(count=3)',
+    );
+    expect(status()).toBeNull();
+
+    await mount({
+      ...teamDoc(null),
+      ingest_limit: PARTIAL,
+      ocr_skipped: SKIPPED,
+    });
+    expect(card()?.querySelectorAll('[data-source-status]').length).toBe(1);
+    expect(status()?.getAttribute('data-source-status')).toBe('partial');
+  });
+
+  it('says it above the opened source, with what to do', async () => {
+    await mount({ ...teamDoc(null), ingest_limit: PARTIAL });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Carrier onboarding pack"]',
+        )!
+        .click(),
+    );
+    const alert = container.querySelector('[data-source-status="partial"]');
+    expect(alert?.textContent).toContain('settings.sources.status.partial(');
+    expect(alert?.textContent).toContain('settings.sources.status.partialHint');
+  });
+});

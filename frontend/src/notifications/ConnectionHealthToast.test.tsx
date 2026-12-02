@@ -33,7 +33,12 @@ vi.mock('../connectors/useConnectorLauncher', () => ({
   default: () => ({ launch, modals: null }),
 }));
 
+import connectorsService from '../api/services/connectorsService';
 import connectorsReducer from '../connectors/connectorsSlice';
+import {
+  PERSONAL_WORKSPACE,
+  setRequestWorkspace,
+} from '../workspace/requestWorkspace';
 import ConnectionHealthToast from './ConnectionHealthToast';
 import notificationsReducer, { sseEventReceived } from './notificationsSlice';
 
@@ -140,5 +145,18 @@ describe('ConnectionHealthToast', () => {
   it('closes itself once the connection works again', async () => {
     await render({ source_count: 1 }, 'connected');
     expect(container.querySelector('[data-slot="toast"]')).toBeNull();
+  });
+
+  it("reloads the team's connections too in a team, so its Activity lists the break", async () => {
+    setRequestWorkspace('t1', 1);
+    try {
+      await render({ source_count: 3 });
+      expect(connectorsService.listConnections).toHaveBeenCalledWith(null, {
+        owner: 'team',
+        workspace: 't1',
+      });
+    } finally {
+      setRequestWorkspace(PERSONAL_WORKSPACE, 0);
+    }
   });
 });

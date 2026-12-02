@@ -24,6 +24,7 @@ import {
   useTurnApprovals,
   WaitingForOthersNote,
 } from './heldDecision';
+import TellAdmins from './TellAdmins';
 import ToolCallCard from './ToolCallCard';
 import type { ToolCallsType } from './types';
 
@@ -31,7 +32,8 @@ import type { ToolCallsType } from './types';
  * The approval card's "Connect to continue" variant: a paused call to a tool
  * whose account needs signing in. Connecting keeps the call pending; Continue
  * resumes it with the new connection, Skip denies it. A tool that runs on its
- * owner's account can only be fixed by the owner, so it offers Skip alone.
+ * owner's account can only be fixed by the owner, so it offers Skip alone;
+ * on a team's account, also "Tell the Admins" (who can reconnect it).
  * Beside other cards in the same turn, Continue or Skip is held until they
  * are decided too, and can be undone until then.
  */
@@ -195,6 +197,12 @@ export default function ConnectToolCallBar({
             >
               {t('conversation.toolApproval.skip')}
             </Button>
+            {ownerAccount && required?.team_connection_id && (
+              <TellAdmins
+                connectionId={required.team_connection_id}
+                toldAt={required.admins_told_at}
+              />
+            )}
           </>
         )
       }

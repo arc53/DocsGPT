@@ -178,14 +178,25 @@ class TestScheduleSyncsTask:
     @pytest.mark.unit
     @patch("docsgpt.api.user.tasks.sync_worker")
     def test_calls_sync_worker(self, mock_worker):
+        from docsgpt.api.user.tasks import schedule_due_syncs
+
+        mock_worker.return_value = {"status": "ok"}
+
+        result = schedule_due_syncs()
+
+        mock_worker.assert_called_once_with(ANY)
+        assert result == {"status": "ok"}
+
+    @pytest.mark.unit
+    @patch("docsgpt.api.user.tasks.sync_worker")
+    def test_the_tick_of_the_release_before_runs_the_same_pass(self, mock_worker):
+        """A beat not upgraded yet still sends ``schedule_syncs(frequency)``: not unknown, not every source at once."""
         from docsgpt.api.user.tasks import schedule_syncs
 
         mock_worker.return_value = {"status": "ok"}
 
-        result = schedule_syncs("daily")
-
-        mock_worker.assert_called_once_with(ANY, "daily")
-        assert result == {"status": "ok"}
+        assert schedule_syncs("weekly") == {"status": "ok"}
+        mock_worker.assert_called_once_with(ANY)
 
 
 class TestSyncSourceTask:
@@ -388,7 +399,9 @@ class TestSetupPeriodicTasks:
         names = [call.kwargs.get("name") for call in sender.add_periodic_task.call_args_list]
         assert all(names), names
         assert len(set(names)) == len(names), names
-        assert names[:3] == ["schedule-syncs-daily", "schedule-syncs-weekly", "schedule-syncs-monthly"]
+        assert names[0] == "schedule-due-syncs"
+        # One entry for every frequency: RedBeat drops the three it replaces when beat next starts.
+        assert not [name for name in names if name.startswith("schedule-syncs-")]
 
     @pytest.mark.unit
     def test_registers_periodic_tasks(self, monkeypatch):
@@ -400,82 +413,83 @@ class TestSetupPeriodicTasks:
 
         setup_periodic_tasks(sender)
 
-        assert sender.add_periodic_task.call_count == 26
+        assert sender.add_periodic_task.call_count == 25
 
         calls = sender.add_periodic_task.call_args_list
 
-        # daily
-        assert calls[0][0][0] == timedelta(days=1)
-        # weekly
-        assert calls[1][0][0] == timedelta(weeks=1)
-        # monthly
-        assert calls[2][0][0] == timedelta(days=30)
+        # the due source syncs, every five minutes; a tick received a whole interval late is dropped
+        assert calls[0][0][0] == timedelta(minutes=5)
+        assert calls[0][1] == {"name": "schedule-due-syncs", "expires": 300}
         # pending_tool_state TTL cleanup (60s)
-        assert calls[3][0][0] == timedelta(seconds=60)
-        assert calls[3][1].get("name") == "cleanup-pending-tool-state"
+        assert calls[1][0][0] == timedelta(seconds=60)
+        assert calls[1][1].get("name") == "cleanup-pending-tool-state"
         # idempotency dedup TTL cleanup (1h)
-        assert calls[4][0][0] == timedelta(hours=1)
-        assert calls[4][1].get("name") == "cleanup-idempotency-dedup"
+        assert calls[2][0][0] == timedelta(hours=1)
+        assert calls[2][1].get("name") == "cleanup-idempotency-dedup"
         # reconciliation sweep (30s)
-        assert calls[5][0][0] == timedelta(seconds=30)
-        assert calls[5][1].get("name") == "reconciliation"
+        assert calls[3][0][0] == timedelta(seconds=30)
+        assert calls[3][1].get("name") == "reconciliation"
         # version-check (every 7h)
-        assert calls[6][0][0] == timedelta(hours=7)
+        assert calls[4][0][0] == timedelta(hours=7)
         # message_events retention sweep (24h)
-        assert calls[7][0][0] == timedelta(hours=24)
-        assert calls[7][1].get("name") == "cleanup-message-events"
+        assert calls[5][0][0] == timedelta(hours=24)
+        assert calls[5][1].get("name") == "cleanup-message-events"
         # guardrail_events retention sweep (24h)
-        assert calls[8][0][0] == timedelta(hours=24)
-        assert calls[8][1].get("name") == "cleanup-guardrail-events"
+        assert calls[6][0][0] == timedelta(hours=24)
+        assert calls[6][1].get("name") == "cleanup-guardrail-events"
         # decision_usage retention sweep (24h)
-        assert calls[9][0][0] == timedelta(hours=24)
-        assert calls[9][1].get("name") == "cleanup-decision-usage"
+        assert calls[7][0][0] == timedelta(hours=24)
+        assert calls[7][1].get("name") == "cleanup-decision-usage"
         # content_scores retention sweep (24h)
-        assert calls[10][0][0] == timedelta(hours=24)
-        assert calls[10][1].get("name") == "cleanup-content-scores"
+        assert calls[8][0][0] == timedelta(hours=24)
+        assert calls[8][1].get("name") == "cleanup-content-scores"
         # request_traces retention sweep (24h)
-        assert calls[11][0][0] == timedelta(hours=24)
-        assert calls[11][1].get("name") == "cleanup-traces"
+        assert calls[9][0][0] == timedelta(hours=24)
+        assert calls[9][1].get("name") == "cleanup-traces"
         # orphan memories sweep (24h)
-        assert calls[12][0][0] == timedelta(hours=24)
-        assert calls[12][1].get("name") == "cleanup-orphan-memories"
+        assert calls[10][0][0] == timedelta(hours=24)
+        assert calls[10][1].get("name") == "cleanup-orphan-memories"
         # scheduler dispatcher
-        assert calls[13][1].get("name") == "dispatch-scheduled-runs"
+        assert calls[11][1].get("name") == "dispatch-scheduled-runs"
         # schedule runs cleanup (24h)
-        assert calls[14][0][0] == timedelta(hours=24)
-        assert calls[14][1].get("name") == "cleanup-schedule-runs"
+        assert calls[12][0][0] == timedelta(hours=24)
+        assert calls[12][1].get("name") == "cleanup-schedule-runs"
         # SSE connection and Celery queue gauge (60s)
-        assert calls[15][0][0] == timedelta(seconds=60)
-        assert calls[15][1].get("name") == "sse-connections-gauge"
+        assert calls[13][0][0] == timedelta(seconds=60)
+        assert calls[13][1].get("name") == "sse-connections-gauge"
         # sandbox session reaper (60s)
-        assert calls[16][0][0] == timedelta(seconds=60)
-        assert calls[16][1].get("name") == "reap-sandbox-sessions"
+        assert calls[14][0][0] == timedelta(seconds=60)
+        assert calls[14][1].get("name") == "reap-sandbox-sessions"
         # stale workflow-run reaper (5m)
-        assert calls[17][0][0] == timedelta(seconds=300)
-        assert calls[17][1].get("name") == "reap-stale-workflow-runs"
+        assert calls[15][0][0] == timedelta(seconds=300)
+        assert calls[15][1].get("name") == "reap-stale-workflow-runs"
         # background jobs: lost leases and deadlines (60s), retention (24h)
-        assert calls[18][0][0] == timedelta(seconds=60)
-        assert calls[18][1].get("name") == "sweep-background-jobs"
-        assert calls[19][0][0] == timedelta(hours=24)
-        assert calls[19][1].get("name") == "cleanup-background-jobs"
-        assert calls[20][1].get("name") == "cleanup-trigger-hits"
+        assert calls[16][0][0] == timedelta(seconds=60)
+        assert calls[16][1].get("name") == "sweep-background-jobs"
+        assert calls[17][0][0] == timedelta(hours=24)
+        assert calls[17][1].get("name") == "cleanup-background-jobs"
+        assert calls[18][1].get("name") == "cleanup-trigger-hits"
         # vectors of ingests that ended without a source (1h)
-        assert calls[21][0][0] == timedelta(hours=1)
-        assert calls[21][1].get("name") == "cleanup-orphaned-ingests"
+        assert calls[19][0][0] == timedelta(hours=1)
+        assert calls[19][1].get("name") == "cleanup-orphaned-ingests"
         # stored parses unused for PARSE_CACHE_TTL_DAYS (24h)
-        assert calls[22][0][0] == timedelta(hours=24)
-        assert calls[22][1].get("name") == "cleanup-parsed-files"
+        assert calls[20][0][0] == timedelta(hours=24)
+        assert calls[20][1].get("name") == "cleanup-parsed-files"
+        # person requests past their deadline (60s)
+        assert calls[21][0][0] == timedelta(seconds=60)
+        assert calls[21][1].get("name") == "expire-person-requests"
+        assert calls[21][1].get("expires") == 60
         # conversation analytics: the sweep (5 min), retention (24h), the digest (weekly)
-        assert calls[23][0][0] == timedelta(seconds=300)
-        assert calls[23][1].get("name") == "analytics-sweep"
-        assert calls[24][0][0] == timedelta(hours=24)
-        assert calls[24][1].get("name") == "cleanup-conversation-labels"
-        assert calls[25][0][0] == timedelta(weeks=1)
-        assert calls[25][1].get("name") == "analytics-gap-digest"
+        assert calls[22][0][0] == timedelta(seconds=300)
+        assert calls[22][1].get("name") == "analytics-sweep"
+        assert calls[23][0][0] == timedelta(hours=24)
+        assert calls[23][1].get("name") == "cleanup-conversation-labels"
+        assert calls[24][0][0] == timedelta(weeks=1)
+        assert calls[24][1].get("name") == "analytics-gap-digest"
         # A sweep or digest a worker receives after its interval is dropped rather than run late, back to back.
-        assert calls[23][1].get("expires") == 300
-        assert calls[24][1].get("expires") == 24 * 3600
-        assert calls[25][1].get("expires") == 6 * 3600
+        assert calls[22][1].get("expires") == 300
+        assert calls[23][1].get("expires") == 24 * 3600
+        assert calls[24][1].get("expires") == 6 * 3600
 
     @pytest.mark.unit
     def test_the_analytics_queue_gets_nothing_while_analytics_is_off(self, monkeypatch):
@@ -493,7 +507,7 @@ class TestSetupPeriodicTasks:
         assert "analytics-sweep" not in names
         assert "analytics-gap-digest" not in names
         assert "cleanup-conversation-labels" in names
-        assert sender.add_periodic_task.call_count == 24
+        assert sender.add_periodic_task.call_count == 23
 
 
 class TestMcpOauthTask:
@@ -591,6 +605,7 @@ class TestDurableTaskRetryPolicy:
     @pytest.mark.parametrize(
         "task_name",
         [
+            "schedule_due_syncs",
             "schedule_syncs",
             "sync_source",
             "mcp_oauth_task",
@@ -1100,6 +1115,49 @@ class TestCleanupTracesTask:
         assert remaining == ["fresh"]
 
 
+class TestReapStaleWorkflowRuns:
+    """The stale-run reaper never fails a run its time limit still lets run."""
+
+    @staticmethod
+    def _cutoff_age(monkeypatch) -> float:
+        from datetime import datetime, timezone
+
+        from docsgpt.api.user.tasks import reap_stale_workflow_runs
+
+        @contextmanager
+        def _fake_begin():
+            yield MagicMock()
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+        with (
+            patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine),
+            patch(
+                "docsgpt.storage.db.repositories.workflow_runs.WorkflowRunsRepository.mark_stale_running_failed",
+                return_value=0,
+            ) as mark,
+        ):
+            assert reap_stale_workflow_runs.run() == {"reaped": 0}
+        return (datetime.now(timezone.utc) - mark.call_args.args[0]).total_seconds()
+
+    @pytest.mark.unit
+    def test_the_setting_stands_while_it_is_the_larger(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        assert 3600 <= self._cutoff_age(monkeypatch) < 3660
+
+    @pytest.mark.unit
+    def test_a_run_time_limit_above_the_setting_raises_the_threshold(self, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.person_requests import tool_resume
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        monkeypatch.setattr(settings, "SCHEDULE_RUN_TIMEOUT", 7200)
+        expected = 7200 + 60 + tool_resume.STUCK_RESUME_MARGIN_SECONDS
+        assert expected <= self._cutoff_age(monkeypatch) < expected + 60
+
+
 class TestCleanupOrphanMemoriesTask:
     """Sweeps orphan memories from the FK-to-trigger orphan window."""
 
@@ -1297,6 +1355,7 @@ INGEST_LANE_TASKS = (
 CONTROL_LANE_TASKS = (
     "docsgpt.api.user.tasks.reconciliation_task",
     "docsgpt.api.user.tasks.dispatch_scheduled_runs",
+    "docsgpt.api.user.tasks.schedule_due_syncs",
     "docsgpt.api.user.tasks.schedule_syncs",
     "docsgpt.api.user.tasks.store_attachment",
     "docsgpt.api.user.tasks.store_archive_member",

@@ -173,6 +173,21 @@ const connectorsService = {
     body: RemoveConnectionBody,
     token: string | null,
   ) => json(await apiClient.delete(endpoints.USER.CONNECTION(id), token, body)),
+  /** When a member last told a broken team account's Admins (`told_at`). */
+  getAdminsTold: async (id: string, token: string | null) =>
+    json(await apiClient.get(endpoints.USER.CONNECTION_TELL_ADMINS(id), token)),
+  /**
+   * Tell a broken team account's owner and Admins it needs reconnecting; at
+   * most once a day per account (`told: false` with the earlier `told_at`).
+   */
+  tellAdmins: async (id: string, token: string | null) =>
+    json(
+      await apiClient.post(
+        endpoints.USER.CONNECTION_TELL_ADMINS(id),
+        {},
+        token,
+      ),
+    ),
   pickerToken: async (id: string, token: string | null) =>
     json(
       await apiClient.post(

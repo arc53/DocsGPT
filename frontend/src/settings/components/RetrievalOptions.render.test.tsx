@@ -97,6 +97,87 @@ describe('RetrievalOptions disclosure', () => {
     expect(container.querySelector('#retrieval-show-links')).not.toBeNull();
   });
 
+  it('offers the OCR switch only where the deployment has OCR on', () => {
+    const onChange = vi.fn();
+    const render = (sourceOcr?: 'paid' | 'free' | 'off') =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={onChange}
+            alwaysOpen
+            sourceOcr={sourceOcr}
+          />,
+        );
+      });
+    const row = () => container.querySelector('#parsing-ocr');
+
+    // OCR off for the deployment (or unknown): nothing to switch.
+    render();
+    expect(row()).toBeNull();
+    render('off');
+    expect(row()).toBeNull();
+
+    // Billed OCR: the label says it uses the balance, and what it costs.
+    render('paid');
+    expect(row()?.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).toContain(
+      'settings.sources.retrievalOptions.parsing.ocrPaid',
+    );
+    expect(container.textContent).toContain(
+      'settings.sources.retrievalOptions.parsing.ocrPaidHint',
+    );
+    act(() => (row() as HTMLButtonElement).click());
+    expect(onChange.mock.calls.at(-1)![0].parsing.ocr).toBe('off');
+
+    // Free OCR (a local engine): the same switch, with no word about a balance.
+    render('free');
+    expect(container.textContent).toContain(
+      'settings.sources.retrievalOptions.parsing.ocrFree',
+    );
+    expect(container.textContent).not.toContain('ocrPaid');
+  });
+
+  it('shows the OCR switch off for a source that has it off, and turns it back on', () => {
+    const onChange = vi.fn();
+    const value = {
+      ...DEFAULT_RETRIEVAL_OPTIONS,
+      parsing: { ocr: 'off' as const },
+    };
+    act(() => {
+      root.render(
+        <RetrievalOptions
+          value={value}
+          onChange={onChange}
+          alwaysOpen
+          sourceOcr="paid"
+        />,
+      );
+    });
+    const row = container.querySelector('#parsing-ocr') as HTMLButtonElement;
+    expect(row.getAttribute('aria-checked')).toBe('false');
+    act(() => row.click());
+    expect(onChange.mock.calls.at(-1)![0].parsing.ocr).toBe('auto');
+  });
+
+  it('leaves the OCR switch out where only retrieval is set', () => {
+    for (const props of [{ queryOnly: true }, { retrievalOnly: true }]) {
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={vi.fn()}
+            alwaysOpen
+            sourceOcr="paid"
+            {...props}
+          />,
+        );
+      });
+      const row = container.querySelector('#parsing-ocr');
+      expect(row === null || row.closest('.hidden') !== null).toBe(true);
+    }
+  });
+
   it('caps the chunk-size input and explains the limit', () => {
     act(() => {
       root.render(

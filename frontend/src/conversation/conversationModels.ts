@@ -1,3 +1,4 @@
+import type { ChatRequestView } from '../personRequests/chatRequest';
 import type { AnswerSource } from './chatCompanion';
 import { AnswerSegment } from './answerSegments';
 import type { JobArtifact } from './artifactChips';
@@ -66,7 +67,8 @@ export interface WorkflowStep {
   nodeId: string;
   nodeType: string;
   title: string;
-  status: 'running' | 'completed' | 'failed';
+  /** `waiting`: an Ask a Person step the run stopped at; the turn ended there. */
+  status: 'running' | 'completed' | 'failed' | 'waiting';
   /** Client clock, in ms, for the elapsed and duration labels. */
   startedAt?: number;
   endedAt?: number;
@@ -130,6 +132,9 @@ export interface Query {
   // A workflow agent's steps as they run, so the chat can show which one is
   // working; see ``workflowProgress``.
   workflow?: WorkflowProgress;
+  // The request a workflow run stopped at (an Ask a Person step): the turn
+  // ended there and the chat shows its card; see ``personRequests/chatRequest``.
+  personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
   // A compression summary an earlier version stored as a message. Not shown,

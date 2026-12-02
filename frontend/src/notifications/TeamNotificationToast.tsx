@@ -87,7 +87,7 @@ function ShareToast({
 /**
  * Transient toasts for team-sharing events (``team.member_added`` and
  * ``resource.shared``) delivered over the per-user SSE channel. Mirrors the
- * ToolApprovalToast surface, but auto-dismisses since these are purely
+ * other notification toasts, but auto-dismisses since these are purely
  * informational. Dismissal (manual or timed) is persisted so the SSE backlog
  * replay on reload doesn't re-surface an already-seen notification.
  */
@@ -151,7 +151,7 @@ export default function TeamNotificationToast() {
   };
 
   // Cards only: App.tsx mounts the shared ToastViewport (the live region)
-  // and stacks these above ToolApprovalToast and UploadToast.
+  // and stacks these above WaitingToast and UploadToast.
   return (
     <>
       {visible.map((event) => {

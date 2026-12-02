@@ -11,7 +11,8 @@ bytes and :func:`parser_key`, and stores what it parsed.
 Rules:
 
 * Only a complete parse is stored: never one the parser raised on, and never
-  one whose metadata says pages were left out (``ocr_pages_failed``).
+  one whose metadata says pages were left out (``ocr_pages_failed``, or
+  ``ocr_pages_refused`` when OCR was refused for the run).
 * Rows belong to one user and are never read for another: reusing across
   users would tell one user that someone else holds the same file.
 * Metadata that depends on where the file came from (``source``, ``url``,
@@ -19,6 +20,29 @@ Rules:
   is never cached.
 * Nothing here raises into an ingest: a database or storage failure is
   logged, and the reader parses as if there were no cache.
+
+A file whose OCR stopped part way (its payer ran out of allowance, the
+endpoint kept rate limiting) is not a complete parse, but the pages it did
+recognise were paid for. They are kept as a record of their own, beside the
+whole parses and under the same rules (one user's, by content hash and OCR
+settings), and the next parse of the same bytes resumes from them instead
+of sending page 1 again: :meth:`ParseCache.store_pages`,
+:meth:`ParseCache.load_pages`, and :func:`keeping_pages`, which hands them
+to the parser at work. Such a record is never returned as a whole parse: it
+is stored under :func:`pages_key`, which no parser's key equals. It is read
+and written inside the reader's parse of that one file (``_parse_one``), so
+whatever serialises two parses of the same file serialises it too.
+
+A parse is only here once it has finished, so two parses of the same bytes
+that run at the same time (two sources sharing files, a sync running into a
+reingest) would both miss and both pay for the OCR. :class:`ParseLock`
+lets one of them parse: a lock in Redis on the user and the content hash,
+held and renewed for as long as the parse runs. The reader that finds it
+held reads its other files first, then waits for the stored parse
+(``SimpleDirectoryReader._parse_one``), up to ``PARSE_CACHE_LOCK_WAIT``.
+The lock is not per parser: the pages kept from an unfinished OCR parse are
+one record for every parser of the file, and the lock is what serialises it.
+Without Redis there is no lock, and both parse, as before.
 
 The table is ``parsed_files`` (migration 0067). Rows unused for
 ``PARSE_CACHE_TTL_DAYS`` are deleted by the ``cleanup_parsed_files`` beat task.
@@ -30,11 +54,16 @@ import hashlib
 import io
 import json
 import logging
+import threading
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from docsgpt.cache import LOCK_RELEASE_LUA, LOCK_RENEW_LUA, get_redis_instance
 from docsgpt.core.settings import settings
+from docsgpt.parser.file.base_parser import only_image_placeholders
 from docsgpt.storage.db.session import db_session
 from docsgpt.utils import strip_null_bytes
 
@@ -131,12 +160,18 @@ def _resolved_ocr() -> Dict[str, Any]:
     return resolved
 
 
-def settings_key() -> str:
+def settings_key(ocr: Optional[str] = None) -> str:
     """Hash the parse settings every parser shares: the OCR stack, the parser engine, speech-to-text.
 
     A sync records it on each file it could not parse, and tries such a file
-    again once it changes (an OCR engine configured, a parser installed)
-    instead of waiting for the file to be edited.
+    again once it changes (an OCR engine configured, a parser installed, OCR
+    turned on or off for the source) instead of waiting for the file to be
+    edited.
+
+    Args:
+        ocr: The source's own OCR choice (``SourceConfig.parsing.ocr``).
+            ``off`` gives a key of its own; ``auto`` and ``None`` the
+            deployment's.
 
     Returns:
         A hex SHA-256.
@@ -146,6 +181,8 @@ def settings_key() -> str:
         "settings": {name: getattr(settings, name, None) for name in _KEY_SETTINGS},
         "ocr": _resolved_ocr(),
     }
+    if ocr == "off":
+        payload["source_ocr"] = "off"
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -172,6 +209,20 @@ def parser_key(parser: Any) -> str:
     }
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def pages_key() -> str:
+    """The key the recognised pages of an unfinished OCR parse are stored under.
+
+    A hash of the OCR stack and the other parse settings
+    (:func:`settings_key`), in a namespace of its own: a change of engine,
+    model, prompt or render DPI starts the file again, and no parser's
+    :func:`parser_key` can equal it.
+
+    Returns:
+        A hex SHA-256.
+    """
+    return hashlib.sha256(f"ocr-pages:{settings_key()}".encode("utf-8")).hexdigest()
 
 
 def _storage():
@@ -266,6 +317,12 @@ class ParseCache:
         if not isinstance(content, (str, list)):
             # Unreadable side file or a malformed row: parse again, and the store replaces it.
             return None
+        if only_image_placeholders(content):
+            # A scan stored as the placeholders of its pages, before a parse
+            # told those from text: read again, so it is reported as needing
+            # OCR (or OCR'd) rather than indexed as placeholders for as long
+            # as the entry keeps being used.
+            return None
         metadata = row.get("parser_metadata")
         self.hits += 1
         return content, dict(metadata) if isinstance(metadata, dict) else {}
@@ -285,7 +342,10 @@ class ParseCache:
             return None
 
     def store(self, content_sha256: str, parser: Any, content: Any, metadata: Optional[Dict[str, Any]]) -> bool:
-        """Keep a complete parse; a partly OCR'd one (``ocr_pages_failed``) is refused.
+        """Keep a complete parse.
+
+        Refused: a partly OCR'd one (``ocr_pages_failed``, ``ocr_pages_refused``),
+        and one that is image placeholders and nothing else.
 
         Args:
             content_sha256: SHA-256 of the file's bytes.
@@ -297,11 +357,14 @@ class ParseCache:
             Whether the parse was stored.
         """
         metadata = dict(metadata or {})
-        if self._broken or metadata.get("ocr_pages_failed"):
+        if self._broken or metadata.get("ocr_pages_failed") or metadata.get("ocr_pages_refused"):
             return False
         if isinstance(content, list):
             content = [str(part) for part in content]
         elif not isinstance(content, str):
+            return False
+        if only_image_placeholders(content):
+            # A scan nothing read (OCR off): ``lookup`` would not return it, so it is not kept.
             return False
         # Postgres refuses a NUL in text and JSONB alike.
         content = strip_null_bytes(content)
@@ -340,6 +403,247 @@ class ParseCache:
             return False
         self.stored += 1
         return True
+
+    def load_pages(self, content_sha256: str) -> Dict[int, str]:
+        """The pages an unfinished OCR parse of this content recognised, under the OCR settings of now.
+
+        Args:
+            content_sha256: SHA-256 of the file's bytes.
+
+        Returns:
+            Page index -> recognised text; empty when there is no such
+            record, or it cannot be read (the file is then parsed from page 1).
+        """
+        if self._broken:
+            return {}
+        try:
+            from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+            with db_session() as conn:
+                row = ParsedFilesRepository(conn).find(self.user_id, content_sha256, pages_key())
+        except Exception as exc:  # noqa: BLE001 - the parse starts from page 1
+            self._fail("page lookup", exc)
+            return {}
+        if row is None:
+            return {}
+        content = row.get("content")
+        if row.get("storage_path"):
+            content = self._read_stored(row["storage_path"])
+        pages = content.get("pages") if isinstance(content, dict) else None
+        if not isinstance(pages, dict):
+            return {}
+        out: Dict[int, str] = {}
+        for index, page_text in pages.items():
+            try:
+                out[int(index)] = str(page_text)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def store_pages(self, content_sha256: str, pages: Dict[int, str]) -> bool:
+        """Keep the pages an unfinished OCR parse recognised, replacing what was kept for this content.
+
+        Args:
+            content_sha256: SHA-256 of the file's bytes.
+            pages: Page index -> recognised text; every page recognised so far.
+
+        Returns:
+            Whether they were stored.
+        """
+        if self._broken or not pages:
+            return False
+        # A dict, which ``lookup`` never returns: this is not a whole parse.
+        content = strip_null_bytes({"pages": {str(int(index)): str(page) for index, page in pages.items()}})
+        try:
+            from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+            key = pages_key()
+            encoded = json.dumps(content).encode("utf-8")
+            storage_path = None
+            inline: Any = content
+            if len(encoded) > INLINE_MAX_BYTES:
+                storage_path = storage_path_for(self.user_id, content_sha256, key)
+                _storage().save_file(io.BytesIO(encoded), storage_path)
+                inline = None
+            try:
+                with db_session() as conn:
+                    replaced = ParsedFilesRepository(conn).store(
+                        self.user_id, content_sha256, key, content=inline,
+                        parser_metadata={"partial": "ocr_pages", "ocr_pages": len(pages)},
+                        storage_path=storage_path,
+                    )
+            except Exception:
+                remove_stored_files([storage_path])
+                raise
+            remove_stored_files([replaced])
+        except Exception as exc:  # noqa: BLE001 - only the resume is lost
+            self._fail("page store", exc)
+            return False
+        return True
+
+    def drop_pages(self, content_sha256: str) -> None:
+        """Forget the pages kept for this content: its parse finished, and is stored whole.
+
+        Args:
+            content_sha256: SHA-256 of the file's bytes.
+        """
+        if self._broken:
+            return
+        try:
+            from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+            with db_session() as conn:
+                _, storage_path = ParsedFilesRepository(conn).delete(self.user_id, content_sha256, pages_key())
+            remove_stored_files([storage_path])
+        except Exception as exc:  # noqa: BLE001 - a record nothing reads again expires on its own
+            self._fail("page cleanup", exc)
+
+
+class KeptPages:
+    """The recognised pages of the file a reader is parsing, kept across runs.
+
+    Attributes:
+        cache: The user's parse cache.
+        content_sha256: SHA-256 of the file's bytes.
+    """
+
+    def __init__(self, cache: "ParseCache", content_sha256: str) -> None:
+        self.cache = cache
+        self.content_sha256 = content_sha256
+        self._pages: Optional[Dict[int, str]] = None
+
+    def load(self) -> Dict[int, str]:
+        """The pages an earlier, unfinished parse of these bytes recognised; read once."""
+        if self._pages is None:
+            self._pages = self.cache.load_pages(self.content_sha256)
+        return dict(self._pages)
+
+    def save(self, pages: Dict[int, str]) -> None:
+        """Keep the pages recognised so far, or, with none, forget the record: the parse finished.
+
+        Args:
+            pages: Page index -> recognised text.
+        """
+        if pages:
+            if self.cache.store_pages(self.content_sha256, pages):
+                self._pages = dict(pages)
+        elif self._pages is None or self._pages:
+            # Nothing was ever stored when ``load`` found nothing: no query for that.
+            self.cache.drop_pages(self.content_sha256)
+            self._pages = {}
+
+
+# Not carried into other threads: a parser reads and writes it on the reader's own.
+_kept_pages: ContextVar[Optional[KeptPages]] = ContextVar("docsgpt_kept_ocr_pages", default=None)
+
+
+def current_kept_pages() -> Optional[KeptPages]:
+    """The kept pages of the file being parsed, or None outside :func:`keeping_pages`."""
+    return _kept_pages.get()
+
+
+@contextmanager
+def keeping_pages(cache: "ParseCache", content_sha256: str) -> Iterator[KeptPages]:
+    """Let the parser at work resume from, and add to, the recognised pages of this file.
+
+    Args:
+        cache: The user's parse cache.
+        content_sha256: SHA-256 of the file's bytes.
+
+    Yields:
+        The file's :class:`KeptPages`.
+    """
+    kept = KeptPages(cache, content_sha256)
+    token = _kept_pages.set(kept)
+    try:
+        yield kept
+    finally:
+        _kept_pages.reset(token)
+
+
+#: A parse lock's expiry, pushed forward every ``LOCK_RENEW_SECONDS`` while
+#: its parse runs: a worker that dies frees the file within this long.
+LOCK_TTL_SECONDS = 120
+LOCK_RENEW_SECONDS = 30
+#: How often a parse waiting for another looks for its result.
+LOCK_POLL_SECONDS = 2.0
+
+
+class ParseInProgress(Exception):
+    """Another parse of the same file, for the same user, is running: its result is worth waiting for."""
+
+
+def lock_key(user_id: str, content_sha256: str) -> str:
+    """The Redis key of the lock on one user's parse of one file's bytes (the user's id hashed into it)."""
+    user = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:32]
+    return f"docsgpt:parse_lock:{user}:{content_sha256}"
+
+
+class ParseLock:
+    """The one parse at a time of a user's file, by its content.
+
+    Not per parser: every parser of the file reads and writes the same record
+    of its recognised pages (:func:`pages_key`), so they take turns.
+
+    Attributes:
+        key: The lock's Redis key.
+    """
+
+    def __init__(self, user_id: str, content_sha256: str) -> None:
+        self.key = lock_key(user_id, content_sha256)
+        self._token = uuid.uuid4().hex
+        self._redis: Any = None
+        self._stop: Optional[threading.Event] = None
+        self._renewer: Optional[threading.Thread] = None
+
+    def acquire(self) -> Optional[bool]:
+        """Take the lock if it is free; never waits.
+
+        Returns:
+            True when held (and renewed from now on); False when another
+            parse holds it; None when there is no lock to take (no Redis, a
+            Redis that fails, or ``PARSE_CACHE_LOCK_WAIT`` at 0): the caller
+            then parses as if there were none.
+        """
+        if float(getattr(settings, "PARSE_CACHE_LOCK_WAIT", 0) or 0) <= 0:
+            return None
+        redis = get_redis_instance()
+        if redis is None:
+            return None
+        try:
+            if not redis.set(self.key, self._token, nx=True, ex=LOCK_TTL_SECONDS):
+                return False
+        except Exception as exc:  # noqa: BLE001 - parse unlocked rather than fail the file
+            logger.warning("Parse lock %s unavailable; parsing without it: %s", self.key, exc)
+            return None
+        self._redis = redis
+        self._stop = threading.Event()
+        self._renewer = threading.Thread(target=self._renew, args=(self._stop, redis), daemon=True)
+        self._renewer.start()
+        return True
+
+    def _renew(self, stop: threading.Event, redis: Any) -> None:
+        while not stop.wait(LOCK_RENEW_SECONDS):
+            try:
+                if not redis.eval(LOCK_RENEW_LUA, 1, self.key, self._token, int(LOCK_TTL_SECONDS)):
+                    logger.warning("Lost the parse lock %s", self.key)
+                    return
+            except Exception as exc:  # noqa: BLE001 - the expiry still frees it
+                logger.warning("Could not renew the parse lock %s: %s", self.key, exc)
+
+    def release(self) -> None:
+        """Let go of the lock if this parse holds it; another parse's lock is left alone. Never raises."""
+        redis, self._redis = self._redis, None
+        if redis is None:
+            return
+        if self._stop is not None:
+            self._stop.set()
+        if self._renewer is not None:
+            self._renewer.join(timeout=5)
+        try:
+            redis.eval(LOCK_RELEASE_LUA, 1, self.key, self._token)
+        except Exception as exc:  # noqa: BLE001 - the expiry frees it
+            logger.warning("Could not release the parse lock %s: %s", self.key, exc)
 
 
 def remove_stored_files(paths: List[Optional[str]]) -> None:

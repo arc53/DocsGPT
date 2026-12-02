@@ -366,6 +366,13 @@ class IdempotencyRepository:
         is still in flight. A marker pointing at a finished, failed or dead
         ingest is replaced, so only a live one blocks a fresh submit.
 
+        A marker that already points at ``task_key`` is the caller's own: it
+        holds the claim on that key, so the ingest the marker was written for
+        was never queued (the broker refused it and its claim was released),
+        and this is its retry under the same key. The marker is pointed at the
+        new task rather than read as an ingest in flight, which would be the
+        retry joining itself.
+
         Args:
             key: The marker key.
             task_key: The ``task_dedup`` key the new ingest runs under; its
@@ -392,7 +399,8 @@ class IdempotencyRepository:
                    SET task_id     = EXCLUDED.task_id,
                        result_json = EXCLUDED.result_json,
                        created_at  = now()
-                   WHERE NOT EXISTS (
+                   WHERE task_dedup.result_json ->> 'task_key' = :task_key
+                      OR NOT EXISTS (
                        SELECT 1 FROM task_dedup t
                        WHERE t.idempotency_key = task_dedup.result_json ->> 'task_key'
                          AND {_TASK_IN_FLIGHT}
@@ -403,6 +411,7 @@ class IdempotencyRepository:
             {
                 "key": key,
                 "marker": IN_FLIGHT_MARKER,
+                "task_key": task_key,
                 "task_id": task_id,
                 "pointer": _jsonb(pointer),
                 "lease_grace": int(lease_grace_seconds),

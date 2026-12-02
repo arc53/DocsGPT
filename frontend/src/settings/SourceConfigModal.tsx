@@ -42,7 +42,9 @@ import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
   type RetrievalOptionsValue,
+  type SourceOcrMode,
   sourceHasFileLinks,
+  sourceReadsFiles,
 } from './components/RetrievalOptions';
 
 interface SourceConfigModalProps {
@@ -57,6 +59,9 @@ interface SourceConfigModalProps {
   availableModels?: Model[];
   // The decision-model controls the operator turned on (/api/config).
   decision?: DecisionFeatures;
+  // What OCR is on this deployment (/api/config), for the "Read scanned
+  // pages and images" switch of a source that reads files.
+  sourceOcr?: SourceOcrMode;
   // Switching the retriever to graphrag on a non-graphrag source can't go
   // through the config PATCH (the backend blocks kind→graphrag); the parent
   // routes it through EnableGraphRAGModal instead.
@@ -89,6 +94,7 @@ export default function SourceConfigModal({
   graphRAGAvailable = false,
   availableModels = [],
   decision = NO_DECISION_FEATURES,
+  sourceOcr = 'off',
   onEnableGraphRAG,
   onSaved,
   onSyncNow,
@@ -127,8 +133,12 @@ export default function SourceConfigModal({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set after a successful save that requires a re-ingest; gates the prompt.
-  const [reingestPrompt, setReingestPrompt] = useState(false);
+  // Set after a successful save that calls for a re-ingest, to what it is
+  // for: changed chunking, or OCR turned back on for an upload whose scans
+  // were left out (nothing syncs an upload). Gates the prompt.
+  const [reingestPrompt, setReingestPrompt] = useState<
+    false | 'chunking' | 'ocr'
+  >(false);
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
@@ -256,7 +266,9 @@ export default function SourceConfigModal({
         config: { ...document.config, ...optionsToConfig(options) },
       });
       if (data.requires_reingest) {
-        setReingestPrompt(true);
+        setReingestPrompt('chunking');
+      } else if (data.reingest_for_ocr) {
+        setReingestPrompt('ocr');
       } else {
         closeModal();
       }
@@ -366,7 +378,11 @@ export default function SourceConfigModal({
           <div className="flex flex-col gap-4">
             <Alert variant="warning">
               <AlertDescription>
-                {t('settings.sources.configModal.reingestRequired')}
+                {t(
+                  reingestPrompt === 'ocr'
+                    ? 'settings.sources.configModal.reingestForOcr'
+                    : 'settings.sources.configModal.reingestRequired',
+                )}
               </AlertDescription>
             </Alert>
           </div>
@@ -402,6 +418,7 @@ export default function SourceConfigModal({
               availableModels={availableModels}
               decision={decision}
               linksAvailable={sourceHasFileLinks(document?.provider)}
+              sourceOcr={sourceReadsFiles(document?.type) ? sourceOcr : 'off'}
             />
             {willRequireReingest && !isReadOnly && (
               <Alert variant="warning">
