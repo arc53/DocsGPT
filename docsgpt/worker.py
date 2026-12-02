@@ -8196,7 +8196,7 @@ def _ingest_connector(
                 listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
                 previous_failed, left_out=not_indexed, config=config,
             )
-            indexed_anyway = {listing.by_path()[p].id for p in partly if p in listing.by_path()} if listing else set()
+            indexed_anyway = {listed_by_path[p].id for p in partly if p in listed_by_path}
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
             tokens = count_tokens_docs(docs)
             skipped_files = _over_limit_skips(
