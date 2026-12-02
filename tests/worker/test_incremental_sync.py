@@ -3196,6 +3196,8 @@ class TestRemoteIncrementalSync:
         files = remote.row()["remote_files"]["files"]
         assert files["guide/p2.md"] == record and "guide/p3.md" not in files
         assert "p2.md" in remote.row()["directory_structure"]["guide"]
+        # Its chunks are still indexed, so the source's total still counts them.
+        assert int(remote.row()["tokens"]) == sum(entry["tokens"] for entry in files.values())
         # OCR runs on the next sync: the scan is read again, and unchanged.
         remote.loader.pages["guide/p2.md"] = scan
         remote.loader.ocr_refused = {}

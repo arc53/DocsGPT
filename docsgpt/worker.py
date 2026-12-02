@@ -3069,6 +3069,8 @@ def _sync_remote_changes(
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest("content", key, {**_content_manifest(content_files), **kept})
     if kept:
+        # Their chunks are still indexed: the source's total counts them as recorded.
+        tokens += sum(int(record.get("tokens") or 0) for record in kept.values())
         old_tree = incremental.structure_files(row.get("directory_structure"))
         directory_structure = incremental.structure_from_files({
             **incremental.structure_files(directory_structure),
