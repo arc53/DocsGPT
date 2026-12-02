@@ -57,6 +57,12 @@ describe('a sync paused after failures', () => {
       '"file":"Docs/big.pdf"',
     ],
     ['nothing_fits', 'nothingFits', { limit: 1_000_000 }, '"limit":"1M"'],
+    [
+      'nothing_fits',
+      'nothingFitsOcr',
+      { limit: 1_000_000, file: 'Docs/big.pdf', ocr: 'budget', ocr_files: 1 },
+      '"limit":"1M"',
+    ],
     ['ocr_refused', 'ocrBudget', { ocr: 'budget' }, '{}'],
     ['ocr_refused', 'ocrNoPayer', { ocr: 'no_payer' }, '{}'],
     ['ocr_refused', 'ocrOff', { ocr: 'off' }, '{}'],

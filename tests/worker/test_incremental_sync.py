@@ -1808,6 +1808,27 @@ class TestConnectorTokenBudget:
         assert result["ingest_limit"]["limit"] == each * 2 + each // 2
         assert set(seen) == {"dave"}
 
+    def test_nothing_fitting_beside_a_scan_ocr_may_not_read_says_both(self, harness, allowance, monkeypatch):
+        """The scan is not over the limit: splitting the files would not get it read."""
+        from docsgpt.parser.ingest_limits import IngestTooLarge
+
+        each = _file_tokens(harness)
+        _rebuild_next(harness)
+        _sized(harness, 4)
+        _limit(monkeypatch, each // 2)
+        harness.parser.ocr_pages = {"doc1.md": 3}
+        allowance.set(0.01)
+        allowance.spend(0.01)
+
+        with pytest.raises(IngestTooLarge) as caught:
+            harness.sync()
+
+        error = caught.value
+        assert error.reason == "nothing_fits" and (error.ocr, error.ocr_files) == ("budget", 1)
+        assert "1 needs OCR" in str(error) and "each has more than" not in str(error)
+        event = harness.events[-1][1]
+        assert (event["reason"], event["ocr"]) == ("nothing_fits", "budget")
+
     def test_not_one_file_fitting_fails_the_sync(self, harness, monkeypatch):
         from docsgpt.parser.ingest_limits import IngestTooLarge
 

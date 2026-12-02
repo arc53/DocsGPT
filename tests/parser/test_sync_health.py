@@ -36,6 +36,9 @@ class TestClassify:
     def test_nothing_fitting_names_the_file(self):
         failure = sync_health.classify(nothing_fits(1000, 3, "Docs/big.pdf"))
         assert failure.reason == "nothing_fits" and failure.detail["file"] == "Docs/big.pdf"
+        beside_scans = sync_health.classify(nothing_fits(1000, 3, "Docs/big.pdf", ocr="no_payer", ocr_files=1))
+        assert (beside_scans.detail["ocr"], beside_scans.detail["ocr_files"]) == ("no_payer", 1)
+        assert "ocr" not in failure.detail
 
     def test_nothing_but_scans_refused_ocr_does_too(self):
         failure = sync_health.classify(OcrRefusedError("budget", "OCR was not run: quota"))

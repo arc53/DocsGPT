@@ -143,11 +143,14 @@ class IngestTooLarge(Exception):
         limit: The cap it is over.
         estimate: The listing's estimate, for ``too_big_estimated``.
         file: For ``nothing_fits``, the path of the file that alone is over the cap.
+        ocr: For ``nothing_fits``, why OCR could not run on the files that need it
+            (``budget``, ``no_payer`` or ``off``), when some did; else None.
+        ocr_files: How many files that is.
     """
 
     def __init__(
         self, reason: str, count: int, limit: int, message: str, estimate: Optional[ListingEstimate] = None,
-        file: Optional[str] = None,
+        file: Optional[str] = None, ocr: Optional[str] = None, ocr_files: int = 0,
     ) -> None:
         super().__init__(message)
         self.reason = reason
@@ -155,6 +158,8 @@ class IngestTooLarge(Exception):
         self.limit = limit
         self.estimate = estimate
         self.file = file
+        self.ocr = ocr
+        self.ocr_files = ocr_files
 
 
 class TokenBudget:
@@ -261,25 +266,51 @@ def too_big_by_estimate(entries: Iterable["FileEntry"], limit: int) -> Dict[str,
     return out
 
 
-def nothing_fits(limit: int, files: int, path: Optional[str] = None) -> "IngestTooLarge":
+#: Why OCR could not run, by refusal reason, for :func:`nothing_fits`.
+_OCR_WHY = {
+    "budget": "the usage quota is used up",
+    "no_payer": "nobody can be billed for it",
+    "off": "it is turned off for this source",
+}
+
+
+def nothing_fits(
+    limit: int, files: int, path: Optional[str] = None, *, ocr: Optional[str] = None, ocr_files: int = 0,
+) -> "IngestTooLarge":
     """The error for a selection of which nothing could be indexed under the token cap.
 
     A file that is over the cap on its own is left out and the rest are still
     read, so this is the case where every file was: there is nothing to index.
+    Or every other one, when OCR could not run on some: those are not over
+    the cap, and splitting files would not get them read, so the error says so.
 
     Args:
         limit: The token cap.
         files: Files in the selection.
         path: The first of the files that are over the cap on their own, when it is known.
+        ocr: Why OCR could not run on the files left out for it (``budget``,
+            ``no_payer`` or ``off``), when there are any.
+        ocr_files: How many files OCR could not run on.
     """
     first = f' The first is "{path}".' if path else ""
+    cap = f"{compact_count(limit)} tokens of text on its own, the most one source can hold.{first}"
+    if ocr and ocr_files:
+        needs = "1 needs" if ocr_files == 1 else f"{ocr_files:,} need"
+        message = (
+            f"None of this selection's {files:,} files could be indexed: {needs} OCR, which can't run "
+            f"for it now ({_OCR_WHY.get(ocr, ocr)}), and every other has more than {cap} "
+            "Split those files or pick others."
+        )
+    else:
+        message = (
+            f"None of this selection's {files:,} files could be indexed: each has more than {cap} "
+            "Split the files or pick others."
+        )
     return IngestTooLarge(
-        NOTHING_FITS, files, limit,
-        f"None of this selection's {files:,} files could be indexed: each has more than "
-        f"{compact_count(limit)} tokens of text on its own, the most one source can hold.{first} "
-        "Split the files or pick others.",
-        file=path or None,
+        NOTHING_FITS, files, limit, message, file=path or None,
+        ocr=ocr if ocr_files else None, ocr_files=ocr_files if ocr else 0,
     )
+
 
 
 def check_file_count(count: int) -> None:
@@ -461,6 +492,8 @@ def failure_fields(error: BaseException) -> Dict[str, Any]:
             fields["estimate"] = error.estimate.to_dict()
         if error.file:
             fields["file"] = error.file
+        if error.ocr:
+            fields.update(ocr=error.ocr, ocr_files=error.ocr_files)
         return fields
     return {}
 

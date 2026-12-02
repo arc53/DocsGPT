@@ -56,7 +56,7 @@ export function decimalBytes(
  * - `too_big_estimated`: refused from the listing before any download, with
  *   the `estimate` (`tokens`, `files`, `bytes`) that shows why.
  * - `nothing_fits`: every file is over the limit on its own; `file` is the
- *   first of them.
+ *   first of them. With `ocr`, every file but those OCR could not run on.
  *
  * @param t The translate function.
  * @param data The event's payload or the response's JSON.
@@ -73,6 +73,8 @@ export function ingestLimitMessage(t: TFunction, data: unknown): string | null {
     return t(`${PROGRESS}.tooManyFiles`, { limit: formatCount(limit) });
   if (named.includes('too_many_tokens'))
     return t(`${PROGRESS}.tooManyTokens`, { limit: formatCount(limit) });
+  if (named.includes('nothing_fits') && typeof body.ocr === 'string')
+    return t(`${PROGRESS}.nothingFitsOcr`, { limit: abbreviateCount(limit) });
   if (named.includes('nothing_fits'))
     return typeof body.file === 'string' && body.file
       ? t(`${PROGRESS}.nothingFits`, {

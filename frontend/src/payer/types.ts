@@ -96,7 +96,13 @@ export type SourceSyncPaused = {
     files?: number;
     bytes?: number;
     file?: string;
+    /**
+     * Why OCR could not run (`budget`, `no_payer`, `off`): for
+     * `ocr_refused`, and for `nothing_fits` when some files waited for it.
+     */
     ocr?: string;
+    /** For `nothing_fits` with `ocr`: how many files waited for OCR. */
+    ocr_files?: number;
     error?: string;
     /**
      * ISO; for `repeated_failures` on a scheduled source, when its schedule

@@ -61,6 +61,18 @@ describe('ingestLimitMessage', () => {
     );
   });
 
+  it('says when some files waited for OCR and the rest are over the limit', () => {
+    expect(
+      ingestLimitMessage(t, {
+        reason: 'nothing_fits',
+        limit: 20_000_000,
+        file: 'Docs/all-years.pdf',
+        ocr: 'budget',
+        ocr_files: 2,
+      }),
+    ).toBe('modals.uploadDoc.progress.nothingFitsOcr {"limit":"20M"}');
+  });
+
   it.each([
     [
       'nothing fitting with no file named',

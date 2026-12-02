@@ -306,6 +306,17 @@ def test_nothing_fits_names_the_limit_and_the_file_in_the_way():
 
 
 @pytest.mark.unit
+def test_nothing_fits_beside_files_waiting_for_ocr_says_both():
+    error = ingest_limits.nothing_fits(20_000_000, 5, "Docs/all-years.pdf", ocr="budget", ocr_files=2)
+    assert (error.ocr, error.ocr_files) == ("budget", 2)
+    assert "2 need OCR" in str(error) and "20M" in str(error) and "Docs/all-years.pdf" in str(error)
+    assert "each has more than" not in str(error)
+    assert failure_fields(error) == {
+        "reason": "nothing_fits", "limit": 20_000_000, "file": "Docs/all-years.pdf", "ocr": "budget", "ocr_files": 2,
+    }
+
+
+@pytest.mark.unit
 def test_nothing_fits_without_a_file_to_name():
     error = ingest_limits.nothing_fits(20_000_000, 3)
     assert "20M" in str(error)

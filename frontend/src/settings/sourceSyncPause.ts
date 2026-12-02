@@ -61,6 +61,10 @@ function failurePauseText(
           });
     case 'nothing_fits':
       if (limit === null) return '';
+      // Some files wait for OCR that may not run: they are not over the
+      // cap, so the line says why they are out too.
+      if (detail.ocr)
+        return t(`${PAUSED}.nothingFitsOcr`, { limit: abbreviateCount(limit) });
       return detail.file
         ? t(`${PAUSED}.nothingFitsFile`, {
             limit: abbreviateCount(limit),

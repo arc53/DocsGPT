@@ -2320,6 +2320,15 @@ def _ocr_refused_files(
     return left_out, kept
 
 
+def _worst_ocr_refusal(reasons: Iterable[str]) -> Optional[str]:
+    """The refusal to name among files OCR did not run on: ``budget``, else ``no_payer``, else ``off``; None for none."""
+    found = set(reasons)
+    for reason in (ocr_usage.REFUSED_BUDGET, ocr_usage.REFUSED_NO_PAYER, ocr_usage.REFUSED_OFF):
+        if reason in found:
+            return reason
+    return next(iter(found), None)
+
+
 def _ocr_skips(
     refused: Dict[str, str], entries: Dict[str, FileEntry],
 ) -> Dict[str, "incremental.SkippedFile"]:
@@ -8193,7 +8202,13 @@ def _ingest_connector(
                     in_the_way = next(
                         (path for path, read in over_paths.items() if read is not None), next(iter(over_paths)),
                     )
-                    raise nothing_fits(token_limit, len(listing.entries), in_the_way)
+                    # Scans OCR may not read are not over the limit: the error says why they are out.
+                    waiting = [path for path in ocr_left_out_paths if path not in over_paths]
+                    raise nothing_fits(
+                        token_limit, len(listing.entries), in_the_way,
+                        ocr=_worst_ocr_refusal(ocr_left_out_paths[path] for path in waiting),
+                        ocr_files=len(waiting),
+                    )
                 for path in over_paths:
                     chunks_by_path.pop(path, None)
                     partly.pop(path, None)

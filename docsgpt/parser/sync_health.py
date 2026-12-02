@@ -144,6 +144,9 @@ def classify(error: BaseException) -> SyncFailure:
             detail.update({key: estimate[key] for key in ("tokens", "files", "bytes") if key in estimate})
         if error.file:
             detail["file"] = error.file
+        if error.ocr:
+            # Some files were left for OCR that may not run: not over the cap.
+            detail.update(ocr=error.ocr, ocr_files=int(error.ocr_files))
         return SyncFailure(error.reason, True, detail)
     if isinstance(error, OcrRefusedError):
         return SyncFailure(OCR_REFUSED, True, {"ocr": error.reason})
