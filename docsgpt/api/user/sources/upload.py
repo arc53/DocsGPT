@@ -542,13 +542,46 @@ def source_copy(owner: str, source_type: str, selection: Any, connection_id: Any
         ``None`` for a selection that is new, and when the owner's sources
         could not be read: the check never fails a request itself.
     """
+    existing = _existing_copy(owner, source_type, selection, connection_id)
+    return duplicates.duplicate_response(existing) if existing else None
+
+
+def _existing_copy(owner: str, source_type: str, selection: Any, connection_id: Any = None) -> Optional[dict]:
+    """``{"id", "name", "type"}`` of the owner's source of this selection; None for none, or when unreadable."""
     try:
         with db_readonly() as conn:
-            existing = duplicates.find_duplicate(conn, owner, source_type, selection, connection_id)
+            return duplicates.find_duplicate(conn, owner, source_type, selection, connection_id)
     except Exception:  # noqa: BLE001 - not this check's to report
         current_app.logger.warning("Could not look for a copy of the selection", exc_info=True)
         return None
-    return duplicates.duplicate_response(existing) if existing else None
+
+
+def copy_after_claim(
+    claimed_key: Optional[str], owner: str, source_type: str, selection: Any, connection_id: Any = None,
+) -> Optional[dict]:
+    """The source a selection became while this request was checked, with the request's claim released.
+
+    The copy check runs before the listing and the claim. A first ingest of
+    the same selection that ends in between leaves no source to find then
+    and no ingest to join after. Asked once this request holds the
+    selection's in-flight marker, it closes that gap: a first ingest still
+    running would have been joined, and one that ended has its source row
+    written before its claim was released.
+
+    Args:
+        claimed_key: The ``task_dedup`` key this request holds, released when a source is found.
+        owner: The new source's owner.
+        source_type: The loader the request names.
+        selection: What the new source would read.
+        connection_id: The connection it would read through, if any.
+
+    Returns:
+        ``{"id", "name", "type"}`` of that source, or None to queue the ingest.
+    """
+    existing = _existing_copy(owner, source_type, selection, connection_id)
+    if existing is not None and claimed_key:
+        _release_claim(claimed_key)
+    return existing
 
 
 def _join_in_flight_ingest(marker_key: str, task_key: str, task_id: str, source_id: str) -> Optional[dict]:
@@ -1812,6 +1845,12 @@ class UploadRemote(Resource):
                     if joined is not None:
                         _release_claim(claimed_key)
                         return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
+                    existing = copy_after_claim(
+                        claimed_key, owner, data["source"], _connector_selection(config, data["source"]),
+                        str(connector_session["id"]),
+                    )
+                    if existing is not None:
+                        return duplicates.duplicate_response(existing)
 
                 connector_kwargs = {
                     "kwargs": {
@@ -1883,6 +1922,9 @@ class UploadRemote(Resource):
                 if joined is not None:
                     _release_claim(claimed_key)
                     return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
+                existing = copy_after_claim(claimed_key, owner, data["source"], source_data, connection_id)
+                if existing is not None:
+                    return duplicates.duplicate_response(existing)
             remote_kwargs = {
                 "kwargs": {
                     "source_data": source_data,

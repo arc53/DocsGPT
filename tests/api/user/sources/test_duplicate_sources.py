@@ -254,6 +254,15 @@ def _queued():
     return MagicMock(side_effect=lambda *a, **kw: MagicMock(id=kw.get("task_id") or "task-1"))
 
 
+def _claims(conn) -> int:
+    """Task claims in ``task_dedup``, not counting the in-flight markers that point at them."""
+    from docsgpt.storage.db.repositories.idempotency import IN_FLIGHT_MARKER
+
+    return conn.execute(
+        text("SELECT count(*) FROM task_dedup WHERE task_name <> :marker"), {"marker": IN_FLIGHT_MARKER},
+    ).scalar()
+
+
 def _post_remote(app, pg_conn, apply, *, source="google_drive", data=None, headers=None, user="alice", **form):
     from docsgpt.api.user.sources.upload import UploadRemote
 
@@ -348,6 +357,42 @@ class TestRemoteUploadRefusesACopy:
         other = _post_remote(app, pg_conn, apply, data=_drive_request(folder_ids=["z"]))
         assert other.get_json()["source_id"] != first.get_json()["source_id"] and apply.call_count == 2
 
+    def test_a_first_ingest_that_ends_while_the_selection_is_listed_is_not_started_again(
+        self, app, pg_conn, connection, monkeypatch,
+    ):
+        """Its source did not exist at the copy check and its ingest is gone by the join: the source is found after."""
+        from docsgpt.api.user.sources import upload
+
+        made = []
+        monkeypatch.setattr(
+            upload, "preflight_selection",
+            lambda *a, **k: made.append(_source(pg_conn, "alice", "Handbook", _drive(folder_ids=["a", "b"]))),
+        )
+        apply = _queued()
+
+        response = _post_remote(app, pg_conn, apply, data=_drive_request(), headers={"Idempotency-Key": "late"})
+
+        assert response.status_code == 409 and response.get_json()["source"]["id"] == made[0]
+        apply.assert_not_called()
+        # Its claim is released (the marker left pointing at it reads as nothing in flight).
+        assert _claims(pg_conn) == 0
+
+    def test_a_repository_whose_first_ingest_ends_before_the_join_is_not_started_again(
+        self, app, pg_conn, monkeypatch,
+    ):
+        from docsgpt.api.user.sources import upload
+
+        existing = _source(pg_conn, "alice", "acme/api", "https://github.com/acme/api", type="github", connection=None)
+        # The copy check ran while the first ingest was still going: it found no source then.
+        monkeypatch.setattr(upload, "source_copy", lambda *a, **k: None)
+        apply = _queued()
+
+        response = _post_remote(app, pg_conn, apply, source="github", data={"repo_url": "acme/api"})
+
+        assert response.status_code == 409 and response.get_json()["source"]["id"] == existing
+        apply.assert_not_called()
+        assert _claims(pg_conn) == 0
+
     def test_a_repository_already_added_is_refused(self, app, pg_conn):
         existing = _source(pg_conn, "alice", "acme/api", "https://github.com/acme/api", type="github", connection=None)
         apply = _queued()
@@ -430,6 +475,25 @@ class TestConnectionSetupRefusesACopy:
         second = _setup(app, pg_conn, apply, self.SYNC)
         assert first.status_code == second.status_code == 200 and apply.call_count == 1
         assert second.get_json()["sources"][0]["id"] == first.get_json()["sources"][0]["id"]
+
+    def test_a_first_ingest_that_ends_while_the_selection_is_listed_is_answered_not_started_again(
+        self, app, pg_conn, connection, monkeypatch,
+    ):
+        """The tools are made by then, so the sync is not refused: the source it already is is answered."""
+        made = []
+        monkeypatch.setattr(
+            "docsgpt.parser.connectors.preflight.preflight_selection",
+            lambda *a, **k: made.append(_source(pg_conn, "alice", "Handbook", _drive(folder_ids=["a", "b"]))),
+        )
+        apply = _queued()
+
+        response = _setup(app, pg_conn, apply, self.SYNC)
+
+        assert response.status_code == 200
+        apply.assert_not_called()
+        (source,) = response.get_json()["sources"]
+        assert (source["id"], source["task_id"], source["name"]) == (made[0], None, "Handbook")
+        assert _claims(pg_conn) == 0
 
     def test_a_sync_the_broker_refused_leaves_its_key_free_for_the_retry(self, app, pg_conn, connection):
         """A claim left behind would answer the retry with a task that was never queued."""

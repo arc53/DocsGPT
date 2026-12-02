@@ -530,6 +530,7 @@ def _prepare_sync(
         _read_idempotency_key,
         _release_claim,
         _scoped_idempotency_key,
+        copy_after_claim,
         ingest_too_large_response,
         join_in_flight_selection,
         source_copy,
@@ -678,6 +679,13 @@ def _prepare_sync(
                 return {
                     "id": joined["source_id"], "task_id": joined["task_id"], "name": name, "sync_frequency": frequency,
                 }
+            # A first ingest that ended since the copy check above: its source
+            # is answered, as an ingest in flight is. Not refused: the
+            # connection's tools are already made.
+            existing = copy_after_claim(claimed_key, user_id, definition.sync_ingestor, selection, str(row["id"]))
+            if existing is not None:
+                return {"id": existing["id"], "task_id": None, "name": existing.get("name") or name,
+                        "sync_frequency": frequency}
         options = {"task_id": task_id} if task_id else {}
         if folder_id:
             kwargs["folder_id"] = folder_id
