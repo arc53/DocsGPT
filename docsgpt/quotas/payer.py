@@ -130,15 +130,36 @@ def billing_to_carry() -> Optional[dict]:
     document the run reads) restores it with :func:`carried_billing`, so the
     work bills the run's payer, as the run's kind, in its workspace, and
     counts as the same request. The limits are not carried: they are objects
-    of this process, and the task resolves the payer's own again.
+    of this process, and the task resolves the payer's own again, and the
+    agent's token limit from the agent's id (:func:`carried_agent_id`), so the
+    work is refused once the run's own model calls would be.
 
     Returns:
-        ``{payer, kind, team_id, request_id}``, or None outside any run.
+        ``{payer, kind, team_id, request_id}``, with ``agent_id`` when the
+        run is held to an agent's token limit, or None outside any run.
     """
     run = _current.get()
     if run is None:
         return None
-    return {"payer": run.payer, "kind": run.kind, "team_id": run.team_id, "request_id": run.request_id}
+    carried = {"payer": run.payer, "kind": run.kind, "team_id": run.team_id, "request_id": run.request_id}
+    # Only the id: an agent known by its key alone carries nothing, the key being a secret.
+    agent_id = getattr(run.limits, "agent_id", None)
+    if isinstance(agent_id, str) and looks_like_uuid(agent_id):
+        carried["agent_id"] = agent_id
+    return carried
+
+
+def carried_agent_id(carried: Any) -> Optional[str]:
+    """The agent whose token limit a queued task's work is held to, from what :func:`billing_to_carry` produced.
+
+    Args:
+        carried: The task argument.
+
+    Returns:
+        The agent's id, or None when none was carried or it is not an id.
+    """
+    agent_id = carried.get("agent_id") if isinstance(carried, Mapping) else None
+    return agent_id if isinstance(agent_id, str) and looks_like_uuid(agent_id) else None
 
 
 def with_billing(options: Mapping[str, Any]) -> dict:

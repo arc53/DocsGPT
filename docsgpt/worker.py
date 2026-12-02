@@ -95,7 +95,9 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     _content_hash,
     rebuild_wiki_directory_structure,
 )
-from docsgpt.quotas.payer import agent_payer_and_team, billed_to, carried_billing, current_run_billing, payer_for
+from docsgpt.quotas.payer import (
+    agent_payer_and_team, billed_to, carried_agent_id, carried_billing, current_run_billing, payer_for,
+)
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
@@ -2123,24 +2125,32 @@ def _chat_ocr_billed(
     kind: str = "chat",
     team_id: Optional[str] = None,
     request_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
 ) -> Iterator[None]:
     """Bill the OCR of a document a chat (or a run) reads, and hold it to the payer's limits.
 
     For the parses that happen outside the run they belong to: an attachment
     parsed by its own task, a ``read_document`` parse on the parsing queue.
     The limits are the payer's own, resolved here; OCR spend has no agent, so
-    it counts in the ``direct`` bucket. With no payer the block still has
-    billing, so a hosted OCR engine is refused rather than run for nobody.
+    it counts in the ``direct`` bucket. A run held to an agent's token limit
+    holds its OCR to it too, as a request made inline in the run would be
+    (``ocr_usage.ocr_refusal`` checks the run's limits as a model call does).
+    With no payer the block still has billing, so a hosted OCR engine is
+    refused rather than run for nobody.
 
     Args:
         payer: Who pays, or None when nobody can be billed.
         kind: What the run is (``chat``, ``published``...).
         team_id: The workspace the spend belongs to.
         request_id: The request the OCR counts with, when it is part of one.
+        agent_id: The agent whose token limit the run is held to, if any.
     """
     if is_principal_id(payer):
         payer = None
-    limits = RunLimits.start(payer, bucket="direct", outside=kind == "published", kind=kind)
+    limits = RunLimits.start(
+        payer, bucket="direct", outside=kind == "published", kind=kind,
+        **({"agent_id": agent_id} if agent_id else {}),
+    )
     with billed_to(payer, request_id, kind=kind, team_id=team_id, limits=limits):
         yield
 
@@ -2189,6 +2199,15 @@ def _attachment_billing(
             payer, team_id = None, None
         return payer, "published", team_id, None
     return payer_for(user), "chat", None, None
+
+
+def _attachment_agent(file_info: Mapping[str, Any]) -> Optional[str]:
+    """The agent a ``/v1`` attachment was sent through, whose token limit its OCR is held to; else None."""
+    carried = carried_agent_id(file_info.get("billing"))
+    if carried:
+        return carried
+    agent_id = file_info.get("agent_id")
+    return str(agent_id) if agent_id and looks_like_uuid(str(agent_id)) else None
 
 
 @dataclass
@@ -4700,7 +4719,10 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             # (:func:`_attachment_billing`), and refused once their allowance
             # is used up.
             payer, run_kind, billing_team, request_id = _attachment_billing(file_info, user)
-            with _chat_ocr_billed(payer, kind=run_kind, team_id=billing_team, request_id=request_id):
+            with _chat_ocr_billed(
+                payer, kind=run_kind, team_id=billing_team, request_id=request_id,
+                agent_id=_attachment_agent(file_info),
+            ):
                 attachment_document = storage.process_file(relative_path, _parse_local_file)
         except (NoTextLayerError, OcrRefusedError) as exc:
             # A PDF with no text layer is still a usable attachment: models
@@ -5793,6 +5815,7 @@ def run_parse_document(artifact_id, parent, user_id, options):
         if carried is not None:
             billing.enter_context(_chat_ocr_billed(
                 carried.payer, kind=carried.kind or "chat", team_id=carried.team_id, request_id=carried.request_id,
+                agent_id=carried_agent_id(options.get("billing")),
             ))
         else:
             billing.enter_context(_chat_ocr_billed(payer_for(user_id)))

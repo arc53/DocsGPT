@@ -21,6 +21,7 @@ from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.workspaces.principal import principal_id
 
 TEAM = "22222222-2222-4222-8222-222222222222"
+AGENT = "77777777-7777-4777-8777-777777777777"
 OCR_OFF = {"parsing": {"ocr": "off"}}
 
 
@@ -713,6 +714,17 @@ class TestAttachmentAllowance:
         assert (seen[0].payer, seen[0].kind, seen[0].team_id) == ("publisher", "published", TEAM)
         assert chat_limits.started == [("publisher", {"bucket": "direct", "outside": True, "kind": "published"})]
 
+    def test_an_attachment_sent_through_an_agent_is_held_to_its_token_limit(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, chat_limits,
+    ):
+        self._worker(monkeypatch, lambda *a, **k: Document(text="t"))
+
+        self._run(task_self, agent_id=AGENT, billing={"payer": "publisher", "kind": "published", "team_id": TEAM})
+
+        assert chat_limits.started == [
+            ("publisher", {"bucket": "direct", "outside": True, "kind": "published", "agent_id": AGENT}),
+        ]
+
     def test_an_attachment_keeps_the_request_id_its_stream_carried(self, pg_conn, patch_worker_db, task_self,
                                                                     monkeypatch, chat_limits):
         """Its OCR rows are then found by the request that sent the file; without one it gets an id of its own."""
@@ -799,6 +811,23 @@ class TestCarriedBilling:
             "alice", "schedule", TEAM, "req-1",
         )
         assert restored.limits is None
+
+    def test_the_agent_whose_token_limit_holds_the_run_is_carried(self):
+        """A queued parse is held to that limit as the run's own model calls are."""
+        from docsgpt.quotas.payer import carried_agent_id
+        from docsgpt.quotas.run_limits import RunLimits, _AgentTokenLimit
+
+        limits = RunLimits("alice", agent=_AgentTokenLimit(AGENT, "a-secret-key", 1000))
+        with billed_to("alice", "req-1", kind="chat", limits=limits):
+            carried = billing_to_carry()
+        assert carried["agent_id"] == AGENT and "a-secret-key" not in str(carried)
+        assert carried_agent_id(carried) == AGENT
+        # Only an agent id is ever read back, never something else in its place.
+        assert carried_agent_id({**carried, "agent_id": "not-an-id"}) is None
+        assert carried_agent_id(None) is None
+        # A limit known only by its key carries nothing: the key is a secret.
+        with billed_to("alice", kind="chat", limits=RunLimits("alice", agent=_AgentTokenLimit(None, "k", 10))):
+            assert "agent_id" not in billing_to_carry()
 
     def test_outside_a_run_nothing_is_carried(self):
         assert billing_to_carry() is None and carried_billing(None) is None and carried_billing({}) is None
@@ -949,6 +978,19 @@ class TestParseDocument:
         ]
         (row,) = usage_rows()
         assert (row["user_id"], row["run_kind"], row["team_id"]) == ("payer-of-the-run", "published", TEAM)
+
+    def test_a_queued_parse_is_held_to_the_agent_limit_of_the_run_that_queued_it(
+        self, artifact, monkeypatch, chat_limits,
+    ):
+        """Inline, the run's own limits refuse OCR once the agent's token limit is spent: queued, so must they."""
+        self._parse(monkeypatch, [])
+        carried = {"payer": "alice", "kind": "chat", "team_id": None, "request_id": "req-9", "agent_id": AGENT}
+
+        worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "alice", {"persist": False, "billing": carried})
+
+        assert chat_limits.started == [
+            ("alice", {"bucket": "direct", "outside": False, "kind": "chat", "agent_id": AGENT}),
+        ]
 
     def test_a_queued_parse_of_a_run_nobody_pays_for_bills_nobody(
         self, artifact, monkeypatch, per_page_model, usage_rows, chat_limits,

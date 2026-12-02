@@ -271,6 +271,11 @@ class RunLimits:
         return renewed
 
     @property
+    def agent_id(self) -> Optional[str]:
+        """The id of the agent whose token limit the run is held to; None without one, or known by key alone."""
+        return self._agent.agent_id if self._agent is not None else None
+
+    @property
     def limited(self) -> bool:
         """Whether anything is checked: a limited budget or an agent token limit."""
         return bool(self._limits) or self._agent is not None
