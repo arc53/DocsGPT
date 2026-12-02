@@ -2394,6 +2394,9 @@ def _save_ocr_skipped(
                 or datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "period_start": period,
             }
+            if new_state == stored:
+                # The same files still wait, told in this period: nothing to write.
+                return
             repo.set_metadata_key(str(row["id"]), owner, "ocr_skipped", new_state)
             # OCR turned off is the owner's own choice: shown on the source, not announced.
             if state["reason"] != ocr_usage.REFUSED_OFF and (not same or stored.get("period_start") != period):
@@ -7153,7 +7156,11 @@ def _sync_connector_changes(
                 indexed_tokens=sum(int(record.get("tokens") or 0) for record in manifest.values()),
                 limit=token_limit,
             ), actor_id)
-            _save_ocr_skipped(source_id, user, _ocr_skipped_state(plan.skipped), actor_id)
+        ocr_state = _ocr_skipped_state(plan.skipped)
+        if plan.skipped != skipped or ocr_state is not None:
+            # Also when nothing changed while files still wait: in a new quota
+            # period the owner is told again (the writer tells once a period).
+            _save_ocr_skipped(source_id, user, ocr_state, actor_id)
         if not listing.complete:
             # Part of the selection couldn't be read: the index is kept, but
             # this sync can't say nothing changed.

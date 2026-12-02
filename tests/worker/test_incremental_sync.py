@@ -962,6 +962,25 @@ class TestOneNoticePerStateChange:
         harness.sync()
         assert [n.kind for n in notices] == ["source_ocr_skipped", "source_ocr_skipped"]
 
+    def test_skipped_ocr_is_announced_in_a_new_period_with_nothing_changed(self, harness, allowance, notices, monkeypatch):
+        """An unchanged selection whose scans still wait is announced again once a new period begins."""
+        from datetime import datetime, timezone
+
+        _scans(harness)
+        allowance.set(0.01)
+        allowance.spend(0.01)
+        monkeypatch.setattr(ocr_usage, "_period_start", lambda now=None: datetime(2026, 12, 1, tzinfo=timezone.utc))
+        harness.sync()
+        harness.sync()
+        assert [n.kind for n in notices] == ["source_ocr_skipped"]
+
+        monkeypatch.setattr(ocr_usage, "_period_start", lambda now=None: datetime(2027, 1, 1, tzinfo=timezone.utc))
+        harness.sync()
+        harness.sync()
+
+        assert [n.kind for n in notices] == ["source_ocr_skipped", "source_ocr_skipped"]
+        assert _metadata(harness)["ocr_skipped"]["period_start"].startswith("2027-01-01")
+
     def test_a_paused_source_is_announced_once_however_often_it_is_tried(self, harness, notices, monkeypatch):
         from docsgpt.parser.ingest_limits import IngestTooLarge
 
