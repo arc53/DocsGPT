@@ -1217,8 +1217,26 @@ class TestDoctor:
         assert "set POSTGRES_URI to the database checked here" in out
         assert "secret" not in out and "postgresql://" not in out
 
+    def test_advice_to_migrate_with_another_settings_file_names_it(self, tmp_path, capsys, monkeypatch):
+        """``docsgpt migrate`` reads the default settings file, not the one ``--dir`` pointed doctor at."""
+        from docsgpt.core import paths
+
+        self._only(
+            monkeypatch,
+            commands.Check("postgres", "warn", 'database "preview" does not exist yet; run `docsgpt migrate` now'),
+            commands.Check("redis", "ok", "fine"),
+        )
+        monkeypatch.setattr(paths, "env_file", lambda: tmp_path / "default" / ".env")
+        (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://u:pw@localhost/preview\n", encoding="utf-8")
+        _run(["doctor", "--dir", str(tmp_path)], _context())
+        out = capsys.readouterr().out
+        assert f"DOCSGPT_ENV_FILE={tmp_path / '.env'}" in out
+
     @pytest.mark.parametrize("flag", [[], ["--postgres-uri", "postgresql://u:pw@localhost/configured"]])
     def test_advice_for_the_configured_database_is_left_as_it_is(self, tmp_path, capsys, monkeypatch, flag):
+        from docsgpt.core import paths
+
+        monkeypatch.setattr(paths, "env_file", lambda: tmp_path / ".env")
         self._only(
             monkeypatch,
             commands.Check("postgres", "warn", 'database "configured" does not exist yet; run `docsgpt migrate` now'),

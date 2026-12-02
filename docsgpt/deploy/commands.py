@@ -1191,24 +1191,30 @@ def _check_postgres(uri: Optional[str], env: Optional[Mapping[str, str]] = None)
     return _schema_not_at_head(version, (unknown or behind or [None])[0], head, env)
 
 
-def _for_the_database_checked(check: Check, elsewhere: bool) -> Check:
+def _for_the_database_checked(check: Check, elsewhere: bool, settings_file: Optional[Path] = None) -> Check:
     """The ``postgres`` line, saying where advice to migrate applies when doctor checked another database.
 
-    ``docsgpt migrate`` and the backend's startup use POSTGRES_URI from the settings, so for a database given
-    with ``--postgres-uri`` they would migrate the configured one instead. The URI is not repeated: it can
-    hold a password.
+    ``docsgpt migrate`` and the backend's startup use POSTGRES_URI from the default settings file, so for a
+    database given with ``--postgres-uri``, or found in the settings file of another ``--dir``, they would
+    migrate a different one. The URI is not repeated: it can hold a password. The file's path is.
 
     Args:
         check: What ``_check_postgres`` said.
         elsewhere: Whether ``--postgres-uri`` named a database other than the configured one.
+        settings_file: The settings file doctor read, when it is not the one ``docsgpt migrate`` reads.
 
     Returns:
         The check, with that said when it advises migrating.
     """
-    if not elsewhere or "docsgpt migrate" not in check.detail:
+    if "docsgpt migrate" not in check.detail:
         return check
-    return Check(check.name, check.level, f"{check.detail} (first set POSTGRES_URI to the database checked here: "
-                                          "it is not the one in the settings)")
+    if elsewhere:
+        return Check(check.name, check.level, f"{check.detail} (first set POSTGRES_URI to the database checked "
+                                              "here: it is not the one in the settings)")
+    if settings_file is not None:
+        return Check(check.name, check.level, f"{check.detail} (with DOCSGPT_ENV_FILE={settings_file}: it "
+                                              "reads another settings file otherwise)")
+    return check
 
 
 def _endpoint(url: str) -> str:
@@ -1673,6 +1679,14 @@ def doctor(args, context: Optional[Context] = None) -> int:
         except FileNotFoundError as exc:
             raise DeployError(str(exc)) from exc
     env = envfile.read(env_path)
+    try:
+        default_settings: Optional[Path] = paths.env_file()
+    except FileNotFoundError:
+        default_settings = None
+    # ``docsgpt migrate`` reads the default settings file; one ``--dir`` points elsewhere needs naming.
+    other_settings = env_path if args.dir and (
+        default_settings is None or env_path.resolve() != default_settings.resolve()
+    ) else None
     directory = stack.stack_dir(args.dir)
     docker = _mode(directory) == "docker" and (directory / stack.COMPOSE_FILE).is_file()
     redis_urls = _redis_to_check(args, env)
@@ -1682,6 +1696,7 @@ def doctor(args, context: Optional[Context] = None) -> int:
         _for_the_database_checked(
             _check_postgres(args.postgres_uri or env.get("POSTGRES_URI"), env),
             elsewhere=bool(args.postgres_uri) and args.postgres_uri != env.get("POSTGRES_URI"),
+            settings_file=other_settings,
         ),
         _check_redis(redis_urls),
         _check_provider(env),
