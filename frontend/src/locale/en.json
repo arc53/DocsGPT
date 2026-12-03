@@ -3137,6 +3137,7 @@
         "mcp_trello": "Find Trello boards and cards, and create and update cards.",
         "mcp_twelvedata": "Look up quotes, price history, technical indicators and fundamentals for stocks, forex, crypto and ETFs.",
         "mcp_zapier": "Use the actions enabled in your Zapier MCP account to read or update connected apps.",
+        "mcp_composio": "Access tools from multiple apps through a single connection.",
         "ntfy": "Send push notifications through an ntfy server.",
         "postgres": "Read the schema and run SQL against a Postgres database.",
         "reddit": "Sync Reddit posts that match your searches into Knowledge.",

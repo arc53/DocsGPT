@@ -3220,6 +3220,7 @@
         "mcp_trello": "Trouvez des tableaux et cartes Trello, et créez ou modifiez des cartes.",
         "mcp_twelvedata": "Consultez cotations, historique des cours, indicateurs techniques et données fondamentales des actions, devises, cryptos et ETF.",
         "mcp_zapier": "Utilisez les actions activées dans votre compte Zapier MCP pour lire ou modifier les applications connectées.",
+        "mcp_composio": "Accès aux outils de plusieurs applications via une seule connexion.",
         "ntfy": "Envoyez des notifications push via un serveur ntfy.",
         "postgres": "Lisez le schéma et exécutez du SQL sur une base de données Postgres.",
         "reddit": "Synchronisez dans Connaissances les publications Reddit correspondant à vos recherches.",

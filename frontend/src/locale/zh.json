@@ -3089,6 +3089,7 @@
         "mcp_trello": "查找 Trello 看板和卡片，并创建和更新卡片。",
         "mcp_twelvedata": "查询股票、外汇、加密货币和 ETF 的行情、历史价格、技术指标和基本面数据。",
         "mcp_zapier": "使用 Zapier MCP 账户中启用的操作读取或更新已连接的应用。",
+        "mcp_composio": "通过单一连接访问多个应用程序中的工具。",
         "ntfy": "通过 ntfy 服务器发送推送通知。",
         "postgres": "读取 Postgres 数据库的结构并执行 SQL。",
         "reddit": "将符合你搜索条件的 Reddit 帖子同步到知识库。",
