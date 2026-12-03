@@ -1,4 +1,4 @@
-import { useCommandState } from 'cmdk';
+import { defaultFilter, useCommandState } from 'cmdk';
 import { Check, ChevronDown } from 'lucide-react';
 import * as React from 'react';
 
@@ -146,6 +146,18 @@ type ComboboxProps = {
    * instead of a popover, like the multi-pick pickers.
    */
   mobileSheet?: boolean;
+};
+
+/**
+ * cmdk's filter with the label ranked first: a row whose label matches the
+ * search scores above every row matched only by its description, keywords
+ * or value, and each tier keeps cmdk's fuzzy order. The rows match the same
+ * as under cmdk's filter. Each row passes its label as its first keyword.
+ */
+const rankLabelFirst: typeof defaultFilter = (value, search, keywords = []) => {
+  const byLabel = defaultFilter(keywords[0] ?? '', search);
+  if (byLabel > 0) return 0.5 + byLabel / 2;
+  return defaultFilter(value, search, keywords) / 2;
 };
 
 /**
@@ -345,6 +357,7 @@ function Combobox({
       ref={commandRef}
       defaultValue={listedPick?.value.trim()}
       shouldFilter={shouldFilter}
+      filter={rankLabelFirst}
       className={tall ? 'min-h-0 flex-1' : undefined}
     >
       {title && (
@@ -388,6 +401,7 @@ function Combobox({
                   <CommandItem
                     key={option.value}
                     value={option.value}
+                    // The label first: `rankLabelFirst` ranks by it.
                     keywords={[
                       option.label,
                       ...(option.description ? [option.description] : []),

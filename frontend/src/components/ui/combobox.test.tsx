@@ -514,6 +514,65 @@ describe('Combobox highlight on open', () => {
   });
 });
 
+describe('Combobox search ranking', () => {
+  const ranked: ComboboxOption[] = [
+    {
+      value: 'creative',
+      label: 'Creative',
+      description: 'Supports open-ended writing',
+    },
+    { value: 'tagged', label: 'Tagged', keywords: ['support'] },
+    { value: 'p1', label: 'Support reply — cite sources' },
+  ];
+
+  const typeSearch = async (text: string) => {
+    const input = document.body.querySelector<HTMLInputElement>(
+      '[data-slot="command-input"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('ranks a name match above a description or keyword match, and keeps both', async () => {
+    await render(
+      <Combobox
+        options={ranked}
+        value={null}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    await typeSearch('sup');
+    const shown = items().map((el) => el.dataset.value);
+    expect(shown[0]).toBe('p1');
+    expect(shown.slice(1).sort()).toEqual(['creative', 'tagged']);
+    expect(items()[0].getAttribute('data-selected')).toBe('true');
+  });
+
+  it('ranks name matches by how well they match', async () => {
+    await render(
+      <Combobox
+        options={[
+          { value: 'a', label: 'Customer Support' },
+          { value: 'b', label: 'Support reply' },
+        ]}
+        value={null}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    await typeSearch('support');
+    expect(items().map((el) => el.dataset.value)).toEqual(['b', 'a']);
+  });
+});
+
 describe('Combobox mode="add"', () => {
   it('always shows the placeholder and marks nothing', async () => {
     const onValueChange = vi.fn();
