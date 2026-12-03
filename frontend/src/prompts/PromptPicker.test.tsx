@@ -145,6 +145,18 @@ describe('PromptPicker', () => {
     expect(onChange).toHaveBeenLastCalledWith('loose');
   });
 
+  it('drops the title but keeps the 600px list when untitled', async () => {
+    await renderPicker({ titled: false });
+    await openPicker();
+    const content = document.body.querySelector<HTMLElement>(
+      '[data-slot="popover-content"]',
+    )!;
+    expect(content.querySelector('h3')).toBeNull();
+    expect(content.className).toContain(
+      'max-h-[min(600px,var(--radix-popover-content-available-height))]',
+    );
+  });
+
   it('sends null when the host row is picked', async () => {
     const { onChange } = await renderPicker({
       value: 'loose',

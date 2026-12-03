@@ -135,6 +135,8 @@ type ComboboxProps = {
    * "Tools", "Prompt"). With one the list grows to 600px, as theirs does.
    */
   title?: string;
+  /** Take a titled picker's 600px height without the title. */
+  tall?: boolean;
   /**
    * Controls drawn under the search (a `usePickerKindFilter` track),
    * outside cmdk's key handling, so Enter and the arrows work them rather
@@ -193,13 +195,14 @@ function Combobox({
   className,
   footer,
   title,
+  tall: tallProp = false,
   filters,
   mobileSheet = false,
 }: ComboboxProps) {
   const { isMobile } = useMediaQuery();
   const asSheet = mobileSheet && isMobile;
   // A titled picker or a sheet takes the multi-pick pickers' height.
-  const tall = Boolean(title) || asSheet;
+  const tall = tallProp || Boolean(title) || asSheet;
   const [openState, setOpenState] = React.useState(false);
   const open = openProp ?? openState;
   const setOpen = (next: boolean) => {

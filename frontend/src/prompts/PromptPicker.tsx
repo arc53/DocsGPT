@@ -65,6 +65,11 @@ export type PromptPickerProps = {
   id: string;
   /** The field's label and the picker's title. */
   label: string;
+  /**
+   * Draw `label` over the search; a docked panel turns it off to fit more
+   * rows, the list keeping its height.
+   */
+  titled?: boolean;
   /** The surface the field's floating label sits on. */
   labelSurface?: ComponentProps<typeof FormField>['labelSurface'];
   /** The prompts to list, already scoped to the holder's workspace. */
@@ -128,6 +133,7 @@ export type PromptPickerProps = {
 export function PromptPicker({
   id,
   label,
+  titled = true,
   labelSurface = 'background',
   prompts,
   value,
@@ -262,7 +268,8 @@ export function PromptPicker({
       <Combobox
         open={open}
         onOpenChange={setOpen}
-        title={label}
+        title={titled ? label : undefined}
+        tall
         mobileSheet
         filters={kinds.filters}
         search={search}

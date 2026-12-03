@@ -640,6 +640,7 @@ export default function AgentPanel({
           <PromptPicker
             id={promptPickerId}
             label={t('agents.form.sections.prompt')}
+            titled={false}
             prompts={pickerPrompts}
             value={promptId}
             valueLabel={promptValueLabel}
