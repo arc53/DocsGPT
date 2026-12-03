@@ -180,6 +180,143 @@ describe('SourceConfigModal access', () => {
   });
 });
 
+describe('SourceConfigModal: read scanned pages and images', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const onReingest = vi.fn();
+  const setModalState = vi.fn();
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+    vi.clearAllMocks();
+  });
+
+  const render = async (document: Doc, sourceOcr?: 'paid' | 'free' | 'off') => {
+    await act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState="ACTIVE"
+          setModalState={setModalState}
+          document={document}
+          onReingest={onReingest}
+          onEnableGraphRAG={vi.fn()}
+          sourceOcr={sourceOcr}
+        />,
+      );
+    });
+  };
+
+  const ocrSwitch = () =>
+    document.body.querySelector<HTMLButtonElement>('#parsing-ocr');
+  const button = (label: string) =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === label,
+    );
+
+  it.each<[string, Partial<Doc>, 'paid' | 'free' | 'off' | undefined, boolean]>(
+    [
+      ['an upload where OCR is billed', { type: 'local' }, 'paid', true],
+      ['an upload where OCR is free', { type: 'local' }, 'free', true],
+      ['a drive', { type: 'connector:file' }, 'paid', true],
+      ['an upload where OCR is off', { type: 'local' }, 'off', false],
+      [
+        'an upload before /api/config loads',
+        { type: 'local' },
+        undefined,
+        false,
+      ],
+      ['a website', { type: 'crawler' }, 'paid', false],
+      ['a repository', { type: 'github' }, 'paid', false],
+    ],
+  )('%s: the switch is offered, or not', async (_, fields, mode, offered) => {
+    await render(doc(fields), mode);
+    expect(ocrSwitch() !== null).toBe(offered);
+  });
+
+  it('turns it off for the source, with no re-ingest asked for', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: false,
+        reingest_for_ocr: false,
+      }),
+    });
+    await render(doc({ type: 'local' }), 'paid');
+    expect(ocrSwitch()!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => ocrSwitch()!.click());
+    // Not a chunking change: no warning that saving needs a re-ingest.
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.configModal.chunkingChangeHint',
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(updateSourceConfig.mock.calls[0][1].parsing).toEqual({
+      ocr: 'off',
+    });
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+    expect(onReingest).not.toHaveBeenCalled();
+  });
+
+  it('turned back on for an upload with scans left out, offers the re-ingest that reads them', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: false,
+        reingest_for_ocr: true,
+      }),
+    });
+    const upload = doc({
+      type: 'local',
+      config: { parsing: { ocr: 'off' } },
+    });
+    await render(upload, 'paid');
+    expect(ocrSwitch()!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(updateSourceConfig.mock.calls[0][1].parsing).toEqual({
+      ocr: 'auto',
+    });
+    // The prompt says what the re-ingest is for: not the chunking one.
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestForOcr',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload);
+  });
+
+  it('a chunking change saved with it keeps the chunking prompt', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        reingest_for_ocr: true,
+      }),
+    });
+    await render(
+      doc({ type: 'local', config: { parsing: { ocr: 'off' } } }),
+      'paid',
+    );
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+  });
+});
+
 describe('SourceConfigModal first section, by kind', () => {
   let container: HTMLDivElement;
   let root: Root;

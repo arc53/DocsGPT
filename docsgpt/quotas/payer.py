@@ -123,6 +123,86 @@ def billed_to(
         _current.reset(token)
 
 
+def billing_to_carry() -> Optional[dict]:
+    """The billing of the run in progress as plain values, for a task it queues on another process.
+
+    A task that does paid work for the run (``parse_document``: the OCR of a
+    document the run reads) restores it with :func:`carried_billing`, so the
+    work bills the run's payer, as the run's kind, in its workspace, and
+    counts as the same request. The limits are not carried: they are objects
+    of this process, and the task resolves the payer's own again, and the
+    agent's token limit from the agent's id (:func:`carried_agent_id`), so the
+    work is refused once the run's own model calls would be.
+
+    Returns:
+        ``{payer, kind, team_id, request_id}``, with ``agent_id`` when the
+        run is held to an agent's token limit, or None outside any run.
+    """
+    run = _current.get()
+    if run is None:
+        return None
+    carried = {"payer": run.payer, "kind": run.kind, "team_id": run.team_id, "request_id": run.request_id}
+    # Only the id: an agent known by its key alone carries nothing, the key being a secret.
+    agent_id = getattr(run.limits, "agent_id", None)
+    if isinstance(agent_id, str) and looks_like_uuid(agent_id):
+        carried["agent_id"] = agent_id
+    return carried
+
+
+def carried_agent_id(carried: Any) -> Optional[str]:
+    """The agent whose token limit a queued task's work is held to, from what :func:`billing_to_carry` produced.
+
+    Args:
+        carried: The task argument.
+
+    Returns:
+        The agent's id, or None when none was carried or it is not an id.
+    """
+    agent_id = carried.get("agent_id") if isinstance(carried, Mapping) else None
+    return agent_id if isinstance(agent_id, str) and looks_like_uuid(agent_id) else None
+
+
+def with_billing(options: Mapping[str, Any]) -> dict:
+    """A queued task's options with the billing of the run in progress added (``options["billing"]``).
+
+    Args:
+        options: The task's options.
+
+    Returns:
+        A copy with ``billing`` (:func:`billing_to_carry`); unchanged outside any run.
+    """
+    billing = billing_to_carry()
+    return {**options, "billing": billing} if billing is not None else dict(options)
+
+
+def carried_billing(carried: Any) -> Optional[RunBilling]:
+    """Read what :func:`billing_to_carry` produced, as it arrives in a task's arguments.
+
+    Nothing here is trusted to name a payer that could not be one: a team's
+    principal is dropped (the run then has nobody to bill, which refuses paid
+    work rather than billing the principal), and an unknown kind is dropped.
+
+    Args:
+        carried: The task argument.
+
+    Returns:
+        The billing (without limits), or None when nothing usable was carried.
+    """
+    if not isinstance(carried, Mapping) or "payer" not in carried:
+        return None
+    payer = carried.get("payer")
+    payer = str(payer) if isinstance(payer, str) and payer and not is_principal_id(payer) else None
+    kind = carried.get("kind") if carried.get("kind") in RUN_KINDS else None
+    team_id = carried.get("team_id")
+    request_id = carried.get("request_id")
+    return RunBilling(
+        payer=payer,
+        request_id=str(request_id) if isinstance(request_id, str) and request_id else str(uuid.uuid4()),
+        kind=kind,
+        team_id=str(team_id) if isinstance(team_id, str) and team_id else None,
+    )
+
+
 @contextmanager
 def counted_without_limits() -> Iterator[None]:
     """Count the block's model calls to the run in progress, but never refuse them at its limits.

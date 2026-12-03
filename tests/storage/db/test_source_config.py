@@ -336,3 +336,47 @@ class TestGraphConfig:
         assert out["retrieval"]["chunks"] == 7
         assert out["retrieval"]["exposure"] == "agentic_tool"
         assert out["retrieval"]["retriever"] == "graphrag"
+
+
+class TestParsingConfig:
+    """``parsing.ocr``: whether a source's scanned pages and images are read (``auto``) or left out (``off``)."""
+
+    def test_ocr_follows_the_deployment_by_default(self):
+        assert SourceConfig().parsing.ocr == "auto"
+        assert SourceConfig.parse({}).parsing.ocr == "auto"
+
+    def test_the_default_is_left_out_of_what_is_stored_and_sent(self):
+        """A worker from before the setting refuses a config with a section it does not know, and reads defaults.
+
+        So a config says ``parsing`` only when it turns OCR off: every other
+        source's stored config, and the config its ingest task carries, stay
+        readable by the workers of the release before.
+        """
+        assert "parsing" not in SourceConfig().model_dump()
+        assert "parsing" not in SourceConfig.model_validate({"parsing": {"ocr": "auto"}}).model_dump()
+        assert "parsing" not in SourceConfig().model_dump(mode="json")
+        assert "parsing" not in SourceConfig().wiki_enabled() and "parsing" not in SourceConfig().graph_enabled()
+        assert set(SourceConfig().model_dump()) == {"kind", "chunking", "retrieval", "graph"}
+        assert SourceConfig.model_validate({"parsing": {"ocr": "off"}}).model_dump()["parsing"] == {"ocr": "off"}
+
+    def test_off_round_trips(self):
+        config = SourceConfig.model_validate({"parsing": {"ocr": "off"}})
+        assert config.parsing.ocr == "off"
+        assert SourceConfig.parse(config.model_dump()).parsing.ocr == "off"
+
+    @pytest.mark.parametrize("bad", [{"ocr": "on"}, {"ocr": "OFF"}, {"ocr": True}, {"ocr": None}, {"engine": "x"}])
+    def test_unknown_values_are_refused_on_write(self, bad):
+        with pytest.raises(ValidationError):
+            SourceConfig.model_validate({"parsing": bad})
+
+    def test_a_row_it_cannot_read_reads_as_the_defaults(self):
+        assert SourceConfig.parse({"parsing": {"ocr": "sometimes"}}).parsing.ocr == "auto"
+
+    def test_a_row_from_before_the_setting_keeps_its_other_sections(self):
+        config = SourceConfig.parse({"chunking": {"max_tokens": 800}})
+        assert config.chunking.max_tokens == 800 and config.parsing.ocr == "auto"
+
+    def test_the_wiki_and_graph_flips_keep_it(self):
+        config = SourceConfig.model_validate({"parsing": {"ocr": "off"}})
+        assert config.wiki_enabled()["parsing"] == {"ocr": "off"}
+        assert config.graph_enabled()["parsing"] == {"ocr": "off"}

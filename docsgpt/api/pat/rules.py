@@ -516,7 +516,12 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/activity/now": ("*",),
     "/api/activity/planned": ("*",),
     "/api/activity/history": ("*",),
+    "/api/activity/waiting_for_you": ("*",),
     "/api/messages/<string:message_id>/cancel": ("*",),
+    # An answer to a person request is a person's decision, made in a session; a token would rubber-stamp it.
+    "/api/person_requests/<string:request_id>": ("*",),
+    "/api/person_requests/<string:request_id>/answer": ("*",),
+    "/api/person_requests/<string:request_id>/cancel": ("*",),
     # Draft with DocsGPT reads the whole workspace for the signed-in user and runs the model on it.
     "/api/drafter/config": ("*",),
     "/api/drafter/stream": ("*",),

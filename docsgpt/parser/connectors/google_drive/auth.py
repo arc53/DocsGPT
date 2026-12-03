@@ -22,6 +22,24 @@ _WHOLE_DRIVE_SCOPES = {DRIVE_READONLY_SCOPE, 'https://www.googleapis.com/auth/dr
 _TOKENINFO_URL = 'https://oauth2.googleapis.com/tokeninfo'
 
 
+def _timed_http(credentials: Any, timeout: float) -> Any:
+    """An HTTP client that signs requests with ``credentials`` and gives up on a connection after ``timeout``.
+
+    What ``build(credentials=...)`` makes itself, but for the timeout: the
+    library's is 60 seconds, longer than a request that sizes a selection may wait.
+
+    Args:
+        credentials: The credentials requests are signed with.
+        timeout: Seconds a request may wait on its connection.
+    """
+    import google_auth_httplib2
+    from googleapiclient.http import build_http
+
+    http = build_http()
+    http.timeout = timeout
+    return google_auth_httplib2.AuthorizedHttp(credentials, http=http)
+
+
 class GoogleDriveAuth(BaseConnectorAuth):
     """
     Handles Google OAuth 2.0 authentication for Google Drive access.
@@ -216,16 +234,22 @@ class GoogleDriveAuth(BaseConnectorAuth):
         info = self._service_account_info()
         return info.get('client_email') if info else None
 
-    def build_service_account_service(self):
+    def build_service_account_service(self, timeout: Optional[float] = None):
         """A Drive client signed in as the service account; None when none is set.
 
         It reads only what was shared with the service account, and only
         ever with read access.
+
+        Args:
+            timeout: Seconds one request may wait on its connection; the
+                library's own (60) when left out.
         """
         info = self._service_account_info()
         if info is None:
             return None
         credentials = service_account.Credentials.from_service_account_info(info, scopes=[DRIVE_READONLY_SCOPE])
+        if timeout is not None:
+            return build('drive', 'v3', http=_timed_http(credentials, timeout), cache_discovery=False)
         return build('drive', 'v3', credentials=credentials, cache_discovery=False)
 
     def picker_options(self, token_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -268,7 +292,17 @@ class GoogleDriveAuth(BaseConnectorAuth):
 
         return credentials
     
-    def build_drive_service(self, credentials: Credentials):
+    def build_drive_service(self, credentials: Credentials, timeout: Optional[float] = None):
+        """A Drive client signed in with ``credentials``, refreshed first when they have expired.
+
+        Args:
+            credentials: The user's credentials.
+            timeout: Seconds one request may wait on its connection; the
+                library's own (60) when left out.
+
+        Raises:
+            ValueError: No usable credentials, or the client could not be built.
+        """
         try:
             if not credentials:
                 raise ValueError("No credentials provided")
@@ -287,6 +321,8 @@ class GoogleDriveAuth(BaseConnectorAuth):
                 else:
                     raise ValueError("No access token or refresh token available. User must re-authorize with offline access.")
 
+            if timeout is not None:
+                return build('drive', 'v3', http=_timed_http(credentials, timeout))
             return build('drive', 'v3', credentials=credentials)
 
         except HttpError as e:

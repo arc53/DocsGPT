@@ -35,7 +35,7 @@ The tab lists **Recurring** schedules and **One-time tasks** separately, with ea
 
 **Edit** changes the instructions, time, timezone and tool approvals. Editing a one-time task's date or time moves it to the new time, which must be in the future. A schedule can't switch between one-time and recurring: the other kind's frequencies are disabled while you edit, so create a new schedule instead. If the change is refused, the dialog stays open and says why.
 
-Deleting a schedule also deletes its run history, and deleting the agent deletes all its schedules.
+Deleting a schedule also deletes its run history, and deleting the agent deletes all its schedules. A run of the schedule that is waiting for someone's answer (an [Ask a Person](/Agents/nodes#ask-a-person-node) step or a tool approval) ends with the schedule: its request is cancelled, so it leaves the asked people's Activity, and the run ends as cancelled. Pausing a schedule only stops new runs, so a run already waiting finishes after the answer.
 
 The builder covers daily, weekly, monthly and yearly times. For another cadence, such as every hour or every weekday, set a cron expression through the [API](#rest-api). The tab describes common cadences in words, such as "Every hour", "Every 15 minutes", "Every weekday at 9:00 AM", "Every Monday, Wednesday and Friday at 8:00 AM" or "Every hour from 9:00 AM to 5:00 PM on weekdays". Any other expression shows as `Custom: <expression>`.
 
@@ -47,6 +47,7 @@ Nobody is present to approve a tool call during a scheduled run, so:
 
 - Actions that don't need approval run as they would in a chat.
 - An action that needs approval runs only if its tool is ticked under **Tools that need approval** in the schedule's form. Ticking a tool pre-approves all of its approval-gated actions for every run of that schedule, so they run without asking. Nothing is ticked by default.
+- An action that needs approval whose tool is not ticked is refused, unless the agent's **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait**: the run then stops at the call, asks in Activity (by default, you, as the person who set the schedule) and goes on once someone answers, or is denied when nobody does in time. The run's log entry keeps what the agent said before the stop and adds the rest. See [the agent setting](/Agents/basics#core-components-of-an-agent).
 - The form lists a tool when any of its active actions is set to need approval, when it is a remote device (a device decides per command, from its approval mode), when it is a code executor set to require approval, and when it is a tool you can't inspect, such as one the agent's owner didn't share with you.
 - Commands that a remote device's denylist forces to a prompt are refused even when the device is ticked.
 - Tools that run in the browser, and connected tools whose account needs signing in, are refused.
@@ -74,7 +75,7 @@ A run ends in one of these statuses:
 | **Success** | The run finished and produced an answer, tool calls or workflow steps, even if a tool call was refused along the way. |
 | **Failed** | The run raised an error, was refused a tool and ended without an answer (`tool_not_allowed`), went over the agent's limit or the schedule's token budget (`budget_exceeded`), stopped because its payer ran out of allowance during the run (`payer_out_of_allowance`, see [Paid by and paused schedules](#paid-by-and-paused-schedules)), produced nothing at all (`empty_output`), or the agent said it can't do the task (`cannot_complete`, see [below](#when-the-agent-cant-do-the-task)). |
 | **Timeout** | The run went past `SCHEDULE_RUN_TIMEOUT`. |
-| **Skipped** | The run didn't start: the previous run was still in progress (`overlap`), the scheduler was down past the due time plus `SCHEDULE_MISFIRE_GRACE` (`missed`), or the schedule is paused for its payer (`payer_out_of_allowance`, `payer_left`, `no_payer` or `owner_inactive`, see [Paid by and paused schedules](#paid-by-and-paused-schedules)). |
+| **Skipped** | The run didn't start: the previous run was still in progress, or, for a recurring schedule, an earlier run is still waiting for someone's answer at an [Ask a Person](/Agents/nodes#ask-a-person-node) step or a tool approval (`overlap`), the scheduler was down past the due time plus `SCHEDULE_MISFIRE_GRACE` (`missed`), or the schedule is paused for its payer (`payer_out_of_allowance`, `payer_left`, `no_payer` or `owner_inactive`, see [Paid by and paused schedules](#paid-by-and-paused-schedules)). |
 
 One-time tasks have a run log too, so a finished task shows its result. Every scheduled run also appears in **Settings → Logs** with the type **Scheduled**, with its execution trace, and, for a schedule with an agent, in the agent's Logs tab; over the API, use `GET /api/schedules/<id>/runs`. A run's details link to its conversation with **Open conversation**.
 
@@ -97,7 +98,7 @@ This relies on the model reporting it: it catches a missing tool or account, not
 
 ## Auto-pause
 
-After `SCHEDULE_AUTOPAUSE_FAILURES` (default 3) failed or timed-out scheduled runs in a row, a recurring schedule pauses itself. Runs started with **Run now** don't count, and neither do runs skipped or stopped for the schedule's payer (see [Paid by and paused schedules](#paid-by-and-paused-schedules)). The schedule shows **Paused** and how many runs failed in a row. Fix the cause, then select **Resume**. Resuming resets the failure count and computes the next run from now. One-time tasks are never auto-paused.
+After `SCHEDULE_AUTOPAUSE_FAILURES` (default 3) failed or timed-out scheduled runs in a row, a recurring schedule pauses itself. Runs started with **Run now** don't count, and neither do runs skipped or stopped for the schedule's payer (see [Paid by and paused schedules](#paid-by-and-paused-schedules)). A workflow run that ended at an [Ask a Person](/Agents/nodes#ask-a-person-node) step counts when nobody answered in time; one whose request was cancelled neither counts nor resets the count. The schedule shows **Paused** and how many runs failed in a row. Fix the cause, then select **Resume**. Resuming resets the failure count and computes the next run from now. One-time tasks are never auto-paused.
 
 When a schedule pauses itself, its owner is notified once, as for a [background job](/Tools/background-jobs#notifications): a toast in an open tab, or Web Push when no tab is open. The notification names the schedule and gives the last run's error on one line (the agent's `cannot_complete` reason, a timeout, the tool that wasn't allowed). **Open** goes to the schedule in **Activity → Schedules** with its run log open. A toast still on screen goes away once the schedule is resumed, runs successfully or is deleted. A schedule that is resumed and pauses again notifies again. The paused schedule also stays under **Needs you** in [Activity → Now](/Using/activity#now) until it is resumed.
 

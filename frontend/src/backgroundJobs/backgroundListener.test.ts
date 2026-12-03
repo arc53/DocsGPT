@@ -127,6 +127,22 @@ describe('background listener', () => {
     expect(selectIsUnread('c1')(store.getState())).toBe(true);
   });
 
+  it.each(['tool_approval', 'question', 'request'])(
+    'marks the chat of a %s notice unread, though WaitingToast draws it',
+    async (kind) => {
+      const store = makeStore();
+      store.dispatch(
+        sseEventReceived(
+          notification({
+            payload: { kind, title: 'Renewal', conversation_id: 'c1' },
+          }),
+        ),
+      );
+      await flush();
+      expect(selectIsUnread('c1')(store.getState())).toBe(true);
+    },
+  );
+
   it('not from a replayed backlog event (the server listing says what is unread)', async () => {
     const store = makeStore();
     const old = new Date(Date.now() - FRESH_EVENT_MS - 1000).toISOString();

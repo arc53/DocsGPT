@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 
 import { nodeToneClass } from '../nodeTones';
 import { useModelDisplayName } from '../WorkflowModelsContext';
+import AskPersonNode from './AskPersonNode';
 import { BaseNode } from './BaseNode';
 import OutputVariableLine from './OutputVariableLine';
 import CodeNode from './CodeNode';
@@ -161,3 +162,4 @@ export { SetStateNode };
 export { ConditionNode };
 export { CodeNode };
 export { LoopNode };
+export { AskPersonNode };

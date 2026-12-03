@@ -83,6 +83,33 @@ export type SchedulePayerFields = {
 export type SourceSyncPaused = {
   reason: 'sync_no_payer' | PauseReason | string;
   since?: string | null;
+  /**
+   * For a sync paused after it failed in a way that would repeat
+   * (`too_many_files`, `too_many_tokens`, `too_big_estimated`,
+   * `nothing_fits`, `ocr_refused`) or too often (`repeated_failures`): the
+   * numbers that say why.
+   */
+  detail?: {
+    limit?: number;
+    count?: number;
+    tokens?: number;
+    files?: number;
+    bytes?: number;
+    file?: string;
+    /**
+     * Why OCR could not run (`budget`, `no_payer`, `off`): for
+     * `ocr_refused`, and for `nothing_fits` when some files waited for it.
+     */
+    ocr?: string;
+    /** For `nothing_fits` with `ocr`: how many files waited for OCR. */
+    ocr_files?: number;
+    error?: string;
+    /**
+     * ISO; for `repeated_failures` on a scheduled source, when its schedule
+     * tries it again: its first scheduled sync after the wait.
+     */
+    retry_at?: string;
+  } | null;
   /** ISO; for `payer_out_of_allowance`, the allowance's reset. */
   until?: string | null;
   /** For `payer_left`: true when whoever connected the account left the team. */

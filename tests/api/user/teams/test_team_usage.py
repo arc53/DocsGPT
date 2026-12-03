@@ -257,6 +257,11 @@ class TestPaused:
             "Carrier docs", user_id=principal,
             metadata={"sync_paused": {"reason": "sync_no_payer", "since": "2026-11-01T00:00:00+00:00"}},
         )["id"])
+        # A sync that paused itself after failing is not waiting for a payer: it is not listed here.
+        SourcesRepository(db).create(
+            "Whole drive", user_id=principal,
+            metadata={"sync_paused": {"reason": "too_big_estimated", "since": "2026-11-27T18:24:00+00:00"}},
+        )
         body = _body(_usage(client, tid))
         paused = {item["type"]: item for item in body["paused"]}
         assert set(paused) == {"schedule", "outside_access", "source_sync"}

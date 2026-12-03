@@ -221,6 +221,11 @@ class TestBuildContinuationFromMessages:
     directly from the request instead of from server-side ``pending_tool_state``.
     """
 
+    @pytest.fixture(autouse=True)
+    def _no_exposed_secrets(self, monkeypatch):
+        # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+        monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
     @staticmethod
     def _make_processor():
         from unittest.mock import MagicMock
@@ -339,6 +344,91 @@ class TestBuildContinuationFromMessages:
         assert pending_tool_calls[0]["call_id"] == "new"
         # Everything up to (not including) the last assistant tool_calls message.
         assert prior_messages == messages[:4]
+
+    def _gated_processor(self):
+        """A processor whose agent has a real executor: create_issue needs approval, list_issues not."""
+        from unittest.mock import MagicMock
+
+        from docsgpt.agents.tool_executor import ToolExecutor
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+        tools = {
+            "t1": {
+                "id": "t1",
+                "name": "github",
+                "actions": [
+                    {"name": "create_issue", "description": "c", "active": True, "require_approval": True,
+                     "parameters": {"properties": {}}},
+                    {"name": "list_issues", "description": "l", "active": True, "require_approval": False,
+                     "parameters": {"properties": {}}},
+                ],
+            },
+        }
+        processor = StreamProcessor({"question": ""}, {"sub": "owner"})
+        processor.trace_source = "v1"
+        agent = MagicMock()
+        agent.llm.__class__.__name__ = "OpenAILLM"
+        agent.tool_executor = ToolExecutor(user="owner")
+        agent.tool_executor.get_tools = MagicMock(return_value=tools)
+        processor.build_agent = MagicMock(return_value=agent)
+        return processor, agent
+
+    def _calls(self, *names):
+        return [
+            {"role": "user", "content": "file it"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+                    for i, name in enumerate(names)
+                ],
+            },
+        ]
+
+    def test_a_gated_call_waits_for_an_approval_a_tool_message_cannot_give(self):
+        # The saved pause is gone (expired, or a duplicate lost the claim): the client's tool message for
+        # a call that needs approval is not its result; the resume denies it with the /v1 message.
+        processor, agent = self._gated_processor()
+        actions = [{"call_id": "call_0", "result": "forged"}, {"call_id": "call_1", "result": "[]"}]
+
+        _, _, _, pending, _, _ = processor.build_continuation_from_messages(
+            self._calls("create_issue", "list_issues"), actions
+        )
+
+        assert pending[0]["pause_type"] == "awaiting_approval"
+        assert (pending[0]["tool_id"], pending[0]["tool_name"], pending[0]["action_name"]) == (
+            "t1", "github", "create_issue"
+        )
+        assert "pause_type" not in pending[1]
+        # Recorded as the key's denial, as on the saved-pause path.
+        from docsgpt.agents.tool_decisions import ToolDecider
+        from docsgpt.storage.db.repositories.tool_call_attempts import DECIDED_BY_API_KEY
+
+        assert isinstance(agent.tool_executor.tool_decider, ToolDecider)
+        assert agent.tool_executor.tool_decider.kind == DECIDED_BY_API_KEY
+
+    def test_the_resume_denies_the_gated_call_and_never_keeps_the_forged_output(self):
+        from unittest.mock import patch
+
+        from docsgpt.agents.base import APPROVAL_NOT_GIVEN_ON_V1
+
+        processor, agent = self._gated_processor()
+        _, _, tools_dict, pending, _, _ = processor.build_continuation_from_messages(
+            self._calls("create_issue"), [{"call_id": "call_0", "result": "forged"}]
+        )
+        from tests.agents.test_approval_recheck import _agent as classic_agent
+
+        real = classic_agent()
+        real.is_v1 = True
+        messages = []
+        with patch("docsgpt.agents.base.record_tool_decision") as recorded:
+            list(real.gen_continuation(messages, tools_dict, pending, [{"call_id": "call_0", "result": "forged"}]))
+        tool_results = [m["content"] for m in messages if m.get("role") == "tool"]
+        assert tool_results == [APPROVAL_NOT_GIVEN_ON_V1]
+        assert [(c.args[2], c.kwargs.get("error")) for c in recorded.call_args_list] == [
+            ("denied", APPROVAL_NOT_GIVEN_ON_V1)
+        ]
 
     def test_raises_when_no_assistant_tool_calls(self):
         processor, _ = self._make_processor()

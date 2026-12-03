@@ -13,6 +13,7 @@ describe('nodeTones', () => {
       condition: 'warning',
       code: 'info',
       loop: 'primary',
+      ask_person: 'warning',
     });
   });
 

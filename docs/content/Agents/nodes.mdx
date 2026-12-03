@@ -1,7 +1,7 @@
 ---
 title: Workflow Nodes
 sidebarTitle: 🧩 Workflow Nodes
-description: The nodes a DocsGPT workflow is built from - Start, AI Agent, End, Note, Set State, If / Else, Code and Loop - and the shared state they read and write.
+description: The nodes a DocsGPT workflow is built from - Start, AI Agent, End, Note, Set State, If / Else, Ask a Person, Code and Loop - and the shared state they read and write.
 lastUpdated: 2026-11-18
 ---
 
@@ -34,6 +34,7 @@ DocsGPT workflows are composed of **Nodes** that are connected to form a process
 | [Note](#note-node) | Core Nodes | A comment on the canvas |
 | [Set State](#set-state-node) | Logic & Data | Writes variables with CEL expressions |
 | [If / Else](#condition-node) | Logic & Data | Branches on conditions |
+| [Ask a Person](#ask-a-person-node) | Logic & Data | Pauses the run until someone answers, then branches on the answer |
 | [Code](#code-node) | Logic & Data | Runs Python in the sandbox |
 | [Loop](#loop-node) | Logic & Data | Runs the nodes inside it once per item of a list |
 
@@ -55,6 +56,7 @@ typing `{{ }}` anywhere:
 | Field | Node | Syntax |
 | --- | --- | --- |
 | Prompt Template | AI Agent | Template — `{{variable_name}}` |
+| Message, Starts as | Ask a Person | Template — `{{variable_name}}` |
 | Output Template | End | Template — `{{variable_name}}` |
 | Expression | Set State | [CEL](https://cel.dev/) — bare `variable_name` |
 | Expression | Condition | [CEL](https://cel.dev/) — bare `variable_name` |
@@ -298,6 +300,75 @@ expression is referencing a variable that no earlier node writes.
 
 ---
 
+## Ask a Person Node
+
+The **Ask a Person** node stops the run and waits for someone to answer: an
+approval before a refund goes out, or a figure only a person can give. It is
+drawn like If / Else: one row and one way out per answer, plus **No answer**,
+which the run follows when nobody answers in time.
+
+- **Message**: what the person reads. It is a template, so values from the run
+  are filled in: `Refund {{ agent.amount }} to {{ agent.customer }}.` **Add
+  context** inserts a variable from an earlier node.
+- **Answers**: the buttons the person picks from, **Approve** and **Reject** to
+  start with. Rename them, remove one, or add up to four. Each answer is its own
+  way out of the node; connect each to the step that should follow it. Renaming
+  an answer keeps its connection, and removing one removes its connection too.
+- **Details to ask for**: optional fields the person fills in before answering.
+  Each has a **Name**, a **Type** (**Text**, **Long text**, **Choice** or
+  **Number**) and an optional **Starts as** value, a template such as
+  `{{ agent.amount }}` that the person can change. A **Choice** field lists its
+  **Choices**, separated by commas.
+- **Who is asked**:
+  - **Whoever started the run**: in a chat, the person chatting, who sees the
+    request in the chat.
+  - **Team roles**: anyone with the role in the workflow's team, **Admins** or
+    **Editors and Admins**. The first answer counts.
+  - **Specific people**: members of the team you pick.
+
+  The person who started the run can answer too when they hold the role asked.
+  A run nobody started in the app (a schedule, a webhook or an API key) asks
+  whoever set the schedule, or else the team's Admins. In a Personal workspace
+  you are always the one asked; move the workflow to a team to ask other people.
+- **Wait up to**: **1 hour**, **1 day**, **3 days** (the default), **7 days** or
+  **30 days**. Then the run follows **No answer**; when **No answer** isn't
+  connected, the run ends as expired.
+- **Saved as**: the variable the answer is saved under. It is always saved as
+  `node_<node_id>_output` too.
+
+The canvas node shows who is asked and how long it waits under its title, for
+example "Admins · up to 3 days".
+
+The answer is an object. Read it as `{{ agent.review.answer }}` (with **Saved
+as** set to `review`), or in a Set State or If / Else expression as
+`review.answer`:
+
+| Key | Value |
+| --- | --- |
+| `answer` | The label of the answer picked |
+| `answer_id` | The answer's id, the handle its way out leaves from |
+| `comment` | The comment the person added, if any |
+| `by`, `by_id` | Who answered |
+| `at` | When they answered |
+| `<field>` | Each detail, under the field's variable name (its name, lower case, with `_` for spaces: **Refund amount** is `refund_amount`) |
+
+With no answer in time the object is `{"answer": null, "answer_id": "no_answer",
+"expired": true}`.
+
+An Ask a Person node can't be inside a [loop](#loop-node). In the stored graph,
+each answer's `sourceHandle` is the handle its edge leaves from, and **No
+answer** leaves from `no_answer`:
+
+```json
+{"id": "approve_refund", "type": "ask_person", "data": {"message": "Refund {{ agent.amount }} to {{ agent.customer }}.", "answers": [{"label": "Approve", "sourceHandle": "approve"}, {"label": "Reject", "sourceHandle": "reject"}], "fields": [{"key": "refund_amount", "label": "Refund amount", "type": "number", "default": "{{ agent.amount }}", "options": []}], "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "3d", "output_variable": "review"}}
+{"id": "e5", "source": "approve_refund", "sourceHandle": "approve", "target": "issue_refund"}
+```
+
+`ask.mode` is `starter`, `roles` or `people`; `ask.role` (`admin` or `editor`)
+is read only for `roles`, and `ask.people` (user ids) only for `people`.
+
+---
+
 ## Code Node
 
 The **Code Node** runs a Python script in a sandboxed session bound to the workflow run. Use it to transform data, parse files, cross-check documents, or build a report that later nodes consume. Every Code node and tool call in one run shares the same session.
@@ -512,6 +583,10 @@ them or none.
   Simple mode each case names a variable.
 - Every If / Else branch eventually reaches an End node, except inside a loop,
   where a branch ends the item.
+- Every Ask a Person node has one to four answers, each with a label and
+  connected to a next step, and every way out, **No answer** included, reaches
+  an End node. Its fields have names, no two of them share a variable name, and
+  a **Choice** field has at least one choice. It isn't inside a loop.
 - Every Code node has code, and any JSON schema it has is valid.
 - Retry settings, on a node or the workflow, stay within the limits in
   [Retrying a failed node](#retrying-a-failed-node).
