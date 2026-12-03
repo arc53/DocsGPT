@@ -121,10 +121,15 @@ vi.mock('./NodePalette', () => ({
   ),
 }));
 vi.mock('./CanvasControls', () => ({ default: () => null }));
+// The node panel's own props (its lead and extra menu items) are read, not drawn.
+const nodePanel = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}));
 vi.mock('./panels/NodePanel', () => ({
-  default: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="node-panel">{children}</div>
-  ),
+  default: (props: { children: React.ReactNode }) => {
+    nodePanel.props = props;
+    return <div data-testid="node-panel">{props.children}</div>;
+  },
 }));
 const panel = vi.hoisted(() => ({
   props: null as Record<string, unknown> | null,
@@ -255,6 +260,7 @@ describe('WorkflowBuilder canvas', () => {
     api.createAgent.mockReset();
     api.updateAgent.mockReset().mockImplementation(() => ok({ id: 'a1' }));
     panel.props = null;
+    nodePanel.props = null;
     sheet.props = null;
     dialogs.props = [];
     container = document.createElement('div');
@@ -1354,6 +1360,73 @@ describe('WorkflowBuilder canvas', () => {
       const addedBy = panel.props!.promptAddedBy as (id: string) => string;
       expect(addedBy('p9')).toBe('agents.form.sponsors.addedBy');
       expect(addedBy('p1')).toBeNull();
+    });
+  });
+
+  describe('Start from an agent', () => {
+    type Lead = {
+      props: {
+        requested: boolean;
+        onCopy: (patch: Record<string, unknown>, schemaText: string) => void;
+      };
+    };
+    const lead = () => nodePanel.props!.lead as Lead;
+    const menu = () =>
+      (nodePanel.props!.menuOptions ?? []) as {
+        label: string;
+        onClick: () => void;
+      }[];
+
+    it("offers Copy from agent… in an AI Agent step's menu, which opens the picker", async () => {
+      await render();
+      await select('agent');
+      expect(lead().props.requested).toBe(false);
+      expect(menu().map((option) => option.label)).toEqual([
+        'agents.workflow.builder.fromAgent.menu',
+      ]);
+      await act(async () => menu()[0].onClick());
+      expect(lead().props.requested).toBe(true);
+
+      // Another node has neither.
+      await select('end');
+      expect(nodePanel.props!.lead).toBeUndefined();
+      expect(menu()).toEqual([]);
+      await select('agent');
+      expect(lead().props.requested).toBe(false);
+    });
+
+    it("puts the copy on the step, its schema in the step's schema field", async () => {
+      await render();
+      await select('agent');
+      const schemaText = '{\n  "type": "object"\n}';
+      await act(async () =>
+        lead().props.onCopy(
+          {
+            prompt_id: 'p1',
+            tools: ['t1'],
+            sources: [],
+            folders: [],
+            agent_type: 'research',
+            json_schema: { type: 'object' },
+          },
+          schemaText,
+        ),
+      );
+      const config = (
+        panel.props!.node as { data: { config: Record<string, unknown> } }
+      ).data.config;
+      expect(config).toEqual(
+        expect.objectContaining({
+          prompt_id: 'p1',
+          tools: ['t1'],
+          agent_type: 'research',
+          json_schema: { type: 'object' },
+          // Not copied: the step's own message stays.
+          prompt_template: 'Hi',
+        }),
+      );
+      expect(panel.props!.jsonSchemaText).toBe(schemaText);
+      expect(panel.props!.jsonSchemaError).toBeNull();
     });
   });
 });

@@ -1,7 +1,7 @@
 import 'reactflow/dist/style.css';
 
 import isEqual from 'lodash/isEqual';
-import { Link, Pencil, Play, Trash2, Users } from 'lucide-react';
+import { Bot, Link, Pencil, Play, Trash2, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -119,6 +119,7 @@ import { WorkflowModelsContext } from './WorkflowModelsContext';
 import { promptNameMap, WorkflowPromptNamesContext } from './stepPrompt';
 import type { ItemWorkspace } from '../../components/pickerScope';
 import AgentPanel from './panels/AgentPanel';
+import StartFromAgent from './components/StartFromAgent';
 import AskPersonPanel from './panels/AskPersonPanel';
 import CodePanel from './panels/CodePanel';
 import ConditionPanel from './panels/ConditionPanel';
@@ -527,6 +528,8 @@ function WorkflowBuilderInner() {
   );
   // The open step's prompt view: the panel widens for it.
   const [nodePromptOpen, setNodePromptOpen] = useState(false);
+  // The AI Agent step whose menu asked for Start from an agent.
+  const [copyFromAgentFor, setCopyFromAgentFor] = useState<string | null>(null);
   const [agentJsonSchemaDrafts, setAgentJsonSchemaDrafts] = useState<
     Record<string, string>
   >({});
@@ -1090,6 +1093,30 @@ function WorkflowBuilderInner() {
           [nodeId]: 'must be valid JSON',
         }));
       }
+    },
+    [handleUpdateNodeData, selectedNode],
+  );
+
+  // The ask lasts while its step stays open.
+  const selectedNodeId = selectedNode?.id;
+  useEffect(() => {
+    setCopyFromAgentFor((asked) => (asked === selectedNodeId ? asked : null));
+  }, [selectedNodeId]);
+
+  // An agent copied onto the open step: its config fields, and its schema
+  // as the step's schema field shows it.
+  const handleCopyFromAgent = useCallback(
+    (patch: Record<string, unknown>, schemaText: string) => {
+      if (!selectedNode || selectedNode.type !== 'agent') return;
+      const nodeId = selectedNode.id;
+      setAgentJsonSchemaDrafts((prev) => ({ ...prev, [nodeId]: schemaText }));
+      setAgentJsonSchemaErrors((prev) => ({
+        ...prev,
+        [nodeId]: validateJsonSchemaConfig(patch.json_schema),
+      }));
+      handleUpdateNodeData({
+        config: { ...(selectedNode.data.config || {}), ...patch },
+      });
     },
     [handleUpdateNodeData, selectedNode],
   );
@@ -2787,6 +2814,34 @@ function WorkflowBuilderInner() {
               onDuplicate={handleDuplicateNode}
               onDelete={handleDeleteNode}
               onUpdate={handleUpdateNodeData}
+              lead={
+                selectedNode.type === 'agent' ? (
+                  <StartFromAgent
+                    config={selectedNode.data.config || {}}
+                    requested={copyFromAgentFor === selectedNode.id}
+                    onRequestedChange={(requested) =>
+                      setCopyFromAgentFor(requested ? selectedNode.id : null)
+                    }
+                    availableTools={availableTools}
+                    availableModels={availableModels}
+                    holderWorkspace={
+                      (currentAgent as { workspace?: ItemWorkspace }).workspace
+                    }
+                    onCopy={handleCopyFromAgent}
+                  />
+                ) : undefined
+              }
+              menuOptions={
+                selectedNode.type === 'agent' && !nodePromptOpen
+                  ? [
+                      {
+                        label: t('agents.workflow.builder.fromAgent.menu'),
+                        icon: Bot,
+                        onClick: () => setCopyFromAgentFor(selectedNode.id),
+                      },
+                    ]
+                  : undefined
+              }
             >
               {selectedNode.type === 'agent' && (
                 <AgentPanel

@@ -806,7 +806,8 @@ ring-warning/50`). Node meta is translated and muted; an output variable is
   (see DESIGN.md › Side panels). The header's `leading` is the type's `size-8 rounded-md`
   icon square; the description is the type's name, then the id in `font-mono
 text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="toolbar"`
-  (Duplicate, Delete node; none on Start). Start and End have no Title field:
+  (Duplicate, Delete node; none on Start; an AI Agent step leads with Copy
+  from agent…). Start and End have no Title field:
   their body is one muted `text-sm` line saying what the node does. Its fields pass
   `labelSurface="background"` and its row boxes (a condition case, a state
   assignment) are `Card variant="subtle" padding="sm"`. The agent node's
@@ -819,7 +820,16 @@ size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
   text, in the Message's variables editor, with Save as prompt) and with a
   preview card under it; a saved prompt opens in the panel's body
   (`usePromptView`, a crumb back to the step), widened to half
-  (`atLeast`), warning who else a change reaches. The column is narrow, so
+  (`atLeast`), warning who else a change reaches. A step with no prompt, knowledge, tools or schema opens with "Start
+  from an agent" above its Title (`components/StartFromAgent`, a `subtle`
+  Card with an `xs` SectionHeader and an `add`-mode Combobox of the
+  workspace's classic agents, each row naming its type, prompt and counts);
+  Copy from agent… shows it on any step, its list open. Picking copies the
+  agent's prompt (by reference), knowledge, tools, agent type, model and
+  JSON schema as values, after a confirm when the step has settings to
+  replace; what the caller can't use here (a prompt they can't attach,
+  sources, folders or tools) is left out and named in a `warning` Alert
+  under the box. The column is narrow, so
   every field stacks at full width (`flex flex-col gap-5`), Agent type and
   Model included; no two-up grids. A row box's title is `SectionHeader
 size="xs" as="h4"`. In an If / Else case's Simple mode, the operator Select
