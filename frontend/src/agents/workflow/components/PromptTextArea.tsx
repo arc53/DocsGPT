@@ -21,7 +21,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { FormField } from '@/components/ui/form-field';
-import { cn } from '@/lib/utils';
+import { cn, fieldFrame } from '@/lib/utils';
 import {
   Popover,
   PopoverAnchor,
@@ -524,11 +524,18 @@ export default function PromptTextArea({
   // so typing keeps filtering it.
   const field = (
     <PopoverAnchor asChild>
-      <div className="border-border focus-within:border-ring focus-within:ring-ring/50 relative rounded-xl border transition-shadow focus-within:ring-3">
+      {/* Textarea's frame (radius, border, fill and ring) drawn around both
+          layers, focus-within; the textarea inside draws none of its own. */}
+      <div
+        className={cn(
+          fieldFrame,
+          'focus-within:border-ring focus-within:ring-ring/50 relative rounded-md bg-transparent focus-within:ring-3',
+        )}
+      >
         <div
           ref={overlayRef}
           aria-hidden
-          className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl border border-transparent px-3 py-2 text-sm wrap-break-word whitespace-pre-wrap"
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-md border border-transparent px-3 py-2 text-sm wrap-break-word whitespace-pre-wrap"
         >
           {value ? (
             <HighlightedOverlay text={value} />
@@ -578,7 +585,7 @@ export default function PromptTextArea({
           // The same padding as the overlay, so both scroll as far and the
           // drawn text stays on the caret's line at the end of a long message.
           className={cn(
-            'focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 py-2 text-sm text-transparent outline-none focus-visible:ring-3',
+            'caret-foreground relative w-full rounded-md bg-transparent px-3 py-2 text-sm text-transparent outline-none',
             grow && 'max-h-96 resize-none',
           )}
           rows={rows}

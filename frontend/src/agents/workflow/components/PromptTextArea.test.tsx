@@ -177,6 +177,18 @@ describe('PromptTextArea mention menu', () => {
     expect(textarea.className).not.toMatch(/\bp[tb]-/);
   });
 
+  // One ring per control: the frame draws it, the textarea inside doesn't.
+  it('draws one frame with Textarea’s radius, border and focus ring', () => {
+    render('hello');
+    const textarea = container.querySelector('textarea')!;
+    const frame = textarea.parentElement!;
+    expect(frame.className).toMatch(/(^| )focus-within:ring-3( |$)/);
+    expect(frame.className).toMatch(/(^| )rounded-md( |$)/);
+    expect(frame.className).toMatch(/(^| )border-input( |$)/);
+    expect(textarea.className).not.toMatch(/ring|border/);
+    expect(textarea.className).not.toMatch(/rounded-xl/);
+  });
+
   it('filters by the text typed after "{{"', () => {
     openMenu('{{ system');
     const options = Array.from(
