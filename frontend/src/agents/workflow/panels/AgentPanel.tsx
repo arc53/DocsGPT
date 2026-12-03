@@ -868,7 +868,7 @@ export default function AgentPanel({
         <Collapsible open={advancedOpen} id={advancedId}>
           <div className="flex flex-col gap-5 pt-5">
             <NodeDocumentsControl
-              key={node.id}
+              key={`${node.id}-documents`}
               value={config.input_documents ?? []}
               onChange={(nextInputDocuments) =>
                 updateConfig({ input_documents: nextInputDocuments })
@@ -939,7 +939,7 @@ export default function AgentPanel({
               />
             </FormField>
             <NodeRetryControl
-              key={node.id}
+              key={`${node.id}-retry`}
               value={config.retry}
               onChange={(retry) => updateConfig({ retry })}
               inherited={effectiveRetry(undefined, retryDefaults)}
