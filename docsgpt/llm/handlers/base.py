@@ -27,6 +27,190 @@ _FINALIZE_INSTRUCTION = (
 )
 
 
+# A string this short is never cut by JSON-aware trimming: a status, a name,
+# an id or the text field of a record, the parts the model needs whole.
+_JSON_TRIM_MIN_STRING_CHARS = 1000
+
+
+def _parse_json_result(tool_response: Any) -> Any:
+    """Return the JSON value of a tool result.
+
+    Args:
+        tool_response: A tool result: a dict, list or tuple, or text.
+
+    Returns:
+        The result with PG-native values made JSON-safe, the parsed value of
+        text holding a JSON object or array, or ``None`` for anything else.
+    """
+    if isinstance(tool_response, str):
+        if tool_response.lstrip()[:1] not in ("{", "["):
+            return None
+        try:
+            return json.loads(tool_response)
+        except (ValueError, RecursionError):
+            return None
+    if isinstance(tool_response, (dict, list, tuple)):
+        from docsgpt.storage.db.serialization import coerce_pg_native
+
+        return coerce_pg_native(tool_response)
+    return None
+
+
+def _longest_list_and_string(value: Any) -> tuple[int, int]:
+    """Return the length of the longest list and of the longest string value anywhere in ``value``.
+
+    Args:
+        value: A parsed JSON value.
+
+    Returns:
+        ``(longest list length, longest string length)``, 0 when there is none.
+    """
+    if isinstance(value, str):
+        return 0, len(value)
+    if isinstance(value, dict):
+        sizes = [_longest_list_and_string(item) for item in value.values()]
+    elif isinstance(value, list):
+        sizes = [(len(value), 0)] + [_longest_list_and_string(item) for item in value]
+    else:
+        return 0, 0
+    return max((size[0] for size in sizes), default=0), max((size[1] for size in sizes), default=0)
+
+
+def _shrink_json(value: Any, max_items: Optional[int], max_chars: int, cuts: set[str]) -> Any:
+    """Return a copy of ``value`` with lists and string values shortened, each cut marked in place.
+
+    Args:
+        value: A parsed JSON value.
+        max_items: Items a list keeps; ``None`` keeps every item.
+        max_chars: Characters a string value keeps.
+        cuts: Collects ``"items"`` and ``"chars"`` for the kinds of cut made.
+
+    Returns:
+        The shortened copy; dict keys and every value that fits are kept as they are.
+    """
+    if isinstance(value, dict):
+        return {key: _shrink_json(item, max_items, max_chars, cuts) for key, item in value.items()}
+    if isinstance(value, list):
+        kept = [_shrink_json(item, max_items, max_chars, cuts) for item in value[:max_items]]
+        omitted = len(value) - len(kept)
+        if omitted:
+            cuts.add("items")
+            kept.append(f"[... {omitted} more item{'s' if omitted != 1 else ''} not shown]")
+        return kept
+    if isinstance(value, str) and len(value) > max_chars:
+        cuts.add("chars")
+        return f"{value[:max_chars]}[... {len(value) - max_chars} more characters not shown]"
+    return value
+
+
+def _largest_fitting(low: int, high: int, fits: Callable[[int], bool]) -> int:
+    """Return the largest ``n`` in ``[low, high]`` with ``fits(n)``, given that ``fits(low)`` holds."""
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _trim_json_for_llm(tool_response: Any, total: str, max_tokens: int, chars_per_token: float) -> Optional[str]:
+    """Shorten a JSON tool result to ``max_tokens`` and keep it valid JSON.
+
+    Long strings are shortened first, down to ``_JSON_TRIM_MIN_STRING_CHARS``
+    characters, so every record survives when only a blob was too long; then
+    lists keep their first items. Keys and short values are never cut. A
+    note after the JSON tells the model what was cut. Sizes are picked on
+    character length; a few candidates are tokenized to land under the cap.
+
+    Args:
+        tool_response: The tool result.
+        total: Its token count as the note states it ("more than N" when only a prefix was counted).
+        max_tokens: The per-result token limit.
+        chars_per_token: Characters per token measured on the result.
+
+    Returns:
+        The JSON text and its note, or ``None`` when the result is not a JSON
+        object or array, or does not fit with every list emptied and every
+        long string shortened (a wide dict of short values, a cap smaller
+        than the note). ``NaN`` and infinite numbers, which JSON has no
+        form for, raise ``ValueError``.
+    """
+    from docsgpt.utils import num_tokens_from_string
+
+    value = _parse_json_result(tool_response)
+    if value is None:
+        return None
+    longest_list, longest_string = _longest_list_and_string(value)
+
+    def render(max_items: Optional[int], max_chars: int) -> str:
+        cuts: set[str] = set()
+        text = json.dumps(_shrink_json(value, max_items, max_chars, cuts), ensure_ascii=False, allow_nan=False)
+        kept = []
+        if "chars" in cuts:
+            kept.append(f"strings keep their first {max_chars:,} characters")
+        if "items" in cuts:
+            kept.append(f"lists keep their first {max_items:,} item{'s' if max_items != 1 else ''}")
+        if kept:
+            text += (
+                f"\n\n[... tool result trimmed: {total} tokens exceeded the {max_tokens:,}-token "
+                f"per-result limit; {', '.join(kept)}; each cut is marked in place ...]"
+            )
+        return text
+
+    target_chars = int(max_tokens * chars_per_token)
+    # Nothing fits when even the smallest candidate is over the cap; 1,000
+    # CJK or emoji characters can take 2,000 tokens, so a lower floor is
+    # tried before giving up. The length check skips tokenizing a wide
+    # result that has no list or long string to cut.
+    for floor in (_JSON_TRIM_MIN_STRING_CHARS, 200):
+        smallest = render(0, floor)
+        if len(smallest) <= 4 * target_chars and num_tokens_from_string(smallest) <= max_tokens:
+            break
+        if longest_string <= 200:
+            return None  # a lower floor would cut nothing more
+    else:
+        return None
+    every_item = render(None, floor)
+
+    def fit(target_chars: int) -> str:
+        if len(every_item) <= target_chars:
+            chars = _largest_fitting(floor, max(floor, longest_string), lambda n: len(render(None, n)) <= target_chars)
+            return render(None, chars)
+        if len(smallest) > target_chars:
+            # The estimate is rough (the note packs more characters per
+            # token than the result); the token count above decided.
+            return smallest
+        items = _largest_fitting(0, longest_list, lambda n: len(render(n, floor)) <= target_chars)
+        return render(items, floor)
+
+    # Search the size on the token count: the character estimate is off when
+    # the result's start and end pack into tokens differently.
+    best, best_tokens = smallest, num_tokens_from_string(smallest)
+    fits_up_to, fails_from = len(smallest), None
+    for _ in range(8):
+        text = fit(target_chars)
+        text_tokens = num_tokens_from_string(text)
+        if text_tokens <= max_tokens:
+            if text_tokens > best_tokens:
+                best, best_tokens = text, text_tokens
+            if text_tokens >= 0.95 * max_tokens:
+                break
+            fits_up_to = max(fits_up_to, target_chars)
+            # The next items may pack more characters per token than these:
+            # grow the target even when the ratio says this is the size.
+            aim = max(int(len(text) * max_tokens * 0.98 / max(text_tokens, 1)), target_chars * 3 // 2)
+        else:
+            fails_from = target_chars if fails_from is None else min(fails_from, target_chars)
+            aim = int(len(text) * max_tokens * 0.98 / text_tokens)
+        if fails_from is not None and not fits_up_to < aim < fails_from:
+            aim = (fits_up_to + fails_from) // 2
+        if aim <= fits_up_to:
+            break
+        target_chars = aim
+    return best
+
+
 def _bound_tool_response_for_llm(tool_response: Any) -> Any:
     """Cap a single tool result before it enters the LLM message array.
 
@@ -36,18 +220,56 @@ def _bound_tool_response_for_llm(tool_response: Any) -> Any:
     prod up to a 14M-token estimated prompt). The durability journal and
     the persisted conversation keep the FULL result (bounded separately at
     persistence); only the copy handed to the model is truncated here.
+    A JSON result is shortened as JSON, so the model still gets valid JSON
+    with its keys; anything else keeps its start and end.
     """
     from docsgpt.core.settings import settings
+    from docsgpt.storage.db.serialization import PGNativeJSONEncoder
     from docsgpt.utils import num_tokens_from_string
 
     max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
-    text = tool_response if isinstance(tool_response, str) else str(tool_response)
-    tokens = num_tokens_from_string(text)
+    if isinstance(tool_response, str):
+        text = tool_response
+    else:
+        # Measure what the handlers send: they serialize non-text results as JSON.
+        try:
+            text = json.dumps(tool_response, cls=PGNativeJSONEncoder)
+        except (TypeError, ValueError, RecursionError):
+            text = str(tool_response)
+    # Tokenizing a multi-MB result (escaped non-ASCII JSON grows several
+    # times) is slow: a prefix this long holding more tokens than the cap
+    # settles that it is over, and sizes the JSON trim. Plain text goes
+    # straight to the cut below, which needs the whole count.
+    could_be_json = not isinstance(tool_response, str) or tool_response.lstrip()[:1] in ("{", "[")
+    probe_chars = max_tokens * 64 if could_be_json else len(text)
+    tokens = num_tokens_from_string(text[:probe_chars])
+    counted_all = len(text) <= probe_chars
+    if not counted_all and tokens <= max_tokens:
+        tokens, counted_all = num_tokens_from_string(text), True
     if tokens <= max_tokens:
         return tool_response
-    chars_per_token = len(text) / tokens if tokens > 0 else 4
+    total = f"{tokens:,}" if counted_all else f"more than {tokens:,}"
+    chars_per_token = (len(text) if counted_all else probe_chars) / tokens
+    try:
+        trimmed = _trim_json_for_llm(tool_response, total, max_tokens, chars_per_token)
+    except Exception:
+        # The tool already ran: a result this cannot walk (too deep, cyclic)
+        # gets the plain cut below rather than failing the call.
+        logger.warning("JSON-aware trimming failed; cutting the tool result as text", exc_info=True)
+        trimmed = None
+    if trimmed is not None:
+        logger.warning(
+            "JSON tool result trimmed from %s to %s tokens before LLM handoff",
+            total,
+            num_tokens_from_string(trimmed),
+        )
+        return trimmed
+    if not counted_all:
+        # The cut below sizes its start and end on the whole text's ratio.
+        tokens = num_tokens_from_string(text)
+        chars_per_token = len(text) / tokens
     target_chars = int(max_tokens * chars_per_token * 0.95)
     keep = int(target_chars * 0.4)
     marker = (
