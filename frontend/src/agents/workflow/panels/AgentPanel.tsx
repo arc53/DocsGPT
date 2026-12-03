@@ -93,6 +93,7 @@ import {
   normalizeStreamOutput,
 } from '../streamOutputConfig';
 import { effectiveRetry } from '../retryConfig';
+import { promptNameMap, stepPromptLabel } from '../stepPrompt';
 import { NO_ESCAPE, schemaErrorText, type UserTool } from '../workflowHelpers';
 import { type NodePanelBodyProps } from './types';
 
@@ -438,12 +439,11 @@ export default function AgentPanel({
     promptId !== null &&
     !preset &&
     !pickerPrompts.some((prompt) => prompt.id === promptId);
+  // Named as the canvas card names it.
   const promptValueLabel =
     promptId === null
       ? undefined
-      : prompts.find((prompt) => prompt.id === promptId)?.name ||
-        attachedPrompts.find((item) => item.id === promptId)?.label ||
-        (preset ? promptId : t('agents.form.sponsors.unknownItem'));
+      : stepPromptLabel(t, promptId, promptNameMap(prompts, attachedPrompts));
   const promptAddedByLine =
     promptId === null
       ? null

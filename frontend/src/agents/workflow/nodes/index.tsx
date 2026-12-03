@@ -1,10 +1,21 @@
-import { Bot, Flag, Play, StickyNote } from 'lucide-react';
-import { memo } from 'react';
+import {
+  BookOpen,
+  Bot,
+  FileText,
+  Flag,
+  type LucideIcon,
+  PencilLine,
+  Play,
+  StickyNote,
+  Wrench,
+} from 'lucide-react';
+import { memo, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 
 import { nodeToneClass } from '../nodeTones';
+import { stepPromptLabel, WorkflowPromptNamesContext } from '../stepPrompt';
 import { useModelDisplayName } from '../WorkflowModelsContext';
 import AskPersonNode from './AskPersonNode';
 import { BaseNode } from './BaseNode';
@@ -66,8 +77,13 @@ export const AgentNode = memo(function AgentNode({
     config?: {
       agent_type?: string;
       model_id?: string;
+      prompt_id?: string | null;
+      system_prompt?: string;
       prompt_template?: string;
       output_variable?: string;
+      sources?: string[];
+      folders?: string[];
+      tools?: string[];
     };
   };
   selected: boolean;
@@ -76,11 +92,21 @@ export const AgentNode = memo(function AgentNode({
   const title = data.title || data.label || t('agents.workflow.nodes.agent');
   const config = data.config || {};
   const modelName = useModelDisplayName(config.model_id);
-  const agentType =
-    config.agent_type === 'research' || config.agent_type === 'classic'
-      ? t(`agents.form.agentTypes.${config.agent_type}`)
-      : config.agent_type;
-  const meta = [agentType, modelName].filter(Boolean).join(' · ');
+  const promptNames = useContext(WorkflowPromptNamesContext);
+  // What tells two steps apart: the saved prompt's name, or that the step
+  // writes its own (a graph saved without the key runs the default text).
+  const ownText = config.system_prompt;
+  const prompt = config.prompt_id
+    ? {
+        label: stepPromptLabel(t, config.prompt_id, promptNames),
+        Icon: FileText,
+      }
+    : ownText === undefined || ownText.trim()
+      ? { label: t('agents.workflow.nodes.ownPrompt'), Icon: PencilLine }
+      : null;
+  const knowledge =
+    (config.sources?.length ?? 0) + (config.folders?.length ?? 0);
+  const tools = config.tools?.length ?? 0;
   return (
     <BaseNode
       title={title}
@@ -89,9 +115,44 @@ export const AgentNode = memo(function AgentNode({
       icon={<Bot className="size-4" />}
     >
       <div className="flex flex-col gap-1">
-        {meta && (
-          <div className="text-muted-foreground truncate text-xs" title={meta}>
-            {meta}
+        {prompt && (
+          <div
+            data-slot="agent-node-line"
+            className="flex min-w-0 items-center gap-1"
+            title={prompt.label}
+          >
+            <prompt.Icon className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{prompt.label}</span>
+          </div>
+        )}
+        {(modelName || knowledge > 0 || tools > 0) && (
+          <div
+            data-slot="agent-node-line"
+            className="flex min-w-0 items-center gap-2"
+          >
+            {modelName && (
+              <span className="truncate" title={modelName}>
+                {modelName}
+              </span>
+            )}
+            {knowledge > 0 && (
+              <NodeCount
+                slot="agent-node-knowledge"
+                icon={BookOpen}
+                count={knowledge}
+                label={t('agents.workflow.nodes.knowledgeCount', {
+                  count: knowledge,
+                })}
+              />
+            )}
+            {tools > 0 && (
+              <NodeCount
+                slot="agent-node-tools"
+                icon={Wrench}
+                count={tools}
+                label={t('agents.workflow.nodes.toolsCount', { count: tools })}
+              />
+            )}
           </div>
         )}
         {config.output_variable && (
@@ -101,6 +162,34 @@ export const AgentNode = memo(function AgentNode({
     </BaseNode>
   );
 });
+
+/**
+ * A count on a node's meta line: an icon and the number, named in full for
+ * the tooltip and screen readers ("2 tools").
+ */
+function NodeCount({
+  slot,
+  icon: Icon,
+  count,
+  label,
+}: {
+  slot: string;
+  icon: LucideIcon;
+  count: number;
+  label: string;
+}) {
+  return (
+    <span
+      data-slot={slot}
+      className="inline-flex shrink-0 items-center gap-0.5"
+      title={label}
+    >
+      <Icon className="size-3" aria-hidden="true" />
+      <span aria-hidden="true">{count}</span>
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
 
 export const NoteNode = memo(function NoteNode({
   data,

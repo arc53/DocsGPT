@@ -42,7 +42,7 @@ import {
   selectWorkspaceRoleOrNull,
   selectWorkspaces,
 } from '../../workspace/workspaceSlice';
-import { selectToken } from '../../preferences/preferenceSlice';
+import { selectPrompts, selectToken } from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
 import { ActionMenu } from '@/components/ui/dropdown-menu';
 import AgentPageHeader from '../AgentPageHeader';
@@ -116,6 +116,7 @@ import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
+import { promptNameMap, WorkflowPromptNamesContext } from './stepPrompt';
 import type { ItemWorkspace } from '../../components/pickerScope';
 import AgentPanel from './panels/AgentPanel';
 import AskPersonPanel from './panels/AskPersonPanel';
@@ -514,6 +515,16 @@ function WorkflowBuilderInner() {
     folders: FolderRefDetail[];
     prompts: { id: string; label: string }[];
   }>({ tools: [], sources: [], folders: [], prompts: [] });
+  // The steps' prompt names for the canvas cards, as their panel names them.
+  const storedPrompts = useSelector(selectPrompts);
+  const promptNames = useMemo(
+    () =>
+      promptNameMap(
+        Array.isArray(storedPrompts) ? storedPrompts : null,
+        nodeRefNames.prompts,
+      ),
+    [storedPrompts, nodeRefNames.prompts],
+  );
   // The open step's prompt view: the panel widens for it.
   const [nodePromptOpen, setNodePromptOpen] = useState(false);
   const [agentJsonSchemaDrafts, setAgentJsonSchemaDrafts] = useState<
@@ -2733,35 +2744,37 @@ function WorkflowBuilderInner() {
               </div>
             ) : (
               <WorkflowModelsContext.Provider value={modelNames}>
-                <AskPersonWorkspaceContext.Provider value={askWorkspace}>
-                  <ReactFlow
-                    nodes={nodes}
-                    edges={edges}
-                    onNodesChange={onNodesChange}
-                    onEdgesChange={onEdgesChange}
-                    onConnect={onConnect}
-                    onEdgeClick={onEdgeClick}
-                    onDrop={onDrop}
-                    onDragOver={onDragOver}
-                    onNodeClick={handleNodeClick}
-                    onPaneClick={handlePaneClick}
-                    onNodeDragStart={snapshotBeforeCanvasChange}
-                    onSelectionDragStart={snapshotBeforeCanvasChange}
-                    nodeTypes={nodeTypes}
-                    nodeDragThreshold={1}
-                    deleteKeyCode={null}
-                    proOptions={{ hideAttribution: true }}
-                    fitView
-                  >
-                    <Background />
-                    <CanvasControls
-                      onUndo={undo}
-                      onRedo={redo}
-                      canUndo={canUndo}
-                      canRedo={canRedo}
-                    />
-                  </ReactFlow>
-                </AskPersonWorkspaceContext.Provider>
+                <WorkflowPromptNamesContext.Provider value={promptNames}>
+                  <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                    <ReactFlow
+                      nodes={nodes}
+                      edges={edges}
+                      onNodesChange={onNodesChange}
+                      onEdgesChange={onEdgesChange}
+                      onConnect={onConnect}
+                      onEdgeClick={onEdgeClick}
+                      onDrop={onDrop}
+                      onDragOver={onDragOver}
+                      onNodeClick={handleNodeClick}
+                      onPaneClick={handlePaneClick}
+                      onNodeDragStart={snapshotBeforeCanvasChange}
+                      onSelectionDragStart={snapshotBeforeCanvasChange}
+                      nodeTypes={nodeTypes}
+                      nodeDragThreshold={1}
+                      deleteKeyCode={null}
+                      proOptions={{ hideAttribution: true }}
+                      fitView
+                    >
+                      <Background />
+                      <CanvasControls
+                        onUndo={undo}
+                        onRedo={redo}
+                        canUndo={canUndo}
+                        canRedo={canRedo}
+                      />
+                    </ReactFlow>
+                  </AskPersonWorkspaceContext.Provider>
+                </WorkflowPromptNamesContext.Provider>
               </WorkflowModelsContext.Provider>
             )}
           </div>
