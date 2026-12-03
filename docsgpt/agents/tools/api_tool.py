@@ -2,7 +2,7 @@ import json
 import logging
 import re
 from typing import Any, Dict, Iterable, Optional
-from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 
@@ -49,13 +49,14 @@ def _display_url(url: str, secrets: Optional[Iterable[str]] = None) -> str:
     if port:
         netloc = f"{netloc}:{port}"
 
-    path = parsed.path
-    for secret in secrets or ():
-        value = str(secret)
-        if not value:
-            continue
-        for variant in {value, quote(value, safe="")}:
-            path = path.replace(variant, "***")
+    # Decode first so a token escaped with either case (%3A or %3a) still matches,
+    # and mask the longest values first so a short value cannot chew into a longer
+    # one that contains it.
+    path = unquote(parsed.path)
+    values = sorted((str(secret) for secret in secrets or ()), key=len, reverse=True)
+    for value in values:
+        if value and value in path:
+            path = path.replace(value, "***")
 
     return urlunsplit((parsed.scheme, netloc, path, "", ""))
 
@@ -184,7 +185,7 @@ class APITool(Tool):
                 if raw_location:
                     target_url = _display_url(
                         urljoin(request_url, raw_location),
-                        secrets=[str(v) for v in query_params.values()],
+                        secrets=[str(query_params[name]) for name in path_params_used],
                     )
                     msg = (
                         f"The API redirects to '{target_url}'. "
@@ -222,7 +223,7 @@ class APITool(Tool):
             }
         except requests.exceptions.Timeout:
             logger.error(
-                f"Request timeout for {_display_url(request_url, secrets=[str(v) for v in query_params.values()])}"
+                f"Request timeout for {_display_url(request_url, secrets=[str(query_params[name]) for name in path_params_used])}"
             )
             return {
                 "status": "error",
@@ -230,8 +231,8 @@ class APITool(Tool):
                 "message": f"Request timeout ({DEFAULT_TIMEOUT}s exceeded)",
                 "data": None,
             }
-        except requests.exceptions.ConnectionError:
-            logger.error("Connection error while calling the API")
+        except requests.exceptions.ConnectionError as e:
+            logger.error(f"Connection error while calling the API: {type(e).__name__}")
             return {
                 "status": "error",
                 "status_code": None,
