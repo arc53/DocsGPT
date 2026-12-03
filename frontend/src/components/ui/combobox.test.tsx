@@ -396,6 +396,124 @@ describe('Combobox list', () => {
   });
 });
 
+describe('Combobox highlight on open', () => {
+  const input = () =>
+    document.body.querySelector<HTMLInputElement>(
+      '[data-slot="command-input"]',
+    )!;
+  const highlighted = () =>
+    items().filter((el) => el.getAttribute('data-selected') === 'true');
+  const nextFrame = () =>
+    act(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+
+  it('highlights the picked row, so Enter keeps it', async () => {
+    const onValueChange = vi.fn();
+    await render(
+      <Combobox
+        options={options}
+        value="cr"
+        onValueChange={onValueChange}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Carrier Relations')]);
+    await act(async () => {
+      input().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(onValueChange).toHaveBeenCalledWith('cr', options[2]);
+  });
+
+  it('scrolls the picked row into view and names it the active option', async () => {
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi
+      .spyOn(Element.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this);
+      });
+    try {
+      await render(
+        <Combobox
+          options={options}
+          value="cr"
+          onValueChange={() => undefined}
+          placeholder="Pick"
+        />,
+      );
+      await open();
+      await nextFrame();
+      const row = item('Carrier Relations');
+      expect(scrolled).toContain(row);
+      expect(row.id).not.toBe('');
+      expect(input().getAttribute('aria-activedescendant')).toBe(row.id);
+    } finally {
+      scrollIntoView.mockRestore();
+    }
+  });
+
+  it('highlights the first row when nothing listed is picked', async () => {
+    await render(
+      <Combobox
+        options={options}
+        value={null}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Customer Support')]);
+    await act(async () => root.render(<></>));
+    await render(
+      <Combobox
+        options={options}
+        value="gone"
+        valueOption={{ value: 'gone', label: 'Unlisted team' }}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Customer Support')]);
+    await act(async () => root.render(<></>));
+    await render(
+      <Combobox
+        mode="add"
+        options={options}
+        value="cr"
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Customer Support')]);
+  });
+
+  it('moves the highlight to the first match as the search is typed', async () => {
+    await render(
+      <Combobox
+        options={options}
+        value="cr"
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input(), 'people');
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(highlighted()).toEqual([item('People Ops')]);
+  });
+});
+
 describe('Combobox mode="add"', () => {
   it('always shows the placeholder and marks nothing', async () => {
     const onValueChange = vi.fn();

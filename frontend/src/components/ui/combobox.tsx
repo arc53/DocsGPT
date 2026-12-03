@@ -204,12 +204,14 @@ function Combobox({
 
   const sections: ComboboxGroup[] =
     groups ?? (options ? [{ heading: undefined, options }] : []);
-  const picked =
+  const listedPick =
     mode === 'add' || value == null
       ? undefined
-      : (sections
+      : sections
           .flatMap((section) => section.options)
-          .find((option) => option.value === value) ?? valueOption);
+          .find((option) => option.value === value);
+  const picked =
+    listedPick ?? (mode === 'add' || value == null ? undefined : valueOption);
   const shownLabel = picked?.selectedLabel ?? picked?.label;
   // One row layout for the whole list, so a row without a line matches.
   const withLines = sections.some((section) =>
@@ -221,6 +223,18 @@ function Combobox({
     setOpen(false);
     onSearchChange?.('');
   };
+
+  // The list opens on the picked row (cmdk's `defaultValue`, read as the
+  // Command mounts with the popover), or cmdk's first row when none is
+  // listed; then that row is brought into view.
+  const commandRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() =>
+      revealHighlighted(commandRef.current),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   const footerNode =
     typeof footer === 'function'
@@ -328,6 +342,8 @@ function Combobox({
 
   const commandBody = (
     <Command
+      ref={commandRef}
+      defaultValue={listedPick?.value.trim()}
       shouldFilter={shouldFilter}
       className={tall ? 'min-h-0 flex-1' : undefined}
     >
@@ -441,6 +457,24 @@ function Combobox({
       </PopoverContent>
     </Popover>
   );
+}
+
+/**
+ * Scrolls a just-opened list's highlighted row into view and names it the
+ * active option. cmdk sets `aria-activedescendant` only when the highlight
+ * moves, so a list opened on its `defaultValue` row would name none.
+ */
+function revealHighlighted(root: HTMLElement | null) {
+  const row = root?.querySelector<HTMLElement>(
+    '[cmdk-item][aria-selected="true"]',
+  );
+  if (!root || !row) return;
+  row.scrollIntoView({ block: 'nearest' });
+  root.querySelectorAll('[cmdk-input], [cmdk-list]').forEach((element) => {
+    if (!element.hasAttribute('aria-activedescendant')) {
+      element.setAttribute('aria-activedescendant', row.id);
+    }
+  });
 }
 
 /**
