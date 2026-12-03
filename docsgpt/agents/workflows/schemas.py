@@ -140,7 +140,12 @@ class AgentNodeConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
     agent_type: AgentType = AgentType.CLASSIC
     llm_name: Optional[str] = None
+    # The step's own prompt text; the default stays for graphs saved without the key.
     system_prompt: str = "You are a helpful assistant."
+    # A saved prompt the step runs instead of ``system_prompt``: a preset name
+    # (``default``, ``creative``, ``strict``) or a ``prompts`` row id. Empty
+    # or None runs ``system_prompt``.
+    prompt_id: Optional[str] = None
     prompt_template: str = ""
     output_variable: Optional[str] = None
     stream_to_user: bool = True

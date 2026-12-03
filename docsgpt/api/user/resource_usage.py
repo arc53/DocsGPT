@@ -10,8 +10,9 @@ An agent uses a resource when running it would reach that resource:
   (``creative`` or ``strict``), and NULL there too is ``default``.
 - A workflow agent through the agent nodes of its workflow's current graph
   version (``workflows.current_graph_version``): their ``tools``,
-  ``sources`` and ``folders`` lists. Workflow nodes carry their prompt inline,
-  so a workflow agent never uses a prompt, and its classic columns are ignored.
+  ``sources`` and ``folders`` lists and their saved prompt (``prompt_id``, a
+  prompt id or a preset name). A node without ``prompt_id`` runs its own
+  text and uses no prompt. A workflow agent's classic columns are ignored.
 
 A source folder (kind ``folder``) is used by the classic agents that read it
 live (``agents.knowledge_folder_ids``) and by workflow agent nodes naming it in
@@ -125,7 +126,8 @@ _PRESETS_MATCH = (
 # engine reads them; a lone id is one ref (``_node_refs`` in the workflow routes).
 # The match is that function on a constant key, the expression the GIN indexes
 # ``workflow_nodes_tool_refs_gin_idx`` / ``workflow_nodes_source_refs_gin_idx`` hold.
-# ``folders`` has no such index: its match reads the agent nodes of current versions.
+# ``folders`` and ``prompt_id`` have no such index: their match reads the agent
+# nodes of current versions, as a lone ``prompt_id`` is one ref.
 _WORKFLOW_SQL = """
     SELECT a.id::text AS agent_id, a.name, a.user_id, a.agent_type, a.status, r.ref
     FROM workflow_nodes n
@@ -137,7 +139,11 @@ _WORKFLOW_SQL = """
 """
 _WORKFLOW_MATCH = "workflow_node_refs(n.config, '{key}') && CAST({{ids}} AS text[])"
 
-_WORKFLOW_KEY = {"tool": "tools", "source": "sources", "folder": "folders"}
+_WORKFLOW_KEY = {"tool": "tools", "source": "sources", "folder": "folders", "prompt": "prompt_id"}
+
+# A preset a workflow node names: like an agent's preset, it has no owner, so
+# only workflow agents the caller can open ever count.
+_WORKFLOW_PRESETS_MATCH = "workflow_node_refs(n.config, 'prompt_id') && CAST(:presets AS text[])"
 
 # The folders each source is filed in, with every folder above them in the
 # same tree (a filing sits in its own user's folder): a holder naming any of
@@ -371,7 +377,16 @@ def _usage_rows(
         if not (full_ids or scoped_ids or presets):
             return []
         where = _match(_CLASSIC_PROMPTS_MATCH, full_ids, scoped_ids, _PRESETS_MATCH if presets else None)
-        return conn.execute(text(_CLASSIC_PROMPTS_SQL.format(match=where)), params).fetchall()
+        rows = list(conn.execute(text(_CLASSIC_PROMPTS_SQL.format(match=where)), params))
+        key = _WORKFLOW_KEY[kind]
+        workflow_match = _match(
+            _WORKFLOW_MATCH.format(key=key), full_ids, scoped_ids, _WORKFLOW_PRESETS_MATCH if presets else None,
+        )
+        rows.extend(conn.execute(
+            text(_WORKFLOW_SQL.format(key=key).format(match=workflow_match)),
+            {**params, "ids": full_ids + scoped_ids + presets},
+        ).fetchall())
+        return rows
     if not (full_ids or scoped_ids):
         return []
     classic_sql, classic_match = {
