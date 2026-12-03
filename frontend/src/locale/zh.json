@@ -4470,7 +4470,6 @@
         "shared": "共享"
       },
       "label": "提示词",
-      "leaveTitle": "不保存就离开？",
       "leaveWithoutSaving": "不保存离开",
       "loadError": "无法加载你的提示词。",
       "loadPromptError": "无法加载这个提示词。",

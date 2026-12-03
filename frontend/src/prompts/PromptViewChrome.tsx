@@ -132,7 +132,7 @@ export function PromptLeaveDialog({
   const { t } = useTranslation();
   return (
     <ConfirmationModal
-      message={t('settings.prompts.leaveTitle')}
+      message={t('agents.form.leave.title')}
       description={t('settings.prompts.unsavedChanges')}
       modalState="ACTIVE"
       setModalState={(state) => {

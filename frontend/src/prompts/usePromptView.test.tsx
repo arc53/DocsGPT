@@ -276,7 +276,7 @@ describe('usePromptView', () => {
     });
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('h2')?.textContent).toBe(
-      'settings.prompts.leaveTitle',
+      'agents.form.leave.title',
     );
     expect(dialog.textContent).toContain('settings.prompts.unsavedChanges');
     const buttons = Array.from(dialog.querySelectorAll('button')).map(

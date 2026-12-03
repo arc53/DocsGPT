@@ -924,7 +924,7 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(button('settings.prompts.label', view()!)!);
     expect(view()).not.toBeNull();
-    expect(confirm.props!.message).toBe('settings.prompts.leaveTitle');
+    expect(confirm.props!.message).toBe('agents.form.leave.title');
     expect(confirm.props!.description).toBe('settings.prompts.unsavedChanges');
     // Cancel stays, with the changes.
     await act(async () => confirm.props!.setModalState!('INACTIVE'));

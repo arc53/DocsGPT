@@ -4516,7 +4516,6 @@
         "shared": "Geteilt"
       },
       "label": "Prompts",
-      "leaveTitle": "Ohne Speichern verlassen?",
       "leaveWithoutSaving": "Ohne Speichern verlassen",
       "loadError": "Deine Prompts konnten nicht geladen werden.",
       "loadPromptError": "Dieser Prompt konnte nicht geladen werden.",

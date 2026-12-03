@@ -4681,7 +4681,6 @@
         "shared": "Compartidos"
       },
       "label": "Prompts",
-      "leaveTitle": "¿Salir sin guardar?",
       "leaveWithoutSaving": "Salir sin guardar",
       "loadError": "No se pudieron cargar tus prompts.",
       "loadPromptError": "No se pudo cargar este prompt.",
