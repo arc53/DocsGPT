@@ -438,6 +438,7 @@
         "validJson": "Valid JSON"
       },
       "agentTypes": {
+        "agentic": "Agentic",
         "classic": "Classic",
         "react": "ReAct",
         "research": "Research"
@@ -1180,7 +1181,7 @@
           "confirmDescription": "Its prompt, knowledge, tools, agent type, model and JSON schema replace this step's.",
           "confirmSubmit": "Copy",
           "confirmTitle": "Copy \"{{name}}\" onto this step?",
-          "description": "Copies its prompt, knowledge, tools and model onto this step. You can change them after.",
+          "description": "Copies its prompt, knowledge, tools, agent type, model and JSON schema onto this step. You can change them after.",
           "empty": "No agents to start from",
           "leftOut_one": "{{count}} item {{name}} uses isn't available to you here, so it was left out.",
           "leftOut_other": "{{count}} items {{name}} uses aren't available to you here, so they were left out.",

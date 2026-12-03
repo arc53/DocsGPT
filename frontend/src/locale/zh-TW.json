@@ -416,6 +416,7 @@
         "validJson": "有效的JSON"
       },
       "agentTypes": {
+        "agentic": "代理式",
         "classic": "經典",
         "react": "ReAct",
         "research": "研究"
@@ -1156,7 +1157,7 @@
           "confirmDescription": "它的提示詞、知識、工具、代理類型、模型和 JSON Schema 將取代此步驟的設定。",
           "confirmSubmit": "複製",
           "confirmTitle": "要將「{{name}}」複製到此步驟嗎？",
-          "description": "將它的提示詞、知識、工具和模型複製到此步驟。之後可以修改。",
+          "description": "將它的提示詞、知識、工具、代理類型、模型和 JSON Schema 複製到此步驟。之後可以修改。",
           "empty": "沒有可以作為起點的代理",
           "leftOut_other": "「{{name}}」使用的 {{count}} 個項目在這裡無法供你使用，已略過。",
           "menu": "從代理複製…",

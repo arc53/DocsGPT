@@ -58,6 +58,14 @@ type StartFromAgentProps = {
 
 const NO_PROMPTS: Prompt[] = [];
 
+// The agent's own type names its row; an agent saved without one is Classic.
+const LABELLED_AGENT_TYPES = new Set([
+  'classic',
+  'react',
+  'agentic',
+  'research',
+]);
+
 /**
  * "Start from an agent" on an AI Agent step: a box at the top of a new
  * step's panel (or of any step's, from its menu's Copy from agent…) with a
@@ -160,7 +168,8 @@ export default function StartFromAgent({
     () => pickerScope.scope(agents ?? []).filter(canStartFrom),
     [pickerScope, agents],
   );
-  // Each row says what it would copy: type, prompt, knowledge and tools.
+  // Each row names the agent's own type, then what it would copy: prompt,
+  // knowledge and tools.
   const options: ComboboxOption[] = offered.map((agent) => {
     const promptId = agentPromptId(agent);
     const promptName = prompts.find((prompt) => prompt.id === promptId)?.name;
@@ -171,9 +180,13 @@ export default function StartFromAgent({
       value: agent.id as string,
       label: agent.name,
       description: [
-        agent.agent_type === 'research' || agent.agent_type === 'react'
-          ? t(`agents.form.agentTypes.${agent.agent_type}`)
-          : t('agents.form.agentTypes.classic'),
+        t(
+          `agents.form.agentTypes.${
+            LABELLED_AGENT_TYPES.has(agent.agent_type)
+              ? agent.agent_type
+              : 'classic'
+          }`,
+        ),
         promptName,
         knowledge > 0
           ? t('agents.workflow.builder.fromAgent.sources', {

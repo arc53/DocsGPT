@@ -246,6 +246,19 @@ describe('StartFromAgent', () => {
     );
   });
 
+  it('names each agent by its own type', async () => {
+    (store.state.preference as { agents: Agent[] }).agents = [
+      agent({ id: 'a1', agent_type: 'agentic' }),
+      agent({ id: 'a2', agent_type: 'react' }),
+      agent({ id: 'a3', agent_type: '' }),
+    ];
+    await render();
+    await openPicker();
+    expect(row('a1').textContent).toContain('agents.form.agentTypes.agentic');
+    expect(row('a2').textContent).toContain('agents.form.agentTypes.react');
+    expect(row('a3').textContent).toContain('agents.form.agentTypes.classic');
+  });
+
   it('copies the picked agent onto a blank step at once, its prompt by reference', async () => {
     const { onCopy } = await render();
     await openPicker();

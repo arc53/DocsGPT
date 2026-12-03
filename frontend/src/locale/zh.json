@@ -416,6 +416,7 @@
         "validJson": "有效的JSON"
       },
       "agentTypes": {
+        "agentic": "智能体式",
         "classic": "经典",
         "react": "ReAct",
         "research": "研究"
@@ -1156,7 +1157,7 @@
           "confirmDescription": "它的提示词、知识、工具、智能体类型、模型和 JSON Schema 将替换此步骤的设置。",
           "confirmSubmit": "复制",
           "confirmTitle": "将“{{name}}”复制到此步骤？",
-          "description": "将它的提示词、知识、工具和模型复制到此步骤。之后可以修改。",
+          "description": "将它的提示词、知识、工具、智能体类型、模型和 JSON Schema 复制到此步骤。之后可以修改。",
           "empty": "没有可以作为起点的智能体",
           "leftOut_other": "“{{name}}”使用的 {{count}} 个项目在这里对你不可用，已省略。",
           "menu": "从智能体复制…",

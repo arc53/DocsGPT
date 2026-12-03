@@ -435,6 +435,7 @@
         "validJson": "JSON valide"
       },
       "agentTypes": {
+        "agentic": "Agentique",
         "classic": "Classique",
         "react": "ReAct",
         "research": "Recherche"
@@ -1192,7 +1193,7 @@
           "confirmDescription": "Son prompt, ses connaissances, ses outils, son type d’agent, son modèle et son schéma JSON remplacent ceux de cette étape.",
           "confirmSubmit": "Copier",
           "confirmTitle": "Copier « {{name}} » dans cette étape ?",
-          "description": "Copie son prompt, ses connaissances, ses outils et son modèle dans cette étape. Vous pourrez les modifier ensuite.",
+          "description": "Copie son prompt, ses connaissances, ses outils, son type d’agent, son modèle et son schéma JSON dans cette étape. Vous pourrez les modifier ensuite.",
           "empty": "Aucun agent à partir duquel commencer",
           "leftOut_many": "{{count}} éléments utilisés par « {{name}} » ne sont pas disponibles pour vous ici et ont été omis.",
           "leftOut_one": "{{count}} élément utilisé par « {{name}} » n’est pas disponible pour vous ici et a été omis.",

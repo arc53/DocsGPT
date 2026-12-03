@@ -417,6 +417,7 @@
         "validJson": "Gültiges JSON"
       },
       "agentTypes": {
+        "agentic": "Agentisch",
         "classic": "Klassisch",
         "react": "ReAct",
         "research": "Recherche"
@@ -1159,7 +1160,7 @@
           "confirmDescription": "Prompt, Wissen, Tools, Agententyp, Modell und JSON-Schema des Agenten ersetzen die dieses Schritts.",
           "confirmSubmit": "Kopieren",
           "confirmTitle": "\"{{name}}\" in diesen Schritt kopieren?",
-          "description": "Übernimmt seinen Prompt, sein Wissen, seine Tools und sein Modell in diesen Schritt. Du kannst sie danach ändern.",
+          "description": "Übernimmt seinen Prompt, sein Wissen, seine Tools, seinen Agententyp, sein Modell und sein JSON-Schema in diesen Schritt. Du kannst sie danach ändern.",
           "empty": "Keine Agenten, mit denen du beginnen kannst",
           "leftOut_one": "{{count}} Element von „{{name}}“ steht dir hier nicht zur Verfügung und wurde ausgelassen.",
           "leftOut_other": "{{count}} Elemente von „{{name}}“ stehen dir hier nicht zur Verfügung und wurden ausgelassen.",

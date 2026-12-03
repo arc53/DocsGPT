@@ -829,7 +829,8 @@ size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
   (`AgentPanel leaveRef`, `leave(false, then)`). A step with no prompt, knowledge, tools or schema opens with "Start
   from an agent" above its Title (`components/StartFromAgent`, a `subtle`
   Card with an `xs` SectionHeader and an `add`-mode Combobox of the
-  workspace's classic agents, each row naming its type, prompt and counts);
+  workspace's classic agents, each row naming the agent's own type, its
+  prompt and counts);
   Copy from agent… shows it on any step, its list open. Picking copies the
   agent's prompt (by reference), knowledge, tools, agent type, model and
   JSON schema as values, after a confirm when the step has settings to
