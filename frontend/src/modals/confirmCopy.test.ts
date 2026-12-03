@@ -104,6 +104,7 @@ describe('confirm dialog copy', () => {
     'modals.chunk.deleteConfirmation',
     'agents.workflow.builder.deleteConfirmUnnamed',
     'settings.prompts.leaveTitle',
+    'agents.form.leave.title',
   ])('%s is a short question with no warning in it', (key) => {
     const value = String(get(key));
     expect(value).toMatch(/^[A-Z][^.?]*\?$/);

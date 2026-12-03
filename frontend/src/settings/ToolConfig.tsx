@@ -991,7 +991,8 @@ export default function ToolConfig({
         />
         {showUnsavedModal && (
           <ConfirmationModal
-            message={t('settings.tools.unsavedChanges')}
+            message={t('agents.form.leave.title')}
+            description={t('settings.tools.unsavedChanges')}
             modalState="ACTIVE"
             setModalState={(state) => setShowUnsavedModal(state === 'ACTIVE')}
             submitLabel={t('settings.tools.saveAndLeave')}
@@ -1015,11 +1016,21 @@ export default function ToolConfig({
               handleGoBack();
             }}
             error={t('settings.tools.saveFailed')}
-            cancelLabel={t('settings.tools.leaveWithoutSaving')}
-            handleCancel={() => {
-              setShowUnsavedModal(false);
-              handleGoBack();
-            }}
+            // Cancel, the ghost beside Save and leave, stays on the tool.
+            footerStart={
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                shape="pill"
+                onClick={() => {
+                  setShowUnsavedModal(false);
+                  handleGoBack();
+                }}
+              >
+                {t('settings.tools.leaveWithoutSaving')}
+              </Button>
+            }
           />
         )}
       </div>
