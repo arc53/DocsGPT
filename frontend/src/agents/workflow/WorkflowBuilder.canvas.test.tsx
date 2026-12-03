@@ -113,11 +113,30 @@ vi.mock('../components/SponsorConfirmModal', () => ({
 vi.mock('../../teams/ShareToTeamModal', () => ({ default: () => null }));
 vi.mock('../components/AgentPreviewSheet', () => ({ default: () => null }));
 vi.mock('./WorkflowPreview', () => ({ default: () => null }));
+// One add button per palette type.
 vi.mock('./NodePalette', () => ({
   default: ({ onAdd }: { onAdd: (type: string) => void }) => (
-    <button type="button" data-add="agent" onClick={() => onAdd('agent')}>
-      add agent
-    </button>
+    <>
+      {[
+        'agent',
+        'end',
+        'note',
+        'state',
+        'condition',
+        'ask_person',
+        'code',
+        'loop',
+      ].map((type) => (
+        <button
+          key={type}
+          type="button"
+          data-add={type}
+          onClick={() => onAdd(type)}
+        >
+          add {type}
+        </button>
+      ))}
+    </>
   ),
 }));
 vi.mock('./CanvasControls', () => ({ default: () => null }));
@@ -1369,6 +1388,44 @@ describe('WorkflowBuilder canvas', () => {
       const addedBy = panel.props!.promptAddedBy as (id: string) => string;
       expect(addedBy('p9')).toBe('agents.form.sponsors.addedBy');
       expect(addedBy('p1')).toBeNull();
+    });
+  });
+
+  // Every type the palette adds is named as the palette names it, in the
+  // user's language, not "state node" or a literal English name.
+  describe("a new step's title", () => {
+    it.each([
+      ['agent', 'agents.workflow.builder.aiAgent'],
+      ['end', 'agents.workflow.nodes.end'],
+      ['note', 'agents.workflow.nodes.note'],
+      ['state', 'agents.workflow.nodes.setState'],
+      ['condition', 'agents.workflow.nodes.condition'],
+      ['ask_person', 'agents.workflow.nodes.askPerson'],
+      ['code', 'agents.workflow.nodes.code'],
+      ['loop', 'agents.workflow.nodes.loop'],
+    ])('names a new %s step %s', async (type, key) => {
+      await render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(`[data-add="${type}"]`)!
+          .click(),
+      );
+      const added = [
+        ...container.querySelectorAll<HTMLButtonElement>('[data-node]'),
+      ].find((b) => b.dataset.node!.startsWith(`${type}_`))!;
+      await act(async () => added.click());
+      expect(
+        (nodePanel.props!.node as { data: { title: string; label: string } })
+          .data,
+      ).toEqual(expect.objectContaining({ title: key, label: key }));
+    });
+
+    it('keeps the title a saved step already has', async () => {
+      await render();
+      await select('agent');
+      expect(
+        (nodePanel.props!.node as { data: { title: string } }).data.title,
+      ).toBe('Agent');
     });
   });
 

@@ -114,6 +114,7 @@ import {
 } from './nodes';
 import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
+import { NODE_META, type WorkflowNodeType } from './nodeTones';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
 import { promptNameMap, WorkflowPromptNamesContext } from './stepPrompt';
@@ -759,20 +760,17 @@ function WorkflowBuilderInner() {
     (type: string, position: XYPosition, loop?: Node) => {
       takeSnapshot();
 
+      // Named as the palette names it, in the user's language.
+      const labelKey = NODE_META[type as WorkflowNodeType]?.labelKey;
+      const title = labelKey ? t(labelKey) : `${type} node`;
       const baseNode: Node = {
         id: `${type}_${Date.now()}`,
         type,
         position,
-        data: {
-          title: `${type} node`,
-          label: `${type} node`,
-        },
+        data: { title, label: title },
       };
 
       if (type === 'agent') {
-        // Named as the palette names it.
-        baseNode.data.title = t('agents.workflow.builder.aiAgent');
-        baseNode.data.label = baseNode.data.title;
         const defaultModelId = defaultAgentModelId || availableModels[0]?.id;
         const defaultModelProvider = availableModels.find(
           (model) => model.id === defaultModelId,
@@ -791,33 +789,22 @@ function WorkflowBuilderInner() {
           tools: [],
         } as AgentNodeConfig;
       } else if (type === 'state') {
-        baseNode.data.title = 'Set State';
         baseNode.data.config = {
           operations: [{ expression: '', target_variable: '' }],
         };
       } else if (type === 'condition') {
-        baseNode.data.title = 'If / Else';
         baseNode.data.config = {
           mode: 'simple',
           cases: [{ name: '', expression: '', sourceHandle: 'case_0' }],
         };
       } else if (type === 'code') {
-        baseNode.data.title = 'Code';
-        baseNode.data.label = 'Code';
         baseNode.data.config = createDefaultCodeConfig();
-      } else if (type === 'note') {
-        baseNode.data.title = 'Note';
-        baseNode.data.label = 'Note';
       } else if (type === 'ask_person') {
-        baseNode.data.title = t('agents.workflow.nodes.askPerson');
-        baseNode.data.label = baseNode.data.title;
         baseNode.data.config = createDefaultAskPersonConfig({
           approve: t('agents.workflow.askPerson.approve'),
           reject: t('agents.workflow.askPerson.reject'),
         });
       } else if (type === 'loop') {
-        baseNode.data.title = 'Loop';
-        baseNode.data.label = 'Loop';
         baseNode.data.config = createDefaultLoopConfig();
         baseNode.style = { ...LOOP_DEFAULT_SIZE };
       }
