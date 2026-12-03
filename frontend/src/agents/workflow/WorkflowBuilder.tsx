@@ -140,6 +140,7 @@ import {
   findFreePosition,
   NO_ESCAPE,
   normalizeConditionCases,
+  panToReveal,
   schemaErrorText,
   type UserTool,
   validateJsonSchemaConfig,
@@ -169,6 +170,10 @@ const NEW_NODE_HALF_WIDTH = 100;
 const NEW_NODE_HALF_HEIGHT = 32;
 // A duplicate sits this far down and right of its original.
 const DUPLICATE_OFFSET = 40;
+// After the docked panel's last resize frame, how long to wait before
+// panning a node it hid back into view, and how long the pan takes.
+const REVEAL_SETTLE_MS = 100;
+const REVEAL_PAN_MS = 300;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -1113,6 +1118,63 @@ function WorkflowBuilderInner() {
   useEffect(() => {
     setCopyFromAgentFor((asked) => (asked === selectedNodeId ? asked : null));
   }, [selectedNodeId]);
+
+  // The docked panel narrows the canvas as it opens or widens (an AI Agent
+  // step's prompt view, Expand), or covers it at full width. Once it has
+  // settled, an open node it hid pans back into what is left; one still in
+  // view keeps the canvas where it is.
+  const openNodeId = showNodeConfig ? selectedNodeId : undefined;
+  useEffect(() => {
+    const canvas = reactFlowWrapper.current;
+    if (!openNodeId || !canvas || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const reveal = () => {
+      const node = reactFlowInstance.getNode(openNodeId);
+      if (!node?.positionAbsolute) return;
+      const rect = canvas.getBoundingClientRect();
+      // At full width the panel lies over the canvas instead of beside it.
+      const panel = canvas.parentElement?.querySelector(
+        '[data-slot="side-panel"]',
+      );
+      const right = panel
+        ? Math.min(rect.right, panel.getBoundingClientRect().left)
+        : rect.right;
+      const next = panToReveal(
+        reactFlowInstance.getViewport(),
+        {
+          ...node.positionAbsolute,
+          width: node.width ?? 0,
+          height: node.height ?? 0,
+        },
+        { width: right - rect.left, height: rect.height },
+      );
+      if (!next) return;
+      const reduced =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      reactFlowInstance.setViewport(next, {
+        duration: reduced ? 0 : REVEAL_PAN_MS,
+      });
+    };
+    // The first report is the width the node opened at, not a change.
+    let width: number | null = null;
+    let timer: number | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = entry.contentRect.width;
+      const changed = width !== null && nextWidth !== width;
+      width = nextWidth;
+      if (!changed) return;
+      // The panel's width animates: wait for its last frame.
+      window.clearTimeout(timer);
+      timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
+    });
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [openNodeId, reactFlowInstance]);
 
   // An agent copied onto the open step: its config fields, and its schema
   // as the step's schema field shows it.

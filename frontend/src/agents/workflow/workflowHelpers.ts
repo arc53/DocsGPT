@@ -226,3 +226,50 @@ export function findFreePosition(
   }
   return { x: wanted.x, y };
 }
+
+/** A React Flow viewport: the canvas's pan in screen pixels and its zoom. */
+export interface CanvasViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/**
+ * The pan that brings a node back into view, or null while it is in view.
+ *
+ * Used when the docked panel narrows or covers the canvas: a node wholly in
+ * what is left visible stays put, otherwise the canvas pans (never zooms) to
+ * centre it there, only along the axis it is out of view on.
+ *
+ * Args:
+ *   viewport: The canvas's current pan and zoom.
+ *   node: The node's box in flow coordinates (absolute, not loop-relative).
+ *   visible: The canvas area left visible, in screen pixels from the
+ *     canvas's top-left corner.
+ *
+ * Returns:
+ *   The viewport to pan to, or null when the node is already in view or
+ *   nothing of the canvas is visible.
+ */
+export function panToReveal(
+  viewport: CanvasViewport,
+  node: { x: number; y: number; width: number; height: number },
+  visible: { width: number; height: number },
+): CanvasViewport | null {
+  if (visible.width <= 0 || visible.height <= 0) return null;
+  const { zoom } = viewport;
+  const left = node.x * zoom + viewport.x;
+  const top = node.y * zoom + viewport.y;
+  const inViewX = left >= 0 && left + node.width * zoom <= visible.width;
+  const inViewY = top >= 0 && top + node.height * zoom <= visible.height;
+  if (inViewX && inViewY) return null;
+  return {
+    x: inViewX
+      ? viewport.x
+      : visible.width / 2 - (node.x + node.width / 2) * zoom,
+    y: inViewY
+      ? viewport.y
+      : visible.height / 2 - (node.y + node.height / 2) * zoom,
+    zoom,
+  };
+}

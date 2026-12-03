@@ -21,12 +21,19 @@ vi.mock('react-i18next', () => ({
   Trans: ({ i18nKey }: { i18nKey: string }) => <>{i18nKey}</>,
 }));
 
+// The node React Flow reports as measured, and the canvas's pans.
+const flowState = vi.hoisted(() => ({
+  node: null as Record<string, unknown> | null,
+  setViewport: vi.fn(),
+}));
 // The canvas as one button per node, so a test can select one.
 vi.mock('reactflow', () => {
   const noop = () => undefined;
   const flow = {
     fitView: noop,
     getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+    getNode: () => flowState.node,
+    setViewport: (...a: unknown[]) => flowState.setViewport(...a),
     screenToFlowPosition: (p: unknown) => p,
     project: (p: unknown) => p,
     setCenter: noop,
@@ -1426,6 +1433,74 @@ describe('WorkflowBuilder canvas', () => {
       expect(
         (nodePanel.props!.node as { data: { title: string } }).data.title,
       ).toBe('Agent');
+    });
+  });
+
+  // An AI Agent step's prompt view (or Expand) widens the docked panel,
+  // narrowing the canvas: a step it hid pans back into view.
+  describe('the docked panel widening', () => {
+    let resize: ((width: number) => void) | null = null;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      flowState.setViewport.mockReset();
+      // The step sits at 600..800 across, 100..160 down.
+      flowState.node = {
+        positionAbsolute: { x: 600, y: 100 },
+        width: 200,
+        height: 60,
+      };
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(
+            callback: (entries: { contentRect: { width: number } }[]) => void,
+          ) {
+            resize = (width) => callback([{ contentRect: { width } }]);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      resize = null;
+    });
+
+    const canvasWidth = (width: number) => {
+      const canvas = container.querySelector(
+        '[data-testid="canvas"]',
+      )!.parentElement!;
+      canvas.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, right: width, width, height: 600 }) as DOMRect;
+      act(() => resize!(width));
+    };
+
+    it('pans a step the panel now covers into what is left, once it settles', async () => {
+      await render();
+      await select('agent');
+      canvasWidth(1000);
+      canvasWidth(700);
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+      expect(flowState.setViewport.mock.calls[0][0]).toEqual({
+        x: 350 - 700,
+        y: 0,
+        zoom: 1,
+      });
+    });
+
+    it('leaves the canvas where it is while the step stays in view', async () => {
+      await render();
+      await select('agent');
+      canvasWidth(1200);
+      canvasWidth(900);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).not.toHaveBeenCalled();
     });
   });
 
