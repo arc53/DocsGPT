@@ -613,8 +613,10 @@ describe('Prompts page', () => {
     expect(confirm.props!.message).toBe(
       'modals.prompts.deleteConfirmation:{"name":"Vendor checks"}',
     );
+    // Named as the tile names it (usedByLabels' short), counted for its verb.
+    const short = `settings.usage.agentsShort:${JSON.stringify({ count: 2, formatted: '2' })}`;
     expect(confirm.props!.description).toBe(
-      'settings.prompts.deleteUsedByInChats:{"count":2,"formatted":"2"}',
+      `settings.prompts.deleteUsedByInChats:${JSON.stringify({ count: 2, usage: short })}`,
     );
   });
 

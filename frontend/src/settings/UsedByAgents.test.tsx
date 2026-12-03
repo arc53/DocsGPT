@@ -9,7 +9,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import UsedByAgents from './UsedByAgents';
+import type { TFunction } from 'i18next';
+
+import UsedByAgents, { usedByLabels, usedBySentence } from './UsedByAgents';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -138,5 +140,40 @@ describe('UsedByAgents', () => {
       ),
     );
     expect(container.textContent).toContain('settings.usage.workflowsShort');
+  });
+});
+
+describe('usedBySentence', () => {
+  const t = ((key: string, opts?: Record<string, unknown>) =>
+    opts ? `${key}:${JSON.stringify(opts)}` : key) as unknown as TFunction;
+
+  // A delete confirm names the workflows apart, as the tile does, and counts
+  // every use for its verb (one use reads in the singular).
+  it('names agents and workflows apart and counts every use', () => {
+    const usage = {
+      agents: [
+        { id: 'a1', name: 'Helpdesk' },
+        { id: 'w1', name: 'Triage', agent_type: 'workflow' as const },
+      ],
+      others: 0,
+    };
+    expect(usedBySentence(t, usage)).toEqual({
+      count: 2,
+      usage: usedByLabels(t, usage).short,
+    });
+    expect(usedBySentence(t, usage).usage).toContain(
+      'settings.usage.agentsAndWorkflowsShort',
+    );
+  });
+
+  it('counts one use as one', () => {
+    const usage = {
+      agents: [{ id: 'w1', name: 'Triage', agent_type: 'workflow' as const }],
+      others: 0,
+    };
+    expect(usedBySentence(t, usage)).toEqual({
+      count: 1,
+      usage: 'settings.usage.workflowsShort:{"count":1,"formatted":"1"}',
+    });
   });
 });

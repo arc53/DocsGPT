@@ -1387,8 +1387,24 @@ describe('Tools usage', () => {
         ),
       ).find((b) => b.textContent === 'settings.tools.delete')!;
     await act(async () => del('agented').click());
+    // The workflow is named apart, as the tile names it; the verb counts
+    // every use.
+    const tr = (key: string, opts: Record<string, unknown>) =>
+      `${key}:${JSON.stringify(opts)}`;
     expect(confirm.props?.description).toBe(
-      'settings.tools.deleteUsedBy:{"count":5,"formatted":"5"}',
+      tr('settings.tools.deleteUsedBy', {
+        count: 5,
+        usage: tr('settings.usage.agentsAndWorkflowsShort', {
+          agents: tr('settings.usage.agentsShort', {
+            count: 4,
+            formatted: '4',
+          }),
+          workflows: tr('settings.usage.workflowsShort', {
+            count: 1,
+            formatted: '1',
+          }),
+        }),
+      }),
     );
     await act(async () => del('idle').click());
     expect(confirm.props?.description).toBe('settings.tools.deleteConsequence');

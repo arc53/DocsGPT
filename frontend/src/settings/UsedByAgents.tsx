@@ -71,6 +71,26 @@ export function usedByLabels(
   return { label: '', short: '' };
 }
 
+/**
+ * The options of a sentence that names a resource's use ("Used by 2 agents
+ * and 1 workflow, which …"): `usage` is `usedByLabels`' `short`, so it
+ * reads as the tile does, and `count` is every use, which picks the
+ * sentence's plural (a single use reads in the singular).
+ *
+ * Args:
+ *   t: The translate function.
+ *   usage: The resource's `used_by`.
+ *
+ * Returns:
+ *   `count` and `usage`, to pass to `t`.
+ */
+export function usedBySentence(
+  t: TFunction,
+  usage: ResourceUsage | null | undefined,
+): { count: number; usage: string } {
+  return { count: agentUseCount(usage), usage: usedByLabels(t, usage).short };
+}
+
 type UsedByAgentsProps = {
   usage: ResourceUsage | null | undefined;
 };
