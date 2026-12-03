@@ -489,7 +489,9 @@ describe('ConversationMessages', () => {
       vi.fn(() => ({ matches: true })),
     );
     let viewport: HTMLElement | null = null;
-    const layout = (offset: number) => ({
+    const layout = (
+      offset: number,
+    ): Record<string, { top: number; height: number }> => ({
       'q-0': { top: 1000 + offset, height: 120 },
       'q-1': { top: 1300 + offset, height: 120 },
       'q-2': { top: 1500 + offset, height: 120 },
