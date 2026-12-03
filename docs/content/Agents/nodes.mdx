@@ -93,11 +93,14 @@ The **AI Agent Node** is the core processing unit. It uses a Large Language Mode
 ### Start from an agent
 
 A new AI Agent step offers **Start from an agent**, and **Copy from agent…** in
-the step's **⋯** menu does the same for a step you already set up. Pick an agent, and the step takes its prompt,
-knowledge, tools, agent type, model and JSON schema. The prompt stays the same
-saved prompt, so an edit to it reaches both. The rest is a copy, not a link:
-changing the agent later doesn't change the step, and changing the step doesn't
-change the agent.
+the step's **⋯** menu does the same for a step you already set up. The list holds
+the agents in the workflow's workspace; workflow agents aren't offered. Pick an
+agent, and the step takes its prompt, knowledge, tools, agent type, model and
+JSON schema. If the step already has any of these, you're asked before they are
+replaced. The prompt stays the same saved prompt, so an edit to it reaches both.
+The rest is a copy, not a link: changing the agent later doesn't change the
+step, and changing the step doesn't change the agent. A prompt, source or tool
+you can't use yourself is left out, and the step says so.
 
 ### Settings
 
