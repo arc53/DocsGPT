@@ -84,6 +84,11 @@ export type PromptViewRenderOptions = {
   showUsedBy?: boolean;
   /** Buttons before Save in the crumb row (the drafter's wand). */
   actions?: ReactNode;
+  /**
+   * An Alert above the fields, before a refused save's notice (who else a
+   * change reaches).
+   */
+  warning?: ReactNode;
   /** Save's label; Save by default. */
   saveLabel?: string;
   /** Save waits (a drafter turn runs, a review is open). */
@@ -237,8 +242,12 @@ export function usePromptView({
 
   /** Open a listed prompt: to edit, or to read when the role can't. */
   const openPrompt = (prompt: Prompt) => detail.open(prompt);
-  /** Open a new prompt (the picker's Add prompt). */
-  const addPrompt = () => detail.add();
+  /**
+   * Open a new prompt (the picker's Add prompt), empty or holding `fields`
+   * (a workflow step's text, saved as a prompt).
+   */
+  const addPrompt = (fields?: { name: string; content: string }) =>
+    fields ? detail.openWith(fields) : detail.add();
 
   /**
    * A save went through: the pickers' list has it at once (and is read
@@ -273,6 +282,7 @@ export function usePromptView({
     byline,
     showUsedBy = false,
     actions,
+    warning,
     saveLabel,
     busy = false,
     locked = false,
@@ -331,7 +341,12 @@ export function usePromptView({
         byline={shownByline}
         loading={detail.status === 'loading'}
         onRetry={detail.status === 'error' ? detail.retry : undefined}
-        notice={<PromptConflictNotice detail={detail} disabled={disabled} />}
+        notice={
+          <>
+            {warning}
+            <PromptConflictNotice detail={detail} disabled={disabled} />
+          </>
+        }
         idPrefix={idPrefix}
         name={detail.name}
         setName={detail.setName}

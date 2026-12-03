@@ -1119,7 +1119,6 @@
         "addAssignment": "割り当てを追加",
         "addCondition": "条件を追加",
         "advancedSettings": "詳細設定",
-        "agentType": "エージェントの種類",
         "agentTypePlaceholder": "エージェントの種類を選択",
         "aiAgent": "AI エージェント",
         "approvalToolWarning": "{{tools}} の一部のアクションが「事前に確認」に設定されていますが、ワークフローのステップはまだ承認を待てません。このステップがそのアクションを使うと実行が止まります。ツールの設定でそれらのアクションを「許可」にしてください。",
@@ -1155,8 +1154,8 @@
         "filePassingHint": "自動: モデルが対応していればネイティブで送信し、そうでなければテキストを抽出します。行番号付き: 全文を送り、各行に引用用の [D#:L#] を付けます。",
         "inputFiles": "入力ファイル",
         "inputFilesHint": "サンドボックスにファイルとして配置されるアーティファクト/上流の参照（それぞれ inputs/<name> になります）。",
+        "inputOutput": "入力と出力",
         "invalidSchema": "無効な JSON スキーマ: {{error}}",
-        "knowledge": "ナレッジ",
         "learnMore": "詳細",
         "loadFailedDescription": "何も変更されていません。再試行するか、しばらくしてからもう一度お試しください。",
         "loadFailedTitle": "ワークフローを読み込めません",
@@ -1178,9 +1177,10 @@
         "loopOutputHint": "結果のリスト（項目ごとに 1 つ）。",
         "loopResultVariable": "項目の結果",
         "loopResultVariableHint": "各項目の結果となる値を持つ変数。空の場合は最後に実行されたノードの出力を使用します。",
+        "message": "メッセージ",
+        "messageHint": "このステップがエージェントに送る内容です。空のままにするとユーザーのメッセージを送ります。",
         "modeAdvanced": "詳細",
         "modeSimple": "シンプル",
-        "model": "モデル",
         "modelNoStructuredOutput": "選択したモデルは構造化出力に対応していません。",
         "modelPlaceholder": "モデルを選択",
         "newWorkflow": "新しいワークフロー",
@@ -1196,21 +1196,24 @@
         "outputVariable": "出力変数",
         "outputVariablePlaceholder": "出力の変数名",
         "paletteHint": "キャンバスにドラッグするか、クリックして追加します。",
-        "promptTemplate": "プロンプトテンプレート",
+        "promptChangesApply": "変更はこのプロンプトを使うすべてに反映されます（{{usage}}）。",
         "promptTemplatePlaceholder": "動的な内容には {{example}} を使用します",
+        "promptWriteHere": "このステップ用のプロンプトを書く",
+        "promptWriteHereDescription": "このステップだけが使います",
+        "promptWritten": "このステップ用に作成",
+        "saveAsPrompt": "プロンプトとして保存",
         "saveFailed": "ワークフローを保存できませんでした",
         "setStateHint": "ワークフロー変数を変更",
         "sources": "ナレッジ",
         "startNode": "開始ノード",
         "stateIntro": "ワークフローの状態変数に値を割り当てます。",
         "stateTitle": "グローバル変数を設定",
+        "stepPromptPlaceholder": "このステップでエージェントは何をしますか？",
         "streamOutput": "チャットストリームでのステップ詳細",
         "streamOutputHint": "チャットストリームで、完了したステップのイベントに含める内容です。要約では出力が大きいときにプレビューを送信し、完全な値は実行に保存されます。ステータスのみではイベントから出力を除きます。ノードの回答もチャットに表示しない場合は「出力をユーザーにストリーミング」をオフにしてください。",
         "streamToUser": "出力をユーザーにストリーミング",
-        "streamToUserDescription": "このノードの回答を生成中にチャットへ表示します",
+        "streamToUserDescription": "このステップの回答を生成中にチャットへ表示します",
         "structuredOutput": "構造化出力（JSON スキーマ）",
-        "systemPrompt": "システムプロンプト",
-        "systemPromptPlaceholder": "エージェントのシステムプロンプト",
         "timeout": "タイムアウト（秒）",
         "title": "タイトル",
         "titlePlaceholder": "ノードのタイトルを入力",
@@ -1343,6 +1346,7 @@
       "undoHint": "元に戻す (Ctrl+Z)",
       "validation": {
         "agentModel": "エージェント「{{name}}」のモデルを選択してください",
+        "agentPrompt": "エージェント「{{name}}」にはプロンプトが必要です。書くか、保存済みのプロンプトを選んでください",
         "agentSchema": "エージェント「{{name}}」の JSON スキーマ: {{error}}",
         "agentStructuredOutput": "エージェント「{{name}}」で選択したモデルは構造化出力に対応していません",
         "askPerson": {
@@ -4438,6 +4442,7 @@
       "editConflict": "他のユーザーがこのプロンプトを変更しました。開き直して最新の内容を確認してください。",
       "editConflictLeave": "ほかのユーザーがこのプロンプトを変更しました。変更はコピーとして保存してください。",
       "editNamed": "{{name}} を編集",
+      "editPrompt": "プロンプトを編集",
       "filters": {
         "all": "すべて"
       },
@@ -4482,7 +4487,8 @@
       "unsavedChanges": "保存されていない変更があります。保存せずに離れると失われます。",
       "useInChats": "{{name}} をチャットで使用",
       "view": "表示",
-      "viewNamed": "{{name}} を表示"
+      "viewNamed": "{{name}} を表示",
+      "viewPrompt": "プロンプトを表示"
     },
     "sources": {
       "actions": "アクション",
@@ -5769,6 +5775,8 @@
       "view": "表示"
     },
     "usage": {
+      "agentsAndWorkflows": "{{agents}}と{{workflows}}で使用",
+      "agentsAndWorkflowsShort": "{{agents}}と{{workflows}}",
       "agentsShort_one": "{{formatted}}件のエージェント",
       "agentsShort_other": "{{formatted}}件のエージェント",
       "agents_one": "{{formatted}}件のエージェントで使用",
@@ -5782,7 +5790,11 @@
       "inChatsOff": "自分のチャットでオフ",
       "inChatsOn": "自分のチャットでオン",
       "others_one": "ほかにチームで{{formatted}}件",
-      "others_other": "ほかにチームで{{formatted}}件"
+      "others_other": "ほかにチームで{{formatted}}件",
+      "workflowsShort_one": "{{formatted}}件のワークフロー",
+      "workflowsShort_other": "{{formatted}}件のワークフロー",
+      "workflows_one": "{{formatted}}件のワークフローで使用",
+      "workflows_other": "{{formatted}}件のワークフローで使用"
     }
   },
   "sharedConv": {

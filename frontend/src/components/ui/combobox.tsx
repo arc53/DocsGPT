@@ -44,6 +44,12 @@ export interface ComboboxOption {
   hint?: React.ReactNode;
   /** Before the label in the row (an Avatar). */
   leading?: React.ReactNode;
+  /**
+   * The trigger's text while this row is picked, when it reads differently
+   * from the row ("Write a prompt for this step" picked is "Written for
+   * this step"); the label by default.
+   */
+  selectedLabel?: string;
 }
 
 /** A row's own action, beside picking it (a prompt's Edit or View). */
@@ -204,7 +210,7 @@ function Combobox({
       : (sections
           .flatMap((section) => section.options)
           .find((option) => option.value === value) ?? valueOption);
-  const shownLabel = picked?.label;
+  const shownLabel = picked?.selectedLabel ?? picked?.label;
   // One row layout for the whole list, so a row without a line matches.
   const withLines = sections.some((section) =>
     section.options.some((option) => option.description),

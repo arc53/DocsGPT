@@ -13,7 +13,14 @@ export interface AgentNodeConfig {
   agent_type: 'classic' | 'research';
   llm_name?: string;
   model_id?: string;
+  /** The step's own prompt text, run while `prompt_id` is unset. */
   system_prompt: string;
+  /**
+   * A saved prompt the step runs instead of `system_prompt`: a preset name
+   * or a prompt's id; null runs the step's own text.
+   */
+  prompt_id?: string | null;
+  /** The message the step sends (empty sends the user's message). */
   prompt_template: string;
   output_variable?: string;
   stream_to_user: boolean;

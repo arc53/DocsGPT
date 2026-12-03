@@ -1155,7 +1155,6 @@
         "addAssignment": "Ajouter une affectation",
         "addCondition": "Ajouter une condition",
         "advancedSettings": "Paramètres avancés",
-        "agentType": "Type d’agent",
         "agentTypePlaceholder": "Sélectionnez un type d’agent",
         "aiAgent": "Agent IA",
         "approvalToolWarning": "Certaines actions de {{tools}} sont réglées sur « Demander d’abord », et une étape de workflow ne peut pas encore attendre une approbation : l’exécution s’arrête si cette étape en utilise une. Réglez ces actions sur « Autoriser » dans les paramètres de l’outil.",
@@ -1191,8 +1190,8 @@
         "filePassingHint": "Auto : envoi natif si le modèle le prend en charge, sinon extraction du texte. Lignes numérotées : le texte entier, chaque ligne marquée [D#:L#] pour la citer.",
         "inputFiles": "Fichiers d’entrée",
         "inputFilesHint": "Artefacts/références amont placés comme fichiers dans le bac à sable (chacun devient inputs/<name>).",
+        "inputOutput": "Entrée et sortie",
         "invalidSchema": "Schéma JSON non valide : {{error}}",
-        "knowledge": "Connaissances",
         "learnMore": "En savoir plus",
         "loadFailedDescription": "Rien n’a été modifié. Réessayez, ou revenez dans un instant.",
         "loadFailedTitle": "Impossible de charger le workflow",
@@ -1214,9 +1213,10 @@
         "loopOutputHint": "La liste des résultats, un par élément.",
         "loopResultVariable": "Résultat de l’élément",
         "loopResultVariableHint": "La variable dont la valeur est le résultat de chaque élément. Si elle est vide, la sortie du dernier nœud exécuté est utilisée.",
+        "message": "Message",
+        "messageHint": "Ce que cette étape envoie à l’agent. Laissez vide pour envoyer le message de l’utilisateur.",
         "modeAdvanced": "Avancé",
         "modeSimple": "Simple",
-        "model": "Modèle",
         "modelNoStructuredOutput": "Le modèle sélectionné ne prend pas en charge la sortie structurée.",
         "modelPlaceholder": "Sélectionnez un modèle",
         "newWorkflow": "Nouveau workflow",
@@ -1232,21 +1232,24 @@
         "outputVariable": "Variable de sortie",
         "outputVariablePlaceholder": "Nom de la variable de sortie",
         "paletteHint": "Faites glisser sur le canevas, ou cliquez pour ajouter.",
-        "promptTemplate": "Modèle de prompt",
+        "promptChangesApply": "Les modifications s’appliquent partout où ce prompt est utilisé : {{usage}}.",
         "promptTemplatePlaceholder": "Utilisez {{example}} pour du contenu dynamique",
+        "promptWriteHere": "Écrire un prompt pour cette étape",
+        "promptWriteHereDescription": "Seule cette étape l’utilise",
+        "promptWritten": "Écrit pour cette étape",
+        "saveAsPrompt": "Enregistrer comme prompt",
         "saveFailed": "Échec de l’enregistrement du workflow",
         "setStateHint": "Modifier les variables du workflow",
         "sources": "Connaissances",
         "startNode": "Nœud de départ",
         "stateIntro": "Attribuez des valeurs aux variables d’état du workflow.",
         "stateTitle": "Définir les variables globales",
+        "stepPromptPlaceholder": "Que doit faire l’agent à cette étape ?",
         "streamOutput": "Détails des étapes dans le flux de la conversation",
         "streamOutputHint": "Ce que contient l’événement d’une étape terminée dans le flux de la conversation. Résumé envoie un aperçu quand la sortie est volumineuse ; les valeurs complètes restent dans l’exécution. Statut seul retire la sortie de l’événement ; pour que la réponse du nœud n’apparaisse pas non plus dans la conversation, désactivez « Diffuser la sortie à l’utilisateur ».",
         "streamToUser": "Diffuser la sortie à l’utilisateur",
-        "streamToUserDescription": "Afficher la réponse de ce nœud dans la conversation au fil de sa rédaction",
+        "streamToUserDescription": "Afficher la réponse de cette étape dans la conversation au fil de sa rédaction",
         "structuredOutput": "Sortie structurée (schéma JSON)",
-        "systemPrompt": "Prompt système",
-        "systemPromptPlaceholder": "Prompt système de l’agent",
         "timeout": "Délai d’expiration (secondes)",
         "title": "Titre",
         "titlePlaceholder": "Saisissez le titre du nœud",
@@ -1384,6 +1387,7 @@
       "undoHint": "Annuler (Ctrl+Z)",
       "validation": {
         "agentModel": "L’agent « {{name}} » doit avoir un modèle sélectionné",
+        "agentPrompt": "L’agent « {{name}} » a besoin d’un prompt : écrivez-en un ou choisissez un prompt enregistré",
         "agentSchema": "Agent « {{name}} » : le schéma JSON {{error}}",
         "agentStructuredOutput": "Le modèle sélectionné pour l’agent « {{name}} » ne prend pas en charge la sortie structurée",
         "askPerson": {
@@ -4636,6 +4640,7 @@
       "editConflict": "Quelqu’un d’autre a modifié ce prompt. Rouvrez-le pour voir sa version.",
       "editConflictLeave": "Quelqu’un d’autre a modifié ce prompt. Enregistrez plutôt vos modifications dans une copie.",
       "editNamed": "Modifier {{name}}",
+      "editPrompt": "Modifier le prompt",
       "filters": {
         "all": "Tous"
       },
@@ -4680,7 +4685,8 @@
       "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
       "useInChats": "Utiliser {{name}} dans les conversations",
       "view": "Afficher",
-      "viewNamed": "Afficher {{name}}"
+      "viewNamed": "Afficher {{name}}",
+      "viewPrompt": "Afficher le prompt"
     },
     "sources": {
       "actions": "Actions",
@@ -6028,6 +6034,8 @@
       "view": "Afficher"
     },
     "usage": {
+      "agentsAndWorkflows": "{{agents}} et {{workflows}} l’utilisent",
+      "agentsAndWorkflowsShort": "{{agents}} et {{workflows}}",
       "agentsShort_many": "{{formatted}} agents",
       "agentsShort_one": "{{formatted}} agent",
       "agentsShort_other": "{{formatted}} agents",
@@ -6044,7 +6052,13 @@
       "inChatsOn": "Activé dans mes conversations",
       "others_many": "et {{formatted}} autres dans vos équipes",
       "others_one": "et {{formatted}} autre dans vos équipes",
-      "others_other": "et {{formatted}} autres dans vos équipes"
+      "others_other": "et {{formatted}} autres dans vos équipes",
+      "workflowsShort_many": "{{formatted}} workflows",
+      "workflowsShort_one": "{{formatted}} workflow",
+      "workflowsShort_other": "{{formatted}} workflows",
+      "workflows_many": "{{formatted}} workflows l’utilisent",
+      "workflows_one": "{{formatted}} workflow l’utilise",
+      "workflows_other": "{{formatted}} workflows l’utilisent"
     }
   },
   "sharedConv": {

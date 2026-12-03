@@ -1,5 +1,13 @@
 import { Braces, Plus } from 'lucide-react';
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Edge, Node } from 'reactflow';
 
@@ -13,6 +21,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { FormField } from '@/components/ui/form-field';
+import { cn } from '@/lib/utils';
 import {
   Popover,
   PopoverAnchor,
@@ -385,6 +394,14 @@ interface PromptTextAreaProps {
   label?: string;
   /** Surface behind the field, for the floating label's notch. */
   labelSurface?: 'card' | 'background' | 'muted';
+  /** The field's name when it has no `label` (a picker above names it). */
+  ariaLabel?: string;
+  /** A muted line under the field (with a `label`). */
+  hint?: string;
+  /** Grow with the text from `rows` up, then scroll (max-h-96). */
+  grow?: boolean;
+  /** Beside Add context, at the row's end ("Save as prompt"). */
+  actions?: ReactNode;
 }
 
 export default function PromptTextArea({
@@ -397,6 +414,10 @@ export default function PromptTextArea({
   rows = 4,
   label,
   labelSurface = 'card',
+  ariaLabel,
+  hint,
+  grow = false,
+  actions,
 }: PromptTextAreaProps) {
   const { t } = useTranslation();
   const textareaId = useId();
@@ -407,6 +428,15 @@ export default function PromptTextArea({
   const [cursorInsertPos, setCursorInsertPos] = useState<number | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
   const mentionCommandRef = useRef<HTMLDivElement>(null);
+
+  // Grow with the text: `rows` sets the floor, max-h-96 the ceiling.
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!grow || !textarea) return;
+    textarea.style.height = 'auto';
+    if (textarea.scrollHeight > 0)
+      textarea.style.height = `${textarea.scrollHeight}px`;
+  }, [grow, value]);
 
   const variables = useMemo(
     () => extractUpstreamVariables(nodes, edges, selectedNodeId),
@@ -547,8 +577,12 @@ export default function PromptTextArea({
           }}
           // The same padding as the overlay, so both scroll as far and the
           // drawn text stays on the caret's line at the end of a long message.
-          className="focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 py-2 text-sm text-transparent outline-none focus-visible:ring-3"
+          className={cn(
+            'focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 py-2 text-sm text-transparent outline-none focus-visible:ring-3',
+            grow && 'max-h-96 resize-none',
+          )}
           rows={rows}
+          aria-label={label ? undefined : ariaLabel}
           placeholder={placeholder}
           spellCheck={false}
         />
@@ -592,13 +626,25 @@ export default function PromptTextArea({
     >
       <div className="flex flex-col gap-1.5">
         {label ? (
-          <FormField label={label} id={textareaId} labelSurface={labelSurface}>
+          <FormField
+            label={label}
+            id={textareaId}
+            labelSurface={labelSurface}
+            hint={hint}
+          >
             {field}
           </FormField>
         ) : (
           field
         )}
-        {addContext}
+        {actions ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {addContext}
+            {actions}
+          </div>
+        ) : (
+          addContext
+        )}
       </div>
       <PopoverContent
         align="start"

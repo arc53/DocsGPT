@@ -22,6 +22,11 @@ interface NodePanelProps {
   onUpdate: (data: Record<string, unknown>) => void;
   /** The type's own settings (AgentPanel, ConditionPanel, …). */
   children?: ReactNode;
+  /**
+   * The body shows a second level of the node (an agent step's prompt):
+   * the title field steps aside and the panel is at least half the canvas.
+   */
+  subview?: boolean;
 }
 
 // Start and End have fixed names and no settings of their own.
@@ -36,6 +41,7 @@ const FIXED_HINT_KEYS: Record<string, string> = {
  * A node's settings, docked beside the canvas (DESIGN.md "Side panels"): the
  * type's tile, the node's title, its type and id, a ⋯ menu (Duplicate,
  * Delete node; none for Start), Expand and close, then the one scrolling body.
+ * A `subview` (an agent step's prompt) takes the body over and widens it.
  * Its host is the builder's `relative flex` row.
  */
 export default function NodePanel({
@@ -45,6 +51,7 @@ export default function NodePanel({
   onDelete,
   onUpdate,
   children,
+  subview = false,
 }: NodePanelProps) {
   const { t } = useTranslation();
   const meta = NODE_META[node.type as WorkflowNodeType];
@@ -59,6 +66,7 @@ export default function NodePanel({
     <SidePanel
       variant="docked"
       expandable="workflow-node"
+      atLeast={subview ? 'half' : undefined}
       open
       onOpenChange={(open) => !open && onClose()}
     >
@@ -119,7 +127,7 @@ export default function NodePanel({
             <p className="text-muted-foreground text-sm">
               {t(FIXED_HINT_KEYS[node.type ?? ''])}
             </p>
-          ) : (
+          ) : subview ? null : (
             <FormField
               label={t('agents.workflow.builder.title')}
               labelSurface="background"

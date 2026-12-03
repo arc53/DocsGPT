@@ -1122,7 +1122,6 @@
         "addAssignment": "Zuweisung hinzufügen",
         "addCondition": "Bedingung hinzufügen",
         "advancedSettings": "Erweiterte Einstellungen",
-        "agentType": "Agententyp",
         "agentTypePlaceholder": "Agententyp auswählen",
         "aiAgent": "KI-Agent",
         "approvalToolWarning": "Einige Aktionen von {{tools}} stehen auf „Vorher fragen“, und ein Workflow-Schritt kann noch nicht auf eine Freigabe warten: Der Lauf bricht ab, wenn dieser Schritt eine davon nutzt. Stelle diese Aktionen in den Einstellungen des Tools auf „Erlauben“.",
@@ -1158,8 +1157,8 @@
         "filePassingHint": "Auto: nativ senden, wenn das Modell es unterstützt, sonst Text extrahieren. Nummerierte Zeilen: der ganze Text, jede Zeile mit [D#:L#] zum Zitieren markiert.",
         "inputFiles": "Eingabedateien",
         "inputFilesHint": "Artefakte/vorgelagerte Referenzen, die als Dateien in der Sandbox bereitgestellt werden (eine wird zu inputs/<name>).",
+        "inputOutput": "Eingabe und Ausgabe",
         "invalidSchema": "Ungültiges JSON-Schema: {{error}}",
-        "knowledge": "Wissen",
         "learnMore": "Mehr erfahren",
         "loadFailedDescription": "Es wurde nichts geändert. Versuche es erneut oder komm gleich wieder.",
         "loadFailedTitle": "Workflow kann nicht geladen werden",
@@ -1181,9 +1180,10 @@
         "loopOutputHint": "Die Liste der Ergebnisse, eines pro Element.",
         "loopResultVariable": "Elementergebnis",
         "loopResultVariableHint": "Die Variable, deren Wert das Ergebnis jedes Elements ist. Leer verwendet die Ausgabe des zuletzt ausgeführten Knotens.",
+        "message": "Nachricht",
+        "messageHint": "Was dieser Schritt an den Agenten sendet. Leer lassen, um die Nachricht des Nutzers zu senden.",
         "modeAdvanced": "Erweitert",
         "modeSimple": "Einfach",
-        "model": "Modell",
         "modelNoStructuredOutput": "Das ausgewählte Modell unterstützt keine strukturierte Ausgabe.",
         "modelPlaceholder": "Modell auswählen",
         "newWorkflow": "Neuer Workflow",
@@ -1199,21 +1199,24 @@
         "outputVariable": "Ausgabevariable",
         "outputVariablePlaceholder": "Variablenname für die Ausgabe",
         "paletteHint": "Auf die Arbeitsfläche ziehen oder zum Hinzufügen klicken.",
-        "promptTemplate": "Prompt-Vorlage",
+        "promptChangesApply": "Änderungen gelten überall, wo dieser Prompt genutzt wird: {{usage}}.",
         "promptTemplatePlaceholder": "Verwende {{example}} für dynamische Inhalte",
+        "promptWriteHere": "Einen Prompt für diesen Schritt schreiben",
+        "promptWriteHereDescription": "Nur dieser Schritt nutzt ihn",
+        "promptWritten": "Für diesen Schritt geschrieben",
+        "saveAsPrompt": "Als Prompt speichern",
         "saveFailed": "Workflow konnte nicht gespeichert werden",
         "setStateHint": "Workflow-Variablen ändern",
         "sources": "Wissen",
         "startNode": "Startknoten",
         "stateIntro": "Den Zustandsvariablen des Workflows Werte zuweisen.",
         "stateTitle": "Globale Variablen setzen",
+        "stepPromptPlaceholder": "Was soll der Agent in diesem Schritt tun?",
         "streamOutput": "Schrittdetails im Chat-Stream",
         "streamOutputHint": "Was das Ereignis eines abgeschlossenen Schritts im Chat-Stream enthält. Zusammenfassung sendet bei großer Ausgabe eine Vorschau; die vollständigen Werte bleiben im Lauf. Nur Status lässt die Ausgabe im Ereignis weg; damit auch die Antwort des Knotens nicht im Chat erscheint, schalte „Ausgabe an Nutzer streamen“ aus.",
         "streamToUser": "Ausgabe an Nutzer streamen",
-        "streamToUserDescription": "Die Antwort dieses Knotens beim Schreiben im Chat anzeigen",
+        "streamToUserDescription": "Die Antwort dieses Schritts beim Schreiben im Chat anzeigen",
         "structuredOutput": "Strukturierte Ausgabe (JSON-Schema)",
-        "systemPrompt": "System-Prompt",
-        "systemPromptPlaceholder": "System-Prompt für den Agenten",
         "timeout": "Zeitlimit (Sekunden)",
         "title": "Titel",
         "titlePlaceholder": "Knotentitel eingeben",
@@ -1347,6 +1350,7 @@
       "undoHint": "Rückgängig (Strg+Z)",
       "validation": {
         "agentModel": "Für Agent „{{name}}“ muss ein Modell ausgewählt sein",
+        "agentPrompt": "Agent „{{name}}“ braucht einen Prompt: Schreibe einen oder wähle einen gespeicherten",
         "agentSchema": "JSON-Schema von Agent „{{name}}“: {{error}}",
         "agentStructuredOutput": "Das für Agent „{{name}}“ ausgewählte Modell unterstützt keine strukturierte Ausgabe",
         "askPerson": {
@@ -4476,6 +4480,7 @@
       "editConflict": "Jemand anderes hat diesen Prompt geändert. Öffne ihn erneut, um die geänderte Version zu sehen.",
       "editConflictLeave": "Jemand anderes hat diesen Prompt geändert. Speichere deine Änderungen stattdessen als Kopie.",
       "editNamed": "{{name}} bearbeiten",
+      "editPrompt": "Prompt bearbeiten",
       "filters": {
         "all": "Alle"
       },
@@ -4520,7 +4525,8 @@
       "unsavedChanges": "Du hast ungespeicherte Änderungen, die verloren gehen, wenn du ohne Speichern verlässt.",
       "useInChats": "{{name}} in Chats verwenden",
       "view": "Ansehen",
-      "viewNamed": "{{name}} ansehen"
+      "viewNamed": "{{name}} ansehen",
+      "viewPrompt": "Prompt ansehen"
     },
     "sources": {
       "actions": "Aktionen",
@@ -5809,6 +5815,8 @@
       "view": "Ansehen"
     },
     "usage": {
+      "agentsAndWorkflows": "Verwendet in: {{agents}} und {{workflows}}",
+      "agentsAndWorkflowsShort": "{{agents}} und {{workflows}}",
       "agentsShort_one": "{{formatted}} Agent",
       "agentsShort_other": "{{formatted}} Agenten",
       "agents_one": "Von {{formatted}} Agenten verwendet",
@@ -5822,7 +5830,11 @@
       "inChatsOff": "In meinen Chats aus",
       "inChatsOn": "In meinen Chats an",
       "others_one": "und {{formatted}} weiterer in deinen Teams",
-      "others_other": "und {{formatted}} weitere in deinen Teams"
+      "others_other": "und {{formatted}} weitere in deinen Teams",
+      "workflowsShort_one": "{{formatted}} Workflow",
+      "workflowsShort_other": "{{formatted}} Workflows",
+      "workflows_one": "Von {{formatted}} Workflow verwendet",
+      "workflows_other": "Von {{formatted}} Workflows verwendet"
     }
   },
   "sharedConv": {

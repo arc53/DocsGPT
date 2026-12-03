@@ -1119,7 +1119,6 @@
         "addAssignment": "添加赋值",
         "addCondition": "添加条件",
         "advancedSettings": "高级设置",
-        "agentType": "智能体类型",
         "agentTypePlaceholder": "选择智能体类型",
         "aiAgent": "AI 智能体",
         "approvalToolWarning": "{{tools}} 的部分操作设为“先询问”，而工作流步骤目前还无法等待审批：如果此步骤用到这些操作，运行会停止。请在工具设置中将这些操作改为“允许”。",
@@ -1155,8 +1154,8 @@
         "filePassingHint": "自动：模型支持时以原生方式发送，否则提取文本。带编号的行：发送全文，每行标注 [D#:L#] 以便引用。",
         "inputFiles": "输入文件",
         "inputFilesHint": "在沙箱中作为文件放置的产物/上游引用（每个都会成为 inputs/<name>）。",
+        "inputOutput": "输入与输出",
         "invalidSchema": "JSON Schema 无效：{{error}}",
-        "knowledge": "知识",
         "learnMore": "了解更多",
         "loadFailedDescription": "没有任何更改。请重试，或稍后再来。",
         "loadFailedTitle": "无法加载工作流",
@@ -1178,9 +1177,10 @@
         "loopOutputHint": "结果列表，每项一个结果。",
         "loopResultVariable": "项结果",
         "loopResultVariableHint": "其值作为每一项结果的变量。留空则使用最后运行的节点的输出。",
+        "message": "消息",
+        "messageHint": "此步骤发送给智能体的内容。留空则发送用户的消息。",
         "modeAdvanced": "高级",
         "modeSimple": "简单",
-        "model": "模型",
         "modelNoStructuredOutput": "所选模型不支持结构化输出。",
         "modelPlaceholder": "选择模型",
         "newWorkflow": "新建工作流",
@@ -1196,21 +1196,24 @@
         "outputVariable": "输出变量",
         "outputVariablePlaceholder": "输出的变量名",
         "paletteHint": "拖到画布上，或点击添加。",
-        "promptTemplate": "提示词模板",
+        "promptChangesApply": "更改将应用于使用此提示词的所有地方：{{usage}}。",
         "promptTemplatePlaceholder": "使用 {{example}} 插入动态内容",
+        "promptWriteHere": "为此步骤编写提示词",
+        "promptWriteHereDescription": "仅此步骤使用",
+        "promptWritten": "为此步骤编写",
+        "saveAsPrompt": "另存为提示词",
         "saveFailed": "无法保存工作流",
         "setStateHint": "修改工作流变量",
         "sources": "知识库",
         "startNode": "开始节点",
         "stateIntro": "为工作流的状态变量赋值。",
         "stateTitle": "设置全局变量",
+        "stepPromptPlaceholder": "智能体在此步骤中应做什么？",
         "streamOutput": "聊天流中的步骤详情",
         "streamOutputHint": "聊天流中已完成步骤的事件包含的内容。摘要模式在输出较大时发送预览，完整值保存在运行记录中。仅状态模式会从事件中去掉输出；若也不想让该节点的回答出现在聊天中，请关闭“将输出流式传输给用户”。",
         "streamToUser": "将输出流式传输给用户",
-        "streamToUserDescription": "在生成过程中将此节点的回答显示在聊天中",
+        "streamToUserDescription": "在生成过程中将此步骤的回答显示在聊天中",
         "structuredOutput": "结构化输出（JSON Schema）",
-        "systemPrompt": "系统提示词",
-        "systemPromptPlaceholder": "智能体的系统提示词",
         "timeout": "超时（秒）",
         "title": "标题",
         "titlePlaceholder": "输入节点标题",
@@ -1343,6 +1346,7 @@
       "undoHint": "撤销 (Ctrl+Z)",
       "validation": {
         "agentModel": "智能体“{{name}}”必须选择模型",
+        "agentPrompt": "智能体“{{name}}”需要提示词：请编写一个或选择已保存的提示词",
         "agentSchema": "智能体“{{name}}”的 JSON Schema：{{error}}",
         "agentStructuredOutput": "智能体“{{name}}”所选模型不支持结构化输出",
         "askPerson": {
@@ -4435,6 +4439,7 @@
       "editConflict": "其他人已更改此提示词。请重新打开以查看其版本。",
       "editConflictLeave": "其他人修改了此提示词。请将你的更改另存为副本。",
       "editNamed": "编辑 {{name}}",
+      "editPrompt": "编辑提示词",
       "filters": {
         "all": "全部"
       },
@@ -4479,7 +4484,8 @@
       "unsavedChanges": "您有未保存的更改，如果不保存就离开将会丢失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "查看",
-      "viewNamed": "查看 {{name}}"
+      "viewNamed": "查看 {{name}}",
+      "viewPrompt": "查看提示词"
     },
     "sources": {
       "actions": "操作",
@@ -5766,6 +5772,8 @@
       "view": "查看"
     },
     "usage": {
+      "agentsAndWorkflows": "{{agents}}和{{workflows}}在使用",
+      "agentsAndWorkflowsShort": "{{agents}}和{{workflows}}",
       "agentsShort_one": "{{formatted}} 个智能体",
       "agentsShort_other": "{{formatted}} 个智能体",
       "agents_one": "{{formatted}} 个智能体在使用",
@@ -5779,7 +5787,11 @@
       "inChatsOff": "未在我的聊天中启用",
       "inChatsOn": "已在我的聊天中启用",
       "others_one": "以及你团队中的另外 {{formatted}} 个",
-      "others_other": "以及你团队中的另外 {{formatted}} 个"
+      "others_other": "以及你团队中的另外 {{formatted}} 个",
+      "workflowsShort_one": "{{formatted}} 个工作流",
+      "workflowsShort_other": "{{formatted}} 个工作流",
+      "workflows_one": "{{formatted}} 个工作流在使用",
+      "workflows_other": "{{formatted}} 个工作流在使用"
     }
   },
   "sharedConv": {

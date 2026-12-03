@@ -1119,7 +1119,6 @@
         "addAssignment": "新增指定",
         "addCondition": "新增條件",
         "advancedSettings": "進階設定",
-        "agentType": "代理類型",
         "agentTypePlaceholder": "選擇代理類型",
         "aiAgent": "AI 代理",
         "approvalToolWarning": "{{tools}} 的部分操作設為「先詢問」，而工作流程步驟目前還無法等待核准：如果此步驟用到這些操作，執行會停止。請在工具設定中將這些操作改為「允許」。",
@@ -1155,8 +1154,8 @@
         "filePassingHint": "自動：模型支援時以原生方式傳送，否則擷取文字。帶編號的行：傳送全文，每行標註 [D#:L#] 以便引用。",
         "inputFiles": "輸入檔案",
         "inputFilesHint": "在沙箱中以檔案形式放置的產出物/上游參照（每個都會成為 inputs/<name>）。",
+        "inputOutput": "輸入與輸出",
         "invalidSchema": "JSON Schema 無效：{{error}}",
-        "knowledge": "知識",
         "learnMore": "瞭解更多",
         "loadFailedDescription": "沒有任何變更。請重試，或稍後再來。",
         "loadFailedTitle": "無法載入工作流程",
@@ -1178,9 +1177,10 @@
         "loopOutputHint": "結果清單，每個項目一個結果。",
         "loopResultVariable": "項目結果",
         "loopResultVariableHint": "其值作為每個項目結果的變數。留空則使用最後執行之節點的輸出。",
+        "message": "訊息",
+        "messageHint": "此步驟傳送給代理的內容。留空則傳送使用者的訊息。",
         "modeAdvanced": "進階",
         "modeSimple": "簡易",
-        "model": "模型",
         "modelNoStructuredOutput": "所選模型不支援結構化輸出。",
         "modelPlaceholder": "選擇模型",
         "newWorkflow": "新增工作流程",
@@ -1196,21 +1196,24 @@
         "outputVariable": "輸出變數",
         "outputVariablePlaceholder": "輸出的變數名稱",
         "paletteHint": "拖曳到畫布上，或點擊新增。",
-        "promptTemplate": "提示詞範本",
+        "promptChangesApply": "變更將套用到使用此提示詞的所有地方：{{usage}}。",
         "promptTemplatePlaceholder": "使用 {{example}} 插入動態內容",
+        "promptWriteHere": "為此步驟撰寫提示詞",
+        "promptWriteHereDescription": "僅此步驟使用",
+        "promptWritten": "為此步驟撰寫",
+        "saveAsPrompt": "另存為提示詞",
         "saveFailed": "無法儲存工作流程",
         "setStateHint": "修改工作流程變數",
         "sources": "知識庫",
         "startNode": "開始節點",
         "stateIntro": "為工作流程的狀態變數指定值。",
         "stateTitle": "設定全域變數",
+        "stepPromptPlaceholder": "代理在此步驟中應做什麼？",
         "streamOutput": "聊天串流中的步驟詳情",
         "streamOutputHint": "聊天串流中已完成步驟的事件包含的內容。摘要模式在輸出較大時傳送預覽，完整值保存在執行紀錄中。僅狀態模式會從事件中移除輸出；若也不想讓此節點的回答出現在聊天中，請關閉「將輸出串流給使用者」。",
         "streamToUser": "將輸出串流給使用者",
-        "streamToUserDescription": "在生成過程中將此節點的回答顯示在聊天中",
+        "streamToUserDescription": "在生成過程中將此步驟的回答顯示在聊天中",
         "structuredOutput": "結構化輸出（JSON Schema）",
-        "systemPrompt": "系統提示詞",
-        "systemPromptPlaceholder": "代理的系統提示詞",
         "timeout": "逾時（秒）",
         "title": "標題",
         "titlePlaceholder": "輸入節點標題",
@@ -1343,6 +1346,7 @@
       "undoHint": "復原 (Ctrl+Z)",
       "validation": {
         "agentModel": "代理「{{name}}」必須選擇模型",
+        "agentPrompt": "代理「{{name}}」需要提示詞：請撰寫一個或選擇已儲存的提示詞",
         "agentSchema": "代理「{{name}}」的 JSON Schema：{{error}}",
         "agentStructuredOutput": "代理「{{name}}」所選模型不支援結構化輸出",
         "askPerson": {
@@ -4438,6 +4442,7 @@
       "editConflict": "其他人已變更此提示詞。請重新開啟以查看其版本。",
       "editConflictLeave": "其他人修改了此提示詞。請將你的變更另存為副本。",
       "editNamed": "編輯 {{name}}",
+      "editPrompt": "編輯提示詞",
       "filters": {
         "all": "全部"
       },
@@ -4482,7 +4487,8 @@
       "unsavedChanges": "您有未儲存的變更，如果不儲存就離開將會遺失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "檢視",
-      "viewNamed": "檢視 {{name}}"
+      "viewNamed": "檢視 {{name}}",
+      "viewPrompt": "檢視提示詞"
     },
     "sources": {
       "actions": "操作",
@@ -5769,6 +5775,8 @@
       "view": "檢視"
     },
     "usage": {
+      "agentsAndWorkflows": "{{agents}}和{{workflows}}正在使用",
+      "agentsAndWorkflowsShort": "{{agents}}和{{workflows}}",
       "agentsShort_one": "{{formatted}} 個代理",
       "agentsShort_other": "{{formatted}} 個代理",
       "agents_one": "{{formatted}} 個代理正在使用",
@@ -5782,7 +5790,11 @@
       "inChatsOff": "未在我的聊天中啟用",
       "inChatsOn": "已在我的聊天中啟用",
       "others_one": "以及你團隊中的另外 {{formatted}} 個",
-      "others_other": "以及你團隊中的另外 {{formatted}} 個"
+      "others_other": "以及你團隊中的另外 {{formatted}} 個",
+      "workflowsShort_one": "{{formatted}} 個工作流程",
+      "workflowsShort_other": "{{formatted}} 個工作流程",
+      "workflows_one": "{{formatted}} 個工作流程正在使用",
+      "workflows_other": "{{formatted}} 個工作流程正在使用"
     }
   },
   "sharedConv": {

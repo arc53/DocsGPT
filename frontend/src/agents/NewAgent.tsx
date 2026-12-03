@@ -128,7 +128,7 @@ import { UserToolType } from '../settings/types';
 import { joinList } from '../settings/insights/format';
 import { can, canPublish } from '../utils/accessUtils';
 import { formatCount } from '../utils/dateTimeUtils';
-import { isReader, personLabel, readerIdFromToken } from '../utils/personLabel';
+import { readerIdFromToken } from '../utils/personLabel';
 import {
   selectedSourceIdsFromAgent,
   serializeAgentSources,
@@ -180,6 +180,7 @@ import { useAgentMenu } from './hooks/useAgentMenu';
 import { useAttachAddedTools } from './hooks/useAttachAddedTools';
 import { useBuilderDirtyState } from './hooks/useBuilderDirtyState';
 import { useSponsoredSave } from './hooks/useSponsoredSave';
+import { sponsorAddedBy } from './sponsorAddedBy';
 import { Agent, ResourceSponsor, ResourceState, ToolSummary } from './types';
 import {
   AGENT_BUILD_STEPS,
@@ -636,24 +637,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   // "Added by …" for a tool, source or prompt that runs with an editor's
   // access (`resource_sponsors`), shown where it is picked; null otherwise.
   const addedByLabel = useCallback(
-    (type: ResourceSponsor['type'], id: string): string | null => {
-      const sponsor = (agent.resource_sponsors ?? []).find(
-        (item) =>
-          item.active &&
-          item.type === type &&
-          item.id.toLowerCase() === id.toLowerCase(),
-      );
-      if (!sponsor) return null;
-      if (isReader(sponsor, readerId))
-        return t('agents.form.sponsors.addedByYou');
-      const person = sponsor.user_id ? personLabel(sponsor) : null;
-      return person
-        ? t('agents.form.sponsors.addedBy', {
-            person,
-            interpolation: { escapeValue: false },
-          })
-        : t('agents.form.sponsors.addedByOther');
-    },
+    (type: ResourceSponsor['type'], id: string): string | null =>
+      sponsorAddedBy(t, agent.resource_sponsors, readerId, type, id),
     [agent.resource_sponsors, readerId, t],
   );
 

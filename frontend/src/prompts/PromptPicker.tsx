@@ -56,6 +56,8 @@ export type PromptPickerLeadingOption = {
   description?: string;
   /** Before its label (a lucide icon). */
   icon?: ReactNode;
+  /** The trigger's text while it is picked ("Written for this step"). */
+  selectedLabel?: string;
 };
 
 export type PromptPickerProps = {
@@ -75,6 +77,13 @@ export type PromptPickerProps = {
    * An empty string shows the placeholder.
    */
   valueLabel?: string;
+  /**
+   * The picked prompt's line when the list doesn't hold it (a teammate's
+   * prompt on a workflow step, "Added by …"): it gets a row of its own,
+   * named by `valueLabel`, with no Edit or View, so it shows as picked
+   * until another row replaces it. Without it no such row is drawn.
+   */
+  unlistedLine?: string;
   /** A row was picked: a prompt's id, or null for `leadingOption`. */
   onChange: (promptId: string | null) => void;
   /** A first row that is not a saved prompt; picking it sends null. */
@@ -111,7 +120,8 @@ export type PromptPickerProps = {
  * ten prompts, a search (which trades the folder groups for the kinds, each
  * row naming its folder), the holder's folder first, Edit or View on each
  * row, and a footer with Go to Prompts and Add prompt. A host may lead the
- * list with a row of its own (`leadingOption`) and show the picked prompt
+ * list with a row of its own (`leadingOption`), keep a row for a picked
+ * prompt its list doesn't hold (`unlistedLine`), and show the picked prompt
  * under the field (`showPreview`). The prompt view a row opens is the
  * host's (`usePromptView`), drawn where the host wants it.
  */
@@ -122,6 +132,7 @@ export function PromptPicker({
   prompts,
   value,
   valueLabel,
+  unlistedLine,
   onChange,
   leadingOption,
   preferredFolder = null,
@@ -199,11 +210,9 @@ export function PromptPicker({
         label: leadingOption.label,
         description: leadingOption.description,
         leading: leadingOption.icon,
+        selectedLabel: leadingOption.selectedLabel,
       }
     : null;
-  const groups = leading
-    ? [{ heading: undefined, options: [leading] }, ...promptGroups]
-    : promptGroups;
 
   // The trigger names the picked prompt from the host or the full list, so
   // a kind filter that hides it never shows another.
@@ -211,6 +220,21 @@ export function PromptPicker({
     value === null
       ? undefined
       : (valueLabel ?? prompts.find((prompt) => prompt.id === value)?.name);
+  // A picked prompt the list doesn't hold keeps a row, under the host's.
+  const unlisted: ComboboxOption | null =
+    value !== null &&
+    unlistedLine !== undefined &&
+    pickedLabel &&
+    !prompts.some((prompt) => prompt.id === value)
+      ? { value, label: pickedLabel, description: unlistedLine || undefined }
+      : null;
+  const firstRows = [leading, unlisted].filter(
+    (option): option is ComboboxOption => option !== null,
+  );
+  const groups =
+    firstRows.length > 0
+      ? [{ heading: undefined, options: firstRows }, ...promptGroups]
+      : promptGroups;
   const valueOption =
     value === null
       ? (leading ?? undefined)
@@ -297,7 +321,9 @@ export function PromptPicker({
       {field}
       {(line || action || usedBy) && (
         <Card variant="filled" padding="sm" data-slot="prompt-preview">
-          {line && <p className="line-clamp-3 text-xs">{line}</p>}
+          {line && (
+            <p className="text-muted-foreground line-clamp-3 text-xs">{line}</p>
+          )}
           {(action || usedBy) && (
             <div className="flex flex-wrap items-center gap-3 text-xs">
               {action && (
@@ -311,8 +337,8 @@ export function PromptPicker({
                   {action.icon}
                   {t(
                     action.editable
-                      ? 'settings.prompts.edit'
-                      : 'settings.prompts.view',
+                      ? 'settings.prompts.editPrompt'
+                      : 'settings.prompts.viewPrompt',
                   )}
                 </Button>
               )}

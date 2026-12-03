@@ -1143,7 +1143,6 @@
         "addAssignment": "Add assignment",
         "addCondition": "Add condition",
         "advancedSettings": "Advanced settings",
-        "agentType": "Agent Type",
         "agentTypePlaceholder": "Select agent type",
         "aiAgent": "AI Agent",
         "approvalToolWarning": "Some actions of {{tools}} are set to Ask first, and a workflow step can't wait for an approval yet: the run stops if this step uses one. Set those actions to Allow in the tool's settings.",
@@ -1179,8 +1178,8 @@
         "filePassingHint": "Auto: send native when the model supports it, otherwise extract text. Numbered lines: the whole text, each line marked [D#:L#] for citing.",
         "inputFiles": "Input files",
         "inputFilesHint": "Artifacts/upstream refs staged as files in the sandbox (one becomes inputs/<name>).",
+        "inputOutput": "Input and output",
         "invalidSchema": "Invalid JSON schema: {{error}}",
-        "knowledge": "Knowledge",
         "learnMore": "Learn more",
         "loadFailedDescription": "Nothing was changed. Retry, or come back in a moment.",
         "loadFailedTitle": "Unable to load workflow",
@@ -1202,9 +1201,10 @@
         "loopOutputHint": "The list of results, one per item.",
         "loopResultVariable": "Item result",
         "loopResultVariableHint": "The variable whose value is each item's result. Empty uses the output of the last node that ran.",
+        "message": "Message",
+        "messageHint": "What this step sends the agent. Leave it empty to send the user's message.",
         "modeAdvanced": "Advanced",
         "modeSimple": "Simple",
-        "model": "Model",
         "modelNoStructuredOutput": "Selected model does not support structured output.",
         "modelPlaceholder": "Select a model",
         "newWorkflow": "New Workflow",
@@ -1217,24 +1217,27 @@
         "operator": "Operator",
         "optional": "Optional",
         "output": "Output",
-        "outputVariable": "Output Variable",
+        "outputVariable": "Output variable",
         "outputVariablePlaceholder": "Variable name for output",
         "paletteHint": "Drag onto the canvas, or click to add.",
-        "promptTemplate": "Prompt Template",
+        "promptChangesApply": "Changes apply to everything that uses this prompt: {{usage}}.",
         "promptTemplatePlaceholder": "Use {{example}} for dynamic content",
+        "promptWriteHere": "Write a prompt for this step",
+        "promptWriteHereDescription": "Only this step uses it",
+        "promptWritten": "Written for this step",
+        "saveAsPrompt": "Save as prompt",
         "saveFailed": "Failed to save workflow",
         "setStateHint": "Modify workflow variables",
         "sources": "Knowledge",
         "startNode": "Start Node",
         "stateIntro": "Assign values to the workflow's state variables.",
         "stateTitle": "Set global variables",
+        "stepPromptPlaceholder": "What should the agent do in this step?",
         "streamOutput": "Step details in the chat stream",
         "streamOutputHint": "What a finished step's event in the chat stream carries. Summary sends a preview when the output is large; the full values stay in the run. Status only leaves the output out of the event; to keep the node's answer out of the chat too, turn off Stream output to user.",
         "streamToUser": "Stream output to user",
-        "streamToUserDescription": "Show this node's answer in the chat as it's written",
-        "structuredOutput": "Structured Output (JSON Schema)",
-        "systemPrompt": "System Prompt",
-        "systemPromptPlaceholder": "System prompt for the agent",
+        "streamToUserDescription": "Show this step's answer in the chat as it's written",
+        "structuredOutput": "Structured output (JSON schema)",
         "timeout": "Timeout (seconds)",
         "title": "Title",
         "titlePlaceholder": "Enter node title",
@@ -1368,6 +1371,7 @@
       "undoHint": "Undo (Ctrl+Z)",
       "validation": {
         "agentModel": "Agent \"{{name}}\" must have a model selected",
+        "agentPrompt": "Agent \"{{name}}\" needs a prompt: write one or pick a saved prompt",
         "agentSchema": "Agent \"{{name}}\" JSON schema {{error}}",
         "agentStructuredOutput": "Agent \"{{name}}\" selected model does not support structured output",
         "askPerson": {
@@ -4497,6 +4501,7 @@
       "editConflict": "Someone else changed this prompt. Reopen it to see their version.",
       "editConflictLeave": "Someone else changed this prompt. Save your changes as a copy instead.",
       "editNamed": "Edit {{name}}",
+      "editPrompt": "Edit prompt",
       "filters": {
         "all": "All"
       },
@@ -4541,7 +4546,8 @@
       "unsavedChanges": "You have unsaved changes that will be lost if you leave without saving.",
       "useInChats": "Use {{name}} in chats",
       "view": "View",
-      "viewNamed": "View {{name}}"
+      "viewNamed": "View {{name}}",
+      "viewPrompt": "View prompt"
     },
     "sources": {
       "actions": "Actions",
@@ -5830,6 +5836,8 @@
       "view": "View"
     },
     "usage": {
+      "agentsAndWorkflows": "Used by {{agents}} and {{workflows}}",
+      "agentsAndWorkflowsShort": "{{agents}} and {{workflows}}",
       "agentsShort_one": "{{formatted}} agent",
       "agentsShort_other": "{{formatted}} agents",
       "agents_one": "Used by {{formatted}} agent",
@@ -5843,7 +5851,11 @@
       "inChatsOff": "Off in my chats",
       "inChatsOn": "On in my chats",
       "others_one": "and {{formatted}} other on your teams",
-      "others_other": "and {{formatted}} others on your teams"
+      "others_other": "and {{formatted}} others on your teams",
+      "workflowsShort_one": "{{formatted}} workflow",
+      "workflowsShort_other": "{{formatted}} workflows",
+      "workflows_one": "Used by {{formatted}} workflow",
+      "workflows_other": "Used by {{formatted}} workflows"
     }
   },
   "sharedConv": {

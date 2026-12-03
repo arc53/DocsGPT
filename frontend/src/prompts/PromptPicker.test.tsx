@@ -250,9 +250,58 @@ describe('PromptPicker', () => {
     expect(preview.textContent).toContain('settings.usage.agentsShort');
     const edit = preview.querySelector<HTMLButtonElement>('button')!;
     expect(edit.getAttribute('aria-label')).toBe('settings.prompts.editNamed');
-    expect(edit.textContent).toBe('settings.prompts.edit');
+    expect(edit.textContent).toBe('settings.prompts.editPrompt');
     await click(edit);
     expect(onOpenPrompt).toHaveBeenCalledWith(PROMPTS[1]);
+  });
+
+  it('previews a prompt the role cannot change with View', async () => {
+    await renderPicker({
+      value: 'theirs',
+      showPreview: true,
+      onOpenPrompt: vi.fn(),
+    });
+    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
+    const view = preview.querySelector<HTMLButtonElement>('button')!;
+    expect(view.getAttribute('aria-label')).toBe('settings.prompts.viewNamed');
+    expect(view.textContent).toBe('settings.prompts.viewPrompt');
+  });
+
+  it('names the host row as picked with its selectedLabel', async () => {
+    await renderPicker({
+      value: null,
+      leadingOption: { ...LEADING, selectedLabel: 'Written for this step' },
+    });
+    expect(trigger().textContent).toContain('Written for this step');
+    expect(trigger().textContent).not.toContain('Write a prompt');
+    await openPicker();
+    expect(document.body.querySelector('[cmdk-item]')!.textContent).toContain(
+      'Write a prompt for this step',
+    );
+  });
+
+  // A teammate's prompt on the step: the caller's list doesn't hold it, so
+  // it gets a row of its own, picked, with no Edit or View, until another
+  // row replaces it.
+  it('keeps a row for a picked prompt the list does not hold', async () => {
+    const { onChange } = await renderPicker({
+      value: 'p9',
+      valueLabel: "Lena's rules",
+      unlistedLine: 'Added by lena@example.com',
+      leadingOption: LEADING,
+      onOpenPrompt: vi.fn(),
+      showPreview: true,
+    });
+    expect(trigger().textContent).toContain("Lena's rules");
+    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
+    await openPicker();
+    const kept = row('p9');
+    expect(kept.textContent).toContain("Lena's rules");
+    expect(kept.textContent).toContain('Added by lena@example.com');
+    expect(kept.getAttribute('data-checked')).toBe('true');
+    expect(kept.querySelector('[data-slot="combobox-row-action"]')).toBeNull();
+    await click(document.body.querySelector<HTMLElement>('[cmdk-item]')!);
+    expect(onChange).toHaveBeenLastCalledWith(null);
   });
 
   it('shows no preview for the host row, or unless asked', async () => {

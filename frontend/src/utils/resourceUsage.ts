@@ -13,3 +13,24 @@ import type { ResourceUsage } from '../settings/types';
 export const agentUseCount = (
   usage: ResourceUsage | null | undefined,
 ): number => (usage?.agents?.length ?? 0) + (usage?.others ?? 0);
+
+/**
+ * How many workflows and how many other agents use a resource. The agents
+ * the caller can't open (`others`) count as agents: their kind isn't sent.
+ *
+ * Args:
+ *   usage: The resource's `used_by`.
+ *
+ * Returns:
+ *   `agents` (classic and research, with the uncounted kinds) and
+ *   `workflows`.
+ */
+export const agentUseCounts = (
+  usage: ResourceUsage | null | undefined,
+): { agents: number; workflows: number } => {
+  const listed = usage?.agents ?? [];
+  const workflows = listed.filter(
+    (agent) => agent.agent_type === 'workflow',
+  ).length;
+  return { agents: agentUseCount(usage) - workflows, workflows };
+};

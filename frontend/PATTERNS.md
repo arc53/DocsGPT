@@ -801,9 +801,16 @@ text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="toolbar"`
   their body is one muted `text-sm` line saying what the node does. Its fields pass
   `labelSurface="background"` and its row boxes (a condition case, a state
   assignment) are `Card variant="subtle" padding="sm"`. The agent node's
-  fields are grouped by `SectionHeader size="xs" as="h3"` (Model, Prompt,
-  Knowledge, Output) with an Advanced settings `CollapsibleTrigger` that
-  opens on its own when one of its settings is set. The column is narrow, so
+  fields follow the agent form's order and names, grouped by `SectionHeader
+size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
+  Model, then the step's own Input and output (Message, Output variable,
+  Stream output), with an Advanced settings `CollapsibleTrigger` that
+  opens on its own when one of its settings is set. The Prompt is the agent
+  form's `PromptPicker` led by "Write a prompt for this step" (the step's own
+  text, in the Message's variables editor, with Save as prompt) and with a
+  preview card under it; a saved prompt opens in the panel's body
+  (`usePromptView`, a crumb back to the step), widened to half
+  (`atLeast`), warning who else a change reaches. The column is narrow, so
   every field stacks at full width (`flex flex-col gap-5`), Agent type and
   Model included; no two-up grids. A row box's title is `SectionHeader
 size="xs" as="h4"`. In an If / Else case's Simple mode, the operator Select

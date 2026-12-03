@@ -219,4 +219,27 @@ describe('usePromptView', () => {
       listed: undefined,
     });
   });
+
+  // Save as prompt on a workflow step: the step's text, ready to name.
+  it('opens a new prompt holding the text it is given', async () => {
+    await mount();
+    await act(async () =>
+      view().addPrompt({ name: 'Triage', content: 'Route the request.' }),
+    );
+    expect(view().detail.target).toEqual({
+      kind: 'new',
+      copyOf: null,
+      draft: false,
+    });
+    expect(view().detail.name).toBe('Triage');
+    expect(view().detail.content).toBe('Route the request.');
+    // Nothing typed in the view yet: leaving it asks nothing.
+    expect(view().dirty).toBe(false);
+  });
+
+  it('draws a warning above the fields when the host gives one', async () => {
+    await mount({}, { warning: <p data-testid="warning">Shared</p> });
+    await act(async () => view().openPrompt(own));
+    expect(container.querySelector('[data-testid="warning"]')).not.toBeNull();
+  });
 });

@@ -1261,4 +1261,99 @@ describe('WorkflowBuilder canvas', () => {
       );
     });
   });
+
+  describe("an AI Agent step's prompt", () => {
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === label,
+      );
+    const config = () =>
+      (panel.props!.node as { data: { config: Record<string, unknown> } }).data
+        .config;
+    const publishErrors = async () => {
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      return container.querySelector('[role="alert"]')?.textContent ?? '';
+    };
+
+    // B3: not the chat preset and not pre-typed text; the step's own text
+    // waits for the user.
+    it('starts a new step on its own prompt, empty', async () => {
+      await render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-add="agent"]')!
+          .click(),
+      );
+      const added = [
+        ...container.querySelectorAll<HTMLButtonElement>('[data-node]'),
+      ].find((b) => b.dataset.node!.startsWith('agent_'))!;
+      await act(async () => added.click());
+      expect(config()).toEqual(
+        expect.objectContaining({ system_prompt: '', prompt_id: null }),
+      );
+    });
+
+    // Like a step's model: a draft saves without it, publishing asks for it.
+    it('asks for a prompt before publishing a step with neither text nor a saved one', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = workflowWith({
+        model_id: 'm1',
+        llm_name: 'openai',
+        system_prompt: '  ',
+        prompt_id: null,
+      });
+      await render();
+      expect(await publishErrors()).toContain(
+        'agents.workflow.validation.agentPrompt',
+      );
+    });
+
+    it('publishes a step that runs a saved prompt over empty text', async () => {
+      api.agentStatus = 'draft';
+      api.updateAgent.mockImplementation(() =>
+        ok({ success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      api.workflow = workflowWith({
+        model_id: 'm1',
+        llm_name: 'openai',
+        system_prompt: '',
+        prompt_id: 'p1',
+      });
+      await render();
+      expect(await publishErrors()).not.toContain(
+        'agents.workflow.validation.agentPrompt',
+      );
+    });
+
+    it("hands the panel the prompts' names and who added them", async () => {
+      api.workflow = {
+        ...workflowWith({ model_id: 'm1', prompt_id: 'p9' }),
+        ref_details: {
+          tools: [],
+          sources: [],
+          folders: [],
+          prompts: [{ id: 'p9', name: "Lena's rules" }],
+        },
+        resource_sponsors: [
+          {
+            key: 'prompt:p9',
+            type: 'prompt',
+            id: 'p9',
+            user_id: 'lena',
+            label: 'lena@example.com',
+            active: true,
+          },
+        ],
+      };
+      await render();
+      await select('agent');
+      expect(panel.props!.attachedPrompts).toEqual([
+        { id: 'p9', label: "Lena's rules" },
+      ]);
+      const addedBy = panel.props!.promptAddedBy as (id: string) => string;
+      expect(addedBy('p9')).toBe('agents.form.sponsors.addedBy');
+      expect(addedBy('p1')).toBeNull();
+    });
+  });
 });

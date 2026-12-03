@@ -1,3 +1,4 @@
+import { BookmarkPlus, PencilLine } from 'lucide-react';
 import {
   type MouseEvent,
   useEffect,
@@ -11,6 +12,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { type Edge, type Node } from 'reactflow';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -34,10 +36,19 @@ import {
   selectConnections,
   selectConnectorCatalog,
 } from '../../../connectors/connectorsSlice';
+import type { Prompt } from '../../../models/misc';
 import {
+  selectPrompts,
   selectSourceDocs,
   selectToken,
 } from '../../../preferences/preferenceSlice';
+import { PromptPicker } from '../../../prompts/PromptPicker';
+import { PRESET_PROMPT_IDS } from '../../../prompts/promptAccess';
+import type { PickerPrompt } from '../../../prompts/promptPickerGroups';
+import { usePromptView } from '../../../prompts/usePromptView';
+import { usedByLabels } from '../../../settings/UsedByAgents';
+import { selectCanCreateHere } from '../../../settings/workspaceAccess';
+import { agentUseCount } from '../../../utils/resourceUsage';
 import type { AppDispatch } from '../../../store';
 import {
   type FolderRefDetail,
@@ -144,6 +155,18 @@ interface AgentPanelProps extends NodePanelBodyProps {
   holderWorkspace?: ItemWorkspace;
   /** The workflow's folder: the pickers list what is filed there first. */
   holderFolderId?: string | null;
+  /**
+   * Names of the prompts the workflow's steps run (`ref_details.prompts`):
+   * a teammate's one the caller's list doesn't hold still reads by name.
+   */
+  attachedPrompts?: { id: string; label: string }[];
+  /** "Added by …" for a prompt that runs with an editor's access, else null. */
+  promptAddedBy?: (promptId: string) => string | null;
+  /**
+   * The step's prompt view opened or closed: the panel widens for it and
+   * its title field steps aside.
+   */
+  onPromptViewChange?: (open: boolean) => void;
 }
 
 /** A picked id added when missing, removed when present. */
@@ -187,10 +210,16 @@ export function hasAdvancedAgentSettings(
   );
 }
 
+const NO_PROMPTS: Prompt[] = [];
+
 /**
- * Settings for an AI Agent node, grouped Model, Prompt, Knowledge and Output
- * like classic Overview, with documents, file passing, structured output and
- * retries under an Advanced settings disclosure.
+ * Settings for an AI Agent node, laid out like the agent form: Knowledge and
+ * behaviour (knowledge, tools, the prompt), Model, then the step's own Input
+ * and output (the message it sends, its output), with documents, file
+ * passing, structured output and retries under an Advanced settings
+ * disclosure. The prompt is a saved one from the Prompts page or the step's
+ * own text ("Write a prompt for this step"), which Save as prompt turns into
+ * a saved one; a saved one opens in the panel, in place of the settings.
  */
 export default function AgentPanel({
   node,
@@ -215,6 +244,9 @@ export default function AgentPanel({
   onReconnect,
   holderWorkspace,
   holderFolderId = null,
+  attachedPrompts = [],
+  promptAddedBy,
+  onPromptViewChange,
 }: AgentPanelProps) {
   const { t } = useTranslation();
   const streamId = useId();
@@ -357,141 +389,108 @@ export default function AgentPanel({
     )
     .map((tool) => getToolDisplayName(tool));
 
+  // The step's prompt: a saved one (`prompt_id`), or its own text.
+  const prompts = useSelector(selectPrompts) ?? NO_PROMPTS;
+  const canCreatePrompt = useSelector(selectCanCreateHere);
+  const pickerPrompts = useMemo(
+    () => pickerScope.scope(prompts as PickerPrompt[]),
+    [pickerScope, prompts],
+  );
+  const promptPickerId = useId();
+  const promptId =
+    typeof config.prompt_id === 'string' && config.prompt_id
+      ? config.prompt_id
+      : null;
+  const stepText =
+    typeof config.system_prompt === 'string' ? config.system_prompt : '';
+  const stepTitle =
+    node.data.title || node.data.label || t('agents.workflow.builder.aiAgent');
+  // A new prompt is the current workspace's, so none for a workflow that
+  // lives in another, or for a role that can't create there.
+  const canAddPrompt = canCreatePrompt && !pickerScope.holderElsewhere;
+  const promptView = usePromptView({
+    prompts,
+    returnFocusId: promptPickerId,
+    folderId: pickerScope.holderElsewhere ? null : holderFolderId,
+    getPickedId: () => latest.current.node.data.config?.prompt_id ?? null,
+    // A new prompt (Add prompt, Save as prompt, a copy kept after a
+    // conflict over the picked one) goes on the step.
+    onSaved: ({ id, created }) => {
+      if (!created || !mounted.current) return;
+      const { node: current, onUpdate: update } = latest.current;
+      update({ config: { ...(current.data.config || {}), prompt_id: id } });
+    },
+  });
+  const promptViewOpen = promptView.open;
+  const reportView = useRef(onPromptViewChange);
+  useEffect(() => {
+    reportView.current = onPromptViewChange;
+  });
+  useEffect(() => {
+    reportView.current?.(promptViewOpen);
+  }, [promptViewOpen]);
+  useEffect(() => () => reportView.current?.(false), []);
+
+  // A prompt the caller's list doesn't hold (a teammate's, the owner's
+  // private one) reads by its name from the workflow and stays remove-only.
+  const preset = promptId !== null && PRESET_PROMPT_IDS.includes(promptId);
+  const promptUnlisted =
+    promptId !== null &&
+    !preset &&
+    !pickerPrompts.some((prompt) => prompt.id === promptId);
+  const promptValueLabel =
+    promptId === null
+      ? undefined
+      : prompts.find((prompt) => prompt.id === promptId)?.name ||
+        attachedPrompts.find((item) => item.id === promptId)?.label ||
+        (preset ? promptId : t('agents.form.sponsors.unknownItem'));
+  const promptAddedByLine =
+    promptId === null
+      ? null
+      : (promptAddedBy?.(promptId) ??
+        (promptUnlisted ? attachedDescription : null));
+
+  if (promptViewOpen) {
+    const target = promptView.detail.target;
+    const opened =
+      target?.kind === 'edit'
+        ? (prompts.find((prompt) => prompt.id === target.prompt.id) ??
+          target.prompt)
+        : null;
+    // Editing here edits the shared prompt: say who else it reaches.
+    const shared =
+      opened !== null &&
+      !promptView.detail.readOnly &&
+      agentUseCount(opened.used_by) > 0;
+    return (
+      <>
+        {promptView.render({
+          parentLabel: stepTitle,
+          showUsedBy: !shared,
+          idPrefix: `${node.id}-prompt`,
+          warning: shared ? (
+            <Alert variant="warning">
+              <AlertDescription>
+                {t('agents.workflow.builder.promptChangesApply', {
+                  ...NO_ESCAPE,
+                  usage: usedByLabels(t, opened.used_by).short,
+                })}
+              </AlertDescription>
+            </Alert>
+          ) : null,
+        })}
+        {promptView.renderDialog()}
+      </>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <section className="flex flex-col gap-5">
         <SectionHeader
           as="h3"
           size="xs"
-          title={t('agents.form.sections.model')}
-        />
-        <div className="flex flex-col gap-5">
-          <FormField
-            label={t('agents.workflow.builder.agentType')}
-            labelSurface="background"
-          >
-            <Select
-              value={config.agent_type || 'classic'}
-              onValueChange={(value) => updateConfig({ agent_type: value })}
-            >
-              <SelectTrigger size="field" className="w-full">
-                <SelectValue
-                  placeholder={t(
-                    'agents.workflow.builder.agentTypePlaceholder',
-                  )}
-                />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="classic">
-                  {t('agents.form.agentTypes.classic')}
-                </SelectItem>
-                <SelectItem value="research">
-                  {t('agents.form.agentTypes.research')}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </FormField>
-          <FormField
-            label={t('agents.workflow.builder.model')}
-            labelSurface="background"
-          >
-            <Select
-              value={config.model_id || ''}
-              onValueChange={(value) =>
-                updateConfig({
-                  model_id: value,
-                  llm_name:
-                    availableModels.find((m) => m.id === value)?.provider || '',
-                })
-              }
-            >
-              <SelectTrigger size="field" className="w-full">
-                <SelectValue
-                  placeholder={t('agents.workflow.builder.modelPlaceholder')}
-                />
-              </SelectTrigger>
-              <SelectContent>
-                {builtinModels.length > 0 && (
-                  <SelectGroup>
-                    <SelectLabel>
-                      {t('settings.customModels.modelsGroup.builtin')}
-                    </SelectLabel>
-                    {builtinModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
-                        {model.display_name} · {model.provider}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                )}
-                {teamModels.length > 0 && (
-                  <SelectGroup>
-                    <SelectLabel>
-                      {t('settings.customModels.team.pickerGroup')}
-                    </SelectLabel>
-                    {teamModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
-                        {model.display_name} · {model.provider}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                )}
-                {userModels.length > 0 && (
-                  <SelectGroup>
-                    <SelectLabel>
-                      {modelsFromOwner
-                        ? t('settings.customModels.modelsGroup.owner')
-                        : t('settings.customModels.modelsGroup.user')}
-                    </SelectLabel>
-                    {userModels.map((model) => (
-                      <SelectItem key={model.id} value={model.id}>
-                        {model.display_name} · {model.provider}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                )}
-              </SelectContent>
-            </Select>
-          </FormField>
-        </div>
-      </section>
-
-      <section className="flex flex-col gap-5">
-        <SectionHeader
-          as="h3"
-          size="xs"
-          title={t('agents.form.sections.prompt')}
-        />
-        <FormField
-          label={t('agents.workflow.builder.systemPrompt')}
-          labelSurface="background"
-        >
-          <Textarea
-            value={config.system_prompt ?? ''}
-            onChange={(e) => updateConfig({ system_prompt: e.target.value })}
-            rows={3}
-            placeholder={t('agents.workflow.builder.systemPromptPlaceholder')}
-          />
-        </FormField>
-        <PromptTextArea
-          label={t('agents.workflow.builder.promptTemplate')}
-          labelSurface="background"
-          value={config.prompt_template || ''}
-          onChange={(val) => updateConfig({ prompt_template: val })}
-          nodes={nodes}
-          edges={edges}
-          selectedNodeId={node.id}
-          placeholder={t('agents.workflow.builder.promptTemplatePlaceholder', {
-            ...NO_ESCAPE,
-            example: '{{ agent.variable }}',
-          })}
-        />
-      </section>
-
-      <section className="flex flex-col gap-5">
-        <SectionHeader
-          as="h3"
-          size="xs"
-          title={t('agents.workflow.builder.knowledge')}
+          title={t('agents.form.sections.knowledge')}
         />
         <FormField
           label={t('agents.workflow.builder.sources')}
@@ -590,13 +589,191 @@ export default function AgentPanel({
             </AlertDescription>
           </Alert>
         )}
+        <div className="flex flex-col gap-2">
+          <PromptPicker
+            id={promptPickerId}
+            label={t('agents.form.sections.prompt')}
+            prompts={pickerPrompts}
+            value={promptId}
+            valueLabel={promptValueLabel}
+            unlistedLine={
+              promptUnlisted ? (promptAddedByLine ?? undefined) : undefined
+            }
+            onChange={(id) => updateConfig({ prompt_id: id })}
+            leadingOption={{
+              label: t('agents.workflow.builder.promptWriteHere'),
+              description: t(
+                'agents.workflow.builder.promptWriteHereDescription',
+              ),
+              icon: <PencilLine />,
+              selectedLabel: t('agents.workflow.builder.promptWritten'),
+            }}
+            preferredFolder={holderFolder}
+            onOpenPrompt={promptView.openPrompt}
+            onAddPrompt={
+              canAddPrompt ? () => promptView.addPrompt() : undefined
+            }
+            onNavigate={(close) => (event) => {
+              close?.();
+              onNavigateAway?.(event);
+            }}
+            showPreview
+          />
+          {/* Who added a prompt that runs with their access, seen without
+              opening the picker, as on the agent form. */}
+          {promptAddedByLine && (
+            <p className="text-muted-foreground text-xs">{promptAddedByLine}</p>
+          )}
+          {promptId === null && (
+            <PromptTextArea
+              ariaLabel={t('agents.form.sections.prompt')}
+              value={stepText}
+              onChange={(val) => updateConfig({ system_prompt: val })}
+              nodes={nodes}
+              edges={edges}
+              selectedNodeId={node.id}
+              rows={5}
+              grow
+              placeholder={t('agents.workflow.builder.stepPromptPlaceholder')}
+              actions={
+                canAddPrompt && stepText.trim() ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="inline"
+                    onClick={() =>
+                      promptView.addPrompt({
+                        name: stepTitle,
+                        content: stepText,
+                      })
+                    }
+                  >
+                    <BookmarkPlus className="size-4" />
+                    {t('agents.workflow.builder.saveAsPrompt')}
+                  </Button>
+                ) : null
+              }
+            />
+          )}
+        </div>
       </section>
 
       <section className="flex flex-col gap-5">
         <SectionHeader
           as="h3"
           size="xs"
-          title={t('agents.workflow.builder.output')}
+          title={t('agents.form.sections.model')}
+        />
+        <div className="flex flex-col gap-5">
+          <FormField
+            label={t('agents.form.sections.agentType')}
+            labelSurface="background"
+          >
+            <Select
+              value={config.agent_type || 'classic'}
+              onValueChange={(value) => updateConfig({ agent_type: value })}
+            >
+              <SelectTrigger size="field" className="w-full">
+                <SelectValue
+                  placeholder={t(
+                    'agents.workflow.builder.agentTypePlaceholder',
+                  )}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="classic">
+                  {t('agents.form.agentTypes.classic')}
+                </SelectItem>
+                <SelectItem value="research">
+                  {t('agents.form.agentTypes.research')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </FormField>
+          <FormField
+            label={t('agents.form.sections.model')}
+            labelSurface="background"
+          >
+            <Select
+              value={config.model_id || ''}
+              onValueChange={(value) =>
+                updateConfig({
+                  model_id: value,
+                  llm_name:
+                    availableModels.find((m) => m.id === value)?.provider || '',
+                })
+              }
+            >
+              <SelectTrigger size="field" className="w-full">
+                <SelectValue
+                  placeholder={t('agents.workflow.builder.modelPlaceholder')}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {builtinModels.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>
+                      {t('settings.customModels.modelsGroup.builtin')}
+                    </SelectLabel>
+                    {builtinModels.map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        {model.display_name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
+                {teamModels.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>
+                      {t('settings.customModels.team.pickerGroup')}
+                    </SelectLabel>
+                    {teamModels.map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        {model.display_name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
+                {userModels.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>
+                      {modelsFromOwner
+                        ? t('settings.customModels.modelsGroup.owner')
+                        : t('settings.customModels.modelsGroup.user')}
+                    </SelectLabel>
+                    {userModels.map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        {model.display_name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
+              </SelectContent>
+            </Select>
+          </FormField>
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-5">
+        <SectionHeader
+          as="h3"
+          size="xs"
+          title={t('agents.workflow.builder.inputOutput')}
+        />
+        <PromptTextArea
+          label={t('agents.workflow.builder.message')}
+          labelSurface="background"
+          hint={t('agents.workflow.builder.messageHint')}
+          value={config.prompt_template || ''}
+          onChange={(val) => updateConfig({ prompt_template: val })}
+          nodes={nodes}
+          edges={edges}
+          selectedNodeId={node.id}
+          grow
+          placeholder={t('agents.workflow.builder.promptTemplatePlaceholder', {
+            ...NO_ESCAPE,
+            example: '{{ agent.variable }}',
+          })}
         />
         <FormField
           label={t('agents.workflow.builder.outputVariable')}

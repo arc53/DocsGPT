@@ -84,4 +84,59 @@ describe('UsedByAgents', () => {
       'Their draft',
     );
   });
+
+  // A workflow is an agent too, but "2 agents" hides that the prompt runs in
+  // a workflow's step: the count names workflows apart.
+  it('counts workflows apart from agents', async () => {
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <UsedByAgents
+            usage={{
+              agents: [
+                { id: 'a1', name: 'Helpdesk', can_edit: true },
+                {
+                  id: 'w1',
+                  name: 'Triage',
+                  agent_type: 'workflow',
+                  can_edit: true,
+                },
+              ],
+              others: 1,
+            }}
+          />
+        </MemoryRouter>,
+      ),
+    );
+    const trigger = container.querySelector('button')!;
+    expect(trigger.textContent).toContain(
+      'settings.usage.agentsAndWorkflowsShort',
+    );
+    expect(trigger.getAttribute('aria-label')).toContain(
+      'settings.usage.agentsAndWorkflows',
+    );
+    await act(async () => trigger.click());
+    const content = document.querySelector('[data-slot="popover-content"]')!;
+    const icons = Array.from(content.querySelectorAll('li svg')).map((svg) =>
+      svg.getAttribute('class'),
+    );
+    expect(icons[0]).toContain('lucide-bot');
+    expect(icons[1]).toContain('lucide-workflow');
+  });
+
+  it('names workflows alone when only workflows use it', async () => {
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <UsedByAgents
+            usage={{
+              agents: [{ id: 'w1', name: 'Triage', agent_type: 'workflow' }],
+              others: 0,
+            }}
+          />
+        </MemoryRouter>,
+      ),
+    );
+    expect(container.textContent).toContain('settings.usage.workflowsShort');
+  });
 });

@@ -1155,7 +1155,6 @@
         "addAssignment": "Añadir asignación",
         "addCondition": "Añadir condición",
         "advancedSettings": "Configuración avanzada",
-        "agentType": "Tipo de agente",
         "agentTypePlaceholder": "Selecciona el tipo de agente",
         "aiAgent": "Agente de IA",
         "approvalToolWarning": "Algunas acciones de {{tools}} están en «Preguntar antes», y un paso del flujo de trabajo aún no puede esperar una aprobación: la ejecución se detiene si este paso usa una. Cambia esas acciones a «Permitir» en los ajustes de la herramienta.",
@@ -1191,8 +1190,8 @@
         "filePassingHint": "Auto: envía el archivo nativo si el modelo lo admite; si no, extrae el texto. Líneas numeradas: el texto completo, con cada línea marcada [D#:L#] para citarla.",
         "inputFiles": "Archivos de entrada",
         "inputFilesHint": "Artefactos o referencias anteriores que se colocan como archivos en el entorno aislado (cada uno pasa a ser inputs/<name>).",
+        "inputOutput": "Entrada y salida",
         "invalidSchema": "Esquema JSON no válido: {{error}}",
-        "knowledge": "Conocimiento",
         "learnMore": "Más información",
         "loadFailedDescription": "No se cambió nada. Vuelve a intentarlo o regresa en un momento.",
         "loadFailedTitle": "No se puede cargar el flujo de trabajo",
@@ -1214,9 +1213,10 @@
         "loopOutputHint": "La lista de resultados, uno por elemento.",
         "loopResultVariable": "Resultado del elemento",
         "loopResultVariableHint": "La variable cuyo valor es el resultado de cada elemento. Si se deja vacía, se usa la salida del último nodo ejecutado.",
+        "message": "Mensaje",
+        "messageHint": "Lo que este paso envía al agente. Déjalo vacío para enviar el mensaje del usuario.",
         "modeAdvanced": "Avanzado",
         "modeSimple": "Simple",
-        "model": "Modelo",
         "modelNoStructuredOutput": "El modelo seleccionado no admite salida estructurada.",
         "modelPlaceholder": "Selecciona un modelo",
         "newWorkflow": "Nuevo flujo de trabajo",
@@ -1232,21 +1232,24 @@
         "outputVariable": "Variable de salida",
         "outputVariablePlaceholder": "Nombre de la variable de salida",
         "paletteHint": "Arrástralo al lienzo o haz clic para añadirlo.",
-        "promptTemplate": "Plantilla de prompt",
+        "promptChangesApply": "Los cambios se aplican a todo lo que usa este prompt: {{usage}}.",
         "promptTemplatePlaceholder": "Usa {{example}} para contenido dinámico",
+        "promptWriteHere": "Escribe un prompt para este paso",
+        "promptWriteHereDescription": "Solo lo usa este paso",
+        "promptWritten": "Escrito para este paso",
+        "saveAsPrompt": "Guardar como prompt",
         "saveFailed": "No se pudo guardar el flujo de trabajo",
         "setStateHint": "Modifica las variables del flujo de trabajo",
         "sources": "Conocimiento",
         "startNode": "Nodo de inicio",
         "stateIntro": "Asigna valores a las variables de estado del flujo de trabajo.",
         "stateTitle": "Establecer variables globales",
+        "stepPromptPlaceholder": "¿Qué debe hacer el agente en este paso?",
         "streamOutput": "Detalles del paso en el flujo del chat",
         "streamOutputHint": "Lo que lleva el evento de un paso terminado en el flujo del chat. Resumen envía una vista previa cuando la salida es grande; los valores completos quedan en la ejecución. Solo estado deja la salida fuera del evento; para que la respuesta del nodo tampoco llegue al chat, desactiva «Transmitir la salida al usuario».",
         "streamToUser": "Transmitir la salida al usuario",
-        "streamToUserDescription": "Muestra la respuesta de este nodo en el chat mientras se escribe",
+        "streamToUserDescription": "Muestra la respuesta de este paso en el chat mientras se escribe",
         "structuredOutput": "Salida estructurada (esquema JSON)",
-        "systemPrompt": "Prompt del sistema",
-        "systemPromptPlaceholder": "Prompt del sistema para el agente",
         "timeout": "Tiempo límite (segundos)",
         "title": "Título",
         "titlePlaceholder": "Introduce el título del nodo",
@@ -1384,6 +1387,7 @@
       "undoHint": "Deshacer (Ctrl+Z)",
       "validation": {
         "agentModel": "El agente «{{name}}» debe tener un modelo seleccionado",
+        "agentPrompt": "El agente «{{name}}» necesita un prompt: escribe uno o elige un prompt guardado",
         "agentSchema": "Esquema JSON del agente «{{name}}»: {{error}}",
         "agentStructuredOutput": "El modelo seleccionado para el agente «{{name}}» no admite salida estructurada",
         "askPerson": {
@@ -4636,6 +4640,7 @@
       "editConflict": "Otra persona cambió este prompt. Vuelve a abrirlo para ver su versión.",
       "editConflictLeave": "Otra persona cambió este prompt. Guarda tus cambios como copia.",
       "editNamed": "Editar {{name}}",
+      "editPrompt": "Editar prompt",
       "filters": {
         "all": "Todos"
       },
@@ -4680,7 +4685,8 @@
       "unsavedChanges": "Tienes cambios sin guardar que se perderán si sales sin guardar.",
       "useInChats": "Usar {{name}} en los chats",
       "view": "Ver",
-      "viewNamed": "Ver {{name}}"
+      "viewNamed": "Ver {{name}}",
+      "viewPrompt": "Ver prompt"
     },
     "sources": {
       "actions": "Acciones",
@@ -6028,6 +6034,8 @@
       "view": "Ver"
     },
     "usage": {
+      "agentsAndWorkflows": "En uso en {{agents}} y {{workflows}}",
+      "agentsAndWorkflowsShort": "{{agents}} y {{workflows}}",
       "agentsShort_many": "{{formatted}} agentes",
       "agentsShort_one": "{{formatted}} agente",
       "agentsShort_other": "{{formatted}} agentes",
@@ -6044,7 +6052,13 @@
       "inChatsOn": "Activada en mis chats",
       "others_many": "y {{formatted}} más en tus equipos",
       "others_one": "y {{formatted}} más en tus equipos",
-      "others_other": "y {{formatted}} más en tus equipos"
+      "others_other": "y {{formatted}} más en tus equipos",
+      "workflowsShort_many": "{{formatted}} flujos de trabajo",
+      "workflowsShort_one": "{{formatted}} flujo de trabajo",
+      "workflowsShort_other": "{{formatted}} flujos de trabajo",
+      "workflows_many": "En uso en {{formatted}} flujos de trabajo",
+      "workflows_one": "En uso en {{formatted}} flujo de trabajo",
+      "workflows_other": "En uso en {{formatted}} flujos de trabajo"
     }
   },
   "sharedConv": {

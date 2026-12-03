@@ -1321,8 +1321,15 @@ describe('Tools usage', () => {
     await renderAt();
     const footer = (title: string) =>
       card(title).querySelector('[data-slot="card-footer"]')?.textContent ?? '';
+    // Its workflow is named apart from the other agents.
     expect(footer('agented')).toContain(
-      'settings.usage.agentsShort:{"count":5,"formatted":"5"}',
+      'settings.usage.agentsAndWorkflowsShort',
+    );
+    expect(footer('agented')).toContain(
+      'settings.usage.agentsShort:{\\"count\\":4,\\"formatted\\":\\"4\\"}',
+    );
+    expect(footer('agented')).toContain(
+      'settings.usage.workflowsShort:{\\"count\\":1,\\"formatted\\":\\"1\\"}',
     );
     expect(footer('chatted')).not.toContain('settings.usage.agents');
     expect(footer('elsewhere')).toContain(

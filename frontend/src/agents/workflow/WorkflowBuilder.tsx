@@ -141,6 +141,7 @@ import {
 } from './workflowHelpers';
 import { selectWorkflowPreviewStatus } from './workflowPreviewSlice';
 import { readerIdFromToken } from '../../utils/personLabel';
+import { sponsorAddedBy } from '../sponsorAddedBy';
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { useBuilderDirtyState } from '../hooks/useBuilderDirtyState';
 import { useSponsoredSave } from '../hooks/useSponsoredSave';
@@ -511,7 +512,10 @@ function WorkflowBuilderInner() {
     tools: { id: string; label: string; name?: string }[];
     sources: { id: string; label: string }[];
     folders: FolderRefDetail[];
-  }>({ tools: [], sources: [], folders: [] });
+    prompts: { id: string; label: string }[];
+  }>({ tools: [], sources: [], folders: [], prompts: [] });
+  // The open step's prompt view: the panel widens for it.
+  const [nodePromptOpen, setNodePromptOpen] = useState(false);
   const [agentJsonSchemaDrafts, setAgentJsonSchemaDrafts] = useState<
     Record<string, string>
   >({});
@@ -758,7 +762,10 @@ function WorkflowBuilderInner() {
           agent_type: 'classic',
           model_id: defaultModelId,
           llm_name: defaultModelProvider || '',
-          system_prompt: 'You are a helpful assistant.',
+          // The step's own prompt, empty with a placeholder until written
+          // or a saved one is picked: no preset fits every step.
+          system_prompt: '',
+          prompt_id: null,
           prompt_template: '',
           stream_to_user: true,
           sources: [],
@@ -1483,6 +1490,12 @@ function WorkflowBuilderInner() {
             }),
           ),
           folders: Array.isArray(refDetails?.folders) ? refDetails.folders : [],
+          prompts: (refDetails?.prompts ?? []).map(
+            (prompt: { id: string; name: string | null }) => ({
+              id: prompt.id,
+              label: prompt.name || '',
+            }),
+          ),
         });
         // The agent's own fields when there is one (an older agent's may
         // differ from its workflow's), else the workflow's.
@@ -1625,6 +1638,21 @@ function WorkflowBuilderInner() {
       if (!config?.llm_name && !config?.model_id) {
         errors.push(
           t('agents.workflow.validation.agentModel', {
+            ...NO_ESCAPE,
+            name: node.data?.title || node.id,
+          }),
+        );
+      }
+
+      // Like its model, a step needs a prompt to publish: its own text or a
+      // saved one. A step that omits the key runs the server's default.
+      if (
+        !config?.prompt_id &&
+        typeof config?.system_prompt === 'string' &&
+        !config.system_prompt.trim()
+      ) {
+        errors.push(
+          t('agents.workflow.validation.agentPrompt', {
             ...NO_ESCAPE,
             name: node.data?.title || node.id,
           }),
@@ -2316,7 +2344,11 @@ function WorkflowBuilderInner() {
     (item: NamedResource): string => {
       if (item.name) return item.name;
       const known = (
-        item.type === 'tool' ? nodeRefNames.tools : nodeRefNames.sources
+        item.type === 'tool'
+          ? nodeRefNames.tools
+          : item.type === 'prompt'
+            ? nodeRefNames.prompts
+            : nodeRefNames.sources
       ).find((entry) => entry.id.toLowerCase() === item.id)?.label;
       return known || unnamedResourceLabel(t, item);
     },
@@ -2366,6 +2398,19 @@ function WorkflowBuilderInner() {
       );
     },
     [availableTools, signInAgain],
+  );
+
+  // "Added by …" for a step's prompt that runs with an editor's access.
+  const promptAddedBy = useCallback(
+    (promptId: string) =>
+      sponsorAddedBy(
+        t,
+        workflowResources.sponsors,
+        readerId,
+        'prompt',
+        promptId,
+      ),
+    [t, workflowResources.sponsors, readerId],
   );
 
   const resourceNoticeAgent = useMemo<Agent>(
@@ -2724,6 +2769,7 @@ function WorkflowBuilderInner() {
           {showNodeConfig && selectedNode && (
             <NodePanel
               node={selectedNode}
+              subview={selectedNode.type === 'agent' && nodePromptOpen}
               onClose={() => setShowNodeConfig(false)}
               onDuplicate={handleDuplicateNode}
               onDelete={handleDeleteNode}
@@ -2759,6 +2805,9 @@ function WorkflowBuilderInner() {
                     (currentAgent as { workspace?: ItemWorkspace }).workspace
                   }
                   holderFolderId={currentAgent.folder_id ?? folderId}
+                  attachedPrompts={nodeRefNames.prompts}
+                  promptAddedBy={promptAddedBy}
+                  onPromptViewChange={setNodePromptOpen}
                 />
               )}
               {selectedNode.type === 'note' && (
