@@ -49,7 +49,7 @@ import type { PickerPrompt } from '../../../prompts/promptPickerGroups';
 import { usePromptView } from '../../../prompts/usePromptView';
 import { usedByLabels } from '../../../settings/UsedByAgents';
 import { selectCanCreateHere } from '../../../settings/workspaceAccess';
-import { agentUseCount } from '../../../utils/resourceUsage';
+import { agentUseCount, usageWithout } from '../../../utils/resourceUsage';
 import type { AppDispatch } from '../../../store';
 import {
   type FolderRefDetail,
@@ -175,6 +175,11 @@ interface AgentPanelProps extends NodePanelBodyProps {
    * view is left (at once, or after unsaved text has its answer).
    */
   leaveRef?: MutableRefObject<NodeLeave | null>;
+  /**
+   * The open workflow's agent id (none while it is unsaved): a saved
+   * prompt's warning names only what else uses it.
+   */
+  agentId?: string;
 }
 
 /** Leaves the step's prompt view, then goes on to `then`; never when the user stays. */
@@ -259,6 +264,7 @@ export default function AgentPanel({
   promptAddedBy,
   onPromptViewChange,
   leaveRef,
+  agentId,
 }: AgentPanelProps) {
   const { t } = useTranslation();
   const streamId = useId();
@@ -485,11 +491,13 @@ export default function AgentPanel({
         ? (prompts.find((prompt) => prompt.id === target.prompt.id) ??
           target.prompt)
         : null;
-    // Editing here edits the shared prompt: say who else it reaches.
+    // Editing here edits the shared prompt: say who else it reaches. The
+    // open workflow is left out: the change is made for it.
+    const elsewhere = usageWithout(opened?.used_by, agentId);
     const shared =
       opened !== null &&
       !promptView.detail.readOnly &&
-      agentUseCount(opened.used_by) > 0;
+      agentUseCount(elsewhere) > 0;
     return (
       <>
         {promptView.render({
@@ -501,7 +509,7 @@ export default function AgentPanel({
               <AlertDescription>
                 {t('agents.workflow.builder.promptChangesApply', {
                   ...NO_ESCAPE,
-                  usage: usedByLabels(t, opened.used_by).short,
+                  usage: usedByLabels(t, elsewhere).short,
                 })}
               </AlertDescription>
             </Alert>

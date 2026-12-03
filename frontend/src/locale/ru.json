@@ -1290,7 +1290,7 @@
         "outputVariable": "Выходная переменная",
         "outputVariablePlaceholder": "Имя переменной для вывода",
         "paletteHint": "Перетащите на холст или нажмите, чтобы добавить.",
-        "promptChangesApply": "Изменения затронут всё, что использует этот промпт: {{usage}}.",
+        "promptChangesApply": "Изменения затронут всё остальное, что использует этот промпт: {{usage}}.",
         "promptTemplatePlaceholder": "Используйте {{example}} для динамического содержимого",
         "promptWriteHere": "Написать промпт для этого шага",
         "promptWriteHereDescription": "Используется только в этом шаге",

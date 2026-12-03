@@ -1212,7 +1212,7 @@
         "outputVariable": "輸出變數",
         "outputVariablePlaceholder": "輸出的變數名稱",
         "paletteHint": "拖曳到畫布上，或點擊新增。",
-        "promptChangesApply": "變更將套用到使用此提示詞的所有地方：{{usage}}。",
+        "promptChangesApply": "變更將套用到使用此提示詞的其他所有地方：{{usage}}。",
         "promptTemplatePlaceholder": "使用 {{example}} 插入動態內容",
         "promptWriteHere": "為此步驟撰寫提示詞",
         "promptWriteHereDescription": "僅此步驟使用",

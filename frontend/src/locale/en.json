@@ -1239,7 +1239,7 @@
         "outputVariable": "Output variable",
         "outputVariablePlaceholder": "Variable name for output",
         "paletteHint": "Drag onto the canvas, or click to add.",
-        "promptChangesApply": "Changes apply to everything that uses this prompt: {{usage}}.",
+        "promptChangesApply": "Changes apply to everything else that uses this prompt: {{usage}}.",
         "promptTemplatePlaceholder": "Use {{example}} for dynamic content",
         "promptWriteHere": "Write a prompt for this step",
         "promptWriteHereDescription": "Only this step uses it",

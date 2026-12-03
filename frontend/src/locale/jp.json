@@ -1212,7 +1212,7 @@
         "outputVariable": "出力変数",
         "outputVariablePlaceholder": "出力の変数名",
         "paletteHint": "キャンバスにドラッグするか、クリックして追加します。",
-        "promptChangesApply": "変更はこのプロンプトを使うすべてに反映されます（{{usage}}）。",
+        "promptChangesApply": "変更はこのプロンプトを使うほかのすべてに反映されます（{{usage}}）。",
         "promptTemplatePlaceholder": "動的な内容には {{example}} を使用します",
         "promptWriteHere": "このステップ用のプロンプトを書く",
         "promptWriteHereDescription": "このステップだけが使います",

@@ -15,6 +15,28 @@ export const agentUseCount = (
 ): number => (usage?.agents?.length ?? 0) + (usage?.others ?? 0);
 
 /**
+ * A resource's use with one agent left out (the workflow open in the
+ * builder, which a change to its own prompt reaches anyway).
+ *
+ * Args:
+ *   usage: The resource's `used_by`.
+ *   agentId: The agent to leave out; none leaves the use as it is.
+ *
+ * Returns:
+ *   The use without that agent.
+ */
+export const usageWithout = (
+  usage: ResourceUsage | null | undefined,
+  agentId: string | null | undefined,
+): ResourceUsage | null | undefined =>
+  usage && agentId
+    ? {
+        ...usage,
+        agents: (usage.agents ?? []).filter((agent) => agent.id !== agentId),
+      }
+    : usage;
+
+/**
  * How many workflows and how many other agents use a resource. The agents
  * the caller can't open (`others`) count as agents: their kind isn't sent.
  *

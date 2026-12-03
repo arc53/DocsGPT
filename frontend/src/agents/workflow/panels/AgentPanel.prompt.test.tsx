@@ -68,6 +68,18 @@ const OWN: Prompt = {
     others: 0,
   },
 };
+// Used only by the workflow open in the builder (`w1`).
+const ONLY_HERE: Prompt = {
+  ...OWN,
+  id: 'p2',
+  name: 'Triage reply',
+  used_by: {
+    agents: [
+      { id: 'w1', name: 'Triage', agent_type: 'workflow', can_edit: true },
+    ],
+    others: 0,
+  },
+};
 const PRESET: Prompt = { id: 'default', name: 'default', type: 'public' };
 
 type UpdateFn = (data: Record<string, unknown>) => void;
@@ -108,7 +120,7 @@ describe('AgentPanel prompt', () => {
       preference: {
         token: 'tok',
         sourceDocs: [],
-        prompts: [PRESET, OWN],
+        prompts: [PRESET, OWN, ONLY_HERE],
       },
       connectors: { connections: [], catalog: [], loaded: true },
       folders: {
@@ -142,8 +154,10 @@ describe('AgentPanel prompt', () => {
       promptAddedBy,
       holderFolderId = null,
       leaveRef,
+      agentId,
     }: {
       leaveRef?: { current: ((then: () => void) => void) | null };
+      agentId?: string;
       onUpdate?: Mock<UpdateFn>;
       onPromptViewChange?: Mock;
       attachedPrompts?: { id: string; label: string }[];
@@ -172,6 +186,7 @@ describe('AgentPanel prompt', () => {
             onPromptViewChange={onPromptViewChange}
             holderFolderId={holderFolderId}
             leaveRef={leaveRef}
+            agentId={agentId}
           />
         </MemoryRouter>,
       ),
@@ -339,6 +354,34 @@ describe('AgentPanel prompt', () => {
     expect(container.querySelector('[data-slot="prompt-view"]')).toBeNull();
     expect(onPromptViewChange).toHaveBeenLastCalledWith(false);
     expect(promptTrigger().textContent).toContain('Support reply');
+  });
+
+  it('leaves the open workflow out of who else a change reaches', async () => {
+    await render(makeNode({ prompt_id: 'p1' }), { agentId: 'w1' });
+    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
+    await act(async () =>
+      preview.querySelector<HTMLButtonElement>('button')!.click(),
+    );
+    await act(async () => undefined);
+    const view = container.querySelector('[data-slot="prompt-view"]')!;
+    expect(view.textContent).toContain(
+      'agents.workflow.builder.promptChangesApply:settings.usage.agentsShort',
+    );
+    expect(view.textContent).not.toContain('settings.usage.workflowsShort');
+  });
+
+  it('warns of nothing on a prompt only the open workflow uses', async () => {
+    await render(makeNode({ prompt_id: 'p2' }), { agentId: 'w1' });
+    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
+    await act(async () =>
+      preview.querySelector<HTMLButtonElement>('button')!.click(),
+    );
+    await act(async () => undefined);
+    const view = container.querySelector('[data-slot="prompt-view"]')!;
+    expect(view).not.toBeNull();
+    expect(view.textContent).not.toContain(
+      'agents.workflow.builder.promptChangesApply',
+    );
   });
 
   it('opens a built-in prompt to read, without the shared-changes warning', async () => {

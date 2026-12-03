@@ -2913,6 +2913,7 @@ function WorkflowBuilderInner() {
                   promptAddedBy={promptAddedBy}
                   onPromptViewChange={setNodePromptOpen}
                   leaveRef={nodeLeaveRef}
+                  agentId={effectiveAgentId || undefined}
                 />
               )}
               {selectedNode.type === 'note' && (

@@ -1254,7 +1254,7 @@
         "outputVariable": "Variable de sortie",
         "outputVariablePlaceholder": "Nom de la variable de sortie",
         "paletteHint": "Faites glisser sur le canevas, ou cliquez pour ajouter.",
-        "promptChangesApply": "Les modifications s’appliquent partout où ce prompt est utilisé : {{usage}}.",
+        "promptChangesApply": "Les modifications s’appliquent partout ailleurs où ce prompt est utilisé : {{usage}}.",
         "promptTemplatePlaceholder": "Utilisez {{example}} pour du contenu dynamique",
         "promptWriteHere": "Écrire un prompt pour cette étape",
         "promptWriteHereDescription": "Seule cette étape l’utilise",

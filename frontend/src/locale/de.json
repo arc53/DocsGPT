@@ -1218,7 +1218,7 @@
         "outputVariable": "Ausgabevariable",
         "outputVariablePlaceholder": "Variablenname für die Ausgabe",
         "paletteHint": "Auf die Arbeitsfläche ziehen oder zum Hinzufügen klicken.",
-        "promptChangesApply": "Änderungen gelten überall, wo dieser Prompt genutzt wird: {{usage}}.",
+        "promptChangesApply": "Änderungen gelten überall sonst, wo dieser Prompt genutzt wird: {{usage}}.",
         "promptTemplatePlaceholder": "Verwende {{example}} für dynamische Inhalte",
         "promptWriteHere": "Einen Prompt für diesen Schritt schreiben",
         "promptWriteHereDescription": "Nur dieser Schritt nutzt ihn",
