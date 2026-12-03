@@ -1,6 +1,7 @@
 import { BookmarkPlus, PencilLine } from 'lucide-react';
 import {
   type MouseEvent,
+  type MutableRefObject,
   useEffect,
   useId,
   useMemo,
@@ -168,7 +169,16 @@ interface AgentPanelProps extends NodePanelBodyProps {
    * its title field steps aside.
    */
   onPromptViewChange?: (open: boolean) => void;
+  /**
+   * Filled while the panel shows: the builder calls it before it closes the
+   * panel or opens another node, and it calls `then` once the step's prompt
+   * view is left (at once, or after unsaved text has its answer).
+   */
+  leaveRef?: MutableRefObject<NodeLeave | null>;
 }
+
+/** Leaves the step's prompt view, then goes on to `then`; never when the user stays. */
+export type NodeLeave = (then: () => void) => void;
 
 /** A picked id added when missing, removed when present. */
 const toggled = (ids: string[], id: string): string[] =>
@@ -248,6 +258,7 @@ export default function AgentPanel({
   attachedPrompts = [],
   promptAddedBy,
   onPromptViewChange,
+  leaveRef,
 }: AgentPanelProps) {
   const { t } = useTranslation();
   const streamId = useId();
@@ -431,6 +442,23 @@ export default function AgentPanel({
     reportView.current?.(promptViewOpen);
   }, [promptViewOpen]);
   useEffect(() => () => reportView.current?.(false), []);
+  // Closing the panel or opening another node leaves the prompt view the
+  // way its crumb does: unsaved text asks first.
+  const latestView = useRef(promptView);
+  useEffect(() => {
+    latestView.current = promptView;
+  });
+  useEffect(() => {
+    if (!leaveRef) return;
+    leaveRef.current = (then) => {
+      const view = latestView.current;
+      if (view.open) view.leave(false, then);
+      else then();
+    };
+    return () => {
+      leaveRef.current = null;
+    };
+  }, [leaveRef]);
 
   // A prompt the caller's list doesn't hold (a teammate's, the owner's
   // private one) reads by its name from the workflow and stays remove-only.

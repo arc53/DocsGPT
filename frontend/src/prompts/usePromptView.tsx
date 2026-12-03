@@ -157,6 +157,12 @@ export function usePromptView({
 
   // Leaving with unsaved text asks first.
   const [leaving, setLeaving] = useState(false);
+  // Where the host goes once the view is left (its panel closes, another
+  // step opens): run as the view closes, dropped when the user stays.
+  const afterLeave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!leaving) afterLeave.current = null;
+  }, [leaving]);
   const detail = usePromptDetail({
     prompts,
     folderId,
@@ -200,6 +206,9 @@ export function usePromptView({
     onClose?.();
     detail.close();
     if (viewInHistory) navigate(-1);
+    const next = afterLeave.current;
+    afterLeave.current = null;
+    next?.();
     if (!returnFocusId) return;
     // Back where the prompt is picked, with focus there when the view's
     // button that closed it took it along.
@@ -216,8 +225,15 @@ export function usePromptView({
    * Back to the host (the crumb, or browser Back with `popped`): unsaved
    * text asks first, unless the host's `onLeave` keeps it. Returns whether
    * the view closed (false while it asks).
+   *
+   * Args:
+   *   popped: Browser Back left the view's history entry.
+   *   then: Where the host goes once the view is left (its panel closes,
+   *     another step opens): at once, or after the question's Save and
+   *     leave or Leave without saving; never when the user stays.
    */
-  const leave = (popped = false): boolean => {
+  const leave = (popped = false, then?: () => void): boolean => {
+    afterLeave.current = then ?? null;
     if (onLeave?.()) {
       close();
       return true;

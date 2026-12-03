@@ -820,7 +820,10 @@ size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
   text, in the Message's variables editor, with Save as prompt) and with a
   preview card under it; a saved prompt opens in the panel's body
   (`usePromptView`, a crumb back to the step), widened to half
-  (`atLeast`), warning who else a change reaches. A step with no prompt, knowledge, tools or schema opens with "Start
+  (`atLeast`), warning who else a change reaches. Leaving that view with
+  unsaved text asks first (`usePromptView`'s question), from its crumb and
+  also when the panel closes (X, Escape, the canvas) or another node opens
+  (`AgentPanel leaveRef`, `leave(false, then)`). A step with no prompt, knowledge, tools or schema opens with "Start
   from an agent" above its Title (`components/StartFromAgent`, a `subtle`
   Card with an `xs` SectionHeader and an `add`-mode Combobox of the
   workspace's classic agents, each row naming its type, prompt and counts);

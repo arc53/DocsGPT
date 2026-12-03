@@ -1429,4 +1429,57 @@ describe('WorkflowBuilder canvas', () => {
       expect(panel.props!.jsonSchemaError).toBeNull();
     });
   });
+
+  // The open step's prompt view may hold unsaved text: closing the panel or
+  // opening another node waits for its answer.
+  describe("leaving an AI Agent step's prompt view", () => {
+    type Leave = { current: ((then: () => void) => void) | null };
+    const shownNode = () => (nodePanel.props!.node as { id: string }).id;
+
+    it('opens another node only once the step lets go', async () => {
+      await render();
+      await select('agent');
+      const leaveRef = panel.props!.leaveRef as Leave;
+      let held: (() => void) | null = null;
+      leaveRef.current = (then) => {
+        held = then;
+      };
+      await select('end');
+      expect(shownNode()).toBe('agent');
+      await act(async () => held!());
+      expect(shownNode()).toBe('end');
+    });
+
+    it('closes the panel only once the step lets go', async () => {
+      await render();
+      await select('agent');
+      const leaveRef = panel.props!.leaveRef as Leave;
+      let held: (() => void) | null = null;
+      leaveRef.current = (then) => {
+        held = then;
+      };
+      const onClose = nodePanel.props!.onClose as () => void;
+      await act(async () => onClose());
+      expect(
+        container.querySelector('[data-testid="node-panel"]'),
+      ).not.toBeNull();
+      await act(async () => held!());
+      expect(container.querySelector('[data-testid="node-panel"]')).toBeNull();
+    });
+
+    it('asks on Escape too, and reselecting the same node does not ask', async () => {
+      await render();
+      await select('agent');
+      const leaveRef = panel.props!.leaveRef as Leave;
+      const guard = vi.fn();
+      leaveRef.current = guard;
+      await select('agent');
+      expect(guard).not.toHaveBeenCalled();
+      await press(document.body, { key: 'Escape' });
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector('[data-testid="node-panel"]'),
+      ).not.toBeNull();
+    });
+  });
 });

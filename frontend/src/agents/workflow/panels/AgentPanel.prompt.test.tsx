@@ -141,7 +141,9 @@ describe('AgentPanel prompt', () => {
       attachedPrompts = [],
       promptAddedBy,
       holderFolderId = null,
+      leaveRef,
     }: {
+      leaveRef?: { current: ((then: () => void) => void) | null };
       onUpdate?: Mock<UpdateFn>;
       onPromptViewChange?: Mock;
       attachedPrompts?: { id: string; label: string }[];
@@ -169,6 +171,7 @@ describe('AgentPanel prompt', () => {
             onReloadTools={vi.fn(async () => [])}
             onPromptViewChange={onPromptViewChange}
             holderFolderId={holderFolderId}
+            leaveRef={leaveRef}
           />
         </MemoryRouter>,
       ),
@@ -371,5 +374,76 @@ describe('AgentPanel prompt', () => {
     expect(container.textContent).not.toContain(
       'agents.workflow.builder.systemPrompt',
     );
+  });
+
+  // Closing the node panel or opening another node leaves the prompt view:
+  // unsaved text asks first, as the crumb does.
+  describe('leaving the step', () => {
+    const openView = async () => {
+      const preview = container.querySelector('[data-slot="prompt-preview"]')!;
+      await act(async () =>
+        preview.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      await act(async () => undefined);
+    };
+    const typeInView = async (text: string) => {
+      const content = container.querySelector<HTMLTextAreaElement>(
+        '[data-slot="prompt-view"] textarea',
+      )!;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!;
+      await act(async () => {
+        setter.call(content, text);
+        content.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const leaveButton = () =>
+      Array.from(document.body.querySelectorAll('button')).find(
+        (item) => item.textContent === 'settings.prompts.leaveWithoutSaving',
+      );
+
+    it('goes on at once with nothing unsaved', async () => {
+      const leaveRef = { current: null as ((then: () => void) => void) | null };
+      const { onPromptViewChange } = await render(
+        makeNode({ prompt_id: 'p1' }),
+        { leaveRef },
+      );
+      const then = vi.fn();
+      await act(async () => leaveRef.current!(then));
+      expect(then).toHaveBeenCalledTimes(1);
+
+      await openView();
+      await act(async () => leaveRef.current!(then));
+      expect(then).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[data-slot="prompt-view"]')).toBeNull();
+      expect(onPromptViewChange).toHaveBeenLastCalledWith(false);
+      expect(leaveButton()).toBeUndefined();
+    });
+
+    it("asks while the prompt has unsaved text, and goes on once it's left", async () => {
+      const leaveRef = { current: null as ((then: () => void) => void) | null };
+      await render(makeNode({ prompt_id: 'p1' }), { leaveRef });
+      await openView();
+      await typeInView('Answer from the handbook.');
+      const then = vi.fn();
+      await act(async () => leaveRef.current!(then));
+      expect(then).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-slot="prompt-view"]'),
+      ).not.toBeNull();
+      await act(async () => leaveButton()!.click());
+      expect(then).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[data-slot="prompt-view"]')).toBeNull();
+    });
+
+    it('lets go of the step once its panel is gone', async () => {
+      const leaveRef = { current: null as ((then: () => void) => void) | null };
+      await render(makeNode(), { leaveRef });
+      expect(leaveRef.current).not.toBeNull();
+      await act(async () => root.render(<div />));
+      expect(leaveRef.current).toBeNull();
+    });
   });
 });

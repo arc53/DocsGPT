@@ -118,7 +118,7 @@ import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
 import { promptNameMap, WorkflowPromptNamesContext } from './stepPrompt';
 import type { ItemWorkspace } from '../../components/pickerScope';
-import AgentPanel from './panels/AgentPanel';
+import AgentPanel, { type NodeLeave } from './panels/AgentPanel';
 import StartFromAgent from './components/StartFromAgent';
 import AskPersonPanel from './panels/AskPersonPanel';
 import CodePanel from './panels/CodePanel';
@@ -907,12 +907,31 @@ function WorkflowBuilderInner() {
     [selectedNode, nodes, createNode, reactFlowInstance],
   );
 
+  // The open AI Agent step's way out of its prompt view (AgentPanel fills
+  // it): closing the panel or opening another node waits until unsaved
+  // text there has its answer.
+  const nodeLeaveRef = useRef<NodeLeave | null>(null);
+  const leaveOpenNode = useCallback((then: () => void) => {
+    const leave = nodeLeaveRef.current;
+    if (leave) leave(then);
+    else then();
+  }, []);
+  const openNodeIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    openNodeIdRef.current = showNodeConfig ? (selectedNode?.id ?? null) : null;
+  });
+
   const handleNodeClick = useCallback(
     (_event: React.MouseEvent, node: Node) => {
-      setSelectedNode(node);
-      setShowNodeConfig(true);
+      const open = () => {
+        setSelectedNode(node);
+        setShowNodeConfig(true);
+      };
+      // The node whose panel is open already shows: nothing to leave.
+      if (openNodeIdRef.current === node.id) open();
+      else leaveOpenNode(open);
     },
-    [],
+    [leaveOpenNode],
   );
 
   const deleteNodesAndEdges = useCallback(
@@ -1248,8 +1267,10 @@ function WorkflowBuilderInner() {
         );
       }
       if (e.key === 'Escape') {
-        setShowNodeConfig(false);
-        setSelectedNode(null);
+        leaveOpenNode(() => {
+          setShowNodeConfig(false);
+          setSelectedNode(null);
+        });
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -1263,12 +1284,15 @@ function WorkflowBuilderInner() {
     redo,
     showPreview,
     showDetails,
+    leaveOpenNode,
   ]);
 
   const handlePaneClick = useCallback(() => {
-    setShowNodeConfig(false);
-    setSelectedNode(null);
-  }, []);
+    leaveOpenNode(() => {
+      setShowNodeConfig(false);
+      setSelectedNode(null);
+    });
+  }, [leaveOpenNode]);
 
   // The tools a node can pick, loaded with the models and again when a node
   // adds one from its Tools picker. Shared tools the caller can't add to
@@ -2810,7 +2834,7 @@ function WorkflowBuilderInner() {
             <NodePanel
               node={selectedNode}
               subview={selectedNode.type === 'agent' && nodePromptOpen}
-              onClose={() => setShowNodeConfig(false)}
+              onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
               onDuplicate={handleDuplicateNode}
               onDelete={handleDeleteNode}
               onUpdate={handleUpdateNodeData}
@@ -2876,6 +2900,7 @@ function WorkflowBuilderInner() {
                   attachedPrompts={nodeRefNames.prompts}
                   promptAddedBy={promptAddedBy}
                   onPromptViewChange={setNodePromptOpen}
+                  leaveRef={nodeLeaveRef}
                 />
               )}
               {selectedNode.type === 'note' && (

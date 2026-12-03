@@ -162,6 +162,64 @@ describe('usePromptView', () => {
     expect(view().open).toBe(false);
   });
 
+  // A host leaving the view for somewhere else (closing its panel,
+  // opening another step) goes on once the view is left, never after the
+  // user chose to stay.
+  it('goes on with what the host asked once the view is left', async () => {
+    service.updatePrompt.mockImplementation(() =>
+      response({ success: true, updated_at: 'v2' }),
+    );
+    await mount();
+    const next = vi.fn();
+    await act(async () => view().openPrompt(own));
+    let left = false;
+    await act(async () => {
+      left = view().leave(false, next);
+    });
+    expect(left).toBe(true);
+    expect(view().open).toBe(false);
+    expect(next).toHaveBeenCalledTimes(1);
+
+    // Unsaved text asks; staying drops the host's next step.
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('Changed.'));
+    await act(async () => {
+      left = view().leave(false, next);
+    });
+    expect(left).toBe(false);
+    expect(next).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(document.body.textContent).not.toContain(
+      'settings.prompts.leaveWithoutSaving',
+    );
+    expect(view().open).toBe(true);
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(view().open).toBe(false);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes on after Leave without saving', async () => {
+    await mount();
+    const next = vi.fn();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('Changed.'));
+    await act(async () => {
+      view().leave(false, next);
+    });
+    const discard = Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent === 'settings.prompts.leaveWithoutSaving',
+    )!;
+    await act(async () => discard.click());
+    expect(view().open).toBe(false);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   it('names the agents that use the prompt with showUsedBy', async () => {
     await mount({}, { showUsedBy: true });
     await act(async () => view().openPrompt(own));
