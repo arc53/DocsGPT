@@ -770,6 +770,9 @@ function WorkflowBuilderInner() {
       };
 
       if (type === 'agent') {
+        // Named as the palette names it.
+        baseNode.data.title = t('agents.workflow.builder.aiAgent');
+        baseNode.data.label = baseNode.data.title;
         const defaultModelId = defaultAgentModelId || availableModels[0]?.id;
         const defaultModelProvider = availableModels.find(
           (model) => model.id === defaultModelId,

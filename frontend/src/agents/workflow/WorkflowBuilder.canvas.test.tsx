@@ -1298,6 +1298,15 @@ describe('WorkflowBuilder canvas', () => {
       expect(config()).toEqual(
         expect.objectContaining({ system_prompt: '', prompt_id: null }),
       );
+      // Named as the palette names it, translated, not "agent node".
+      expect(
+        (panel.props!.node as { data: { title: string; label: string } }).data,
+      ).toEqual(
+        expect.objectContaining({
+          title: 'agents.workflow.builder.aiAgent',
+          label: 'agents.workflow.builder.aiAgent',
+        }),
+      );
     });
 
     // Like a step's model: a draft saves without it, publishing asks for it.
