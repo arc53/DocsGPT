@@ -161,6 +161,41 @@ describe('usePromptView', () => {
     expect(document.activeElement).toBe(composer);
   });
 
+  it('offers Duplicate on a built-in prompt, which opens its copy to edit', async () => {
+    const builtIn: Prompt = { id: 'default', name: 'default', type: 'public' };
+    await mount({ prompts: [own, builtIn] });
+    await act(async () => view().openPrompt(builtIn));
+    expect(view().detail.readOnly).toBe(true);
+    expect(container.textContent).toContain('modals.prompts.viewDescription');
+    const duplicate = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'settings.prompts.duplicate',
+      );
+    expect(duplicate()).toBeDefined();
+    duplicate()!.focus();
+    await act(async () => duplicate()!.click());
+    expect(view().detail.target).toEqual({
+      kind: 'new',
+      copyOf: 'default',
+      draft: false,
+    });
+    expect(view().detail.readOnly).toBe(false);
+    expect(view().detail.content).toBe('Answer from the wiki.');
+    expect(duplicate()).toBeUndefined();
+    expect(container.textContent).toContain(
+      'modals.prompts.duplicateDescription',
+    );
+    // Duplicate went with the read-only view: the copy's name takes focus.
+    await nextFrame();
+    expect(document.activeElement).toBe(container.querySelector('input'));
+  });
+
+  it('has no Duplicate on a prompt the caller can edit', async () => {
+    await mount();
+    await act(async () => view().openPrompt(own));
+    expect(container.textContent).not.toContain('settings.prompts.duplicate');
+  });
+
   it('pushes a history entry with `history`', async () => {
     await mount({ history: true });
     await act(async () => view().openPrompt(own));

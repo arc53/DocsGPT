@@ -3,12 +3,15 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useLocation, useNavigate } from 'react-router-dom';
 
+import { Button } from '@/components/ui/button';
 import { MetaLine } from '@/components/ui/meta-line';
 
 import userService from '../api/services/userService';
 import type { Prompt } from '../models/misc';
 import { selectToken, setPrompts } from '../preferences/preferenceSlice';
 import UsedByAgents from '../settings/UsedByAgents';
+import { selectCanCreateHere } from '../settings/workspaceAccess';
+import { can } from '../utils/accessUtils';
 import { agentUseCount } from '../utils/resourceUsage';
 import { captureWorkspace } from '../workspace/requestWorkspace';
 import type { PromptEditorProps } from './PromptEditor';
@@ -136,6 +139,8 @@ export function usePromptView({
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const token = useSelector(selectToken);
+  // A copy is saved in the current workspace, so it needs create there.
+  const canCreateHere = useSelector(selectCanCreateHere);
   const location = useLocation();
 
   /**
@@ -330,8 +335,16 @@ export function usePromptView({
     // The open prompt as the list has it (a built-in says so in the byline).
     const saved = view.kind === 'edit' ? view.prompt : null;
     const builtIn = saved?.type === 'public';
+    // A prompt to read offers its copy (the Prompts page's Duplicate), which
+    // opens here to edit and save as the caller's own.
+    const canDuplicate =
+      detail.readOnly && !!saved && canCreateHere && can(saved, 'duplicate');
+    // A built-in says so in the byline, which points at Duplicate; one that
+    // can't be copied here, and a shared one the role can't change, get the
+    // view-only notice.
+    const builtInNote = builtIn && canDuplicate;
     const defaultByline = [
-      builtIn ? t('modals.prompts.viewDescription') : null,
+      builtInNote ? t('modals.prompts.viewDescription') : null,
       view.kind === 'new' && view.copyOf
         ? t('modals.prompts.duplicateDescription', {
             name: view.copyOf,
@@ -366,6 +379,16 @@ export function usePromptView({
         actions={
           <>
             {actions}
+            {canDuplicate && saved && (
+              <Button
+                type="button"
+                size="field"
+                shape="pill"
+                onClick={() => void detail.duplicate(saved)}
+              >
+                {t('settings.prompts.duplicate')}
+              </Button>
+            )}
             {!detail.readOnly && (
               <PromptSaveButton
                 detail={detail}
@@ -390,7 +413,7 @@ export function usePromptView({
         content={detail.content}
         setContent={detail.setContent}
         isReadOnly={detail.readOnly}
-        showViewOnlyNotice={detail.readOnly && !builtIn}
+        showViewOnlyNotice={detail.readOnly && !builtInNote}
         {...editor}
         nameError={
           detail.nameExists && detail.name
