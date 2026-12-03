@@ -439,6 +439,13 @@ export default function AgentPanel({
       update({ config: { ...(current.data.config || {}), prompt_id: id } });
     },
   });
+  // The view was opened by Save as prompt (its crumb says so), not by the
+  // picker's Add prompt or a prompt's Edit.
+  const [savingAs, setSavingAs] = useState(false);
+  const openPromptView = (prompt: Prompt) => {
+    setSavingAs(false);
+    promptView.openPrompt(prompt);
+  };
   const promptViewOpen = promptView.open;
   const reportView = useRef(onPromptViewChange);
   useEffect(() => {
@@ -502,6 +509,10 @@ export default function AgentPanel({
       <>
         {promptView.render({
           parentLabel: stepTitle,
+          label:
+            savingAs && target?.kind === 'new'
+              ? t('agents.workflow.builder.saveAsPrompt')
+              : undefined,
           showUsedBy: !shared,
           idPrefix: `${node.id}-prompt`,
           warning: shared ? (
@@ -645,9 +656,14 @@ export default function AgentPanel({
               selectedLabel: t('agents.workflow.builder.promptWritten'),
             }}
             preferredFolder={holderFolder}
-            onOpenPrompt={promptView.openPrompt}
+            onOpenPrompt={openPromptView}
             onAddPrompt={
-              canAddPrompt ? () => promptView.addPrompt() : undefined
+              canAddPrompt
+                ? () => {
+                    setSavingAs(false);
+                    promptView.addPrompt();
+                  }
+                : undefined
             }
             onNavigate={(close) => (event) => {
               close?.();
@@ -677,12 +693,13 @@ export default function AgentPanel({
                     type="button"
                     variant="link"
                     size="inline"
-                    onClick={() =>
+                    onClick={() => {
+                      setSavingAs(true);
                       promptView.addPrompt({
                         name: stepTitle,
                         content: stepText,
-                      })
-                    }
+                      });
+                    }}
                   >
                     <BookmarkPlus className="size-4" />
                     {t('agents.workflow.builder.saveAsPrompt')}

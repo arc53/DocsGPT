@@ -309,6 +309,9 @@ describe('AgentPanel prompt', () => {
     expect(onPromptViewChange).toHaveBeenLastCalledWith(true);
     const view = container.querySelector('[data-slot="prompt-view"]')!;
     expect(view).not.toBeNull();
+    // Crumbed by what was pressed, not Add prompt.
+    expect(view.textContent).toContain('agents.workflow.builder.saveAsPrompt');
+    expect(view.textContent).not.toContain('modals.prompts.addPrompt');
     const content = view.querySelector<HTMLTextAreaElement>('textarea')!;
     expect(content.value).toBe('Route it.');
     const name = view.querySelector<HTMLInputElement>('input')!;
