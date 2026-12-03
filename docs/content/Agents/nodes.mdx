@@ -55,7 +55,7 @@ typing `{{ }}` anywhere:
 
 | Field | Node | Syntax |
 | --- | --- | --- |
-| Prompt Template | AI Agent | Template — `{{variable_name}}` |
+| Message, Prompt | AI Agent | Template — `{{variable_name}}` |
 | Message, Starts as | Ask a Person | Template — `{{variable_name}}` |
 | Output Template | End | Template — `{{variable_name}}` |
 | Expression | Set State | [CEL](https://cel.dev/) — bare `variable_name` |
@@ -81,42 +81,36 @@ An **End** node finishes the run. Add End nodes from the palette where branches
 should stop (several branches can share one); a workflow needs at least one,
 and each needs an incoming connection. End nodes have no settings in the builder. A workflow saved or
 imported through the API can give an End node an `output_template` (template
-syntax, like a Prompt Template); its rendered text is sent to the user as the
+syntax, like an AI Agent node's **Message**); its rendered text is sent to the user as the
 last part of the answer.
 
 ---
 
 ## AI Agent Node
 
-The **AI Agent Node** is the core processing unit. It uses a Large Language Model (LLM) to generate text, answer questions, or perform tasks using tools.
+The **AI Agent Node** is the core processing unit. It uses a Large Language Model (LLM) to generate text, answer questions, or perform tasks using tools. A step is set up like an agent: its panel has the [agent form](/Agents/basics#creating-a-new-agent)'s sections and labels, in the same order.
+
+### Start from an agent
+
+A new AI Agent step offers **Start from an agent**, and **Copy from agent…** in
+the step's **⋯** menu does the same for a step you already set up. Pick an agent, and the step takes its prompt,
+knowledge, tools, agent type, model and JSON schema. The prompt stays the same
+saved prompt, so an edit to it reaches both. The rest is a copy, not a link:
+changing the agent later doesn't change the step, and changing the step doesn't
+change the agent.
 
 ### Settings
 
-**Model**
-
-- **Agent Type**: **Classic** (retrieves from the node's knowledge before
-  answering) or **Research** (plans and searches in several steps).
-- **Model**: the model this node calls. The builder asks for one on every
-  agent node; a node saved through the API without one runs on the agent's
-  model. A [custom model](/Models/custom-models#where-the-model-appears) set
-  here is the workflow owner's: whoever runs the workflow agent, the node calls
-  it with the owner's endpoint and key.
-
-**Prompt**
-
-- **System Prompt**: instructions that define the node's persona and
-  constraints. Defaults to `You are a helpful assistant.`
-- **Prompt Template**: the text sent to the model as the user turn. It supports
-  template variables, for example `Summarize the following text: {{user_input_text}}`.
-  If left empty, it defaults to the initial user query (`{{query}}`).
-
-**Knowledge**
+**Knowledge and behaviour**
 
 - **Knowledge**: sources this node searches, or whole Knowledge folders, which
   stay up to date (see [Pick a whole folder](/Sources/adding-knowledge#pick-a-whole-folder)).
 - **Tools**: tools the node's model can call.
+- **Prompt**: the step's instructions, which define its persona and
+  constraints. Pick a saved prompt, or write one for this step; see
+  [The step's prompt](#the-steps-prompt).
 
-Both are the same pickers as in the agent form: grouped, selected items first,
+Knowledge and Tools are the same pickers as in the agent form: grouped, selected items first,
 with **Go to Knowledge** and **Upload new**, or **Go to Tools** and **Add tool**,
 at the bottom. A tool you add from the node's picker is selected on the node, and
 a [remote device](/Tools/remote-device) shows whether it is online. See
@@ -131,9 +125,23 @@ and [The Tools page](/Tools/basics#the-tools-page).
   [Guardrails scope](/Agents/guardrails#scope-and-limitations).
 </Callout>
 
-**Output**
+**Model**
 
-- **Output Variable**: the name of the variable where the result will be saved.
+- **Agent type**: **Classic** (retrieves from the node's knowledge before
+  answering) or **Research** (plans and searches in several steps).
+- **Model**: the model this node calls. The builder asks for one on every
+  agent node; a node saved through the API without one runs on the agent's
+  model. A [custom model](/Models/custom-models#where-the-model-appears) set
+  here is the workflow owner's: whoever runs the workflow agent, the node calls
+  it with the owner's endpoint and key.
+
+**Input and output**
+
+- **Message**: what this step sends the agent, as the user turn. It supports
+  template variables, for example `Summarize the following text: {{user_input_text}}`,
+  and **Add context** inserts a variable from an earlier node. Leave it empty to
+  send the user's message (`{{query}}`).
+- **Output variable**: the name of the variable where the result will be saved.
   The result is always saved as `node_<node_id>_output` too; set this to
   something meaningful, like `summary` or `translated_text`.
 - **Stream output to user**: shows this node's answer in the chat as it's
@@ -151,11 +159,66 @@ and [The Tools page](/Tools/basics#the-tools-page).
   when it's long; **Numbered lines** sends the whole text with a `[D#:L#]`
   reference on every line (see
   [Line-numbered documents](#line-numbered-documents)).
-- **Structured Output (JSON Schema)**: makes the model return JSON matching the
-  schema. The parsed, validated object is saved as the node's output instead
-  of text. The model must support structured output.
 - **Step details in the chat stream**: how much of the finished step the chat
   stream carries; see [Step details in the stream](#step-details-in-the-stream).
+- **Structured output (JSON schema)**: makes the model return JSON matching the
+  schema. The parsed, validated object is saved as the node's output instead
+  of text. The model must support structured output.
+
+### The step's prompt
+
+The **Prompt** field lists the same prompts as the agent form's, with the
+workflow's folder first, and the same **Go to Prompts** and **Add prompt** at
+the bottom (see [The Prompts page](/Agents/prompts#the-prompts-page)). Its first
+option is **Write a prompt for this step** (only this step uses it):
+
+- **Written for this step**: type the prompt in the box under the field. A new
+  step starts here, with the box empty. The box works like the **Message**: it
+  grows with the text, and **Add context** inserts a variable. **Save as
+  prompt** turns the text into a saved prompt: it opens the new prompt, named
+  after the step, and once you save it, files it in the workflow's folder and
+  switches the step to it.
+- **A saved prompt**: the step runs that prompt, and the field shows its first
+  lines and who uses it. **Edit prompt** opens it in the panel, which widens;
+  an included prompt, or one shared with you to view only, opens with **View
+  prompt** instead. Editing it there edits the saved prompt itself, as the
+  Prompts page would, for every agent and workflow that uses it. When something
+  uses it, the panel says what, for example "Changes apply to everything that
+  uses this prompt: 2 agents and 1 workflow."
+
+A prompt a teammate added to the step that you can't use yourself shows who
+added it, such as **Added by lena@example.com**: it runs with their access (see
+[Resources an editor adds to someone else's agent](/Deploying/Access-Control#resources-an-editor-adds-to-someone-elses-agent)).
+You can take it off the step by picking another prompt or writing one. A saved
+prompt that is deleted, or that the workflow's owner can no longer use, runs as
+the **default** prompt, as on an agent.
+
+A step needs a prompt, written or saved, before you preview or publish the
+workflow; a draft saves without one.
+
+The prompt, saved or written, is rendered like a chat prompt when it contains
+`{{ }}`: the [template variables](/Agents/prompts#template-based-prompt-system)
+work, with these values for the step:
+
+- `{{ source.summaries }}` and the other `source.*` variables hold the
+  documents this step retrieved from its own knowledge.
+- `{{ source.citation_rules }}` adds the [citation rules](/Agents/prompts#citations)
+  when the step has knowledge, and nothing when it has none.
+- `{{ tools.enabled }}` lists the step's own tools, so a section gated on a tool
+  appears only on steps that have it.
+- The workflow's state is under `agent`, such as `{{ agent.category }}`, and,
+  as in the **Message**, by bare name, such as `{{ category }}`.
+
+Text without `{{` is sent as written: unlike a plain-text prompt in chat, it
+isn't wrapped in the built-in prompt. A prompt that fails to render is sent as
+written too.
+
+In the stored graph, a step's saved prompt is its `prompt_id`: a prompt's id,
+or `default`, `creative` or `strict`. When `prompt_id` is `null`, the step runs
+its own `system_prompt` text, and a node saved through the API without
+`system_prompt` runs `You are a helpful assistant.` The **Message** is
+`prompt_template`. A save that names a prompt you can't use is refused with
+`403` and "Prompt not accessible".
 
 ### Line-numbered documents
 
@@ -190,7 +253,7 @@ can't be read fails the node the same way, naming the file. Each document is
 sent inside its own `<document>` tag, and the model is told to read what's
 inside as data, not instructions.
 
-Text a Prompt Template pulls in from `documents` isn't measured up front: when
+Text a **Message** or a step's prompt pulls in from `documents` isn't measured up front: when
 it doesn't fit, the node fails with the usual context-length error instead.
 
 Each document is parsed once per run, on the parsing worker: a second node
@@ -209,7 +272,7 @@ document read so far:
 | `tables` | One `{first_line, last_line, header}` per table |
 | `text` | The numbered lines |
 
-A Prompt Template or Output Template that reads `documents` (for example
+A **Message**, a step's prompt or an Output Template that reads `documents` (for example
 `{% for d in documents %}{{ d.text }}{% endfor %}`) loads every input document
 first, and so does a Code node that lists `documents` in its **Input files**.
 A Code node that doesn't list it gets no `documents` in its `state.json`, even
@@ -393,13 +456,13 @@ The **Code Node** runs a Python script in a sandboxed session bound to the workf
   text in `state["documents"]` (see
   [Line-numbered documents](#line-numbered-documents)), so the script can check
   a model's `[D#:L#]` citations without parsing the files itself.
-- **Output Variable**: an extra name for the node's output, which is always
+- **Output variable**: an extra name for the node's output, which is always
   saved as `node_<node_id>_output`.
 - **Timeout (seconds)**: optional. It can't exceed `SANDBOX_EXEC_TIMEOUT`, which
   is also the default.
 - **Step details in the chat stream**: see
   [Step details in the stream](#step-details-in-the-stream).
-- **Structured Output (JSON Schema)**: optional; see the output rules below.
+- **Structured output (JSON schema)**: optional; see the output rules below.
 
 What the node outputs:
 
@@ -435,7 +498,7 @@ inside it connect only to each other.
   JSON array, such as an AI Agent node's answer without a schema, is read as
   that array. Anything else fails the node.
 - **Item variable**: the name the current item has inside the loop, `item` by
-  default. Prompt templates read `{{ item.name }}`; Set State and If / Else
+  default. Messages and prompts read `{{ item.name }}`; Set State and If / Else
   expressions read `item.name`. It can't be a reserved name such as `query`,
   `chat_history`, `input_documents` or a template namespace.
 - **Items at once**: how many items run side by side, 4 by default. A higher
@@ -448,7 +511,7 @@ inside it connect only to each other.
   at their next node. **Leave the item out** drops it from the results. **Keep
   the error in its place** puts `{"error": "..."}` in that item's slot. An item
   whose body is still going after 50 node steps counts as failed too.
-- **Output Variable**: an extra name for the results, which are always saved as
+- **Output variable**: an extra name for the results, which are always saved as
   `node_<node_id>_output`. The results are a list in the same order as the
   items.
 - **Item result**: optional. A variable the nodes inside set; its value becomes
@@ -575,8 +638,9 @@ them or none.
   at least one AI Agent node.
 - The Start node connects to another node, and every End node has an incoming
   connection.
-- Every AI Agent node has a model selected. A node with a JSON schema needs a
-  valid schema and a model that supports structured output.
+- Every AI Agent node has a model selected and a prompt, written for the step
+  or saved (only the builder checks the prompt). A node with a JSON schema needs a valid schema and a model that
+  supports structured output.
 - Every If / Else node has at least one case with an expression, an **Else**
   branch and at least two outgoing connections. Each case with an expression
   has exactly one connection, each connection comes from a known case, and in
