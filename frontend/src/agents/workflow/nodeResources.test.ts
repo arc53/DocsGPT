@@ -2,6 +2,8 @@ import type { Node } from 'reactflow';
 
 import type { ResourceState } from '../types';
 import {
+  deletedNodeResources,
+  liveResourceCount,
   nodeResourceIds,
   stoppedNodeResources,
   withoutNodeResource,
@@ -67,5 +69,23 @@ describe('nodeResources', () => {
     expect(next[1]).toBe(nodes[1]);
     expect(next[3]).toBe(nodes[3]);
     expect(nodeResourceIds(next).prompt.has('p1')).toBe(false);
+  });
+
+  it('collects the deleted tools and sources, lowercased', () => {
+    const deleted = deletedNodeResources([
+      state({ id: 'T1' }),
+      state({ key: 'tool:t2', id: 't2', reason: 'owner_lost_access' }),
+      state({ key: 'tool:t3', id: 't3', state: 'active', reason: null }),
+      state({ key: 'source:S1', type: 'source', id: 'S1' }),
+      state({ key: 'prompt:p1', type: 'prompt', id: 'p1' }),
+    ]);
+    expect([...deleted.tool]).toEqual(['t1']);
+    expect([...deleted.source]).toEqual(['s1']);
+  });
+
+  it('counts the ids that are not deleted', () => {
+    const deleted = new Set(['t1']);
+    expect(liveResourceCount(['T1', 't2'], deleted)).toBe(1);
+    expect(liveResourceCount(undefined, deleted)).toBe(0);
   });
 });

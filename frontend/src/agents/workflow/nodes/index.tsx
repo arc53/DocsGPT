@@ -7,6 +7,7 @@ import {
   PencilLine,
   Play,
   StickyNote,
+  TriangleAlert,
   Wrench,
 } from 'lucide-react';
 import { memo, useContext } from 'react';
@@ -14,6 +15,10 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 
+import {
+  liveResourceCount,
+  WorkflowDeletedResourcesContext,
+} from '../nodeResources';
 import { nodeToneClass } from '../nodeTones';
 import { stepPromptLabel, WorkflowPromptNamesContext } from '../stepPrompt';
 import { useModelDisplayName } from '../WorkflowModelsContext';
@@ -93,8 +98,11 @@ export const AgentNode = memo(function AgentNode({
   const config = data.config || {};
   const modelName = useModelDisplayName(config.model_id);
   const promptNames = useContext(WorkflowPromptNamesContext);
+  const deleted = useContext(WorkflowDeletedResourcesContext);
   // What tells two steps apart: the saved prompt's name, or that the step
-  // writes its own (a graph saved without the key runs the default text).
+  // writes its own (a graph saved without the key runs the default text),
+  // named as the panel's picker names it. A step with neither can't be
+  // published, so the card says so.
   const ownText = config.system_prompt;
   const prompt = config.prompt_id
     ? {
@@ -102,11 +110,21 @@ export const AgentNode = memo(function AgentNode({
         Icon: FileText,
       }
     : ownText === undefined || ownText.trim()
-      ? { label: t('agents.workflow.nodes.ownPrompt'), Icon: PencilLine }
-      : null;
+      ? {
+          label: t('agents.workflow.builder.promptWritten'),
+          Icon: PencilLine,
+        }
+      : {
+          label: t('agents.workflow.nodes.noPrompt'),
+          Icon: TriangleAlert,
+          iconClass: 'text-warning',
+        };
+  // A deleted tool or source stays on the step until it is taken off, but
+  // doesn't run, so it isn't counted.
   const knowledge =
-    (config.sources?.length ?? 0) + (config.folders?.length ?? 0);
-  const tools = config.tools?.length ?? 0;
+    liveResourceCount(config.sources, deleted.source) +
+    (config.folders?.length ?? 0);
+  const tools = liveResourceCount(config.tools, deleted.tool);
   return (
     <BaseNode
       title={title}
@@ -115,16 +133,17 @@ export const AgentNode = memo(function AgentNode({
       icon={<Bot className="size-4" />}
     >
       <div className="flex flex-col gap-1">
-        {prompt && (
-          <div
-            data-slot="agent-node-line"
-            className="flex min-w-0 items-center gap-1"
-            title={prompt.label}
-          >
-            <prompt.Icon className="size-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">{prompt.label}</span>
-          </div>
-        )}
+        <div
+          data-slot="agent-node-line"
+          className="flex min-w-0 items-center gap-1"
+          title={prompt.label}
+        >
+          <prompt.Icon
+            className={cn('size-3 shrink-0', prompt.iconClass)}
+            aria-hidden="true"
+          />
+          <span className="truncate">{prompt.label}</span>
+        </div>
         {(modelName || knowledge > 0 || tools > 0) && (
           <div
             data-slot="agent-node-line"

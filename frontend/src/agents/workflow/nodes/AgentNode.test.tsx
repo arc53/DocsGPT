@@ -10,6 +10,10 @@ vi.mock('react-i18next', () => ({
 }));
 
 import { WorkflowModelsContext } from '../WorkflowModelsContext';
+import {
+  type DeletedNodeResources,
+  WorkflowDeletedResourcesContext,
+} from '../nodeResources';
 import { WorkflowPromptNamesContext } from '../stepPrompt';
 import { AgentNode } from './index';
 
@@ -35,16 +39,19 @@ describe('AgentNode', () => {
   const render = (
     config: Config,
     prompts: Record<string, string> = { p1: 'Support reply — cite sources' },
+    deleted: DeletedNodeResources = { tool: new Set(), source: new Set() },
   ) => {
     act(() => {
       root.render(
         <ReactFlowProvider>
           <WorkflowModelsContext.Provider value={{ m1: 'DocsGPT Model' }}>
             <WorkflowPromptNamesContext.Provider value={prompts}>
-              <AgentNode
-                data={{ title: 'People Ops answer', config }}
-                selected={false}
-              />
+              <WorkflowDeletedResourcesContext.Provider value={deleted}>
+                <AgentNode
+                  data={{ title: 'People Ops answer', config }}
+                  selected={false}
+                />
+              </WorkflowDeletedResourcesContext.Provider>
             </WorkflowPromptNamesContext.Provider>
           </WorkflowModelsContext.Provider>
         </ReactFlowProvider>,
@@ -105,20 +112,47 @@ describe('AgentNode', () => {
     ).toBeNull();
   });
 
-  it("names a step's own prompt", () => {
+  it("doesn't count tools or sources that were deleted", () => {
+    render(
+      {
+        model_id: 'm1',
+        sources: ['S1', 's2'],
+        folders: ['f1'],
+        tools: ['T1', 't2'],
+      },
+      undefined,
+      { tool: new Set(['t1', 't2']), source: new Set(['s1']) },
+    );
+    expect(
+      container.querySelector('[data-slot="agent-node-knowledge"]')!
+        .textContent,
+    ).toContain('2');
+    expect(
+      container.querySelector('[data-slot="agent-node-tools"]'),
+    ).toBeNull();
+  });
+
+  // The card names it as the panel's prompt picker does.
+  it("names a step's own prompt as written for this step", () => {
     render({ model_id: 'm1', system_prompt: 'Route it.', prompt_id: null });
-    expect(lines()[0].textContent).toBe('agents.workflow.nodes.ownPrompt');
+    expect(lines()[0].textContent).toBe(
+      'agents.workflow.builder.promptWritten',
+    );
   });
 
-  it('says own prompt for an older step saved without the text key', () => {
+  it('says written for this step for an older step saved without the text key', () => {
     render({ model_id: 'm1' });
-    expect(lines()[0].textContent).toBe('agents.workflow.nodes.ownPrompt');
+    expect(lines()[0].textContent).toBe(
+      'agents.workflow.builder.promptWritten',
+    );
   });
 
-  it('draws no prompt line while the step has none yet', () => {
+  it('says there is no prompt while the step has none yet', () => {
     render({ model_id: 'm1', system_prompt: '', prompt_id: null });
-    expect(container.textContent).not.toContain('ownPrompt');
-    expect(lines()[0].textContent).toBe('DocsGPT Model');
+    const [prompt, meta] = lines();
+    expect(prompt.textContent).toBe('agents.workflow.nodes.noPrompt');
+    expect(prompt.querySelector('svg.text-warning')).not.toBeNull();
+    expect(meta.textContent).toBe('DocsGPT Model');
   });
 
   it("names a preset by its id and a prompt it can't name as unknown", () => {

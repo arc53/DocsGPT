@@ -790,11 +790,14 @@ ring-warning/50`). Node meta is translated and muted; an output variable is
   prompt first, since it tells two steps apart: a saved prompt's name after
   a 12px `FileText` (named as the panel names it, `stepPromptLabel` over
   `WorkflowPromptNamesContext`: the caller's list, then `ref_details.prompts`,
-  then a preset's id), or "Own prompt" after a `PencilLine` for the step's
-  own text (none while it has none). Then the model's display name (from
-  `WorkflowModelsContext`) with the knowledge count (sources and folders,
-  `BookOpen`) and the tool count (`Wrench`), each shown only above zero and
-  named in full for the tooltip and screen readers. Then the output
+  then a preset's id), or "Written for this step" (the panel picker's term)
+  after a `PencilLine` for the step's own text, or "No prompt" after a
+  `TriangleAlert` in `text-warning` while it has neither, since publishing
+  needs one. Then the model's display name (from `WorkflowModelsContext`)
+  with the knowledge count (sources and folders, `BookOpen`) and the tool
+  count (`Wrench`), each shown only above zero, leaving out the tools and
+  sources `resource_states` marks deleted (`WorkflowDeletedResourcesContext`),
+  and named in full for the tooltip and screen readers. Then the output
   variable. The agent type stays in the panel.
 - **Canvas controls**: one `bg-card border rounded-full p-1` strip at the
   bottom left (`CanvasControls.tsx`, no shadow): Undo, Redo, a vertical

@@ -128,8 +128,10 @@ import NotePanel from './panels/NotePanel';
 import StatePanel from './panels/StatePanel';
 import WorkflowPreview from './WorkflowPreview';
 import {
+  deletedNodeResources,
   nodeResourceIds,
   stoppedNodeResources,
+  WorkflowDeletedResourcesContext,
   withoutNodeResource,
 } from './nodeResources';
 import {
@@ -2395,6 +2397,12 @@ function WorkflowBuilderInner() {
     void persistWorkflow('draft');
   }, [isPublishing, canSave, persistWorkflow]);
 
+  // The deleted tools and sources, which the canvas cards don't count.
+  const deletedResources = useMemo(
+    () => deletedNodeResources(workflowResources.states),
+    [workflowResources.states],
+  );
+
   // Stopped node resources still on the canvas.
   const stoppedResources = useMemo(
     () =>
@@ -2796,35 +2804,39 @@ function WorkflowBuilderInner() {
             ) : (
               <WorkflowModelsContext.Provider value={modelNames}>
                 <WorkflowPromptNamesContext.Provider value={promptNames}>
-                  <AskPersonWorkspaceContext.Provider value={askWorkspace}>
-                    <ReactFlow
-                      nodes={nodes}
-                      edges={edges}
-                      onNodesChange={onNodesChange}
-                      onEdgesChange={onEdgesChange}
-                      onConnect={onConnect}
-                      onEdgeClick={onEdgeClick}
-                      onDrop={onDrop}
-                      onDragOver={onDragOver}
-                      onNodeClick={handleNodeClick}
-                      onPaneClick={handlePaneClick}
-                      onNodeDragStart={snapshotBeforeCanvasChange}
-                      onSelectionDragStart={snapshotBeforeCanvasChange}
-                      nodeTypes={nodeTypes}
-                      nodeDragThreshold={1}
-                      deleteKeyCode={null}
-                      proOptions={{ hideAttribution: true }}
-                      fitView
-                    >
-                      <Background />
-                      <CanvasControls
-                        onUndo={undo}
-                        onRedo={redo}
-                        canUndo={canUndo}
-                        canRedo={canRedo}
-                      />
-                    </ReactFlow>
-                  </AskPersonWorkspaceContext.Provider>
+                  <WorkflowDeletedResourcesContext.Provider
+                    value={deletedResources}
+                  >
+                    <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                      <ReactFlow
+                        nodes={nodes}
+                        edges={edges}
+                        onNodesChange={onNodesChange}
+                        onEdgesChange={onEdgesChange}
+                        onConnect={onConnect}
+                        onEdgeClick={onEdgeClick}
+                        onDrop={onDrop}
+                        onDragOver={onDragOver}
+                        onNodeClick={handleNodeClick}
+                        onPaneClick={handlePaneClick}
+                        onNodeDragStart={snapshotBeforeCanvasChange}
+                        onSelectionDragStart={snapshotBeforeCanvasChange}
+                        nodeTypes={nodeTypes}
+                        nodeDragThreshold={1}
+                        deleteKeyCode={null}
+                        proOptions={{ hideAttribution: true }}
+                        fitView
+                      >
+                        <Background />
+                        <CanvasControls
+                          onUndo={undo}
+                          onRedo={redo}
+                          canUndo={canUndo}
+                          canRedo={canRedo}
+                        />
+                      </ReactFlow>
+                    </AskPersonWorkspaceContext.Provider>
+                  </WorkflowDeletedResourcesContext.Provider>
                 </WorkflowPromptNamesContext.Provider>
               </WorkflowModelsContext.Provider>
             )}
