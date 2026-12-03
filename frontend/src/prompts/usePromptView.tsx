@@ -1,0 +1,389 @@
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useDispatch, useSelector } from 'react-redux';
+import { useLocation, useNavigate } from 'react-router-dom';
+
+import { MetaLine } from '@/components/ui/meta-line';
+
+import userService from '../api/services/userService';
+import type { Prompt } from '../models/misc';
+import { selectToken, setPrompts } from '../preferences/preferenceSlice';
+import UsedByAgents from '../settings/UsedByAgents';
+import { agentUseCount } from '../utils/resourceUsage';
+import { captureWorkspace } from '../workspace/requestWorkspace';
+import type { PromptEditorProps } from './PromptEditor';
+import { PromptView } from './PromptView';
+import {
+  PromptConflictNotice,
+  PromptLeaveDialog,
+  PromptSaveButton,
+  promptSaveDisabled,
+} from './PromptViewChrome';
+import { usePromptDetail } from './usePromptDetail';
+
+/** A save in the view went through. */
+export type PromptViewSaved = {
+  id: string;
+  name: string;
+  /**
+   * A new prompt (Add, a copy), or a copy kept after a conflict of the
+   * prompt the host has picked: the host picks it.
+   */
+  created: boolean;
+  /** The prompt as the list had it before the save; none for a new one. */
+  listed?: Prompt;
+};
+
+export type PromptViewOptions = {
+  /** The listed prompts (the picker's list). */
+  prompts: Prompt[];
+  /**
+   * The picker's trigger: closing the view scrolls it into view and hands
+   * focus back to it when the button that closed the view took focus along.
+   */
+  returnFocusId?: string;
+  /**
+   * The view stands in place of a page: each opening pushes a history
+   * entry, so browser Back returns to the page. Off for a view in a panel.
+   */
+  history?: boolean;
+  /** The folder a new prompt (Add, a copy) is filed in; none by default. */
+  folderId?: string | null;
+  /**
+   * The prompt the host has picked now: a copy kept after a conflict over
+   * it stands in for it (`created`).
+   */
+  getPickedId?: () => string | null | undefined;
+  /**
+   * A save went through. The pickers' list already has it; the view closes
+   * right after.
+   */
+  onSaved?: (saved: PromptViewSaved) => void;
+  /** Every close, first (a host's own state about the open prompt). */
+  onClose?: () => void;
+  /**
+   * The view is being left (the crumb, browser Back): return true to close
+   * at once, without asking about unsaved text (the host keeps it).
+   */
+  onLeave?: () => boolean;
+};
+
+/** How the view draws; the host places the node (in place, in a panel). */
+export type PromptViewRenderOptions = {
+  /** The crumb back to the host: its name (the agent's, the step's). */
+  parentLabel: string;
+  /** The crumb's last part; by default the prompt's name or Add prompt. */
+  label?: string;
+  /**
+   * The muted line under the crumb row; by default a built-in's or a
+   * copy's note, and with `showUsedBy` the agents that use the prompt.
+   * null draws none.
+   */
+  byline?: ReactNode | null;
+  /** The default byline names the agents that use the prompt. */
+  showUsedBy?: boolean;
+  /** Buttons before Save in the crumb row (the drafter's wand). */
+  actions?: ReactNode;
+  /** Save's label; Save by default. */
+  saveLabel?: string;
+  /** Save waits (a drafter turn runs, a review is open). */
+  busy?: boolean;
+  /** The text is locked (a drafter turn runs). */
+  locked?: boolean;
+  /** The editor's drafter parts: a review and the Drafted marks. */
+  editor?: Pick<
+    PromptEditorProps,
+    'review' | 'onDecide' | 'draftedName' | 'draftedContent'
+  >;
+  /** The fields' id prefix. */
+  idPrefix?: string;
+};
+
+/**
+ * A prompt opened from a picker: a saved one to edit (or to read when the
+ * role can't change it) or a new one, shown by `render` wherever the host
+ * places it, in place of its form or in a panel. Save keeps the pickers'
+ * list current and closes the view; leaving it with unsaved text asks
+ * first (`renderDialog`). With `history`, browser Back closes it.
+ *
+ * Args:
+ *   options: The listed prompts, where focus goes back on close, whether
+ *     the view keeps a history entry, a new prompt's folder, and the host's
+ *     save, close and leave callbacks.
+ *
+ * Returns:
+ *   `detail` (the open prompt's state, see `usePromptDetail`), whether it
+ *   is `open` and `dirty`, `openPrompt` and `addPrompt`, `close`, `leave`
+ *   (false while it asks about unsaved text), `render` for the view and
+ *   `renderDialog` for its leave question.
+ */
+export function usePromptView({
+  prompts,
+  returnFocusId,
+  history = false,
+  folderId = null,
+  getPickedId,
+  onSaved,
+  onClose,
+  onLeave,
+}: PromptViewOptions) {
+  const { t } = useTranslation();
+  const dispatch = useDispatch();
+  const navigate = useNavigate();
+  const token = useSelector(selectToken);
+  const location = useLocation();
+
+  /**
+   * Load the prompts the pickers read again (after a prompt is saved). An
+   * answer from before a workspace switch is dropped: it lists the old
+   * workspace's prompts.
+   */
+  const reloadPrompts = () => {
+    const workspace = captureWorkspace();
+    return userService
+      .getPrompts(token)
+      .then((response: Response) => (response.ok ? response.json() : null))
+      .then((list: Prompt[] | null) => {
+        if (Array.isArray(list) && workspace.isCurrent())
+          dispatch(setPrompts(list));
+      })
+      .catch((error: unknown) => console.error(error));
+  };
+
+  // Leaving with unsaved text asks first.
+  const [leaving, setLeaving] = useState(false);
+  const detail = usePromptDetail({
+    prompts,
+    folderId,
+    onSaved: (saved) => handleSaved(saved),
+  });
+  const open = detail.target !== null;
+
+  const viewInHistory =
+    history &&
+    (location.state as { promptView?: boolean } | null)?.promptView === true;
+  // Back onto the view's entry with no view open (the page was left through
+  // the sidebar while it was): the entry goes too, so one more Back leaves
+  // the page rather than two.
+  useEffect(() => {
+    if (viewInHistory && !open) navigate(-1);
+    // Only as the host mounts.
+  }, []);
+  /** Push the entry Back pops, keeping what the current one holds. */
+  const pushEntry = () => {
+    const state =
+      location.state && typeof location.state === 'object'
+        ? location.state
+        : {};
+    navigate(
+      {
+        pathname: location.pathname,
+        search: location.search,
+        hash: location.hash,
+      },
+      { state: { ...state, promptView: true } },
+    );
+  };
+  // Each opening pushes the history entry Back pops, unless one is there.
+  useEffect(() => {
+    if (!history || !open || viewInHistory) return;
+    pushEntry();
+  }, [detail.key]);
+
+  /** Close the view and drop its history entry. */
+  const close = () => {
+    onClose?.();
+    detail.close();
+    if (viewInHistory) navigate(-1);
+    if (!returnFocusId) return;
+    // Back where the prompt is picked, with focus there when the view's
+    // button that closed it took it along.
+    requestAnimationFrame(() => {
+      const picker = document.getElementById(returnFocusId);
+      picker?.scrollIntoView?.({ block: 'center' });
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected)
+        picker?.focus({ preventScroll: true });
+    });
+  };
+
+  /**
+   * Back to the host (the crumb, or browser Back with `popped`): unsaved
+   * text asks first, unless the host's `onLeave` keeps it. Returns whether
+   * the view closed (false while it asks).
+   */
+  const leave = (popped = false): boolean => {
+    if (onLeave?.()) {
+      close();
+      return true;
+    }
+    if (detail.dirty) {
+      // Browser Back already left the entry: put it back while asking, with
+      // the rest of what the entry held.
+      if (popped) pushEntry();
+      setLeaving(true);
+      return false;
+    }
+    close();
+    return true;
+  };
+
+  const wasInHistoryRef = useRef(viewInHistory);
+  useEffect(() => {
+    const was = wasInHistoryRef.current;
+    wasInHistoryRef.current = viewInHistory;
+    if (was && !viewInHistory && open) leave(true);
+  }, [viewInHistory]);
+
+  /** Open a listed prompt: to edit, or to read when the role can't. */
+  const openPrompt = (prompt: Prompt) => detail.open(prompt);
+  /** Open a new prompt (the picker's Add prompt). */
+  const addPrompt = () => detail.add();
+
+  /**
+   * A save went through: the pickers' list has it at once (and is read
+   * again), the host hears of it, and the view closes.
+   */
+  const handleSaved = ({ id, name }: { id: string; name: string }) => {
+    const target = detail.target;
+    const created =
+      target?.kind === 'new' ||
+      (target?.kind === 'edit' &&
+        target.prompt.id !== id &&
+        getPickedId?.() === target.prompt.id);
+    const listed = prompts.find((prompt) => prompt.id === id);
+    dispatch(
+      setPrompts(
+        listed
+          ? prompts.map((prompt) =>
+              prompt.id === id ? { ...prompt, name } : prompt,
+            )
+          : [...prompts, { id, name, type: 'private' }],
+      ),
+    );
+    void reloadPrompts();
+    onSaved?.({ id, name, created, listed });
+    close();
+  };
+
+  /** The view; null while none is open. */
+  const render = ({
+    parentLabel,
+    label,
+    byline,
+    showUsedBy = false,
+    actions,
+    saveLabel,
+    busy = false,
+    locked = false,
+    editor,
+    idPrefix = 'prompt-view',
+  }: PromptViewRenderOptions) => {
+    const view = detail.target;
+    if (!view) return null;
+    // The open prompt as the list has it (a built-in says so in the byline).
+    const saved = view.kind === 'edit' ? view.prompt : null;
+    const builtIn = saved?.type === 'public';
+    const defaultByline = [
+      builtIn ? t('modals.prompts.viewDescription') : null,
+      view.kind === 'new' && view.copyOf
+        ? t('modals.prompts.duplicateDescription', {
+            name: view.copyOf,
+            interpolation: { escapeValue: false },
+          })
+        : null,
+      showUsedBy && saved && agentUseCount(saved.used_by) > 0 ? (
+        <UsedByAgents key="used-by" usage={saved.used_by} />
+      ) : null,
+    ].filter(Boolean);
+    const shownByline =
+      byline !== undefined ? (
+        byline
+      ) : defaultByline.length > 0 ? (
+        <MetaLine>
+          {defaultByline.length === 1 ? defaultByline[0] : defaultByline}
+        </MetaLine>
+      ) : null;
+    const disabled = promptSaveDisabled(detail, busy);
+    return (
+      <PromptView
+        parent={{ label: parentLabel, onClick: () => leave() }}
+        label={
+          label ??
+          (saved
+            ? saved.name
+            : view.kind === 'new' && view.copyOf
+              ? t('modals.prompts.duplicatePrompt')
+              : t('modals.prompts.addPrompt'))
+        }
+        actions={
+          <>
+            {actions}
+            {!detail.readOnly && (
+              <PromptSaveButton
+                detail={detail}
+                disabled={disabled}
+                label={saveLabel}
+              />
+            )}
+          </>
+        }
+        byline={shownByline}
+        loading={detail.status === 'loading'}
+        onRetry={detail.status === 'error' ? detail.retry : undefined}
+        notice={<PromptConflictNotice detail={detail} disabled={disabled} />}
+        idPrefix={idPrefix}
+        name={detail.name}
+        setName={detail.setName}
+        content={detail.content}
+        setContent={detail.setContent}
+        isReadOnly={detail.readOnly}
+        showViewOnlyNotice={detail.readOnly && !builtIn}
+        {...editor}
+        nameError={
+          detail.nameExists && detail.name
+            ? t('modals.prompts.nameExists')
+            : undefined
+        }
+        locked={locked}
+      />
+    );
+  };
+
+  /**
+   * The question on leaving with unsaved text; null while none is asked.
+   *
+   * Args:
+   *   options: `reviewing` while the drafter's changes are under review in
+   *     the text, and `onLeave`, called as the user leaves without saving.
+   */
+  const renderDialog = (
+    options: { reviewing?: boolean; onLeave?: () => void } = {},
+  ) =>
+    leaving ? (
+      <PromptLeaveDialog
+        detail={detail}
+        reviewing={options.reviewing ?? false}
+        onClose={() => setLeaving(false)}
+        onLeave={() => {
+          options.onLeave?.();
+          close();
+        }}
+      />
+    ) : null;
+
+  return {
+    detail,
+    open,
+    /** The open view has unsaved text. */
+    dirty: open && detail.dirty,
+    openPrompt,
+    addPrompt,
+    close,
+    leave,
+    render,
+    renderDialog,
+  };
+}
+
+export type PromptViewState = ReturnType<typeof usePromptView>;

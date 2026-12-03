@@ -1,0 +1,222 @@
+import { configureStore } from '@reduxjs/toolkit';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { Provider } from 'react-redux';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+const service = vi.hoisted(() => ({
+  getSinglePrompt: vi.fn(),
+  updatePrompt: vi.fn(),
+  createPrompt: vi.fn(),
+  getPrompts: vi.fn(),
+  getUserTools: vi.fn(),
+}));
+vi.mock('../api/services/userService', () => ({ default: service }));
+
+import type { Prompt } from '../models/misc';
+import actionToastReducer from '../notifications/actionToastSlice';
+import preferenceReducer, {
+  setPrompts,
+  setToken,
+} from '../preferences/preferenceSlice';
+import {
+  type PromptViewOptions,
+  type PromptViewRenderOptions,
+  type PromptViewState,
+  usePromptView,
+} from './usePromptView';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const response = (body: unknown) =>
+  Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+
+const own: Prompt = {
+  id: 'p1',
+  name: 'Support reply',
+  type: 'private',
+  access: 'owner',
+  allowed_actions: ['edit'],
+  used_by: { agents: [], others: 2 },
+};
+
+describe('usePromptView', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let store: ReturnType<typeof makeStore>;
+  const current = {
+    view: null as PromptViewState | null,
+    state: null as unknown,
+  };
+
+  function makeStore() {
+    return configureStore({
+      reducer: {
+        preference: preferenceReducer,
+        actionToast: actionToastReducer,
+      },
+    });
+  }
+
+  function Host({
+    options,
+    renderOptions,
+  }: {
+    options: Partial<PromptViewOptions>;
+    renderOptions?: Partial<PromptViewRenderOptions>;
+  }) {
+    const location = useLocation();
+    current.state = location.state;
+    const view = usePromptView({ prompts: [own], ...options });
+    current.view = view;
+    return (
+      <>
+        {view.render({ parentLabel: 'People Ops answer', ...renderOptions })}
+        {view.renderDialog()}
+      </>
+    );
+  }
+
+  const mount = async (
+    options: Partial<PromptViewOptions> = {},
+    renderOptions?: Partial<PromptViewRenderOptions>,
+  ) =>
+    act(async () =>
+      root.render(
+        <Provider store={store}>
+          <MemoryRouter>
+            <Host options={options} renderOptions={renderOptions} />
+          </MemoryRouter>
+        </Provider>,
+      ),
+    );
+
+  beforeEach(() => {
+    Object.values(service).forEach((fn) => fn.mockReset());
+    service.getSinglePrompt.mockImplementation(() =>
+      response({ content: 'Answer from the wiki.', updated_at: 'v1' }),
+    );
+    service.getPrompts.mockImplementation(() => response([own]));
+    service.getUserTools.mockImplementation(() => response({ tools: [] }));
+    store = makeStore();
+    store.dispatch(setToken('tok'));
+    store.dispatch(setPrompts([own]));
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+  });
+
+  const view = () => current.view!;
+  const crumb = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'People Ops answer',
+    )!;
+
+  it('draws the view where the host puts it, with no history entry by default', async () => {
+    const onClose = vi.fn();
+    await mount({ onClose });
+    expect(container.querySelector('[data-slot="prompt-view"]')).toBeNull();
+    await act(async () => view().openPrompt(own));
+    expect(view().open).toBe(true);
+    expect(container.querySelector('[data-slot="prompt-view"]')).not.toBeNull();
+    expect(current.state).toBeNull();
+    await act(async () => crumb().click());
+    expect(view().open).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('pushes a history entry with `history`', async () => {
+    await mount({ history: true });
+    await act(async () => view().openPrompt(own));
+    expect(current.state).toEqual({ promptView: true });
+  });
+
+  it('asks before leaving unsaved text, unless the host keeps it', async () => {
+    await mount();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('Changed.'));
+    let left = true;
+    await act(async () => {
+      left = view().leave();
+    });
+    expect(left).toBe(false);
+    expect(view().open).toBe(true);
+    expect(document.body.textContent).toContain(
+      'settings.prompts.leaveWithoutSaving',
+    );
+
+    await mount({ onLeave: () => true });
+    await act(async () => {
+      left = view().leave();
+    });
+    expect(left).toBe(true);
+    expect(view().open).toBe(false);
+  });
+
+  it('names the agents that use the prompt with showUsedBy', async () => {
+    await mount({}, { showUsedBy: true });
+    await act(async () => view().openPrompt(own));
+    expect(container.textContent).toContain('settings.usage.agentsShort');
+    await mount();
+    expect(container.textContent).not.toContain('settings.usage.agentsShort');
+  });
+
+  it('keeps the list current, tells the host and closes on save', async () => {
+    const onSaved = vi.fn();
+    service.updatePrompt.mockImplementation(() =>
+      response({ success: true, updated_at: 'v2' }),
+    );
+    // The list is read again after a save; it hasn't answered yet.
+    service.getPrompts.mockImplementation(() => new Promise(() => undefined));
+    await mount({ onSaved });
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(onSaved).toHaveBeenCalledWith({
+      id: 'p1',
+      name: 'Support reply v2',
+      created: false,
+      listed: own,
+    });
+    expect(view().open).toBe(false);
+    expect(store.getState().preference.prompts[0].name).toBe(
+      'Support reply v2',
+    );
+    expect(service.getPrompts).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a new prompt as created, filed in the given folder', async () => {
+    const onSaved = vi.fn();
+    service.createPrompt.mockImplementation(() =>
+      response({ id: 'p9', updated_at: 'v1' }),
+    );
+    await mount({ onSaved, folderId: 'f1' });
+    await act(async () => view().addPrompt());
+    await act(async () => view().detail.setName('Step prompt'));
+    await act(async () => view().detail.setContent('Route the request.'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(service.createPrompt).toHaveBeenCalledWith(
+      { name: 'Step prompt', content: 'Route the request.', folder_id: 'f1' },
+      'tok',
+    );
+    expect(onSaved).toHaveBeenCalledWith({
+      id: 'p9',
+      name: 'Step prompt',
+      created: true,
+      listed: undefined,
+    });
+  });
+});
