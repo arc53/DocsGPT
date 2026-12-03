@@ -134,6 +134,33 @@ describe('usePromptView', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  const nextFrame = () =>
+    act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+
+  // The picker's Edit unmounts as the view takes its place: focus would
+  // drop to the page.
+  it('takes focus as it opens when the opener took it along', async () => {
+    await mount();
+    await act(async () => view().openPrompt(own));
+    await nextFrame();
+    expect(document.activeElement).toBe(crumb());
+
+    await act(async () => crumb().click());
+    await act(async () => view().addPrompt());
+    await nextFrame();
+    expect(document.activeElement).toBe(container.querySelector('input'));
+  });
+
+  it('leaves focus where it is when it is still on the page', async () => {
+    await mount();
+    const composer = document.createElement('textarea');
+    document.body.appendChild(composer);
+    composer.focus();
+    await act(async () => view().addPrompt());
+    await nextFrame();
+    expect(document.activeElement).toBe(composer);
+  });
+
   it('pushes a history entry with `history`', async () => {
     await mount({ history: true });
     await act(async () => view().openPrompt(own));

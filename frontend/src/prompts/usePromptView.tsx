@@ -201,6 +201,26 @@ export function usePromptView({
     pushEntry();
   }, [detail.key]);
 
+  const viewRef = useRef<HTMLDivElement>(null);
+  // Each opening takes focus when the control that opened it took focus
+  // along (the picker's Edit unmounts as the view replaces it): to the name
+  // when it can be typed in (Add, a copy), else to the crumb back.
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      const view = viewRef.current;
+      const active = document.activeElement;
+      if (!view || (active && active !== document.body && active.isConnected))
+        return;
+      const first =
+        view.querySelector<HTMLElement>(
+          'input:not(:disabled):not([readonly])',
+        ) ?? view.querySelector<HTMLElement>('button');
+      first?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [detail.key]);
+
   /** Close the view and drop its history entry. */
   const close = () => {
     onClose?.();
@@ -333,6 +353,7 @@ export function usePromptView({
     const disabled = promptSaveDisabled(detail, busy);
     return (
       <PromptView
+        ref={viewRef}
         parent={{ label: parentLabel, onClick: () => leave() }}
         label={
           label ??
