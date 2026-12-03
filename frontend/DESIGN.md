@@ -1161,12 +1161,16 @@ percent, one `sr-only` run per row) and of its Analyzing state.
 wizard header. `shape`: `none`, `circle`, `square`; `variant`: `default`,
 `primary` (brand initials on `secondary`), `muted` (a grey
 `bg-muted-foreground/15` box with `foreground` initials), `icon` (the icon
-tile: `bg-muted` with muted text). Initials boxes pass the letters as
-children.
+tile: `bg-muted` with muted text), `warning` and `destructive` (the icon
+tile of a row that waits on the person or failed, in Badge's status tints).
+Initials boxes pass the letters as children.
 
 The icon tile leading a row is `<Avatar size="sm" shape="square"
 variant="icon"><Icon className="size-4" /></Avatar>` (32px; `xs`, 28px, in
-the team switcher). Never a hand-built `bg-muted … size-8 rounded-md` span.
+the team switcher), with `variant="warning"` or `"destructive"` for a
+status-tinted one (`personRequests/RequestTile` for a request or an
+approval). Never a hand-built `bg-muted … size-8 rounded-md` span, nor a
+tinted one.
 
 ### Dropzone (`ui/dropzone.tsx`)
 
@@ -1214,7 +1218,10 @@ to bottom it holds `TeamNotificationToast`, `PushPermissionToast` (the
 `ConversationNotificationToast` (a chat reporting back, with Open), both
 from `BackgroundNotifications`, `ConnectionHealthToast` (a
 connection that needs reconnecting, with a Reconnect action),
-`ToolApprovalToast`, `UploadToast` and `ActionToast`, and it moves to the
+`WaitingToast` (one "Waiting for you" card for everything that waits for
+the person in any workspace: requests, tool approvals, questions; each row
+names its workspace, and Review switches there), `UploadToast` and
+`ActionToast`, and it moves to the
 bottom-left while any agent preview drawer is open (workflow or classic).
 The stack never covers a composer: `MessageInput` registers its box with
 `useAvoidToasts` (`ui/toast-layout.ts`), and when a composer reaches under
@@ -1247,8 +1254,9 @@ close as `Button variant="ghost-muted" size="icon-sm"`), then
 rows (optional `icon` before the label), a `ToastStatus status` circle per
 row (`pending`, `success`, `warning`, `destructive`, `info`),
 `ToastMessage variant` (`default`, or `destructive` for a failure) for an explanation and `ToastFooter` for action
-buttons. `ToastTitle` truncates to one line; `wrap` lets a long title (a
-localised string, a team name) wrap instead. `ToastMessage size` is `xs`
+buttons. `ToastTitle` and the `ToastItem` label truncate to one line; `wrap`
+lets a long title (a localised string, a team name) or label (a request's
+title) wrap instead. `ToastMessage size` is `xs`
 (default, the note under a row) or `sm` (`text-sm leading-4.5`, the whole
 body of a notice). A message that is the only content under the header
 gets its top padding on its own, and a message right after a `ToastItem`
@@ -1638,12 +1646,15 @@ and the formatted text as `formatted` (`{{formatted}} members`), a key with no
 plural passes only `formatted`, and a count is never baked into the key name
 (`memberCountOne`). `jp` and `zhTW` aren't language tags i18next knows, so it
 plurals them by English rules: every plural key there has an `_one` form too
-(the same text as `_other`), or a count of 1 falls back to English. The one exception is a headline
-total that can reach tens of thousands (the chunk count in the Chunks byline
-and embedded toolbar): it may use `abbreviateCount` (`components/chunkUtils`,
-`Intl` compact notation: "12K", "12 тыс.", "1.2万"; grouped digits where the
-language has no short form). Counts in tables, pagers and inline text use
-`formatCount`. Lists of names join with
+(the same text as `_other`), or a count of 1 falls back to English. Two exceptions may use
+`abbreviateCount` (`components/chunkUtils`, `Intl` compact notation: "12K",
+"12 тыс.", "1.2万"; grouped digits where the language has no short form): a
+headline total that can reach tens of thousands (the chunk count in the Chunks
+byline and embedded toolbar), and a token total or token limit of a source in
+its status, pause and size-refusal lines ("about 22M tokens, limit 20M"),
+which run to millions and are worded as the server words the same message.
+Every other count in tables, pagers and inline text uses `formatCount`, the
+file counts in those same lines included. Lists of names join with
 `Intl.ListFormat`, never a hard-coded `', '`.
 
 **Counts.** A count beside a label is the `count` prop of `SectionHeader` or

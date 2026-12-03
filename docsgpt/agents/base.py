@@ -25,8 +25,12 @@ from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabi
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
+from docsgpt.agents.approval_recheck import approved_call_refusal
+from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
+    record_refused_call,
+    refusal_texts,
     trace_unexecuted_tool_call,
     result_status,
     truncate_tool_result,
@@ -64,6 +68,17 @@ from docsgpt.logging import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: What the model reads for a call that waited for approval and got a tool result instead of a decision.
+APPROVAL_NOT_GIVEN_BY_RESULT = "Not run: this action needs approval, and a tool result can't stand in for one."
+
+#: The same, for a ``/v1`` client: its tool message is the only answer it can send, and it can't approve.
+APPROVAL_NOT_GIVEN_ON_V1 = (
+    "Not run: this action needs approval, and approval can't be given through the OpenAI-compatible API."
+)
+
+#: What the model reads for a paused call whose action carried neither a known decision nor a result.
+NO_DECISION_GIVEN = "Not run: no decision was given for this call."
 
 
 def _parse_epoch(value: Any) -> Optional[datetime]:
@@ -864,6 +879,14 @@ class BaseAgent(ABC):
             if ask_user.is_awaiting_answer(pending):
                 yield from self._resume_question_call(pending, answers.get(call_id, ""), messages)
 
+            elif action.get("decision") == "approved" and (
+                refusal := approved_call_refusal(self.tool_executor, tools_dict, pending)
+            ):
+                # The tool or action was switched off while the call waited:
+                # the saved copy is not run. The approval is still recorded,
+                # on the call's failed row, with why it did not run.
+                yield from self._refuse_approved_call(pending, refusal, messages)
+
             elif action.get("decision") == "approved":
                 approved = getattr(self.tool_executor, "approved_call_ids", None)
                 if isinstance(approved, set):
@@ -904,6 +927,10 @@ class BaseAgent(ABC):
                             "status": "error",
                         },
                     }
+                finally:
+                    # After the run, which journals the call: the decision
+                    # is stamped on that row, however the run ended.
+                    record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
                 tool_response = _bound_tool_response_for_llm(tool_response)
@@ -918,24 +945,20 @@ class BaseAgent(ABC):
                     if comment
                     else "Tool execution denied by user."
                 )
-                tc = ToolCall(
-                    id=call_id, name=pending["name"], arguments=args
-                )
-                messages.append(
-                    self.llm_handler.create_tool_message(tc, denial)
-                )
-                denied_data = {
-                    "tool_name": pending.get("tool_name", "unknown"),
-                    "call_id": call_id,
-                    "action_name": pending.get("llm_name", pending["name"]),
-                    "arguments": args,
-                    # Replayed to the model on later turns, so it keeps the decision.
-                    "result": truncate_tool_result(denial),
-                    "status": "denied",
-                }
-                trace_unexecuted_tool_call(tc, {**denied_data, "error": comment or None})
-                self.tool_calls.append(denied_data)
-                yield {"type": "tool_call", "data": denied_data}
+                # A denial the server words itself (a tool request nobody answered in
+                # time, or one that was cancelled); never one a client sends.
+                worded = getattr(self.tool_executor, "denial_texts", None)
+                if isinstance(worded, dict) and isinstance(worded.get(call_id), str):
+                    denial = worded[call_id]
+                yield from self._deny_paused_call(pending, denial, messages, comment=comment or None)
+
+            elif pending.get("pause_type") == "awaiting_approval" and "result" in action:
+                # A reply never stands in for an approval: the tool does not
+                # run and the caller's text is not its output. Native clients
+                # are refused before the resume (``question_action_problem``);
+                # a /v1 client can only send a tool message, so it lands here.
+                denial = APPROVAL_NOT_GIVEN_ON_V1 if self.is_v1 else APPROVAL_NOT_GIVEN_BY_RESULT
+                yield from self._deny_paused_call(pending, denial, messages)
 
             elif "result" in action:
                 # Images in a client's result are shown to the model, not
@@ -974,6 +997,12 @@ class BaseAgent(ABC):
                 self.tool_calls.append(client_data)
                 yield {"type": "tool_call", "data": client_data}
 
+            else:
+                # No known decision and no result. The routes refuse this
+                # before the resume; should one get here, the call is still
+                # answered, so the transcript never holds an open call.
+                yield from self._deny_paused_call(pending, NO_DECISION_GIVEN, messages)
+
         # Resume the LLM loop with the updated messages
         llm_response = self._llm_gen(messages, preserve_responses_state=True)
         yield from self._handle_response(
@@ -985,6 +1014,74 @@ class BaseAgent(ABC):
         yield {"sources": self.retrieved_docs}
         yield {"tool_calls": self._get_truncated_tool_calls()}
         yield from self._emit_responses_metadata()
+
+    def _deny_paused_call(
+        self,
+        pending: Dict[str, Any],
+        denial: str,
+        messages: List[Dict],
+        *,
+        comment: Optional[str] = None,
+    ) -> Generator[Dict, None, None]:
+        """Answer a paused call that will not run with ``denial``, and record it as denied.
+
+        Args:
+            pending: The paused call, as the pause saved it.
+            denial: What the model and the chat read instead of a result.
+            messages: The resumed messages; the tool result is appended.
+            comment: The person's reason, when they gave one (for the trace).
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        call_id = pending["call_id"]
+        args = pending["arguments"]
+        tc = ToolCall(id=call_id, name=pending["name"], arguments=args)
+        messages.append(self.llm_handler.create_tool_message(tc, denial))
+        denied_data = {
+            "tool_name": pending.get("tool_name", "unknown"),
+            "call_id": call_id,
+            "action_name": pending.get("llm_name", pending["name"]),
+            "arguments": args,
+            # Replayed to the model on later turns, so it keeps the decision.
+            "result": truncate_tool_result(denial),
+            "status": "denied",
+        }
+        trace_unexecuted_tool_call(tc, {**denied_data, "error": comment})
+        record_tool_decision(self.tool_executor, pending, DENIED, error=denial)
+        self.tool_calls.append(denied_data)
+        yield {"type": "tool_call", "data": denied_data}
+
+    def _refuse_approved_call(
+        self, pending: Dict[str, Any], reason: str, messages: List[Dict]
+    ) -> Generator[Dict, None, None]:
+        """Answer an approved call that may no longer run with ``reason``, as a refused call.
+
+        It is journaled and kept on the message as a failed call, like a call
+        refused before it paused, and the approval is recorded with why the
+        call did not run.
+
+        Args:
+            pending: The paused call, as the pause saved it.
+            reason: Why it may not run (:func:`approved_call_refusal`).
+            messages: The resumed messages; the tool result is appended.
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        model_text, journal_error = refusal_texts(self.tool_executor, reason)
+        entry = record_refused_call(
+            self.tool_executor,
+            {**pending, "error_type": "tool_not_allowed"},
+            reason=reason,
+            model_text=model_text,
+            journal_error=journal_error,
+        )
+        tc = ToolCall(id=pending["call_id"], name=pending["name"], arguments=pending["arguments"])
+        messages.append(self.llm_handler.create_tool_message(tc, model_text))
+        trace_unexecuted_tool_call(tc, {**entry, "status": "denied"})
+        record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
+        yield {"type": "tool_call", "data": dict(entry)}
 
     def _screen_question_answers(
         self, pending_tool_calls: List[Dict[str, Any]], actions_by_id: Dict[str, Dict[str, Any]]
@@ -3035,6 +3132,12 @@ class BaseAgent(ABC):
                     # message instead of appending a copy server-side.
                     state = self._previous_responses_state() or {}
                     self.llm._chain_system_hash = state.get("system_hash")
+                    # The calls the chained response waits on (none after a
+                    # finished answer), so the coverage guard checks this
+                    # turn's first request too, not only later rounds.
+                    if "call_ids" in state and hasattr(self.llm, "_chain_call_ids_known"):
+                        self.llm._last_response_call_ids = set(state.get("call_ids") or ())
+                        self.llm._chain_call_ids_known = True
                     # And the tools block it last saw, so a changed one is
                     # logged (``responses_prefix_changed``).
                     if hasattr(self.llm, "_chain_tools_hash"):

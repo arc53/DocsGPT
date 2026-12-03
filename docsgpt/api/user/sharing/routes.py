@@ -11,6 +11,7 @@ from sqlalchemy import text as _sql_text
 from docsgpt.api import api
 from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.api.user.resource_access import borrowed_refs, borrowed_refusal
+from docsgpt.person_requests.chat import is_request_event, outside_card
 from docsgpt.storage.db import agent_defaults
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import STORED_PROMPT_PRESETS, AgentsRepository
@@ -452,6 +453,23 @@ def _shared_tool_calls(tool_calls: Any) -> list:
     ]
 
 
+def _shared_person_request(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """``{"person_request": {status, title, deadline}}`` for a turn that stopped to ask a person, else ``{}``.
+
+    A share's reader is an outside caller: it learns that the run waits (or
+    no longer does), never who was asked, the message, the answer or the
+    request's id (CONTRACT §11.6).
+
+    Args:
+        metadata: The message's ``message_metadata``.
+
+    Returns:
+        The keys to merge into the shared query.
+    """
+    card = outside_card(metadata.get("person_request")) if isinstance(metadata, dict) else None
+    return {"person_request": card} if card is not None else {}
+
+
 def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """``{"wake": {source, count}}`` for a continuation turn, else ``{}``.
 
@@ -474,10 +492,17 @@ def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     wakes = metadata.get("wakes")
     count = len(wakes) if isinstance(wakes, list) and wakes else 1
     shared: Dict[str, Any] = {"source": str(source) if source else "event", "count": count}
-    # What a person reads about each event (label, status, detail); never the model's prompt.
+    # What a person reads about each event (label, status, detail); never the model's prompt. A request's
+    # detail is its answer and who gave it, which a share's reader never learns (CONTRACT §11.6).
     entries = wakes if isinstance(wakes, list) and wakes else [wake] if isinstance(wake, dict) else []
     events = [
-        {key: entry[key] for key in ("label", "status", "detail") if isinstance(entry.get(key), str) and entry[key]}
+        {
+            key: entry[key]
+            for key in ("label", "status", "detail")
+            if isinstance(entry.get(key), str)
+            and entry[key]
+            and not (key == "detail" and is_request_event(entry, source))
+        }
         for entry in entries
         if isinstance(entry, dict)
     ]
@@ -564,6 +589,8 @@ class GetPubliclySharedConversations(Resource):
                         "segments": (msg.get("metadata") or {}).get("segments"),
                         # What woke the agent, so the prompt reads as an event row.
                         **wake,
+                        # A turn that waits for a person: only that it waits.
+                        **_shared_person_request(msg.get("metadata")),
                         "timestamp": (
                             msg["timestamp"].isoformat()
                             if hasattr(msg.get("timestamp"), "isoformat")

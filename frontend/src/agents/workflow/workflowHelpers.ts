@@ -43,6 +43,8 @@ export interface UserTool {
   ownership?: AccessFields['ownership'];
   /** A paired device's tool names its device here. */
   config?: { device_id?: string } & Record<string, unknown>;
+  /** Each action's switch and whether it asks for approval first. */
+  actions?: { name?: string; active?: boolean; require_approval?: boolean }[];
   /** Where the tool lives, and its folder in that workspace's tree. */
   workspace?: AccessFields['workspace'];
   folder_id?: string | null;

@@ -2,7 +2,7 @@
 title: Add Knowledge
 sidebarTitle: 📥 Add Knowledge
 description: Add files, web pages, whole websites, GitHub repositories and synced services to DocsGPT Knowledge, keep them up to date, organize them in folders, and use them or whole folders in chats and agents.
-lastUpdated: 2026-10-31
+lastUpdated: 2026-11-27
 ---
 
 import Image from 'next/image'
@@ -156,6 +156,16 @@ For a private repository, use **Connect GitHub** in the form, or **Pick a reposi
 
 **Connect your data** lists the services on this instance that can sync into Knowledge. Pick one, sign in, then choose which files or folders to sync and how often. You can also start from **Settings > Connectors**. Operators must configure each connector first; see [Connectors](/Sources/Connectors).
 
+### A source you already have
+
+Adding a website, a GitHub repository, an S3 bucket or a connected service's files a second time is refused: each copy would be fetched, synced, stored and (for scans) OCR'd again. DocsGPT compares what the source reads, not its name: the same site addresses, the same repository, the same bucket and prefix, or the same account, files and folders. The dialog then offers **Open existing** and **Sync now** for the source you have.
+
+- A selection that differs is its own source: another folder, another account, or (through the API) the same folder with another `recursive` setting.
+- Your own sources and a team's are compared apart, so a team can add a folder one of its members also has.
+- Uploaded files are not compared. Their parsed text is reused when the same file is ingested again.
+- A second request for a selection whose first ingest is still running joins that ingest.
+- Through the API the refusal is `409` with `code: "duplicate_source"` and the existing `source` (`id`, `name`, `type`). Send `allow_duplicate` to add a copy anyway, for example to chunk the same folder two ways.
+
 ## Manage your knowledge
 
 The Knowledge page shows each source as a card: an icon for its kind, a line of details (such as its site and pages, or the account it syncs from, with when it last synced), a badge when it needs you (**Indexing failed**, **Indexing…**, **Reconnect**), and a last line with its size, your role on a shared source, and **N agents** when agents use it; click that for a list of links to the agents. To narrow the list:
@@ -201,7 +211,11 @@ A sync of a connector source (Google Drive, SharePoint and OneDrive, Confluence)
 
 A sync of a GitHub repository, a crawled site, an S3 bucket or another remote source reads every file again, since those services have no cheaper listing, but embeds only the files whose content changed and deletes the chunks of removed ones.
 
-Both rebuild the whole index once after a chunking change.
+Both rebuild the whole index once after a chunking change. A change to retrieval settings applies on the next question and doesn't make a sync rebuild anything.
+
+While a sync rebuilds the whole index, the source keeps answering from its previous index until the new one is complete, and a rebuild that fails leaves the previous index in place. This holds on pgvector, which builds the new index beside the old one and swaps it in, and on FAISS. On MongoDB, Qdrant, Milvus and Elasticsearch a rebuild still clears the source's chunks first, so searches return part of the source until the rebuild finishes.
+
+A scheduled sync of a source that another change is still running on is skipped, and the next scheduled sync picks the source up. A sync you start with **Sync now** waits for that change instead, as described in [Manage the pages of a website source](#manage-the-pages-of-a-website-source).
 
 To replace all of a source's files at once, for example from a script, send the new set with the `sync` operation of `POST /api/manage_source_files`. Files and ZIP archives are accepted, with the same limits as an upload, and a ZIP keeps its folders. Files that are not in the new set are removed, and the source keeps its ID, so agents that use it keep working.
 

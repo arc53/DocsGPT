@@ -1,9 +1,13 @@
+import logging
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from celery import Celery
-from celery.signals import beat_init
+from celery.signals import beat_embedded_init, beat_init
 from celery.utils.imports import symbol_by_name
 from redbeat.schedulers import RedBeatScheduler
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -305,3 +309,220 @@ def test_celery_runs_this_scheduler():
     from docsgpt import celeryconfig
 
     assert symbol_by_name(celeryconfig.beat_scheduler) is beat_scheduler.DocsGPTScheduler
+
+
+# An embedded beat (``worker -B``) that is forked inherits the worker's logging. One that is spawned (macOS)
+# starts as a new interpreter with none, and Celery sets logging up only in the worker and in a standalone beat.
+
+
+@pytest.fixture
+def root_logger():
+    """The root logger, put back as it was."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield root
+    root.handlers = handlers
+    root.setLevel(level)
+
+
+@pytest.mark.unit
+def test_an_embedded_beat_without_logging_gets_it_set_up(root_logger, monkeypatch):
+    """The setup itself runs in the new-interpreter test below: run here, it would close pytest's own handlers."""
+    setup_logging = MagicMock()
+    monkeypatch.setattr("docsgpt.core.logging_config.setup_logging", setup_logging)
+    root_logger.handlers = []
+
+    beat_embedded_init.send(sender=MagicMock())
+
+    setup_logging.assert_called_once_with()
+
+
+@pytest.mark.unit
+def test_an_embedded_beat_that_inherited_logging_keeps_it(root_logger, monkeypatch):
+    """The forked beat on Linux: its handlers are the worker's, and are not replaced."""
+    setup_logging = MagicMock()
+    monkeypatch.setattr("docsgpt.core.logging_config.setup_logging", setup_logging)
+    inherited = logging.NullHandler()
+    root_logger.handlers = [inherited]
+
+    beat_embedded_init.send(sender=MagicMock())
+
+    setup_logging.assert_not_called()
+    assert root_logger.handlers == [inherited]
+
+
+@pytest.mark.unit
+def test_beat_starting_on_its_own_does_not_touch_logging(root_logger, monkeypatch):
+    """``beat_init`` fires in every beat, the standalone one included; only an embedded process gets the setup."""
+    monkeypatch.setattr("redbeat.schedulers.get_redis", MagicMock())
+    root_logger.handlers = []
+
+    beat_init.send(sender=MagicMock())
+
+    assert root_logger.handlers == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("embedded", [True, False])
+def test_a_new_interpreter_logs_beat_lines_once_it_starts_as_an_embedded_beat(embedded):
+    """What a spawned beat child has: the scheduler module, imported while its service starts, and nothing else."""
+    script = (
+        "import logging\n"
+        "from celery.signals import beat_embedded_init\n"
+        "import docsgpt.beat_scheduler\n"
+        f"embedded = {embedded}\n"
+        "if embedded:\n"
+        "    beat_embedded_init.send(sender=None)\n"
+        "logging.getLogger('celery.beat').info('beat: Acquired lock')\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent.parent,
+        timeout=120,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    if embedded:
+        assert "INFO in <string>: beat: Acquired lock" in done.stdout
+    else:
+        assert "Acquired lock" not in done.stdout + done.stderr
+
+
+@pytest.mark.unit
+def test_celery_makes_the_scheduler_before_it_announces_an_embedded_beat(monkeypatch):
+    """The logging setup lives in the scheduler's module, which a spawned beat imports by making the scheduler.
+
+    It is connected in time only because ``Service.start`` touches the scheduler before it sends
+    ``beat_embedded_init``. Should Celery turn the two around, the spawned beat would go silent again; this
+    fails instead.
+    """
+    from celery import beat
+
+    events = []
+
+    class RecordingService(beat.Service):
+        @property
+        def scheduler(self):
+            events.append("scheduler")
+            return MagicMock(max_interval=1)
+
+    def announced(**kwargs):
+        events.append("signal")
+
+    monkeypatch.setattr(beat.platforms, "set_process_title", lambda *args, **kwargs: None)
+    service = RecordingService(Celery("beat-order", set_as_current=False), remote_control=False)
+    service._is_shutdown.set()  # start() returns before its first tick
+    beat_embedded_init.connect(announced, weak=False)
+    try:
+        service.start(embedded_process=True)
+    finally:
+        beat_embedded_init.disconnect(announced)
+
+    assert "signal" in events
+    assert events.index("scheduler") < events.index("signal")
+
+
+# An upgrade that replaces beat entries: the three per-frequency sync ticks became one (``schedule-due-syncs``).
+
+
+class DictRedis:
+    """Redis as RedBeat's ``setup_schedule`` uses it: hashes, one sorted set and one set, in dicts."""
+
+    def __init__(self):
+        self.hashes, self.zset, self.sets = {}, {}, {}
+
+    def smembers(self, key):
+        return set(self.sets.get(key, set()))
+
+    def sadd(self, key, *members):
+        self.sets.setdefault(key, set()).update(members)
+
+    def srem(self, key, *members):
+        self.sets.get(key, set()).difference_update(members)
+
+    def hget(self, key, field):
+        return self.hashes.get(key, {}).get(field)
+
+    def hset(self, key, field, value):
+        self.hashes.setdefault(key, {})[field] = value
+
+    def hsetnx(self, key, field, value):
+        self.hashes.setdefault(key, {}).setdefault(field, value)
+
+    def zadd(self, key, scores):
+        self.zset.update(scores)
+
+    def zrem(self, key, member):
+        self.zset.pop(member, None)
+
+    def delete(self, key):
+        self.hashes.pop(key, None)
+
+    def pipeline(self):
+        return _Pipeline(self)
+
+
+class _Pipeline:
+    """Runs each command as it is given, and hands the results back from ``execute``."""
+
+    def __init__(self, redis):
+        self.redis, self.results = redis, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __getattr__(self, name):
+        command = getattr(self.redis, name)
+        return lambda *args, **kwargs: self.results.append(command(*args, **kwargs))
+
+    def execute(self):
+        results, self.results = self.results, []
+        return results
+
+
+def _beat(schedule, redis, monkeypatch):
+    """A beat starting with ``schedule`` registered, on ``redis``."""
+    import redbeat.schedulers
+
+    app = Celery("beat-upgrade", set_as_current=False)
+    app.conf.redbeat_key_prefix = "redbeat:test:"
+    app.conf.redbeat_redis_url = "redis://unused"
+    app.conf.beat_schedule = schedule
+    monkeypatch.setattr(redbeat.schedulers, "get_redis", lambda app=None: redis)
+    DocsGPTScheduler(app, lazy=True, lock_timeout=90).setup_schedule()
+
+
+@pytest.mark.unit
+def test_entries_a_release_no_longer_registers_are_dropped_from_redis_when_beat_starts(monkeypatch):
+    """The three per-frequency sync ticks must not go on firing beside the one entry that replaced them."""
+    from docsgpt import periodic_tasks
+
+    redis = DictRedis()
+    before = {
+        f"schedule-syncs-{frequency}": {
+            "task": "docsgpt.api.user.tasks.schedule_syncs", "schedule": every, "args": (frequency,),
+        }
+        for frequency, every in (("daily", timedelta(days=1)), ("weekly", timedelta(weeks=1)),
+                                 ("monthly", timedelta(days=30)))
+    }
+    before["reconciliation"] = {"task": "docsgpt.api.user.tasks.reconciliation_task", "schedule": timedelta(seconds=30)}
+    _beat(before, redis, monkeypatch)
+    old_keys = {f"redbeat:test:schedule-syncs-{frequency}" for frequency in ("daily", "weekly", "monthly")}
+    assert old_keys <= set(redis.hashes) and old_keys <= set(redis.zset)
+
+    # This release's entries, as the config module's ``beat_schedule`` holds them.
+    now = periodic_tasks.beat_schedule()
+    _beat(now, redis, monkeypatch)
+
+    # Gone from the entries, from the set beat reads what is due from, and from the names it tracks.
+    assert not old_keys & set(redis.hashes) and not old_keys & set(redis.zset)
+    assert not {name for name in redis.sets["redbeat:test::statics"] if name.startswith("schedule-syncs-")}
+    assert "redbeat:test:schedule-due-syncs" in redis.hashes and "redbeat:test:schedule-due-syncs" in redis.zset
+    # An entry both releases register is kept.
+    assert "redbeat:test:reconciliation" in redis.hashes

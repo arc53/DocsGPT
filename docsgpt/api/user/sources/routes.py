@@ -82,6 +82,7 @@ from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
 from docsgpt.vectorstore.index_lock import SourceBusy
 from docsgpt.vectorstore.vector_creator import VectorCreator
+from docsgpt.vectorstore.staged_rebuild import discard_staged_index
 from docsgpt.workspaces.context import Workspace, WorkspaceError
 from docsgpt.workspaces.principal import is_principal_id
 
@@ -316,30 +317,107 @@ def _files_failed(row: dict) -> int:
     return len(failed) if isinstance(failed, list) else 0
 
 
-def _sync_paused(row: dict) -> Optional[dict]:
-    """Why a source's scheduled sync is skipped, from ``metadata.sync_paused``: ``{reason, since}``, or None.
-
-    The sync worker sets the flag on a team source when nobody may pay for
-    its scheduled sync and clears it once someone can. Only those two keys
-    leave the server; a flag of an unexpected shape still reads as paused.
+def _source_ocr(row: dict) -> Optional[dict]:
+    """What a source's remote OCR was billed (``metadata.ocr``), for the listing.
 
     Args:
         row: A ``sources`` row.
 
     Returns:
-        ``{"reason": str | None, "since": str | None}`` while the flag is set, else None.
+        ``{pages, cost_usd, last_run_at}`` of the last ingest or sync that
+        was billed OCR, and ``{period_start, period_pages, period_cost_usd}``,
+        the running total of the current quota window (zero once the stored
+        one is an earlier window's); ``None`` for a source never billed OCR.
     """
+    from docsgpt.parser.file.ocr_usage import source_ocr_view
+
     metadata = row.get("metadata")
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata)
         except ValueError:
             return None
-    if not isinstance(metadata, dict) or metadata.get("sync_paused") is None:
+    if not isinstance(metadata, dict):
+        return None
+    return source_ocr_view(metadata.get("ocr"))
+
+
+def _sync_paused(row: dict) -> Optional[dict]:
+    """Why a source's scheduled sync is skipped, from ``metadata.sync_paused``: ``{reason, since}``, or None.
+
+    The sync worker sets the flag on a team source when nobody may pay for
+    its scheduled sync and clears it once someone can; only those two keys
+    leave the server. A sync that failed in a way that would repeat (or too
+    often) sets it too (``docsgpt/parser/sync_health.py``): that pause also
+    carries ``detail``, the numbers that say why (``limit``, ``tokens``,
+    ``files``, ``file``, ``ocr``, ``count``, ``error``), and for a pause
+    after repeated failures ``retry_at``, when the source's schedule tries
+    it again. A flag of an unexpected shape still reads as paused.
+
+    Args:
+        row: A ``sources`` row.
+
+    Returns:
+        ``{"reason": str | None, "since": str | None}`` while the flag is
+        set, with ``detail`` for a pause after failures; else None.
+    """
+    from docsgpt.parser.sync_health import pause_view
+
+    metadata = _metadata(row)
+    if metadata.get("sync_paused") is None:
         return None
     flag = metadata["sync_paused"]
     flag = flag if isinstance(flag, dict) else {}
-    return {"reason": flag.get("reason"), "since": flag.get("since")}
+    view = pause_view(flag, source_id=row.get("id"), frequency=row.get("sync_frequency"))
+    return view or {"reason": flag.get("reason"), "since": flag.get("since")}
+
+
+def _metadata(row: dict) -> dict:
+    """A source row's ``metadata`` as a dict (its legacy JSON text read); ``{}`` for anything else."""
+    metadata = row.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+_INGEST_LIMIT_KEYS = ("state", "indexed_files", "total_files", "skipped_files", "indexed_tokens", "limit", "at")
+_OCR_SKIPPED_KEYS = ("reason", "files", "since")
+
+
+def _ingest_limit(row: dict) -> Optional[dict]:
+    """A partly indexed source's limit state (``metadata.ingest_limit``), for the listing.
+
+    Args:
+        row: A ``sources`` row.
+
+    Returns:
+        ``{state: "partial", indexed_files, total_files, skipped_files,
+        indexed_tokens, limit, at}`` while files are left out as over the
+        source's token limit; None when everything fits.
+    """
+    stored = _metadata(row).get("ingest_limit")
+    if not isinstance(stored, dict) or stored.get("state") != "partial":
+        return None
+    return {key: stored.get(key) for key in _INGEST_LIMIT_KEYS}
+
+
+def _ocr_skipped(row: dict) -> Optional[dict]:
+    """The files of a source waiting for OCR (``metadata.ocr_skipped``), for the listing.
+
+    Args:
+        row: A ``sources`` row.
+
+    Returns:
+        ``{reason: "budget" | "no_payer" | "off", files, since}`` while OCR
+        was not run for some of its files; None otherwise.
+    """
+    stored = _metadata(row).get("ocr_skipped")
+    if not isinstance(stored, dict) or not stored.get("files"):
+        return None
+    return {key: stored.get(key) for key in _OCR_SKIPPED_KEYS}
 
 
 def _with_access(
@@ -548,6 +626,11 @@ class CombinedJson(Resource):
                     "sync_paused": sync_pauses.get(str(index["id"])) or _sync_paused(index),
                     # Files the last sync could not read; the next sync retries them.
                     "filesFailed": _files_failed(index),
+                    # What its remote OCR was billed: the last run, and this period.
+                    "ocr": _source_ocr(index),
+                    # Partly indexed (its token limit), and files waiting for OCR.
+                    "ingest_limit": _ingest_limit(index),
+                    "ocr_skipped": _ocr_skipped(index),
                     # The caller's own filing: folder_id and its path, top-level folder first.
                     **filing.fields(index["id"]),
                     "created_by": created_by_payload(index, creators),
@@ -590,8 +673,18 @@ class PaginatedSources(Resource):
             "(the agents using it) and the caller's filing (``folder_id``, ``folder_path`` "
             "[{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team "
             "source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} "
-            "while the team connection it reads through is paused; else null), and ``filesFailed`` (how many "
-            "files a connector source's last sync could not read; its next sync retries them). ``kind_counts`` "
+            "while the team connection it reads through is paused; {reason, since, detail} while its sync is "
+            "paused after failing in a way that would repeat (too_many_files, too_many_tokens, "
+            "too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures, with detail.retry_at: "
+            "when its schedule tries it again, at its first scheduled sync after the wait), until Sync now, a "
+            "changed selection or a raised limit resumes it; else null), ``filesFailed`` (how many "
+            "files a connector source's last sync could not read; its next sync retries them), ``ocr`` "
+            "(what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, "
+            "{period_start, period_pages, period_cost_usd} for the current quota window; null when none "
+            "was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, "
+            "indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) "
+            "and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that "
+            "may not run, or that the source has turned off; else null). ``kind_counts`` "
             "counts every "
             "kind with the "
             "search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search "
@@ -797,6 +890,11 @@ class PaginatedSources(Resource):
                     "sync_paused": sync_pauses.get(str(doc["id"])) or _sync_paused(doc),
                     # Files the last sync could not read; the next sync retries them.
                     "filesFailed": _files_failed(doc),
+                    # What its remote OCR was billed: the last run, and this period.
+                    "ocr": _source_ocr(doc),
+                    # Partly indexed (its token limit), and files waiting for OCR.
+                    "ingest_limit": _ingest_limit(doc),
+                    "ocr_skipped": _ocr_skipped(doc),
                     "used_by": used_by.get(str(doc["id"])) or empty_usage(),
                     **filing.fields(doc["id"]),
                     "created_by": created_by_payload(doc, creators),
@@ -891,6 +989,8 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
                 embeddings_key=settings.EMBEDDINGS_KEY,
             )
             vectorstore.delete_index()
+            # And what a rebuild of it left under its staging id.
+            discard_staged_index(resolved_id)
         if "file_path" in doc and doc["file_path"]:
             file_path = doc["file_path"]
             if storage.is_directory(file_path):
@@ -1097,6 +1197,7 @@ class SyncSource(Resource):
         source_data = normalize_remote_data(source_type, doc.get("remote_data"))
         if not source_data:
             return _sync_refusal("Source is not syncable", "not_syncable")
+        resume_paused_sync(str(doc["id"]), owner)
         try:
             task = sync_source.delay(
                 source_data=source_data,
@@ -1118,6 +1219,25 @@ class SyncSource(Resource):
             )
             return make_response(jsonify({"success": False}), 400)
         return make_response(jsonify({"success": True, "task_id": task.id}), 200)
+
+
+def resume_paused_sync(source_id: str, owner: str) -> None:
+    """Lift a source's pause for failed syncs: a person asked for a sync. Never raises.
+
+    The sync that follows runs whatever the pause was for, and pauses the
+    source again if it fails the same way.
+
+    Args:
+        source_id: The source.
+        owner: Its owner.
+    """
+    from docsgpt.parser.sync_health import clear_failure_pause
+
+    try:
+        with db_session() as conn:
+            clear_failure_pause(conn, source_id, owner)
+    except Exception:
+        current_app.logger.warning("Could not lift the sync pause of source %s", source_id, exc_info=True)
 
 
 _RECONNECT_TO_SYNC = "The owner needs to reconnect this source's account before it can be synced."
@@ -1472,6 +1592,10 @@ class SourceConfigResource(Resource):
             "kind": fields.String(description="Behavior selector (e.g. classic)"),
             "chunking": fields.Raw(description="Ingest-time chunking config"),
             "retrieval": fields.Raw(description="Query-time retrieval config"),
+            "parsing": fields.Raw(
+                description="How the source's files are read: {ocr: auto | off}. off leaves scanned pages and "
+                "images out; back to auto reads only those again, on the next sync or reingest"
+            ),
         },
     )
 
@@ -1480,8 +1604,13 @@ class SourceConfigResource(Resource):
         description="Edit a source's behavior config. Retrieval-time fields "
         "take effect live; chunking changes require an explicit re-ingest "
         "(surfaced as requires_reingest). A section the body leaves out "
-        "(chunking, retrieval, graph) keeps its saved value, so a body with "
-        "only `retrieval` saves just that."
+        "(chunking, retrieval, graph, parsing) keeps its saved value, so a body with "
+        "only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no "
+        "re-ingest: off keeps the text already extracted, and auto reads the "
+        "files that were left out on the source's next sync or reingest. An "
+        "upload has no sync, so the answer's `reingest_for_ocr` is true when "
+        "turning it back to auto left files that only a reingest "
+        "(POST /api/sources/reingest) will read."
     )
     def patch(self, source_id):
         decoded_token = request.decoded_token
@@ -1534,12 +1663,20 @@ class SourceConfigResource(Resource):
                 new_config.kind = current_config.kind
                 # A section the body leaves out keeps its saved value (the
                 # retrieval test saves only ``retrieval``).
-                for section in ("chunking", "retrieval", "graph"):
+                for section in ("chunking", "retrieval", "graph", "parsing"):
                     if section not in body:
                         setattr(new_config, section, getattr(current_config, section))
                 requires_reingest = (
                     new_config.chunking.model_dump()
                     != current_config.chunking.model_dump()
+                )
+                # OCR turned back on for an upload whose scans were left out
+                # while it was off: nothing syncs an upload, so only a reingest
+                # reads them (them alone: they are stored without a hash).
+                waiting = _ocr_skipped(doc)
+                reingest_for_ocr = bool(
+                    current_config.parsing.ocr_off and not new_config.parsing.ocr_off
+                    and doc.get("file_path") and waiting and waiting.get("reason") == "off"
                 )
                 repo.update(
                     str(doc["id"]), owner, {"config": new_config.model_dump()}
@@ -1562,6 +1699,7 @@ class SourceConfigResource(Resource):
                     "success": True,
                     "config": new_config.model_dump(),
                     "requires_reingest": requires_reingest,
+                    "reingest_for_ocr": reingest_for_ocr,
                     "warnings": _unsupported_retrieval_warnings(new_config),
                 }
             ),

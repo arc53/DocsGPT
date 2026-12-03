@@ -2,7 +2,7 @@
 title: Triggering Agents with Webhooks
 sidebarTitle: 🪝 Agent Webhooks
 description: "Trigger DocsGPT agents from other systems through a webhook URL: send a POST or GET, prevent duplicate runs with an Idempotency-Key, then poll for the result."
-lastUpdated: 2026-10-31
+lastUpdated: 2026-11-18
 ---
 
 # Triggering Agents with Webhooks
@@ -241,7 +241,7 @@ Two more cases to handle:
 A webhook run happens in the background, with nobody watching it. While it runs, the agent's owner sees it under **Running** in [Activity → Now](/Using/activity#now):
 
 - **It acts as the agent's owner.** Tools use the owner's connected accounts and saved credentials. A webhook is the owner's own automation, so the [API write allowlist](/API/agent-api#letting-api-callers-make-changes) that limits API-key and widget callers does not apply to it.
-- **Nobody can approve.** A tool action that needs approval is refused, and the agent is told so and carries on. So are client-side tools and tools whose connection needs signing in again.
+- **Nobody can approve in the run.** A tool action that needs approval is refused, and the agent is told so and carries on, unless the agent's **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait** (see [Agents](/Agents/basics#core-components-of-an-agent)): then the run stops at the call and the team's Admins (or the people the setting names; in Personal, the owner) are asked in Activity. The task's result is `{"status": "waiting", "result": {...}, "waiting": {"status": "waiting", "request_id", "title", "deadline"}}`, and the rest of the run, once someone answers, is recorded in the agent's logs only. Client-side tools and tools whose connection needs signing in again are always refused.
 - **Wikis are read-only unless their owner allows outside edits.** Anyone with the URL decides the run's input, so the agent edits a [wiki source](/Sources/Wiki-sources#edits-from-the-api-widget-and-public-links) only when the wiki's owner turned on **Let API and widget users edit this wiki**. It can always read the wiki.
 - **Sources are searched with the payload's text, not the whole payload.** An agent that searches its sources before it answers (a classic agent does) searches them with the payload's human-written fields: the values of `question`, `query`, `prompt`, `title`, `subject`, `summary`, `name`, `description`, `body`, `text`, `message` and `content`, from the top three levels of the payload (and the first five items of each list). Each distinct value is used once, and the search is cut at 2,000 characters. A payload without any of those fields is searched with its JSON, cut the same way. Searching with the raw JSON would match on keys, ids and URLs rather than on what the event is about. The agent still receives the whole payload.
 - **Chat-only tools are unavailable.** The `scheduler` tool is not offered to the agent during a webhook run.

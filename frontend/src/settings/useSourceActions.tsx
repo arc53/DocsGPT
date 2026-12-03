@@ -121,8 +121,13 @@ export function useSourceActions({
   const [toDelete, setToDelete] = useState<Doc | null>(null);
   const [toMove, setToMove] = useState<Doc | null>(null);
 
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token);
 
   /** A failed action as a destructive toast: the forbidden message on a 403. */
   const showActionError = (message: string, status?: number) =>
@@ -427,6 +432,7 @@ export function useSourceActions({
         graphRAGAvailable={graphRAGAvailable}
         availableModels={availableModels}
         decision={decision}
+        sourceOcr={sourceOcr}
         onEnableGraphRAG={setToGraph}
         onSaved={(patch) => toConfigure?.id && onPatched(toConfigure.id, patch)}
         onSyncNow={() => toConfigure && void syncNow(toConfigure)}

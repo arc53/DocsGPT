@@ -8,12 +8,15 @@ import {
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
-import { selectSignInNeededCount } from '../connectors/connectorsSlice';
+import { selectActivityReconnects } from '../connectors/connectorsSlice';
 import { formatCount } from '../utils/dateTimeUtils';
 import { selectActivityNow, selectLiveConversations } from './activitySlice';
 
 export type ActivitySummary = {
+  /** Every row Now lists under Running, runs waiting for an answer included. */
   running: number;
+  /** Rows under Running that wait for someone's answer (`stats.waiting_runs`). */
+  waiting: number;
   needsYou: number;
   /** Something in "Needs you" failed (a schedule paused after failures). */
   failed: boolean;
@@ -22,13 +25,17 @@ export type ActivitySummary = {
 /**
  * The Activity counts, one definition for the sidebar and Now: running is
  * the rows Now lists (an API row is one; it says how many requests) plus
- * chats that started since the snapshot; needs-you is its items plus each
- * connection to sign in to again.
+ * chats that started since the snapshot; waiting is how many of those rows
+ * wait for an answer (a run can wait up to 30 days: listed, but not work
+ * going on); needs-you is its items (requests the user may answer
+ * included) plus each connection to sign in to again that the user can
+ * reconnect here (`selectActivityReconnects`: a team's for its Admins, else
+ * their own).
  */
 export function useActivitySummary(): ActivitySummary {
   const now = useSelector(selectActivityNow);
   const live = useSelector(selectLiveConversations);
-  const reconnects = useSelector(selectSignInNeededCount);
+  const reconnects = useSelector(selectActivityReconnects).length;
   const runningChats = new Set(
     (now?.running ?? [])
       .filter((item) => item.kind === 'chat' && item.conversation_id)
@@ -41,6 +48,7 @@ export function useActivitySummary(): ActivitySummary {
   const needs = now?.needs_you ?? [];
   return {
     running: (now?.running.length ?? 0) + started,
+    waiting: now?.stats.waiting_runs ?? 0,
     needsYou: needs.length + reconnects,
     failed: needs.some((item) => item.kind === 'schedule_paused'),
   };
@@ -56,7 +64,9 @@ export const RAIL_STATUS_ID = 'activity-rail-status';
 /**
  * The trailing marks of the sidebar's Activity row: a red or amber dot while
  * something needs the user (red when it failed), and how many things run.
- * `rail` draws only the dot, on the collapsed sidebar's icon.
+ * A run waiting for someone's answer is not counted: it is not work going on,
+ * and would pin the number for days. `rail` draws only the dot, on the
+ * collapsed sidebar's icon.
  */
 export default function ActivityNavBadge({
   variant = 'row',
@@ -64,7 +74,9 @@ export default function ActivityNavBadge({
   variant?: 'row' | 'rail';
 }) {
   const { t } = useTranslation();
-  const { running, needsYou, failed } = useActivitySummary();
+  const summary = useActivitySummary();
+  const { needsYou, failed } = summary;
+  const running = Math.max(0, summary.running - summary.waiting);
   const label = [
     running > 0
       ? t('activity.nav.running', {

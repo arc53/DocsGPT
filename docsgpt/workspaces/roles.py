@@ -59,6 +59,23 @@ def to_stored_role(role: Any) -> str:
     raise ValueError(f"not a team role: {role!r}")
 
 
+def stored_roles_at_least(minimum: Optional[str]) -> list[str]:
+    """Every stored ``team_members.role`` that is ``minimum`` or stronger, the legacy ``team_member`` included.
+
+    Args:
+        minimum: ``viewer``, ``editor`` or ``admin`` (the owner is ``teams.owner_id``, never a stored role).
+
+    Returns:
+        list[str]: The stored names, strongest first.
+
+    Raises:
+        ValueError: ``minimum`` is not one of the three.
+    """
+    if minimum not in _STORED:
+        raise ValueError(f"not an assignable team role: {minimum!r}")
+    return [stored for stored, role in _FROM_STORED.items() if role_at_least(role, minimum)]
+
+
 def from_stored_role(stored: Optional[str]) -> Optional[str]:
     """The API role of a stored ``team_members.role`` (None for an unknown value)."""
     return _FROM_STORED.get(stored or "")

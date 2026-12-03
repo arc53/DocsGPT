@@ -19,6 +19,9 @@ import {
 import { sharedConversationSlice } from './conversation/sharedConversationSlice';
 import actionToastReducer from './notifications/actionToastSlice';
 import notificationsReducer from './notifications/notificationsSlice';
+import waitingReducer, {
+  waitingListenerMiddleware,
+} from './notifications/waitingSlice';
 import {
   getStoredRecentDocs,
   getStoredRecentFolders,
@@ -97,6 +100,7 @@ const store = configureStore({
     monitors: monitorsReducer,
     background: backgroundReducer,
     activity: activityReducer,
+    waiting: waitingReducer,
     workspace: workspaceReducer,
     usage: usageReducer,
   },
@@ -108,6 +112,7 @@ const store = configureStore({
       conversationListenerMiddleware.middleware,
       backgroundListenerMiddleware.middleware,
       activityListenerMiddleware.middleware,
+      waitingListenerMiddleware.middleware,
       usageListenerMiddleware.middleware,
     ),
 });

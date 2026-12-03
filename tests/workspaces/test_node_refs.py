@@ -19,6 +19,31 @@ def _retention(**overrides) -> NodeRetention:
 
 
 class TestRetainNodeRefs:
+    def test_an_ask_person_step_forgets_the_people_it_named(self):
+        nested = {"config": {"message": "m", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}}}
+        assert retain_node_refs("ask_person", nested, _retention()) == {
+            "config": {"message": "m", "ask": {"mode": "roles", "role": "admin", "people": []}},
+        }
+        flat = {"ask": {"mode": "roles", "role": "editor"}}
+        assert retain_node_refs("ask_person", flat, _retention()) == {"ask": {"mode": "roles", "role": "editor"}}
+
+    def test_in_personal_an_ask_person_step_asks_whoever_started_the_run(self):
+        # Personal has nobody else to ask: roles or people there are refused on save, and the builder can't
+        # change them.
+        for ask in ({"mode": "roles", "role": "editor"}, {"mode": "people", "role": "admin", "people": ["lena"]}):
+            config = {"config": {"message": "m", "ask": dict(ask)}}
+            out = retain_node_refs("ask_person", config, _retention(personal=True))
+            assert out["config"]["ask"]["mode"] == "starter"
+            assert out["config"]["ask"].get("people", []) == []
+        kept = {"ask": {"mode": "starter"}}
+        assert retain_node_refs("ask_person", kept, _retention(personal=True)) == {"ask": {"mode": "starter"}}
+
+    def test_an_adopter_in_personal_gets_a_personal_policy(self):
+        from docsgpt.workspaces.node_refs import adoption_retention
+
+        assert adoption_retention(None, "lena").personal is True
+        assert adoption_retention(None, "__team__11111111-1111-1111-1111-111111111111").personal is False
+
     def test_only_agent_nodes_change(self):
         config = {"tools": ["t-drop"], "model_id": "m-drop"}
         assert retain_node_refs("start", config, _retention()) == {"tools": ["t-drop"], "model_id": "m-drop"}

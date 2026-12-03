@@ -53,6 +53,7 @@ from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.schedule_runs import (
     ScheduleRunsRepository,
 )
+from docsgpt.storage.db.repositories.person_requests import PersonRequestsRepository
 from docsgpt.storage.db.repositories.schedules import SchedulesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -1054,13 +1055,40 @@ class ScheduleResource(Resource):
                 _row, acting = _schedule_for(conn, schedule_id, user_id)
             except AccessDenied as denied:
                 return _err(denied.message, denied.status)
+            waiting = PersonRequestsRepository(conn).open_ids_for_schedule(schedule_id)
             ok = SchedulesRepository(conn).delete(schedule_id, acting)
         if not ok:
             return _err("schedule not found", 404)
+        if waiting:
+            _stop_waiting_runs(waiting)
         _publish_schedule_event(
             acting, "schedule.cancelled", schedule_id, status="cancelled",
         )
         return _ok({"success": True})
+
+
+def _stop_waiting_runs(request_ids: list[str]) -> None:
+    """End the runs a deleted schedule left waiting for an answer, and cancel their requests.
+
+    Each run ends as a cancelled request ends it (``request_cancelled``) and
+    its request is cancelled by the system (``resume.stop_waiting``), so it
+    leaves Needs you and everyone asked hears ``request.cancelled``; nothing
+    resumes. The schedule's run rows went with it, so there is no trigger to
+    tell. A run a resume already took ends there, as its schedule is gone.
+    Best-effort: one failure is logged and the rest go on.
+
+    Args:
+        request_ids: The open requests the schedule's runs wait on.
+    """
+    from docsgpt.person_requests import resume
+
+    for request_id in request_ids:
+        try:
+            resume.stop_waiting(
+                str(request_id), resume.REQUEST_CANCELLED, resume.END_SENTENCES[resume.REQUEST_CANCELLED]
+            )
+        except Exception:
+            logger.exception("ending the run behind request %s of a deleted schedule failed", request_id)
 
 
 @schedules_ns.route("/schedules/<string:schedule_id>/run")

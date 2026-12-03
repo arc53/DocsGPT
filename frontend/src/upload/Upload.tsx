@@ -60,6 +60,8 @@ import {
   roleAtLeast,
   selectWorkspaceRoleOrNull,
 } from '../workspace/workspaceSlice';
+import { type DuplicateSource, duplicateSourceOf } from './duplicateSource';
+import { ingestLimitMessage } from './ingestLimits';
 import { addUploadTask, updateUploadTask } from './uploadSlice';
 
 import { FormField, IngestorConfig, IngestorType } from './types/ingestor';
@@ -102,9 +104,18 @@ const MAX_UPLOAD_BYTES = 25000000;
 /** Service tiles on the first step: two rows of three. */
 const SERVICE_TILE_LIMIT = 6;
 
+/** The source a refused add already is (409 `duplicate_source`), from the response body. */
+function duplicateSourceIn(responseText: string): DuplicateSource | null {
+  try {
+    return duplicateSourceOf(JSON.parse(responseText));
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Why the server refused an upload or ingest: a Website or team connection
- * refusal `code` in the user's language, else its JSON `message` or `error`
+ * Why the server refused an upload or ingest: a Website, size cap or team
+ * connection refusal `code` in the user's language, else its JSON `message` or `error`
  * sentence when it sent one, else a generic line (never the HTTP status
  * text, nor a bare code).
  *
@@ -127,6 +138,16 @@ function refusalMessage(
     };
     const worded = websiteRefusalForCode(t, data);
     if (worded) return worded;
+    // A site, repository or folder the workspace already has a source of.
+    const copy = duplicateSourceOf(data);
+    if (copy)
+      return t('settings.sources.duplicate.message', {
+        name: copy.name,
+        interpolation: { escapeValue: false },
+      });
+    // A connector selection refused for its size, with the numbers.
+    const capped = ingestLimitMessage(t, data);
+    if (capped) return capped;
     return connectionErrorMessage(t, data, { status, fallback });
   } catch {
     // Not JSON (a proxy's error page): the generic line.
@@ -218,8 +239,13 @@ function Upload({
     setValue: setRetrievalOptions,
     reset: resetRetrievalOptions,
   } = useNewSourceOptions(token);
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token);
   // The Website form: its draft, schedule and link setting. The schedule
   // follows the mode (never for pages, weekly for a site) until picked, and
   // "Stay under" follows the address until typed in.
@@ -459,13 +485,19 @@ function Upload({
   }, [resetRetrievalOptions, resetWebsite, webLimits.defaultPages]);
 
   const handleTaskFailure = useCallback(
-    (clientTaskId: string, errorMessage?: string) => {
+    (
+      clientTaskId: string,
+      errorMessage?: string,
+      duplicateOf?: DuplicateSource | null,
+    ) => {
       dispatch(
         updateUploadTask({
           id: clientTaskId,
           updates: {
             status: 'failed',
             errorMessage: errorMessage,
+            // The card offers to open or sync the source it already is.
+            ...(duplicateOf ? { duplicateOf } : {}),
           },
         }),
       );
@@ -901,6 +933,7 @@ function Upload({
             t('common.actionFailed'),
             xhr.status,
           ),
+          duplicateSourceIn(xhr.responseText),
         );
       }
     };
@@ -1312,6 +1345,10 @@ function Upload({
                     availableModels={availableModels}
                     decision={decision}
                     variant="create"
+                    // Uploaded files may be scans; a website or a repo is not.
+                    sourceOcr={
+                      ingestor.type === 'local_file' ? sourceOcr : 'off'
+                    }
                   />
                 )}
               </div>

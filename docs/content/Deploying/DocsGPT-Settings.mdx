@@ -2,7 +2,7 @@
 title: App Configuration
 sidebarTitle: ⚙️ App Configuration
 description: "Configure DocsGPT through .env: LLM provider and keys, custom models, upload limits, document parsing, speech-to-text, authentication and production secrets."
-lastUpdated: 2026-11-11
+lastUpdated: 2026-11-23
 ---
 
 # App Configuration
@@ -279,6 +279,7 @@ for the engines and flows.
 | `OCR_MIN_CHARS_PER_PAGE` | `20` | Chars-per-page floor for the OCR dropout guard: a multi-page parse whose OCR returns nothing fails loudly instead of indexing an empty document (docling retries once on full-page OCR first); output below the floor but non-empty is indexed with a warning. `0` disables. Alias: `DOCLING_OCR_MIN_CHARS_PER_PAGE`. |
 | `PARSE_CACHE_ENABLED` | `true` | Keep the text parsed (and OCR'd) from each source file, keyed by its SHA-256 and the parser settings, and reuse it when the same user ingests the same bytes again (another source, a retried or full sync, a chunking change). Only complete parses are kept, never across users; cheap text formats are not cached. |
 | `PARSE_CACHE_TTL_DAYS` | `90` | Days a cached parse is kept after its last use; a daily beat task deletes older ones. |
+| `PARSE_CACHE_LOCK_WAIT` | `900` | Seconds one parse waits for another parse of the same file by the same user that is already running (two sources that share files, a sync running into a re-ingest), so the file is OCR'd once and the second reads the stored result. A reader reads its other files first and waits only for what is left; after the wait it parses the file itself. Needs Redis and `PARSE_CACHE_ENABLED`; `0` turns the waiting off. |
 
 ## Speech-to-Text Settings
 

@@ -168,6 +168,24 @@ class TestRunningWorkflowRuns:
         assert rows[0]["started_at"] == rows[0]["timestamp"]
 
 
+    def test_a_waiting_run_is_waiting_not_running(self, app, pg_conn, markers):
+        # Not finished, but not work going on either: no clock, no reload while it waits (up to days).
+        wf = WorkflowsRepository(pg_conn).create("owner", "Refund flow")
+        # It stops at its Ask a Person step with the progress it had there.
+        run = WorkflowRunsRepository(pg_conn).create(str(wf["id"]), "owner", "running", started_at=_now())
+        progress = {"done": 2, "total": 4, "current": {"node_id": "ask", "title": "Ask a manager", "type": "ask"}}
+        WorkflowRunsRepository(pg_conn).set_progress(str(run["id"]), "owner", progress)
+        pg_conn.execute(text("UPDATE workflow_runs SET status = 'waiting' WHERE id = CAST(:id AS uuid)"),
+                        {"id": str(run["id"])})
+        logs = _post(app, pg_conn, "owner", {"event_type": "workflow"})
+        assert _running(logs) == []
+        [row] = logs
+        assert row["status"] == "waiting"
+        assert row["waiting"] is True
+        assert row["running"] is False
+        assert row["workflow_progress"] == progress
+
+
 class TestRunningWebhooks:
     def _marker(self, agent_id: str, *, age: int = 30, summary: str | None = "New ticket #88") -> dict:
         return {

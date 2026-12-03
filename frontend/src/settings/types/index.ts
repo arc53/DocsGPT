@@ -155,6 +155,9 @@ export type LogData = {
   // A run still going: listed at its start time until its finished row
   // replaces it (answers, scheduled, workflow and webhook runs).
   running?: boolean;
+  // A workflow run stopped at an Ask a Person step until someone answers: not
+  // finished, but not work going on (no clock, no reload while it waits).
+  waiting?: boolean;
   /**
    * A chat row's conversation labels that clear the filter threshold:
    * `docs_gap`, `not_answered`, `frustrated`, `asks_human`,

@@ -2,6 +2,7 @@ import {
   CalendarClock,
   Radar,
   SquareTerminal,
+  UserCheck,
   Webhook,
   Workflow,
   type LucideIcon,
@@ -41,6 +42,9 @@ import type { ScheduleRun } from '../agents/types/schedule';
 import activityService from '../api/services/activityService';
 import schedulesService from '../api/services/schedulesService';
 import { showActionToast } from '../notifications/actionToastSlice';
+import { isFirstAnswer, NO_ESCAPE } from '../personRequests/format';
+import RequestPanel from '../personRequests/RequestPanel';
+import { useRequestParam } from '../personRequests/useRequestParam';
 import { selectToken } from '../preferences/preferenceSlice';
 import TraceSheet from '../settings/traces/TraceSheet';
 import type { TraceRef } from '../settings/types';
@@ -54,6 +58,7 @@ import {
 } from '../utils/dateTimeUtils';
 import { selectActivityRevision } from './activitySlice';
 import { addDays, dayKey, startOfDay } from './calendar/dates';
+import { formatWait } from './format';
 import type { HistoryKind, HistoryRun, HistoryStatus } from './historyTypes';
 
 const PAGE_SIZE = 50;
@@ -66,6 +71,7 @@ const KIND_ICON: Record<HistoryKind, LucideIcon> = {
   workflow: Workflow,
   job: SquareTerminal,
   monitor: Radar,
+  request: UserCheck,
 };
 
 const STATUS_BADGE: Record<
@@ -77,6 +83,11 @@ const STATUS_BADGE: Record<
   timeout: 'destructive',
   skipped: 'warning',
   cancelled: 'neutral',
+  answered: 'neutral',
+  expired: 'neutral',
+  denied: 'neutral',
+  // Paused until someone answers: not over yet.
+  waiting: 'warning',
 };
 
 const KIND_FILTERS = [
@@ -84,6 +95,7 @@ const KIND_FILTERS = [
   'schedule',
   'webhook',
   'workflow',
+  'request',
   'job',
   'monitor',
 ] as const;
@@ -93,13 +105,39 @@ const STATUS_FILTERS = [
   'success',
   'skipped',
   'cancelled',
+  'answered',
+  'expired',
+  'denied',
 ] as const;
+
+/**
+ * A row's status badge. A request's answer is a free label: the request's
+ * first answer reads as the positive one (success), any other neutral. A run
+ * that ended because its request expired is `expired` (Expired, neutral, and
+ * under the Expired filter): nobody answering is not a failure. Likewise a
+ * scheduled run that could not finish after a person denied one of its tool
+ * calls is `denied` (Denied, neutral, under the Denied filter).
+ */
+function statusBadge(run: HistoryRun): {
+  variant: (typeof STATUS_BADGE)[HistoryStatus];
+  label?: string;
+} {
+  if (run.kind === 'request' && run.status === 'answered') {
+    const answer = run.request?.answer;
+    return {
+      variant: isFirstAnswer(answer) ? 'success' : 'neutral',
+      label: answer?.label ?? answer?.id ?? undefined,
+    };
+  }
+  return { variant: STATUS_BADGE[run.status] };
+}
 /** Look-back choices, in days (scheduled runs are kept 90 days by default). */
 const PERIODS = ['7', '30', '90'] as const;
 
 /**
- * "8.2s", "2m 10s", "1h 4m" in English, with the units in the reader's
- * language; empty when unknown (a skipped run has none).
+ * "8.2s", "2m 10s", "1h 4m", "3d 0h" in English, with the units in the
+ * reader's language; empty when unknown (a skipped run has none). Days, so a
+ * request that waited three days does not read "72h 0m".
  */
 export function formatDuration(
   ms: number | null | undefined,
@@ -121,7 +159,10 @@ export function formatDuration(
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60)
     return `${unit(minutes, 'minute')} ${unit(seconds % 60, 'second')}`;
-  return `${unit(Math.floor(minutes / 60), 'hour')} ${unit(minutes % 60, 'minute')}`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24)
+    return `${unit(hours, 'hour')} ${unit(minutes % 60, 'minute')}`;
+  return `${unit(Math.floor(hours / 24), 'day')} ${unit(hours % 24, 'hour')}`;
 }
 
 /**
@@ -132,6 +173,30 @@ export function formatDuration(
 function unseen(listed: HistoryRun[], page: HistoryRun[]): HistoryRun[] {
   const seen = new Set(listed.map((run) => `${run.kind}:${run.id}`));
   return page.filter((run) => !seen.has(`${run.kind}:${run.id}`));
+}
+
+/**
+ * `listed` with a refreshed first page merged in: a run listed already takes
+ * its refreshed copy (a webhook delivery keeps its id when it resumes, with
+ * a new status, last trace and end), new runs go on top, and a run whose end
+ * moved goes before the first one that ended before it (newest first, as
+ * the server lists them); the rest keep their places.
+ */
+function mergeHead(listed: HistoryRun[], page: HistoryRun[]): HistoryRun[] {
+  const refreshed = new Map(page.map((run) => [`${run.kind}:${run.id}`, run]));
+  const moved: HistoryRun[] = [];
+  const next = unseen(listed, page);
+  for (const run of listed) {
+    const copy = refreshed.get(`${run.kind}:${run.id}`);
+    if (copy && copy.at !== run.at) moved.push(copy);
+    else next.push(copy ?? run);
+  }
+  for (const run of moved) {
+    const at = Date.parse(run.at);
+    const before = next.findIndex((other) => Date.parse(other.at) < at);
+    next.splice(before === -1 ? next.length : before, 0, run);
+  }
+  return next;
 }
 
 /**
@@ -173,6 +238,8 @@ export default function History() {
     ref: TraceRef;
     agentId?: string;
   } | null>(null);
+  // A request row opens its panel, in its answered state (`?request=<id>`).
+  const { requestId, openRequest, closeRequest } = useRequestParam();
 
   useEffect(() => {
     const timer = window.setTimeout(() => setQuery(search), SEARCH_DEBOUNCE_MS);
@@ -226,16 +293,20 @@ export default function History() {
   );
 
   /**
-   * Puts runs that finished since the last look on top, keeping the pages
-   * already loaded. Quiet: no spinner, and a failure waits for the next one.
+   * Puts runs that finished since the last look on top, and updates the
+   * listed ones it brings again, keeping the pages already loaded. Quiet: no spinner, and a failure waits for the next one.
    */
   const listRef = useRef(list);
   listRef.current = list;
+  // Refreshes overlap when activity moves twice quickly; only the latest one
+  // applies, so an older answer arriving last can't put stale runs back.
+  const refreshSeq = useRef(0);
   const refreshHead = useCallback(async () => {
     const gen = generation.current;
+    const seq = ++refreshSeq.current;
     try {
       const page = await fetchPage(0);
-      if (gen !== generation.current) return;
+      if (gen !== generation.current || seq !== refreshSeq.current) return;
       const current = listRef.current;
       if (current !== null && current.key !== filterKey) return;
       // Nothing in common: more than a page landed (or nothing was listed),
@@ -256,9 +327,7 @@ export default function History() {
       // Merged against the latest list: a page may have landed meanwhile.
       setList((latest) => {
         if (latest === null || latest.key !== filterKey) return latest;
-        const fresh = unseen(latest.runs, page.runs);
-        if (fresh.length === 0) return latest;
-        return { ...latest, runs: [...fresh, ...latest.runs] };
+        return { ...latest, runs: mergeHead(latest.runs, page.runs) };
       });
     } catch {
       // The next change in activity tries again.
@@ -281,7 +350,9 @@ export default function History() {
   }, [revision, loaded, load, refreshHead]);
 
   const open = async (run: HistoryRun) => {
-    if (run.kind === 'schedule' && run.schedule_id) {
+    if (run.kind === 'request') {
+      openRequest(run.request?.id ?? run.id);
+    } else if (run.kind === 'schedule' && run.schedule_id) {
       try {
         const { run: detail } = await schedulesService.getRun(
           run.schedule_id,
@@ -312,6 +383,7 @@ export default function History() {
   };
 
   const canOpen = (run: HistoryRun) =>
+    run.kind === 'request' ||
     (run.kind === 'schedule' && Boolean(run.schedule_id)) ||
     (run.kind === 'webhook' && Boolean(run.trace_id)) ||
     (run.kind === 'workflow' && Boolean(run.workflow_run_id)) ||
@@ -328,6 +400,37 @@ export default function History() {
       day: 'numeric',
       month: 'long',
     }).format(day);
+  };
+
+  /**
+   * The muted line under a row's title: who answered a request and their
+   * comment, or that nobody did; how long a run waited for answers.
+   */
+  const subline = (run: HistoryRun): string | null => {
+    const request = run.request;
+    if (run.kind === 'request' && request) {
+      if (run.status === 'answered' && request.answer) {
+        const by = t('activity.history.answeredBy', {
+          ...NO_ESCAPE,
+          answer: request.answer.label ?? request.answer.id,
+          name: request.answered_by?.label ?? '',
+        });
+        return request.comment
+          ? `${by} · ${t('personRequests.quoted', { ...NO_ESCAPE, text: request.comment })}`
+          : by;
+      }
+      if (run.status === 'expired') {
+        const time = formatWait(t, run.duration_ms);
+        return time
+          ? t('activity.history.noAnswerIn', { ...NO_ESCAPE, time })
+          : null;
+      }
+      return null;
+    }
+    const waited = formatWait(t, run.waited_ms);
+    return waited
+      ? t('activity.history.waited', { ...NO_ESCAPE, time: waited })
+      : null;
   };
 
   const trigger = (run: HistoryRun) =>
@@ -355,8 +458,10 @@ export default function History() {
         </TableRow>,
       );
     }
-    const Icon = KIND_ICON[run.kind];
+    const Icon = KIND_ICON[run.kind] ?? Workflow;
     const clickable = canOpen(run);
+    const badge = statusBadge(run);
+    const below = subline(run);
     const names = [run.agent_name, run.conversation_name]
       .filter(Boolean)
       .join(' · ');
@@ -364,6 +469,8 @@ export default function History() {
       <TableRow
         key={`${run.kind}:${run.id}`}
         data-kind={run.kind}
+        data-request-id={run.kind === 'request' ? run.id : undefined}
+        selected={run.kind === 'request' && requestId === run.id}
         onClick={clickable ? () => void open(run) : undefined}
       >
         <TableCell className="text-muted-foreground tabular-nums">
@@ -376,6 +483,14 @@ export default function History() {
                 ? t('activity.kind.job')
                 : t(`activity.history.kind.${run.kind}`))}
           </span>
+          {below && (
+            <span
+              className="text-muted-foreground line-clamp-1 text-xs font-normal"
+              title={below}
+            >
+              {below}
+            </span>
+          )}
         </TableCell>
         <TableCell className="text-muted-foreground">
           <span className="line-clamp-1" title={names || undefined}>
@@ -392,8 +507,14 @@ export default function History() {
           {trigger(run)}
         </TableCell>
         <TableCell>
-          <Badge variant={STATUS_BADGE[run.status]}>
-            {t(`activity.history.status.${run.status}`)}
+          <Badge
+            variant={badge.variant}
+            className="max-w-40"
+            title={badge.label}
+          >
+            <span className="truncate">
+              {badge.label ?? t(`activity.history.status.${run.status}`)}
+            </span>
           </Badge>
         </TableCell>
         <TableCell align="right" className="whitespace-nowrap tabular-nums">
@@ -571,6 +692,7 @@ export default function History() {
         agentId={trace?.agentId}
         onClose={() => setTrace(null)}
       />
+      <RequestPanel requestId={requestId} onClose={closeRequest} />
     </>
   );
 }

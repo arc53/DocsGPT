@@ -26,7 +26,7 @@ from docsgpt.activity.common import (
     schedule_team_sql,
     workspace_params,
 )
-from docsgpt.activity.syncs import calendar_slots, sync_schedule
+from docsgpt.activity.syncs import calendar_slots
 from docsgpt.agents.scheduler_utils import (
     ScheduleValidationError,
     cron_interval_seconds,
@@ -504,7 +504,7 @@ def build_planned(
     for schedule_runs in runs.values():
         events += _sum_up_days(schedule_runs, [], None, zone)
 
-    events += calendar_slots(conn, sources_owner, start, end, sync_schedule(), now=current)
+    events += calendar_slots(conn, sources_owner, start, end, now=current)
     events.sort(key=lambda event: event["at"])
     return {
         "from": _utc_iso(start),
