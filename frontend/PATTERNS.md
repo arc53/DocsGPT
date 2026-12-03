@@ -1010,7 +1010,7 @@ state the chat is in: failed (`bg-destructive` dot), needs you (`bg-warning`
 dot, an approval waiting), working (`Spinner size="xs"`), unread
 (`bg-primary` dot), watching (a hollow `border-muted-foreground` ring:
 something is on, nothing to do). The tooltip names every state, joined with
-`·`. A new chat state joins `useConversationStates` at its place in that
+` · `. A new chat state joins `useConversationStates` at its place in that
 order; it never gets a second mark beside the first.
 
 The sidebar's Activity row ends in `ActivityNavBadge`: a dot while something
