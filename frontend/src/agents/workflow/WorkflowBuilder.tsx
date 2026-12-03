@@ -2744,7 +2744,7 @@ function WorkflowBuilderInner() {
                       : t('agents.workflow.builder.unablePublish')}
                 </AlertTitle>
                 <AlertDescription>
-                  <ul className="mt-2 list-inside list-disc space-y-1 wrap-break-word">
+                  <ul className="mt-2 list-disc space-y-1 pl-5 wrap-break-word">
                     {publishErrors.map((error, index) => (
                       <li key={index}>{error}</li>
                     ))}
