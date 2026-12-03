@@ -235,6 +235,17 @@ describe('StartFromAgent', () => {
     expect(row('a1').textContent).toContain('default');
   });
 
+  it('counts a source the agent lists twice once', async () => {
+    (store.state.preference as { agents: Agent[] }).agents = [
+      agent({ source: 's1', sources: ['s1', 's2'] }),
+    ];
+    await render();
+    await openPicker();
+    expect(row('a1').textContent).toContain(
+      'agents.workflow.builder.fromAgent.sources:2',
+    );
+  });
+
   it('copies the picked agent onto a blank step at once, its prompt by reference', async () => {
     const { onCopy } = await render();
     await openPicker();

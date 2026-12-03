@@ -1,6 +1,7 @@
 import type { Agent } from '../types';
 import type { Model } from '../../models/types';
 import {
+  agentSourceIds,
   canStartFrom,
   isBlankAgentStep,
   stepConfigFromAgent,
@@ -95,6 +96,16 @@ describe('stepConfigFromAgent', () => {
     expect('model_id' in copy.patch).toBe(false);
   });
 
+  // An agent can hold its first source in `sources` too.
+  it('copies a source the agent lists twice once', () => {
+    const copy = stepConfigFromAgent(
+      agent({ source: 's1', sources: ['s1', 's2'] }),
+      lists,
+    );
+    expect(copy.patch.sources).toEqual(['s1', 's2']);
+    expect(copy.leftOut).toBe(0);
+  });
+
   it('runs a type the step has no option for as Classic', () => {
     expect(
       stepConfigFromAgent(agent({ agent_type: 'react' }), lists).patch
@@ -128,6 +139,17 @@ describe('isBlankAgentStep', () => {
     [{}],
   ])('is not blank once it has something to replace: %j', (config) => {
     expect(isBlankAgentStep(config)).toBe(false);
+  });
+});
+
+describe('agentSourceIds', () => {
+  it("lists the agent's sources once each, without the default", () => {
+    expect(
+      agentSourceIds(agent({ source: 's1', sources: ['s1', 's2', 's2'] })),
+    ).toEqual(['s1', 's2']);
+    expect(agentSourceIds(agent({ source: '', sources: ['default'] }))).toEqual(
+      [],
+    );
   });
 });
 

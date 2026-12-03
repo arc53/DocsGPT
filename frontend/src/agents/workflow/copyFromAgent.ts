@@ -28,9 +28,12 @@ export type AgentCopy = {
 // The agent types a step offers; another one runs as Classic.
 const STEP_AGENT_TYPES = new Set(['classic', 'research']);
 
-/** The agent's knowledge sources: its first source and the rest. */
+/**
+ * The agent's knowledge sources: its first source and the rest, each once
+ * (an agent can hold its first source in `sources` too).
+ */
 export const agentSourceIds = (agent: Agent): string[] =>
-  [agent.source, ...(agent.sources ?? [])].filter(
+  [...new Set([agent.source, ...(agent.sources ?? [])])].filter(
     (id): id is string => Boolean(id) && id !== 'default',
   );
 
