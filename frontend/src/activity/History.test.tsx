@@ -131,8 +131,12 @@ describe('History page', () => {
     Array.from(container.querySelectorAll('tr[data-kind]')).map(
       (tr) => tr.querySelector('td:nth-child(2)')?.textContent,
     );
+  // One end for every named run, on every page: a refresh moves a listed run
+  // whose end changed, so ends read from the clock as each run is built would
+  // move `a` above `n` whenever a millisecond passes between them.
+  const NAMED_AT = new Date().toISOString();
   const named = (...names: string[]) =>
-    names.map((name) => run({ id: name, title: name }));
+    names.map((name) => run({ id: name, title: name, at: NAMED_AT }));
   /** A history call that resolves when the test says so. */
   const deferred = () => {
     let resolve!: (page: { runs: HistoryRun[]; has_more: boolean }) => void;

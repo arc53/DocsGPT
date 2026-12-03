@@ -27,7 +27,7 @@ If you write your own worker command, keep `-B` on it or run `celery -A docsgpt.
 - Scheduled agent runs and source syncs never fire.
 - A request stuck after a crash is never marked failed.
 - In [Activity](/Using/activity), **Now** shows items under **Up next** as **Overdue**, and the **Calendar** marks the times schedules should have run as **Missed**.
-- Coming knowledge syncs disappear from the **Calendar**: their next time is already in the past.
+- Knowledge syncs stop: sources show as **Overdue** under **Up next**. When beat is back they are queued a few at a time, the longest overdue first.
 
 ## Periodic tasks
 
@@ -35,9 +35,7 @@ Beat schedules these tasks. Each runs on the worker, so the worker must also be 
 
 | Task | Every | What it does | Controlled by |
 | --- | --- | --- | --- |
-| `schedule-syncs-daily` | day | Re-ingests sources whose sync frequency is **Daily**. | **Keep up to date** in the source's **Settings** in Knowledge. |
-| `schedule-syncs-weekly` | week | The same for **Weekly** sources. | The source's **Keep up to date** setting. |
-| `schedule-syncs-monthly` | 30 days | The same for **Monthly** sources. | The source's **Keep up to date** setting. |
+| `schedule-due-syncs` | 5 min | Queues the sync of each source that is due. A source set to **Daily**, **Weekly** or **Monthly** syncs once per day, week or 30 days at a time of its own, so the sources are spread over the period instead of all syncing together. See [When a source syncs](#when-a-source-syncs). | **Keep up to date** in the source's **Settings** in Knowledge; `SYNC_MAX_PER_TICK` (`20`; `0` for no cap). |
 | `dispatch-scheduled-runs` | 30 s | Queues [scheduled agent runs](/Agents/schedules) that are due. | `SCHEDULE_DISPATCHER_INTERVAL` (`30`, minimum 15 s). |
 | `cleanup-schedule-runs` | day | Deletes scheduled-run records and their output older than the retention window, keeping the 50 most recent runs of each schedule. | `SCHEDULE_RUN_OUTPUT_RETENTION_DAYS` (`90`). |
 | `reconciliation` | 30 s | Marks stuck work as failed and logs an alert: answers that stopped streaming, tool calls left mid-way, stalled ingests, stuck idempotency claims and scheduled runs. An ingest that a restart killed is queued again first; see [Ingests stopped by a restart](#ingests-stopped-by-a-restart). | `INGEST_RESUME_MAX_ATTEMPTS` (`3`). |
@@ -59,6 +57,20 @@ Beat schedules these tasks. Each runs on the worker, so the worker must also be 
 | `version-check` | 7 hours | Checks gptcloud.arc53.com for security advisories for your version and logs any it finds. | `VERSION_CHECK` (`true`); set `false` to turn it off. |
 
 All the settings above are listed in the [Settings Reference](/Deploying/Settings-Reference).
+
+
+### When a source syncs
+
+Each source has its own slot in every period: a time of day for a **Daily** source, a time of the week for a **Weekly** one, a time in every 30 days for a **Monthly** one. The slot follows from the source's id, so it stays the same from one sync to the next and differs from source to source. `schedule-due-syncs` runs every five minutes and queues the sources whose slot has come.
+
+- A new source waits a full period after it was added and then syncs at its slot, so its first scheduled sync comes between one and two periods after it was added.
+- One run queues at most `SYNC_MAX_PER_TICK` syncs (`20`). When more are due, after beat was down for a while for example, the rest wait for the next run, the longest overdue first. A source that missed several slots is synced once, not once per missed slot.
+- A source whose sync is paused, or that nobody can pay for, is looked at again at its next slot.
+- [Activity](/Using/activity) shows when each source syncs next.
+
+<Callout type="info">
+Releases before this one queued every **Daily** source at the same moment, and every **Weekly** and **Monthly** one likewise (`schedule-syncs-daily`, `-weekly`, `-monthly`). After the upgrade beat drops those three entries from Redis when it starts, and each source's first sync at its own slot comes between one and two periods after its last sync. Nothing needs to be migrated.
+</Callout>
 
 ## Ingests stopped by a restart
 
@@ -89,7 +101,7 @@ The file cap's default is the same number as `UPLOAD_MAX_ARCHIVE_FILES`'s, but t
 
 ### The same source twice
 
-When a user adds a remote source they are already ingesting (the same GitHub repository, website, crawler or sitemap address, S3 bucket or subreddit), no second ingest starts: the request answers with the running ingest's `task_id` and `source_id`, and `in_flight: true`. A double click or a second tab therefore costs one ingest. Addresses, including each entry of a Website source, are compared with the host in lower case and without a trailing slash, fragment, user info or `.git`; a source's credentials (passwords, keys, tokens) are left out of the comparison, so changing only them still joins the running ingest. Once that ingest has finished or failed, the same address starts a new one; so does an address whose ingest is waiting out a retry after an error, or whose worker died. Uploaded files and connector selections are not compared.
+When a user adds a remote source they are already ingesting (the same GitHub repository, website, crawler or sitemap address, S3 bucket or subreddit), no second ingest starts: the request answers with the running ingest's `task_id` and `source_id`, and `in_flight: true`. A double click or a second tab therefore costs one ingest. Addresses, including each entry of a Website source, are compared with the host in lower case and without a trailing slash, fragment, user info or `.git`; a source's credentials (passwords, keys, tokens) are left out of the comparison, so changing only them still joins the running ingest. A connected service's selection (the same account, files and folders) joins its running ingest the same way. Once that ingest has finished, the source exists, and adding it again is refused with `409` and code `duplicate_source` unless the request sends `allow_duplicate` (see [A source you already have](/Sources/adding-knowledge#a-source-you-already-have)). After an ingest that failed, the same address starts a new one; so does an address whose ingest is waiting out a retry after an error, or whose worker died. Uploaded files are not compared.
 
 ## Ingests per user
 

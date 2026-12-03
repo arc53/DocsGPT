@@ -3,8 +3,9 @@ import logging
 import os
 import tempfile
 import mimetypes
-from typing import List, Optional
+from typing import Dict, List, Optional
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote
@@ -83,6 +84,10 @@ class S3Loader(BaseRemote):
                 "boto3 is required for S3Loader. Install it with: pip install boto3"
             )
         self.s3_client = None
+        #: The objects of the last load left out because OCR was refused for
+        #: it (``{key: reason}``): they have no text without OCR. Not gone
+        #: from the bucket, so a sync keeps what the source has of them.
+        self.ocr_refused: Dict[str, str] = {}
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
         """
@@ -360,6 +365,11 @@ class S3Loader(BaseRemote):
             if documents:
                 return "\n\n".join(doc.text for doc in documents if doc.text)
             return None
+        except OcrRefusedError as refused:
+            # Not the object's fault: OCR may not run for this load.
+            logger.info("Leaving out %s: %s", key, refused)
+            self.ocr_refused[key] = refused.reason
+            return None
         except Exception as e:
             print(f"Error processing document {key}: {e}")
             return None
@@ -416,6 +426,7 @@ class S3Loader(BaseRemote):
             logger.info(f"Using corrected bucket name: '{corrected_bucket}' (original: '{bucket}')")
             bucket = corrected_bucket
 
+        self.ocr_refused = {}
         objects = self.list_objects(bucket, prefix)
         check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
         documents = []

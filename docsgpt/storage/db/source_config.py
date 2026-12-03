@@ -12,9 +12,9 @@ reproduces today's chunking byte-for-byte.
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
 
 from docsgpt.parser.limits import MAX_CHUNK_TOKENS
 
@@ -200,6 +200,29 @@ class ChunkingConfig(BaseModel):
         return value
 
 
+class ParsingConfig(BaseModel):
+    """How a source's files are read (ingest-time).
+
+    Attributes:
+        ocr: ``auto`` reads scanned pages and images with OCR when the
+            deployment has it on (``OCR_ENABLED``). ``off`` never does: files
+            are read from their text layer alone, and an image, a scan, or a
+            scanned page of a mixed document is left out and counted
+            (``ocr_off``). Turning it back to ``auto`` reads only those files
+            again, on the source's next sync or reingest; turning it ``off``
+            parses nothing again and keeps the text already extracted.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ocr: Literal["auto", "off"] = "auto"
+
+    @property
+    def ocr_off(self) -> bool:
+        """Whether OCR is turned off for the source."""
+        return self.ocr == "off"
+
+
 class GraphRetrievalConfig(BaseModel):
     """How the graph retriever walks a graphrag source (live; no re-ingest).
 
@@ -301,6 +324,23 @@ class SourceConfig(BaseModel):
     chunking: ChunkingConfig = ChunkingConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
     graph: GraphConfig = GraphConfig()
+    parsing: ParsingConfig = ParsingConfig()
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: Any) -> dict:
+        """Dump the config without ``parsing`` while that is the default.
+
+        The config forbids keys it does not know, and ``parse`` falls back
+        to all defaults for one it cannot validate. A worker from before
+        ``parsing`` would so read a config that names it as an empty one,
+        and ingest with the default chunking. Leaving the default out keeps
+        every config that does not turn OCR off readable by such a worker:
+        the stored ones and the ones ingest tasks carry.
+        """
+        data = handler(self)
+        if self.parsing == ParsingConfig():
+            data.pop("parsing", None)
+        return data
 
     def wiki_enabled(self) -> dict:
         """Return a config dict flipped to wiki mode + browse-as-you-go exposure.

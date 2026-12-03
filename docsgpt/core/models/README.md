@@ -114,6 +114,7 @@ defaults:                              # optional, applied to every model below
   output_cost_per_million: float       # USD per 1M generated tokens; default null
   cached_input_cost_per_million: float # prompt-cache reads; default: the input rate
   cache_write_cost_per_million: float  # prompt-cache writes; default: the input rate
+  cost_per_page: float                 # OCR models only: USD per page; default null
   reasoning_effort: <string>           # default null; none|minimal|low|medium|high|xhigh (subset is model-dependent)
   api_flavor: <string>                  # chat_completions (default) or responses
   tool_result_images: <string>          # default: by API; native (inside the tool result) or follow_up (a user message after it)
@@ -127,6 +128,7 @@ models:                                # required
     enabled: bool                      # default true; false hides from /api/models
     base_url: <string>                 # optional custom endpoint for this model
     upstream_model_id: <string>        # default: id; the name actually sent to the provider
+    kind: <string>                     # chat (default) or ocr; always ocr in a `provider: ocr` file
     # All `defaults:` fields above can be overridden here per-model.
 ```
 
@@ -181,6 +183,57 @@ Use raw MIME types when you need surgical control:
 ```yaml
 attachments: [image/png, image/webp]   # only these two
 ```
+
+## OCR models
+
+A remote OCR engine is billed like a model, so it has a catalog entry that
+carries its price. `ocr.yaml` holds the built-in ones, under the provider
+`ocr`:
+
+```yaml
+provider: ocr
+models:
+  - id: novita/deepseek/deepseek-ocr-2      # <OCR_DEEPSEEK_PROVIDER>/<model>
+    display_name: DeepSeek-OCR 2 (Novita)
+    upstream_model_id: deepseek/deepseek-ocr-2
+    input_cost_per_million: 0.03            # an engine billed by the token
+    output_cost_per_million: 0.03
+  - id: my-page-ocr
+    cost_per_page: 0.004                    # an engine billed by the page
+```
+
+An OCR model (`kind: ocr`) is a price record, not a model to chat with:
+
+- `/api/models` and every model picker leave it out, it is never the
+  default model, and a chat request that names one is refused.
+- It needs no API key to register. The OCR engine keeps its own endpoint
+  and key in the `OCR_*` settings.
+- The `provider: ocr` file is the place for them. A model declared
+  `kind: ocr` in another provider's file is treated the same way.
+
+Which entry prices a deployment's OCR is `OCR_MODEL`. Unset, it follows
+from `OCR_ENGINE`: for `deepseek` the id is
+`<OCR_DEEPSEEK_PROVIDER>/<model sent to the endpoint>`, as above. Local
+engines (tesseract, ocrmac, rapidocr) and DeepSeek-OCR on a local Ollama or
+vLLM need no entry and cost nothing.
+
+A hosted or custom endpoint whose entry is missing, or declares no rate, is
+recorded at cost 0, and the app logs a `WARNING` at startup (`docsgpt
+doctor` reports it too). To price it, or to change a built-in rate, declare
+the same `id` in a `MODELS_CONFIG_DIR` YAML with `provider: ocr`; a rate of
+`0` says the endpoint is free and silences the warning.
+
+Free OCR is read from these rates, and it is one rule for everything: an
+engine inside the worker, or a model whose every rate is `0` (a local Ollama
+or vLLM nobody priced, or an entry that declares `0`), is never refused for
+want of a payer or of a balance, and its usage rows record pages but no
+tokens. A model with a rate above `0` is charged, counts its tokens toward
+token quotas and is refused once its payer's allowance is used up. That
+includes your own GPU once you price it, with `OCR_MODEL` or with an entry
+under the id it already has (`ollama/deepseek-ocr:3b`). A model with no rate
+at all is not free either: it is recorded at cost 0, or at
+`QUOTA_UNPRICED_RATE_PER_MILLION` (which makes nothing free, even set to
+`0`), and it needs a payer.
 
 ## Operator-supplied YAMLs (`MODELS_CONFIG_DIR`)
 

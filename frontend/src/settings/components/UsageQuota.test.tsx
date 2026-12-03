@@ -31,11 +31,15 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const getQuota = vi.mocked(payerService.getQuota);
 const RESET = '2026-12-01T00:00:00+00:00';
+// A reset date in the current year prints without its year: every test runs
+// in RESET's year, whatever year the suite runs in.
+const TODAY = new Date('2026-11-15T12:00:00Z');
 
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: TODAY });
   getQuota.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -45,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
 });
 
 const render = async (answer: QuotaResponse) => {
@@ -89,6 +94,19 @@ describe('UsageQuota', () => {
   it('reads the quota fresh when the page opens', async () => {
     await render(limited());
     expect(getQuota).toHaveBeenCalledWith('tok');
+  });
+
+  it('shows a limit and spend under a cent in full', async () => {
+    const answer = limited();
+    answer.buckets[0].cost = { limit: 0.00005, used: 0.00003 };
+    answer.parts = [{ kind: 'chat', tokens: 10, cost: 0.00003 }];
+    await render(answer);
+    expect(container.textContent).toContain(
+      'settings.analytics.quota.usedOf(used=$0.00003,limit=$0.00005)',
+    );
+    expect(
+      container.querySelector('[data-testid="usage-part"]')?.textContent,
+    ).toContain('$0.00003');
   });
 
   it('shows one meter for the allowance, with its parts and Other', async () => {

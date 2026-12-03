@@ -113,8 +113,9 @@ class ActivityPlanned(Resource):
     @api.doc(
         description=(
             "The caller's calendar for a window: planned schedule runs (from cron or run_at), past "
-            "and in-flight runs with their status, coming knowledge syncs (one event per frequency "
-            "each time it fires, kind sync), and monitors as date ranges. The window may span at "
+            "and in-flight runs with their status, coming knowledge syncs (kind sync: one event each "
+            "time the sources of a frequency that sync in the same hour do, or in the same day in a "
+            "window longer than eight days), and monitors as date ranges. The window may span at "
             "most 62 days. A frequent schedule with more events than one schedule may list is "
             "summed up per day in tz: one event per day and routine state, with count and until."
         ),

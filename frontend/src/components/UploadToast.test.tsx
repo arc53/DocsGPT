@@ -2,6 +2,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
+import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -15,7 +16,14 @@ import UploadToast from './UploadToast';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const makeStore = () => configureStore({ reducer: { upload: uploadReducer } });
+const makeStore = () =>
+  configureStore({
+    reducer: {
+      upload: uploadReducer,
+      // Read by the actions a duplicate offers (their sync is the reader's).
+      preference: () => ({ token: null }),
+    },
+  });
 
 const task = (over: Partial<UploadTask>): UploadTask => ({
   id: 't1',
@@ -52,6 +60,43 @@ describe('UploadToast', () => {
       );
     });
   };
+
+  it('offers the source a refused add already is', async () => {
+    store.dispatch(
+      addUploadTask(
+        task({
+          status: 'failed',
+          fileName: 'docs.example.com',
+          errorMessage: 'settings.sources.duplicate.message',
+          duplicateOf: { id: 'src-9', name: 'Docs', type: 'website' },
+        }),
+      ),
+    );
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <MemoryRouter>
+            <UploadToast />
+          </MemoryRouter>
+        </Provider>,
+      );
+    });
+    const actions = container.querySelector('[data-duplicate-source="src-9"]');
+    expect(
+      Array.from(actions?.querySelectorAll('button') ?? []).map(
+        (b) => b.textContent,
+      ),
+    ).toEqual(['settings.sources.duplicate.open', 'settings.sources.syncNow']);
+  });
+
+  it('a failure of any other kind offers nothing', async () => {
+    store.dispatch(
+      addUploadTask(task({ status: 'failed', errorMessage: 'Too large' })),
+    );
+    await render();
+    expect(container.querySelector('[data-duplicate-source]')).toBeNull();
+    expect(container.textContent).toContain('Too large');
+  });
 
   it('renders nothing without tasks', async () => {
     await render();

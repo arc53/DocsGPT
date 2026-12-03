@@ -371,6 +371,9 @@ token_usage_table = Table(
     # id) and what kind of run it was part of. NULL on rows written before.
     Column("team_id", UUID(as_uuid=True)),
     Column("run_kind", Text),
+    # Added in ``0070_ocr_usage``. On a ``source = 'ocr'`` row (one request to
+    # a remote OCR engine), the pages it was billed for; NULL on model calls.
+    Column("billed_pages", Integer),
     CheckConstraint(
         "run_kind IS NULL OR run_kind IN ('chat', 'schedule', 'published', 'knowledge', 'monitor', 'drafter')",
         name="token_usage_run_kind_chk",
@@ -1798,7 +1801,8 @@ quota_policies_table = Table(
     Column("bucket", Text, nullable=False, server_default="all"),
     Column("token_limit", BigInteger),
     Column("token_unlimited", Boolean, nullable=False, server_default="false"),
-    Column("cost_limit_usd", Numeric(12, 4)),
+    # Widened from (12, 4) in ``0071_cost_limit_precision``: the scale of ``token_usage.cost``.
+    Column("cost_limit_usd", Numeric(16, 8)),
     Column("cost_unlimited", Boolean, nullable=False, server_default="false"),
     Column("enabled", Boolean, nullable=False, server_default="true"),
     Column("note", Text),

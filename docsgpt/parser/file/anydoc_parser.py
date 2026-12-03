@@ -26,6 +26,7 @@ from docsgpt.parser.file.base_parser import (
     NoTextLayerError,
     delegate_parse,
     module_available,
+    text_chars,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,10 +87,8 @@ def anydoc_available() -> bool:
 
 
 def _result_chars(result: Union[str, List[str]]) -> int:
-    """Stripped character count of a parser result (str or list of rows)."""
-    if isinstance(result, list):
-        return sum(len(str(part).strip()) for part in result)
-    return len(str(result).strip())
+    """Stripped character count of a parser result (str or list of rows), image placeholders left out."""
+    return text_chars(result)
 
 
 def _needs_ocr(exc: Exception) -> bool:
@@ -160,6 +159,9 @@ class AnydocParser(BaseParser):
         # (path, count) of scanned pages the most recent parse left out
         # because their OCR failed: the document is incomplete.
         self._last_ocr_failed: Optional[Tuple[Path, int]] = None
+        # (path, reason, count) of scanned pages the most recent parse left
+        # out because OCR was refused for the run (no allowance, no payer).
+        self._last_ocr_refused: Optional[Tuple[Path, str, int]] = None
 
     def _init_parser(self) -> Dict:
         # Import for real rather than trusting ``find_spec``: a wheel whose
@@ -199,6 +201,7 @@ class AnydocParser(BaseParser):
         self._last_ocr_pages = None
         self._last_ocr_metadata = None
         self._last_ocr_failed = None
+        self._last_ocr_refused = None
         try:
             content = anydoc.to_markdown(str(path))
         except anydoc.ResourceLimitError as exc:
@@ -351,6 +354,11 @@ class AnydocParser(BaseParser):
         partial text as if it were whole. A rate limit is the exception: it
         raises (``OcrRateLimitedError``), so the reader parses the file again
         later, and the pages already recognised are not sent twice.
+
+        Pages left out because OCR was refused for the run (its payer is out
+        of allowance, or it has none) are not failures: they are counted in
+        ``ocr_pages_refused``, with the reason in ``ocr_refused``, and the
+        text pages are kept as always.
         """
         fallback = self.fallback_parser
         if not (getattr(fallback, "ocr_enabled", False) and hasattr(fallback, "ocr_pages")):
@@ -394,6 +402,12 @@ class AnydocParser(BaseParser):
                 )
                 texts = {}
             failed = sum(1 for index in indices if index not in texts)
+            refused = getattr(fallback, "last_ocr_refused", None)
+            if refused and texts is not None and failed:
+                reason, count = refused
+                count = min(int(count), failed)
+                failed -= count
+                self._last_ocr_refused = (path, str(reason), count)
             extra = [texts[index] for index in indices if (texts.get(index) or "").strip()]
             usage = getattr(fallback, "last_ocr_usage", None) or {}
             if usage:
@@ -437,6 +451,10 @@ class AnydocParser(BaseParser):
         failed = self._last_ocr_failed
         if failed is not None and failed[0] == Path(file):
             metadata["ocr_pages_failed"] = failed[1]
+        refused = self._last_ocr_refused
+        if refused is not None and refused[0] == Path(file) and refused[2]:
+            metadata["ocr_refused"] = refused[1]
+            metadata["ocr_pages_refused"] = refused[2]
         return metadata
 
     def _delegate(

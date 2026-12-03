@@ -54,9 +54,13 @@ import {
 } from './conversationSlice';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import {
+  attachmentsForDraft,
+  composerDraftKey,
+} from '../components/message-input/composerDraft';
+import {
   clearAttachments,
   selectAttachments,
-  selectSendableAttachments,
+  toSendableAttachments,
 } from '../upload/uploadSlice';
 import type { ArtifactCardItem, OpenArtifactRequest } from './artifactCards';
 import { promptIndexForArtifactVersion } from './artifactPrompts';
@@ -98,8 +102,22 @@ export default function Conversation() {
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
   const agents = useSelector(selectAgents);
-  const sendableAttachments = useSelector(selectSendableAttachments);
-  const attachments = useSelector(selectAttachments);
+  const draftKey = composerDraftKey({
+    token,
+    conversationId,
+    agentId: urlAgentId,
+  });
+  const allAttachments = useSelector(selectAttachments);
+  // A file another chat is still uploading neither holds nor joins this
+  // chat's send.
+  const attachments = useMemo(
+    () => attachmentsForDraft(allAttachments, draftKey),
+    [allAttachments, draftKey],
+  );
+  const sendableAttachments = useMemo(
+    () => toSendableAttachments(attachments),
+    [attachments],
+  );
   // A direct send (hero card) that must wait for pending attachments is
   // parked here; MessageInput consumes it into an armed composer send.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
@@ -698,6 +716,7 @@ export default function Conversation() {
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
                 key={conversationMountKey}
+                draftKey={draftKey}
                 onSubmit={(text) => {
                   handleQuestionSubmission(text);
                 }}

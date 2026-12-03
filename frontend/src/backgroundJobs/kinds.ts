@@ -29,7 +29,11 @@ export const WAKE_SOURCES = [
  * body) and `docs_gaps` (an agent's weekly docs-gap digest: the agent's name
  * as the title, the top gaps as the body) and `payer_left` (a team's admins:
  * a member who left or lost the role pays for schedules or outside access
- * that are now paused), `tool_approval` and `question` (a chat turn that
+ * that are now paused), `source_paused` / `source_partial` /
+ * `source_ocr_skipped` (a source's owner, once each time its sync pauses
+ * itself, it first becomes partly indexed, or OCR is first skipped on it in
+ * a quota period: the source's name as the title, why and what to do as the
+ * body), `tool_approval` and `question` (a chat turn that
  * paused for the user: a tool call to approve, or the assistant's
  * questions), `request` (a run asks the user: Ask a Person, or a tool call
  * to approve with nobody in the chat), `request_answered` and
@@ -45,6 +49,9 @@ export const NOTIFICATION_KINDS = [
   'schedule_failed',
   'docs_gaps',
   'payer_left',
+  'source_paused',
+  'source_partial',
+  'source_ocr_skipped',
   'tool_approval',
   'question',
   'request',
