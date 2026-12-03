@@ -4473,6 +4473,7 @@
         "shared": "共有"
       },
       "label": "プロンプト",
+      "leaveTitle": "保存せずに離れますか?",
       "leaveWithoutSaving": "保存せずに離れる",
       "loadError": "プロンプトを読み込めませんでした。",
       "loadPromptError": "このプロンプトを読み込めませんでした。",

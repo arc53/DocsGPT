@@ -4681,6 +4681,7 @@
         "shared": "Partagés"
       },
       "label": "Prompts",
+      "leaveTitle": "Quitter sans enregistrer ?",
       "leaveWithoutSaving": "Quitter sans enregistrer",
       "loadError": "Impossible de charger vos prompts.",
       "loadPromptError": "Impossible de charger ce prompt.",

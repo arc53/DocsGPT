@@ -86,8 +86,13 @@ const confirm = vi.hoisted(() => ({
     submitLabel?: string;
     handleSubmit: () => void | Promise<unknown>;
     handleCancel?: () => void;
+    setModalState?: (state: string) => void;
+    footerStart?: { props: { onClick: () => void } };
   },
 }));
+// The leave confirm's third choice, pinned left of Cancel and Save and leave.
+const leaveWithoutSaving = () =>
+  act(async () => confirm.props!.footerStart!.props.onClick());
 vi.mock('../modals/ConfirmationModal', () => ({
   // Only an open confirm counts: the folder dialogs keep a closed one.
   default: (
@@ -860,7 +865,7 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(save());
     await click(button('settings.prompts.label', view()!)!);
-    await act(async () => confirm.props!.handleCancel!());
+    await leaveWithoutSaving();
     await openCard('Vendor checks');
     expect(view()!.querySelector('[data-slot="prompt-conflict"]')).toBeNull();
     expect(save()).toBeDefined();
@@ -917,8 +922,14 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(button('settings.prompts.label', view()!)!);
     expect(view()).not.toBeNull();
-    expect(confirm.props!.message).toBe('settings.prompts.unsavedChanges');
-    await act(async () => confirm.props!.handleCancel!());
+    expect(confirm.props!.message).toBe('settings.prompts.leaveTitle');
+    expect(confirm.props!.description).toBe('settings.prompts.unsavedChanges');
+    // Cancel stays, with the changes.
+    await act(async () => confirm.props!.setModalState!('INACTIVE'));
+    expect(view()).not.toBeNull();
+    expect(textArea()!.value).toBe('Changed.');
+    await click(button('settings.prompts.label', view()!)!);
+    await leaveWithoutSaving();
     expect(view()).toBeNull();
   });
 

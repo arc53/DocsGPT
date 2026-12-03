@@ -15,7 +15,7 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 
 /**
  * The yes/no dialog: a title, an optional line and body, Cancel and a
- * submit. A sync `handleSubmit` closes it at once; one that returns a
+ * submit, and an optional third choice (`footerStart`). A sync `handleSubmit` closes it at once; one that returns a
  * promise keeps it open with a pending submit until the promise settles,
  * then closes on success or shows `error` in a destructive Alert. Closing
  * the dialog drops a request still in flight: its late result never reaches
@@ -32,6 +32,7 @@ export default function ConfirmationModal({
   handleCancel,
   variant = 'default',
   error,
+  footerStart,
   children,
 }: {
   message: string;
@@ -50,6 +51,11 @@ export default function ConfirmationModal({
    * rejection for a message that says why (e.g. the server's).
    */
   error?: string | ((reason: unknown) => string);
+  /**
+   * A third choice pinned to the footer's left from sm up, last on phones
+   * (Leave without saving beside Cancel and Save and leave).
+   */
+  footerStart?: ReactNode;
   /** A body under the title and description (choices, a list). */
   children?: ReactNode;
 }) {
@@ -135,6 +141,7 @@ export default function ConfirmationModal({
           onSubmit={handleSubmitClick}
           pending={pending}
           destructive={variant === 'destructive'}
+          footerStart={footerStart}
         />
       }
     >

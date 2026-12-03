@@ -107,7 +107,7 @@ export function PromptConflictNotice({
 
 /**
  * Leaving a prompt with unsaved changes: Save and leave (a copy after a
- * conflict), or leave without saving. Pending while the save runs; a
+ * conflict), Leave without saving, or Cancel to stay. Pending while the save runs; a
  * refused save rejects, so its error stays in the dialog and the view
  * stays. A prompt that can't be saved yet (an open review, no name) rejects
  * with what stops it, which the dialog says.
@@ -132,7 +132,8 @@ export function PromptLeaveDialog({
   const { t } = useTranslation();
   return (
     <ConfirmationModal
-      message={t('settings.prompts.unsavedChanges')}
+      message={t('settings.prompts.leaveTitle')}
+      description={t('settings.prompts.unsavedChanges')}
       modalState="ACTIVE"
       setModalState={(state) => {
         if (state !== 'ACTIVE') onClose();
@@ -155,11 +156,21 @@ export function PromptLeaveDialog({
             'settings.prompts.saveFailed',
         )
       }
-      cancelLabel={t('settings.prompts.leaveWithoutSaving')}
-      handleCancel={() => {
-        onClose();
-        onLeave();
-      }}
+      // Cancel, the ghost beside Save and leave, stays on the prompt.
+      footerStart={
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          shape="pill"
+          onClick={() => {
+            onClose();
+            onLeave();
+          }}
+        >
+          {t('settings.prompts.leaveWithoutSaving')}
+        </Button>
+      }
     />
   );
 }

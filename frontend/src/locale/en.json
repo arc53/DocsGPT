@@ -4537,6 +4537,7 @@
         "shared": "Shared"
       },
       "label": "Prompts",
+      "leaveTitle": "Leave without saving?",
       "leaveWithoutSaving": "Leave without saving",
       "loadError": "Couldn't load your prompts.",
       "loadPromptError": "Couldn't load this prompt.",

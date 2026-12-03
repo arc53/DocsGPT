@@ -266,6 +266,39 @@ describe('usePromptView', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
+  it('asks with a question title and stays on Cancel', async () => {
+    await mount();
+    const next = vi.fn();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('Changed.'));
+    await act(async () => {
+      view().leave(false, next);
+    });
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('h2')?.textContent).toBe(
+      'settings.prompts.leaveTitle',
+    );
+    expect(dialog.textContent).toContain('settings.prompts.unsavedChanges');
+    const buttons = Array.from(dialog.querySelectorAll('button')).map(
+      (button) => button.textContent,
+    );
+    expect(buttons).toEqual(
+      expect.arrayContaining([
+        'settings.prompts.leaveWithoutSaving',
+        'cancel',
+        'settings.prompts.saveAndLeave',
+      ]),
+    );
+    const cancel = Array.from(dialog.querySelectorAll('button')).find(
+      (button) => button.textContent === 'cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(view().open).toBe(true);
+    expect(view().detail.content).toBe('Changed.');
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('goes on after Leave without saving', async () => {
     await mount();
     const next = vi.fn();

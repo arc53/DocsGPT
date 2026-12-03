@@ -4473,6 +4473,7 @@
         "shared": "共享"
       },
       "label": "提示詞",
+      "leaveTitle": "要不儲存就離開嗎？",
       "leaveWithoutSaving": "不儲存離開",
       "loadError": "無法載入你的提示詞。",
       "loadPromptError": "無法載入這個提示詞。",
