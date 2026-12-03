@@ -464,6 +464,102 @@ describe('ConversationMessages', () => {
     }
   });
 
+  it('keeps the jumped-to prompt at the top after the chat reflows', () => {
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true })),
+    );
+    let viewport: HTMLElement | null = null;
+    const layout = (offset: number) => ({
+      'q-0': { top: 1000 + offset, height: 120 },
+      'q-1': { top: 1300 + offset, height: 120 },
+      'q-2': { top: 1500 + offset, height: 120 },
+    });
+    let positions = layout(0);
+    const box = (top: number, height: number) =>
+      ({ top, bottom: top + height, height }) as DOMRect;
+    const geometry = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const position = positions[this.dataset.messageId ?? ''];
+        if (position) {
+          const scrollTop = viewport?.scrollTop ?? 0;
+          return box(position.top - scrollTop, position.height);
+        }
+        if (this.dataset.slot === 'message-scroller-viewport')
+          return box(0, 400);
+        if (this.dataset.slot === 'message-scroller-content')
+          return box(-(viewport?.scrollTop ?? 0), 2000);
+        return box(0, 0);
+      });
+    try {
+      const register = vi.fn();
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[
+              { prompt: 'first' },
+              { prompt: 'second' },
+              { prompt: 'third' },
+            ]}
+            status="idle"
+            registerPromptJump={register}
+          />,
+        );
+      });
+      viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(viewport.scrollTop).toBe(1000);
+
+      // A narrower panel wraps the text, so the prompt sits lower than before.
+      positions = layout(200);
+      const resized = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+      resized();
+      expect(viewport.scrollTop).toBe(1200);
+
+      // A reader gesture gives the view back, so a later resize leaves it alone.
+      act(() => {
+        viewport!.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
+        );
+      });
+      positions = layout(400);
+      resized();
+      expect(viewport.scrollTop).toBe(1200);
+    } finally {
+      geometry.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('collapses the pin spacer once it has scrolled below the fold', () => {
     render([{ prompt: 'hi', response: 'hello' }]);
 
