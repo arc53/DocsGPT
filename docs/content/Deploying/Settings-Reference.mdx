@@ -2058,15 +2058,21 @@ Offer the run_tool_script tool: the model writes a short Python script that call
 
 ### `TOOL_SCRIPT_MIN_ACTIONS`
 
-Type `int`, default `2`, must be `>= 1`.
+Type `int`, default `3`, must be `>= 1`.
 
-Read-only tool actions a turn needs before it is offered run_tool_script.
+Read-only tool actions a turn needs before it is offered run_tool_script. The default chat tools an agentless chat gets without adding them (DEFAULT_CHAT_TOOLS) don't count, though a script can call them.
 
 ### `TOOL_SCRIPT_MAX_CALLS`
 
 Type `int`, default `50`, must be `>= 1`.
 
 Tool calls one script may make; the call past it stops the script. Each call runs, is checked and is journaled like a direct one, so billed tools (Brave search) are billed per call.
+
+### `TOOL_SCRIPT_MAX_CALLS_PER_TURN`
+
+Type `int`, default `200`, must be `>= 1`.
+
+Tool calls all of one turn's scripts may make together; the call past it stops its script.
 
 ### `TOOL_SCRIPT_TIMEOUT_SECONDS`
 

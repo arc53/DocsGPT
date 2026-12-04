@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -304,6 +305,15 @@ class TestOffer:
         turn.agent.tool_script_config = ToolScriptConfig(enabled=True)
         assert tool_scripts.offer(turn.agent, turn.tools_dict) is True
 
+    def test_implicit_default_chat_tools_do_not_count(self, turn):
+        for key in (PRICE_ID, SEARCH_ID, NOTES_ID):
+            turn.tools_dict[key]["default"] = True
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is False
+        # In an agent (or a workflow node) the same tools were picked, so they count.
+        turn.executor.agent_id = "00000000-0000-0000-0000-0000000000c1"
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is True
+        assert all(f.counts for f in eligible_functions(turn.executor, turn.tools_dict))
+
     def test_not_offered_without_tool_calling_or_when_the_name_is_taken(self, turn):
         turn.agent._llm_supports_tools = lambda: False
         assert tool_scripts.offer(turn.agent, turn.tools_dict) is False
@@ -339,8 +349,11 @@ class TestBridge:
             (RUN_TOOL_SCRIPT, "pending"), (RUN_TOOL_SCRIPT, "completed"),
         ]
         assert [c["action_name"] for c in turn.executor.tool_calls] == [RUN_TOOL_SCRIPT]
-        # Every nested call is journaled under a key that names the script's call.
-        assert [row[0] for row in turn.journal] == ["call_1", "call_1:script:1", "call_1:script:2", "call_1:script:3"]
+        # Every nested call is journaled under a key that names the script's call and this run of it.
+        ids = [row[0] for row in turn.journal]
+        assert ids[0] == "call_1"
+        assert all(re.fullmatch(rf"call_1:script:[0-9a-f]{{8}}:{n}", key) for n, key in enumerate(ids[1:], 1))
+        assert len(ids) == 4 and len({key.split(":")[2] for key in ids[1:]}) == 1
 
     def test_json_text_results_arrive_parsed_and_prints_come_back(self, turn):
         code = (
@@ -385,6 +398,39 @@ class TestBridge:
         assert result.startswith("Error: the script did not finish.")
         assert "PermissionError" in result and "not in the run's tool_allowlist" in result
 
+    def test_a_headless_refusal_is_journaled_and_reported(self, turn, monkeypatch):
+        real = ToolExecutor.check_pause
+
+        def refuse(self, tools_dict, call, llm_class_name):
+            if call.name == "cryptoprice_get":
+                return {"pause_type": "headless_denied", "deny_reason": "not in the run's tool_allowlist"}
+            return real(self, tools_dict, call, llm_class_name)
+
+        monkeypatch.setattr(ToolExecutor, "check_pause", refuse)
+        turn.executor.headless = True
+        _run(turn, "try:\n    await cryptoprice_get(symbol='BTC')\nexcept PermissionError:\n    pass\n1")
+        [denial] = turn.executor.headless_denials
+        assert denial["action_name"] == "cryptoprice_get" and ":script:" in denial["call_id"]
+        assert denial["deny_reason"] == "not in the run's tool_allowlist"
+        assert (denial["call_id"], "cryptoprice", "cryptoprice_get", {"symbol": "BTC"}) in turn.journal
+
+    def test_a_round_out_of_time_stops_the_script_before_the_next_call(self, turn, monkeypatch):
+        from docsgpt.core.run_budget import RoundDeferred
+
+        checks = {"count": 0}
+
+        def check_stream(message_id):
+            checks["count"] += 1
+            # The script's own call, then its first nested call; the second finds the round over.
+            if checks["count"] == 3:
+                raise RoundDeferred()
+
+        monkeypatch.setattr("docsgpt.activity.flags.check_stream", check_stream)
+        result, events = _run(turn, "await cryptoprice_get(symbol='BTC')\nawait cryptoprice_get(symbol='ETH')")
+        assert "ran out of time" in result and "after 1 tool call(s) ran" in result
+        assert [c["symbol"] for c in turn.price.calls] == ["BTC"]
+        assert events[-1]["data"]["status"] == "completed"
+
     def test_a_failed_call_raises_and_is_listed(self, turn):
         result, _events = _run(turn, "await cryptoprice_get(symbol='ETH')\nawait cryptoprice_get(symbol='BAD')")
         assert "RuntimeError: cryptoprice_get failed:" in result and "unknown symbol" in result
@@ -394,8 +440,10 @@ class TestBridge:
     def test_the_turns_executor_state_is_restored(self, turn):
         turn.executor.background = sentinel = object()
         turn.executor.pending_native_parts = [{"kind": "image"}]
+        turn.executor.images_shown = 2
         _run(turn, "await cryptoprice_get(symbol='BTC')")
         assert turn.executor.background is sentinel
+        assert turn.executor.images_shown == 2
         assert turn.executor.keep_structured_results is False
         assert turn.executor.pending_native_parts == [{"kind": "image"}]
 
@@ -410,6 +458,45 @@ class TestLimitsAndErrors:
         result, _events = _run(turn, "for i in range(10):\n    await cryptoprice_get(symbol='BTC')")
         assert "more than 3 tool calls" in result
         assert len(turn.price.calls) == 3
+
+    def test_the_turns_scripts_share_a_call_limit(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MAX_CALLS_PER_TURN", 3, raising=False)
+        code = "await cryptoprice_get(symbol='BTC')\nawait cryptoprice_get(symbol='ETH')\n'done'"
+        assert _run(turn, code)[0] == "done"
+        result, _events = _run(turn, code)
+        assert "already made 3 tool calls" in result and "(3)" in result
+        assert len(turn.price.calls) == 3
+
+    def test_shared_references_in_the_value_are_bounded(self, turn):
+        result, _events = _run(turn, "v = 1\nfor i in range(40):\n    v = [v, v]\nv")
+        assert result.startswith("Error:") and "The script's value would be more than" in result
+
+    def test_shared_references_in_arguments_never_reach_the_tool(self, turn):
+        code = (
+            "from typing import Any, cast\n"
+            "v = ['x' * 1000]\n"
+            "for i in range(20):\n"
+            "    v = [v, v]\n"
+            "try:\n"
+            "    await cryptoprice_get(symbol=cast(Any, v))\n"
+            "except ValueError as e:\n"
+            "    out = str(e)\n"
+            "out"
+        )
+        result, _events = _run(turn, code)
+        assert result.startswith("The arguments of cryptoprice_get() would be more than")
+        assert turn.price.calls == [] and len(turn.journal) == 1
+
+    def test_arguments_over_the_cap_are_refused(self, turn):
+        code = "try:\n    await cryptoprice_get(symbol='x' * 200_000)\nexcept ValueError as e:\n    out = str(e)\nout"
+        result, _events = _run(turn, code)
+        assert "a call from a script may send at most 131,072" in result or "would be more than 131,072" in result
+        assert turn.price.calls == []
+
+    def test_what_it_printed_counts_toward_the_size_limit(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REF_MAX_BYTES", 1000, raising=False)
+        result, _events = _run(turn, "print('x' * 600)\n'y' * 600")
+        assert result.startswith("Error:") and "more than the 1,000 a script may return" in result
 
     def test_the_compute_limit(self, turn, monkeypatch):
         monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_TIMEOUT_SECONDS", 0.2, raising=False)
@@ -454,6 +541,24 @@ class TestValues:
         out = to_script(value)
         assert out["a"] == [1, 2] and out["3"] == ["b"] and out["c"] == "2024-01-02" and out["d"] == "xy"
         assert out["e"] == "nan" and isinstance(out["f"], str)
+
+    def test_shared_references_are_charged_every_time(self):
+        value: Any = [1]
+        for _ in range(40):
+            value = [value, value]
+        with pytest.raises(tool_scripts.ScriptStopped):
+            from_script(value)
+        with pytest.raises(tool_scripts.ScriptStopped):
+            to_script(value)
+
+    def test_the_depth_cap_does_not_render_the_subtree(self):
+        value: Any = "leaf"
+        for _ in range(100):
+            value = [value]
+        out = to_script(value)
+        for _ in range(64):
+            out = out[0]
+        assert out == "…"
 
     def test_values_leave_as_json(self):
         import datetime

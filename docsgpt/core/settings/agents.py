@@ -99,9 +99,12 @@ class AgentSettings(SettingsGroup):
         ),
     )
     TOOL_SCRIPT_MIN_ACTIONS: int = Field(
-        default=2,
+        default=3,
         ge=1,
-        description="Read-only tool actions a turn needs before it is offered run_tool_script.",
+        description=(
+            "Read-only tool actions a turn needs before it is offered run_tool_script. The default chat tools an "
+            "agentless chat gets without adding them (DEFAULT_CHAT_TOOLS) don't count, though a script can call them."
+        ),
     )
     TOOL_SCRIPT_MAX_CALLS: int = Field(
         default=50,
@@ -110,6 +113,11 @@ class AgentSettings(SettingsGroup):
             "Tool calls one script may make; the call past it stops the script. Each call runs, is checked and is "
             "journaled like a direct one, so billed tools (Brave search) are billed per call."
         ),
+    )
+    TOOL_SCRIPT_MAX_CALLS_PER_TURN: int = Field(
+        default=200,
+        ge=1,
+        description="Tool calls all of one turn's scripts may make together; the call past it stops its script.",
     )
     TOOL_SCRIPT_TIMEOUT_SECONDS: float = Field(
         default=30.0,

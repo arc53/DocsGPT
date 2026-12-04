@@ -1,15 +1,4 @@
-"""Tool scripts: the model writes Python that calls the turn's read-only tool actions, run in the Monty sandbox.
-
-A script calls actions as async functions, loops, filters and aggregates over their results, and only its final
-value (or what it prints) comes back as the ``run_tool_script`` result. Each call goes through the executor as a
-direct one does (``check_pause``, then ``execute``): it is screened, journaled and refused the same way, runs in the
-foreground and never adds a schema to the model's tool list. A call that would pause (an approval, a connection to
-make) or is refused raises inside the script instead. Only JSON-like values cross into and out of the sandbox, and
-the sandbox never sees credentials: the host runs every call.
-
-Every run gets its own one-worker Monty pool, opened and closed around the script, so nothing is shared across
-threads or inherited through a fork (Celery prefork, gunicorn workers).
-"""
+"""Tool scripts: the model writes Python that calls the turn's read-only tool actions, run in the Monty sandbox."""
 
 from __future__ import annotations
 
@@ -20,6 +9,7 @@ import keyword
 import logging
 import math
 import re
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -27,7 +17,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from docsgpt.agents import tool_search
 from docsgpt.agents.tools.action_contracts import action_contract, find_action, structured_value
-from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.core.run_budget import RoundDeferred, is_budget_exhausted
 from docsgpt.core.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -65,6 +55,10 @@ _LITERAL_CHARS = 40
 _CALLS_LISTED = 12
 _ARGS_CHARS = 80
 _OUTPUT_DEPTH = 64
+# Nodes one value crossing the boundary may have; repeated references count every time.
+_MAX_NODES = 500_000
+# Bytes one call's arguments may take as JSON.
+MAX_ARGUMENT_BYTES = 128 * 1024
 # Names a script needs for itself: the modules it imports and the stub helpers.
 _RESERVED = frozenset(
     set(dir(builtins))
@@ -119,6 +113,8 @@ class ScriptFunction:
     kwargs_only: bool
     returns: Optional[Dict[str, Any]]
     active: bool
+    # Whether it counts toward TOOL_SCRIPT_MIN_ACTIONS: not a default chat tool the turn has implicitly.
+    counts: bool = True
 
 
 @dataclass
@@ -151,6 +147,7 @@ class Limits:
     """A script's limits, read from the settings."""
 
     max_calls: int
+    max_turn_calls: int
     seconds: float
     memory_bytes: int
 
@@ -159,6 +156,7 @@ def limits() -> Limits:
     """The instance's script limits."""
     return Limits(
         max_calls=max(1, int(getattr(settings, "TOOL_SCRIPT_MAX_CALLS", 50) or 50)),
+        max_turn_calls=max(1, int(getattr(settings, "TOOL_SCRIPT_MAX_CALLS_PER_TURN", 200) or 200)),
         seconds=float(getattr(settings, "TOOL_SCRIPT_TIMEOUT_SECONDS", 30.0) or 30.0),
         memory_bytes=max(16, int(getattr(settings, "TOOL_SCRIPT_MAX_MEMORY_MB", 256) or 256)) * 1024 * 1024,
     )
@@ -258,9 +256,17 @@ def eligible_functions(executor: Any, tools_dict: Optional[Mapping[str, Any]] = 
                 kwargs_only=kwargs_only,
                 returns=contract.returns,
                 active=catalog.is_active(entry.name),
+                counts=not _implicit_default(executor, tool),
             )
         )
     return functions
+
+
+def _implicit_default(executor: Any, tool: Mapping[str, Any]) -> bool:
+    """Whether ``tool`` is a default chat tool an agentless chat gets without anyone adding it."""
+    if not tool.get("default") or tool.get("builtin"):
+        return False
+    return getattr(executor, "agent_id", None) is None and getattr(executor, "allowed_tool_ids", None) is None
 
 
 def _first_sentence(text: Any) -> str:
@@ -523,8 +529,8 @@ def offer(agent: Any, tools_dict: Any) -> bool:
     if not callable(append) or not isinstance(tools, list) or not name_free(tools_dict, executor):
         return False
     functions = eligible_functions(executor, tools_dict)
-    minimum = max(1, int(getattr(settings, "TOOL_SCRIPT_MIN_ACTIONS", 2) or 2))
-    if len(functions) < minimum or not available():
+    minimum = max(1, int(getattr(settings, "TOOL_SCRIPT_MIN_ACTIONS", 3) or 3))
+    if sum(1 for f in functions if f.counts) < minimum or not available():
         return False
     action = run_tool_script_action(describe(functions, searching=catalog.searching))
     tools_dict[RUN_TOOL_SCRIPT_TOOL_ID] = {
@@ -547,61 +553,131 @@ def offer(agent: Any, tools_dict: Any) -> bool:
 # --- values across the boundary -----------------------------------------------------------------------------
 
 
-def to_script(value: Any, depth: int = 0) -> Any:
+class OverBudget(ScriptStopped):
+    """A value crossing the sandbox boundary grew past its budget."""
+
+
+class Budget:
+    """How many nodes and bytes (as JSON would take them) one value may have when it crosses the boundary."""
+
+    def __init__(self, max_bytes: int, max_nodes: int, what: str) -> None:
+        self.max_bytes = max_bytes
+        self.max_nodes = max_nodes
+        self.what = what
+        self.bytes = 0
+        self.nodes = 0
+
+    def charge(self, size: int) -> None:
+        """Count one node of ``size`` bytes; raise once over either limit."""
+        self.nodes += 1
+        self.bytes += size
+        if self.nodes > self.max_nodes or self.bytes > self.max_bytes:
+            raise OverBudget(
+                f"{self.what} would be more than {self.max_bytes:,} bytes or {self.max_nodes:,} items as JSON "
+                "(a list or dict used many times counts every time). Make it smaller."
+            )
+
+
+def _scalar_size(value: Any) -> int:
+    """About what JSON takes for a scalar."""
+    if isinstance(value, str):
+        return len(value) + 2
+    return 8
+
+
+def _default_budget(what: str) -> Budget:
+    """The budget for a value with no tighter one: what a script may return."""
+    limit = int(getattr(settings, "TOOL_RESULT_REF_MAX_BYTES", 8_000_000) or 8_000_000)
+    return Budget(limit, _MAX_NODES, what)
+
+
+def to_script(value: Any, depth: int = 0, budget: Optional[Budget] = None) -> Any:
     """``value`` as plain JSON-like data for the sandbox: dicts with string keys, lists and scalars."""
+    budget = budget if budget is not None else _default_budget("A tool result")
     if value is None or isinstance(value, (bool, int, str)):
+        budget.charge(_scalar_size(value))
         return value
     if isinstance(value, float):
+        budget.charge(8)
         return value if math.isfinite(value) else str(value)
+    budget.charge(2)
     if depth >= _OUTPUT_DEPTH:
-        return str(value)[:200]
+        return "…"
     if isinstance(value, Mapping):
-        return {str(key): to_script(item, depth + 1) for key, item in value.items()}
+        out: Dict[str, Any] = {}
+        for key, item in value.items():
+            name = str(key)
+            budget.charge(len(name) + 3)
+            out[name] = to_script(item, depth + 1, budget)
+        return out
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [to_script(item, depth + 1) for item in value]
+        return [to_script(item, depth + 1, budget) for item in value]
     if isinstance(value, bytes):
+        budget.charge(len(value))
         return value.decode("utf-8", errors="replace")
     if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
         return value.isoformat()
-    return str(value)
+    text = str(value)
+    budget.charge(len(text))
+    return text
 
 
-def from_script(value: Any, depth: int = 0) -> Any:
+def from_script(value: Any, depth: int = 0, budget: Optional[Budget] = None) -> Any:
     """A value the sandbox gave back as JSON-ready data; anything else becomes its text."""
+    budget = budget if budget is not None else _default_budget("The script's value")
     if value is None or isinstance(value, (bool, str)):
+        budget.charge(_scalar_size(value))
         return value
     if isinstance(value, int):
+        budget.charge(8)
         # Past ~4300 digits ``str`` (and JSON) refuse an int.
         return value if value.bit_length() < 10_000 else f"<integer of {value.bit_length()} bits>"
     if isinstance(value, float):
+        budget.charge(8)
         return value if math.isfinite(value) else str(value)
+    # Monty keeps shared references, so a container is charged every time it is reached.
+    budget.charge(2)
     if depth >= _OUTPUT_DEPTH:
         return "…"
     if isinstance(value, dict):
-        return {_key(key): from_script(item, depth + 1) for key, item in value.items()}
+        out: Dict[str, Any] = {}
+        for key, item in value.items():
+            name = _key(key, budget)
+            budget.charge(len(name) + 3)
+            out[name] = from_script(item, depth + 1, budget)
+        return out
     if isinstance(value, (list, tuple)):
-        return [from_script(item, depth + 1) for item in value]
+        return [from_script(item, depth + 1, budget) for item in value]
     if isinstance(value, (set, frozenset)):
-        items = [from_script(item, depth + 1) for item in value]
+        items = [from_script(item, depth + 1, budget) for item in value]
         try:
             return sorted(items)
         except TypeError:
             return items
     if isinstance(value, bytes):
+        budget.charge(len(value))
         return value.decode("utf-8", errors="replace")
     if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
         return value.isoformat()
     if isinstance(value, _dt.timedelta):
         return value.total_seconds()
-    return repr(value)[:500]
+    text = repr(value)[:500]
+    budget.charge(len(text))
+    return text
 
 
-def _key(key: Any) -> str:
+def _key(key: Any, budget: Budget) -> str:
     """A dict key as JSON allows it."""
     if isinstance(key, str):
         return key
-    converted = from_script(key)
+    converted = from_script(key, budget=budget)
     return converted if isinstance(converted, str) else json.dumps(converted)
+
+
+def json_size(value: Any) -> int:
+    """Bytes ``value`` takes as UTF-8 JSON (or as text, for a string)."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return len(text.encode("utf-8"))
 
 
 # --- the bridge ---------------------------------------------------------------------------------------------
@@ -614,6 +690,8 @@ def nested_calls(executor: Any) -> Iterator[None]:
     saved_keep = getattr(executor, "keep_structured_results", False)
     saved_call_id = getattr(executor, "current_call_id", None)
     saved_parts = list(getattr(executor, "pending_native_parts", None) or [])
+    # Images nested calls return are dropped, so they don't use up the turn's image allowance.
+    saved_images = getattr(executor, "images_shown", 0)
     calls = getattr(executor, "tool_calls", None)
     recorded = len(calls) if isinstance(calls, list) else 0
     executor.background = None
@@ -626,6 +704,7 @@ def nested_calls(executor: Any) -> Iterator[None]:
         executor.current_call_id = saved_call_id
         executor.structured_result = None
         executor.pending_native_parts = saved_parts
+        executor.images_shown = saved_images
         # The script's call is what the conversation keeps; its nested calls live in the journal.
         if isinstance(calls, list) and calls is getattr(executor, "tool_calls", None):
             del calls[recorded:]
@@ -658,41 +737,67 @@ class ScriptRun:
     functions: Dict[str, ScriptFunction]
     parent_call_id: str
     max_calls: int
+    max_turn_calls: int
+    memory_bytes: int
     calls: List[CallRecord] = field(default_factory=list)
     attempts: int = 0
+    # Tells this run's nested journal keys from those of the same script run again (a deferred round).
+    nonce: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
     def call(self, name: str, args: Sequence[Any], kwargs: Mapping[str, Any]) -> Dict[str, Any]:
         """Run one call the script made; its result or the exception to raise in the script."""
         function = self.functions.get(name)
         if function is None:
             return _raised("NameError", self._unknown(name))
-        arguments, problem = self._arguments(function, args, kwargs)
+        kind = "TypeError"
+        try:
+            arguments, problem = self._arguments(function, args, kwargs)
+        except OverBudget as exc:
+            arguments, problem, kind = {}, str(exc), "ValueError"
         if problem:
             self.calls.append(CallRecord(name, {}, f"not run: {problem}"))
-            return _raised("TypeError", problem)
+            return _raised(kind, problem)
         if self.attempts >= self.max_calls:
             raise ScriptStopped(
                 f"The script tried to make more than {self.max_calls} tool calls, the most one script may make. "
                 "Call fewer tools (narrow the query, or fetch fewer items) and run it again."
             )
+        executor = self.executor
+        used = int(getattr(executor, "script_calls", 0) or 0)
+        if used >= self.max_turn_calls:
+            raise ScriptStopped(
+                f"Scripts in this turn already made {used} tool calls, the most one turn's scripts may make "
+                f"({self.max_turn_calls}). Answer with what you have, or call the tools you still need directly."
+            )
         from docsgpt.llm.handlers.base import ToolCall
 
         self.attempts += 1
+        executor.script_calls = used + 1
         # The journal key carries the script's own call id, which links each nested call to it.
         call = ToolCall(
-            id=f"{self.parent_call_id}:script:{self.attempts}", name=function.llm_name, arguments=arguments
+            id=f"{self.parent_call_id}:script:{self.nonce}:{self.attempts}",
+            name=function.llm_name,
+            arguments=arguments,
         )
         record = CallRecord(name, arguments, "running")
         self.calls.append(record)
-        executor = self.executor
         pause = executor.check_pause(self.tools_dict, call, _LLM_CLASS)
         if pause is not None:
             reason = self._refusal(function, pause)
             record.outcome = f"refused: {reason}"
+            self._note_refusal(function, call, arguments, pause, reason)
             return _raised("PermissionError", reason)
         before = len(executor.tool_calls)
         try:
             result, _call_id = _drive(executor.execute(self.tools_dict, call, _LLM_CLASS, activate_deferred=False))
+        except RoundDeferred:
+            # Raised at the call's start, before it ran: the script ends here and the round defers after it.
+            record.outcome = "not run: the round ran out of time"
+            ran = sum(1 for r in self.calls if r.outcome == "ok" or r.outcome.startswith("failed"))
+            raise ScriptStopped(
+                f"This round ran out of time, so the script stopped after {ran} tool call(s) ran. "
+                "Run a shorter script, or call the remaining tools directly."
+            ) from None
         except Exception as exc:
             if is_budget_exhausted(exc):
                 raise
@@ -711,13 +816,15 @@ class ScriptRun:
         value = structured_value(function.tool_name, result, executor.structured_result, function.returns)
         executor.structured_result = None
         record.outcome = "ok"
-        return {"return_value": to_script(value)}
+        budget = Budget(self.memory_bytes, _MAX_NODES * 4, f"The result of {function.name}")
+        return {"return_value": to_script(value, budget=budget)}
 
     def _arguments(
         self, function: ScriptFunction, args: Sequence[Any], kwargs: Mapping[str, Any]
     ) -> Tuple[Dict[str, Any], Optional[str]]:
         """The call's arguments by parameter name, or why they don't fit the function."""
-        arguments = {str(key): from_script(value) for key, value in kwargs.items()}
+        budget = Budget(MAX_ARGUMENT_BYTES, _MAX_NODES // 20, f"The arguments of {function.name}()")
+        arguments = {str(key): from_script(value, budget=budget) for key, value in kwargs.items()}
         if args:
             if function.kwargs_only:
                 return {}, f"{function.name}() takes keyword arguments only."
@@ -726,7 +833,7 @@ class ScriptRun:
             for param, value in zip(function.params, args):
                 if param.name in arguments:
                     return {}, f"{function.name}() got multiple values for argument '{param.name}'."
-                arguments[param.name] = from_script(value)
+                arguments[param.name] = from_script(value, budget=budget)
         for key in _CONTROL_ARGS:
             arguments.pop(key, None)
         known = {param.name: param for param in function.params}
@@ -740,7 +847,45 @@ class ScriptRun:
         if missing:
             return {}, f"{function.name}() is missing required arguments: {', '.join(missing)}."
         # An optional argument passed as None was not given.
-        return {key: value for key, value in arguments.items() if value is not None or key not in known}, None
+        arguments = {key: value for key, value in arguments.items() if value is not None or key not in known}
+        size = json_size(arguments)
+        if size > MAX_ARGUMENT_BYTES:
+            raise OverBudget(
+                f"The arguments of {function.name}() are {size:,} bytes as JSON; a call from a script may send at "
+                f"most {MAX_ARGUMENT_BYTES:,}."
+            )
+        return arguments, None
+
+    def _note_refusal(
+        self, function: ScriptFunction, call: Any, arguments: Dict[str, Any], pause: Mapping[str, Any], reason: str
+    ) -> None:
+        """Journal a nested call that did not run, and report it with a headless run's refusals."""
+        from docsgpt.agents.tool_executor import journal_refused_call, refusal_texts
+
+        executor = self.executor
+        info = {
+            **pause,
+            "call_id": call.id,
+            "name": function.llm_name,
+            "llm_name": function.llm_name,
+            "tool_name": function.tool_name,
+            "tool_id": function.tool_id,
+            "action_name": function.action_name,
+            "arguments": arguments,
+        }
+        if not info.get("deny_reason"):
+            info["deny_reason"] = reason
+        try:
+            journal_refused_call(executor, info, refusal_texts(executor, reason)[1])
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.warning("journaling a refused script call failed", exc_info=True)
+        denials = getattr(executor, "headless_denials", None)
+        if getattr(executor, "headless", False) and pause.get("pause_type") == "headless_denied" and isinstance(
+            denials, list
+        ):
+            denials.append(info)
 
     def _unknown(self, name: str) -> str:
         """Why ``name`` can't be called from a script."""
@@ -775,7 +920,7 @@ def _drive(generator: Any) -> Tuple[Any, Any]:
             return value if isinstance(value, tuple) and len(value) == 2 else (value, None)
 
 
-def _resume_script(snapshot: Any, run: ScriptRun) -> Any:
+def _resume_script(snapshot: Any, script: ScriptRun) -> Any:
     """Answer the script's suspensions until it completes; its final value."""
     from pydantic_monty import FunctionSnapshot, FutureSnapshot, MontyComplete, NameLookupSnapshot
 
@@ -786,7 +931,7 @@ def _resume_script(snapshot: Any, run: ScriptRun) -> Any:
                 snapshot = snapshot.resume_not_handled()
                 continue
             # Run now, in call order; the script gets a future it awaits (asyncio.gather included).
-            settled[snapshot.call_id] = run.call(str(snapshot.function_name), snapshot.args, snapshot.kwargs)
+            settled[snapshot.call_id] = script.call(str(snapshot.function_name), snapshot.args, snapshot.kwargs)
             snapshot = snapshot.resume({"future": ...})
         elif isinstance(snapshot, FutureSnapshot):
             ready = {call_id: settled.pop(call_id) for call_id in snapshot.pending_call_ids if call_id in settled}
@@ -823,11 +968,14 @@ def run(executor: Any, code: Any) -> Any:
         functions={f.name: f for f in functions},
         parent_call_id=str(getattr(executor, "current_call_id", None) or "script"),
         max_calls=bounds.max_calls,
+        max_turn_calls=bounds.max_turn_calls,
+        memory_bytes=bounds.memory_bytes,
     )
     from pydantic_monty import CollectString, Monty
 
     printed = CollectString(max_bytes=_MAX_PRINT_BYTES)
     try:
+        # One single-worker pool per run: nothing is shared across threads or inherited through a fork.
         with nested_calls(executor):
             with Monty(
                 min_processes=0, max_processes=1, request_timeout=bounds.seconds + _KILL_GRACE_SECONDS
@@ -845,13 +993,14 @@ def run(executor: Any, code: Any) -> Any:
                     os_policy={"sleep": "zero"},
                 ) as session:
                     output = _resume_script(session.feed_start(code, print_callback=printed), script)
+                    # Read while the session is open; a value too large to return stops here too.
+                    return _success(output, _printed(printed))
     except Exception as exc:
         if is_budget_exhausted(exc):
             raise
         return _failure(exc, script, _printed(printed), bounds)
     finally:
         _log(script)
-    return _success(output, _printed(printed))
 
 
 def _printed(collector: Any) -> str:
@@ -863,25 +1012,28 @@ def _printed(collector: Any) -> str:
 
 
 def _success(output: Any, printed: str) -> Any:
-    """The tool result for a script that finished: its value, what it printed, or both."""
-    value = from_script(output)
+    """The tool result for a script that finished: its value, what it printed, or both; raises when too large."""
+    limit = int(getattr(settings, "TOOL_RESULT_REF_MAX_BYTES", 8_000_000) or 8_000_000)
+    value = from_script(output, budget=Budget(limit, _MAX_NODES, "The script's value"))
     printed = printed.rstrip("\n")
     if value is None:
         if printed:
-            return printed
-        return "The script finished without a value. End it with an expression (or print()) holding the result."
-    if printed:
-        return {"result": value, "printed": printed}
-    if isinstance(value, (bool, int, float)):
+            result: Any = printed
+        else:
+            return "The script finished without a value. End it with an expression (or print()) holding the result."
+    elif printed:
+        result = {"result": value, "printed": printed}
+    elif isinstance(value, (bool, int, float)):
         return json.dumps(value)
-    limit = int(getattr(settings, "TOOL_RESULT_REF_MAX_BYTES", 8_000_000) or 8_000_000)
-    size = len(json.dumps(value, ensure_ascii=False)) if isinstance(value, (dict, list)) else len(value)
+    else:
+        result = value
+    size = json_size(result)
     if size > limit:
-        return (
-            f"Error: the script's value is {size:,} bytes, more than the {limit:,} a script may return. "
-            "Return less: filter, aggregate or slice it in the script."
+        raise ScriptStopped(
+            f"The script's result is {size:,} bytes, more than the {limit:,} a script may return. "
+            "Return less (filter, aggregate or slice it in the script) and print less."
         )
-    return value
+    return result
 
 
 def _failure(exc: Exception, script: ScriptRun, printed: str, bounds: Limits) -> str:

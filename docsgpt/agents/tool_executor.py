@@ -829,6 +829,8 @@ class ToolExecutor:
         # structured content, screened like the result, in ``structured_result``.
         self.keep_structured_results = False
         self.structured_result: Optional[Dict[str, Any]] = None
+        # Tool calls this turn's scripts (``run_tool_script``) made, against TOOL_SCRIPT_MAX_CALLS_PER_TURN.
+        self.script_calls = 0
         # The turn's LLM-visible actions, sent and held back for ``search_tools``
         # (``docsgpt.agents.tool_search``), set when an agent prepares its tools.
         self.tool_catalog = None
