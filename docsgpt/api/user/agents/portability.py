@@ -1161,7 +1161,6 @@ def serialize_agent(
         )
         prompt = "default"
     else:
-        node_prompts = []
         tools = _serialize_tools(conn, agent, user)
         sources = _serialize_sources(conn, agent, user) + _serialize_folders(
             conn, agent.get("knowledge_folder_ids"), exporter
