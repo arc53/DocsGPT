@@ -1270,6 +1270,8 @@ class BaseAgent(ABC):
         # With enough read-only actions the model can also script them
         # (``run_tool_script``), seeing stubs for the ones it has now.
         tool_scripts.offer(self, tools_dict)
+        # One order for the list however its tools joined, so a resume sends the same one.
+        tool_search.settle_order(self)
         self.turn_capabilities = self._compute_turn_capabilities(tools_dict)
         self._sync_attachments_tool()
 

@@ -217,7 +217,7 @@ class CheckJobTool(Tool):
 
     def _finished(self, job: Dict[str, Any]) -> Dict[str, Any]:
         row, claimed = claim_for_poll(str(job["id"]))
-        view = final_view(row or job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS))
+        view = final_view(row or job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS), by_ref=True)
         if not claimed:
             state = (row or job).get("delivery_state")
             view["note"] = (view.get("note", "") + " " if view.get("note") else "") + (

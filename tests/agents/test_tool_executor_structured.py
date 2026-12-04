@@ -121,3 +121,52 @@ class TestStructuredResult:
 
         assert executor.structured_result is None
         tool.take_structured_result.assert_called_once()
+
+
+@pytest.mark.unit
+class TestHeldForAStoredResult:
+    def test_held_unscreened_and_screened_once_when_asked_for_by_its_call(self, tool, monkeypatch):
+        executor = ToolExecutor(user="u1")
+        scanned = []
+
+        def guardrail(result, *_):
+            scanned.append(result)
+            return result
+
+        monkeypatch.setattr(executor, "_guardrail_tool_result", guardrail)
+        _run(executor)
+        # Only the model's copy was screened during the call.
+        assert len(scanned) == 1
+
+        assert executor.screened_structured("other") is None
+        _run(executor, call_id="c2")
+        assert executor.screened_structured("c2") == {"value": {"count": 2, "issues": [{"id": 1}, {"id": 2}]}}
+        assert {"count": 2, "issues": [{"id": 1}, {"id": 2}]} in scanned
+        assert executor.screened_structured("c2") is None
+
+    def test_secrets_are_put_back_and_a_changed_screen_drops_it(self, tool, monkeypatch):
+        tool.take_structured_result.return_value = {"value": {"token": "raw-secret"}}
+        executor = ToolExecutor(user="u1")
+        monkeypatch.setattr(executor, "exposed_secrets", lambda: {"raw-secret": "{{link_secret:ABCDEF}}"})
+        _run(executor)
+        assert executor.screened_structured("c1") == {"value": {"token": "{{link_secret:ABCDEF}}"}}
+
+        # The model's copy ("2 issues") is clean; only the structured content trips the guardrail.
+        monkeypatch.setattr(
+            executor, "_guardrail_tool_result", lambda result, *_: "[masked]" if "sk-" in str(result) else result
+        )
+        tool.take_structured_result.return_value = {"value": {"token": "sk-live"}}
+        _run(executor, call_id="c3")
+        assert executor.screened_structured("c3") is None
+
+    def test_not_held_when_the_models_copy_was_withheld_or_a_later_call_ran(self, tool, monkeypatch):
+        executor = ToolExecutor(user="u1")
+        _run(executor)
+        tool.take_structured_result.return_value = None
+        _run(executor, call_id="c2")
+        assert executor.screened_structured("c1") is None
+
+        tool.take_structured_result.return_value = {"value": {"count": 1}}
+        monkeypatch.setattr(executor, "_guardrail_tool_result", lambda result, *_: "[masked]")
+        _run(executor, call_id="c4")
+        assert executor.screened_structured("c4") is None

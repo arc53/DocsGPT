@@ -31,7 +31,7 @@ Preview:
 Read it with query_tool_result(ref="res-20261204-3f9a1c2b7d4e", expression=...) using a JMESPath expression, ...
 ```
 
-The preview is about `TOOL_RESULT_PREVIEW_TOKENS` (1,500) long. A result that is a JSON object or array, or text that parses as one, is stored as JSON; anything else is stored as text. Secret values the tool's owner exposed to the model are redacted before the result is stored.
+The preview is about `TOOL_RESULT_PREVIEW_TOKENS` (1,500) long. A result that is a JSON object or array, or text that parses as one, is stored as JSON; anything else is stored as text. An MCP result is stored as its data, not as its content blocks: its text when that parses as JSON, else the tool's structured content, else its text (several text blocks as a list). Secret values the tool's owner exposed to the model are redacted before the result is stored.
 
 The result is cut to its start and end instead, as before this feature, when:
 
@@ -42,6 +42,8 @@ The result is cut to its start and end instead, as before this feature, when:
 - another tool of the turn already has an action named `query_tool_result`.
 
 A page of `query_tool_result` itself is never stored again.
+
+A [background job](/Tools/background-jobs)'s result longer than `AUTO_RESUME_MAX_RESULT_CHARS` is stored the same way when the job finishes, for the job's conversation, after the tool-result guardrails pass it whole. The resumed turn, `check_job` and the user's next message get its ref, shape and preview instead of the cut text, and `query_tool_result` reads it.
 
 ### `query_tool_result`
 
@@ -87,7 +89,7 @@ These stay listed every turn:
 
 - DocsGPT's server tools: retrieval (`internal`, `graph_search`, `wiki`), `think`, `ask_user`, attachments, `view_image`, `check_job`, `report_cannot_complete`, and `query_tool_result` and `run_tool_script` once the turn has them
 - client-side tools (tools the API caller runs)
-- actions called earlier in the conversation, so a multi-turn chat doesn't search again
+- actions called earlier in the conversation, by the model or from a script, so a multi-turn chat doesn't search again
 - actions called earlier in the same turn, including a turn resumed after an approval
 - actions the agent's prompt names (see below)
 
@@ -146,11 +148,11 @@ An action set to **Needs approval** is left out, and so are client-side tools, `
 
 Scripts run their calls without a person watching each one, so the read-only rule is what keeps them safe. Each call still goes through the same checks as a direct call. If a call would pause for approval, need a connection, or be refused (an API-key caller can't make changes as the owner, for example), the script gets a `PermissionError` that tells the model to call that tool directly, where the approval card can be shown.
 
-A call returns the tool's value as plain JSON data: an MCP tool's structured content, an API action's response body, or a built-in tool's result (parsed when it is JSON text and the tool says it returns an object or a list). A failed call raises an exception the script can catch. Calls run one at a time in the order the script makes them; `asyncio.gather` works but does not run them in parallel. Script calls always run in the foreground and are never handed off to a [background job](/Tools/background-jobs).
+A call returns the tool's value as plain JSON data: an MCP tool's structured content, an API action's response body, or a built-in tool's result (parsed when it is JSON text and the tool says it returns an object or a list). A script that calls a name it can't, such as an action that writes, is rejected by the type check before it runs. A call that fails, or is refused when it runs, raises an exception the script can catch. Calls run one at a time in the order the script makes them; `asyncio.gather` works but does not run them in parallel. Script calls always run in the foreground and are never handed off to a [background job](/Tools/background-jobs).
 
 The tool is offered when tool scripts are on, the [Monty](https://github.com/pydantic/monty) sandbox is installed (it is a core dependency), the turn has at least `TOOL_SCRIPT_MIN_ACTIONS` (3) actions a script can call, and at least one of them is listed for the model. In an agentless chat, the default chat tools (`DEFAULT_CHAT_TOOLS`) don't count toward either condition, though a script can call them.
 
-The actions counted toward `TOOL_SCRIPT_MIN_ACTIONS` include those held back by [tool search](#tool-search). When tool search holds back every one of them, the turn starts without `run_tool_script`, so it doesn't pay for the tool's description in every model call. Once a search, or a call by name, lists one of them, `run_tool_script` is added for the rest of the turn; a search that adds it says so in its result. A turn resumed after an approval keeps it.
+The actions counted toward `TOOL_SCRIPT_MIN_ACTIONS` include those held back by [tool search](#tool-search). When tool search holds back every one of them, the turn starts without `run_tool_script`, so it doesn't pay for the tool's description in every model call. Once a search, or a call by name, lists one of them, `run_tool_script` is added for the rest of the turn; a search that adds it says so in its result. A call to `run_tool_script` by name adds it too, and a conversation that ran a script earlier gets it from the start of each later turn. A turn resumed after an approval keeps it.
 
 ### The sandbox
 

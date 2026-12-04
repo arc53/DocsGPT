@@ -829,8 +829,12 @@ class ToolExecutor:
         # structured content, screened like the result, in ``structured_result``.
         self.keep_structured_results = False
         self.structured_result: Optional[Dict[str, Any]] = None
+        # The last call's structured content, unscreened, for a result stored whole (``screened_structured``).
+        self._held_structured: Optional[Dict[str, Any]] = None
         # Tool calls this turn's scripts (``run_tool_script``) made, against TOOL_SCRIPT_MAX_CALLS_PER_TURN.
         self.script_calls = 0
+        # The actions the last script called, kept on its call's entry so the next turn still lists them.
+        self.last_script_actions: Optional[List[str]] = None
         # The turn's LLM-visible actions, sent and held back for ``search_tools``
         # (``docsgpt.agents.tool_search``), set when an agent prepares its tools.
         self.tool_catalog = None
@@ -2309,6 +2313,7 @@ class ToolExecutor:
 
         check_stream(getattr(self, "message_id", None))
         self.structured_result = None
+        self._held_structured = None
         # An action held back for search runs when called by its exact name,
         # and the model gets its schema for the rest of the turn.
         catalog = getattr(self, "tool_catalog", None)
@@ -2926,7 +2931,9 @@ class ToolExecutor:
                 view = self._app_view(
                     tool, tool_data, action_data, known_secrets, withheld=result is not unscreened
                 )
-                self._keep_structured(tool, tool_data, action_name, known_secrets, withheld=result is not unscreened)
+                self._keep_structured(
+                    tool, tool_data, action_name, known_secrets, withheld=result is not unscreened, call_id=call_id
+                )
             except Exception as exc:
                 if is_budget_exhausted(exc):
                     keep_interrupted(artifact_id or None)
@@ -2936,6 +2943,10 @@ class ToolExecutor:
                 # live event and the journal, which ``/api/mcp_apps/result`` reads.
                 app_result = view.pop("result", None)
                 tool_call_data["ui"] = view
+        if tool_data["name"] == "run_tool_script":
+            script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
+            if script_actions:
+                tool_call_data["script_actions"] = list(script_actions)
         result_full = journal_executed(artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
@@ -3234,7 +3245,7 @@ class ToolExecutor:
     # after a reload as it did live.
     _PRESERVED_TOOL_CALL_KEYS = (
         "artifacts", "device_id", "connector_key", "connector_name", "access", "sent_arguments", "images",
-        "job_id", "error", "error_type", "result_ref",
+        "job_id", "error", "error_type", "result_ref", "script_actions",
     )
 
     @staticmethod
@@ -3297,22 +3308,50 @@ class ToolExecutor:
         return view
 
     def _keep_structured(
-        self, tool: Any, tool_data: Dict, action_name: str, secrets: Optional[Dict[str, str]], *, withheld: bool
+        self,
+        tool: Any,
+        tool_data: Dict,
+        action_name: str,
+        secrets: Optional[Dict[str, str]],
+        *,
+        withheld: bool,
+        call_id: Optional[str] = None,
     ) -> None:
-        """Drain the call's structured content; keep it, sanitized, redacted and screened, when asked to."""
+        """Drain the call's structured content; keep it screened when asked to, else hold it for this call."""
         take = getattr(tool, "take_structured_result", None)
         kept = take() if callable(take) else None
+        self._held_structured = None
         if not isinstance(kept, dict) or "value" not in kept or withheld:
             return
         if not getattr(self, "keep_structured_results", False):
+            # Screened only if the result is stored whole (``screened_structured``), not on every call.
+            self._held_structured = {
+                "call_id": call_id,
+                "value": kept["value"],
+                "secrets": dict(secrets or {}),
+                "tool_name": tool_data.get("name", ""),
+                "action_name": action_name,
+            }
             return
-        value = sanitize_tool_result(kept["value"])
+        self.structured_result = self._screen_structured(kept["value"], secrets, tool_data.get("name", ""), action_name)
+
+    def _screen_structured(
+        self, value: Any, secrets: Optional[Dict[str, str]], tool_name: str, action_name: str
+    ) -> Optional[Dict[str, Any]]:
+        """``{"value": ...}`` sanitized and redacted, or None when the tool-result guardrail would change it."""
+        value = sanitize_tool_result(value)
         secrets = {**(secrets or {}), **self.exposed_secrets()}
         if secrets:
             value = secret_refs.redact(value, secrets)
-        screened = self._guardrail_tool_result(value, tool_data.get("name", ""), action_name)
-        if screened is value:
-            self.structured_result = {"value": value}
+        screened = self._guardrail_tool_result(value, tool_name, action_name)
+        return {"value": value} if screened is value else None
+
+    def screened_structured(self, call_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The structured content of the last call, if it is ``call_id``, screened like its result; taken once."""
+        held, self._held_structured = getattr(self, "_held_structured", None), None
+        if not isinstance(held, dict) or not call_id or held.get("call_id") != call_id:
+            return None
+        return self._screen_structured(held["value"], held["secrets"], held["tool_name"], held["action_name"])
 
     def redact_app_result(self, result: Dict, secrets: Optional[Dict[str, str]] = None) -> Dict:
         """A ``CallToolResult`` as it may leave the server for an MCP App view.

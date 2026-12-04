@@ -186,7 +186,15 @@ class TestThreshold:
             {"prompt": "q", "tool_calls": [{"tool_name": "unknown", "action_name": "invented"}]},
         ]
         sent = _names(_prepare(_agent(history=history), tools_dict))
-        assert sent == ["notion_get_page", "get_location", SEARCH_TOOLS]
+        assert sent == [SEARCH_TOOLS, "notion_get_page", "get_location"]
+
+    def test_actions_a_script_called_earlier_are_sent(self, threshold):
+        history = [{"tool_calls": [{
+            "tool_name": "run_tool_script", "action_name": "run_tool_script",
+            "script_actions": ["list_issue", "notion_get_page"],
+        }]}]
+        sent = _names(_prepare(_agent(history=history), _tools()))
+        assert sent == [SEARCH_TOOLS, "list_issue", "notion_get_page"]
 
     def test_decided_once_per_turn(self, threshold):
         agent = _agent()
@@ -293,15 +301,68 @@ class TestActivation:
         _prepare(agent, tools_dict)
         agent.tool_executor.tool_catalog.run_search("delete milestone", 1)
         agent.tool_executor.tool_catalog.activate(["notion_get_block"])
+        # The paused call was declared when the model made it.
+        tool_search.activate_called(agent.tool_executor, "list_label")
         before = _names(agent.tools)
-        assert before == [SEARCH_TOOLS, "delete_milestone", "notion_get_block"]
+        assert before == [SEARCH_TOOLS, "delete_milestone", "notion_get_block", "list_label"]
 
         saved = json.loads(json.dumps(tools_dict))
         resumed = _agent()
         after = _names(_prepare(resumed, saved, called=called_in_messages([], [{"llm_name": "list_label"}])))
 
-        assert after == ["list_label"] + before
+        assert after == before
         assert resumed.tool_executor.tool_catalog.is_deferred("create_issue")
+
+    def test_the_order_holds_across_a_resume_however_the_tools_joined(self, threshold):
+        from docsgpt.agents.tools.check_job import add_check_job_tool
+        from docsgpt.llm.handlers.base import activate_query_tool
+
+        agent = _agent()
+        tools_dict = _tools()
+        add_check_job_tool(tools_dict)
+        _prepare(agent, tools_dict)
+        # The tools a turn adds itself lead, whatever order the dict has them in.
+        assert _names(agent.tools) == ["check_job", SEARCH_TOOLS]
+        catalog = agent.tool_executor.tool_catalog
+        catalog.activate(["delete_label"])
+        activate_query_tool(agent, tools_dict, agent.tool_executor)
+        catalog.activate(["list_issue"])
+        before = _names(agent.tools)
+        assert before == ["check_job", SEARCH_TOOLS, "delete_label", "query_tool_result", "list_issue"]
+
+        # The resume adds check_job again (last in the dict) and lists the paused call as called.
+        saved = json.loads(json.dumps(tools_dict))
+        add_check_job_tool(saved)
+        resumed = _agent()
+        tool_search.keep_decision(resumed, saved)
+        called = called_in_messages([{"tool_calls": [{"function": {"name": "delete_label"}}]}])
+        _prepare(resumed, saved, called=called)
+        tool_search.settle_order(resumed)
+
+        assert _names(resumed.tools) == before
+
+    def test_without_search_the_agents_own_tools_lead_and_a_late_tool_stays_last(self, threshold):
+        from docsgpt.agents.tools.check_job import add_check_job_tool
+        from docsgpt.llm.handlers.base import activate_query_tool
+
+        agent = _agent()
+        tools_dict = {}
+        add_check_job_tool(tools_dict)
+        tools_dict.update(_tools(github=3, notion=2))
+        _prepare(agent, tools_dict)
+        own = [a["name"] for a in _github(3)["actions"]] + [a["name"] for a in _notion(2)["actions"]]
+        assert _names(agent.tools) == own + ["check_job"]
+        activate_query_tool(agent, tools_dict, agent.tool_executor)
+        before = _names(agent.tools)
+
+        saved = json.loads(json.dumps(tools_dict))
+        add_check_job_tool(saved)
+        resumed = _agent()
+        tool_search.keep_decision(resumed, saved)
+        _prepare(resumed, saved)
+        tool_search.settle_order(resumed)
+
+        assert _names(resumed.tools) == before == own + ["check_job", "query_tool_result"]
 
     def test_a_saved_turn_that_sent_everything_still_does(self, threshold):
         tools_dict = json.loads(json.dumps(_tools()))
@@ -465,6 +526,8 @@ class TestHelpers:
     def test_called_in_history_and_messages(self):
         history = [{"tool_calls": [{"tool_name": "brave", "action_name": "brave_web_search"}, {"tool_name": None}]}]
         assert called_in_history(history) == {"brave_web_search"}
+        script = {"tool_name": "run_tool_script", "action_name": "run_tool_script", "script_actions": ["a", 3, ""]}
+        assert called_in_history([{"tool_calls": [script]}]) == {"run_tool_script", "a"}
         messages = [
             {"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": "create_issue"}}]},
             {"role": "tool", "content": "ok"},

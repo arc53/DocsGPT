@@ -104,13 +104,14 @@ def bound_tool_result_for_llm(
     max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
+    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
+    _offer_query_for_job_ref(agent, tools_dict, executor, call_id, tool_response, record)
     text, tokens = _measure_tool_response(tool_response)
     if tokens <= max_tokens:
         return tool_response
     from docsgpt.agents.tool_result_refs import offload_result
     from docsgpt.agents.tools.query_tool_result import QUERY_TOOL_RESULT
 
-    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
     entry = record if record is not None else _call_record(executor, call_id)
     # The query tool pages its own output, so a page is never stored again; a
     # round after which no tool can run, or a turn where the query tool's name
@@ -120,6 +121,7 @@ def bound_tool_result_for_llm(
     final = final or getattr(agent, "context_limit_reached", False) is True
     offloaded = None
     if not is_query and not final and query_tool_available(tools_dict, executor):
+        held = getattr(executor, "screened_structured", None)
         try:
             offloaded = offload_result(
                 tool_response,
@@ -127,6 +129,7 @@ def bound_tool_result_for_llm(
                 tool=tool or str((entry or {}).get("action_name") or ""),
                 tokens=tokens,
                 text=text,
+                structured=(lambda: held(call_id)) if callable(held) else None,
             )
         except Exception as exc:
             if is_budget_exhausted(exc):
@@ -139,6 +142,22 @@ def bound_tool_result_for_llm(
     activate_query_tool(agent, tools_dict, executor)
     logger.info("Tool result of %s tokens stored as %s", tokens, offloaded.ref)
     return offloaded.text
+
+
+def _offer_query_for_job_ref(
+    agent: Any, tools_dict: Optional[Dict], executor: Any, call_id: Optional[str], response: Any, record: Optional[Dict]
+) -> None:
+    """Make ``query_tool_result`` callable when ``check_job`` shows a job result stored whole behind a ref."""
+    from docsgpt.agents.tool_result_refs import is_ref
+    from docsgpt.agents.tools.check_job import CHECK_JOB
+
+    ref = response.get("result_ref") if isinstance(response, dict) else None
+    entry = record if record is not None else _call_record(executor, call_id)
+    if not is_ref(ref) or entry is None or entry.get("tool_name") != CHECK_JOB:
+        return
+    if query_tool_available(tools_dict, executor) and activate_query_tool(agent, tools_dict, executor):
+        # The next turn keeps the tool too (``history_has_refs``).
+        entry["result_ref"] = ref
 
 
 def query_tool_available(tools_dict: Optional[Dict], executor: Any) -> bool:

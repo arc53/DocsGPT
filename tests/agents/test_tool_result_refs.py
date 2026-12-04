@@ -167,6 +167,86 @@ class TestStorage:
         assert len(reads) == 1
 
 
+ORDERS = [{"id": i, "customer": f"c{i % 40}", "total": round(i * 3.25, 2)} for i in range(1500)]
+
+
+def _mcp(*texts, is_error=False):
+    return {"content": [{"type": "text", "text": text} for text in texts], "isError": is_error}
+
+
+@pytest.mark.unit
+class TestMcpResults:
+    def test_a_json_text_result_is_stored_as_its_data_and_pages(self, storage, small_cap):
+        executor = _executor()
+        offloaded = _store(_mcp(json.dumps(ORDERS)), executor, tool="list_orders")
+        assert "JSON array of 1,500 items" in offloaded.text
+        assert "id (integer), customer (string), total (number)" in offloaded.text
+        assert '"content"' not in offloaded.text.split("Preview:", 1)[1]
+        stored = refs.load_result(offloaded.ref, executor=executor)
+        assert stored.format == refs.FORMAT_JSON and stored.data == ORDERS
+        page = refs.query_stored(stored, offset=1400, limit=100)
+        assert page["total"] == 1500 and page["items"][0]["id"] == 1400
+        last = refs.query_stored(stored, expression="[-1:]")
+        assert last["items"] == [ORDERS[-1]]
+        assert refs.query_stored(stored, expression="max_by(@, &total).id")["result"] == 1499
+
+    def test_text_that_is_not_json_uses_the_structured_content(self, storage, small_cap):
+        executor = _executor()
+        offered = []
+
+        def structured():
+            offered.append(True)
+            return {"value": {"orders": ORDERS}}
+
+        offloaded = refs.offload_result(
+            _mcp("Found 1,500 orders. " * 200), executor=executor, tool="list_orders", tokens=5000,
+            text="x" * 20000, structured=structured,
+        )
+        stored = refs.load_result(offloaded.ref, executor=executor)
+        assert stored.data == {"orders": ORDERS} and offered == [True]
+        assert "orders (array of 1,500 items" in offloaded.text
+
+    def test_json_text_is_preferred_and_the_structured_content_is_not_screened(self, storage, small_cap):
+        executor = _executor()
+        offloaded = refs.offload_result(
+            _mcp(json.dumps(ORDERS)), executor=executor, tool="t", tokens=5000, text="x" * 20000,
+            structured=lambda: pytest.fail("the parsed text is enough"),
+        )
+        assert refs.load_result(offloaded.ref, executor=executor).data == ORDERS
+
+    def test_text_without_structured_content_stays_text(self, storage, small_cap):
+        executor = _executor()
+        text = "\n".join(f"order {i}" for i in range(3000))
+        offloaded = _store(_mcp(text), executor)
+        stored = refs.load_result(offloaded.ref, executor=executor)
+        assert stored.format == refs.FORMAT_TEXT and stored.data == text
+
+    def test_several_texts_are_stored_as_a_list(self, storage, small_cap):
+        executor = _executor()
+        value = _mcp("Found 1,500 orders.", json.dumps(ORDERS[:700]), json.dumps(ORDERS[700:]))
+        stored = refs.load_result(_store(value, executor).ref, executor=executor)
+        assert stored.data[0] == "Found 1,500 orders."
+        assert stored.data[1] == ORDERS[:700] and stored.data[2] == ORDERS[700:]
+
+    def test_an_error_result_and_other_content_are_kept_as_they_are(self):
+        error = _mcp("boom", is_error=True)
+        assert refs.stored_value(error, lambda: {"value": "x"}) is error
+        mixed = {"content": [{"type": "text", "text": "[1]"}, {"type": "image", "note": "shown"}], "isError": False}
+        assert refs.stored_value(mixed) is mixed
+        assert refs.stored_value(mixed, lambda: {"value": [1, 2]}) == [1, 2]
+        not_mcp = {"content": "[1, 2]", "title": "x"}
+        assert refs.stored_value(not_mcp, lambda: pytest.fail("not an MCP result")) is not_mcp
+
+    def test_an_mcp_result_sent_as_json_text_is_unwrapped_too(self):
+        assert refs.stored_value(json.dumps(_mcp(json.dumps(ORDERS[:3])))) == ORDERS[:3]
+
+    def test_secrets_in_the_parsed_text_are_stored_as_references(self, storage, small_cap):
+        executor = _executor(**{"sk-live-123": "{{secret:API}}"})
+        rows = [{"token": "sk-live-123", "n": i} for i in range(500)]
+        stored = refs.load_result(_store(_mcp(json.dumps(rows)), executor).ref, executor=executor)
+        assert stored.data[0] == {"token": "{{secret:API}}", "n": 0}
+
+
 @pytest.mark.unit
 class TestQueryJson:
     @pytest.fixture
@@ -405,6 +485,41 @@ class TestBoundingPath:
         record = {"call_id": "x1", "tool_name": "client", "action_name": "lookup"}
         out = bound_tool_result_for_llm(agent, tools_dict, "x1", json.dumps(ITEMS), tool="lookup", record=record)
         assert record["result_ref"] in out
+
+    def test_an_mcp_result_held_with_its_structured_content_is_stored_as_that(self, storage, small_cap):
+        executor = _executor()
+        agent, tools_dict = self._agent(executor)
+        executor.tool_calls.append({"call_id": "c1", "tool_name": "mcp_tool", "action_name": "fetch"})
+        executor._held_structured = {
+            "call_id": "c1", "value": {"orders": ORDERS}, "secrets": {}, "tool_name": "mcp_tool",
+            "action_name": "fetch",
+        }
+
+        out = bound_tool_result_for_llm(agent, tools_dict, "c1", _mcp("Found the orders. " * 300), tool="fetch")
+
+        ref = executor.tool_calls[-1]["result_ref"]
+        assert ref in out and "orders (array of 1,500 items" in out
+        assert refs.load_result(ref, executor=executor).data == {"orders": ORDERS}
+        assert executor._held_structured is None
+
+    def test_a_job_result_check_job_shows_by_ref_makes_the_query_tool_callable(self, storage, small_cap):
+        executor = _executor()
+        agent, tools_dict = self._agent(executor)
+        executor.tool_calls.append({"call_id": "j1", "tool_name": "check_job", "action_name": "check_job"})
+        view = {"job_id": "job-1", "status": "completed", "result": "stored", "result_ref": "res-20261205-aaaaaaaaaaaa"}
+
+        assert bound_tool_result_for_llm(agent, tools_dict, "j1", view, tool="check_job") is view
+
+        assert executor.tool_calls[-1]["result_ref"] == "res-20261205-aaaaaaaaaaaa"
+        assert QUERY_TOOL_RESULT in [t["function"]["name"] for t in agent.tools]
+
+    def test_another_tools_result_ref_key_offers_nothing(self, storage, small_cap):
+        executor = _executor()
+        agent, tools_dict = self._agent(executor)
+        executor.tool_calls.append({"call_id": "c1", "tool_name": "read_webpage", "action_name": "fetch"})
+        bound_tool_result_for_llm(agent, tools_dict, "c1", {"result_ref": "res-20261205-aaaaaaaaaaaa"}, tool="fetch")
+        assert "result_ref" not in executor.tool_calls[-1]
+        assert QUERY_TOOL_RESULT not in [t["function"]["name"] for t in agent.tools]
 
 
 class _Handler(LLMHandler):

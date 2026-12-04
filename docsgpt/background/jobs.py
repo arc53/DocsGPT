@@ -15,7 +15,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from docsgpt.background import pool
 from docsgpt.background.context import BackgroundContext
 from docsgpt.background.events import publish_job_updated
-from docsgpt.background.results import LOST_NOTE, job_notices, stored_result, tail_of
+from docsgpt.background.results import (
+    LOST_NOTE,
+    STORED_RESULT_MAX_CHARS,
+    head_tail,
+    job_notices,
+    stored_result,
+    tail_of,
+)
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.redaction import redact_secrets
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
@@ -225,6 +232,7 @@ def complete_from_tool(
         result=stored_result(
             text_value, status=in_band, artifacts=artifacts, artifact_id=artifact_id, script_error=script_error
         ),
+        whole=result if in_band == "completed" else None,
     )
 
 
@@ -262,6 +270,7 @@ def finalize(
     status_message: Optional[str] = None,
     deliver: bool = True,
     stale_seconds: Optional[int] = None,
+    whole: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """Write a job's final state once, settle its journal row and tool-call entry, and deliver it.
 
@@ -277,12 +286,13 @@ def finalize(
         status_message: A short human-readable state.
         deliver: Hand the finished job to delivery (resume the conversation).
         stale_seconds: Finish only if the heartbeat is at least this old.
+        whole: The call's whole result, stored behind a ref for its conversation when too long to show.
 
     Returns:
         The finished row, or None when another path finished it first.
     """
     pool.release(job_id)
-    result, output_tail = _guard_final(job_id, result, output_tail)
+    result, output_tail = _guard_final(job_id, result, output_tail, whole)
     try:
         with db_session() as conn:
             repo = BackgroundJobsRepository(conn)
@@ -310,7 +320,7 @@ def finalize(
 
 
 def _guard_final(
-    job_id: str, result: Optional[dict], output_tail: Optional[str]
+    job_id: str, result: Optional[dict], output_tail: Optional[str], whole: Any = None
 ) -> Tuple[Optional[dict], Optional[str]]:
     """Run the agent's tool-result guardrails on what a finishing job keeps, before it is stored.
 
@@ -324,6 +334,7 @@ def _guard_final(
         job_id: The job.
         result: The result about to be stored (``text`` is scanned).
         output_tail: The last output about to be stored.
+        whole: The call's whole result; scanned in place of ``text`` when it is stored behind a ref.
 
     Returns:
         ``(result, output_tail)`` as they may be stored.
@@ -341,11 +352,54 @@ def _guard_final(
         return result, output_tail
     if job is None or job.get("status") != "working":
         return result, output_tail
+    whole_text = result_text(whole) if whole is not None and isinstance(result, dict) else None
+    if whole_text is not None and _stores_whole(job, whole_text):
+        return _guard_whole(job, result, whole, whole_text, output_tail)
     guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
     if guarded_text != text_value:
         # A result the guardrails changed is not offered for a re-run.
         result = {**{k: v for k, v in result.items() if k != "script_error"}, "text": guarded_text}
     return result, guarded_tail
+
+
+def _stores_whole(job: Dict[str, Any], text: str) -> bool:
+    """Whether a job's result is too long for the turn that reads it and can be stored for its conversation."""
+    from docsgpt.agents import tool_result_refs
+
+    return (
+        tool_result_refs.enabled()
+        and bool(job.get("conversation_id"))
+        and bool(job.get("user_id"))
+        and len(text) > int(settings.AUTO_RESUME_MAX_RESULT_CHARS)
+    )
+
+
+def _guard_whole(
+    job: Dict[str, Any], result: dict, whole: Any, whole_text: str, output_tail: Optional[str]
+) -> Tuple[dict, Optional[str]]:
+    """Scan a long result whole and store it behind a ref when the guardrails leave it as it is."""
+    from docsgpt.agents import tool_result_refs
+    from docsgpt.background.guard import guard_job_texts
+
+    guarded_text, guarded_tail = guard_job_texts(job, whole_text, output_tail)
+    if guarded_text != whole_text:
+        # A result the guardrails changed is kept as they left it, not stored, and not offered for a re-run.
+        kept = {k: v for k, v in result.items() if k != "script_error"}
+        return {**kept, "text": head_tail(guarded_text, STORED_RESULT_MAX_CHARS)}, guarded_tail
+    try:
+        offloaded = tool_result_refs.offload_job_result(
+            whole,
+            user=str(job["user_id"]),
+            conversation_id=str(job["conversation_id"]),
+            tool=str(job.get("action_name") or job.get("tool_name") or ""),
+            max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS),
+        )
+    except Exception:
+        logger.exception("background job %s: storing its whole result failed", job.get("id"))
+        offloaded = None
+    if offloaded is None:
+        return result, guarded_tail
+    return {**result, "result_ref": offloaded.ref, "ref_text": offloaded.text}, guarded_tail
 
 
 def _settle_journal(conn: Any, row: Dict[str, Any]) -> None:
@@ -392,6 +446,9 @@ def patch_origin_entry(conn: Any, row: Dict[str, Any]) -> None:
         if value is not None:
             patch[f"job_{key}"] = value.isoformat() if hasattr(value, "isoformat") else str(value)
     if isinstance(result, dict):
+        if result.get("result_ref"):
+            # A later turn of the conversation keeps query_tool_result for it (``history_has_refs``).
+            patch["result_ref"] = result["result_ref"]
         if result.get("artifacts"):
             patch["artifacts"] = result["artifacts"]
         if result.get("artifact_id"):

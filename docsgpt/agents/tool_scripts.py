@@ -80,8 +80,10 @@ _INTRO = (
     "- Await every call: `issues = await list_issues(repo=\"docs\")`. A function takes the tool's parameters, by "
     "keyword, and returns its result as JSON-like values (dicts, lists, strings, numbers).\n"
     "- The script's last expression is the result (print() also works); return only what you need.\n"
-    "- Only read-only tools can be called, one at a time (asyncio.gather works but runs them in turn). A failed or "
-    "refused call raises an exception the script can catch; a tool that needs approval must be called directly.\n"
+    "- Only read-only tools can be called, one at a time (asyncio.gather works but runs them in turn). A script "
+    "that calls any other tool (one that writes, say) is rejected before it runs. A call that fails, or is "
+    "refused when it runs (it needs approval or a connection), raises an exception the script can catch; call such "
+    "a tool directly.\n"
     "- At most {calls} tool calls and {seconds:g} s of computing per script. Standard library modules such as json, "
     "re, math, statistics, collections, datetime, itertools and functools are there; files, network and other "
     "imports are not.\n"
@@ -541,8 +543,11 @@ def name_free(tools_dict: Mapping[str, Any], executor: Any) -> bool:
     return RUN_TOOL_SCRIPT_TOOL_ID not in tools_dict
 
 
-def offer(agent: Any, tools_dict: Any) -> bool:
-    """Add ``run_tool_script`` when the turn has enough read-only actions and lists one; whether it has it."""
+def offer(agent: Any, tools_dict: Any, *, force: bool = False) -> bool:
+    """Add ``run_tool_script`` when the turn has enough read-only actions and lists one; whether it has it.
+
+    ``force``, or a script run earlier in the conversation, offers it before a read-only action is listed.
+    """
     if not isinstance(tools_dict, dict):
         return False
     if RUN_TOOL_SCRIPT_TOOL_ID in tools_dict:
@@ -560,9 +565,11 @@ def offer(agent: Any, tools_dict: Any) -> bool:
     functions = eligible_functions(executor, tools_dict)
     if sum(1 for f in functions if f.counts) < min_actions() or not available():
         return False
-    if not any(f.active and f.counts for f in functions):
-        # Stubs for nothing would cost every round; a search or a call by name that lists one offers it then.
+    if not force and not any(f.active and f.counts for f in functions) and not _scripted_before(agent):
+        # Stubs for nothing would cost every round; a search or a call by name that lists one offers it then,
+        # and so does a call to the tool itself.
         catalog.after_activate = lambda: _offer_later(agent, tools_dict)
+        catalog.offer_scripts = lambda: offer(agent, tools_dict, force=True)
         return False
     action = run_tool_script_action(describe(functions, searching=catalog.searching))
     tools_dict[RUN_TOOL_SCRIPT_TOOL_ID] = {
@@ -578,9 +585,17 @@ def offer(agent: Any, tools_dict: Any) -> bool:
     # In place: the turn's catalog holds this very list.
     tools.extend(schemas)
     catalog.after_activate = None
+    catalog.offer_scripts = None
     catalog.register(schemas, getattr(executor, "_name_to_tool", None) or {})
     logger.info("tool_script_offered", extra={"functions": len(functions)})
     return True
+
+
+def _scripted_before(agent: Any) -> bool:
+    """Whether an earlier turn of the conversation, or this one before a resume, ran a script."""
+    called = tool_search.called_in_history(getattr(agent, "chat_history", None))
+    called |= set(getattr(agent, "_turn_called_names", None) or ())
+    return RUN_TOOL_SCRIPT in called
 
 
 def _offer_later(agent: Any, tools_dict: Dict[str, Any]) -> Optional[str]:
@@ -879,6 +894,15 @@ class ScriptRun:
         record.outcome = "ok"
         return {"return_value": converted}
 
+    def called_actions(self) -> List[str]:
+        """LLM names of the actions the script called, each once, in order (calls with bad arguments left out)."""
+        names: List[str] = []
+        for record in self.calls:
+            function = self.functions.get(record.name)
+            if function is not None and not record.outcome.startswith("not run") and function.llm_name not in names:
+                names.append(function.llm_name)
+        return names
+
     def _arguments(
         self, function: ScriptFunction, args: Sequence[Any], kwargs: Mapping[str, Any]
     ) -> Tuple[Dict[str, Any], Optional[str]]:
@@ -1060,6 +1084,7 @@ def run(executor: Any, code: Any) -> Any:
             raise
         return _failure(exc, script, _printed(printed), bounds)
     finally:
+        executor.last_script_actions = script.called_actions()
         _log(script)
 
 

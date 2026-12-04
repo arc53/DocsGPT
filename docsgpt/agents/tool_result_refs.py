@@ -13,7 +13,8 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import regex
 
@@ -64,6 +65,11 @@ class Offloaded:
 
     ref: str
     text: str
+
+
+def is_ref(value: Any) -> bool:
+    """Whether ``value`` has the form of a stored result's ref."""
+    return isinstance(value, str) and _REF_RE.match(value) is not None
 
 
 def enabled() -> bool:
@@ -129,6 +135,59 @@ def _normalize(value: Any) -> Tuple[str, Any]:
         if isinstance(parsed, (dict, list)):
             return FORMAT_JSON, parsed
     return FORMAT_TEXT, text
+
+
+def _json_value(text: str) -> Optional[Union[Dict[str, Any], List[Any]]]:
+    """``text`` parsed when it is a JSON object or array, else None."""
+    stripped = text.strip()
+    if stripped[:1] not in ("{", "["):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (dict, list)) else None
+
+
+def _mcp_texts(value: Any) -> Optional[List[str]]:
+    """The texts of an MCP ``{"content": [...], "isError": false}`` result, or None for any other value."""
+    if not isinstance(value, dict) or set(value) != {"content", "isError"} or value.get("isError") is not False:
+        return None
+    content = value.get("content")
+    if not isinstance(content, list) or not content:
+        return None
+    texts = [block.get("text") for block in content if isinstance(block, dict) and block.get("type") == "text"]
+    if len(texts) != len(content) or not all(isinstance(text, str) for text in texts):
+        return None
+    return texts
+
+
+def stored_value(value: Any, structured: Optional[Callable[[], Any]] = None) -> Any:
+    """What a result is stored as: JSON text parsed, an MCP result as its data rather than its text blocks.
+
+    An MCP result whose text is not JSON is stored as its structured content when ``structured`` gives it
+    (``{"value": ...}``, screened like the result), else as its text, several texts as a list.
+    """
+    if isinstance(value, str):
+        parsed = _json_value(value)
+        if parsed is None:
+            return value
+        value = parsed
+    if not isinstance(value, dict) or "content" not in value:
+        return value
+    texts = _mcp_texts(value)
+    if texts is not None and len(texts) == 1:
+        parsed = _json_value(texts[0])
+        if parsed is not None:
+            return parsed
+    kept = structured() if callable(structured) and value.get("isError") is False else None
+    if isinstance(kept, dict) and "value" in kept:
+        return kept["value"]
+    if texts is None:
+        return value
+    if len(texts) == 1:
+        return texts[0]
+    return [_json_value(text) or text for text in texts]
 
 
 class _ResultCache:
@@ -341,10 +400,19 @@ def _shrink(value: Any, depth: int = 0) -> Any:
     return value
 
 
-def offload_result(value: Any, *, executor: Any, tool: str, tokens: int, text: str) -> Optional[Offloaded]:
+def offload_result(
+    value: Any,
+    *,
+    executor: Any,
+    tool: str,
+    tokens: int,
+    text: str,
+    structured: Optional[Callable[[], Any]] = None,
+) -> Optional[Offloaded]:
     """Store an over-limit result and return the ref text the model gets instead, or None to cut it."""
     if not enabled() or result_scope(executor) is None:
         return None
+    value = stored_value(value, structured)
     exposed = getattr(executor, "exposed_secrets", None)
     if callable(exposed):
         from docsgpt.monitors import secret_refs
@@ -360,7 +428,16 @@ def offload_result(value: Any, *, executor: Any, tool: str, tokens: int, text: s
     max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS)
     chars_per_token = len(text) / tokens if tokens > 0 else 4
     preview_tokens = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS), max(max_tokens // 2, 1))
-    preview = _preview(stored.format, stored.data, int(preview_tokens * chars_per_token))
+    head = (
+        f"The result of {tool or 'this tool'} is too large for the context ({tokens:,} tokens; the limit is "
+        f"{max_tokens:,}), so it was stored whole as ref {stored.ref}."
+    )
+    return Offloaded(ref=stored.ref, text=ref_text(stored, head, int(preview_tokens * chars_per_token)))
+
+
+def ref_text(stored: StoredResult, head: str, preview_chars: int) -> str:
+    """What the model gets for a stored result: ``head``, its shape, a preview and how to query it."""
+    preview = _preview(stored.format, stored.data, preview_chars)
     if stored.format == FORMAT_JSON:
         how = (
             f'Read it with query_tool_result(ref="{stored.ref}", expression=...) using a JMESPath expression, '
@@ -372,14 +449,22 @@ def offload_result(value: Any, *, executor: Any, tool: str, tokens: int, text: s
             f'Read it with query_tool_result(ref="{stored.ref}"): offset and limit page through its lines, '
             "pattern keeps only the lines matching a regular expression."
         )
-    message = (
-        f"The result of {tool or 'this tool'} is too large for the context ({tokens:,} tokens; the limit is "
-        f"{max_tokens:,}), so it was stored whole as ref {stored.ref}.\n"
-        f"Shape: {describe_shape(stored.format, stored.data)}\n"
-        f"Preview:\n{preview}\n"
-        f"{how}"
-    )
-    return Offloaded(ref=stored.ref, text=message)
+    return f"{head}\nShape: {describe_shape(stored.format, stored.data)}\nPreview:\n{preview}\n{how}"
+
+
+def offload_job_result(
+    value: Any, *, user: str, conversation_id: str, tool: str, max_chars: int
+) -> Optional[Offloaded]:
+    """Store a finished background job's whole result for its conversation; the text later turns get instead."""
+    if not enabled() or not isinstance(user, str) or not user or not conversation_id:
+        return None
+    owner = SimpleNamespace(user=user, conversation_id=str(conversation_id))
+    stored = store_result(stored_value(value), executor=owner, tool=tool)
+    if stored is None:
+        return None
+    preview_chars = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS) * 4, max(max_chars // 2, 200))
+    head = f"The result of {tool or 'this job'} is too long to show here, so it was stored whole as ref {stored.ref}."
+    return Offloaded(ref=stored.ref, text=ref_text(stored, head, preview_chars))
 
 
 def _page_tokens() -> int:

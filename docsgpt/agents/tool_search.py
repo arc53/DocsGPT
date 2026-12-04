@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 SEARCH_TOOLS_TOOL_ID = "search_tools"
 SEARCH_TOOLS = "search_tools"
+RUN_TOOL_SCRIPT = "run_tool_script"
 #: Key of the ``search_tools`` entry's config listing ``[tool_id, action_name]`` made callable this turn.
 ACTIVATED = "activated"
 #: Key of the ``search_tools`` entry's config listing the action names the prompt template named.
@@ -27,7 +28,7 @@ CORE_TOOL_IDS = frozenset(
     {
         SEARCH_TOOLS_TOOL_ID,
         "query_tool_result",
-        "run_tool_script",
+        RUN_TOOL_SCRIPT,
         "report_cannot_complete",
         "view_image",
         "check_job",
@@ -38,6 +39,12 @@ CORE_TOOL_IDS = frozenset(
         "wiki",
         "think",
     }
+)
+
+#: The order of the tools a turn adds itself in the model's list, whenever they joined it.
+_CORE_ORDER = (
+    "internal", "graph_search", "wiki", "attachments", "think", "report_cannot_complete", "view_image",
+    "check_job", "ask_user", SEARCH_TOOLS_TOOL_ID, RUN_TOOL_SCRIPT, "query_tool_result",
 )
 
 _GROUPS_IN_DESCRIPTION = 12
@@ -134,6 +141,8 @@ class ToolCatalog:
         self._index: Optional[Tuple[List[CatalogEntry], List[Counter], List[float], Dict[str, int], float]] = None
         #: Called after actions are listed (``run_tool_script`` waits for a read-only one); returns a note or None.
         self.after_activate: Optional[Callable[[], Optional[str]]] = None
+        #: Offers ``run_tool_script`` before a read-only action is listed, when the model calls it by name.
+        self.offer_scripts: Optional[Callable[[], Any]] = None
         self._notes: List[str] = []
 
     @property
@@ -171,6 +180,9 @@ class ToolCatalog:
         """Give the model the deferred ``names`` for the rest of the turn; the ones newly added."""
         added: List[str] = []
         for name in names:
+            if name == RUN_TOOL_SCRIPT and name not in self.entries:
+                self._offer_scripts()
+                continue
             if not isinstance(name, str) or not self.is_deferred(name):
                 continue
             entry = self.entries[name]
@@ -182,6 +194,16 @@ class ToolCatalog:
             logger.info("tool_search_activated", extra={"actions": added})
             self._after_activate()
         return added
+
+    def _offer_scripts(self) -> None:
+        """Run the ``offer_scripts`` hook once."""
+        hook, self.offer_scripts = self.offer_scripts, None
+        if hook is None:
+            return
+        try:
+            hook()
+        except Exception:
+            logger.warning("tool_search_offer_scripts_failed", exc_info=True)
 
     def _after_activate(self) -> None:
         """Run the ``after_activate`` hook, keeping its note for the search result."""
@@ -204,6 +226,35 @@ class ToolCatalog:
                 self.entries[entry.name] = entry
                 self._active.add(entry.name)
                 self._index = None
+                # Kept in the order it joined, so a resume sends the same list.
+                self._record(entry)
+
+    def ordered(self, schemas: Sequence[Dict]) -> List[Dict]:
+        """``schemas`` in the turn's fixed order, the same on a resume: the starting list, then what joined later.
+
+        With actions held back for search, the tools the turn adds itself come first, then the agent's own
+        that are always sent; without, the agent's own come first. Either way the tools a turn adds itself keep
+        ``_CORE_ORDER`` and the rest the catalog's order; what joined the list mid-turn follows, as it joined.
+        """
+        position = {name: index for index, name in enumerate(self.entries)}
+        names = {(entry.tool_id, entry.action_name): entry.name for entry in self.entries.values()}
+        joined = {
+            names[pair]: index for index, pair in enumerate(_activated(self._tools_dict)) if pair in names
+        }
+        searching = self.searching
+
+        def key(item: Tuple[int, Dict]) -> Tuple[int, int, int]:
+            index, schema = item
+            name = (schema.get("function") or {}).get("name") if isinstance(schema, dict) else None
+            if name in joined:
+                return 2, joined[name], index
+            entry = self.entries.get(name) if isinstance(name, str) else None
+            own = entry is None or entry.tool_id not in CORE_TOOL_IDS
+            rank = _CORE_ORDER.index(entry.tool_id) if entry and entry.tool_id in _CORE_ORDER else len(_CORE_ORDER)
+            order = position.get(name, len(position)) if own else rank
+            return (int(own) if searching else int(not own)), order, index
+
+        return [schema for _index, schema in sorted(enumerate(schemas), key=key)]
 
     def _record(self, entry: CatalogEntry) -> None:
         """Keep ``entry`` callable in a resume of this turn (the paused turn saves ``tools_dict``)."""
@@ -417,7 +468,7 @@ def _resolved(agent: Any) -> Tuple[bool, int]:
 
 
 def called_in_history(chat_history: Any) -> Set[str]:
-    """LLM names of the actions earlier turns of the conversation called."""
+    """LLM names of the actions earlier turns of the conversation called, a script's calls included."""
     names: Set[str] = set()
     for turn in chat_history or []:
         if not isinstance(turn, dict):
@@ -428,6 +479,9 @@ def called_in_history(chat_history: Any) -> Set[str]:
             name = call.get("action_name")
             if isinstance(name, str) and name:
                 names.add(name)
+            nested = call.get("script_actions")
+            if isinstance(nested, list):
+                names.update(n for n in nested if isinstance(n, str) and n)
     return names
 
 
@@ -511,7 +565,12 @@ def _groups_text(groups: List[Tuple[str, int]]) -> str:
 
 def _search_description(groups: List[Tuple[str, int]], scripts: bool = False) -> str:
     """The ``search_tools`` description: what it does, which tools it reaches, and whether scripts can call them."""
-    script_note = "Read-only matches can also be called together from one run_tool_script. " if scripts else ""
+    script_note = (
+        f"Read-only tools it finds can also be combined in one Python script with {RUN_TOOL_SCRIPT}, which is "
+        "offered once one is found. "
+        if scripts
+        else ""
+    )
     return (
         "More tools are available than are listed here. Search them by what you need to do (a few words, "
         "e.g. 'create issue' or 'send message'); the matches become callable right away. Search before "
@@ -580,6 +639,7 @@ def prepare(
     if SEARCH_TOOLS_TOOL_ID not in tools_dict:
         if decided or not _should_defer(agent, entries, mapping, executor):
             executor.tool_catalog = ToolCatalog(entries, schemas, {entry.name for entry in entries}, tools_dict)
+            schemas[:] = executor.tool_catalog.ordered(schemas)
             return schemas
         from docsgpt.agents import tool_scripts
         from docsgpt.agents.tools.search_tools import add_search_tools_tool
@@ -599,16 +659,27 @@ def prepare(
         entries.extend(_catalog(tools_dict, added, mapping, called))
     by_target = {(entry.tool_id, entry.action_name): entry for entry in entries}
     activated = [by_target[pair] for pair in _activated(tools_dict) if pair in by_target]
-    later = {entry.name for entry in activated if not entry.core}
-    sent = [entry.schema for entry in entries if entry.core]
-    sent.extend(entry.schema for entry in activated if entry.name in later)
+    later = {entry.name for entry in activated}
+    sent = [entry.schema for entry in entries if entry.core and entry.name not in later]
+    sent.extend(entry.schema for entry in activated)
     active = {entry.name for entry in entries if entry.core} | later
-    executor.tool_catalog = ToolCatalog(entries, sent, active, tools_dict)
+    catalog = ToolCatalog(entries, sent, active, tools_dict)
+    sent[:] = catalog.ordered(sent)
+    executor.tool_catalog = catalog
     logger.info(
         "tool_search_deferred",
         extra={"sent": len(sent), "deferred": len(entries) - len(active), "catalog": len(entries)},
     )
     return sent
+
+
+def settle_order(agent: Any) -> None:
+    """Put the model's tool list in the turn's fixed order, in place, once the turn's tools are all added."""
+    catalog = catalog_of(getattr(agent, "tool_executor", None))
+    tools = getattr(agent, "tools", None)
+    if catalog is None or not isinstance(tools, list) or tools is not catalog.sent:
+        return
+    tools[:] = catalog.ordered(tools)
 
 
 def keep_decision(agent: Any, tools_dict: Any) -> None:

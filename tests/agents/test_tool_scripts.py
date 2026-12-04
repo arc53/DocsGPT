@@ -368,6 +368,22 @@ class TestBridge:
         assert all(re.fullmatch(rf"call_1:script:[0-9a-f]{{8}}:{n}", key) for n, key in enumerate(ids[1:], 1))
         assert len(ids) == 4 and len({key.split(":")[2] for key in ids[1:]}) == 1
 
+    def test_the_scripts_entry_keeps_the_actions_it_called_for_the_next_turn(self, turn):
+        code = (
+            "await cryptoprice_get(symbol='BTC')\n"
+            "await cryptoprice_get(symbol='ETH')\n"
+            "len((await ddg_web_search(query='x'))['results'])"
+        )
+        _run(turn, code)
+        [entry] = turn.executor.tool_calls
+        assert entry["script_actions"] == ["cryptoprice_get", "ddg_web_search"]
+        assert turn.executor.last_script_actions is None
+        [saved] = turn.executor.get_truncated_tool_calls()
+        assert saved["script_actions"] == ["cryptoprice_get", "ddg_web_search"]
+        assert tool_search.called_in_history([{"tool_calls": [saved]}]) == {
+            RUN_TOOL_SCRIPT, "cryptoprice_get", "ddg_web_search",
+        }
+
     def test_json_text_results_arrive_parsed_and_prints_come_back(self, turn):
         code = (
             "found = await ddg_web_search('docsgpt')\n"
@@ -805,6 +821,36 @@ class TestOfferAfterSearch:
         assert RUN_TOOL_SCRIPT not in _search(held_back, "ddg_web_search")
         assert _names(held_back.agent.tools).count(RUN_TOOL_SCRIPT) == 1
 
+    def test_a_script_run_earlier_in_the_conversation_offers_it_at_once(self, held_back):
+        held_back.agent.chat_history = [
+            {"prompt": "p", "tool_calls": [{"tool_name": RUN_TOOL_SCRIPT, "action_name": RUN_TOOL_SCRIPT}]}
+        ]
+        assert tool_scripts.offer(held_back.agent, held_back.tools_dict) is True
+        assert _names(held_back.agent.tools) == [tool_search.SEARCH_TOOLS, RUN_TOOL_SCRIPT]
+        description = held_back.agent.tools[-1]["function"]["description"]
+        assert "No listed tool can be called from a script yet" in description
+
+    def test_calling_it_by_name_before_it_is_offered_offers_and_runs_it(self, held_back):
+        assert tool_scripts.offer(held_back.agent, held_back.tools_dict) is False
+        call = ToolCall(id="call_9", name=RUN_TOOL_SCRIPT, arguments={"code": "await cryptoprice_get(symbol='ETH')"})
+        tool_search.activate_called(held_back.executor, call.name)
+        generator = held_back.executor.execute(held_back.tools_dict, call, "OpenAILLM")
+        while True:
+            try:
+                next(generator)
+            except StopIteration as stop:
+                result = stop.value[0]
+                break
+        assert "10.0" in json.dumps(result)
+        assert RUN_TOOL_SCRIPT in _names(held_back.agent.tools)
+        assert held_back.executor.tool_calls[-1]["status"] == "completed"
+
+    def test_calling_it_by_name_offers_nothing_when_scripts_are_off(self, held_back, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MIN_ACTIONS", 9, raising=False)
+        assert tool_scripts.offer(held_back.agent, held_back.tools_dict) is False
+        tool_search.activate_called(held_back.executor, RUN_TOOL_SCRIPT)
+        assert RUN_TOOL_SCRIPT_TOOL_ID not in held_back.tools_dict
+
     def test_a_call_by_name_offers_it_too(self, held_back):
         tool_scripts.offer(held_back.agent, held_back.tools_dict)
         tool_search.activate_called(held_back.executor, "note_view")
@@ -823,6 +869,8 @@ class TestOfferAfterSearch:
         tool_search.keep_decision(resumed, saved)
         resumed.tools = tool_search.prepare(resumed, saved, executor.prepare_tools_for_llm(saved))
         assert tool_scripts.offer(resumed, saved) is True
+        tool_search.settle_order(resumed)
         names = _names(resumed.tools)
-        assert names.count(RUN_TOOL_SCRIPT) == 1 and "cryptoprice_get" in names
+        # The same list, in the same order, as before the pause.
+        assert names == _names(held_back.agent.tools) == [tool_search.SEARCH_TOOLS, "cryptoprice_get", RUN_TOOL_SCRIPT]
         assert tool_search.catalog_of(executor).is_deferred("ddg_web_search")
