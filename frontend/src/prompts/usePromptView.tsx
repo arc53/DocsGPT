@@ -226,10 +226,14 @@ export function usePromptView({
     return () => cancelAnimationFrame(frame);
   }, [detail.key]);
 
-  /** Close the view and drop its history entry. */
+  /**
+   * Close the view and drop its history entry, and its leave question with
+   * it (a toolbar save landing while it asks).
+   */
   const close = () => {
     onClose?.();
     detail.close();
+    setLeaving(false);
     if (viewInHistory) navigate(-1);
     const next = afterLeave.current;
     afterLeave.current = null;

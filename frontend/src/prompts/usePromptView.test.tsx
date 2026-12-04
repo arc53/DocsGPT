@@ -395,4 +395,43 @@ describe('usePromptView', () => {
     await act(async () => view().openPrompt(own));
     expect(container.querySelector('[data-testid="warning"]')).not.toBeNull();
   });
+
+  const other: Prompt = { ...own, id: 'p2', name: 'Escalation' };
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+  const okResponse = (body: unknown) => ({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve(body),
+  });
+  const dialogShown = () =>
+    document.body.querySelector('[role="dialog"]') !== null;
+
+  // Save, then the crumb before the save lands: the view asks (the text is
+  // still unsaved), and the save closing the view takes the question along.
+  it('drops the leave question when a save closes the view', async () => {
+    const pending = deferred<unknown>();
+    service.updatePrompt.mockImplementation(() => pending.promise);
+    await mount({ prompts: [own, other] });
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('Changed.'));
+    let saving!: Promise<unknown>;
+    await act(async () => {
+      saving = view().detail.save();
+    });
+    await act(async () => crumb().click());
+    expect(dialogShown()).toBe(true);
+    await act(async () => {
+      pending.resolve(okResponse({ success: true, updated_at: 'v2' }));
+      await saving;
+    });
+    expect(view().open).toBe(false);
+    expect(dialogShown()).toBe(false);
+    // Nor does it come back with the next opening.
+    await act(async () => view().openPrompt(other));
+    expect(dialogShown()).toBe(false);
+  });
 });
