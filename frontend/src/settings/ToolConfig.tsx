@@ -1017,12 +1017,14 @@ export default function ToolConfig({
             }}
             error={t('settings.tools.saveFailed')}
             // Cancel, the ghost beside Save and leave, stays on the tool.
-            footerStart={
+            // Both are off while Save and leave runs.
+            footerStart={(pending) => (
               <Button
                 type="button"
                 variant="outline"
                 size="lg"
                 shape="pill"
+                disabled={pending}
                 onClick={() => {
                   setShowUnsavedModal(false);
                   handleGoBack();
@@ -1030,7 +1032,7 @@ export default function ToolConfig({
               >
                 {t('settings.tools.leaveWithoutSaving')}
               </Button>
-            }
+            )}
           />
         )}
       </div>

@@ -30,8 +30,13 @@ type ConfirmProps = {
   cancelLabel?: string;
   handleCancel?: () => void;
   error?: string;
-  footerStart?: {
-    props: { onClick: () => void; children: unknown; variant?: string };
+  footerStart?: (pending: boolean) => {
+    props: {
+      onClick: () => void;
+      children: unknown;
+      variant?: string;
+      disabled?: boolean;
+    };
   };
 };
 const confirm = vi.hoisted(() => ({
@@ -308,10 +313,14 @@ describe('ToolConfig', () => {
     // Cancel is the generic one, and it doesn't leave.
     expect(dialog.cancelLabel).toBeUndefined();
     expect(dialog.handleCancel).toBeUndefined();
-    expect(dialog.footerStart!.props.children).toBe(
+    expect(dialog.footerStart!(false).props.children).toBe(
       'settings.tools.leaveWithoutSaving',
     );
-    expect(dialog.footerStart!.props.variant).toBe('outline');
+    expect(dialog.footerStart!(false).props.variant).toBe('outline');
+    // Off while Save and leave runs, as Cancel is: a discard then would
+    // still be saved, and the save would leave a second time.
+    expect(dialog.footerStart!(false).props.disabled).toBe(false);
+    expect(dialog.footerStart!(true).props.disabled).toBe(true);
 
     // Cancel closes the dialog and stays on the tool, the edit kept.
     confirm.props = null;
@@ -322,7 +331,7 @@ describe('ToolConfig', () => {
 
     // Leave without saving goes back.
     await act(async () => buttonByText('back')?.click());
-    await act(async () => confirm.props!.footerStart!.props.onClick());
+    await act(async () => confirm.props!.footerStart!(false).props.onClick());
     expect(handleGoBack).toHaveBeenCalledTimes(1);
   });
 
