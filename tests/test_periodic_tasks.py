@@ -149,6 +149,7 @@ class TestBeatSchedule:
             "cleanup-trigger-hits": (tasks + "cleanup_trigger_hits", timedelta(hours=24), (), {}),
             "cleanup-orphaned-ingests": (tasks + "cleanup_orphaned_ingests", timedelta(hours=1), (), {}),
             "cleanup-parsed-files": (tasks + "cleanup_parsed_files", timedelta(hours=24), (), {}),
+            "cleanup-tool-results": (tasks + "cleanup_tool_results", timedelta(hours=24), (), {}),
             "expire-person-requests": (
                 tasks + "expire_person_requests",
                 timedelta(seconds=60),

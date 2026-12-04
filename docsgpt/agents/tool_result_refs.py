@@ -1,0 +1,504 @@
+"""Tool results too large for the model's context, kept whole and read back by reference.
+
+A result over ``TOOL_RESULT_MAX_TOKENS`` is saved to the configured storage and
+the model gets its shape, a preview and a ref (``res-<day>-<token>``) instead of
+a cut copy; ``query_tool_result`` reads it back with a JMESPath expression or by
+pages. The storage path is built from the caller's own user and conversation (or
+run), never from the ref alone, so a ref cannot reach another user's or another
+conversation's result. Days past ``TOOL_RESULT_REF_RETENTION_DAYS`` are deleted
+by a daily sweep (``sweep_expired``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import re
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from docsgpt.core.settings import settings
+
+logger = logging.getLogger(__name__)
+
+ROOT = "tool_results"
+FORMAT_JSON = "json"
+FORMAT_TEXT = "text"
+_REF_RE = re.compile(r"^res-(\d{8})-([0-9a-f]{12})$")
+# Days before the retention cutoff the sweep still looks at, so a sweep that did not run for a while catches up.
+SWEEP_LOOKBACK_DAYS = 90
+# Largest page a query returns, in tokens (also kept under TOOL_RESULT_MAX_TOKENS).
+QUERY_PAGE_TOKENS = 8000
+DEFAULT_TEXT_LINES = 200
+MAX_LIMIT = 1000
+_MAX_KEYS_SHOWN = 30
+_MAX_LINE_CHARS = 2000
+
+
+@dataclass
+class StoredResult:
+    """A stored tool result as ``query_tool_result`` reads it."""
+
+    ref: str
+    format: str
+    data: Any
+    tool: str = ""
+
+
+@dataclass
+class Offloaded:
+    """A result that was stored: its ref and the text the model gets in its place."""
+
+    ref: str
+    text: str
+
+
+def enabled() -> bool:
+    """Whether large results are stored by reference rather than cut."""
+    return bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True)) and int(settings.TOOL_RESULT_MAX_TOKENS or 0) > 0
+
+
+def result_scope(executor: Any) -> Optional[Tuple[str, str]]:
+    """``(user, scope)`` a result is stored under: the conversation, else the run, else this executor's turn."""
+    if executor is None:
+        return None
+    user = getattr(executor, "user", None)
+    if user is not None and not isinstance(user, str):
+        return None
+    user = user or "local"
+    for attr in ("conversation_id", "workflow_run_id", "run_scope_id", "journal_scope"):
+        value = getattr(executor, attr, None)
+        if isinstance(value, (str, uuid.UUID)) and str(value):
+            return user, f"{attr}:{value}"
+    # A turn with no conversation or run (``save_conversation=False``) keeps its results for the turn only.
+    scope = getattr(executor, "_result_ref_scope", None)
+    if not scope:
+        scope = f"turn:{uuid.uuid4().hex}"
+        try:
+            executor._result_ref_scope = scope
+        except AttributeError:
+            return None
+    return user, scope
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
+
+
+def _path(day: str, token: str, scope: Tuple[str, str]) -> str:
+    user, parent = scope
+    return f"{ROOT}/{day}/{_digest(user)}/{_digest(parent)}/{token}.json"
+
+
+def _storage():
+    from docsgpt.storage.storage_creator import StorageCreator
+
+    return StorageCreator.get_storage()
+
+
+def _normalize(value: Any) -> Tuple[str, Any]:
+    """``(format, data)``: structured values (and JSON text) as plain JSON, anything else as text."""
+    from docsgpt.storage.db.serialization import PGNativeJSONEncoder
+
+    if isinstance(value, (dict, list, tuple)):
+        try:
+            return FORMAT_JSON, json.loads(json.dumps(value, cls=PGNativeJSONEncoder))
+        except (TypeError, ValueError):
+            return FORMAT_TEXT, str(value)
+    text = value if isinstance(value, str) else str(value)
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            return FORMAT_JSON, parsed
+    return FORMAT_TEXT, text
+
+
+def store_result(value: Any, *, executor: Any, tool: str = "") -> Optional[StoredResult]:
+    """Save ``value`` for the executor's user and conversation; None when it can't be stored."""
+    scope = result_scope(executor)
+    if scope is None:
+        return None
+    fmt, data = _normalize(value)
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    token = secrets.token_hex(6)
+    ref = f"res-{day}-{token}"
+    payload = json.dumps({"format": fmt, "tool": tool, "data": data}, ensure_ascii=False).encode("utf-8")
+    if len(payload) > int(settings.TOOL_RESULT_REF_MAX_BYTES):
+        logger.info("tool result of %s bytes is over TOOL_RESULT_REF_MAX_BYTES; cut instead", len(payload))
+        return None
+    try:
+        _storage().save_file(io.BytesIO(payload), _path(day, token, scope))
+    except Exception:
+        logger.warning("storing a large tool result failed; cut instead", exc_info=True)
+        return None
+    return StoredResult(ref=ref, format=fmt, data=data, tool=tool)
+
+
+def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
+    """The result stored as ``ref`` for the executor's user and conversation, or None."""
+    match = _REF_RE.match(str(ref or "").strip())
+    scope = result_scope(executor)
+    if match is None or scope is None:
+        return None
+    day, token = match.groups()
+    try:
+        handle = _storage().get_file(_path(day, token, scope))
+    except Exception:
+        return None
+    try:
+        payload = json.loads(handle.read().decode("utf-8"))
+    except Exception:
+        logger.warning("stored tool result %s is unreadable", ref, exc_info=True)
+        return None
+    finally:
+        close = getattr(handle, "close", None)
+        if callable(close):
+            close()
+    if not isinstance(payload, dict) or payload.get("format") not in (FORMAT_JSON, FORMAT_TEXT):
+        return None
+    return StoredResult(
+        ref=match.group(0), format=payload["format"], data=payload.get("data"), tool=str(payload.get("tool") or "")
+    )
+
+
+def _type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return f"array[{len(value)}]"
+    if isinstance(value, dict):
+        return f"object, {len(value)} keys"
+    return type(value).__name__
+
+
+def _keys_summary(obj: Dict[str, Any]) -> str:
+    keys = list(obj.items())
+    shown = ", ".join(f"{key} ({_type_name(value)})" for key, value in keys[:_MAX_KEYS_SHOWN])
+    if len(keys) > _MAX_KEYS_SHOWN:
+        shown += f", ... ({len(keys) - _MAX_KEYS_SHOWN} more)"
+    return shown
+
+
+def _array_summary(items: List[Any]) -> str:
+    text = f"array of {len(items):,} items"
+    if not items:
+        return text
+    first = items[0]
+    if isinstance(first, dict):
+        return f"{text}; first item is an object with keys: {_keys_summary(first)}"
+    kinds = sorted({_type_name(item).split("[")[0].split("{")[0] for item in items[:100]})
+    return f"{text} of {'/'.join(kinds)}"
+
+
+def describe_shape(fmt: str, data: Any) -> str:
+    """One line on what a stored result holds, for the model to write its query from."""
+    if fmt == FORMAT_TEXT:
+        text = data if isinstance(data, str) else str(data)
+        return f"text, {len(text.splitlines()):,} lines, {len(text):,} characters"
+    if isinstance(data, list):
+        return f"JSON {_array_summary(data)}"
+    if isinstance(data, dict):
+        parts = []
+        for key, value in list(data.items())[:_MAX_KEYS_SHOWN]:
+            if isinstance(value, list):
+                parts.append(f"{key} ({_array_summary(value)})")
+            else:
+                parts.append(f"{key} ({_type_name(value)})")
+        more = f", ... ({len(data) - _MAX_KEYS_SHOWN} more)" if len(data) > _MAX_KEYS_SHOWN else ""
+        return f"JSON object with {len(data)} keys: {'; '.join(parts)}{more}"
+    return f"JSON {_type_name(data)}"
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _preview(fmt: str, data: Any, max_chars: int) -> str:
+    if fmt == FORMAT_TEXT:
+        text = data if isinstance(data, str) else str(data)
+        return text[:max_chars] + ("\n..." if len(text) > max_chars else "")
+    if isinstance(data, list):
+        shown: List[str] = []
+        used = 2
+        for item in data:
+            encoded = _dumps(item)
+            if shown and used + len(encoded) + 1 > max_chars:
+                break
+            shown.append(encoded[:max_chars])
+            used += len(shown[-1]) + 1
+        rest = len(data) - len(shown)
+        tail = f"\n(first {len(shown)} of {len(data):,} items)" if rest > 0 else ""
+        return "[" + ",\n".join(shown) + "]" + tail
+    encoded = _dumps(_shrink(data))
+    return encoded[:max_chars] + (" ..." if len(encoded) > max_chars else "")
+
+
+def _shrink(value: Any, depth: int = 0) -> Any:
+    """``value`` with long lists cut to their first items, so an object's preview shows all its keys."""
+    if isinstance(value, dict) and depth < 4:
+        return {key: _shrink(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        head = [_shrink(item, depth + 1) for item in value[:3]]
+        return head + [f"... {len(value) - 3:,} more items"] if len(value) > 3 else head
+    return value
+
+
+def offload_result(value: Any, *, executor: Any, tool: str, tokens: int, text: str) -> Optional[Offloaded]:
+    """Store an over-limit result and return what the model gets instead; None to cut it as before.
+
+    Args:
+        value: The result as the tool returned it (already sanitized, screened and redacted).
+        executor: The executor that ran the call; gives the user and conversation it is stored under.
+        tool: The name the model called the tool by.
+        tokens: The result's token count.
+        text: The result as text, as it was counted.
+
+    Returns:
+        The ref and the model's text, or None when refs are off or the result could not be stored.
+    """
+    if not enabled() or result_scope(executor) is None:
+        return None
+    exposed = getattr(executor, "exposed_secrets", None)
+    if callable(exposed):
+        from docsgpt.monitors import secret_refs
+
+        try:
+            value = secret_refs.redact(value, exposed())
+        except Exception:
+            logger.warning("redacting a large tool result failed; cut instead", exc_info=True)
+            return None
+    stored = store_result(value, executor=executor, tool=tool)
+    if stored is None:
+        return None
+    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS)
+    chars_per_token = len(text) / tokens if tokens > 0 else 4
+    preview_tokens = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS), max(max_tokens // 2, 1))
+    preview = _preview(stored.format, stored.data, int(preview_tokens * chars_per_token))
+    if stored.format == FORMAT_JSON:
+        how = (
+            f'Read it with query_tool_result(ref="{stored.ref}", expression=...) using a JMESPath expression, '
+            'e.g. "length(@)", "[?status==\'open\'].id", "sort_by(@, &price)[-5:]", "data[0:20].{id: id, name: name}"; '
+            "offset and limit page through a list."
+        )
+    else:
+        how = (
+            f'Read it with query_tool_result(ref="{stored.ref}"): offset and limit page through its lines, '
+            "pattern keeps only the lines matching a regular expression."
+        )
+    message = (
+        f"The result of {tool or 'this tool'} is too large for the context ({tokens:,} tokens; the limit is "
+        f"{max_tokens:,}), so it was stored whole as ref {stored.ref}.\n"
+        f"Shape: {describe_shape(stored.format, stored.data)}\n"
+        f"Preview:\n{preview}\n"
+        f"{how}"
+    )
+    return Offloaded(ref=stored.ref, text=message)
+
+
+def _page_tokens() -> int:
+    cap = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    return max(200, min(QUERY_PAGE_TOKENS, int(cap * 0.9))) if cap > 0 else QUERY_PAGE_TOKENS
+
+
+def _count(text: str) -> int:
+    from docsgpt.utils import num_tokens_from_string
+
+    return num_tokens_from_string(text)
+
+
+def _int_arg(value: Any, default: Optional[int], *, low: int, high: Optional[int] = None) -> Optional[int]:
+    if value is None or value == "":
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    number = max(low, number)
+    return min(number, high) if high is not None else number
+
+
+def _compile(pattern: str) -> "re.Pattern[str]":
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return re.compile(re.escape(pattern), re.IGNORECASE)
+
+
+def _fit(items: List[Any], budget: int) -> List[Any]:
+    """The longest prefix of ``items`` whose JSON fits ``budget`` tokens (at least one item)."""
+    if not items:
+        return items
+    taken: List[Any] = []
+    used = 0
+    # Four characters a token is a safe overestimate for the cut; the count below settles it.
+    limit_chars = budget * 4
+    for item in items:
+        size = len(_dumps(item)) + 2
+        if taken and used + size > limit_chars:
+            break
+        taken.append(item)
+        used += size
+    while len(taken) > 1 and _count(_dumps(taken)) > budget:
+        taken = taken[: max(1, len(taken) * 3 // 4)]
+    return taken
+
+
+def _query_json(
+    stored: StoredResult, expression: str, pattern: str, offset: int, limit: Optional[int]
+) -> Any:
+    import jmespath
+    from jmespath.exceptions import JMESPathError
+
+    value = stored.data
+    if expression:
+        try:
+            value = jmespath.search(expression, stored.data)
+        except JMESPathError as exc:
+            return (
+                f"Error: the JMESPath expression {expression!r} failed: {exc}. "
+                f"The stored result is {describe_shape(stored.format, stored.data)}. "
+                'Examples: "length(@)", "[0:10]", "[?price > `10`].name", "items[*].{id: id}".'
+            )
+    response: Dict[str, Any] = {"ref": stored.ref}
+    if expression:
+        response["expression"] = expression
+    if value is None:
+        response["result"] = None
+        response["note"] = (
+            "Nothing matched. The stored result is " + describe_shape(stored.format, stored.data) + "."
+        )
+        return response
+    budget = _page_tokens()
+    if isinstance(value, list):
+        if pattern:
+            regex = _compile(pattern)
+            value = [item for item in value if regex.search(item if isinstance(item, str) else _dumps(item))]
+            response["pattern"] = pattern
+        window = value[offset: offset + limit] if limit is not None else value[offset:]
+        page = _fit(window, budget)
+        response.update({"total": len(value), "offset": offset, "count": len(page), "items": page})
+        end = offset + len(page)
+        if end < len(value):
+            response["next_offset"] = end
+        if page and len(page) == 1 and _count(_dumps(page)) > budget:
+            encoded = _dumps(page[0])
+            response["items"] = []
+            response["truncated_item"] = encoded[: budget * 3] + " ..."
+            response["note"] = "This item alone is over the page size; select fewer of its fields."
+        return response
+    encoded = _dumps(value)
+    if _count(encoded) <= budget:
+        response["result"] = value
+        return response
+    response["truncated_result"] = encoded[: budget * 3] + " ..."
+    response["note"] = (
+        f"This value is over the page size ({budget:,} tokens). Narrow the expression: select fewer fields, "
+        "or a slice of a list (e.g. \"items[0:20]\"). Its shape: " + describe_shape(FORMAT_JSON, value)
+    )
+    return response
+
+
+def _query_text(stored: StoredResult, pattern: str, offset: int, limit: Optional[int]) -> str:
+    text = stored.data if isinstance(stored.data, str) else str(stored.data)
+    lines = text.splitlines()
+    numbered = list(enumerate(lines, start=1))
+    if pattern:
+        regex = _compile(pattern)
+        numbered = [(number, line) for number, line in numbered if regex.search(line)]
+    limit = limit if limit is not None else DEFAULT_TEXT_LINES
+    window = numbered[offset: offset + limit]
+    budget_chars = _page_tokens() * 3
+    shown: List[str] = []
+    used = 0
+    for number, line in window:
+        if len(line) > _MAX_LINE_CHARS:
+            line = line[:_MAX_LINE_CHARS] + " ...[line cut]"
+        entry = f"{number}: {line}"
+        if shown and used + len(entry) + 1 > budget_chars:
+            break
+        shown.append(entry)
+        used += len(entry) + 1
+    total = len(numbered)
+    label = f"{total:,} lines matching {pattern!r} of {len(lines):,}" if pattern else f"{total:,} lines"
+    if not shown:
+        return f"[{stored.ref}: {label}; nothing at offset {offset}.]"
+    end = offset + len(shown)
+    header = f"[{stored.ref}: entries {offset + 1}-{end} of {label}; each line starts with its line number.]"
+    footer = f"\n[More: call again with offset={end}.]" if end < total else ""
+    return header + "\n" + "\n".join(shown) + footer
+
+
+def query_stored(
+    stored: StoredResult,
+    *,
+    expression: Any = None,
+    pattern: Any = None,
+    offset: Any = None,
+    limit: Any = None,
+) -> Any:
+    """Read part of a stored result: a JMESPath expression for JSON, pages and a line filter for text.
+
+    Returns:
+        A dict for a JSON result, text for a text result, or an error message the model can act on.
+    """
+    expression = str(expression or "").strip()
+    pattern = str(pattern or "")
+    offset = _int_arg(offset, 0, low=0)
+    limit = _int_arg(limit, None, low=1, high=MAX_LIMIT)
+    if stored.format == FORMAT_JSON:
+        return _query_json(stored, expression, pattern, offset, limit)
+    if expression:
+        return (
+            f"Error: {stored.ref} is text, not JSON, so it takes no expression. "
+            f"Use offset and limit to page through its lines and pattern to filter them "
+            f"({describe_shape(stored.format, stored.data)})."
+        )
+    return _query_text(stored, pattern, offset, limit)
+
+
+def history_has_refs(chat_history: Optional[Iterable[Any]]) -> bool:
+    """Whether an earlier turn of the conversation stored a result the model may still read."""
+    for turn in chat_history or []:
+        if not isinstance(turn, dict):
+            continue
+        for call in turn.get("tool_calls") or []:
+            if isinstance(call, dict) and call.get("result_ref"):
+                return True
+    return False
+
+
+def sweep_expired(days: Optional[int] = None, *, today: Optional[datetime] = None) -> Dict[str, Any]:
+    """Delete the stored results of days past the retention window.
+
+    Returns:
+        ``{"deleted_days": n, "retention_days": days}``.
+    """
+    retention = int(days if days is not None else settings.TOOL_RESULT_REF_RETENTION_DAYS)
+    now = today or datetime.now(timezone.utc)
+    storage = _storage()
+    deleted = 0
+    for back in range(retention + 1, retention + 1 + SWEEP_LOOKBACK_DAYS):
+        day = (now - timedelta(days=back)).strftime("%Y%m%d")
+        try:
+            if storage.remove_directory(f"{ROOT}/{day}"):
+                deleted += 1
+        except Exception:
+            logger.warning("deleting stored tool results of %s failed", day, exc_info=True)
+    return {"deleted_days": deleted, "retention_days": retention}

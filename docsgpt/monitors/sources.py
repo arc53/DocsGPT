@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 EXCLUDED_SOURCE_TOOLS = frozenset(
     {
         "monitor", "scheduler", "check_job", "view_image", "attachments", "ask_user",
-        "code_executor", "artifact_generator", "read_document",
+        "code_executor", "artifact_generator", "read_document", "query_tool_result",
     }
 )
 

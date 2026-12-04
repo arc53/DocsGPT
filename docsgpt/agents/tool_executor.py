@@ -1374,6 +1374,54 @@ class ToolExecutor:
             )
         return result
 
+    def append_tools_for_llm(self, tools_dict: Dict, tool_ids: List[str]) -> List[Dict]:
+        """Schemas for tools added to ``tools_dict`` mid-turn, appended to the name mapping.
+
+        Names already handed to the model keep their meaning and order, so the
+        new schemas can go after the turn's existing ones (prompt caches stay
+        valid). An action whose name is already taken is skipped.
+
+        Args:
+            tools_dict: The turn's tools, already holding the new ones.
+            tool_ids: Keys of the new tools in ``tools_dict``.
+
+        Returns:
+            The new function schemas, in ``tool_ids`` order.
+        """
+        if not isinstance(getattr(self, "_name_to_tool", None), dict):
+            self._name_to_tool = {}
+        if not isinstance(getattr(self, "_tool_to_name", None), dict):
+            self._tool_to_name = {}
+        schemas: List[Dict] = []
+        for tool_id in tool_ids:
+            tool = tools_dict.get(tool_id)
+            if not isinstance(tool, dict) or tool.get("client_side") or tool.get("name") == "api_tool":
+                continue
+            for action in tool.get("actions") or []:
+                if not isinstance(action, dict) or not action.get("active", True):
+                    continue
+                name = action.get("name")
+                if not name or name in self._name_to_tool or len(name) > _MAX_LLM_NAME_LEN:
+                    continue
+                self._name_to_tool[name] = (tool_id, name)
+                self._tool_to_name[(tool_id, name)] = name
+                params = self._build_tool_parameters(action, hidden=set(self._connection_parameters(tool)))
+                if getattr(self, "background", None) is not None:
+                    from docsgpt.background.schema import add_background_params
+
+                    add_background_params(tool.get("name", ""), params)
+                schemas.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "description": action.get("description", ""),
+                            "parameters": params,
+                        },
+                    }
+                )
+        return schemas
+
     def _connection_names(self, tool_data: Dict) -> Optional[Tuple[str, str]]:
         """``(service, account)`` a connection tool runs with, e.g. ``("Telegram", "Alerts bot")``."""
         if not _connection_backed(tool_data):
@@ -3050,9 +3098,10 @@ class ToolExecutor:
                 if self.external_caller:
                     # Its runs act as the owner for an API-key caller.
                     tool_config["created_via"] = "api"
-            if tool_data["name"] == "monitor":
+            if tool_data["name"] in ("monitor", "query_tool_result"):
                 # The monitor tool resolves its source among this caller's
-                # tools and checks the approval of the call creating it.
+                # tools and checks the approval of the call creating it; the
+                # query tool reads results stored for this caller's scope.
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
@@ -3165,7 +3214,7 @@ class ToolExecutor:
     # after a reload as it did live.
     _PRESERVED_TOOL_CALL_KEYS = (
         "artifacts", "device_id", "connector_key", "connector_name", "access", "sent_arguments", "images",
-        "job_id", "error", "error_type",
+        "job_id", "error", "error_type", "result_ref",
     )
 
     @staticmethod

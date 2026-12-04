@@ -25,6 +25,8 @@ from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabi
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
+from docsgpt.agents import tool_result_refs
+from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
 from docsgpt.agents.approval_recheck import approved_call_refusal
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
@@ -44,6 +46,7 @@ from docsgpt.decisions import record as decision_record
 from docsgpt.llm.handlers.base import (
     ToolCall,
     _bound_tool_response_for_llm,
+    bound_tool_result_for_llm,
     take_tool_images,
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
@@ -933,7 +936,9 @@ class BaseAgent(ABC):
                     record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
-                tool_response = _bound_tool_response_for_llm(tool_response)
+                tool_response = bound_tool_result_for_llm(
+                    self, tools_dict, call_id, tool_response, tool=pending.get("llm_name", pending["name"])
+                )
                 messages.append(
                     take_tool_images(self.tool_executor, self.llm_handler.create_tool_message(tc, tool_response))
                 )
@@ -977,14 +982,6 @@ class BaseAgent(ABC):
                 tc = ToolCall(
                     id=call_id, name=pending["name"], arguments=args
                 )
-                tool_message = self.llm_handler.create_tool_message(
-                    # Client-supplied results get the same per-result
-                    # cap as server-side tool executions.
-                    tc, _bound_tool_response_for_llm(result_str)
-                )
-                if images:
-                    tool_message[IMAGES_KEY] = images
-                messages.append(tool_message)
                 client_data = {
                     "tool_name": pending.get("tool_name", "unknown"),
                     "call_id": call_id,
@@ -993,6 +990,17 @@ class BaseAgent(ABC):
                     "result": truncate_tool_result(result_str),
                     "status": result_status(result),
                 }
+                tool_message = self.llm_handler.create_tool_message(
+                    # Client-supplied results get the same per-result
+                    # cap as server-side tool executions.
+                    tc,
+                    bound_tool_result_for_llm(
+                        self, tools_dict, call_id, result_str, tool=client_data["action_name"], record=client_data
+                    ),
+                )
+                if images:
+                    tool_message[IMAGES_KEY] = images
+                messages.append(tool_message)
                 trace_unexecuted_tool_call(tc, client_data, **{"docsgpt.client_executed": True})
                 self.tool_calls.append(client_data)
                 yield {"type": "tool_call", "data": client_data}
@@ -1195,6 +1203,14 @@ class BaseAgent(ABC):
         # A vision model can look at the images its tools point to.
         if self._llm_supports_tools() and reads_images(self.llm):
             add_view_image_tool(tools_dict)
+        # A conversation with a stored large result keeps the tool that reads it;
+        # a turn that stores one gets the tool then (``bound_tool_result_for_llm``).
+        if (
+            tool_result_refs.enabled()
+            and self._llm_supports_tools()
+            and tool_result_refs.history_has_refs(getattr(self, "chat_history", None))
+        ):
+            add_query_tool_result_tool(tools_dict)
         # A turn that can hand calls off to background jobs can also check on
         # them, whatever the user's or agent's tool settings say.
         if self._llm_supports_tools() and getattr(self.tool_executor, "background", None) is not None:

@@ -54,6 +54,28 @@ class AgentSettings(SettingsGroup):
         ge=0,
         description="Cap on one tool result entering the LLM context (0 disables); journal and DB keep it whole.",
     )
+    TOOL_RESULT_REFS_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Store a tool result over TOOL_RESULT_MAX_TOKENS whole and give the model its shape, a preview and a "
+            "reference it reads with the query_tool_result tool. Off, the result is cut to its start and end."
+        ),
+    )
+    TOOL_RESULT_PREVIEW_TOKENS: int = Field(
+        default=1500,
+        ge=100,
+        description="Tokens of a stored tool result's preview the model gets with its reference.",
+    )
+    TOOL_RESULT_REF_MAX_BYTES: int = Field(
+        default=16_000_000,
+        gt=0,
+        description="Largest tool result stored for query_tool_result, in bytes; a bigger one is cut instead.",
+    )
+    TOOL_RESULT_REF_RETENTION_DAYS: int = Field(
+        default=30,
+        gt=0,
+        description="Days a stored tool result stays readable with query_tool_result before a daily sweep deletes it.",
+    )
 
     # Chat attachments.
     ATTACHMENT_BUDGET_SHARE: float = Field(

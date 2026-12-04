@@ -68,6 +68,8 @@ dependencies = [
   # Fetches pinned model files: local embeddings and the decision model.
   "huggingface-hub>=1.16.1,<2",
   "jinja2>=3.1.6,<4",
+  # query_tool_result reads stored tool results with JMESPath expressions.
+  "jmespath>=1.1.0,<2",
   "kombu>=5.6.2,<6",
   "markdownify>=1.2.3,<2",
   "msal>=1.37.0,<2",
