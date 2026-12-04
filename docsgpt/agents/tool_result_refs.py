@@ -40,7 +40,7 @@ _MAX_LINE_CHARS = 2000
 PATTERN_MAX_CHARS = 200
 MATCH_MAX_CHARS = 100_000
 # Serialized bytes of parsed results one executor keeps in memory for its turn.
-CACHE_MAX_BYTES = 16_000_000
+CACHE_MAX_BYTES = 8_000_000
 REGEX_TIMEOUT_SECONDS = 0.05
 PATTERN_BUDGET_SECONDS = 2.0
 _TURN_PREFIX = "turn:"
@@ -434,8 +434,9 @@ def _matcher(pattern: str) -> Union[_Search, str]:
 
 _CAPPED_NOTE = (
     f"Some entries are longer than {MATCH_MAX_CHARS:,} characters; the pattern was matched against only their "
-    f"first {MATCH_MAX_CHARS:,} characters, so a match further in was missed. Use an expression to select fields."
+    f"first {MATCH_MAX_CHARS:,} characters, so a match further in was missed."
 )
+_CAPPED_JSON_HINT = " Use an expression to select fields."
 
 
 _TOO_SLOW = "Error: the pattern took too long to match; use a simpler one (plain words work)."
@@ -497,7 +498,7 @@ def _query_json(
                 return _TOO_SLOW
             response["pattern"] = pattern
             if search.capped:
-                response["pattern_note"] = _CAPPED_NOTE
+                response["pattern_note"] = _CAPPED_NOTE + _CAPPED_JSON_HINT
         window = value[offset: offset + limit] if limit is not None else value[offset:]
         page = _fit(window, budget)
         response.update({"total": len(value), "offset": offset, "count": len(page), "items": page})
