@@ -185,6 +185,20 @@ def _mcp(*texts, is_error=False):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_a_filled_secret_escaped_in_json_text_stays_out_once_parsed(ascii_only):
+    from docsgpt.agents.tool_executor import with_json_escapes
+    from docsgpt.monitors import secret_refs
+
+    secret = 'pä"ss-123'
+    result = _mcp(json.dumps({"token": secret, "n": 1}, ensure_ascii=ascii_only))
+    # As the executor redacts a call's value, before a job or a stored result parses its JSON text.
+    redacted = secret_refs.redact(result, with_json_escapes({secret: "{{secret:K}}"}))
+    assert refs.stored_value(redacted) == {"token": "{{secret:K}}", "n": 1}
+    assert secret_refs.redact(f"raw {secret}", with_json_escapes({secret: "{{secret:K}}"})) == "raw {{secret:K}}"
+
+
+@pytest.mark.unit
 class TestMcpResults:
     def test_a_json_text_result_is_stored_as_its_data_and_pages(self, storage, small_cap):
         executor = _executor()

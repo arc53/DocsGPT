@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from collections import Counter, OrderedDict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
@@ -342,6 +342,18 @@ def _scan_text(result: Any) -> str:
     lines: List[str] = []
     _scan_lines(result, "", lines)
     return "\n".join(lines)
+
+
+def with_json_escapes(secrets: Mapping[str, str]) -> Dict[str, str]:
+    """``secrets`` plus each value as JSON text escapes it, so an echo inside a JSON string is put back too."""
+    out = dict(secrets)
+    for value, ref in secrets.items():
+        if not isinstance(value, str) or not value:
+            continue
+        for escaped in (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]):
+            if escaped != value:
+                out.setdefault(escaped, ref)
+    return out
 
 
 def bound_result_full(text: str) -> str:
@@ -2743,7 +2755,8 @@ class ToolExecutor:
                         raise
                     message = secret_refs.redact(str(exc) or type(exc).__name__, known_secrets)
                     raise RuntimeError(message) from None
-            return secret_refs.redact(value, known_secrets) if known_secrets else value
+            # A JSON text block may carry a secret escaped; parsing it later (a stored result) would undo that.
+            return secret_refs.redact(value, with_json_escapes(known_secrets)) if known_secrets else value
 
         self.current_call_id = call_id
 
