@@ -166,6 +166,28 @@ describe('PromptTextArea mention menu', () => {
     expect(onChange).toHaveBeenCalledWith('Refund for {{ source.content }}');
   });
 
+  it("names the field's hint as the textarea's description", () => {
+    act(() => {
+      root.render(
+        <PromptTextArea
+          label="Message"
+          hint="Sent as the step's instructions."
+          value=""
+          onChange={() => undefined}
+          nodes={[]}
+          edges={[]}
+          selectedNodeId="n1"
+        />,
+      );
+    });
+    const textarea = container.querySelector('textarea')!;
+    const describedBy = textarea.getAttribute('aria-describedby');
+    expect(describedBy).not.toBeNull();
+    expect(document.getElementById(describedBy!)!.textContent).toBe(
+      "Sent as the step's instructions.",
+    );
+  });
+
   it('pads the text layer like the textarea, so the text keeps up with the caret', () => {
     render('hello');
     const textarea = container.querySelector('textarea')!;
@@ -175,6 +197,18 @@ describe('PromptTextArea mention menu', () => {
       expect(el.className).toMatch(/(^| )py-2( |$)/);
     }
     expect(textarea.className).not.toMatch(/\bp[tb]-/);
+  });
+
+  // One ring per control: the frame draws it, the textarea inside doesn't.
+  it('draws one frame with Textarea’s radius, border and focus ring', () => {
+    render('hello');
+    const textarea = container.querySelector('textarea')!;
+    const frame = textarea.parentElement!;
+    expect(frame.className).toMatch(/(^| )focus-within:ring-3( |$)/);
+    expect(frame.className).toMatch(/(^| )rounded-md( |$)/);
+    expect(frame.className).toMatch(/(^| )border-input( |$)/);
+    expect(textarea.className).not.toMatch(/ring|border/);
+    expect(textarea.className).not.toMatch(/rounded-xl/);
   });
 
   it('filters by the text typed after "{{"', () => {

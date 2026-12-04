@@ -93,6 +93,46 @@ describe('PromptEditor', () => {
     expect(menus()).toHaveLength(2);
   });
 
+  // A workflow step's own text: no name, and the step's variables first.
+  it('leaves the name out and leads the menus with the host one, in its groups', async () => {
+    const setContent = vi.fn();
+    await render({
+      withName: false,
+      content: 'Route it.',
+      setContent,
+      variables: [
+        {
+          label: 'Workflow variables',
+          options: [
+            { label: 'agent.query', value: 'agent.query', group: 'Input' },
+            { label: 'agent.ticket', value: 'agent.ticket', group: 'Triage' },
+          ],
+        },
+      ],
+    });
+    expect(labels().map((label) => label.textContent)).toEqual([
+      'modals.prompts.promptText',
+    ]);
+    expect(container.querySelector('input')).toBeNull();
+    expect(menus()).toHaveLength(3);
+    expect(menus()[0].textContent).toBe('Workflow variables');
+    await act(async () => {
+      menus()[0].dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(
+      Array.from(document.querySelectorAll('[data-slot="select-label"]')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['Input', 'Triage']);
+    const ticket = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
+    ).find((el) => el.textContent === 'agent.ticket')!;
+    await act(async () => ticket.click());
+    expect(setContent).toHaveBeenCalledWith('Route it. {{ agent.ticket }}');
+  });
+
   it("sits on the page's background", async () => {
     await render();
     for (const label of labels())

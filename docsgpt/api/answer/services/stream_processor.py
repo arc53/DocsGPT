@@ -249,19 +249,23 @@ _PROMPT_PRESETS_WITHOUT_ROW = ("reduce",)
 _LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
 
 
-def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None) -> Any:
-    """``prompt_id`` if ``principal`` (or the agent's sponsor) may use it, else ``"default"``.
+def authorized_prompt_id(
+    prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None, *, holder_type: str = "agent"
+) -> Any:
+    """``prompt_id`` if ``principal`` (or the holder's sponsor) may use it, else ``"default"``.
 
     Presets pass through. A custom prompt must be owned by ``principal`` or
     reach them through a team grant with ``use`` (checked live). On an agent
     run, a prompt the owner can't use still renders while the editor who
-    attached it (its sponsor) qualifies. A revoked, deleted or foreign prompt
-    falls back to the default prompt.
+    attached it (its sponsor) qualifies; a workflow step's prompt is checked
+    the same way against the workflow row. A revoked, deleted or foreign
+    prompt falls back to the default prompt.
 
     Args:
         prompt_id: The configured prompt (preset name, UUID or legacy id).
-        principal: The agent owner for an agent run, else the caller.
-        agent: The agent row on an agent run, for its ``resource_sponsors``.
+        principal: The holder's owner for an agent or workflow run, else the caller.
+        agent: The holder row (an agent, or a workflow for a step), for its ``resource_sponsors``.
+        holder_type: ``agent`` or ``workflow``: what ``agent`` is.
 
     Returns:
         The prompt id to render.
@@ -282,14 +286,14 @@ def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Option
     holder = {**agent, "user_id": principal} if agent and agent.get("id") else {"user_id": principal}
     try:
         with db_readonly() as conn:
-            access = ref_access(conn, "agent", holder, "prompt", pid) if principal else None
+            access = ref_access(conn, holder_type, holder, "prompt", pid) if principal else None
     except Exception:
         logger.exception("Prompt access check failed for %s", pid)
         access = None
     if access is not None and access.principal:
         return prompt_id
     log_stopped(
-        "agent" if agent else "chat", holder, "prompt", pid,
+        holder_type if agent else "chat", holder, "prompt", pid,
         access.reason if access is not None else REASON_OWNER_LOST_ACCESS,
     )
     return "default"

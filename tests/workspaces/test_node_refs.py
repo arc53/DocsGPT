@@ -71,6 +71,27 @@ class TestRetainNodeRefs:
             "tools": ["t-new", "t-keep"], "sources": ["s-new"], "model_id": "m-new",
         }
 
+    def test_a_saved_prompt_the_new_owner_cant_keep_goes(self):
+        # The step then runs its own text (``system_prompt``), which stays.
+        retention = _retention(keep_prompt=lambda v: v == "p-keep")
+        dropped = {"config": {"prompt_id": "p-drop", "system_prompt": "own text"}, "prompt_id": "p-flat"}
+        assert node_transform(retention)("agent", dropped) == {"config": {"prompt_id": None, "system_prompt": "own text"}}
+        kept = {"prompt_id": "p-keep"}
+        assert retain_node_refs("agent", kept, retention) == {"prompt_id": "p-keep"}
+
+    def test_prompts_are_kept_unless_the_policy_says_otherwise(self):
+        assert retain_node_refs("agent", {"prompt_id": "anything"}, _retention()) == {"prompt_id": "anything"}
+
+    def test_adoption_keeps_presets_and_prompts_the_adopter_can_use(self, pg_conn):
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+        from docsgpt.workspaces.node_refs import adoption_retention
+
+        mine = str(PromptsRepository(pg_conn).create("lena", "mine", "x")["id"])
+        theirs = str(PromptsRepository(pg_conn).create("someone", "theirs", "y")["id"])
+        retention = adoption_retention(pg_conn, "lena")
+        assert retention.keep_prompt("creative") and retention.keep_prompt(mine)
+        assert not retention.keep_prompt(theirs)
+
     def test_nested_settings_drop_their_flat_leftovers(self):
         config = {"config": {"tools": ["t-keep"]}, "tools": ["t-drop"], "sources": ["s-keep"], "title": "x"}
         assert node_transform(_retention())("agent", config) == {"config": {"tools": ["t-keep"]}, "title": "x"}

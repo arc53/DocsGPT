@@ -27,8 +27,12 @@ export type PromptSaveBlocker = 'name' | 'nameExists' | 'content' | 'template';
 type PromptDetailOptions = {
   /** The listed prompts: a name must not repeat one, and a copy's is free. */
   prompts: Prompt[];
-  /** A save went through: the prompt's id and name. */
-  onSaved: (saved: { id: string; name: string }) => void;
+  /**
+   * A save went through: the prompt's id and name, and whether the opening
+   * that saved is still the open one (`current`; false once it was closed,
+   * or another prompt opened, while the save ran).
+   */
+  onSaved: (saved: { id: string; name: string; current: boolean }) => void;
   /**
    * The folder of the workspace's tree a new prompt (Add, a copy) is filed
    * in: the one the page has open. None files it nowhere.
@@ -322,9 +326,11 @@ export function usePromptDetail({
     }
     if (result === 'conflict' && opening.current === current) setConflict(true);
     if (result === 'saved' && savedId) {
-      setBaseline({ name, content });
+      // The fields are another opening's once this one was left.
+      const stillOpen = opening.current === current;
+      if (stillOpen) setBaseline({ name, content });
       rememberVersion(savedId, version, current);
-      onSaved({ id: savedId, name: savedName });
+      onSaved({ id: savedId, name: savedName, current: stillOpen });
     } else if (!quiet) {
       showError(
         t(

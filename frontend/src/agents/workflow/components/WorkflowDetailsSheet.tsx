@@ -163,7 +163,7 @@ export default function WorkflowDetailsSheet({
           <Alert variant="destructive">
             <AlertTitle>{t('agents.workflow.builder.unableSave')}</AlertTitle>
             <AlertDescription>
-              <ul className="flex list-inside list-disc flex-col gap-1 wrap-break-word">
+              <ul className="flex list-disc flex-col gap-1 pl-5 wrap-break-word">
                 {errors.map((error, index) => (
                   <li key={index}>{error}</li>
                 ))}
