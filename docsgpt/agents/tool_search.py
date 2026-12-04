@@ -1,12 +1,4 @@
-"""Tool search: a turn with many tool actions sends the model its core ones and lets it find the rest.
-
-Past a threshold of actions (``TOOL_SEARCH_THRESHOLD``, or the agent's ``config.tool_search``) the model gets
-only the core actions and ``search_tools``. The core is never deferred: the tools a turn adds itself (server,
-retrieval and meta tools, ``CORE_TOOL_IDS``), client tools, and actions called earlier in the conversation. The
-deferred ones keep their names and mapping, so a call by exact name still resolves; a call or a search makes them
-callable for the rest of the turn. What was made callable is kept in the ``search_tools`` entry of ``tools_dict``,
-which a paused turn saves, so its resume sends the same tools.
-"""
+"""Tool search: past a threshold a turn sends its core tool actions and finds the rest with ``search_tools``."""
 
 from __future__ import annotations
 
@@ -58,7 +50,12 @@ _TOOL_WEIGHT = 2.0
 _PARAM_WEIGHT = 1.5
 _TEXT_WEIGHT = 1.0
 _PREFIX_FACTOR = 0.5
-_WORD = re.compile(r"[0-9A-Za-z]+")
+# Share of the best score a hit needs to be returned.
+_WEAK_HIT = 0.3
+_WORD = re.compile(r"[^\W_]+")
+_NAME_WORD = re.compile(r"[\w-]+")
+_NOT_PLURAL = frozenset({"news", "series", "species", "always", "perhaps", "does", "this", "status", "alias"})
+_NOT_PLURAL_ENDINGS = ("ss", "us", "is", "ews")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _STOPWORDS = frozenset(
     {
@@ -81,10 +78,12 @@ def tokenize(text: Any) -> List[str]:
 
 
 def _stem(token: str) -> str:
-    """``token`` without a plural ending, so "issues" finds "issue"."""
+    """``token`` without a plural ending, so "issues" finds "issue" (never "news" to "new")."""
+    if len(token) < 4 or token in _NOT_PLURAL or token.endswith(_NOT_PLURAL_ENDINGS):
+        return token
     if len(token) > 4 and token.endswith("ies"):
         return token[:-3] + "y"
-    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+    if token.endswith("s"):
         return token[:-1]
     return token
 
@@ -165,6 +164,15 @@ class ToolCatalog:
             logger.info("tool_search_activated", extra={"actions": added})
         return added
 
+    def register(self, schemas: Sequence[Dict], mapping: Mapping[str, Any]) -> None:
+        """Add tools a turn joined after its catalog was made (``query_tool_result``) as core and already sent."""
+        for entry in _catalog(self._tools_dict, list(schemas), mapping, set()):
+            if entry.name not in self.entries:
+                entry.core = True
+                self.entries[entry.name] = entry
+                self._active.add(entry.name)
+                self._index = None
+
     def _record(self, entry: CatalogEntry) -> None:
         """Keep ``entry`` callable in a resume of this turn (the paused turn saves ``tools_dict``)."""
         holder = self._tools_dict.get(SEARCH_TOOLS_TOOL_ID)
@@ -234,7 +242,9 @@ class ToolCatalog:
             if score > 0:
                 scored.append((score, position))
         scored.sort(key=lambda item: (-item[0], item[1]))
-        return [docs[position] for _score, position in scored[: max(1, limit)]]
+        # Hits far below the best are noise (a shared word): not returned, so never made callable.
+        floor = scored[0][0] * _WEAK_HIT if scored else 0.0
+        return [docs[position] for score, position in scored[: max(1, limit)] if score >= floor]
 
     def groups(self) -> List[Tuple[str, int]]:
         """``(tool label, actions)`` of the agent's tools that have actions waiting, in catalog order."""
@@ -467,12 +477,20 @@ def _search_description(groups: List[Tuple[str, int]]) -> str:
     )
 
 
-def prepare(agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]] = None) -> Any:
-    """The tools the model gets this turn: ``schemas``, or past the threshold the core ones and ``search_tools``.
+def activate_called(executor: Any, name: Any) -> None:
+    """Declare a held-back action the model called, whether the call then runs, pauses or is refused."""
+    catalog = catalog_of(executor)
+    if catalog is not None and isinstance(name, str):
+        catalog.activate([name])
 
-    The first call of a turn decides; a later one (a re-plan, a resume) follows the ``search_tools`` entry the
-    first left in ``tools_dict``. Either way the executor's ``tool_catalog`` describes the result.
-    """
+
+def named_in(text: Any) -> Set[str]:
+    """The words of ``text`` that could be action names, for keeping the actions a prompt names listed."""
+    return set(_NAME_WORD.findall(text)) if isinstance(text, str) else set()
+
+
+def prepare(agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]] = None) -> Any:
+    """The tools the model gets this turn, decided once per ``tools_dict``: all, or the core and ``search_tools``."""
     executor = getattr(agent, "tool_executor", None)
     if executor is None:
         return schemas

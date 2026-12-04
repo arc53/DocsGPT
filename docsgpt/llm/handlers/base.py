@@ -178,6 +178,11 @@ def activate_query_tool(agent: Any, tools_dict: Optional[Dict], executor: Any) -
     if schemas and isinstance(tools, list):
         # In place: the turn's tool catalog holds this list (``tool_search``).
         tools.extend(schemas)
+    from docsgpt.agents.tool_search import catalog_of
+
+    catalog = catalog_of(executor)
+    if catalog is not None and schemas:
+        catalog.register(schemas, getattr(executor, "_name_to_tool", None) or {})
     return bool(schemas)
 
 
@@ -1870,6 +1875,11 @@ class LLMHandler(ABC):
 
             # Tell the tools how much context a result may still take.
             self._set_context_room(agent, updated_messages)
+
+            # A held-back action the model called is declared from now on, run or refused.
+            from docsgpt.agents.tool_search import activate_called
+
+            activate_called(getattr(agent, "tool_executor", None), call.name)
 
             # ---- Pause check: approval / client-side execution ----
             llm_class = agent.llm.__class__.__name__

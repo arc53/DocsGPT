@@ -1253,13 +1253,17 @@ class BaseAgent(ABC):
         self.tool_executor.question_screen = self._screen_questions
         # Past the tool search threshold the model gets the core actions and
         # ``search_tools``; the rest stay callable by name (``tool_search``).
+        # Actions the prompt names stay listed too.
         self.tools = tool_search.prepare(
             self,
             tools_dict,
             self.tool_executor.prepare_tools_for_llm(tools_dict),
-            called=getattr(self, "_turn_called_names", None),
+            called=set(getattr(self, "_turn_called_names", None) or ()) | tool_search.named_in(self.prompt),
         )
         self.turn_capabilities = self._compute_turn_capabilities(tools_dict)
+        # The attachment manifest names the code action: the model must have it.
+        if self.turn_capabilities.sandbox_action:
+            tool_search.activate_called(self.tool_executor, self.turn_capabilities.sandbox_action)
         self._sync_attachments_tool()
 
     def _offers_questions(self) -> bool:

@@ -107,6 +107,7 @@ class TestTokenize:
         assert tokenize("getHTTPResponse") == ["get", "http", "response"]
         assert tokenize("Find the issues for my repo") == ["find", "issue", "repo"]
         assert tokenize("entries") == ["entry"]
+        assert tokenize("news status address analysis tags") == ["news", "status", "address", "analysis", "tag"]
 
 
 @pytest.mark.unit
@@ -224,6 +225,32 @@ class TestRanking:
         text = catalog.run_search("xylophone")
         assert "No tools match" in text and "GitHub (20)" in text
 
+    def test_weak_hits_are_not_returned_or_made_callable(self, threshold):
+        tools_dict = _tools()
+        tools_dict["news"] = {
+            "id": "news", "name": "news_feed", "display_name": "Headlines", "config": {},
+            "actions": [_action("fetch_headlines", "Latest news from the wires.", ["topic"])],
+        }
+        for action in tools_dict[GITHUB_ID]["actions"]:
+            action["description"] += " Opens a new one when needed."
+        agent = _agent()
+        _prepare(agent, tools_dict)
+        catalog = agent.tool_executor.tool_catalog
+        assert [e.name for e in catalog.search("news", 5)] == ["fetch_headlines"]
+        catalog.run_search("news")
+        assert _names(agent.tools) == [SEARCH_TOOLS, "fetch_headlines"]
+
+    def test_non_english_text_is_searchable(self, threshold):
+        tools_dict = _tools()
+        tools_dict["ru"] = {
+            "id": "ru", "name": "mcp_tool", "display_name": "Погода", "config": {},
+            "actions": [_action("weather_now", "Текущая погода в городе.", ["город"])],
+        }
+        agent = _agent()
+        _prepare(agent, tools_dict)
+        assert tokenize("Текущая погода") == ["текущая", "погода"]
+        assert agent.tool_executor.tool_catalog.search("погода", 3)[0].name == "weather_now"
+
     def test_the_tools_a_turn_adds_itself_are_not_ranked(self, catalog):
         assert all(e.tool_id != SEARCH_TOOLS_TOOL_ID for e in catalog.search("search tools", 10))
 
@@ -281,6 +308,18 @@ class TestActivation:
         tool_search.keep_decision(resumed, tools_dict)
         assert len(_prepare(resumed, tools_dict)) == 32
         assert resumed.tool_executor.tool_catalog.searching is False
+
+    def test_the_query_tool_joining_mid_turn_is_in_the_catalog(self, threshold):
+        from docsgpt.llm.handlers.base import activate_query_tool
+
+        agent = _agent()
+        tools_dict = _tools()
+        _prepare(agent, tools_dict)
+        activate_query_tool(agent, tools_dict, agent.tool_executor)
+        catalog = agent.tool_executor.tool_catalog
+        assert [e.name for e in catalog.active_entries()] == [SEARCH_TOOLS, "query_tool_result"]
+        assert catalog.entries["query_tool_result"].core is True
+        assert "query_tool_result" in agent.tool_executor._available_tool_names(tools_dict)
 
     def test_activate_ignores_unknown_and_active_names(self, threshold):
         agent = _agent()
@@ -341,8 +380,71 @@ class TestDirectCall:
         agent = _agent()
         tools_dict = _tools()
         _prepare(agent, tools_dict)
-        listed = agent.tool_executor._available_tool_names(tools_dict)
-        assert listed == f"{SEARCH_TOOLS}; search_tools finds more"
+        assert agent.tool_executor._available_tool_names(tools_dict) == "search_tools, which finds the rest"
+        agent.tool_executor.tool_catalog.activate(["list_issue"])
+        assert agent.tool_executor._available_tool_names(tools_dict) == "list_issue; search_tools finds more"
+
+    def test_code_can_run_a_held_back_action_without_declaring_it(self, threshold, mock_tool_manager):
+        mock_tool_manager.load_tool.return_value.execute_action = Mock(return_value="ok")
+        agent = _agent()
+        tools_dict = _tools()
+        _prepare(agent, tools_dict)
+        call = SimpleNamespace(id="c2", name="list_branch", arguments=json.dumps({"repository": "a/b"}))
+
+        gen = agent.tool_executor.execute(tools_dict, call, "OpenAILLM", activate_deferred=False)
+        while True:
+            try:
+                next(gen)
+            except StopIteration as stop:
+                result, _call_id = stop.value
+                break
+
+        assert result == "ok"
+        assert _names(agent.tools) == [SEARCH_TOOLS]
+        assert agent.tool_executor.tool_catalog.is_deferred("list_branch")
+
+    def test_a_refused_call_still_declares_the_action(self, threshold, monkeypatch):
+        from docsgpt.llm.handlers.base import LLMHandler, ToolCall
+
+        class _Handler(LLMHandler):
+            def parse_response(self, response):
+                return None
+
+            def create_tool_message(self, tool_call, result):
+                return {"role": "tool", "tool_call_id": tool_call.id, "content": str(result)}
+
+            def _iterate_stream(self, response):
+                yield from response
+
+        monkeypatch.setattr(
+            "docsgpt.agents.tool_executor.record_refused_call", lambda *a, **k: {"call_id": "c3", "status": "denied"}
+        )
+        monkeypatch.setattr("docsgpt.agents.tool_executor.refusal_texts", lambda *a: ("Not here.", "Not here."))
+        tools_dict = _tools()
+        holder = _agent()
+        _prepare(holder, tools_dict)
+        executor = holder.tool_executor
+        executor.check_pause = Mock(return_value={
+            "call_id": "c3", "name": "delete_branch", "llm_name": "delete_branch", "tool_name": "mcp_tool",
+            "tool_id": GITHUB_ID, "action_name": "delete_branch", "arguments": {},
+            "pause_type": "headless_denied", "deny_reason": "Not here.",
+        })
+        agent = Mock()
+        agent.tool_executor = executor
+        agent.tools = holder.tools
+        agent._check_context_limit = Mock(return_value=False)
+
+        gen = _Handler().handle_tool_calls(
+            agent, [ToolCall(id="c3", name="delete_branch", arguments="{}")], tools_dict, []
+        )
+        while True:
+            try:
+                next(gen)
+            except StopIteration:
+                break
+
+        agent._execute_tool_action.assert_not_called()
+        assert "delete_branch" in _names(agent.tools)
 
 
 @pytest.mark.unit
@@ -423,6 +525,34 @@ class TestAgents:
         sent = _names(agent.tools)
         assert "search" in sent and "reason" in sent and SEARCH_TOOLS in sent
         assert "create_issue" not in sent
+
+    def test_actions_the_prompt_names_stay_listed(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, threshold
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        prompt = "Always check open work with list_issue before answering."
+        agent = ClassicAgent(**{**agent_base_params, "prompt": prompt})
+        agent._llm_supports_tools = lambda: True
+        agent._prepare_tools(_tools())
+        assert _names(agent.tools) == ["list_issue", SEARCH_TOOLS]
+
+    def test_the_code_action_the_manifest_names_is_declared(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, threshold, monkeypatch
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        monkeypatch.setattr("docsgpt.agents.base.sandbox_configured", lambda: True)
+        tools_dict = _tools()
+        tools_dict["sandbox"] = {
+            "id": "sandbox", "name": "code_executor", "display_name": "Code", "config": {},
+            "actions": [_action("run_code", "Run Python in a sandbox.", ["code"])],
+        }
+        agent = ClassicAgent(**agent_base_params)
+        agent._llm_supports_tools = lambda: True
+        agent._prepare_tools(tools_dict)
+        assert agent.turn_capabilities.sandbox_action == "run_code"
+        assert _names(agent.tools) == [SEARCH_TOOLS, "run_code"]
 
     def test_a_resumed_turn_keeps_its_paused_call_listed(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, threshold

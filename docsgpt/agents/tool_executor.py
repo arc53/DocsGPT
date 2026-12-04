@@ -2278,8 +2278,12 @@ class ToolExecutor:
         if len(names) > self.MAX_ADVERTISED_TOOL_NAMES:
             hidden = len(names) - self.MAX_ADVERTISED_TOOL_NAMES
             names = names[: self.MAX_ADVERTISED_TOOL_NAMES] + [f"and {hidden} more"]
-        listed = ", ".join(names) if names else "(none available)"
-        return f"{listed}; search_tools finds more" if searching else listed
+        if searching:
+            others = [name for name in names if name != "search_tools"]
+            if not others:
+                return "search_tools, which finds the rest"
+            return f"{', '.join(others)}; search_tools finds more"
+        return ", ".join(names) if names else "(none available)"
 
     # After this many unresolvable calls to the same name, refuse rather than
     # re-run.
@@ -2289,8 +2293,11 @@ class ToolExecutor:
     # :meth:`_available_tool_names`.
     MAX_ADVERTISED_TOOL_NAMES = 30
 
-    def execute(self, tools_dict: Dict, call, llm_class_name: str):
+    def execute(self, tools_dict: Dict, call, llm_class_name: str, *, activate_deferred: bool = True):
         """Execute a tool call. Yields status events, returns (result, call_id).
+
+        ``activate_deferred`` off (code calling tools, not the model) runs an
+        action held back for ``search_tools`` without adding it to the model's tools.
 
         Every call is recorded as an ``execute_tool`` trace span; its outcome
         is read from the ``tool_calls`` entry each branch of :meth:`_execute`
@@ -2303,7 +2310,7 @@ class ToolExecutor:
         # An action held back for search runs when called by its exact name,
         # and the model gets its schema for the rest of the turn.
         catalog = getattr(self, "tool_catalog", None)
-        if catalog is not None and callable(getattr(catalog, "activate", None)):
+        if activate_deferred and catalog is not None and callable(getattr(catalog, "activate", None)):
             catalog.activate([getattr(call, "name", None)])
         span = record_tool_span_start(call)
         recorded = len(self.tool_calls)

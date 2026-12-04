@@ -14,6 +14,7 @@ from docsgpt.agents.tools.graph_search import add_graph_search_tool
 from docsgpt.agents.tools.internal_search import add_internal_search_tool
 from docsgpt.agents.tools.wiki import add_wiki_tool
 from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
+from docsgpt.agents.tool_search import activate_called
 from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
 from docsgpt.logging import LogContext
 
@@ -650,6 +651,8 @@ class ResearchAgent(BaseAgent):
             messages.append(batch_assistant)
 
         for call in tool_calls:
+            # A held-back action the model called is declared from now on, run or refused.
+            activate_called(executor, call.name)
             # A step runs inside one turn and nobody can answer a pause here,
             # so a call that would pause (approval, a connection, the client,
             # an outside caller's write on the owner's account) is refused.
