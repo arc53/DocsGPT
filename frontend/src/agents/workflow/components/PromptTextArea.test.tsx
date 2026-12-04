@@ -166,6 +166,28 @@ describe('PromptTextArea mention menu', () => {
     expect(onChange).toHaveBeenCalledWith('Refund for {{ source.content }}');
   });
 
+  it("names the field's hint as the textarea's description", () => {
+    act(() => {
+      root.render(
+        <PromptTextArea
+          label="Message"
+          hint="Sent as the step's instructions."
+          value=""
+          onChange={() => undefined}
+          nodes={[]}
+          edges={[]}
+          selectedNodeId="n1"
+        />,
+      );
+    });
+    const textarea = container.querySelector('textarea')!;
+    const describedBy = textarea.getAttribute('aria-describedby');
+    expect(describedBy).not.toBeNull();
+    expect(document.getElementById(describedBy!)!.textContent).toBe(
+      "Sent as the step's instructions.",
+    );
+  });
+
   it('pads the text layer like the textarea, so the text keeps up with the caret', () => {
     render('hello');
     const textarea = container.querySelector('textarea')!;

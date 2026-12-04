@@ -1,5 +1,6 @@
 import { Braces, Plus } from 'lucide-react';
 import {
+  type ComponentProps,
   type ReactNode,
   useCallback,
   useId,
@@ -20,7 +21,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { FormField } from '@/components/ui/form-field';
+import { FormField, useFormFieldControl } from '@/components/ui/form-field';
 import { cn, fieldFrame } from '@/lib/utils';
 import {
   Popover,
@@ -297,6 +298,14 @@ function groupBySection(
   return groups;
 }
 
+/**
+ * The bare textarea, wired to the FormField around it (its hint's
+ * aria-describedby) like ui/Textarea; outside one its props pass as-is.
+ */
+function FieldTextarea(props: ComponentProps<'textarea'>) {
+  return <textarea {...useFormFieldControl(props)} />;
+}
+
 function HighlightedOverlay({ text }: { text: string }) {
   const parts = text.split(/(\{\{[^}]*\}\})/g);
   return (
@@ -554,7 +563,7 @@ export default function PromptTextArea({
           )}
         </div>
 
-        <textarea
+        <FieldTextarea
           id={textareaId}
           ref={textareaRef}
           value={value}
