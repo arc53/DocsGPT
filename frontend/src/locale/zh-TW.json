@@ -1160,6 +1160,7 @@
           "description": "將它的提示詞、知識、工具、代理類型、模型和 JSON Schema 複製到此步驟。之後可以修改。",
           "empty": "沒有可以作為起點的代理",
           "leftOut_other": "「{{name}}」使用的 {{count}} 個項目在這裡無法供你使用，已略過。",
+          "loadError": "無法載入你的代理。",
           "menu": "從代理複製…",
           "placeholder": "選擇代理",
           "promptKept": "你無法在這裡使用「{{name}}」的提示詞，因此此步驟保留自己的提示詞。",

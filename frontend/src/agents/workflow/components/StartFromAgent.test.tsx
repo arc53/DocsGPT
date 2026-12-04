@@ -354,4 +354,39 @@ describe('StartFromAgent', () => {
       expect.objectContaining({ payload: [SUPPORT] }),
     );
   });
+
+  it('says the list is loading, not that there are no agents', async () => {
+    (store.state.preference as Record<string, unknown>).agents = null;
+    service.getAgents.mockReturnValue(new Promise(() => undefined));
+    await render();
+    await openPicker();
+    const list = document.body.querySelector('[cmdk-empty]')!;
+    expect(list.textContent).toBe('loading');
+    expect(container.querySelector('[data-slot="empty-state"]')).toBeNull();
+  });
+
+  it('says a failed load, with Retry that loads again', async () => {
+    (store.state.preference as Record<string, unknown>).agents = null;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    service.getAgents.mockResolvedValueOnce({ ok: false });
+    await render();
+    await act(async () => undefined);
+    const error = container.querySelector<HTMLElement>(
+      '[data-slot="empty-state"]',
+    )!;
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.textContent).toContain(
+      'agents.workflow.builder.fromAgent.loadError',
+    );
+    service.getAgents.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve([SUPPORT]),
+    });
+    await act(async () => button('retry')!.click());
+    expect(service.getAgents).toHaveBeenCalledTimes(2);
+    expect(store.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: [SUPPORT] }),
+    );
+    expect(container.querySelector('[data-slot="empty-state"]')).toBeNull();
+  });
 });

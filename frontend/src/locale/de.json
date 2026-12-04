@@ -1164,6 +1164,7 @@
           "empty": "Keine Agenten, mit denen du beginnen kannst",
           "leftOut_one": "{{count}} Element von „{{name}}“ steht dir hier nicht zur Verfügung und wurde ausgelassen.",
           "leftOut_other": "{{count}} Elemente von „{{name}}“ stehen dir hier nicht zur Verfügung und wurden ausgelassen.",
+          "loadError": "Deine Agenten konnten nicht geladen werden.",
           "menu": "Von Agent kopieren…",
           "placeholder": "Agenten wählen",
           "promptKept": "Den Prompt von „{{name}}“ kannst du hier nicht verwenden, daher behält dieser Schritt seinen eigenen.",

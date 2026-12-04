@@ -6,6 +6,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Avatar } from '@/components/ui/avatar';
 import { Card } from '@/components/ui/card';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
+import { EmptyState } from '@/components/ui/empty-state';
 import { SectionHeader } from '@/components/ui/section-header';
 
 import userService from '../../../api/services/userService';
@@ -110,24 +111,36 @@ export default function StartFromAgent({
     boxRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [requested]);
 
-  // The list is read once, by whichever page needs it first.
+  // The list is read once, by whichever page needs it first. A failed read
+  // says so under the picker, with Retry, rather than "no agents".
   const loading = useRef(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
-    if (!shown || agents !== null || loading.current) return;
+    if (!shown || agents !== null || loading.current || loadFailed) return;
     loading.current = true;
     const workspace = captureWorkspace();
     userService
       .getAgents(token)
-      .then((response: Response) => (response.ok ? response.json() : null))
-      .then((data: Agent[] | null) => {
-        if (Array.isArray(data) && workspace.isCurrent())
-          dispatch(setAgents(data));
+      .then((response: Response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
       })
-      .catch((error: unknown) => console.error(error))
+      .then((data: unknown) => {
+        if (!workspace.isCurrent()) return;
+        if (!Array.isArray(data)) throw new Error('Unexpected agents response');
+        dispatch(setAgents(data as Agent[]));
+      })
+      .catch((error: unknown) => {
+        console.error(error);
+        if (workspace.isCurrent()) setLoadFailed(true);
+      })
       .finally(() => {
         loading.current = false;
       });
-  }, [shown, agents, token, dispatch]);
+  }, [shown, agents, token, dispatch, loadFailed]);
+  // Another page may read the list after a failure here; then it shows.
+  const agentsLoading = agents === null && !loadFailed;
+  const agentsFailed = agents === null && loadFailed;
 
   // What the step's own pickers offer the caller.
   const pickerPrompts = useMemo(
@@ -262,7 +275,11 @@ export default function StartFromAgent({
             onValueChange={pick}
             placeholder={t('agents.workflow.builder.fromAgent.placeholder')}
             searchPlaceholder={t('agents.workflow.builder.fromAgent.search')}
-            emptyText={t('agents.workflow.builder.fromAgent.empty')}
+            emptyText={
+              agentsLoading
+                ? t('loading')
+                : t('agents.workflow.builder.fromAgent.empty')
+            }
             open={open}
             onOpenChange={(next) => {
               setOpen(next);
@@ -271,6 +288,15 @@ export default function StartFromAgent({
             }}
             mobileSheet
           />
+          {agentsFailed && (
+            <EmptyState
+              size="xs"
+              tone="destructive"
+              illustration="none"
+              title={t('agents.workflow.builder.fromAgent.loadError')}
+              onRetry={() => setLoadFailed(false)}
+            />
+          )}
         </Card>
       )}
       {notice && (

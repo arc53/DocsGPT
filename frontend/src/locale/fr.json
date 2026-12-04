@@ -1198,6 +1198,7 @@
           "leftOut_many": "{{count}} éléments utilisés par « {{name}} » ne sont pas disponibles pour vous ici et ont été omis.",
           "leftOut_one": "{{count}} élément utilisé par « {{name}} » n’est pas disponible pour vous ici et a été omis.",
           "leftOut_other": "{{count}} éléments utilisés par « {{name}} » ne sont pas disponibles pour vous ici et ont été omis.",
+          "loadError": "Impossible de charger vos agents.",
           "menu": "Copier depuis un agent…",
           "placeholder": "Choisissez un agent",
           "promptKept": "Vous ne pouvez pas utiliser ici le prompt de « {{name}} », cette étape garde donc le sien.",

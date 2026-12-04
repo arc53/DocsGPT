@@ -1185,6 +1185,7 @@
           "empty": "No agents to start from",
           "leftOut_one": "{{count}} item {{name}} uses isn't available to you here, so it was left out.",
           "leftOut_other": "{{count}} items {{name}} uses aren't available to you here, so they were left out.",
+          "loadError": "Couldn't load your agents.",
           "menu": "Copy from agent…",
           "placeholder": "Pick an agent",
           "promptKept": "{{name}}'s prompt isn't one you can use here, so this step keeps its own.",

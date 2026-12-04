@@ -1160,6 +1160,7 @@
           "description": "将它的提示词、知识、工具、智能体类型、模型和 JSON Schema 复制到此步骤。之后可以修改。",
           "empty": "没有可以作为起点的智能体",
           "leftOut_other": "“{{name}}”使用的 {{count}} 个项目在这里对你不可用，已省略。",
+          "loadError": "无法加载你的智能体。",
           "menu": "从智能体复制…",
           "placeholder": "选择智能体",
           "promptKept": "你无法在这里使用“{{name}}”的提示词，因此此步骤保留自己的提示词。",
