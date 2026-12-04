@@ -660,14 +660,22 @@ function WorkflowBuilderInner() {
     [selectedNode],
   );
 
-  const { takeSnapshot, undo, redo, clearHistory, canUndo, canRedo } =
-    useUndoRedo({
-      nodes,
-      edges,
-      setNodes,
-      setEdges,
-      onRestore: handleHistoryRestore,
-    });
+  const {
+    takeSnapshot,
+    undo: undoNow,
+    redo: redoNow,
+    peekUndo,
+    peekRedo,
+    clearHistory,
+    canUndo,
+    canRedo,
+  } = useUndoRedo({
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    onRestore: handleHistoryRestore,
+  });
 
   const snapshotBeforeCanvasChange = useCallback(
     () => takeSnapshot(),
@@ -920,6 +928,26 @@ function WorkflowBuilderInner() {
   useEffect(() => {
     openNodeIdRef.current = showNodeConfig ? (selectedNode?.id ?? null) : null;
   });
+
+  // Undo and Redo that would remove the open node leave it first: unsaved
+  // prompt text there isn't in the graph history.
+  const restoreLeaving = useCallback(
+    (restored: WorkflowSnapshot | undefined, restore: () => void) => {
+      const openId = openNodeIdRef.current;
+      if (openId && restored && !restored.nodes.some((n) => n.id === openId)) {
+        leaveOpenNode(restore);
+      } else restore();
+    },
+    [leaveOpenNode],
+  );
+  const undo = useCallback(
+    () => restoreLeaving(peekUndo(), undoNow),
+    [restoreLeaving, peekUndo, undoNow],
+  );
+  const redo = useCallback(
+    () => restoreLeaving(peekRedo(), redoNow),
+    [restoreLeaving, peekRedo, redoNow],
+  );
 
   const handleNodeClick = useCallback(
     (_event: React.MouseEvent, node: Node) => {

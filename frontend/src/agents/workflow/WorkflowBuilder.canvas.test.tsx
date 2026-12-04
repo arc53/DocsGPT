@@ -47,9 +47,11 @@ vi.mock('reactflow', () => {
     default: ({
       nodes,
       onNodeClick,
+      children,
     }: {
       nodes: FlowNode[];
       onNodeClick: (event: unknown, node: FlowNode) => void;
+      children?: React.ReactNode;
     }) => (
       // React Flow's own renderer class: the builder reads canvas keys by it.
       <div
@@ -66,6 +68,7 @@ vi.mock('reactflow', () => {
             {node.id}
           </button>
         ))}
+        {children}
       </div>
     ),
     ReactFlowProvider: ({ children }: { children: React.ReactNode }) => (
@@ -146,7 +149,16 @@ vi.mock('./NodePalette', () => ({
     </>
   ),
 }));
-vi.mock('./CanvasControls', () => ({ default: () => null }));
+// The canvas toolbar's props (its Undo and Redo) are read, not drawn.
+const controls = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}));
+vi.mock('./CanvasControls', () => ({
+  default: (props: Record<string, unknown>) => {
+    controls.props = props;
+    return null;
+  },
+}));
 // The node panel's own props (its lead and extra menu items) are read, not drawn.
 const nodePanel = vi.hoisted(() => ({
   props: null as Record<string, unknown> | null,
@@ -287,6 +299,7 @@ describe('WorkflowBuilder canvas', () => {
     api.updateAgent.mockReset().mockImplementation(() => ok({ id: 'a1' }));
     panel.props = null;
     nodePanel.props = null;
+    controls.props = null;
     sheet.props = null;
     dialogs.props = [];
     container = document.createElement('div');
@@ -1664,6 +1677,110 @@ describe('WorkflowBuilder canvas', () => {
       expect(
         container.querySelector('[data-testid="node-panel"]'),
       ).not.toBeNull();
+    });
+
+    // Undo and Redo that would remove the open step leave it first: its
+    // unsaved prompt text isn't in the graph history.
+    const nodeIds = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-node]')).map(
+        (el) => el.dataset.node!,
+      );
+    const panelOpen = () =>
+      container.querySelector('[data-testid="node-panel"]') !== null;
+    const holdLeave = () => {
+      const leaveRef = panel.props!.leaveRef as Leave;
+      const held: { then: (() => void) | null } = { then: null };
+      const guard = vi.fn((then: () => void) => {
+        held.then = then;
+      });
+      leaveRef.current = guard;
+      return { guard, held };
+    };
+    const addAgentStep = async () => {
+      const before = nodeIds();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-add="agent"]')!
+          .click(),
+      );
+      const added = nodeIds().find((id) => !before.includes(id))!;
+      await select(added);
+      return added;
+    };
+
+    it.each([
+      ['Cmd+Z', { key: 'z', metaKey: true }],
+      ['Ctrl+Z', { key: 'z', ctrlKey: true }],
+      ['the toolbar', null],
+    ])(
+      'asks before %s undoes the open step away, and changes nothing until it lets go',
+      async (_label, keys) => {
+        await render();
+        const added = await addAgentStep();
+        expect(shownNode()).toBe(added);
+        const { guard, held } = holdLeave();
+
+        if (keys) await press(document.body, keys);
+        else await act(async () => (controls.props!.onUndo as () => void)());
+        expect(guard).toHaveBeenCalledTimes(1);
+        // Cancelled (still unanswered): the step, its panel and its prompt
+        // view stay as they were.
+        expect(nodeIds()).toContain(added);
+        expect(panelOpen()).toBe(true);
+        expect(shownNode()).toBe(added);
+
+        await act(async () => held.then!());
+        expect(nodeIds()).not.toContain(added);
+        expect(panelOpen()).toBe(false);
+      },
+    );
+
+    it.each([
+      ['Cmd+Shift+Z', { key: 'z', metaKey: true, shiftKey: true }],
+      ['Ctrl+Y', { key: 'y', ctrlKey: true }],
+      ['the toolbar', null],
+    ])('asks before %s redoes the open step away', async (_label, keys) => {
+      await render();
+      await select('end');
+      await press(document.body, { key: 'Backspace' });
+      expect(nodeIds()).not.toContain('end');
+      await press(document.body, { key: 'z', ctrlKey: true });
+      expect(nodeIds()).toContain('end');
+      await select('agent');
+      const { guard, held } = holdLeave();
+      await select('end');
+      await act(async () => held.then!());
+      expect(shownNode()).toBe('end');
+      guard.mockClear();
+      held.then = null;
+
+      if (keys) await press(document.body, keys);
+      else await act(async () => (controls.props!.onRedo as () => void)());
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(nodeIds()).toContain('end');
+      expect(shownNode()).toBe('end');
+
+      await act(async () => held.then!());
+      expect(nodeIds()).not.toContain('end');
+      expect(panelOpen()).toBe(false);
+    });
+
+    it('undoes at once while the open step stays in the graph', async () => {
+      await render();
+      await select('agent');
+      const { guard } = holdLeave();
+      const before = nodeIds();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-add="note"]')!
+          .click(),
+      );
+      expect(nodeIds()).toHaveLength(before.length + 1);
+
+      await press(document.body, { key: 'z', ctrlKey: true });
+      expect(guard).not.toHaveBeenCalled();
+      expect(nodeIds()).toEqual(before);
+      expect(shownNode()).toBe('agent');
     });
   });
 });
