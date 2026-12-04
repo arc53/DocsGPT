@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 
 QUERY_TOOL_RESULT_TOOL_ID = "query_tool_result"
@@ -47,12 +48,41 @@ class QueryToolResultTool(Tool):
     """
 
     internal = True
+    action_contracts = {
+        QUERY_TOOL_RESULT: contract(
+            {
+                "anyOf": [
+                    obj(
+                        {
+                            "ref": scalar("string"),
+                            "expression": scalar("string"),
+                            "pattern": scalar("string"),
+                            "total": scalar("integer", "Items in the selected list."),
+                            "offset": scalar("integer"),
+                            "count": scalar("integer", "Items on this page."),
+                            "items": arr({}, "This page of the selected list."),
+                            "next_offset": scalar("integer", "Where the next page starts; absent on the last."),
+                            "result": {"description": "The selected value, when it is not a list."},
+                            "truncated_result": scalar("string"),
+                            "truncated_item": scalar("string"),
+                            "note": scalar("string"),
+                            "pattern_note": scalar("string"),
+                        },
+                        required=["ref"],
+                        description="A JSON result: a page of the selected list, or the selected value.",
+                    ),
+                    scalar("string", "A text result's lines under a header, or an error that shows the shape."),
+                ]
+            },
+            read_only=True,
+        ),
+    }
 
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:
         self.config = config or {}
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
-        return [
+        actions = [
             {
                 "name": QUERY_TOOL_RESULT,
                 "description": (
@@ -87,6 +117,7 @@ class QueryToolResultTool(Tool):
                 },
             }
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         return {}

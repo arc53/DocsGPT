@@ -825,6 +825,10 @@ class ToolExecutor:
         # see ``docsgpt.llm.tool_images``). The LLM handler moves them onto
         # that call's tool message; ``images_shown`` counts them per turn.
         self.pending_native_parts: List[Dict] = []
+        # Code that calls tools (not the model) sets this to get each MCP call's
+        # structured content, screened like the result, in ``structured_result``.
+        self.keep_structured_results = False
+        self.structured_result: Optional[Dict[str, Any]] = None
         self.images_shown = 0
         # Context a tool result may still take (tokens below the compression
         # threshold), set by the LLM handler before each call, and the
@@ -2285,6 +2289,7 @@ class ToolExecutor:
         from docsgpt.activity.flags import check_stream
 
         check_stream(getattr(self, "message_id", None))
+        self.structured_result = None
         span = record_tool_span_start(call)
         recorded = len(self.tool_calls)
         try:
@@ -2897,6 +2902,7 @@ class ToolExecutor:
                 view = self._app_view(
                     tool, tool_data, action_data, known_secrets, withheld=result is not unscreened
                 )
+                self._keep_structured(tool, tool_data, action_name, known_secrets, withheld=result is not unscreened)
             except Exception as exc:
                 if is_budget_exhausted(exc):
                     keep_interrupted(artifact_id or None)
@@ -3263,6 +3269,32 @@ class ToolExecutor:
                     return None
             view["result"] = result
         return view
+
+    def _keep_structured(
+        self, tool: Any, tool_data: Dict, action_name: str, secrets: Optional[Dict[str, str]], *, withheld: bool
+    ) -> None:
+        """Keep the call's structured content in ``structured_result`` when the caller asked for it.
+
+        The tool's copy is always drained. It gets what the model's copy got:
+        control characters stripped, secrets put back to their references, and
+        the tool-result guardrail; a verdict that would change it keeps none.
+
+        Raises:
+            Whatever the guardrail raises when the turn's budget runs out.
+        """
+        take = getattr(tool, "take_structured_result", None)
+        kept = take() if callable(take) else None
+        if not isinstance(kept, dict) or "value" not in kept or withheld:
+            return
+        if not getattr(self, "keep_structured_results", False):
+            return
+        value = sanitize_tool_result(kept["value"])
+        secrets = {**(secrets or {}), **self.exposed_secrets()}
+        if secrets:
+            value = secret_refs.redact(value, secrets)
+        screened = self._guardrail_tool_result(value, tool_data.get("name", ""), action_name)
+        if screened is value:
+            self.structured_result = {"value": value}
 
     def redact_app_result(self, result: Dict, secrets: Optional[Dict[str, str]] = None) -> Dict:
         """A ``CallToolResult`` as it may leave the server for an MCP App view.

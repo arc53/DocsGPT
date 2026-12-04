@@ -1,3 +1,4 @@
+from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 
 
@@ -47,8 +48,12 @@ class ThinkTool(Tool):
     def execute_action(self, action_name: str, **kwargs):
         return "Continue."
 
+    action_contracts = {
+        "reason": contract(scalar("string", "Always 'Continue.'"), read_only=True),
+    }
+
     def get_actions_metadata(self):
-        return [
+        actions = [
             {
                 "name": "reason",
                 "access": "read",
@@ -69,6 +74,7 @@ class ThinkTool(Tool):
                 },
             }
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {}

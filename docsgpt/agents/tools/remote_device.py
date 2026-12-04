@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 from docsgpt.devices.broker import get_broker
 from docsgpt.devices.denylist import check_denylist
@@ -94,12 +95,30 @@ class RemoteDeviceTool(Tool):
     # ------------------------------------------------------------------
     # Tool ABC
     # ------------------------------------------------------------------
+    action_contracts = {
+        "run_command": contract(
+            obj(
+                {
+                    "exit_code": scalar(["integer", "null"]),
+                    "stdout": scalar("string"),
+                    "stderr": scalar("string"),
+                    "duration_ms": scalar(["integer", "null"]),
+                    "device_name": scalar(["string", "null"]),
+                    "error": scalar(["string", "null"]),
+                    "truncated": scalar("boolean"),
+                    "note": scalar("string"),
+                }
+            ),
+            read_only=False,
+        ),
+    }
+
     def get_actions_metadata(self):
         device = self._device or {}
         device_name = device.get("name") or "remote device"
         description = device.get("description") or ""
         approval_mode = device.get("approval_mode") or "ask"
-        return [
+        actions = [
             {
                 "name": "run_command",
                 "description": (
@@ -137,6 +156,7 @@ class RemoteDeviceTool(Tool):
                 },
             }
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {

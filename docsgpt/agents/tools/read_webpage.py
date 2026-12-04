@@ -2,6 +2,7 @@ import codecs
 import re
 from urllib.parse import urljoin
 
+from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 from docsgpt.parser.markdown_conversion import html_to_markdown_text
 from docsgpt.security.safe_url import (
@@ -201,11 +202,15 @@ class ReadWebpageTool(Tool):
         except Exception as e:
             return f"Error fetching URL {url}: {e}"
 
+    action_contracts = {
+        "read_webpage": contract(scalar("string", "The page as Markdown, or an error starting with 'Error:'."), read_only=True),
+    }
+
     def get_actions_metadata(self):
         """
         Returns metadata for the actions supported by this tool.
         """
-        return [
+        actions = [
             {
                 "name": "read_webpage",
                 "description": (
@@ -228,6 +233,7 @@ class ReadWebpageTool(Tool):
                 },
             }
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         """

@@ -3,6 +3,7 @@ import logging
 from typing import Dict, List, Optional
 
 from docsgpt.agents.citations import register_citation
+from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
@@ -354,6 +355,17 @@ class InternalSearchTool(Tool):
                 count += 1
         return count
 
+    action_contracts = {
+        "search": contract(
+            scalar("string", "The matching passages, each labelled [n] with its source, or why none were found."),
+            read_only=True,
+        ),
+        "list_files": contract(
+            scalar("string", "The folder's subfolders and files, or why they could not be listed."),
+            read_only=True,
+        ),
+    }
+
     def get_actions_metadata(self):
         actions = [
             {
@@ -411,7 +423,7 @@ class InternalSearchTool(Tool):
                 }
             )
 
-        return actions
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {}
@@ -484,7 +496,7 @@ def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
             }
         )
 
-    return {"name": "internal_search", "actions": actions}
+    return {"name": "internal_search", "actions": with_contracts(actions, InternalSearchTool.action_contracts)}
 
 
 # Keep backward compat

@@ -42,13 +42,18 @@ def warnings_on() -> bool:
 
 
 def action_text(action: Dict[str, Any]) -> str:
-    """What the LLM reads of an action: its name, description and parameter descriptions, one per line."""
+    """What the LLM reads of an action: its name, description, parameter and return descriptions, one per line."""
     lines = [str(action.get("name") or ""), str(action.get("description") or "")]
     parameters = action.get("parameters") if isinstance(action.get("parameters"), dict) else {}
     properties = parameters.get("properties") if isinstance(parameters.get("properties"), dict) else {}
     for details in properties.values():
         if isinstance(details, dict) and isinstance(details.get("description"), str):
             lines.append(details["description"])
+    # The return schema (an MCP outputSchema) is server text too; code-calling tools show it to the model.
+    if isinstance(action.get("returns"), dict):
+        from docsgpt.agents.tools.action_contracts import schema_descriptions
+
+        lines.extend(schema_descriptions(action["returns"]))
     return "\n".join(lines) + "\n"
 
 

@@ -690,3 +690,152 @@ class TestGetBaseUrlSwagger:
         spec = {"swagger": "2.0"}
         url = _get_base_url(spec, True)
         assert url == ""
+
+
+def _spec_with(operation, components=None, swagger=False):
+    spec = {
+        "info": {"title": "Pets", "version": "1"},
+        "paths": {"/pets": {"get": operation}},
+    }
+    if swagger:
+        spec.update({"swagger": "2.0", "host": "api.example.com", "definitions": components or {}})
+    else:
+        spec.update({"openapi": "3.0.0", "servers": [{"url": "https://api.example.com"}],
+                     "components": components or {}})
+    return json.dumps(spec)
+
+
+PET = {"type": "object", "required": ["id"], "properties": {
+    "id": {"type": "integer"}, "name": {"type": "string", "description": "The pet's name."},
+}}
+
+
+@pytest.mark.unit
+class TestResponseSchemas:
+    def test_a_2xx_json_response_becomes_returns_with_refs_inlined(self):
+        op = {"operationId": "listPets", "responses": {"200": {"description": "OK", "content": {
+            "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Pet"}}},
+        }}}}
+        _meta, actions = parse_spec(_spec_with(op, {"schemas": {"Pet": PET}}))
+
+        assert actions[0]["returns"] == {"type": "array", "items": PET}
+
+    def test_a_response_ref_is_followed(self):
+        op = {"operationId": "getPet", "responses": {"200": {"$ref": "#/components/responses/PetOk"}}}
+        components = {
+            "schemas": {"Pet": PET},
+            "responses": {"PetOk": {"description": "OK", "content": {
+                "application/json; charset=utf-8": {"schema": {"$ref": "#/components/schemas/Pet"}}}}},
+        }
+        _meta, actions = parse_spec(_spec_with(op, components))
+
+        assert actions[0]["returns"]["properties"]["id"] == {"type": "integer"}
+
+    def test_200_is_preferred_then_the_lowest_2xx(self):
+        op = {"operationId": "createPet", "responses": {
+            "201": {"content": {"application/json": {"schema": {"type": "object", "description": "created"}}}},
+            "202": {"content": {"application/json": {"schema": {"type": "string"}}}},
+            "400": {"content": {"application/json": {"schema": {"type": "integer"}}}},
+        }}
+        _meta, actions = parse_spec(_spec_with(op))
+
+        assert actions[0]["returns"] == {"type": "object", "description": "created"}
+
+    def test_yaml_integer_status_codes_work(self):
+        yaml_spec = """
+openapi: "3.0.0"
+info: {title: Pets, version: "1"}
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema: {type: array, items: {type: string}}
+"""
+        _meta, actions = parse_spec(yaml_spec)
+
+        assert actions[0]["returns"] == {"type": "array", "items": {"type": "string"}}
+
+    def test_a_vendor_json_type_counts(self):
+        op = {"operationId": "listPets", "responses": {"200": {"content": {
+            "application/vnd.api+json": {"schema": {"type": "object", "properties": {"data": {"type": "array"}}}},
+        }}}}
+        _meta, actions = parse_spec(_spec_with(op))
+
+        assert actions[0]["returns"]["properties"]["data"] == {"type": "array"}
+
+    def test_swagger_2_response_schema(self):
+        op = {"operationId": "listPets", "responses": {"200": {"description": "OK", "schema": {
+            "type": "array", "items": {"$ref": "#/definitions/Pet"}}}}}
+        _meta, actions = parse_spec(_spec_with(op, {"Pet": PET}, swagger=True))
+
+        assert actions[0]["returns"]["items"]["required"] == ["id"]
+
+    def test_no_returns_without_a_json_success_response(self):
+        text_only = {"operationId": "a", "responses": {"200": {"content": {"text/plain": {"schema": {
+            "type": "string"}}}}}}
+        no_body = {"operationId": "b", "responses": {"204": {"description": "No content"}}}
+        errors_only = {"operationId": "c", "responses": {"default": {"content": {"application/json": {
+            "schema": {"type": "object"}}}}}}
+        for op in (text_only, no_body, errors_only):
+            _meta, actions = parse_spec(_spec_with(op))
+            assert "returns" not in actions[0], op["operationId"]
+
+    def test_a_recursive_schema_is_cut(self):
+        node = {"type": "object", "properties": {
+            "name": {"type": "string"},
+            "children": {"type": "array", "items": {"$ref": "#/components/schemas/Node"}},
+        }}
+        op = {"operationId": "tree", "responses": {"200": {"content": {"application/json": {"schema": {
+            "$ref": "#/components/schemas/Node"}}}}}}
+        _meta, actions = parse_spec(_spec_with(op, {"schemas": {"Node": node}}))
+
+        children = actions[0]["returns"]["properties"]["children"]["items"]
+        assert "Recursive" in children["description"]
+
+    def test_a_huge_schema_is_capped(self):
+        big = {"type": "object", "properties": {
+            f"field_{i}": {"type": "object", "properties": {
+                f"sub_{j}": {"type": "string", "description": "d" * 180} for j in range(40)}}
+            for i in range(40)
+        }}
+        op = {"operationId": "big", "responses": {"200": {"content": {"application/json": {"schema": big}}}}}
+        _meta, actions = parse_spec(_spec_with(op))
+
+        assert len(json.dumps(actions[0]["returns"])) <= 8_000
+
+    def test_a_failing_response_schema_keeps_the_action(self):
+        from unittest.mock import patch
+
+        op = {"operationId": "listPets", "responses": {"200": {"content": {"application/json": {"schema": {
+            "type": "object"}}}}}}
+        with patch("docsgpt.agents.tools.spec_parser.bounded_schema", side_effect=ValueError("bad")):
+            _meta, actions = parse_spec(_spec_with(op))
+
+        assert [a["name"] for a in actions] == ["listPets"]
+        assert "returns" not in actions[0]
+
+    def test_the_minimal_specs_still_parse_without_returns(self):
+        _meta, actions = parse_spec(MINIMAL_OPENAPI)
+        assert "returns" not in actions[0]
+        _meta, actions = parse_spec(MINIMAL_SWAGGER)
+        assert "returns" not in actions[0]
+
+    def test_get_actions_read_and_post_actions_write(self):
+        from docsgpt.agents.tools.action_contracts import is_read_only
+
+        spec = json.dumps({
+            "openapi": "3.0.0",
+            "info": {"title": "Pets", "version": "1"},
+            "paths": {"/pets": {"get": {"operationId": "listPets", "responses": {}},
+                                "post": {"operationId": "addPet", "responses": {}}}},
+        })
+        _meta, actions = parse_spec(spec)
+        by_name = {a["name"]: a for a in actions}
+
+        assert is_read_only("api_tool", by_name["listPets"]) is True
+        assert is_read_only("api_tool", by_name["addPet"]) is False

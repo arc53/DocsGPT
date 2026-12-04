@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 import uuid
 
+from .action_contracts import contract, scalar, with_contracts
 from .base import Tool
 from docsgpt.storage.db.repositories.notes import NotesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -106,9 +107,17 @@ class NotesTool(Tool):
 
         return f"Unknown action: {action_name}"
 
+    action_contracts = {
+        "note_view": contract(scalar("string", "The note's text, or 'No note found.'"), read_only=True),
+        "note_overwrite": contract(scalar("string", "What was done, or an error."), read_only=False),
+        "note_str_replace": contract(scalar("string", "What was done, or an error."), read_only=False),
+        "note_insert": contract(scalar("string", "What was done, or an error."), read_only=False),
+        "note_delete": contract(scalar("string", "What was done, or an error."), read_only=False),
+    }
+
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing supported actions for tool schemas."""
-        return [
+        actions = [
             {
                 "name": "note_view",
                 "description": "Retrieve the user's saved note.",
@@ -155,6 +164,7 @@ class NotesTool(Tool):
                 "parameters": {"type": "object", "properties": {}},
             },
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         """Return configuration requirements (none for now)."""

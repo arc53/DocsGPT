@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from docsgpt.agents.tools.action_contracts import RETURNS, bounded_schema, resolve_pointer
+
 logger = logging.getLogger(__name__)
 
 SUPPORTED_METHODS = frozenset(
@@ -132,6 +134,9 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
                     definitions=definitions,
                     is_swagger=is_swagger,
                 )
+                returns = _response_schema(operation, spec, is_swagger)
+                if returns:
+                    action[RETURNS] = returns
                 actions.append(action)
             except Exception as e:
                 logger.warning(
@@ -175,6 +180,53 @@ def _build_action(
         "body_content_type": body_content_type,
         "active": True,
     }
+
+
+def _success_response(responses: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The operation's success response: 200, else the lowest other 2xx, else ``2XX``; refs resolved."""
+    if not isinstance(responses, dict):
+        return None
+    codes = sorted(str(code) for code in responses if re.fullmatch(r"2\d\d", str(code)))
+    for code in ([c for c in codes if c == "200"] + [c for c in codes if c != "200"] + ["2XX", "2xx"]):
+        response = responses.get(code)
+        if response is None:
+            response = responses.get(int(code)) if code.isdigit() else None
+        for _ in range(5):
+            if not (isinstance(response, dict) and isinstance(response.get("$ref"), str)):
+                break
+            response = resolve_pointer(spec, response["$ref"])
+        if isinstance(response, dict):
+            return response
+    return None
+
+
+def _response_schema(operation: Dict[str, Any], spec: Dict[str, Any], is_swagger: bool) -> Optional[Dict[str, Any]]:
+    """JSON Schema of the operation's 2xx JSON response body, refs inlined and size capped; None without one."""
+    try:
+        return _json_response_schema(operation, spec, is_swagger)
+    except Exception as e:  # noqa: BLE001 - a malformed response section must not drop the action
+        logger.debug(f"Skipping the response schema of {operation.get('operationId')}: {e}")
+        return None
+
+
+def _json_response_schema(operation: Dict[str, Any], spec: Dict[str, Any], is_swagger: bool) -> Optional[Dict]:
+    """The body of :func:`_response_schema`, which may raise on a malformed spec."""
+    response = _success_response(operation.get("responses"), spec)
+    if response is None:
+        return None
+    if is_swagger:
+        schema = response.get("schema")
+    else:
+        content = response.get("content")
+        if not isinstance(content, dict):
+            return None
+        media = next((content[t] for t in content if str(t).split(";")[0].strip() == "application/json"), None)
+        if media is None:
+            media = next((content[t] for t in content if "json" in str(t).split(";")[0]), None)
+        if media is None:
+            media = content.get("*/*")
+        schema = media.get("schema") if isinstance(media, dict) else None
+    return bounded_schema(schema, root=spec)
 
 
 def _generate_action_name(operation: Dict[str, Any], method: str, path: str) -> str:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 from docsgpt.background.results import final_view, model_status, tail_of
 from docsgpt.background.service import cancel_job, claim_for_poll, elapsed_seconds, model_summary
@@ -69,8 +70,37 @@ class CheckJobTool(Tool):
         # Polls of each job this turn, with the progress seen last, to stop a polling loop.
         self._polls: Dict[str, Dict[str, Any]] = {}
 
+    action_contracts = {
+        CHECK_JOB: contract(
+            obj(
+                {
+                    "job_id": scalar("string"),
+                    "status": scalar("string", "The job's state, e.g. running or done; 'error' when the call failed."),
+                    "elapsed_s": scalar("number"),
+                    "cancel_requested": scalar("boolean"),
+                    "jobs": arr(
+                        obj(
+                            {
+                                "job_id": scalar("string"),
+                                "tool": scalar("string", "tool.action the job runs."),
+                                "status": scalar("string"),
+                                "elapsed_s": scalar("number"),
+                                "result_delivered": scalar("boolean"),
+                            }
+                        ),
+                        "This conversation's jobs, when no job_id was given.",
+                    ),
+                    "note": scalar("string"),
+                    "error": scalar("string"),
+                },
+                description="One job's state (its result once finished), the list of jobs, or an error.",
+            ),
+            read_only=False,
+        ),
+    }
+
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
-        return [
+        actions = [
             {
                 "name": CHECK_JOB,
                 "description": (
@@ -101,6 +131,7 @@ class CheckJobTool(Tool):
                 },
             }
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         return {}

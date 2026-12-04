@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 
 REPORT_CANNOT_COMPLETE_TOOL_ID = "report_cannot_complete"
@@ -52,9 +53,13 @@ class ReportCannotCompleteTool(Tool):
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:
         self.config = config or {}
 
+    action_contracts = {
+        "report_cannot_complete": contract(scalar("string", "An acknowledgement, or an error."), read_only=False),
+    }
+
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """The one action, with its reason argument."""
-        return [
+        actions = [
             {
                 "name": REPORT_CANNOT_COMPLETE,
                 "description": (
@@ -76,6 +81,7 @@ class ReportCannotCompleteTool(Tool):
                 },
             }
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         """No configuration."""

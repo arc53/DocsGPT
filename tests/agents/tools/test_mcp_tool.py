@@ -3829,3 +3829,162 @@ class TestSignInClientsAreNotShared:
         self._setup(second, redis)
 
         assert second._client is first._client
+
+
+# =====================================================================
+# Return schemas and structured results for code callers
+# =====================================================================
+
+
+@pytest.mark.unit
+class TestOutputSchemaAndStructuredResults:
+
+    def test_listing_keeps_the_output_schema(self, mcp_config):
+        from mcp.types import Tool as ListedTool
+
+        tool = _make_tool(mcp_config)
+        listed = ListedTool(
+            name="list_issues",
+            description="List issues",
+            input_schema={"type": "object", "properties": {"repo": {"type": "string"}}},
+            output_schema={"type": "object", "properties": {"count": {"type": "integer"}}},
+        )
+
+        formatted = tool._format_tools([listed])
+
+        assert formatted[0]["inputSchema"]["properties"] == {"repo": {"type": "string"}}
+        assert formatted[0]["outputSchema"] == {"type": "object", "properties": {"count": {"type": "integer"}}}
+
+    def test_listing_keeps_the_sdk_v2_annotations(self, mcp_config):
+        # The SDK model dumps ``read_only_hint``; the action keeps the protocol's camelCase name.
+        from mcp.types import Tool as ListedTool, ToolAnnotations
+
+        tool = _make_tool(mcp_config)
+        listed = ListedTool(
+            name="list_issues",
+            input_schema={"type": "object"},
+            annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False),
+        )
+
+        formatted = tool._format_tools([listed])
+
+        assert formatted[0]["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
+
+    def test_stored_snake_case_annotations_are_read_too(self, mcp_config):
+        tool = _make_tool(mcp_config)
+        tool.available_tools = [{"name": "a", "annotations": {"read_only_hint": True}}]
+
+        assert tool.get_actions_metadata()[0]["annotations"] == {"readOnlyHint": True}
+
+    def test_a_tool_without_an_output_schema_lists_none(self, mcp_config):
+        from mcp.types import Tool as ListedTool
+
+        tool = _make_tool(mcp_config)
+        formatted = tool._format_tools([ListedTool(name="ping", input_schema={"type": "object"})])
+
+        assert "outputSchema" not in formatted[0]
+
+    def test_the_output_schema_becomes_returns(self, mcp_config):
+        tool = _make_tool(mcp_config)
+        tool.available_tools = [{
+            "name": "list_issues",
+            "description": "List issues",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": True},
+            "outputSchema": {
+                "type": "object",
+                "properties": {"issues": {"type": "array", "items": {"$ref": "#/$defs/Issue"}}},
+                "$defs": {"Issue": {"type": "object", "properties": {"id": {"type": "integer"}}}},
+            },
+        }]
+
+        action = tool.get_actions_metadata()[0]
+
+        assert action["annotations"] == {"readOnlyHint": True}
+        assert action["returns"] == {
+            "type": "object",
+            "properties": {"issues": {"type": "array", "items": {"type": "object", "properties": {
+                "id": {"type": "integer"}}}}},
+        }
+
+    def test_a_wrapped_output_schema_is_unwrapped(self, mcp_config):
+        # FastMCP wraps a non-object return as {"result": ...}; the value code gets is the inner one.
+        tool = _make_tool(mcp_config)
+        tool.available_tools = [{
+            "name": "count",
+            "outputSchema": {"type": "object", "properties": {"result": {"type": "integer"}},
+                             "required": ["result"], "x-fastmcp-wrap-result": True},
+        }]
+
+        assert tool.get_actions_metadata()[0]["returns"] == {"type": "integer"}
+
+    def test_no_output_schema_means_no_returns(self, mcp_config):
+        tool = _make_tool(mcp_config)
+        tool.available_tools = [{"name": "ping", "inputSchema": {"type": "object", "properties": {}}}]
+
+        assert "returns" not in tool.get_actions_metadata()[0]
+
+    def test_returns_stay_out_of_the_models_tool_definitions(self, mcp_config):
+        from docsgpt.agents.tool_executor import ToolExecutor
+
+        tool = _make_tool(mcp_config)
+        tool.available_tools = [{
+            "name": "list_issues",
+            "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
+            "outputSchema": {"type": "object", "properties": {"count": {"type": "integer"}}},
+        }]
+        actions = [{**a, "active": True} for a in tool.get_actions_metadata()]
+
+        tools = ToolExecutor().prepare_tools_for_llm({"t1": {"id": "t1", "name": "mcp_tool", "config": {},
+                                                             "actions": actions}})
+
+        assert "returns" not in tools[0]["function"]
+        assert "count" not in json.dumps(tools)
+
+    def test_structured_content_is_kept_for_code_without_changing_the_models_copy(self, mcp_config):
+        from types import SimpleNamespace
+
+        tool = _make_tool(mcp_config)
+        text = SimpleNamespace(type="text", text="2 issues")
+        result = SimpleNamespace(content=[text], structured_content={"count": 2}, is_error=False)
+
+        formatted = tool._format_result(result)
+
+        assert formatted == {"content": [{"type": "text", "text": "2 issues"}], "isError": False}
+        assert tool.take_structured_result() == {"value": {"count": 2}}
+        assert tool.take_structured_result() is None
+
+    def test_a_wrapped_structured_result_is_unwrapped(self, mcp_config):
+        from types import SimpleNamespace
+
+        tool = _make_tool(mcp_config)
+        tool._format_result(SimpleNamespace(content=[], structured_content={"result": [1, 2]}, is_error=False))
+
+        assert tool.take_structured_result() == {"value": [1, 2]}
+
+    def test_a_failed_call_keeps_no_structured_content(self, mcp_config):
+        from types import SimpleNamespace
+
+        tool = _make_tool(mcp_config)
+        text = SimpleNamespace(type="text", text="boom")
+        tool._format_result(SimpleNamespace(content=[text], structured_content={"error": "x"}, is_error=True))
+
+        assert tool.take_structured_result() is None
+
+    def test_a_result_without_structured_content_keeps_none(self, mcp_config):
+        from types import SimpleNamespace
+
+        tool = _make_tool(mcp_config)
+        tool._format_result(SimpleNamespace(content=[SimpleNamespace(type="text", text="hi")], is_error=False))
+
+        assert tool.take_structured_result() is None
+
+    def test_each_call_starts_without_the_last_calls_structured_content(self, mcp_config):
+        tool = _make_tool(mcp_config)
+        tool._structured_result = {"value": {"stale": True}}
+        tool.server_url = ""
+
+        with pytest.raises(Exception):
+            tool.execute_action("anything")
+
+        assert tool.take_structured_result() is None

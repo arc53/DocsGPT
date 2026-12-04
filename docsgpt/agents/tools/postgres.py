@@ -2,6 +2,7 @@ import logging
 
 import psycopg
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -136,8 +137,55 @@ class PostgresTool(Tool):
             if conn:
                 conn.close()
 
+    action_contracts = {
+        "postgres_execute_sql": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "200 on success, 500 on a database error."),
+                    "message": scalar("string"),
+                    "response_data": obj(
+                        {
+                            "data": arr(scalar("object", "One row: column name to value."), "Rows of a SELECT."),
+                            "column_names": arr(scalar("string"), "Columns of a SELECT."),
+                            "message": scalar("string", "Rows affected, for any other statement."),
+                        },
+                        description="Only on success.",
+                    ),
+                    "error": scalar("string", "Only on a database error."),
+                },
+                required=["status_code", "message"],
+            ),
+            read_only=False,
+        ),
+        "postgres_get_schema": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "200 on success, 500 on a database error."),
+                    "message": scalar("string"),
+                    "schema": {
+                        "type": "object",
+                        "description": "Table name to its columns, for the public schema; only on success.",
+                        "additionalProperties": arr(
+                            obj(
+                                {
+                                    "column_name": scalar("string"),
+                                    "data_type": scalar("string"),
+                                    "column_default": scalar(["string", "null"]),
+                                    "is_nullable": scalar("string", "YES or NO."),
+                                }
+                            )
+                        ),
+                    },
+                    "error": scalar("string", "Only on a database error."),
+                },
+                required=["status_code", "message"],
+            ),
+            read_only=True,
+        ),
+    }
+
     def get_actions_metadata(self):
-        return [
+        actions = [
             {
                 "name": "postgres_execute_sql",
                 "access": "write",
@@ -173,6 +221,7 @@ class PostgresTool(Tool):
                 },
             },
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {

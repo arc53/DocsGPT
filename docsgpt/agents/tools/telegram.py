@@ -2,6 +2,7 @@ import logging
 
 import requests
 
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar, with_contracts
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -73,8 +74,33 @@ class TelegramTool(Tool):
         response = requests.post(url, data=payload, timeout=100)
         return self._result(response, "Image sent")
 
+    action_contracts = {
+        "telegram_send_message": contract(
+            obj(
+                {
+                    "status_code": scalar(["integer", "null"], "HTTP status of the send, when it was attempted."),
+                    "message": scalar("string", "Only on success."),
+                    "status": scalar("string", "'error' when nothing was sent.", enum=["error"]),
+                    "error": scalar("string", "Why nothing was sent."),
+                }
+            ),
+            read_only=False,
+        ),
+        "telegram_send_image": contract(
+            obj(
+                {
+                    "status_code": scalar(["integer", "null"], "HTTP status of the send, when it was attempted."),
+                    "message": scalar("string", "Only on success."),
+                    "status": scalar("string", "'error' when nothing was sent.", enum=["error"]),
+                    "error": scalar("string", "Why nothing was sent."),
+                }
+            ),
+            read_only=False,
+        ),
+    }
+
     def get_actions_metadata(self):
-        return [
+        actions = [
             {
                 "name": "telegram_send_message",
                 "access": "write",
@@ -122,6 +148,7 @@ class TelegramTool(Tool):
                 },
             },
         ]
+        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {
