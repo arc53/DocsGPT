@@ -150,6 +150,7 @@ describe('AgentPanel prompt', () => {
     {
       onUpdate = vi.fn<UpdateFn>(),
       onPromptViewChange = vi.fn(),
+      onPromptDirtyChange = vi.fn(),
       attachedPrompts = [],
       promptAddedBy,
       holderFolderId = null,
@@ -160,6 +161,7 @@ describe('AgentPanel prompt', () => {
       agentId?: string;
       onUpdate?: Mock<UpdateFn>;
       onPromptViewChange?: Mock;
+      onPromptDirtyChange?: Mock;
       attachedPrompts?: { id: string; label: string }[];
       promptAddedBy?: (id: string) => string | null;
       holderFolderId?: string | null;
@@ -184,6 +186,7 @@ describe('AgentPanel prompt', () => {
             onJsonSchemaChange={vi.fn()}
             onReloadTools={vi.fn(async () => [])}
             onPromptViewChange={onPromptViewChange}
+            onPromptDirtyChange={onPromptDirtyChange}
             holderFolderId={holderFolderId}
             leaveRef={leaveRef}
             agentId={agentId}
@@ -191,7 +194,7 @@ describe('AgentPanel prompt', () => {
         </MemoryRouter>,
       ),
     );
-    return { onUpdate, onPromptViewChange };
+    return { onUpdate, onPromptViewChange, onPromptDirtyChange };
   };
 
   const promptTrigger = () =>
@@ -482,6 +485,22 @@ describe('AgentPanel prompt', () => {
       await act(async () => leaveButton()!.click());
       expect(then).toHaveBeenCalledTimes(1);
       expect(container.querySelector('[data-slot="prompt-view"]')).toBeNull();
+    });
+
+    // Its text isn't in the graph: the builder's own exits ask for it.
+    it('tells the builder while the prompt has unsaved text', async () => {
+      const leaveRef = { current: null as ((then: () => void) => void) | null };
+      const { onPromptDirtyChange } = await render(
+        makeNode({ prompt_id: 'p1' }),
+        { leaveRef },
+      );
+      await openView();
+      expect(onPromptDirtyChange).not.toHaveBeenCalledWith(true);
+      await typeInView('Answer from the handbook.');
+      expect(onPromptDirtyChange).toHaveBeenLastCalledWith(true);
+      await act(async () => leaveRef.current!(vi.fn()));
+      await act(async () => leaveButton()!.click());
+      expect(onPromptDirtyChange).toHaveBeenLastCalledWith(false);
     });
 
     it('lets go of the step once its panel is gone', async () => {

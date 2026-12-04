@@ -536,6 +536,8 @@ function WorkflowBuilderInner() {
   );
   // The open step's prompt view: the panel widens for it.
   const [nodePromptOpen, setNodePromptOpen] = useState(false);
+  // The open step's prompt view holds unsaved text, which the graph doesn't.
+  const [nodePromptDirty, setNodePromptDirty] = useState(false);
   // The AI Agent step whose menu asked for Start from an agent.
   const [copyFromAgentFor, setCopyFromAgentFor] = useState<string | null>(null);
   const [agentJsonSchemaDrafts, setAgentJsonSchemaDrafts] = useState<
@@ -628,8 +630,9 @@ function WorkflowBuilderInner() {
   // Saves wait for what they would replace: the graph (or, for a draft with
   // none yet, the agent) has loaded, and no load failed.
   const canSave = hasBaseline && !loadFailed;
-  // A node's Go to link asks first while there is unsaved work.
-  const leaveGuard = useLeaveGuard(hasUnsavedWork);
+  // A node's Go to link asks first while there is unsaved work, the open
+  // step's prompt text included.
+  const leaveGuard = useLeaveGuard(hasUnsavedWork || nodePromptDirty);
   // A broken connection signs in again in place, or on its connector page,
   // which is an exit like any other.
   const signInAgain = useSignInAgain({
@@ -2964,6 +2967,7 @@ function WorkflowBuilderInner() {
                   attachedPrompts={nodeRefNames.prompts}
                   promptAddedBy={promptAddedBy}
                   onPromptViewChange={setNodePromptOpen}
+                  onPromptDirtyChange={setNodePromptDirty}
                   leaveRef={nodeLeaveRef}
                   agentId={effectiveAgentId || undefined}
                 />

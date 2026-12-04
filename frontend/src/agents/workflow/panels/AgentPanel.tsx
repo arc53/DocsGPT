@@ -170,6 +170,12 @@ interface AgentPanelProps extends NodePanelBodyProps {
    */
   onPromptViewChange?: (open: boolean) => void;
   /**
+   * The step's prompt view holds unsaved text, or no longer does. The text
+   * isn't in the graph, so the builder's own exits (its header, a reload)
+   * ask for it this way.
+   */
+  onPromptDirtyChange?: (dirty: boolean) => void;
+  /**
    * Filled while the panel shows: the builder calls it before it closes the
    * panel or opens another node, and it calls `then` once the step's prompt
    * view is left (at once, or after unsaved text has its answer).
@@ -263,6 +269,7 @@ export default function AgentPanel({
   attachedPrompts = [],
   promptAddedBy,
   onPromptViewChange,
+  onPromptDirtyChange,
   leaveRef,
   agentId,
 }: AgentPanelProps) {
@@ -447,14 +454,26 @@ export default function AgentPanel({
     promptView.openPrompt(prompt);
   };
   const promptViewOpen = promptView.open;
+  const promptViewDirty = promptView.dirty;
   const reportView = useRef(onPromptViewChange);
+  const reportDirty = useRef(onPromptDirtyChange);
   useEffect(() => {
     reportView.current = onPromptViewChange;
+    reportDirty.current = onPromptDirtyChange;
   });
   useEffect(() => {
     reportView.current?.(promptViewOpen);
   }, [promptViewOpen]);
-  useEffect(() => () => reportView.current?.(false), []);
+  useEffect(() => {
+    reportDirty.current?.(promptViewDirty);
+  }, [promptViewDirty]);
+  useEffect(
+    () => () => {
+      reportView.current?.(false);
+      reportDirty.current?.(false);
+    },
+    [],
+  );
   // Closing the panel or opening another node leaves the prompt view the
   // way its crumb does: unsaved text asks first.
   const latestView = useRef(promptView);

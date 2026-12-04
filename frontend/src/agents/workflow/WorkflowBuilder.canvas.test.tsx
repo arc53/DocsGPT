@@ -1608,6 +1608,27 @@ describe('WorkflowBuilder canvas', () => {
       expect(container.querySelector('[data-testid="node-panel"]')).toBeNull();
     });
 
+    // Its text isn't in the graph, so the step reports it: the header's
+    // exits and a reload ask for it too.
+    it("asks before the header's Agents crumb leaves unsaved prompt text", async () => {
+      await render();
+      await select('agent');
+      const onDirty = panel.props!.onPromptDirtyChange as (d: boolean) => void;
+      await act(async () => onDirty(true));
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(true);
+      await act(async () =>
+        container
+          .querySelector<HTMLAnchorElement>('a[href="/agents/manage"]')!
+          .click(),
+      );
+      expect(
+        container.querySelector('[data-testid="confirm"]')?.textContent,
+      ).toBe('agents.form.leave.title');
+      expect(nodeButton('end')).not.toBeNull();
+    });
+
     it('asks on Escape too, and reselecting the same node does not ask', async () => {
       await render();
       await select('agent');
