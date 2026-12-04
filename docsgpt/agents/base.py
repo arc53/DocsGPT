@@ -2907,6 +2907,8 @@ class BaseAgent(ABC):
             # one question round per user message, resumes included.
             "questions": getattr(executor, "offers_questions", False) is True,
             "questions_asked": getattr(executor, "questions_asked", False) is True,
+            # Tool calls the turn's scripts made: the per-turn allowance spans its pauses.
+            "script_calls": _int_or_none(getattr(executor, "script_calls", None)) or 0,
             # The agent's own ``tool_script`` choice: the resume has no stored config to read it from.
             "tool_script": (
                 script_config.model_dump(mode="json") if isinstance(script_config, ToolScriptConfig) else None

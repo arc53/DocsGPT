@@ -165,6 +165,37 @@ def _function(name="list_issues", params=None, returns=None, active=True, llm_na
 
 
 @pytest.mark.unit
+class TestArguments:
+    @staticmethod
+    def _bridge():
+        from docsgpt.agents.tool_scripts import ScriptRun
+
+        return ScriptRun(
+            executor=None, tools_dict={}, functions={}, parent_call_id="c", max_calls=1, max_turn_calls=1,
+            memory_bytes=1,
+        )
+
+    def test_a_nullable_argument_keeps_an_explicit_none(self):
+        function = _function(
+            params=[
+                ScriptParam("filter", {"type": ["string", "null"]}, True),
+                ScriptParam("label", {"anyOf": [{"type": "string"}, {"type": "null"}]}, False),
+                ScriptParam("state", {"type": "string"}, False),
+            ]
+        )
+        arguments, problem = self._bridge()._arguments(function, (), {"filter": None, "label": None, "state": None})
+        assert problem is None
+        # ``state`` takes no null, so its None means it was not given.
+        assert arguments == {"filter": None, "label": None}
+
+    def test_a_required_argument_still_has_to_be_given(self):
+        nullable = _function(params=[ScriptParam("filter", {"type": ["string", "null"]}, True)])
+        assert "missing required arguments: filter" in self._bridge()._arguments(nullable, (), {})[1]
+        # A None for a required argument that takes no null is no value.
+        assert "missing required arguments: repo" in self._bridge()._arguments(_function(), (), {"repo": None})[1]
+
+
+@pytest.mark.unit
 class TestStubs:
     def test_a_typed_return_becomes_typed_dicts(self):
         returns = {
@@ -688,6 +719,16 @@ class TestAgentWiring:
 
         assert ClassicAgent(**agent_base_params).paused_turn_state()["tool_script"] is None
 
+    def test_a_pause_saves_the_script_calls_the_turn_made(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        agent = ClassicAgent(**agent_base_params)
+        assert agent.paused_turn_state()["script_calls"] == 0
+        agent.tool_executor.script_calls = 7
+        assert agent.paused_turn_state()["script_calls"] == 7
+
     def test_the_resume_passes_the_saved_choice_to_the_agent(self, monkeypatch, pg_conn):
         from contextlib import nullcontext
         from unittest.mock import MagicMock
@@ -706,13 +747,14 @@ class TestAgentWiring:
             "messages": [], "pending_tool_calls": [], "tools_dict": {}, "tool_schemas": [], "client_tools": None,
             "agent_config": {
                 "model_id": "m1", "llm_name": "openai", "api_key": "k", "agent_type": "ClassicAgent",
-                "guardrails": {"mode": "detect"}, "tool_script": {"enabled": False},
+                "guardrails": {"mode": "detect"}, "tool_script": {"enabled": False}, "script_calls": 7,
             },
         }
         monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
         monkeypatch.setattr(llm_creator_mod.LLMCreator, "create_llm", lambda *a, **kw: MagicMock())
         monkeypatch.setattr(handler_mod.LLMHandlerCreator, "create_handler", lambda *a, **kw: MagicMock())
-        monkeypatch.setattr(te_mod, "ToolExecutor", lambda **kw: MagicMock(client_tools=None))
+        executor = MagicMock(client_tools=None, script_calls=0)
+        monkeypatch.setattr(te_mod, "ToolExecutor", lambda **kw: executor)
         created: Dict[str, Any] = {}
         monkeypatch.setattr(
             ac_mod.AgentCreator, "create_agent", lambda *a, **kw: created.update(kw) or MagicMock(),
@@ -733,6 +775,8 @@ class TestAgentWiring:
         sp.resume_from_tool_actions(tool_actions=[], conversation_id="00000000-0000-0000-0000-000000000001")
 
         assert created["agent_config"] == {"guardrails": {"mode": "detect"}, "tool_script": {"enabled": False}}
+        # The turn's scripts keep one call allowance across the pause.
+        assert executor.script_calls == 7
 
 
 @pytest.mark.unit

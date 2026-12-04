@@ -367,6 +367,11 @@ def param_type(schema: Any, *, precise: bool = True, depth: int = 0) -> str:
     return _union(out)
 
 
+def _takes_none(schema: Any) -> bool:
+    """Whether a parameter's schema allows null, so a script's ``None`` is a value rather than no argument."""
+    return "None" in param_type(schema, precise=False).split(" | ")
+
+
 class _ReturnTypes:
     """Renders return schemas as Python types, collecting the TypedDict classes they need."""
 
@@ -924,11 +929,19 @@ class ScriptRun:
                 f"{function.name}() got unexpected arguments: {', '.join(unknown)}. "
                 f"It takes: {', '.join(known)}."
             )
-        missing = [param.name for param in function.params if param.required and arguments.get(param.name) is None]
+        nullable = {param.name for param in function.params if _takes_none(param.schema)}
+        missing = [
+            param.name
+            for param in function.params
+            if param.required
+            and (param.name not in arguments or (arguments[param.name] is None and param.name not in nullable))
+        ]
         if missing:
             return {}, f"{function.name}() is missing required arguments: {', '.join(missing)}."
-        # An optional argument passed as None was not given.
-        arguments = {key: value for key, value in arguments.items() if value is not None or key not in known}
+        # An argument passed as None was not given, unless its schema allows null.
+        arguments = {
+            key: value for key, value in arguments.items() if value is not None or key not in known or key in nullable
+        }
         size = json_size(arguments)
         if size > MAX_ARGUMENT_BYTES:
             raise OverBudget(

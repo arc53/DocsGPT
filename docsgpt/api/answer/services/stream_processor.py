@@ -3161,6 +3161,10 @@ class StreamProcessor:
         tool_executor.questions_asked = bool(agent_config.get("questions_asked")) or any(
             is_awaiting_answer(call) for call in pending_tool_calls or []
         )
+        # The script calls the paused turn made still count against its allowance.
+        saved_script_calls = agent_config.get("script_calls")
+        if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
+            tool_executor.script_calls = saved_script_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
