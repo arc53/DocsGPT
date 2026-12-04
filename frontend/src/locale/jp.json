@@ -1214,6 +1214,8 @@
         "outputVariablePlaceholder": "出力の変数名",
         "paletteHint": "キャンバスにドラッグするか、クリックして追加します。",
         "promptChangesApply": "変更はこのプロンプトを使うほかのすべてに反映されます（{{usage}}）。",
+        "promptOwnEdit": "このエージェント用のプロンプトを編集",
+        "promptOwnTitle": "このエージェント用のプロンプト",
         "promptTemplatePlaceholder": "動的な内容には {{example}} を使用します",
         "promptWriteHere": "このエージェント用のプロンプトを書く",
         "promptWriteHereDescription": "このエージェントだけが使います",
@@ -1225,7 +1227,6 @@
         "startNode": "開始ノード",
         "stateIntro": "ワークフローの状態変数に値を割り当てます。",
         "stateTitle": "グローバル変数を設定",
-        "stepPromptPlaceholder": "このステップでエージェントは何をしますか？",
         "streamOutput": "チャットストリームでのステップ詳細",
         "streamOutputHint": "チャットストリームで、完了したステップのイベントに含める内容です。要約では出力が大きいときにプレビューを送信し、完全な値は実行に保存されます。ステータスのみではイベントから出力を除きます。ノードの回答もチャットに表示しない場合は「出力をユーザーにストリーミング」をオフにしてください。",
         "streamToUser": "出力をユーザーにストリーミング",
@@ -1422,7 +1423,8 @@
         "empty": "変数が見つかりません",
         "globalContext": "グローバルコンテキスト",
         "searchPlaceholder": "変数を検索...",
-        "workflowInput": "ワークフロー入力"
+        "workflowInput": "ワークフロー入力",
+        "workflowVariables": "ワークフロー変数"
       },
       "zoomIn": "拡大",
       "zoomOut": "縮小"
@@ -4462,7 +4464,6 @@
       "editConflict": "他のユーザーがこのプロンプトを変更しました。開き直して最新の内容を確認してください。",
       "editConflictLeave": "ほかのユーザーがこのプロンプトを変更しました。変更はコピーとして保存してください。",
       "editNamed": "{{name}} を編集",
-      "editPrompt": "プロンプトを編集",
       "filters": {
         "all": "すべて"
       },
@@ -4507,8 +4508,7 @@
       "unsavedChanges": "保存されていない変更があります。保存せずに離れると失われます。",
       "useInChats": "{{name}} をチャットで使用",
       "view": "表示",
-      "viewNamed": "{{name}} を表示",
-      "viewPrompt": "プロンプトを表示"
+      "viewNamed": "{{name}} を表示"
     },
     "sources": {
       "actions": "アクション",

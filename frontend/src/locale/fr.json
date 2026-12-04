@@ -1256,6 +1256,8 @@
         "outputVariablePlaceholder": "Nom de la variable de sortie",
         "paletteHint": "Faites glisser sur le canevas, ou cliquez pour ajouter.",
         "promptChangesApply": "Les modifications s’appliquent partout ailleurs où ce prompt est utilisé : {{usage}}.",
+        "promptOwnEdit": "Modifier le prompt pour cet agent",
+        "promptOwnTitle": "Prompt pour cet agent",
         "promptTemplatePlaceholder": "Utilisez {{example}} pour du contenu dynamique",
         "promptWriteHere": "Écrire un prompt pour cet agent",
         "promptWriteHereDescription": "Seul cet agent l’utilise",
@@ -1267,7 +1269,6 @@
         "startNode": "Nœud de départ",
         "stateIntro": "Attribuez des valeurs aux variables d’état du workflow.",
         "stateTitle": "Définir les variables globales",
-        "stepPromptPlaceholder": "Que doit faire l’agent à cette étape ?",
         "streamOutput": "Détails des étapes dans le flux de la conversation",
         "streamOutputHint": "Ce que contient l’événement d’une étape terminée dans le flux de la conversation. Résumé envoie un aperçu quand la sortie est volumineuse ; les valeurs complètes restent dans l’exécution. Statut seul retire la sortie de l’événement ; pour que la réponse du nœud n’apparaisse pas non plus dans la conversation, désactivez « Diffuser la sortie à l’utilisateur ».",
         "streamToUser": "Diffuser la sortie à l’utilisateur",
@@ -1473,7 +1474,8 @@
         "empty": "Aucune variable trouvée",
         "globalContext": "Contexte global",
         "searchPlaceholder": "Rechercher des variables…",
-        "workflowInput": "Entrée du workflow"
+        "workflowInput": "Entrée du workflow",
+        "workflowVariables": "Variables du workflow"
       },
       "zoomIn": "Zoom avant",
       "zoomOut": "Zoom arrière"
@@ -4670,7 +4672,6 @@
       "editConflict": "Quelqu’un d’autre a modifié ce prompt. Rouvrez-le pour voir sa version.",
       "editConflictLeave": "Quelqu’un d’autre a modifié ce prompt. Enregistrez plutôt vos modifications dans une copie.",
       "editNamed": "Modifier {{name}}",
-      "editPrompt": "Modifier le prompt",
       "filters": {
         "all": "Tous"
       },
@@ -4715,8 +4716,7 @@
       "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
       "useInChats": "Utiliser {{name}} dans les conversations",
       "view": "Afficher",
-      "viewNamed": "Afficher {{name}}",
-      "viewPrompt": "Afficher le prompt"
+      "viewNamed": "Afficher {{name}}"
     },
     "sources": {
       "actions": "Actions",

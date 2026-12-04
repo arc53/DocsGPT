@@ -1214,6 +1214,8 @@
         "outputVariablePlaceholder": "輸出的變數名稱",
         "paletteHint": "拖曳到畫布上，或點擊新增。",
         "promptChangesApply": "變更將套用到使用此提示詞的其他所有地方：{{usage}}。",
+        "promptOwnEdit": "編輯此代理的提示詞",
+        "promptOwnTitle": "此代理的提示詞",
         "promptTemplatePlaceholder": "使用 {{example}} 插入動態內容",
         "promptWriteHere": "為此代理撰寫提示詞",
         "promptWriteHereDescription": "僅此代理使用",
@@ -1225,7 +1227,6 @@
         "startNode": "開始節點",
         "stateIntro": "為工作流程的狀態變數指定值。",
         "stateTitle": "設定全域變數",
-        "stepPromptPlaceholder": "代理在此步驟中應做什麼？",
         "streamOutput": "聊天串流中的步驟詳情",
         "streamOutputHint": "聊天串流中已完成步驟的事件包含的內容。摘要模式在輸出較大時傳送預覽，完整值保存在執行紀錄中。僅狀態模式會從事件中移除輸出；若也不想讓此節點的回答出現在聊天中，請關閉「將輸出串流給使用者」。",
         "streamToUser": "將輸出串流給使用者",
@@ -1422,7 +1423,8 @@
         "empty": "找不到變數",
         "globalContext": "全域內容",
         "searchPlaceholder": "搜尋變數...",
-        "workflowInput": "工作流程輸入"
+        "workflowInput": "工作流程輸入",
+        "workflowVariables": "工作流程變數"
       },
       "zoomIn": "放大",
       "zoomOut": "縮小"
@@ -4462,7 +4464,6 @@
       "editConflict": "其他人已變更此提示詞。請重新開啟以查看其版本。",
       "editConflictLeave": "其他人修改了此提示詞。請將你的變更另存為副本。",
       "editNamed": "編輯 {{name}}",
-      "editPrompt": "編輯提示詞",
       "filters": {
         "all": "全部"
       },
@@ -4507,8 +4508,7 @@
       "unsavedChanges": "您有未儲存的變更，如果不儲存就離開將會遺失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "檢視",
-      "viewNamed": "檢視 {{name}}",
-      "viewPrompt": "檢視提示詞"
+      "viewNamed": "檢視 {{name}}"
     },
     "sources": {
       "actions": "操作",

@@ -1,4 +1,4 @@
-import { BookmarkPlus, PencilLine } from 'lucide-react';
+import { BookmarkPlus } from 'lucide-react';
 import {
   type MouseEvent,
   type MutableRefObject,
@@ -46,6 +46,7 @@ import {
 import { PromptPicker } from '../../../prompts/PromptPicker';
 import { PRESET_PROMPT_IDS } from '../../../prompts/promptAccess';
 import type { PickerPrompt } from '../../../prompts/promptPickerGroups';
+import { PromptView } from '../../../prompts/PromptView';
 import { usePromptView } from '../../../prompts/usePromptView';
 import { usedByLabels } from '../../../settings/UsedByAgents';
 import { selectCanCreateHere } from '../../../settings/workspaceAccess';
@@ -81,7 +82,11 @@ import {
 import type { RetryConfig } from '../../types/workflow';
 import NodeDocumentsControl from '../components/NodeDocumentsControl';
 import NodeRetryControl from '../components/NodeRetryControl';
-import PromptTextArea from '../components/PromptTextArea';
+import PromptTextArea, {
+  extractUpstreamVariables,
+  GLOBAL_CONTEXT_SECTION,
+  variableSectionLabel,
+} from '../components/PromptTextArea';
 import StreamOutputField from '../components/StreamOutputField';
 import {
   DEFAULT_FILE_PASSING,
@@ -97,6 +102,7 @@ import { effectiveRetry } from '../retryConfig';
 import { promptNameMap, stepPromptLabel } from '../stepPrompt';
 import { NO_ESCAPE, schemaErrorText, type UserTool } from '../workflowHelpers';
 import { type NodePanelBodyProps } from './types';
+import { useStepPromptView } from './useStepPromptView';
 
 import { groupModels } from '../../../models/modelGroups';
 import type { Model } from '../../../models/types';
@@ -241,7 +247,7 @@ const NO_PROMPTS: Prompt[] = [];
  * passing, structured output and retries under an Advanced settings
  * disclosure. The prompt is a saved one from the Prompts page or the step's
  * own text ("Write a prompt for this agent"), which Save as prompt turns into
- * a saved one; a saved one opens in the panel, in place of the settings.
+ * a saved one; either opens in the prompt view, in place of the settings.
  */
 export default function AgentPanel({
   node,
@@ -453,8 +459,19 @@ export default function AgentPanel({
     setSavingAs(false);
     promptView.openPrompt(prompt);
   };
-  const promptViewOpen = promptView.open;
-  const promptViewDirty = promptView.dirty;
+  // The step's own text opens in the prompt view too, without a name.
+  const ownPrompt = useStepPromptView({
+    text: stepText,
+    onSave: (text) => {
+      const { node: current, onUpdate: update } = latest.current;
+      update({
+        config: { ...(current.data.config || {}), system_prompt: text },
+      });
+    },
+    returnFocusId: promptPickerId,
+  });
+  const promptViewOpen = promptView.open || ownPrompt.open;
+  const promptViewDirty = promptView.dirty || ownPrompt.dirty;
   const reportView = useRef(onPromptViewChange);
   const reportDirty = useRef(onPromptDirtyChange);
   useEffect(() => {
@@ -476,15 +493,16 @@ export default function AgentPanel({
   );
   // Closing the panel or opening another node leaves the prompt view the
   // way its crumb does: unsaved text asks first.
-  const latestView = useRef(promptView);
+  const latestView = useRef({ saved: promptView, own: ownPrompt });
   useEffect(() => {
-    latestView.current = promptView;
+    latestView.current = { saved: promptView, own: ownPrompt };
   });
   useEffect(() => {
     if (!leaveRef) return;
     leaveRef.current = (then) => {
-      const view = latestView.current;
-      if (view.open) view.leave(false, then);
+      const { saved, own } = latestView.current;
+      if (own.open) own.leave(then);
+      else if (saved.open) saved.leave(false, then);
       else then();
     };
     return () => {
@@ -510,7 +528,74 @@ export default function AgentPanel({
       : (promptAddedBy?.(promptId) ??
         (promptUnlisted ? attachedDescription : null));
 
-  if (promptViewOpen) {
+  if (ownPrompt.open) {
+    const draft = ownPrompt.draft;
+    // The step's variables (the workflow's input, the steps before it); the
+    // global ones are the System variables menu's.
+    const workflowVariables = extractUpstreamVariables(nodes, edges, node.id)
+      .filter((variable) => variable.section !== GLOBAL_CONTEXT_SECTION)
+      .map((variable) => ({
+        label: variable.label,
+        value: variable.templatePath,
+        group: variableSectionLabel(t, variable.section),
+      }));
+    return (
+      <>
+        <PromptView
+          ref={ownPrompt.viewRef}
+          parent={{ label: stepTitle, onClick: () => ownPrompt.leave() }}
+          label={t('agents.workflow.builder.promptOwnTitle')}
+          byline={t('agents.workflow.builder.promptWriteHereDescription')}
+          actions={
+            <>
+              {canAddPrompt && draft.trim() && (
+                <Button
+                  type="button"
+                  variant="outline-primary"
+                  size="field"
+                  shape="pill"
+                  onClick={() => {
+                    // The text goes on the step first, so leaving the new
+                    // prompt unsaved loses nothing.
+                    ownPrompt.save();
+                    setSavingAs(true);
+                    promptView.addPrompt({ name: stepTitle, content: draft });
+                  }}
+                >
+                  <BookmarkPlus />
+                  {t('agents.workflow.builder.saveAsPrompt')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="field"
+                shape="pill"
+                disabled={!ownPrompt.canSave}
+                onClick={ownPrompt.save}
+              >
+                {t('modals.prompts.save')}
+              </Button>
+            </>
+          }
+          idPrefix={`${node.id}-own-prompt`}
+          name=""
+          setName={() => undefined}
+          withName={false}
+          content={draft}
+          setContent={ownPrompt.setDraft}
+          variables={[
+            {
+              label: t('agents.workflow.variables.workflowVariables'),
+              options: workflowVariables,
+            },
+          ]}
+        />
+        {ownPrompt.renderDialog()}
+      </>
+    );
+  }
+
+  if (promptView.open) {
     const target = promptView.detail.target;
     const opened =
       target?.kind === 'edit'
@@ -666,14 +751,23 @@ export default function AgentPanel({
             unlistedLine={
               promptUnlisted ? (promptAddedByLine ?? undefined) : undefined
             }
-            onChange={(id) => updateConfig({ prompt_id: id })}
+            // The first row (the step's own text) opens it to write.
+            onChange={(id) => {
+              if (id !== null) {
+                updateConfig({ prompt_id: id });
+                return;
+              }
+              if (promptId !== null) updateConfig({ prompt_id: null });
+              ownPrompt.openView();
+            }}
             leadingOption={{
               label: t('agents.workflow.builder.promptWriteHere'),
               description: t(
                 'agents.workflow.builder.promptWriteHereDescription',
               ),
-              icon: <PencilLine />,
               selectedLabel: t('agents.workflow.builder.promptWritten'),
+              onOpen: ownPrompt.openView,
+              openLabel: t('agents.workflow.builder.promptOwnEdit'),
             }}
             preferredFolder={holderFolder}
             onOpenPrompt={openPromptView}
@@ -689,44 +783,11 @@ export default function AgentPanel({
               close?.();
               onNavigateAway?.(event);
             }}
-            showPreview
           />
           {/* Who added a prompt that runs with their access, seen without
               opening the picker, as on the agent form. */}
           {promptAddedByLine && (
             <p className="text-muted-foreground text-xs">{promptAddedByLine}</p>
-          )}
-          {promptId === null && (
-            <PromptTextArea
-              ariaLabel={t('agents.form.sections.prompt')}
-              value={stepText}
-              onChange={(val) => updateConfig({ system_prompt: val })}
-              nodes={nodes}
-              edges={edges}
-              selectedNodeId={node.id}
-              rows={5}
-              grow
-              placeholder={t('agents.workflow.builder.stepPromptPlaceholder')}
-              actions={
-                canAddPrompt && stepText.trim() ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="inline"
-                    onClick={() => {
-                      setSavingAs(true);
-                      promptView.addPrompt({
-                        name: stepTitle,
-                        content: stepText,
-                      });
-                    }}
-                  >
-                    <BookmarkPlus className="size-4" />
-                    {t('agents.workflow.builder.saveAsPrompt')}
-                  </Button>
-                ) : null
-              }
-            />
           )}
         </div>
       </section>

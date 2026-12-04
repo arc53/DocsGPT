@@ -1,29 +1,19 @@
 import { Eye, Pencil } from 'lucide-react';
-import {
-  type ComponentProps,
-  type MouseEvent,
-  type ReactNode,
-  useState,
-} from 'react';
+import { type ComponentProps, type MouseEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import {
   Combobox,
   type ComboboxGroup,
   type ComboboxOption,
 } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
-import { MetaLine } from '@/components/ui/meta-line';
 
 import PickerFooter from '../components/PickerFooter';
 import type { HolderFolder } from '../components/pickerScope';
 import { usePickerKindFilter } from '../hooks/usePickerKindFilter';
 import type { Prompt } from '../models/misc';
-import UsedByAgents from '../settings/UsedByAgents';
-import { agentUseCount } from '../utils/resourceUsage';
 import { PERSONAL_WORKSPACE } from '../workspace/requestWorkspace';
 import {
   selectCurrentWorkspace,
@@ -54,10 +44,15 @@ export type PromptPickerLeadingOption = {
   label: string;
   /** Its muted line ("Only this agent uses it"). */
   description?: string;
-  /** Before its label (a lucide icon). */
-  icon?: ReactNode;
   /** The trigger's text while it is picked ("Written for this agent"). */
   selectedLabel?: string;
+  /**
+   * Open what the row stands for (the step's own text) from its Edit, as a
+   * prompt's row opens the prompt; none draws no Edit.
+   */
+  onOpen?: () => void;
+  /** Its Edit's name ("Edit the prompt for this agent"). */
+  openLabel?: string;
 };
 
 export type PromptPickerProps = {
@@ -101,7 +96,7 @@ export type PromptPickerProps = {
   preferredFolder?: HolderFolder | null;
   /**
    * Open a listed prompt (each row's Edit, or View for one the role can't
-   * change, and the preview's button); none draws no row action.
+   * change); none draws no row action.
    */
   onOpenPrompt?: (prompt: Prompt) => void;
   /** The footer's Add prompt; none leaves the footer the link alone. */
@@ -114,11 +109,6 @@ export type PromptPickerProps = {
   onNavigate?: (
     close?: () => void,
   ) => (event: MouseEvent<HTMLAnchorElement>) => void;
-  /**
-   * Under the field, the picked prompt's opening lines with Edit or View
-   * and the agents that use it. Nothing shows for `leadingOption`.
-   */
-  showPreview?: boolean;
 };
 
 /**
@@ -126,10 +116,9 @@ export type PromptPickerProps = {
  * ten prompts, a search (which trades the folder groups for the kinds, each
  * row naming its folder), the holder's folder first, Edit or View on each
  * row, and a footer with Go to Prompts and Add prompt. A host may lead the
- * list with a row of its own (`leadingOption`), keep a row for a picked
- * prompt its list doesn't hold (`unlistedLine`), and show the picked prompt
- * under the field (`showPreview`). The prompt view a row opens is the
- * host's (`usePromptView`), drawn where the host wants it.
+ * list with a row of its own (`leadingOption`) and keep a row for a picked
+ * prompt its list doesn't hold (`unlistedLine`). The prompt view a row
+ * opens is the host's (`usePromptView`), drawn where the host wants it.
  */
 export function PromptPicker({
   id,
@@ -146,7 +135,6 @@ export function PromptPicker({
   onOpenPrompt,
   onAddPrompt,
   onNavigate,
-  showPreview = false,
 }: PromptPickerProps) {
   const { t } = useTranslation();
   const teamName = useSelector(selectTeamName);
@@ -216,7 +204,6 @@ export function PromptPicker({
         value: LEADING_VALUE,
         label: leadingOption.label,
         description: leadingOption.description,
-        leading: leadingOption.icon,
         selectedLabel: leadingOption.selectedLabel,
       }
     : null;
@@ -248,23 +235,8 @@ export function PromptPicker({
       : pickedLabel
         ? { value, label: pickedLabel }
         : undefined;
-  const picked =
-    value === null ? null : prompts.find((prompt) => prompt.id === value);
 
-  /** A listed prompt's Edit, or View for one the role can't change. */
-  const openAction = (prompt: Prompt) => {
-    const editable = canEditPrompt(prompt);
-    return {
-      editable,
-      label: t(
-        editable ? 'settings.prompts.editNamed' : 'settings.prompts.viewNamed',
-        { name: prompt.name, interpolation: { escapeValue: false } },
-      ),
-      icon: editable ? <Pencil /> : <Eye />,
-    };
-  };
-
-  const field = (
+  return (
     <FormField id={id} label={label} labelSurface={labelSurface}>
       <Combobox
         open={open}
@@ -280,21 +252,34 @@ export function PromptPicker({
         valueOption={valueOption}
         onValueChange={(next) => onChange(next === LEADING_VALUE ? null : next)}
         // Any listed prompt opens in the host's prompt view from its row,
-        // without picking it.
-        rowAction={
-          onOpenPrompt
-            ? (option) => {
-                const prompt = prompts.find((item) => item.id === option.value);
-                if (!prompt) return undefined;
-                const action = openAction(prompt);
-                return {
-                  label: action.label,
-                  icon: action.icon,
-                  onSelect: () => onOpenPrompt(prompt),
-                };
-              }
-            : undefined
-        }
+        // without picking it: Edit, or View for one the role can't change.
+        // The host's row opens what it stands for the same way.
+        rowAction={(option) => {
+          if (option.value === LEADING_VALUE) {
+            return leadingOption?.onOpen
+              ? {
+                  label: leadingOption.openLabel ?? leadingOption.label,
+                  icon: <Pencil />,
+                  onSelect: leadingOption.onOpen,
+                }
+              : undefined;
+          }
+          const prompt = onOpenPrompt
+            ? prompts.find((item) => item.id === option.value)
+            : undefined;
+          if (!prompt || !onOpenPrompt) return undefined;
+          const editable = canEditPrompt(prompt);
+          return {
+            label: t(
+              editable
+                ? 'settings.prompts.editNamed'
+                : 'settings.prompts.viewNamed',
+              { name: prompt.name, interpolation: { escapeValue: false } },
+            ),
+            icon: editable ? <Pencil /> : <Eye />,
+            onSelect: () => onOpenPrompt(prompt),
+          };
+        }}
         placeholder={t('settings.prompts.select')}
         searchPlaceholder={t('settings.prompts.searchPlaceholder')}
         emptyText={t('settings.prompts.noPromptsFound')}
@@ -318,48 +303,5 @@ export function PromptPicker({
         )}
       />
     </FormField>
-  );
-  const preview = showPreview && picked ? picked : null;
-  const line = preview ? lineOf(preview) : undefined;
-  const action = preview && onOpenPrompt ? openAction(preview) : null;
-  const usedBy = preview ? agentUseCount(preview.used_by) > 0 : false;
-  // One wrapper whether or not the preview shows, so the card coming in
-  // never remounts the trigger (and drops its focus) after a pick.
-  return (
-    <div className="flex flex-col gap-2">
-      {field}
-      {preview && (line || action || usedBy) && (
-        <Card variant="filled" padding="sm" data-slot="prompt-preview">
-          {line && (
-            <p className="text-muted-foreground line-clamp-3 text-xs">{line}</p>
-          )}
-          {(action || usedBy) && (
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              {action && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="inline"
-                  aria-label={action.label}
-                  onClick={() => onOpenPrompt?.(preview)}
-                >
-                  {action.icon}
-                  {t(
-                    action.editable
-                      ? 'settings.prompts.editPrompt'
-                      : 'settings.prompts.viewPrompt',
-                  )}
-                </Button>
-              )}
-              {usedBy && (
-                <MetaLine>
-                  <UsedByAgents usage={preview.used_by} />
-                </MetaLine>
-              )}
-            </div>
-          )}
-        </Card>
-      )}
-    </div>
   );
 }

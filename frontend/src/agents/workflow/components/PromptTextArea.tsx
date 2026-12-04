@@ -47,56 +47,59 @@ export interface WorkflowVariable {
   producesArtifact?: boolean;
 }
 
+/** The section of the variables every prompt gets (System variables). */
+export const GLOBAL_CONTEXT_SECTION = 'Global context';
+
 const GLOBAL_CONTEXT_VARIABLES: WorkflowVariable[] = [
   {
     label: 'source.content',
     templatePath: 'source.content',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'source.summaries',
     templatePath: 'source.summaries',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'source.documents',
     templatePath: 'source.documents',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'source.count',
     templatePath: 'source.count',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.date',
     templatePath: 'system.date',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.time',
     templatePath: 'system.time',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.timestamp',
     templatePath: 'system.timestamp',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.request_id',
     templatePath: 'system.request_id',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.user_id',
     templatePath: 'system.user_id',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'artifacts.artifact(id)',
     templatePath: 'artifacts.artifact(id)',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
 ];
 
@@ -277,7 +280,7 @@ export function extractUpstreamVariables(
 // Built-in section names (and the unnamed-node fallbacks) shown translated;
 // a node's own title is a value and shows as written.
 const SECTION_LABEL_KEYS: Record<string, string> = {
-  'Global context': 'agents.workflow.variables.globalContext',
+  [GLOBAL_CONTEXT_SECTION]: 'agents.workflow.variables.globalContext',
   'Workflow input': 'agents.workflow.variables.workflowInput',
   Agent: 'agents.workflow.nodes.agent',
   Code: 'agents.workflow.nodes.code',
@@ -285,6 +288,24 @@ const SECTION_LABEL_KEYS: Record<string, string> = {
   'Ask a Person': 'agents.workflow.nodes.askPerson',
   'Set State': 'agents.workflow.nodes.setState',
 };
+
+/**
+ * A variable section's heading: a built-in one translated, a node's own
+ * title as written.
+ *
+ * Args:
+ *   t: The translate function.
+ *   section: The variable's `section`.
+ *
+ * Returns:
+ *   The heading to show.
+ */
+export function variableSectionLabel(
+  t: (key: string) => string,
+  section: string,
+): string {
+  return SECTION_LABEL_KEYS[section] ? t(SECTION_LABEL_KEYS[section]) : section;
+}
 
 function groupBySection(
   vars: WorkflowVariable[],
@@ -364,11 +385,7 @@ function VariableListWithSearch({
         {Array.from(grouped.entries()).map(([section, vars]) => (
           <CommandGroup
             key={section}
-            heading={
-              SECTION_LABEL_KEYS[section]
-                ? t(SECTION_LABEL_KEYS[section])
-                : section
-            }
+            heading={variableSectionLabel(t, section)}
           >
             {vars.map((v) => (
               <CommandItem

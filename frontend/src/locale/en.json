@@ -1241,6 +1241,8 @@
         "outputVariablePlaceholder": "Variable name for output",
         "paletteHint": "Drag onto the canvas, or click to add.",
         "promptChangesApply": "Changes apply to everything else that uses this prompt: {{usage}}.",
+        "promptOwnEdit": "Edit the prompt for this agent",
+        "promptOwnTitle": "Prompt for this agent",
         "promptTemplatePlaceholder": "Use {{example}} for dynamic content",
         "promptWriteHere": "Write a prompt for this agent",
         "promptWriteHereDescription": "Only this agent uses it",
@@ -1252,7 +1254,6 @@
         "startNode": "Start Node",
         "stateIntro": "Assign values to the workflow's state variables.",
         "stateTitle": "Set global variables",
-        "stepPromptPlaceholder": "What should the agent do in this step?",
         "streamOutput": "Step details in the chat stream",
         "streamOutputHint": "What a finished step's event in the chat stream carries. Summary sends a preview when the output is large; the full values stay in the run. Status only leaves the output out of the event; to keep the node's answer out of the chat too, turn off Stream output to user.",
         "streamToUser": "Stream output to user",
@@ -1452,7 +1453,8 @@
         "empty": "No variables found",
         "globalContext": "Global context",
         "searchPlaceholder": "Search variables...",
-        "workflowInput": "Workflow input"
+        "workflowInput": "Workflow input",
+        "workflowVariables": "Workflow variables"
       },
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out"
@@ -4526,7 +4528,6 @@
       "editConflict": "Someone else changed this prompt. Reopen it to see their version.",
       "editConflictLeave": "Someone else changed this prompt. Save your changes as a copy instead.",
       "editNamed": "Edit {{name}}",
-      "editPrompt": "Edit prompt",
       "filters": {
         "all": "All"
       },
@@ -4571,8 +4572,7 @@
       "unsavedChanges": "You have unsaved changes that will be lost if you leave without saving.",
       "useInChats": "Use {{name}} in chats",
       "view": "View",
-      "viewNamed": "View {{name}}",
-      "viewPrompt": "View prompt"
+      "viewNamed": "View {{name}}"
     },
     "sources": {
       "actions": "Actions",

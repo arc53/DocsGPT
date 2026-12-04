@@ -1256,6 +1256,8 @@
         "outputVariablePlaceholder": "Nombre de la variable de salida",
         "paletteHint": "Arrástralo al lienzo o haz clic para añadirlo.",
         "promptChangesApply": "Los cambios se aplican a todo lo demás que usa este prompt: {{usage}}.",
+        "promptOwnEdit": "Editar el prompt para este agente",
+        "promptOwnTitle": "Prompt para este agente",
         "promptTemplatePlaceholder": "Usa {{example}} para contenido dinámico",
         "promptWriteHere": "Escribe un prompt para este agente",
         "promptWriteHereDescription": "Solo lo usa este agente",
@@ -1267,7 +1269,6 @@
         "startNode": "Nodo de inicio",
         "stateIntro": "Asigna valores a las variables de estado del flujo de trabajo.",
         "stateTitle": "Establecer variables globales",
-        "stepPromptPlaceholder": "¿Qué debe hacer el agente en este paso?",
         "streamOutput": "Detalles del paso en el flujo del chat",
         "streamOutputHint": "Lo que lleva el evento de un paso terminado en el flujo del chat. Resumen envía una vista previa cuando la salida es grande; los valores completos quedan en la ejecución. Solo estado deja la salida fuera del evento; para que la respuesta del nodo tampoco llegue al chat, desactiva «Transmitir la salida al usuario».",
         "streamToUser": "Transmitir la salida al usuario",
@@ -1473,7 +1474,8 @@
         "empty": "No se encontraron variables",
         "globalContext": "Contexto global",
         "searchPlaceholder": "Buscar variables...",
-        "workflowInput": "Entrada del flujo de trabajo"
+        "workflowInput": "Entrada del flujo de trabajo",
+        "workflowVariables": "Variables del flujo de trabajo"
       },
       "zoomIn": "Acercar",
       "zoomOut": "Alejar"
@@ -4670,7 +4672,6 @@
       "editConflict": "Otra persona cambió este prompt. Vuelve a abrirlo para ver su versión.",
       "editConflictLeave": "Otra persona cambió este prompt. Guarda tus cambios como copia.",
       "editNamed": "Editar {{name}}",
-      "editPrompt": "Editar prompt",
       "filters": {
         "all": "Todos"
       },
@@ -4715,8 +4716,7 @@
       "unsavedChanges": "Tienes cambios sin guardar que se perderán si sales sin guardar.",
       "useInChats": "Usar {{name}} en los chats",
       "view": "Ver",
-      "viewNamed": "Ver {{name}}",
-      "viewPrompt": "Ver prompt"
+      "viewNamed": "Ver {{name}}"
     },
     "sources": {
       "actions": "Acciones",

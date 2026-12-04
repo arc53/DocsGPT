@@ -106,11 +106,70 @@ export function PromptConflictNotice({
 }
 
 /**
- * Leaving a prompt with unsaved changes: Save and leave (a copy after a
- * conflict), Leave without saving, or Cancel to stay. Pending while the save runs, when
- * neither of the others can be chosen; a refused save rejects, so its error stays in the dialog and the view
- * stays. A prompt that can't be saved yet (an open review, no name) rejects
- * with what stops it, which the dialog says.
+ * Leaving unsaved prompt text: Save and leave (`submitLabel`), Leave without
+ * saving, or Cancel to stay. Pending while `onSave` runs, when neither of the
+ * others can be chosen; `onSave` rejects with a reason when it can't save,
+ * which `errorOf` turns into the dialog's error, and the view stays.
+ *
+ * Args:
+ *   submitLabel: Save and leave's label; Save and leave by default.
+ *   onSave: Save, then close the dialog; rejects to stay.
+ *   errorOf: The error to show for a rejection.
+ *   onClose: Close the dialog (Cancel, and before Leave without saving).
+ *   onLeave: Leave without saving.
+ */
+export function UnsavedPromptDialog({
+  submitLabel,
+  onSave,
+  errorOf,
+  onClose,
+  onLeave,
+}: {
+  submitLabel?: string;
+  onSave: () => Promise<void>;
+  errorOf?: (reason: unknown) => string;
+  onClose: () => void;
+  onLeave: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <ConfirmationModal
+      message={t('agents.form.leave.title')}
+      description={t('settings.prompts.unsavedChanges')}
+      modalState="ACTIVE"
+      setModalState={(state) => {
+        if (state !== 'ACTIVE') onClose();
+      }}
+      submitLabel={submitLabel ?? t('settings.prompts.saveAndLeave')}
+      handleSubmit={onSave}
+      error={errorOf ?? (() => t('settings.prompts.saveFailed'))}
+      // Cancel, the ghost beside Save and leave, stays on the prompt. Both
+      // are off while Save and leave runs.
+      footerStart={(pending) => (
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          shape="pill"
+          disabled={pending}
+          onClick={() => {
+            onClose();
+            onLeave();
+          }}
+        >
+          {t('settings.prompts.leaveWithoutSaving')}
+        </Button>
+      )}
+    />
+  );
+}
+
+/**
+ * Leaving a saved prompt with unsaved changes (UnsavedPromptDialog): Save
+ * and leave saves it (a copy after a conflict). A refused save rejects, so
+ * its error stays in the dialog and the view stays. A prompt that can't be
+ * saved yet (an open review, no name) rejects with what stops it, which the
+ * dialog says.
  *
  * Args:
  *   detail: The open prompt.
@@ -131,48 +190,25 @@ export function PromptLeaveDialog({
 }) {
   const { t } = useTranslation();
   return (
-    <ConfirmationModal
-      message={t('agents.form.leave.title')}
-      description={t('settings.prompts.unsavedChanges')}
-      modalState="ACTIVE"
-      setModalState={(state) => {
-        if (state !== 'ACTIVE') onClose();
-      }}
+    <UnsavedPromptDialog
       submitLabel={
-        detail.conflict
-          ? t('settings.prompts.saveCopyAndLeave')
-          : t('settings.prompts.saveAndLeave')
+        detail.conflict ? t('settings.prompts.saveCopyAndLeave') : undefined
       }
-      handleSubmit={async () => {
+      onSave={async () => {
         if (reviewing) throw new Error('review');
         if (!detail.canSave) throw new Error(detail.saveBlocker ?? 'failed');
         const result = await savePrompt(detail, { quiet: true });
         if (result !== 'saved') throw new Error(result);
         onClose();
       }}
-      error={(reason) =>
+      errorOf={(reason) =>
         t(
           LEAVE_ERRORS[reason instanceof Error ? reason.message : 'failed'] ??
             'settings.prompts.saveFailed',
         )
       }
-      // Cancel, the ghost beside Save and leave, stays on the prompt. Both
-      // are off while Save and leave runs.
-      footerStart={(pending) => (
-        <Button
-          type="button"
-          variant="outline"
-          size="lg"
-          shape="pill"
-          disabled={pending}
-          onClick={() => {
-            onClose();
-            onLeave();
-          }}
-        >
-          {t('settings.prompts.leaveWithoutSaving')}
-        </Button>
-      )}
+      onClose={onClose}
+      onLeave={onLeave}
     />
   );
 }

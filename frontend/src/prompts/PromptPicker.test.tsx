@@ -1,4 +1,3 @@
-import { PencilLine } from 'lucide-react';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
@@ -119,7 +118,6 @@ const click = (el: HTMLElement) => act(async () => el.click());
 const LEADING = {
   label: 'Write a prompt for this agent',
   description: 'Only this agent uses it',
-  icon: <PencilLine />,
 };
 
 describe('PromptPicker', () => {
@@ -135,7 +133,10 @@ describe('PromptPicker', () => {
     const leading = document.body.querySelector<HTMLElement>('[cmdk-item]')!;
     expect(leading.textContent).toContain('Write a prompt for this agent');
     expect(leading.textContent).toContain('Only this agent uses it');
-    expect(leading.querySelector('svg.lucide-pencil-line')).not.toBeNull();
+    // No Edit unless the host opens it.
+    expect(
+      leading.querySelector('[data-slot="combobox-row-action"]'),
+    ).toBeNull();
     expect(leading.getAttribute('data-checked')).toBe('true');
     // Not a prompt: no Edit or View on it.
     expect(leading.querySelector('[data-slot="combobox-row-action"]')).toBe(
@@ -182,6 +183,25 @@ describe('PromptPicker', () => {
         item.getAttribute('data-value'),
       ),
     ).toEqual(['filed']);
+  });
+
+  it('opens the host row from its own Edit, without picking it', async () => {
+    const onOpen = vi.fn();
+    const { onChange } = await renderPicker({
+      value: 'loose',
+      leadingOption: { ...LEADING, onOpen, openLabel: 'Edit own prompt' },
+    });
+    await openPicker();
+    const leading = document.body.querySelector<HTMLElement>('[cmdk-item]')!;
+    const edit = leading.querySelector<HTMLButtonElement>(
+      '[data-slot="combobox-row-action"]',
+    )!;
+    expect(edit.getAttribute('aria-label')).toBe('Edit own prompt');
+    expect(edit.querySelector('svg.lucide-pencil')).not.toBeNull();
+    expect(leading.lastElementChild).toBe(edit);
+    await click(edit);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('keeps the host row above the preferred folder', async () => {
@@ -254,22 +274,8 @@ describe('PromptPicker', () => {
     expect(trigger().textContent).toContain('Saved elsewhere');
   });
 
-  it('previews the picked prompt with Edit and its agents when asked', async () => {
-    const onOpenPrompt = vi.fn();
-    await renderPicker({ value: 'loose', showPreview: true, onOpenPrompt });
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    expect(preview.textContent).toContain('You answer briefly.');
-    expect(preview.textContent).toContain('settings.usage.agentsShort');
-    const edit = preview.querySelector<HTMLButtonElement>('button')!;
-    expect(edit.getAttribute('aria-label')).toBe('settings.prompts.editNamed');
-    expect(edit.textContent).toBe('settings.prompts.editPrompt');
-    await click(edit);
-    expect(onOpenPrompt).toHaveBeenCalledWith(PROMPTS[1]);
-  });
-
-  // The preview card appearing must not remount the trigger, or focus
-  // falls to the page once a listed prompt is picked.
-  it('keeps focus on the same trigger when picking brings the preview in', async () => {
+  // A pick hands focus back to the trigger, not the page.
+  it('keeps focus on the trigger once a listed prompt is picked', async () => {
     function Host() {
       const [value, setValue] = useState<string | null>(null);
       return (
@@ -282,34 +288,17 @@ describe('PromptPicker', () => {
             onChange={setValue}
             leadingOption={LEADING}
             onOpenPrompt={vi.fn()}
-            showPreview
           />
         </MemoryRouter>
       );
     }
     await act(async () => root.render(<Host />));
     const before = trigger();
-    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
     await openPicker();
     await click(row('loose'));
-    expect(container.querySelector('[data-slot="prompt-preview"]')).not.toBe(
-      null,
-    );
     expect(trigger()).toBe(before);
     // The popover hands focus back on a timer once it unmounts.
     await vi.waitFor(() => expect(document.activeElement).toBe(before));
-  });
-
-  it('previews a prompt the role cannot change with View', async () => {
-    await renderPicker({
-      value: 'theirs',
-      showPreview: true,
-      onOpenPrompt: vi.fn(),
-    });
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    const view = preview.querySelector<HTMLButtonElement>('button')!;
-    expect(view.getAttribute('aria-label')).toBe('settings.prompts.viewNamed');
-    expect(view.textContent).toBe('settings.prompts.viewPrompt');
   });
 
   it('names the host row as picked with its selectedLabel', async () => {
@@ -335,10 +324,8 @@ describe('PromptPicker', () => {
       unlistedLine: 'Added by lena@example.com',
       leadingOption: LEADING,
       onOpenPrompt: vi.fn(),
-      showPreview: true,
     });
     expect(trigger().textContent).toContain("Lena's rules");
-    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
     await openPicker();
     const kept = row('p9');
     expect(kept.textContent).toContain("Lena's rules");
@@ -347,16 +334,5 @@ describe('PromptPicker', () => {
     expect(kept.querySelector('[data-slot="combobox-row-action"]')).toBeNull();
     await click(document.body.querySelector<HTMLElement>('[cmdk-item]')!);
     expect(onChange).toHaveBeenLastCalledWith(null);
-  });
-
-  it('shows no preview for the host row, or unless asked', async () => {
-    await renderPicker({
-      value: null,
-      leadingOption: LEADING,
-      showPreview: true,
-    });
-    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
-    await renderPicker({ value: 'loose' });
-    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
   });
 });

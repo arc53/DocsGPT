@@ -10,7 +10,9 @@ import { SectionHeader } from '../components/ui/section-header';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
@@ -111,8 +113,33 @@ const buildSystemVariableOptions = (translate: (key: string) => string) =>
     label: translate(labelKey),
   }));
 
+/** A variable to insert; `group` heads the run of options it starts. */
+export type PromptVariableOption = {
+  label: string;
+  value: string;
+  group?: string;
+};
+
+/** A variable menu of the host's, before System and Tool variables. */
+export type PromptVariableMenu = {
+  label: string;
+  options: PromptVariableOption[];
+};
+
+/** The options in runs of one group each, in order; ungrouped ones too. */
+const groupRuns = (options: PromptVariableOption[]) =>
+  options.reduce<{ group?: string; options: PromptVariableOption[] }[]>(
+    (runs, option) => {
+      const last = runs[runs.length - 1];
+      if (last && last.group === option.group) last.options.push(option);
+      else runs.push({ group: option.group, options: [option] });
+      return runs;
+    },
+    [],
+  );
+
 type VariableMenuProps = {
-  options: { label: string; value: string }[];
+  options: PromptVariableOption[];
   label: string;
   textareaId: string;
   content: string;
@@ -167,11 +194,24 @@ function VariableMenu({
           trigger's right end, so a long tool action never runs off the
           dialog; capped so it scrolls instead of filling the window. */}
       <SelectContent align="end" fit capped>
-        {options.map((opt) => (
-          <SelectItem key={opt.value} value={opt.value}>
-            {opt.label}
-          </SelectItem>
-        ))}
+        {groupRuns(options).map((run, index) =>
+          run.group ? (
+            <SelectGroup key={`${run.group}-${index}`}>
+              <SelectLabel>{run.group}</SelectLabel>
+              {run.options.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          ) : (
+            run.options.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))
+          ),
+        )}
       </SelectContent>
     </Select>
   );
@@ -317,6 +357,13 @@ export type PromptEditorProps = {
   idPrefix: string;
   name: string;
   setName: (name: string) => void;
+  /**
+   * Off for text with no name of its own (a workflow step's prompt): the
+   * text stands alone.
+   */
+  withName?: boolean;
+  /** The host's variable menus, before System and Tool variables. */
+  variables?: PromptVariableMenu[];
   content: string;
   setContent: (content: string) => void;
   /** The name is disabled and the text read-only; no variable menus. */
@@ -352,7 +399,8 @@ export type PromptEditorProps = {
 
 /**
  * A prompt's name and text with the variable menus, on the page's
- * background (the prompt view's editor). The text highlights its `{{ }}`
+ * background (the prompt view's editor); a host may leave the name out
+ * (`withName`) and lead the menus with its own (`variables`). The text highlights its `{{ }}`
  * variables, and the System and Tool variables menus insert one at the
  * cursor; a template that won't parse says so under the text (its Save is
  * off: usePromptDetail's `canSave`). The drafter's parts: the Drafted marks with undo, an improve
@@ -368,6 +416,8 @@ export function PromptEditor({
   setName,
   content,
   setContent,
+  withName = true,
+  variables = [],
   isReadOnly = false,
   showViewOnlyNotice = false,
   review,
@@ -391,26 +441,28 @@ export function PromptEditor({
     <div>
       <div className="flex flex-col gap-5">
         {showViewOnlyNotice && <ViewOnlyNotice />}
-        <DraftedField
-          drafted={draftedName?.drafted ?? false}
-          onUndo={draftedName?.onUndo ?? (() => undefined)}
-          undoDisabled={locked}
-          fieldLabel={t('modals.prompts.promptName')}
-        >
-          <FormField
-            label={t('modals.prompts.promptName')}
-            error={nameError}
-            labelSurface="background"
+        {withName && (
+          <DraftedField
+            drafted={draftedName?.drafted ?? false}
+            onUndo={draftedName?.onUndo ?? (() => undefined)}
+            undoDisabled={locked}
+            fieldLabel={t('modals.prompts.promptName')}
           >
-            <Input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={isReadOnly}
-              readOnly={locked}
-            />
-          </FormField>
-        </DraftedField>
+            <FormField
+              label={t('modals.prompts.promptName')}
+              error={nameError}
+              labelSurface="background"
+            >
+              <Input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                disabled={isReadOnly}
+                readOnly={locked}
+              />
+            </FormField>
+          </DraftedField>
+        )}
 
         {review && onDecide ? (
           <PromptEditReview
@@ -462,6 +514,17 @@ export function PromptEditor({
           />
 
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
+            {variables.map((menu) => (
+              <VariableMenu
+                key={menu.label}
+                options={menu.options}
+                label={menu.label}
+                textareaId={textareaId}
+                content={content}
+                setContent={setContent}
+                disabled={locked}
+              />
+            ))}
             <VariableMenu
               options={systemVariableOptions}
               label={t('modals.prompts.systemVariablesDropdownLabel')}

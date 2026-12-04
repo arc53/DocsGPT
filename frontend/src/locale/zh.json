@@ -1214,6 +1214,8 @@
         "outputVariablePlaceholder": "输出的变量名",
         "paletteHint": "拖到画布上，或点击添加。",
         "promptChangesApply": "更改将应用于使用此提示词的其他所有地方：{{usage}}。",
+        "promptOwnEdit": "编辑此智能体的提示词",
+        "promptOwnTitle": "此智能体的提示词",
         "promptTemplatePlaceholder": "使用 {{example}} 插入动态内容",
         "promptWriteHere": "为此智能体编写提示词",
         "promptWriteHereDescription": "仅此智能体使用",
@@ -1225,7 +1227,6 @@
         "startNode": "开始节点",
         "stateIntro": "为工作流的状态变量赋值。",
         "stateTitle": "设置全局变量",
-        "stepPromptPlaceholder": "智能体在此步骤中应做什么？",
         "streamOutput": "聊天流中的步骤详情",
         "streamOutputHint": "聊天流中已完成步骤的事件包含的内容。摘要模式在输出较大时发送预览，完整值保存在运行记录中。仅状态模式会从事件中去掉输出；若也不想让该节点的回答出现在聊天中，请关闭“将输出流式传输给用户”。",
         "streamToUser": "将输出流式传输给用户",
@@ -1422,7 +1423,8 @@
         "empty": "未找到变量",
         "globalContext": "全局上下文",
         "searchPlaceholder": "搜索变量...",
-        "workflowInput": "工作流输入"
+        "workflowInput": "工作流输入",
+        "workflowVariables": "工作流变量"
       },
       "zoomIn": "放大",
       "zoomOut": "缩小"
@@ -4459,7 +4461,6 @@
       "editConflict": "其他人已更改此提示词。请重新打开以查看其版本。",
       "editConflictLeave": "其他人修改了此提示词。请将你的更改另存为副本。",
       "editNamed": "编辑 {{name}}",
-      "editPrompt": "编辑提示词",
       "filters": {
         "all": "全部"
       },
@@ -4504,8 +4505,7 @@
       "unsavedChanges": "您有未保存的更改，如果不保存就离开将会丢失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "查看",
-      "viewNamed": "查看 {{name}}",
-      "viewPrompt": "查看提示词"
+      "viewNamed": "查看 {{name}}"
     },
     "sources": {
       "actions": "操作",

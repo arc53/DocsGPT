@@ -36,6 +36,7 @@ const service = vi.hoisted(() => ({
   createPrompt: vi.fn(),
   updatePrompt: vi.fn(),
   getPrompts: vi.fn(),
+  getUserTools: vi.fn(),
 }));
 vi.mock('../../../api/services/userService', () => ({ default: service }));
 vi.mock('../../../upload/Upload', () => ({ default: () => null }));
@@ -112,6 +113,8 @@ describe('AgentPanel prompt', () => {
       response({ content: 'Answer from the wiki.', updated_at: 'v1' }),
     );
     service.getPrompts.mockImplementation(() => response([OWN, PRESET]));
+    // The prompt view's Tool variables menu.
+    service.getUserTools.mockImplementation(() => response({ tools: [] }));
     service.createPrompt.mockImplementation(() =>
       response({ id: 'new-1', updated_at: 'v1' }),
     );
@@ -214,32 +217,63 @@ describe('AgentPanel prompt', () => {
     Array.from(document.body.querySelectorAll<HTMLElement>('[cmdk-item]')).find(
       (item) => item.getAttribute('data-value') === value,
     )!;
+  // A saved prompt opens from its row's Edit or View in the picker.
+  const rowAction = async (value: string) => {
+    await openPicker();
+    return row(value).querySelector<HTMLButtonElement>(
+      '[data-slot="combobox-row-action"]',
+    )!;
+  };
+  const openPromptView = async (value: string) => {
+    const action = await rowAction(value);
+    await act(async () => action.click());
+    await act(async () => undefined);
+  };
   const button = (text: string) =>
     Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (item) => item.textContent?.includes(text),
     );
-  const stepTextarea = () =>
+  const shownView = () => container.querySelector('[data-slot="prompt-view"]');
+  const viewText = () =>
     container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="agents.form.sections.prompt"]',
+      '[data-slot="prompt-view"] textarea',
     );
+  const typeInView = async (text: string) => {
+    const content = viewText()!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(content, text);
+      content.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const firstRow = () =>
+    document.body.querySelector<HTMLElement>('[cmdk-item]')!;
+  // The step's own text opens from the first row's pencil.
+  const openOwnView = async () => {
+    await openPicker();
+    const action = firstRow().querySelector<HTMLButtonElement>(
+      '[data-slot="combobox-row-action"]',
+    )!;
+    await act(async () => action.click());
+    await act(async () => undefined);
+  };
 
-  it("starts on the step's own prompt, written in the variables editor", async () => {
+  it("starts on the step's own prompt, kept out of the panel", async () => {
     await render(makeNode({ system_prompt: 'Route it.' }));
     expect(promptTrigger().textContent).toContain(
       'agents.workflow.builder.promptWritten',
     );
-    const textarea = stepTextarea()!;
-    expect(textarea.value).toBe('Route it.');
-    expect(textarea.getAttribute('placeholder')).toBe(
-      'agents.workflow.builder.stepPromptPlaceholder',
-    );
-    // Not the fixed 3-row box: the message's editor, with Add context.
-    expect(textarea.getAttribute('rows')).not.toBe('3');
+    // No editor under the field: only the message's has Add context.
+    expect(viewText()).toBeNull();
+    expect(container.querySelector('textarea')?.value).not.toBe('Route it.');
     expect(
       container.textContent!.split('agents.workflow.variables.addContext'),
-    ).toHaveLength(3);
+    ).toHaveLength(2);
     await openPicker();
-    const leading = document.body.querySelector<HTMLElement>('[cmdk-item]')!;
+    const leading = firstRow();
     expect(leading.textContent).toContain(
       'agents.workflow.builder.promptWriteHere',
     );
@@ -247,6 +281,81 @@ describe('AgentPanel prompt', () => {
       'agents.workflow.builder.promptWriteHereDescription',
     );
     expect(leading.getAttribute('data-checked')).toBe('true');
+    // Its pencil ends the row, as the prompts' Edit does.
+    const edit = leading.querySelector('[data-slot="combobox-row-action"]')!;
+    expect(edit.getAttribute('aria-label')).toBe(
+      'agents.workflow.builder.promptOwnEdit',
+    );
+    expect(edit.querySelector('svg.lucide-pencil')).not.toBeNull();
+    expect(leading.lastElementChild).toBe(edit);
+  });
+
+  it("edits the step's own text in the prompt view, and Save puts it on the step", async () => {
+    const { onUpdate, onPromptViewChange, onPromptDirtyChange } = await render(
+      makeNode({ system_prompt: 'Route it.' }),
+    );
+    await openOwnView();
+    expect(onPromptViewChange).toHaveBeenLastCalledWith(true);
+    const shown = shownView()!;
+    expect(shown.textContent).toContain('People Ops answer');
+    expect(shown.textContent).toContain(
+      'agents.workflow.builder.promptOwnTitle',
+    );
+    expect(shown.textContent).toContain(
+      'agents.workflow.builder.promptWriteHereDescription',
+    );
+    // No name: only this step holds it.
+    expect(shown.querySelector('input')).toBeNull();
+    expect(shown.textContent).not.toContain('modals.prompts.promptName');
+    expect(viewText()!.value).toBe('Route it.');
+    // The step's variables, then the prompts' own.
+    expect(shown.textContent).toContain(
+      'agents.workflow.variables.workflowVariables',
+    );
+    expect(shown.textContent).toContain(
+      'modals.prompts.systemVariablesDropdownLabel',
+    );
+    expect(shown.textContent).toContain('modals.prompts.toolVariables');
+    // The panel's sections step aside for it.
+    expect(container.textContent).not.toContain(
+      'agents.form.sections.knowledge',
+    );
+    const save = () => button('modals.prompts.save')!;
+    expect(save().disabled).toBe(true);
+    await typeInView('Route by team.');
+    expect(onPromptDirtyChange).toHaveBeenLastCalledWith(true);
+    // Nothing reaches the step before Save.
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(save().disabled).toBe(false);
+    await act(async () => save().click());
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      config: expect.objectContaining({ system_prompt: 'Route by team.' }),
+    });
+    expect(shownView()).toBeNull();
+    expect(onPromptViewChange).toHaveBeenLastCalledWith(false);
+    expect(onPromptDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('opens the own text from its row too, and leaves from the crumb at once with nothing changed', async () => {
+    const { onUpdate } = await render(makeNode({ system_prompt: 'Route it.' }));
+    await openPicker();
+    await act(async () => firstRow().click());
+    await act(async () => undefined);
+    expect(viewText()!.value).toBe('Route it.');
+    const crumb = Array.from(shownView()!.querySelectorAll('button')).find(
+      (item) => item.textContent === 'People Ops answer',
+    )!;
+    await act(async () => crumb.click());
+    expect(shownView()).toBeNull();
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('says a broken template under the text and holds Save', async () => {
+    await render(makeNode({ system_prompt: 'Route it.' }));
+    await openOwnView();
+    await typeInView('Route {{ agent.query }} {% if x %} it.');
+    expect(shownView()!.textContent).toContain('modals.prompts.templateBroken');
+    expect(button('modals.prompts.save')!.disabled).toBe(true);
   });
 
   it('runs a saved prompt once one is picked, and its own text again from the first row', async () => {
@@ -263,17 +372,18 @@ describe('AgentPanel prompt', () => {
     await render(makeNode({ system_prompt: 'Route it.', prompt_id: 'p1' }), {
       onUpdate,
     });
-    expect(stepTextarea()).toBeNull();
     expect(promptTrigger().textContent).toContain('Support reply');
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    expect(preview.textContent).toContain('You answer from the wiki.');
+    // No card under the field: the picker opens the prompt.
+    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
+    expect(container.textContent).not.toContain('You answer from the wiki.');
     await openPicker();
-    await act(async () =>
-      document.body.querySelector<HTMLElement>('[cmdk-item]')!.click(),
-    );
+    await act(async () => firstRow().click());
+    await act(async () => undefined);
     expect(onUpdate).toHaveBeenLastCalledWith({
       config: expect.objectContaining({ prompt_id: null }),
     });
+    // Back on its own text, which opens to be written.
+    expect(viewText()!.value).toBe('Route it.');
   });
 
   it("names a prompt the list doesn't hold from the workflow's ref details", async () => {
@@ -282,8 +392,7 @@ describe('AgentPanel prompt', () => {
       promptAddedBy: (id) => (id === 'p9' ? 'Added by lena@example.com' : null),
     });
     expect(promptTrigger().textContent).toContain("Lena's rules");
-    // Remove-only: no preview to open it from, and who added it under it.
-    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
+    // Remove-only: who added it shows under it.
     expect(container.textContent).toContain('Added by lena@example.com');
     await openPicker();
     const kept = row('p9');
@@ -306,23 +415,28 @@ describe('AgentPanel prompt', () => {
       makeNode({ system_prompt: 'Route it.' }),
       { holderFolderId: 'f1' },
     );
+    await openOwnView();
+    await typeInView('Route by team.');
     await act(async () =>
       button('agents.workflow.builder.saveAsPrompt')!.click(),
     );
+    // The text as typed goes on the step first, so leaving the new prompt
+    // unsaved loses nothing.
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      config: expect.objectContaining({ system_prompt: 'Route by team.' }),
+    });
     expect(onPromptViewChange).toHaveBeenLastCalledWith(true);
-    const view = container.querySelector('[data-slot="prompt-view"]')!;
-    expect(view).not.toBeNull();
+    const shown = shownView()!;
     // Crumbed by what was pressed, not Add prompt.
-    expect(view.textContent).toContain('agents.workflow.builder.saveAsPrompt');
-    expect(view.textContent).not.toContain('modals.prompts.addPrompt');
-    const content = view.querySelector<HTMLTextAreaElement>('textarea')!;
-    expect(content.value).toBe('Route it.');
-    const name = view.querySelector<HTMLInputElement>('input')!;
+    expect(shown.textContent).toContain('agents.workflow.builder.saveAsPrompt');
+    expect(shown.textContent).not.toContain('modals.prompts.addPrompt');
+    expect(viewText()!.value).toBe('Route by team.');
+    const name = shown.querySelector<HTMLInputElement>('input')!;
     expect(name.value).toBe('People Ops answer');
     await act(async () => button('modals.prompts.save')!.click());
     await act(async () => undefined);
     expect(service.createPrompt).toHaveBeenCalledWith(
-      { name: 'People Ops answer', content: 'Route it.', folder_id: 'f1' },
+      { name: 'People Ops answer', content: 'Route by team.', folder_id: 'f1' },
       'tok',
     );
     expect(onUpdate).toHaveBeenLastCalledWith({
@@ -334,16 +448,15 @@ describe('AgentPanel prompt', () => {
 
   it('offers Save as prompt only once the step has text', async () => {
     await render(makeNode({ system_prompt: '  ' }));
+    await openOwnView();
     expect(button('agents.workflow.builder.saveAsPrompt')).toBeUndefined();
+    await typeInView('Route it.');
+    expect(button('agents.workflow.builder.saveAsPrompt')).toBeDefined();
   });
 
   it('opens a saved prompt in the panel, warns who else uses it, and goes back to the step', async () => {
     const { onPromptViewChange } = await render(makeNode({ prompt_id: 'p1' }));
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    await act(async () =>
-      preview.querySelector<HTMLButtonElement>('button')!.click(),
-    );
-    await act(async () => undefined);
+    await openPromptView('p1');
     expect(onPromptViewChange).toHaveBeenLastCalledWith(true);
     const view = container.querySelector('[data-slot="prompt-view"]')!;
     expect(view.textContent).toContain(
@@ -364,11 +477,7 @@ describe('AgentPanel prompt', () => {
 
   it('leaves the open workflow out of who else a change reaches', async () => {
     await render(makeNode({ prompt_id: 'p1' }), { agentId: 'w1' });
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    await act(async () =>
-      preview.querySelector<HTMLButtonElement>('button')!.click(),
-    );
-    await act(async () => undefined);
+    await openPromptView('p1');
     const view = container.querySelector('[data-slot="prompt-view"]')!;
     expect(view.textContent).toContain(
       'agents.workflow.builder.promptChangesApply:settings.usage.agentsShort',
@@ -378,11 +487,7 @@ describe('AgentPanel prompt', () => {
 
   it('warns of nothing on a prompt only the open workflow uses', async () => {
     await render(makeNode({ prompt_id: 'p2' }), { agentId: 'w1' });
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    await act(async () =>
-      preview.querySelector<HTMLButtonElement>('button')!.click(),
-    );
-    await act(async () => undefined);
+    await openPromptView('p2');
     const view = container.querySelector('[data-slot="prompt-view"]')!;
     expect(view).not.toBeNull();
     expect(view.textContent).not.toContain(
@@ -392,9 +497,8 @@ describe('AgentPanel prompt', () => {
 
   it('opens a built-in prompt to read, without the shared-changes warning', async () => {
     await render(makeNode({ prompt_id: 'default' }));
-    const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-    const view = preview.querySelector<HTMLButtonElement>('button')!;
-    expect(view.textContent).toBe('settings.prompts.viewPrompt');
+    const view = await rowAction('default');
+    expect(view.getAttribute('aria-label')).toBe('settings.prompts.viewNamed');
     await act(async () => view.click());
     await act(async () => undefined);
     const shown = container.querySelector('[data-slot="prompt-view"]')!;
@@ -428,26 +532,7 @@ describe('AgentPanel prompt', () => {
   // Closing the node panel or opening another node leaves the prompt view:
   // unsaved text asks first, as the crumb does.
   describe('leaving the step', () => {
-    const openView = async () => {
-      const preview = container.querySelector('[data-slot="prompt-preview"]')!;
-      await act(async () =>
-        preview.querySelector<HTMLButtonElement>('button')!.click(),
-      );
-      await act(async () => undefined);
-    };
-    const typeInView = async (text: string) => {
-      const content = container.querySelector<HTMLTextAreaElement>(
-        '[data-slot="prompt-view"] textarea',
-      )!;
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )!.set!;
-      await act(async () => {
-        setter.call(content, text);
-        content.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-    };
+    const openView = () => openPromptView('p1');
     const leaveButton = () =>
       Array.from(document.body.querySelectorAll('button')).find(
         (item) => item.textContent === 'settings.prompts.leaveWithoutSaving',
@@ -501,6 +586,48 @@ describe('AgentPanel prompt', () => {
       await act(async () => leaveRef.current!(vi.fn()));
       await act(async () => leaveButton()!.click());
       expect(onPromptDirtyChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("asks about the step's own unsaved text, and Save and leave puts it on the step", async () => {
+      const leaveRef = { current: null as ((then: () => void) => void) | null };
+      const { onUpdate, onPromptDirtyChange } = await render(
+        makeNode({ system_prompt: 'Route it.' }),
+        { leaveRef },
+      );
+      await openOwnView();
+      await typeInView('Route by team.');
+      expect(onPromptDirtyChange).toHaveBeenLastCalledWith(true);
+      const then = vi.fn();
+      await act(async () => leaveRef.current!(then));
+      expect(then).not.toHaveBeenCalled();
+      expect(shownView()).not.toBeNull();
+      const saveAndLeave = Array.from(
+        document.body.querySelectorAll('button'),
+      ).find((item) => item.textContent === 'settings.prompts.saveAndLeave')!;
+      await act(async () => saveAndLeave.click());
+      await act(async () => undefined);
+      expect(onUpdate).toHaveBeenLastCalledWith({
+        config: expect.objectContaining({ system_prompt: 'Route by team.' }),
+      });
+      expect(then).toHaveBeenCalledTimes(1);
+      expect(shownView()).toBeNull();
+      expect(onPromptDirtyChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("drops the step's own unsaved text on Leave without saving", async () => {
+      const leaveRef = { current: null as ((then: () => void) => void) | null };
+      const { onUpdate } = await render(
+        makeNode({ system_prompt: 'Route it.' }),
+        { leaveRef },
+      );
+      await openOwnView();
+      await typeInView('Route by team.');
+      const then = vi.fn();
+      await act(async () => leaveRef.current!(then));
+      await act(async () => leaveButton()!.click());
+      expect(then).toHaveBeenCalledTimes(1);
+      expect(shownView()).toBeNull();
+      expect(onUpdate).not.toHaveBeenCalled();
     });
 
     it('lets go of the step once its panel is gone', async () => {

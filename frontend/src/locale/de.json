@@ -1220,6 +1220,8 @@
         "outputVariablePlaceholder": "Variablenname für die Ausgabe",
         "paletteHint": "Auf die Arbeitsfläche ziehen oder zum Hinzufügen klicken.",
         "promptChangesApply": "Änderungen gelten überall sonst, wo dieser Prompt genutzt wird: {{usage}}.",
+        "promptOwnEdit": "Prompt für diesen Agenten bearbeiten",
+        "promptOwnTitle": "Prompt für diesen Agenten",
         "promptTemplatePlaceholder": "Verwende {{example}} für dynamische Inhalte",
         "promptWriteHere": "Einen Prompt für diesen Agenten schreiben",
         "promptWriteHereDescription": "Nur dieser Agent nutzt ihn",
@@ -1231,7 +1233,6 @@
         "startNode": "Startknoten",
         "stateIntro": "Den Zustandsvariablen des Workflows Werte zuweisen.",
         "stateTitle": "Globale Variablen setzen",
-        "stepPromptPlaceholder": "Was soll der Agent in diesem Schritt tun?",
         "streamOutput": "Schrittdetails im Chat-Stream",
         "streamOutputHint": "Was das Ereignis eines abgeschlossenen Schritts im Chat-Stream enthält. Zusammenfassung sendet bei großer Ausgabe eine Vorschau; die vollständigen Werte bleiben im Lauf. Nur Status lässt die Ausgabe im Ereignis weg; damit auch die Antwort des Knotens nicht im Chat erscheint, schalte „Ausgabe an Nutzer streamen“ aus.",
         "streamToUser": "Ausgabe an Nutzer streamen",
@@ -1431,7 +1432,8 @@
         "empty": "Keine Variablen gefunden",
         "globalContext": "Globaler Kontext",
         "searchPlaceholder": "Variablen suchen...",
-        "workflowInput": "Workflow-Eingabe"
+        "workflowInput": "Workflow-Eingabe",
+        "workflowVariables": "Workflow-Variablen"
       },
       "zoomIn": "Vergrößern",
       "zoomOut": "Verkleinern"
@@ -4505,7 +4507,6 @@
       "editConflict": "Jemand anderes hat diesen Prompt geändert. Öffne ihn erneut, um die geänderte Version zu sehen.",
       "editConflictLeave": "Jemand anderes hat diesen Prompt geändert. Speichere deine Änderungen stattdessen als Kopie.",
       "editNamed": "{{name}} bearbeiten",
-      "editPrompt": "Prompt bearbeiten",
       "filters": {
         "all": "Alle"
       },
@@ -4550,8 +4551,7 @@
       "unsavedChanges": "Du hast ungespeicherte Änderungen, die verloren gehen, wenn du ohne Speichern verlässt.",
       "useInChats": "{{name}} in Chats verwenden",
       "view": "Ansehen",
-      "viewNamed": "{{name}} ansehen",
-      "viewPrompt": "Prompt ansehen"
+      "viewNamed": "{{name}} ansehen"
     },
     "sources": {
       "actions": "Aktionen",
