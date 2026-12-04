@@ -1,5 +1,5 @@
 import { PencilLine } from 'lucide-react';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -265,6 +265,39 @@ describe('PromptPicker', () => {
     expect(edit.textContent).toBe('settings.prompts.editPrompt');
     await click(edit);
     expect(onOpenPrompt).toHaveBeenCalledWith(PROMPTS[1]);
+  });
+
+  // The preview card appearing must not remount the trigger, or focus
+  // falls to the page once a listed prompt is picked.
+  it('keeps focus on the same trigger when picking brings the preview in', async () => {
+    function Host() {
+      const [value, setValue] = useState<string | null>(null);
+      return (
+        <MemoryRouter>
+          <PromptPicker
+            id="step-prompt"
+            label="Prompt"
+            prompts={PROMPTS}
+            value={value}
+            onChange={setValue}
+            leadingOption={LEADING}
+            onOpenPrompt={vi.fn()}
+            showPreview
+          />
+        </MemoryRouter>
+      );
+    }
+    await act(async () => root.render(<Host />));
+    const before = trigger();
+    expect(container.querySelector('[data-slot="prompt-preview"]')).toBeNull();
+    await openPicker();
+    await click(row('loose'));
+    expect(container.querySelector('[data-slot="prompt-preview"]')).not.toBe(
+      null,
+    );
+    expect(trigger()).toBe(before);
+    // The popover hands focus back on a timer once it unmounts.
+    await vi.waitFor(() => expect(document.activeElement).toBe(before));
   });
 
   it('previews a prompt the role cannot change with View', async () => {

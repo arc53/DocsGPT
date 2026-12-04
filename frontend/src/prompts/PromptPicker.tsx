@@ -77,9 +77,10 @@ export type PromptPickerProps = {
   /** The picked prompt's id; null picks `leadingOption` (no saved prompt). */
   value: string | null;
   /**
-   * The trigger's text for the picked prompt, when the host names it better
-   * than the list (one the list doesn't hold); by default its listed name.
-   * An empty string shows the placeholder.
+   * The trigger's text for a picked prompt no shown row holds (one the list
+   * doesn't hold, or a kind filter hides); by default its name in `prompts`.
+   * A shown row names itself, so this never renames a listed prompt. An
+   * empty string, with no shown row, leaves the placeholder.
    */
   valueLabel?: string;
   /**
@@ -318,15 +319,16 @@ export function PromptPicker({
       />
     </FormField>
   );
-  if (!showPreview || !picked) return field;
-
-  const line = lineOf(picked);
-  const action = onOpenPrompt ? openAction(picked) : null;
-  const usedBy = agentUseCount(picked.used_by) > 0;
+  const preview = showPreview && picked ? picked : null;
+  const line = preview ? lineOf(preview) : undefined;
+  const action = preview && onOpenPrompt ? openAction(preview) : null;
+  const usedBy = preview ? agentUseCount(preview.used_by) > 0 : false;
+  // One wrapper whether or not the preview shows, so the card coming in
+  // never remounts the trigger (and drops its focus) after a pick.
   return (
     <div className="flex flex-col gap-2">
       {field}
-      {(line || action || usedBy) && (
+      {preview && (line || action || usedBy) && (
         <Card variant="filled" padding="sm" data-slot="prompt-preview">
           {line && (
             <p className="text-muted-foreground line-clamp-3 text-xs">{line}</p>
@@ -339,7 +341,7 @@ export function PromptPicker({
                   variant="link"
                   size="inline"
                   aria-label={action.label}
-                  onClick={() => onOpenPrompt?.(picked)}
+                  onClick={() => onOpenPrompt?.(preview)}
                 >
                   {action.icon}
                   {t(
@@ -351,7 +353,7 @@ export function PromptPicker({
               )}
               {usedBy && (
                 <MetaLine>
-                  <UsedByAgents usage={picked.used_by} />
+                  <UsedByAgents usage={preview.used_by} />
                 </MetaLine>
               )}
             </div>
