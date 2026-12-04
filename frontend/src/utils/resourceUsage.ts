@@ -37,22 +37,23 @@ export const usageWithout = (
     : usage;
 
 /**
- * How many workflows and how many other agents use a resource. The agents
- * the caller can't open (`others`) count as agents: their kind isn't sent.
+ * How many workflows and how many other agents use a resource, the ones the
+ * caller can open and the ones they can't (`others`, of which
+ * `others_workflows` are workflows). An older server sends no
+ * `others_workflows`, so its hidden uses all count as agents.
  *
  * Args:
  *   usage: The resource's `used_by`.
  *
  * Returns:
- *   `agents` (classic and research, with the uncounted kinds) and
- *   `workflows`.
+ *   `agents` (classic and research) and `workflows`.
  */
 export const agentUseCounts = (
   usage: ResourceUsage | null | undefined,
 ): { agents: number; workflows: number } => {
   const listed = usage?.agents ?? [];
-  const workflows = listed.filter(
-    (agent) => agent.agent_type === 'workflow',
-  ).length;
+  const workflows =
+    listed.filter((agent) => agent.agent_type === 'workflow').length +
+    (usage?.others_workflows ?? 0);
   return { agents: agentUseCount(usage) - workflows, workflows };
 };

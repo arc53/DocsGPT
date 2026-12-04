@@ -166,6 +166,14 @@ describe('usedBySentence', () => {
     );
   });
 
+  it("names a teammate's hidden workflow as a workflow", () => {
+    const usage = { agents: [], others: 1, others_workflows: 1 };
+    expect(usedBySentence(t, usage)).toEqual({
+      count: 1,
+      usage: 'settings.usage.workflowsShort:{"count":1,"formatted":"1"}',
+    });
+  });
+
   it('counts one use as one', () => {
     const usage = {
       agents: [{ id: 'w1', name: 'Triage', agent_type: 'workflow' as const }],

@@ -207,6 +207,11 @@ export type ResourceUsage = {
    * for the caller's own resources; 0 otherwise.
    */
   others: number;
+  /**
+   * How many of `others` are workflows (missing from an older server, which
+   * reads as none).
+   */
+  others_workflows?: number;
 };
 
 export type UserToolType = {
