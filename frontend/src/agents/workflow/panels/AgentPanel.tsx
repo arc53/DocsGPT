@@ -85,7 +85,7 @@ import NodeDocumentsControl from '../components/NodeDocumentsControl';
 import NodeRetryControl from '../components/NodeRetryControl';
 import PromptTextArea, {
   extractUpstreamVariables,
-  GLOBAL_CONTEXT_SECTION,
+  isGlobalContextVariable,
   variableSectionLabel,
 } from '../components/PromptTextArea';
 import StreamOutputField from '../components/StreamOutputField';
@@ -534,7 +534,7 @@ export default function AgentPanel({
     // The step's variables (the workflow's input, the steps before it); the
     // global ones are the System variables menu's.
     const workflowVariables = extractUpstreamVariables(nodes, edges, node.id)
-      .filter((variable) => variable.section !== GLOBAL_CONTEXT_SECTION)
+      .filter((variable) => !isGlobalContextVariable(variable))
       .map((variable) => ({
         label: variable.label,
         value: variable.templatePath,

@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import type { Node } from 'reactflow';
+import type { Edge, Node } from 'reactflow';
 import type { Mock } from 'vitest';
 
 import type { Prompt } from '../../../models/misc';
@@ -159,7 +159,11 @@ describe('AgentPanel prompt', () => {
       holderFolderId = null,
       leaveRef,
       agentId,
+      nodes = [node],
+      edges = [],
     }: {
+      nodes?: Node[];
+      edges?: Edge[];
       leaveRef?: { current: ((then: () => void) => void) | null };
       agentId?: string;
       onUpdate?: Mock<UpdateFn>;
@@ -176,8 +180,8 @@ describe('AgentPanel prompt', () => {
           <AgentPanel
             node={node}
             onUpdate={onUpdate}
-            nodes={[node]}
-            edges={[]}
+            nodes={nodes}
+            edges={edges}
             availableModels={[]}
             availableTools={[]}
             attachedPrompts={attachedPrompts}
@@ -348,6 +352,41 @@ describe('AgentPanel prompt', () => {
     await act(async () => crumb.click());
     expect(shownView()).toBeNull();
     expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  // Only the built-in globals are left to the System variables menu: a
+  // step titled as their section keeps its outputs.
+  it('offers the steps before it as Workflow variables, without the global ones', async () => {
+    const step = makeNode({ system_prompt: 'Route it.' });
+    const before: Node = {
+      id: 'agent_0',
+      type: 'agent',
+      position: { x: 0, y: 0 },
+      data: { title: 'Global context', config: {} },
+    };
+    await render(step, {
+      nodes: [before, step],
+      edges: [{ id: 'e1', source: 'agent_0', target: 'agent_1' }],
+    });
+    await openOwnView();
+    const menu = shownView()!.querySelector<HTMLElement>(
+      '[data-slot="select-trigger"]',
+    )!;
+    expect(menu.textContent).toBe(
+      'agents.workflow.variables.workflowVariables',
+    );
+    await act(async () => {
+      menu.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const offered = Array.from(
+      document.querySelectorAll('[data-slot="select-item"]'),
+    ).map((item) => item.textContent);
+    expect(offered).toContain('agent.query');
+    expect(offered).toContain('agent.node_agent_0_output');
+    expect(offered).not.toContain('source.content');
+    expect(offered).not.toContain('system.date');
   });
 
   it('says a broken template under the text and holds Save', async () => {

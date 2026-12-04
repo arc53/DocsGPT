@@ -48,7 +48,7 @@ export interface WorkflowVariable {
 }
 
 /** The section of the variables every prompt gets (System variables). */
-export const GLOBAL_CONTEXT_SECTION = 'Global context';
+const GLOBAL_CONTEXT_SECTION = 'Global context';
 
 const GLOBAL_CONTEXT_VARIABLES: WorkflowVariable[] = [
   {
@@ -102,6 +102,25 @@ const GLOBAL_CONTEXT_VARIABLES: WorkflowVariable[] = [
     section: GLOBAL_CONTEXT_SECTION,
   },
 ];
+
+const GLOBAL_CONTEXT_PATHS = new Set(
+  GLOBAL_CONTEXT_VARIABLES.map((variable) => variable.templatePath),
+);
+
+/**
+ * Whether a variable is one every prompt gets (System variables), told by
+ * its path: a step's outputs are named by the step's title, which can read
+ * as their section.
+ *
+ * Args:
+ *   variable: A variable from `extractUpstreamVariables`.
+ *
+ * Returns:
+ *   True for a built-in global variable.
+ */
+export function isGlobalContextVariable(variable: WorkflowVariable): boolean {
+  return GLOBAL_CONTEXT_PATHS.has(variable.templatePath);
+}
 
 function toAgentTemplatePath(variableName: string): string {
   const trimmed = variableName.trim();
