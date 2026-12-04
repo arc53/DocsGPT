@@ -125,7 +125,7 @@ class AgentSettings(SettingsGroup):
         description="Seconds a script may compute, not counting the time its tool calls take.",
     )
     TOOL_SCRIPT_MAX_MEMORY_MB: int = Field(
-        default=256,
+        default=128,
         ge=16,
         description="Memory one script's sandbox may use, in megabytes, tool results it holds included.",
     )
