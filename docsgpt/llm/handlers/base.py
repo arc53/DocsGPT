@@ -96,26 +96,9 @@ def bound_tool_result_for_llm(
     tool: str = "",
     executor: Any = None,
     record: Optional[Dict] = None,
+    final: bool = False,
 ) -> Any:
-    """Cap a tool result for the model; one over the cap is stored whole and replaced by its ref.
-
-    A stored result is marked on its call (``result_ref``, kept with the
-    conversation) and ``query_tool_result`` joins the turn's tools. When it
-    can't be stored the result is cut as :func:`_bound_tool_response_for_llm`
-    does.
-
-    Args:
-        agent: The agent running the turn; its ``tools`` get the query tool.
-        tools_dict: The turn's tools; the query tool is added to it.
-        call_id: The call's id, to find its ``tool_calls`` entry.
-        tool_response: The result as the executor returned it.
-        tool: The name the model called the tool by.
-        executor: The executor that ran the call; the agent's by default.
-        record: The call's entry, when it is not in the executor's ``tool_calls`` (a client's result).
-
-    Returns:
-        The result itself, its ref text, or a cut copy.
-    """
+    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried."""
     from docsgpt.core.settings import settings
 
     max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
@@ -129,10 +112,12 @@ def bound_tool_result_for_llm(
 
     executor = executor if executor is not None else getattr(agent, "tool_executor", None)
     entry = record if record is not None else _call_record(executor, call_id)
-    # The query tool pages its own output; a page is never stored again.
+    # The query tool pages its own output, so a page is never stored again; a
+    # round after which no tool can run, or a turn where the query tool's name
+    # is taken, could never read a ref either.
     is_query = (entry or {}).get("tool_name") == QUERY_TOOL_RESULT or tool == QUERY_TOOL_RESULT
     offloaded = None
-    if not is_query:
+    if not is_query and not final and query_tool_available(tools_dict, executor):
         try:
             offloaded = offload_result(
                 tool_response,
@@ -154,12 +139,24 @@ def bound_tool_result_for_llm(
     return offloaded.text
 
 
-def activate_query_tool(agent: Any, tools_dict: Optional[Dict], executor: Any) -> bool:
-    """Add ``query_tool_result`` to the turn's tools and the model's tool list, once.
+def query_tool_available(tools_dict: Optional[Dict], executor: Any) -> bool:
+    """Whether ``query_tool_result`` is, or can be made, callable this turn."""
+    from docsgpt.agents.tools.query_tool_result import (
+        QUERY_TOOL_RESULT,
+        QUERY_TOOL_RESULT_TOOL_ID,
+        query_tool_name_free,
+    )
 
-    Returns:
-        Whether the model can call it now.
-    """
+    if not isinstance(tools_dict, dict) or executor is None:
+        return False
+    mapping = getattr(executor, "_name_to_tool", None)
+    if isinstance(mapping, dict) and QUERY_TOOL_RESULT in mapping:
+        return mapping[QUERY_TOOL_RESULT] == (QUERY_TOOL_RESULT_TOOL_ID, QUERY_TOOL_RESULT)
+    return callable(getattr(executor, "append_tools_for_llm", None)) and query_tool_name_free(tools_dict)
+
+
+def activate_query_tool(agent: Any, tools_dict: Optional[Dict], executor: Any) -> bool:
+    """Add ``query_tool_result`` to the turn's tools and the model's tool list once; whether it is callable."""
     from docsgpt.agents.tools.query_tool_result import QUERY_TOOL_RESULT, QUERY_TOOL_RESULT_TOOL_ID
 
     if not isinstance(tools_dict, dict) or executor is None:
@@ -1995,7 +1992,12 @@ class LLMHandler(ABC):
                 # result inside the executor; the model gets a bounded copy,
                 # or a ref to the whole result it can query.
                 tool_response = bound_tool_result_for_llm(
-                    agent, tools_dict, call_id, tool_response, tool=call.name
+                    agent,
+                    tools_dict,
+                    call_id,
+                    tool_response,
+                    tool=call.name,
+                    final=getattr(self, "_final_tool_round", False) is True,
                 )
 
                 # Standard internal format: assistant message with tool_calls array
@@ -2135,6 +2137,8 @@ class LLMHandler(ABC):
         while parsed.requires_tool_call:
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
+            # Past the cap the next call has no tools: a stored result could not be read.
+            self._final_tool_round = iteration >= MAX_TOOL_ITERATIONS
             tool_handler_gen = self.handle_tool_calls(
                 agent,
                 parsed.tool_calls,
@@ -2394,6 +2398,7 @@ class LLMHandler(ABC):
                 )
             return
 
+        self._final_tool_round = _iteration + 1 >= MAX_TOOL_ITERATIONS
         tool_handler_gen = self.handle_tool_calls(
             agent,
             list(tool_calls.values()),

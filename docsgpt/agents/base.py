@@ -1203,10 +1203,17 @@ class BaseAgent(ABC):
         # A vision model can look at the images its tools point to.
         if self._llm_supports_tools() and reads_images(self.llm):
             add_view_image_tool(tools_dict)
-        # A conversation with a stored large result keeps the tool that reads it;
-        # a turn that stores one gets the tool then (``bound_tool_result_for_llm``).
+        # A conversation with a stored large result keeps the tool that reads it
+        # (a turn that stores one gets it then: ``bound_tool_result_for_llm``).
+        # Only where those refs resolve: the conversation itself, not a workflow
+        # node handed its history; and never as a lone tool beside a response
+        # schema, which some providers refuse.
+        executor = self.tool_executor
         if (
             tool_result_refs.enabled()
+            and getattr(executor, "conversation_id", None)
+            and getattr(executor, "allowed_tool_ids", None) is None
+            and (not getattr(self, "json_schema", None) or bool(tools_dict))
             and self._llm_supports_tools()
             and tool_result_refs.history_has_refs(getattr(self, "chat_history", None))
         ):

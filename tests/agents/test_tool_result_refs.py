@@ -109,6 +109,24 @@ class TestStorage:
         assert _store(ITEMS, Mock()) is None
         assert _store(ITEMS, None) is None
 
+    def test_a_turn_only_scope_is_kept_in_memory_and_never_written(self, storage, small_cap, tmp_path):
+        executor = _executor(conversation_id=None)
+        offloaded = _store(ITEMS, executor)
+        assert offloaded is not None
+        assert refs.load_result(offloaded.ref, executor=executor).data == ITEMS
+        assert not os.path.exists(tmp_path / refs.ROOT)
+        assert refs.load_result(offloaded.ref, executor=_executor(conversation_id=None)) is None
+
+    def test_a_loaded_result_is_cached_for_the_turn(self, storage, small_cap, monkeypatch):
+        offloaded = _store(ITEMS, _executor())
+        reader = _executor()
+        reads = []
+        original = storage.get_file
+        monkeypatch.setattr(storage, "get_file", lambda path: reads.append(path) or original(path))
+        assert refs.load_result(offloaded.ref, executor=reader).data == ITEMS
+        assert refs.load_result(offloaded.ref, executor=reader).data == ITEMS
+        assert len(reads) == 1
+
 
 @pytest.mark.unit
 class TestQueryJson:
@@ -148,6 +166,11 @@ class TestQueryJson:
         out = refs.query_stored(stored, pattern=r'"name": "item1\d"', limit=100)
         assert [item["id"] for item in out["items"]] == list(range(10, 20))
 
+    def test_a_pattern_on_a_non_list_says_it_was_not_applied(self, stored):
+        out = refs.query_stored(stored, expression="length(@)", pattern="x")
+        assert out["result"] == 3000
+        assert "not applied" in out["pattern_note"]
+
     def test_a_value_over_the_page_size_asks_for_a_narrower_expression(self):
         big = refs.StoredResult(ref="res-20260101-aaaaaaaaaaaa", format=refs.FORMAT_JSON, data={"blob": "x " * 50000})
         out = refs.query_stored(big, expression="@")
@@ -174,6 +197,22 @@ class TestQueryText:
         assert "ok" not in out.split("\n", 1)[1]
         assert "50 lines matching" in out
 
+    def test_a_catastrophic_pattern_times_out(self):
+        text = "\n".join(["x" * 3000 + "!"] * 500)
+        stored = refs.StoredResult(ref="res-20260101-bbbbbbbbbbbb", format=refs.FORMAT_TEXT, data=text)
+        out = refs.query_stored(stored, pattern=r"(x+x+)+y")
+        assert out.startswith("Error:") and "too long" in out
+
+    def test_an_overlong_pattern_is_refused(self, stored):
+        out = refs.query_stored(stored, pattern="a" * (refs.PATTERN_MAX_CHARS + 1))
+        assert out.startswith("Error:") and "longer than" in out
+
+    def test_only_the_start_of_a_long_line_is_matched(self):
+        line = "a" * refs.MATCH_MAX_CHARS + "needle"
+        stored = refs.StoredResult(ref="res-20260101-bbbbbbbbbbbb", format=refs.FORMAT_TEXT, data=f"needle\n{line}")
+        out = refs.query_stored(stored, pattern="needle")
+        assert "1 lines matching" in out
+
     def test_an_expression_on_text_is_refused(self, stored):
         out = refs.query_stored(stored, expression="length(@)")
         assert out.startswith("Error:") and "text, not JSON" in out
@@ -189,7 +228,8 @@ class TestQueryTool:
 
     def test_unknown_ref_and_missing_ref_are_errors(self, storage):
         tool = QueryToolResultTool({"executor": _executor()})
-        assert "no stored result" in tool.execute_action(QUERY_TOOL_RESULT, ref="res-20260101-cccccccccccc")
+        missing = tool.execute_action(QUERY_TOOL_RESULT, ref="res-20260101-cccccccccccc")
+        assert "no stored result" in missing and "another participant" in missing
         assert tool.execute_action(QUERY_TOOL_RESULT).startswith("Error: ref is required")
 
     def test_added_once_and_never_over_a_tool_of_the_same_name(self):
@@ -259,6 +299,29 @@ class TestBoundingPath:
         assert "tool result truncated" in out
         assert QUERY_TOOL_RESULT not in tools_dict
 
+    def test_the_final_round_cuts_instead_of_storing(self, storage, small_cap, tmp_path):
+        executor = _executor()
+        agent, tools_dict = self._agent(executor)
+        out = bound_tool_result_for_llm(agent, tools_dict, "c1", ITEMS, tool="fetch", final=True)
+        assert "tool result truncated" in out
+        assert QUERY_TOOL_RESULT not in tools_dict
+        assert not os.path.exists(tmp_path / refs.ROOT)
+
+    def test_a_tool_owning_the_name_means_the_result_is_cut(self, storage, small_cap, tmp_path):
+        executor = _executor()
+        tools_dict = {
+            "mine": {
+                "id": "mine",
+                "name": "custom",
+                "actions": [{"name": QUERY_TOOL_RESULT, "active": True, "parameters": {}}],
+                "config": {},
+            }
+        }
+        agent = SimpleNamespace(tool_executor=executor, tools=executor.prepare_tools_for_llm(tools_dict))
+        out = bound_tool_result_for_llm(agent, tools_dict, "c1", ITEMS, tool="fetch")
+        assert "tool result truncated" in out
+        assert not os.path.exists(tmp_path / refs.ROOT)
+
     def test_a_client_result_is_marked_on_its_record(self, storage, small_cap):
         executor = _executor()
         agent, tools_dict = self._agent(executor)
@@ -313,6 +376,33 @@ def test_handle_tool_calls_hands_the_model_a_ref(storage, small_cap):
 
 
 @pytest.mark.unit
+def test_handle_tool_calls_on_the_last_round_cuts(storage, small_cap, tmp_path):
+    executor = _executor()
+    executor.check_pause = Mock(return_value=None)
+
+    def fake_execute(tools_dict, call):
+        yield {"type": "tool_call", "data": {}}
+        return ITEMS, "call_1"
+
+    agent = Mock()
+    agent._check_context_limit = Mock(return_value=False)
+    agent._execute_tool_action = Mock(side_effect=fake_execute)
+    agent.tool_executor = executor
+    agent.tools = []
+    handler = _Handler()
+    handler._final_tool_round = True
+    gen = handler.handle_tool_calls(agent, [ToolCall(id="call_1", name="fetch", arguments="{}")], {}, [])
+    while True:
+        try:
+            next(gen)
+        except StopIteration as stop:
+            messages, _ = stop.value
+            break
+    assert "tool result truncated" in [m for m in messages if m.get("role") == "tool"][0]["content"]
+    assert not os.path.exists(tmp_path / refs.ROOT)
+
+
+@pytest.mark.unit
 class TestLaterTurns:
     def test_replayed_result_points_to_the_ref(self):
         text = replayed_result({"result": "[{...", "result_ref": "res-20260101-aaaaaaaaaaaa"})
@@ -332,10 +422,31 @@ class TestLaterTurns:
         history = [{"prompt": "p", "response": "r", "tool_calls": [{"result_ref": "res-20260101-aaaaaaaaaaaa"}]}]
         agent = ClassicAgent(**{**agent_base_params, "chat_history": history})
         agent._llm_supports_tools = lambda: True
+        agent.tool_executor.conversation_id = "conv-1"
         tools = {}
         agent._prepare_tools(tools)
         assert QUERY_TOOL_RESULT in tools
         assert any(t["function"]["name"] == QUERY_TOOL_RESULT for t in agent.tools)
+
+    @pytest.mark.parametrize("case", ["no_conversation", "workflow_node", "schema_only"])
+    def test_not_offered_where_its_refs_cannot_be_read(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, case
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        history = [{"prompt": "p", "response": "r", "tool_calls": [{"result_ref": "res-20260101-aaaaaaaaaaaa"}]}]
+        params = {**agent_base_params, "chat_history": history}
+        if case == "schema_only":
+            params["json_schema"] = {"type": "object", "properties": {"a": {"type": "string"}}}
+        agent = ClassicAgent(**params)
+        agent._llm_supports_tools = lambda: True
+        if case != "no_conversation":
+            agent.tool_executor.conversation_id = "conv-1"
+        if case == "workflow_node":
+            agent.tool_executor.allowed_tool_ids = []
+        tools = {}
+        agent._prepare_tools(tools)
+        assert QUERY_TOOL_RESULT not in tools
 
     def test_a_conversation_without_one_does_not(self, agent_base_params, mock_llm_creator, mock_llm_handler_creator):
         from docsgpt.agents.classic_agent import ClassicAgent
@@ -365,6 +476,33 @@ class TestSweep:
 
         monkeypatch.setattr(refs, "sweep_expired", lambda: {"deleted_days": 2, "retention_days": 30})
         assert cleanup_tool_results.run() == {"deleted_days": 2, "retention_days": 30}
+
+
+@pytest.mark.unit
+def test_research_steps_last_round_cuts(
+    agent_base_params, mock_llm, mock_llm_handler, mock_llm_creator, mock_llm_handler_creator, small_cap, storage,
+    tmp_path,
+):
+    from docsgpt.agents.research_agent import ResearchAgent
+
+    agent = ResearchAgent(**agent_base_params)
+    agent.tool_executor.conversation_id = "conv-1"
+    agent.tool_executor._exposed_secrets = {}
+
+    def gen_execute(tools_dict, tc, llm_class):
+        return (ITEMS, "tc1")
+        yield  # noqa: B901 - makes it a generator
+
+    agent.tool_executor.execute = gen_execute
+    mock_llm_handler.create_tool_message = Mock(
+        side_effect=lambda call, result: {"role": "tool", "tool_call_id": call.id, "content": result}
+    )
+    call = ToolCall(id="tc1", name="fetch", arguments={})
+    messages, _ = agent._execute_step_tools_with_refinement(
+        [call], {}, [], agent.tool_executor, False, final_round=True
+    )
+    assert "tool result truncated" in messages[1]["content"]
+    assert not os.path.exists(tmp_path / refs.ROOT)
 
 
 @pytest.mark.unit

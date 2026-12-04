@@ -1375,19 +1375,7 @@ class ToolExecutor:
         return result
 
     def append_tools_for_llm(self, tools_dict: Dict, tool_ids: List[str]) -> List[Dict]:
-        """Schemas for tools added to ``tools_dict`` mid-turn, appended to the name mapping.
-
-        Names already handed to the model keep their meaning and order, so the
-        new schemas can go after the turn's existing ones (prompt caches stay
-        valid). An action whose name is already taken is skipped.
-
-        Args:
-            tools_dict: The turn's tools, already holding the new ones.
-            tool_ids: Keys of the new tools in ``tools_dict``.
-
-        Returns:
-            The new function schemas, in ``tool_ids`` order.
-        """
+        """Schemas for tools added mid-turn, mapped without renaming or reordering the turn's existing names."""
         if not isinstance(getattr(self, "_name_to_tool", None), dict):
             self._name_to_tool = {}
         if not isinstance(getattr(self, "_tool_to_name", None), dict):

@@ -1,10 +1,4 @@
-"""Server-side tool that reads a tool result too large for the context, stored by reference.
-
-A synthetic tool (no ``user_tools`` row), added to a turn once one of its tool
-results was stored (``docsgpt.agents.tool_result_refs``), and to later turns of
-a conversation that has such a result. It only ever reads its own user's
-results in its own conversation or run.
-"""
+"""Server-side tool that reads a tool result too large for the context, stored by ref."""
 
 from __future__ import annotations
 
@@ -16,21 +10,25 @@ QUERY_TOOL_RESULT_TOOL_ID = "query_tool_result"
 QUERY_TOOL_RESULT = "query_tool_result"
 
 
-def add_query_tool_result_tool(tools_dict: Dict[str, Any]) -> bool:
-    """Add the tool to ``tools_dict`` unless another tool already uses its name.
-
-    Returns:
-        Whether the tool is in ``tools_dict`` now.
-    """
-    if QUERY_TOOL_RESULT_TOOL_ID in tools_dict:
-        return True
-    tools = [t for t in tools_dict.values() if isinstance(t, dict)]
-    for tool in tools:
+def query_tool_name_free(tools_dict: Dict[str, Any]) -> bool:
+    """Whether no tool but this one has an action named ``query_tool_result``."""
+    for key, tool in tools_dict.items():
+        if key == QUERY_TOOL_RESULT_TOOL_ID or not isinstance(tool, dict):
+            continue
         names = [a.get("name") for a in tool.get("actions") or [] if isinstance(a, dict)]
         if tool.get("name") == "api_tool":
             names.extend((tool.get("config") or {}).get("actions") or {})
         if QUERY_TOOL_RESULT in names:
             return False
+    return True
+
+
+def add_query_tool_result_tool(tools_dict: Dict[str, Any]) -> bool:
+    """Add the tool to ``tools_dict`` unless another tool already uses its name; whether it is there now."""
+    if QUERY_TOOL_RESULT_TOOL_ID in tools_dict:
+        return True
+    if not query_tool_name_free(tools_dict):
+        return False
     actions = [{**meta, "active": True} for meta in QueryToolResultTool().get_actions_metadata()]
     tools_dict[QUERY_TOOL_RESULT_TOOL_ID] = {
         "id": QUERY_TOOL_RESULT_TOOL_ID,
@@ -104,8 +102,8 @@ class QueryToolResultTool(Tool):
         stored = load_result(ref, executor=self.config.get("executor"))
         if stored is None:
             return (
-                f"Error: no stored result {ref} in this conversation. It may have expired; "
-                "call the tool that produced it again."
+                f"Error: no stored result {ref} here. It may belong to another participant's turn in a shared "
+                "conversation, or it may have expired; call the tool that produced it again."
             )
         return query_stored(
             stored,

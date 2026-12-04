@@ -67,7 +67,7 @@ class AgentSettings(SettingsGroup):
         description="Tokens of a stored tool result's preview the model gets with its reference.",
     )
     TOOL_RESULT_REF_MAX_BYTES: int = Field(
-        default=16_000_000,
+        default=8_000_000,
         gt=0,
         description="Largest tool result stored for query_tool_result, in bytes; a bigger one is cut instead.",
     )

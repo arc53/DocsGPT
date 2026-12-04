@@ -1,13 +1,4 @@
-"""Tool results too large for the model's context, kept whole and read back by reference.
-
-A result over ``TOOL_RESULT_MAX_TOKENS`` is saved to the configured storage and
-the model gets its shape, a preview and a ref (``res-<day>-<token>``) instead of
-a cut copy; ``query_tool_result`` reads it back with a JMESPath expression or by
-pages. The storage path is built from the caller's own user and conversation (or
-run), never from the ref alone, so a ref cannot reach another user's or another
-conversation's result. Days past ``TOOL_RESULT_REF_RETENTION_DAYS`` are deleted
-by a daily sweep (``sweep_expired``).
-"""
+"""Tool results too large for the context, stored whole and read back by ref with ``query_tool_result``."""
 
 from __future__ import annotations
 
@@ -17,12 +8,18 @@ import json
 import logging
 import re
 import secrets
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+
+import regex
 
 from docsgpt.core.settings import settings
+
+if TYPE_CHECKING:
+    from docsgpt.storage.base import BaseStorage
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +35,12 @@ DEFAULT_TEXT_LINES = 200
 MAX_LIMIT = 1000
 _MAX_KEYS_SHOWN = 30
 _MAX_LINE_CHARS = 2000
+# A ``pattern`` is model-written: bounded in length, in the text one search reads, and in time.
+PATTERN_MAX_CHARS = 200
+MATCH_MAX_CHARS = 2000
+REGEX_TIMEOUT_SECONDS = 0.05
+PATTERN_BUDGET_SECONDS = 2.0
+_TURN_PREFIX = "turn:"
 
 
 @dataclass
@@ -75,10 +78,10 @@ def result_scope(executor: Any) -> Optional[Tuple[str, str]]:
         value = getattr(executor, attr, None)
         if isinstance(value, (str, uuid.UUID)) and str(value):
             return user, f"{attr}:{value}"
-    # A turn with no conversation or run (``save_conversation=False``) keeps its results for the turn only.
+    # A turn with no conversation or run (``save_conversation=False``) keeps its results in memory for the turn.
     scope = getattr(executor, "_result_ref_scope", None)
     if not scope:
-        scope = f"turn:{uuid.uuid4().hex}"
+        scope = f"{_TURN_PREFIX}{uuid.uuid4().hex}"
         try:
             executor._result_ref_scope = scope
         except AttributeError:
@@ -95,7 +98,7 @@ def _path(day: str, token: str, scope: Tuple[str, str]) -> str:
     return f"{ROOT}/{day}/{_digest(user)}/{_digest(parent)}/{token}.json"
 
 
-def _storage():
+def _storage() -> "BaseStorage":
     from docsgpt.storage.storage_creator import StorageCreator
 
     return StorageCreator.get_storage()
@@ -122,32 +125,48 @@ def _normalize(value: Any) -> Tuple[str, Any]:
     return FORMAT_TEXT, text
 
 
+def _cache(executor: Any) -> Dict[str, StoredResult]:
+    """The executor's parsed results by ref, for this turn."""
+    cache = getattr(executor, "_result_ref_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        executor._result_ref_cache = cache
+    return cache
+
+
 def store_result(value: Any, *, executor: Any, tool: str = "") -> Optional[StoredResult]:
-    """Save ``value`` for the executor's user and conversation; None when it can't be stored."""
+    """Save ``value`` for the executor's user and scope, in memory for a turn-only scope; None when it can't."""
     scope = result_scope(executor)
     if scope is None:
         return None
     fmt, data = _normalize(value)
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
     token = secrets.token_hex(6)
-    ref = f"res-{day}-{token}"
+    stored = StoredResult(ref=f"res-{day}-{token}", format=fmt, data=data, tool=tool)
     payload = json.dumps({"format": fmt, "tool": tool, "data": data}, ensure_ascii=False).encode("utf-8")
     if len(payload) > int(settings.TOOL_RESULT_REF_MAX_BYTES):
         logger.info("tool result of %s bytes is over TOOL_RESULT_REF_MAX_BYTES; cut instead", len(payload))
         return None
-    try:
-        _storage().save_file(io.BytesIO(payload), _path(day, token, scope))
-    except Exception:
-        logger.warning("storing a large tool result failed; cut instead", exc_info=True)
-        return None
-    return StoredResult(ref=ref, format=fmt, data=data, tool=tool)
+    if not scope[1].startswith(_TURN_PREFIX):
+        try:
+            _storage().save_file(io.BytesIO(payload), _path(day, token, scope))
+        except Exception:
+            logger.warning("storing a large tool result failed; cut instead", exc_info=True)
+            return None
+    _cache(executor)[stored.ref] = stored
+    return stored
 
 
 def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
-    """The result stored as ``ref`` for the executor's user and conversation, or None."""
+    """The result stored as ``ref`` for the executor's user and scope, or None."""
     match = _REF_RE.match(str(ref or "").strip())
     scope = result_scope(executor)
     if match is None or scope is None:
+        return None
+    cached = _cache(executor).get(match.group(0))
+    if cached is not None:
+        return cached
+    if scope[1].startswith(_TURN_PREFIX):
         return None
     day, token = match.groups()
     try:
@@ -165,9 +184,11 @@ def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
             close()
     if not isinstance(payload, dict) or payload.get("format") not in (FORMAT_JSON, FORMAT_TEXT):
         return None
-    return StoredResult(
+    stored = StoredResult(
         ref=match.group(0), format=payload["format"], data=payload.get("data"), tool=str(payload.get("tool") or "")
     )
+    _cache(executor)[stored.ref] = stored
+    return stored
 
 
 def _type_name(value: Any) -> str:
@@ -261,18 +282,7 @@ def _shrink(value: Any, depth: int = 0) -> Any:
 
 
 def offload_result(value: Any, *, executor: Any, tool: str, tokens: int, text: str) -> Optional[Offloaded]:
-    """Store an over-limit result and return what the model gets instead; None to cut it as before.
-
-    Args:
-        value: The result as the tool returned it (already sanitized, screened and redacted).
-        executor: The executor that ran the call; gives the user and conversation it is stored under.
-        tool: The name the model called the tool by.
-        tokens: The result's token count.
-        text: The result as text, as it was counted.
-
-    Returns:
-        The ref and the model's text, or None when refs are off or the result could not be stored.
-    """
+    """Store an over-limit result and return the ref text the model gets instead, or None to cut it."""
     if not enabled() or result_scope(executor) is None:
         return None
     exposed = getattr(executor, "exposed_secrets", None)
@@ -323,6 +333,11 @@ def _count(text: str) -> int:
     return num_tokens_from_string(text)
 
 
+def _over(text: str, budget: int) -> bool:
+    """Whether ``text`` is over ``budget`` tokens; a text far over it is not tokenized."""
+    return len(text) > budget * 4 or _count(text) > budget
+
+
 def _int_arg(value: Any, default: Optional[int], *, low: int, high: Optional[int] = None) -> Optional[int]:
     if value is None or value == "":
         return default
@@ -334,11 +349,33 @@ def _int_arg(value: Any, default: Optional[int], *, low: int, high: Optional[int
     return min(number, high) if high is not None else number
 
 
-def _compile(pattern: str) -> "re.Pattern[str]":
+class _PatternTooSlow(Exception):
+    """A ``pattern`` used up its time budget."""
+
+
+def _matcher(pattern: str) -> Union[Callable[[str], bool], str]:
+    """A time-bounded, case-insensitive search for ``pattern``, or an error message."""
+    if len(pattern) > PATTERN_MAX_CHARS:
+        return f"Error: pattern is longer than {PATTERN_MAX_CHARS} characters; use a shorter one."
     try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        return re.compile(re.escape(pattern), re.IGNORECASE)
+        compiled = regex.compile(pattern, regex.IGNORECASE)
+    except regex.error:
+        compiled = regex.compile(regex.escape(pattern), regex.IGNORECASE)
+    deadline = time.monotonic() + PATTERN_BUDGET_SECONDS
+
+    def search(text: str) -> bool:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _PatternTooSlow()
+        try:
+            return compiled.search(text[:MATCH_MAX_CHARS], timeout=min(REGEX_TIMEOUT_SECONDS, remaining)) is not None
+        except TimeoutError:
+            raise _PatternTooSlow() from None
+
+    return search
+
+
+_TOO_SLOW = "Error: the pattern took too long to match; use a simpler one (plain words work)."
 
 
 def _fit(items: List[Any], budget: int) -> List[Any]:
@@ -355,7 +392,7 @@ def _fit(items: List[Any], budget: int) -> List[Any]:
             break
         taken.append(item)
         used += size
-    while len(taken) > 1 and _count(_dumps(taken)) > budget:
+    while len(taken) > 1 and _over(_dumps(taken), budget):
         taken = taken[: max(1, len(taken) * 3 // 4)]
     return taken
 
@@ -388,8 +425,13 @@ def _query_json(
     budget = _page_tokens()
     if isinstance(value, list):
         if pattern:
-            regex = _compile(pattern)
-            value = [item for item in value if regex.search(item if isinstance(item, str) else _dumps(item))]
+            search = _matcher(pattern)
+            if isinstance(search, str):
+                return search
+            try:
+                value = [item for item in value if search(item if isinstance(item, str) else _dumps(item))]
+            except _PatternTooSlow:
+                return _TOO_SLOW
             response["pattern"] = pattern
         window = value[offset: offset + limit] if limit is not None else value[offset:]
         page = _fit(window, budget)
@@ -397,14 +439,16 @@ def _query_json(
         end = offset + len(page)
         if end < len(value):
             response["next_offset"] = end
-        if page and len(page) == 1 and _count(_dumps(page)) > budget:
+        if len(page) == 1 and _over(_dumps(page), budget):
             encoded = _dumps(page[0])
             response["items"] = []
             response["truncated_item"] = encoded[: budget * 3] + " ..."
             response["note"] = "This item alone is over the page size; select fewer of its fields."
         return response
+    if pattern:
+        response["pattern_note"] = "pattern was not applied: it filters a list, and this value is not one."
     encoded = _dumps(value)
-    if _count(encoded) <= budget:
+    if not _over(encoded, budget):
         response["result"] = value
         return response
     response["truncated_result"] = encoded[: budget * 3] + " ..."
@@ -420,8 +464,13 @@ def _query_text(stored: StoredResult, pattern: str, offset: int, limit: Optional
     lines = text.splitlines()
     numbered = list(enumerate(lines, start=1))
     if pattern:
-        regex = _compile(pattern)
-        numbered = [(number, line) for number, line in numbered if regex.search(line)]
+        search = _matcher(pattern)
+        if isinstance(search, str):
+            return search
+        try:
+            numbered = [(number, line) for number, line in numbered if search(line)]
+        except _PatternTooSlow:
+            return _TOO_SLOW
     limit = limit if limit is not None else DEFAULT_TEXT_LINES
     window = numbered[offset: offset + limit]
     budget_chars = _page_tokens() * 3
@@ -453,11 +502,7 @@ def query_stored(
     offset: Any = None,
     limit: Any = None,
 ) -> Any:
-    """Read part of a stored result: a JMESPath expression for JSON, pages and a line filter for text.
-
-    Returns:
-        A dict for a JSON result, text for a text result, or an error message the model can act on.
-    """
+    """Read part of a stored result: JMESPath and pages for JSON, pages and a line filter for text."""
     expression = str(expression or "").strip()
     pattern = str(pattern or "")
     offset = _int_arg(offset, 0, low=0)
@@ -485,11 +530,7 @@ def history_has_refs(chat_history: Optional[Iterable[Any]]) -> bool:
 
 
 def sweep_expired(days: Optional[int] = None, *, today: Optional[datetime] = None) -> Dict[str, Any]:
-    """Delete the stored results of days past the retention window.
-
-    Returns:
-        ``{"deleted_days": n, "retention_days": days}``.
-    """
+    """Delete the stored results of days past the retention window."""
     retention = int(days if days is not None else settings.TOOL_RESULT_REF_RETENTION_DAYS)
     now = today or datetime.now(timezone.utc)
     storage = _storage()
