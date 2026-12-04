@@ -83,7 +83,7 @@ export const AgentNode = memo(function AgentNode({
       agent_type?: string;
       model_id?: string;
       prompt_id?: string | null;
-      system_prompt?: string;
+      system_prompt?: string | null;
       prompt_template?: string;
       output_variable?: string;
       sources?: string[];
@@ -100,16 +100,17 @@ export const AgentNode = memo(function AgentNode({
   const promptNames = useContext(WorkflowPromptNamesContext);
   const deleted = useContext(WorkflowDeletedResourcesContext);
   // What tells two steps apart: the saved prompt's name, or that the step
-  // writes its own (a graph saved without the key runs the default text),
-  // named as the panel's picker names it. A step with neither can't be
-  // published, so the card says so.
+  // writes its own (a graph saved without the key runs the default text;
+  // a null one, which the API keeps, runs nothing), named as the panel's
+  // picker names it. A step with neither can't be published, so the card
+  // says so.
   const ownText = config.system_prompt;
   const prompt = config.prompt_id
     ? {
         label: stepPromptLabel(t, config.prompt_id, promptNames),
         Icon: FileText,
       }
-    : ownText === undefined || ownText.trim()
+    : ownText === undefined || (typeof ownText === 'string' && ownText.trim())
       ? {
           label: t('agents.workflow.builder.promptWritten'),
           Icon: PencilLine,

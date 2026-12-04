@@ -1350,6 +1350,21 @@ describe('WorkflowBuilder canvas', () => {
       );
     });
 
+    // A null text runs nothing, unlike a graph saved without the key.
+    it('asks for a prompt before publishing a step whose text is null', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = workflowWith({
+        model_id: 'm1',
+        llm_name: 'openai',
+        system_prompt: null,
+        prompt_id: null,
+      });
+      await render();
+      expect(await publishErrors()).toContain(
+        'agents.workflow.validation.agentPrompt',
+      );
+    });
+
     it('publishes a step that runs a saved prompt over empty text', async () => {
       api.agentStatus = 'draft';
       api.updateAgent.mockImplementation(() =>

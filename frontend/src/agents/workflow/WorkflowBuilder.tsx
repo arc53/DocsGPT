@@ -1764,11 +1764,13 @@ function WorkflowBuilderInner() {
       }
 
       // Like its model, a step needs a prompt to publish: its own text or a
-      // saved one. A step that omits the key runs the server's default.
+      // saved one. A step that omits the key runs the server's default; a
+      // null text (the API keeps one) runs nothing.
+      const ownText: unknown = config?.system_prompt;
       if (
         !config?.prompt_id &&
-        typeof config?.system_prompt === 'string' &&
-        !config.system_prompt.trim()
+        ownText !== undefined &&
+        !(typeof ownText === 'string' && ownText.trim())
       ) {
         errors.push(
           t('agents.workflow.validation.agentPrompt', {

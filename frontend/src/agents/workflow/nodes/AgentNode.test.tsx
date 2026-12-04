@@ -155,6 +155,14 @@ describe('AgentNode', () => {
     expect(meta.textContent).toBe('DocsGPT Model');
   });
 
+  // The API keeps a null text, which runs nothing: the step has no prompt.
+  it('says there is no prompt for a step whose text is null', () => {
+    render({ model_id: 'm1', system_prompt: null, prompt_id: null });
+    const [prompt] = lines();
+    expect(prompt.textContent).toBe('agents.workflow.nodes.noPrompt');
+    expect(prompt.querySelector('svg.text-warning')).not.toBeNull();
+  });
+
   it("names a preset by its id and a prompt it can't name as unknown", () => {
     render({ model_id: 'm1', prompt_id: 'creative' }, {});
     expect(lines()[0].textContent).toBe('creative');
