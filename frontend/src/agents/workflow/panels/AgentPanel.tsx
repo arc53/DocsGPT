@@ -47,6 +47,7 @@ import { PromptPicker } from '../../../prompts/PromptPicker';
 import { PRESET_PROMPT_IDS } from '../../../prompts/promptAccess';
 import type { PickerPrompt } from '../../../prompts/promptPickerGroups';
 import { PromptView } from '../../../prompts/PromptView';
+import { templateBroken } from '../../../prompts/promptTemplate';
 import { usePromptView } from '../../../prompts/usePromptView';
 import { usedByLabels } from '../../../settings/UsedByAgents';
 import { selectCanCreateHere } from '../../../settings/workspaceAccess';
@@ -554,6 +555,8 @@ export default function AgentPanel({
                   variant="outline-primary"
                   size="field"
                   shape="pill"
+                  // Held on a broken template, as Save is.
+                  disabled={templateBroken(draft)}
                   onClick={() => {
                     // The text goes on the step first, so leaving the new
                     // prompt unsaved loses nothing.

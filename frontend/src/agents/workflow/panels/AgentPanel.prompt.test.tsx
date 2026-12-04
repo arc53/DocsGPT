@@ -446,6 +446,21 @@ describe('AgentPanel prompt', () => {
     expect(onPromptViewChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('holds Save as prompt on a broken template, as Save', async () => {
+    const { onUpdate } = await render(makeNode({ system_prompt: 'Route it.' }));
+    await openOwnView();
+    // The unchanged text can still be saved as a prompt.
+    expect(button('agents.workflow.builder.saveAsPrompt')!.disabled).toBe(
+      false,
+    );
+    await typeInView('Route {{ agent.query }} {% if x %} it.');
+    const saveAs = button('agents.workflow.builder.saveAsPrompt')!;
+    expect(saveAs.disabled).toBe(true);
+    await act(async () => saveAs.click());
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(service.createPrompt).not.toHaveBeenCalled();
+  });
+
   it('offers Save as prompt only once the step has text', async () => {
     await render(makeNode({ system_prompt: '  ' }));
     await openOwnView();
