@@ -540,6 +540,19 @@ def prompt_named(template: Any, names: Iterable[str]) -> Set[str]:
     return found
 
 
+def _named_by_action(prompt: Any, names: Iterable[Any], mapping: Mapping[str, Any]) -> Set[str]:
+    """Names the executor renamed to tell tools apart (``search_pages`` twice), when the prompt names the action."""
+    renamed: Dict[str, Set[str]] = {}
+    for name in names:
+        target = mapping.get(name) if isinstance(name, str) else None
+        if isinstance(target, tuple) and len(target) == 2 and isinstance(target[1], str) and target[1] != name:
+            renamed.setdefault(target[1], set()).add(name)
+    found: Set[str] = set()
+    for action in prompt_named(prompt, renamed):
+        found |= renamed[action]
+    return found
+
+
 def prepare(
     agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]] = None, prompt: Optional[str] = None
 ) -> Any:
@@ -560,6 +573,7 @@ def prepare(
     names = [(schema.get("function") or {}).get("name") for schema in schemas if isinstance(schema, dict)]
     # Named by the prompt template; a resume, built without it, reads the turn's from its entry.
     named = prompt_named(prompt, [n for n in names if isinstance(n, str)])
+    named |= _named_by_action(prompt, names, mapping)
     named |= {n for n in _saved(tools_dict, NAMED) if isinstance(n, str)}
     called = set(called or ()) | called_in_history(getattr(agent, "chat_history", None)) | named
     entries = _catalog(tools_dict, schemas, mapping, called)
@@ -582,7 +596,6 @@ def prepare(
             tools_dict.pop(SEARCH_TOOLS_TOOL_ID, None)
             executor.tool_catalog = ToolCatalog(entries, schemas, {entry.name for entry in entries}, tools_dict)
             return schemas
-        schemas = schemas + added
         entries.extend(_catalog(tools_dict, added, mapping, called))
     by_target = {(entry.tool_id, entry.action_name): entry for entry in entries}
     activated = [by_target[pair] for pair in _activated(tools_dict) if pair in by_target]

@@ -559,6 +559,28 @@ class TestAgents:
         resumed._prepare_tools(json.loads(json.dumps(tools_dict)))
         assert _names(resumed.tools) == ["list_issue", SEARCH_TOOLS]
 
+    def test_a_prompt_names_actions_the_executor_renamed(self, threshold):
+        def turn(prompt):
+            tools_dict = _tools()
+            for tool_id, label in (("wiki-a", "Confluence"), ("wiki-b", "Notion Wiki")):
+                tools_dict[tool_id] = {
+                    "id": tool_id, "name": "mcp_tool", "display_name": label, "config": {},
+                    "actions": [_action("search_pages", f"Search {label} pages.", ["query"])],
+                }
+            agent = _agent()
+            schemas = agent.tool_executor.prepare_tools_for_llm(tools_dict)
+            names = {agent.tool_executor._tool_to_name[(tool_id, "search_pages")] for tool_id in ("wiki-a", "wiki-b")}
+            return names, set(_names(tool_search.prepare(agent, tools_dict, schemas, prompt=prompt)))
+
+        renamed, sent = turn("Look things up with `search_pages`.")
+        assert "search_pages" not in renamed and len(renamed) == 2
+        assert renamed <= sent and SEARCH_TOOLS in sent
+
+        # A renamed name the prompt spells out keeps only that one.
+        one = sorted(renamed)[0]
+        _renamed, sent = turn(f"Use {one} first.")
+        assert one in sent and not (renamed - {one}) & sent
+
     def test_the_code_action_is_declared_only_when_the_manifest_names_it(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, threshold, monkeypatch
     ):
