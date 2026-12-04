@@ -27,6 +27,7 @@ import {
 } from '../../../preferences/preferenceSlice';
 import { isWorkflowNodeToolVisible } from '../../../utils/toolUtils';
 import { captureWorkspace } from '../../../workspace/requestWorkspace';
+import type { WorkspaceState } from '../../../workspace/workspaceSlice';
 import type { Agent } from '../../types';
 import {
   type AgentCopy,
@@ -112,12 +113,19 @@ export default function StartFromAgent({
   }, [requested]);
 
   // The list is read once, by whichever page needs it first. A failed read
-  // says so under the picker, with Retry, rather than "no agents".
-  const loading = useRef(false);
-  const [loadFailed, setLoadFailed] = useState(false);
+  // says so under the picker, with Retry, rather than "no agents". Both the
+  // read and its failure hold for one workspace: after a switch the new
+  // workspace's list loads.
+  const epoch = useSelector(
+    (state: { workspace: WorkspaceState }) => state.workspace.epoch,
+  );
+  const loading = useRef<number | null>(null);
+  const [failedEpoch, setFailedEpoch] = useState<number | null>(null);
+  const loadFailed = failedEpoch === epoch;
   useEffect(() => {
-    if (!shown || agents !== null || loading.current || loadFailed) return;
-    loading.current = true;
+    if (!shown || agents !== null || loading.current === epoch || loadFailed)
+      return;
+    loading.current = epoch;
     const workspace = captureWorkspace();
     userService
       .getAgents(token)
@@ -132,12 +140,12 @@ export default function StartFromAgent({
       })
       .catch((error: unknown) => {
         console.error(error);
-        if (workspace.isCurrent()) setLoadFailed(true);
+        if (workspace.isCurrent()) setFailedEpoch(epoch);
       })
       .finally(() => {
-        loading.current = false;
+        if (loading.current === epoch) loading.current = null;
       });
-  }, [shown, agents, token, dispatch, loadFailed]);
+  }, [shown, agents, token, dispatch, epoch, loadFailed]);
   // Another page may read the list after a failure here; then it shows.
   const agentsLoading = agents === null && !loadFailed;
   const agentsFailed = agents === null && loadFailed;
@@ -294,7 +302,7 @@ export default function StartFromAgent({
               tone="destructive"
               illustration="none"
               title={t('agents.workflow.builder.fromAgent.loadError')}
-              onRetry={() => setLoadFailed(false)}
+              onRetry={() => setFailedEpoch(null)}
             />
           )}
         </Card>

@@ -62,6 +62,11 @@ vi.mock('../../../modals/ConfirmationModal', () => ({
     ) : null,
 }));
 
+import preferenceReducer from '../../../preferences/preferenceSlice';
+import { setRequestWorkspace } from '../../../workspace/requestWorkspace';
+import workspaceReducer, {
+  switchWorkspace,
+} from '../../../workspace/workspaceSlice';
 import StartFromAgent from './StartFromAgent';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -147,7 +152,9 @@ describe('StartFromAgent', () => {
           removedParents: {},
         },
       },
+      workspace: workspaceReducer(undefined, { type: 'init' }),
     };
+    setRequestWorkspace('personal', 0);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -187,6 +194,18 @@ describe('StartFromAgent', () => {
       ),
     );
     return { onCopy, onRequestedChange };
+  };
+
+  // A switch as the slices and the workspace listener take it.
+  const switchTo = (id: string) => {
+    const action = switchWorkspace(id, { reason: 'lost' });
+    const workspace = workspaceReducer(store.state.workspace as never, action);
+    store.state = {
+      ...store.state,
+      preference: preferenceReducer(store.state.preference as never, action),
+      workspace,
+    };
+    setRequestWorkspace(workspace.current, workspace.epoch);
   };
 
   const trigger = () =>
@@ -388,5 +407,55 @@ describe('StartFromAgent', () => {
       expect.objectContaining({ payload: [SUPPORT] }),
     );
     expect(container.querySelector('[data-slot="empty-state"]')).toBeNull();
+  });
+
+  it("loads the new workspace's agents after a switch, not the old one's load error", async () => {
+    (store.state.preference as Record<string, unknown>).agents = null;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    service.getAgents.mockResolvedValueOnce({ ok: false });
+    await render();
+    await act(async () => undefined);
+    expect(container.querySelector('[data-slot="empty-state"]')).not.toBeNull();
+    switchTo('team-1');
+    service.getAgents.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve([HR]),
+    });
+    await render();
+    await act(async () => undefined);
+    expect(service.getAgents).toHaveBeenCalledTimes(2);
+    expect(store.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: [HR] }),
+    );
+    expect(container.querySelector('[data-slot="empty-state"]')).toBeNull();
+  });
+
+  it("loads the new workspace's agents when a switch comes while the old load is out", async () => {
+    (store.state.preference as Record<string, unknown>).agents = null;
+    let answerOld: (value: unknown) => void = () => undefined;
+    service.getAgents.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerOld = resolve;
+      }),
+    );
+    await render();
+    switchTo('team-1');
+    service.getAgents.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve([HR]),
+    });
+    await render();
+    await act(async () => undefined);
+    expect(service.getAgents).toHaveBeenCalledTimes(2);
+    expect(store.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: [HR] }),
+    );
+    // The old answer is dropped.
+    await act(async () =>
+      answerOld({ ok: true, json: () => Promise.resolve([SUPPORT]) }),
+    );
+    expect(store.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ payload: [SUPPORT] }),
+    );
   });
 });
