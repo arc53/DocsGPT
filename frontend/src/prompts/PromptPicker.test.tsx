@@ -117,8 +117,8 @@ const row = (value: string) =>
 const click = (el: HTMLElement) => act(async () => el.click());
 
 const LEADING = {
-  label: 'Write a prompt for this step',
-  description: 'Only this step uses it',
+  label: 'Write a prompt for this agent',
+  description: 'Only this agent uses it',
   icon: <PencilLine />,
 };
 
@@ -128,13 +128,13 @@ describe('PromptPicker', () => {
       value: null,
       leadingOption: LEADING,
     });
-    expect(trigger().textContent).toContain('Write a prompt for this step');
+    expect(trigger().textContent).toContain('Write a prompt for this agent');
     await openPicker();
     const values = rowValues();
     expect(values).toHaveLength(PROMPTS.length + 1);
     const leading = document.body.querySelector<HTMLElement>('[cmdk-item]')!;
-    expect(leading.textContent).toContain('Write a prompt for this step');
-    expect(leading.textContent).toContain('Only this step uses it');
+    expect(leading.textContent).toContain('Write a prompt for this agent');
+    expect(leading.textContent).toContain('Only this agent uses it');
     expect(leading.querySelector('svg.lucide-pencil-line')).not.toBeNull();
     expect(leading.getAttribute('data-checked')).toBe('true');
     // Not a prompt: no Edit or View on it.
@@ -192,7 +192,7 @@ describe('PromptPicker', () => {
     });
     await openPicker();
     const groups = Array.from(document.body.querySelectorAll('[cmdk-group]'));
-    expect(groups[0].textContent).toContain('Write a prompt for this step');
+    expect(groups[0].textContent).toContain('Write a prompt for this agent');
     expect(groups[1].querySelector('[cmdk-group-heading]')?.textContent).toBe(
       'In Helpdesk',
     );
@@ -315,13 +315,13 @@ describe('PromptPicker', () => {
   it('names the host row as picked with its selectedLabel', async () => {
     await renderPicker({
       value: null,
-      leadingOption: { ...LEADING, selectedLabel: 'Written for this step' },
+      leadingOption: { ...LEADING, selectedLabel: 'Written for this agent' },
     });
-    expect(trigger().textContent).toContain('Written for this step');
+    expect(trigger().textContent).toContain('Written for this agent');
     expect(trigger().textContent).not.toContain('Write a prompt');
     await openPicker();
     expect(document.body.querySelector('[cmdk-item]')!.textContent).toContain(
-      'Write a prompt for this step',
+      'Write a prompt for this agent',
     );
   });
 

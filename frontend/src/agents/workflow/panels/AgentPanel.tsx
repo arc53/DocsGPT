@@ -240,7 +240,7 @@ const NO_PROMPTS: Prompt[] = [];
  * and output (the message it sends, its output), with documents, file
  * passing, structured output and retries under an Advanced settings
  * disclosure. The prompt is a saved one from the Prompts page or the step's
- * own text ("Write a prompt for this step"), which Save as prompt turns into
+ * own text ("Write a prompt for this agent"), which Save as prompt turns into
  * a saved one; a saved one opens in the panel, in place of the settings.
  */
 export default function AgentPanel({

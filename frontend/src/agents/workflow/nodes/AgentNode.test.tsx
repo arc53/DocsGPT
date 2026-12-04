@@ -133,14 +133,14 @@ describe('AgentNode', () => {
   });
 
   // The card names it as the panel's prompt picker does.
-  it("names a step's own prompt as written for this step", () => {
+  it("names a step's own prompt as written for this agent", () => {
     render({ model_id: 'm1', system_prompt: 'Route it.', prompt_id: null });
     expect(lines()[0].textContent).toBe(
       'agents.workflow.builder.promptWritten',
     );
   });
 
-  it('says written for this step for an older step saved without the text key', () => {
+  it('says written for this agent for an older step saved without the text key', () => {
     render({ model_id: 'm1' });
     expect(lines()[0].textContent).toBe(
       'agents.workflow.builder.promptWritten',

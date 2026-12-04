@@ -46,8 +46,8 @@ export interface ComboboxOption {
   leading?: React.ReactNode;
   /**
    * The trigger's text while this row is picked, when it reads differently
-   * from the row ("Write a prompt for this step" picked is "Written for
-   * this step"); the label by default.
+   * from the row ("Write a prompt for this agent" picked is "Written for
+   * this agent"); the label by default.
    */
   selectedLabel?: string;
 }

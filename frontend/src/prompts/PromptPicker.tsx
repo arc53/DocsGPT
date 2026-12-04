@@ -49,14 +49,14 @@ const selectTeamName = (state: { workspace?: WorkspaceState }) =>
 // The leading row's value in the list: never a prompt's id.
 const LEADING_VALUE = '\u0000prompt-picker-leading';
 
-/** A first row that is not a saved prompt ("Write a prompt for this step"). */
+/** A first row that is not a saved prompt ("Write a prompt for this agent"). */
 export type PromptPickerLeadingOption = {
   label: string;
-  /** Its muted line ("Only this step uses it"). */
+  /** Its muted line ("Only this agent uses it"). */
   description?: string;
   /** Before its label (a lucide icon). */
   icon?: ReactNode;
-  /** The trigger's text while it is picked ("Written for this step"). */
+  /** The trigger's text while it is picked ("Written for this agent"). */
   selectedLabel?: string;
 };
 
