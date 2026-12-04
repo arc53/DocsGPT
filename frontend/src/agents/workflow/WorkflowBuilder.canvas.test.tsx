@@ -1377,8 +1377,15 @@ describe('WorkflowBuilder canvas', () => {
         prompt_id: 'p1',
       });
       await render();
-      expect(await publishErrors()).not.toContain(
-        'agents.workflow.validation.agentPrompt',
+      expect(await publishErrors()).toBe('');
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      expect(form.get('status')).toBe('published');
+      // An agent step's saved data is its config.
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; data: Record<string, unknown> }[];
+      };
+      expect(graph.nodes.find((n) => n.id === 'agent')!.data).toEqual(
+        expect.objectContaining({ prompt_id: 'p1' }),
       );
     });
 

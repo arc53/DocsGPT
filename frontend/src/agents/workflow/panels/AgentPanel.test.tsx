@@ -111,7 +111,11 @@ describe('AgentPanel', () => {
     expect(text).toContain('agents.form.sections.agentType');
     expect(text).toContain('agents.form.sections.prompt');
     expect(text).not.toContain('agents.workflow.builder.agentType');
-    expect(text).not.toContain('agents.workflow.builder.model"');
+    const labels = Array.from(container.querySelectorAll('label')).map(
+      (label) => label.textContent,
+    );
+    expect(labels).toContain('agents.form.sections.model');
+    expect(labels).not.toContain('agents.workflow.builder.model');
   });
 
   it('stacks Agent type and Model at full width in the narrow panel', () => {
