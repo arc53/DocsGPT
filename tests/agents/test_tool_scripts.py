@@ -500,6 +500,31 @@ class TestLimitsAndErrors:
         assert result.startswith("The arguments of cryptoprice_get() would be more than")
         assert turn.price.calls == [] and len(turn.journal) == 1
 
+    def test_a_result_over_the_budget_is_a_catchable_failure(self, turn, monkeypatch):
+        real = tool_scripts.Budget
+
+        class TightResults(real):
+            """A tool result's budget of a few bytes; the arguments' stays as it is."""
+
+            def __init__(self, max_bytes: int, max_nodes: int, what: str) -> None:
+                super().__init__(16 if what.startswith("The result of") else max_bytes, max_nodes, what)
+
+        monkeypatch.setattr(tool_scripts, "Budget", TightResults)
+        code = (
+            "try:\n"
+            "    await ddg_web_search(query='x')\n"
+            "    out = 'kept'\n"
+            "except ValueError as e:\n"
+            "    out = str(e)\n"
+            "out"
+        )
+        result, _events = _run(turn, code)
+        assert result.startswith("The result of ddg_web_search would be more than")
+        assert "a filter, a page or fewer items" in result
+        # Uncaught, the script's failure report lists the call as failed, not ok.
+        failed, _events = _run(turn, "await ddg_web_search(query='x')")
+        assert "ddg_web_search" in failed and ": ok" not in failed and "failed" in failed
+
     def test_arguments_over_the_cap_are_refused(self, turn):
         code = "try:\n    await cryptoprice_get(symbol='x' * 200_000)\nexcept ValueError as e:\n    out = str(e)\nout"
         result, _events = _run(turn, code)
@@ -620,6 +645,78 @@ class TestAgentWiring:
         agent._prepare_tools(tools_dict)
         assert RUN_TOOL_SCRIPT not in [schema["function"]["name"] for schema in agent.tools]
         assert RUN_TOOL_SCRIPT_TOOL_ID not in tools_dict
+
+    def test_a_resume_keeps_an_agent_that_turned_it_off(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, scripts_on
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        agent = ClassicAgent(**{**agent_base_params, "agent_config": {"tool_script": {"enabled": False}}})
+        agent._llm_supports_tools = lambda: True
+        tools_dict = _tools()
+        agent._prepare_tools(tools_dict)
+        state = json.loads(json.dumps(agent.paused_turn_state()))
+        assert state["tool_script"] == {"enabled": False}
+        # The resume builds the agent from the saved state alone, as ``StreamProcessor`` passes it on.
+        resumed = ClassicAgent(**{**agent_base_params, "agent_config": {"tool_script": state["tool_script"]}})
+        resumed._llm_supports_tools = lambda: True
+        saved = json.loads(json.dumps(tools_dict))
+        resumed._prepare_tools(saved)
+        assert RUN_TOOL_SCRIPT not in [schema["function"]["name"] for schema in resumed.tools]
+        assert RUN_TOOL_SCRIPT_TOOL_ID not in saved
+
+    def test_an_agent_without_its_own_choice_saves_none(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        assert ClassicAgent(**agent_base_params).paused_turn_state()["tool_script"] is None
+
+    def test_the_resume_passes_the_saved_choice_to_the_agent(self, monkeypatch, pg_conn):
+        from contextlib import nullcontext
+        from unittest.mock import MagicMock
+
+        from docsgpt.agents import agent_creator as ac_mod
+        from docsgpt.api.answer.services import continuation_service as cont_mod
+        from docsgpt.api.answer.services import stream_processor as sp_mod
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+        from docsgpt.llm import llm_creator as llm_creator_mod
+        from docsgpt.llm.handlers import handler_creator as handler_mod
+
+        # The resume looks up the chat's team; the throwaway database has no such chat, so it is Personal.
+        monkeypatch.setattr(sp_mod, "db_readonly", lambda: nullcontext(pg_conn))
+        cont_service = MagicMock()
+        cont_service.claim_state.return_value = {
+            "messages": [], "pending_tool_calls": [], "tools_dict": {}, "tool_schemas": [], "client_tools": None,
+            "agent_config": {
+                "model_id": "m1", "llm_name": "openai", "api_key": "k", "agent_type": "ClassicAgent",
+                "guardrails": {"mode": "detect"}, "tool_script": {"enabled": False},
+            },
+        }
+        monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
+        monkeypatch.setattr(llm_creator_mod.LLMCreator, "create_llm", lambda *a, **kw: MagicMock())
+        monkeypatch.setattr(handler_mod.LLMHandlerCreator, "create_handler", lambda *a, **kw: MagicMock())
+        monkeypatch.setattr(te_mod, "ToolExecutor", lambda **kw: MagicMock(client_tools=None))
+        created: Dict[str, Any] = {}
+        monkeypatch.setattr(
+            ac_mod.AgentCreator, "create_agent", lambda *a, **kw: created.update(kw) or MagicMock(),
+        )
+        sp = StreamProcessor.__new__(StreamProcessor)
+        sp.data = {}
+        sp.decoded_token = {"sub": "u"}
+        sp.initial_user_id = "u"
+        sp.model_id = "m"
+        sp.model_user_id = None
+        sp.agent_key = None
+        sp._agent_data = None
+        sp.attachments = []
+        sp.earlier_attachments = []
+        sp.agent_config = {}
+        sp.conversation_id = "00000000-0000-0000-0000-000000000001"
+
+        sp.resume_from_tool_actions(tool_actions=[], conversation_id="00000000-0000-0000-0000-000000000001")
+
+        assert created["agent_config"] == {"guardrails": {"mode": "detect"}, "tool_script": {"enabled": False}}
 
 
 @pytest.mark.unit

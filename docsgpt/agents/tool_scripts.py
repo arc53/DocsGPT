@@ -868,9 +868,16 @@ class ScriptRun:
             return _raised("RuntimeError", f"{function.name} failed: {text}")
         value = structured_value(function.tool_name, result, executor.structured_result, function.returns)
         executor.structured_result = None
-        record.outcome = "ok"
         budget = Budget(self.memory_bytes, _MAX_NODES * 4, f"The result of {function.name}")
-        return {"return_value": to_script(value, budget=budget)}
+        try:
+            converted = to_script(value, budget=budget)
+        except OverBudget as exc:
+            # The script didn't build the result, so it gets a chance to ask for less.
+            text = str(exc).replace("Make it smaller.", "Call it for less: a filter, a page or fewer items.")
+            record.outcome = f"failed: {_preview(text)}"
+            return _raised("ValueError", text)
+        record.outcome = "ok"
+        return {"return_value": converted}
 
     def _arguments(
         self, function: ScriptFunction, args: Sequence[Any], kwargs: Mapping[str, Any]

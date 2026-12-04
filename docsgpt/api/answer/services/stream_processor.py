@@ -3219,8 +3219,14 @@ class StreamProcessor:
         # A resumed turn is still the same turn: rebuild it with the guardrails
         # config captured at pause, floor already applied.
         saved_guardrails = agent_config.get("guardrails")
+        resumed_config: Dict[str, Any] = {}
         if saved_guardrails:
-            agent_kwargs["agent_config"] = {"guardrails": saved_guardrails}
+            resumed_config["guardrails"] = saved_guardrails
+        # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
+        if isinstance(agent_config.get("tool_script"), dict):
+            resumed_config["tool_script"] = agent_config["tool_script"]
+        if resumed_config:
+            agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.
         agent_kwargs["context_window_limit"] = agent_config.get("context_window_limit")
         agent_kwargs["request_id"] = agent_config.get("request_id")

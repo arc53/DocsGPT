@@ -51,7 +51,7 @@ from docsgpt.llm.handlers.base import (
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
-from docsgpt.guardrails.config import context_window_limit_of, tool_script_of, tool_search_of
+from docsgpt.guardrails.config import ToolScriptConfig, context_window_limit_of, tool_script_of, tool_search_of
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
@@ -2889,6 +2889,7 @@ class BaseAgent(ABC):
             }
         backup_models = getattr(self.llm, "_backup_models", None)
         executor = getattr(self, "tool_executor", None)
+        script_config = getattr(self, "tool_script_config", None)
         return {
             "attachments": files,
             "last_compression_at": _epoch_text(getattr(self, "last_compression_at", None)),
@@ -2904,6 +2905,10 @@ class BaseAgent(ABC):
             # one question round per user message, resumes included.
             "questions": getattr(executor, "offers_questions", False) is True,
             "questions_asked": getattr(executor, "questions_asked", False) is True,
+            # The agent's own ``tool_script`` choice: the resume has no stored config to read it from.
+            "tool_script": (
+                script_config.model_dump(mode="json") if isinstance(script_config, ToolScriptConfig) else None
+            ),
         }
 
     def resume_paused_attachments(
