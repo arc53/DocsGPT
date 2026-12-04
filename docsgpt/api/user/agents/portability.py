@@ -1618,7 +1618,7 @@ def _prompt_spec(spec: dict) -> Optional[tuple[str, str]]:
 def _editable_prompt(
     conn, owner: str, agent_id: Optional[str], name: str, *, for_update: bool = False
 ) -> Optional[dict]:
-    """The updated agent's own prompt, when the file keeps its name and no other agent uses it.
+    """The updated agent's own prompt, when the file keeps its name and no other agent or workflow step uses it.
 
     Re-applying an edited file then changes that prompt in place, as an edit in the UI would, instead
     of leaving the old text behind as another prompt with the same name on every apply.
@@ -1647,6 +1647,8 @@ def _editable_prompt(
     if row is None or row.get("name") != name:
         return None
     if agents.count_by_prompt(prompt_id, exclude_agent_id=agent_id):
+        return None
+    if WorkflowNodesRepository(conn).count_by_prompt(prompt_id):
         return None
     return row
 

@@ -28,6 +28,8 @@ from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
+from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 
 
 pytestmark = pytest.mark.integration
@@ -637,6 +639,27 @@ def test_a_prompt_another_agent_uses_is_left_alone(pg_conn):
     repo = PromptsRepository(pg_conn)
     assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
     assert str(AgentsRepository(pg_conn).get(str(other["id"]), user)["prompt_id"]) == str(prompt["id"])
+    moved = AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]
+    assert str(moved) != str(prompt["id"])
+    assert repo.get(str(moved), user)["content"] == "Be brief"
+
+
+def test_a_prompt_a_workflow_step_uses_is_left_alone(pg_conn):
+    """A workflow's AI Agent step naming the prompt counts as a use too, linked to an agent or not."""
+    user = "u_prompt_step_shared"
+    agent, prompt, slug = _agent_with_prompt(pg_conn, user)
+    wf = WorkflowsRepository(pg_conn).create(user, "Pipeline")
+    WorkflowNodesRepository(pg_conn).bulk_create(
+        str(wf["id"]),
+        1,
+        [{"node_id": "agent-1", "node_type": "agent", "config": {"prompt_id": str(prompt["id"])}}],
+    )
+
+    assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
+    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+
+    repo = PromptsRepository(pg_conn)
+    assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
     moved = AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]
     assert str(moved) != str(prompt["id"])
     assert repo.get(str(moved), user)["content"] == "Be brief"
