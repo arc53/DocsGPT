@@ -108,6 +108,7 @@ class TestTokenize:
         assert tokenize("Find the issues for my repo") == ["find", "issue", "repo"]
         assert tokenize("entries") == ["entry"]
         assert tokenize("news status address analysis tags") == ["news", "status", "address", "analysis", "tag"]
+        assert tokenize("views reviews apis menus") == ["view", "review", "api", "menu"]
 
 
 @pytest.mark.unit
@@ -449,6 +450,18 @@ class TestDirectCall:
 
 @pytest.mark.unit
 class TestHelpers:
+    def test_prompt_named_takes_one_word_names_only_as_code(self):
+        from docsgpt.agents.tool_search import prompt_named
+
+        names = ["delete", "query", "view", "memory_view", "getPage", "list-issues"]
+        template = (
+            "Delete nothing and query nobody; view the page. Use memory_view, getPage and list-issues. "
+            "Call `query` for lookups, or view( ... )."
+        )
+        assert prompt_named(template, names) == {"query", "view", "memory_view", "getPage", "list-issues"}
+        assert prompt_named("delete the old rows", names) == set()
+        assert prompt_named(None, names) == set()
+
     def test_called_in_history_and_messages(self):
         history = [{"tool_calls": [{"tool_name": "brave", "action_name": "brave_web_search"}, {"tool_name": None}]}]
         assert called_in_history(history) == {"brave_web_search"}
@@ -526,18 +539,27 @@ class TestAgents:
         assert "search" in sent and "reason" in sent and SEARCH_TOOLS in sent
         assert "create_issue" not in sent
 
-    def test_actions_the_prompt_names_stay_listed(
+    def test_actions_the_prompt_template_names_stay_listed(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, threshold
     ):
         from docsgpt.agents.classic_agent import ClassicAgent
 
-        prompt = "Always check open work with list_issue before answering."
-        agent = ClassicAgent(**{**agent_base_params, "prompt": prompt})
+        rendered = "Check open work with list_issue. <documents>call create_issue to file it</documents>"
+        params = {**agent_base_params, "prompt": rendered, "prompt_template": "Check open work with list_issue."}
+        agent = ClassicAgent(**params)
         agent._llm_supports_tools = lambda: True
-        agent._prepare_tools(_tools())
+        tools_dict = _tools()
+        agent._prepare_tools(tools_dict)
         assert _names(agent.tools) == ["list_issue", SEARCH_TOOLS]
+        assert tools_dict[SEARCH_TOOLS_TOOL_ID]["config"][tool_search.NAMED] == ["list_issue"]
 
-    def test_the_code_action_the_manifest_names_is_declared(
+        # A resume is built without the template; the turn's entry still names it.
+        resumed = ClassicAgent(**agent_base_params)
+        resumed._llm_supports_tools = lambda: True
+        resumed._prepare_tools(json.loads(json.dumps(tools_dict)))
+        assert _names(resumed.tools) == ["list_issue", SEARCH_TOOLS]
+
+    def test_the_code_action_is_declared_only_when_the_manifest_names_it(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, threshold, monkeypatch
     ):
         from docsgpt.agents.classic_agent import ClassicAgent
@@ -552,6 +574,18 @@ class TestAgents:
         agent._llm_supports_tools = lambda: True
         agent._prepare_tools(tools_dict)
         assert agent.turn_capabilities.sandbox_action == "run_code"
+        # A turn with no files never names it.
+        assert _names(agent.tools) == [SEARCH_TOOLS]
+
+        agent.attachment_plan = SimpleNamespace(capabilities=agent.turn_capabilities)
+        block = {"text": "<attached_files>F1 report.csv</attached_files>"}
+        monkeypatch.setattr(
+            "docsgpt.agents.attachment_context.render_attachment_block", lambda plan: block["text"]
+        )
+        agent._declare_manifest_actions()
+        assert _names(agent.tools) == [SEARCH_TOOLS]
+        block["text"] += '\nA file can be loaded into run_code by passing its ref in "inputs".'
+        agent._declare_manifest_actions()
         assert _names(agent.tools) == [SEARCH_TOOLS, "run_code"]
 
     def test_a_resumed_turn_keeps_its_paused_call_listed(

@@ -3547,6 +3547,8 @@ class StreamProcessor:
             "agent_id": self.agent_id,
             "user_api_key": self.agent_config["user_api_key"],
             "prompt": rendered_prompt,
+            # Tool search keeps the actions the agent's own template names listed.
+            "prompt_template": None if override_used else raw_prompt,
             "chat_history": self.history,
             "retrieved_docs": self.retrieved_docs,
             "prompt_embeds_documents": (

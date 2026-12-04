@@ -305,6 +305,7 @@ class BaseAgent(ABC):
         earlier_attachments: Optional[List[Dict]] = None,
         skipped_attachments: Optional[List[Dict]] = None,
         attachments_mode: Optional[str] = None,
+        prompt_template: Optional[str] = None,
     ):
         self.endpoint = endpoint
         self.llm_name = llm_name
@@ -313,6 +314,9 @@ class BaseAgent(ABC):
         self.agent_id = agent_id
         self.user_api_key = user_api_key
         self.prompt = prompt
+        # The prompt as the agent's author wrote it, before documents, memory or
+        # passthrough values fill it in: tool search reads action names from it.
+        self.prompt_template = prompt_template
         self.decoded_token = decoded_token or {}
         self.user: str = self.decoded_token.get("sub")
         # BYOM-resolution scope: owner for shared agents, caller for
@@ -1253,18 +1257,28 @@ class BaseAgent(ABC):
         self.tool_executor.question_screen = self._screen_questions
         # Past the tool search threshold the model gets the core actions and
         # ``search_tools``; the rest stay callable by name (``tool_search``).
-        # Actions the prompt names stay listed too.
+        # Actions the prompt template names stay listed too.
         self.tools = tool_search.prepare(
             self,
             tools_dict,
             self.tool_executor.prepare_tools_for_llm(tools_dict),
-            called=set(getattr(self, "_turn_called_names", None) or ()) | tool_search.named_in(self.prompt),
+            called=getattr(self, "_turn_called_names", None),
+            prompt=getattr(self, "prompt_template", None),
         )
         self.turn_capabilities = self._compute_turn_capabilities(tools_dict)
-        # The attachment manifest names the code action: the model must have it.
-        if self.turn_capabilities.sandbox_action:
-            tool_search.activate_called(self.tool_executor, self.turn_capabilities.sandbox_action)
         self._sync_attachments_tool()
+
+    def _declare_manifest_actions(self) -> None:
+        """Declare the code action held back for tool search when this turn's attachment manifest names it."""
+        plan = getattr(self, "attachment_plan", None)
+        action = getattr(getattr(plan, "capabilities", None), "sandbox_action", None)
+        catalog = tool_search.catalog_of(getattr(self, "tool_executor", None))
+        if plan is None or not isinstance(action, str) or catalog is None or not catalog.is_deferred(action):
+            return
+        from docsgpt.agents.attachment_context import render_attachment_block
+
+        if action in render_attachment_block(plan):
+            catalog.activate([action])
 
     def _offers_questions(self) -> bool:
         """Whether this turn offers ``ask_user``.
@@ -2537,6 +2551,7 @@ class BaseAgent(ABC):
         )
         reserved = self.attachment_plan.reserved_tokens if self.attachment_plan else 0
         self._sync_attachments_tool()
+        self._declare_manifest_actions()
 
         # Stops once no document is left: the note that replaces them
         # ("left out for space", or a failed search) stays whatever its size,
@@ -2825,6 +2840,7 @@ class BaseAgent(ABC):
         self._attachments_merged = False
         self._attachment_token_correction = 0
         self._sync_attachments_tool()
+        self._declare_manifest_actions()
 
     def paused_turn_state(self) -> Dict[str, Any]:
         """What a paused turn saves so its resume rebuilds the same turn.

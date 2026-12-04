@@ -17,6 +17,8 @@ SEARCH_TOOLS_TOOL_ID = "search_tools"
 SEARCH_TOOLS = "search_tools"
 #: Key of the ``search_tools`` entry's config listing ``[tool_id, action_name]`` made callable this turn.
 ACTIVATED = "activated"
+#: Key of the ``search_tools`` entry's config listing the action names the prompt template named.
+NAMED = "named"
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 10
 
@@ -54,8 +56,15 @@ _PREFIX_FACTOR = 0.5
 _WEAK_HIT = 0.3
 _WORD = re.compile(r"[^\W_]+")
 _NAME_WORD = re.compile(r"[\w-]+")
-_NOT_PLURAL = frozenset({"news", "series", "species", "always", "perhaps", "does", "this", "status", "alias"})
-_NOT_PLURAL_ENDINGS = ("ss", "us", "is", "ews")
+# A name of more than one word: ``memory_view``, ``list-issues``, ``getPage``.
+_COMPOUND = re.compile(r"[_-]|[a-z0-9][A-Z]")
+_NOT_PLURAL = frozenset(
+    {
+        "news", "series", "species", "always", "perhaps", "does", "this", "status", "alias", "analysis", "basis",
+        "axis", "thesis", "campus", "bonus", "census", "corpus", "virus", "focus", "radius", "canvas", "atlas",
+    }
+)
+_NOT_PLURAL_ENDINGS = ("ss",)
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _STOPWORDS = frozenset(
     {
@@ -442,12 +451,18 @@ def _catalog(tools_dict: Dict, schemas: List[Dict], mapping: Mapping[str, Any], 
     return entries
 
 
-def _activated(tools_dict: Dict) -> List[Tuple[str, str]]:
-    """``(tool_id, action_name)`` made callable earlier in this turn, in that order."""
+def _saved(tools_dict: Dict, key: str) -> List[Any]:
+    """A list the ``search_tools`` entry's config keeps under ``key``."""
     holder = tools_dict.get(SEARCH_TOOLS_TOOL_ID)
     config = holder.get("config") if isinstance(holder, dict) else None
-    kept = config.get(ACTIVATED) if isinstance(config, dict) else None
-    return [(str(p[0]), str(p[1])) for p in kept or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+    kept = config.get(key) if isinstance(config, dict) else None
+    return kept if isinstance(kept, list) else []
+
+
+def _activated(tools_dict: Dict) -> List[Tuple[str, str]]:
+    """``(tool_id, action_name)`` made callable earlier in this turn, in that order."""
+    kept = _saved(tools_dict, ACTIVATED)
+    return [(str(p[0]), str(p[1])) for p in kept if isinstance(p, (list, tuple)) and len(p) == 2]
 
 
 def _groups(entries: Iterable[CatalogEntry]) -> List[Tuple[str, int]]:
@@ -484,12 +499,23 @@ def activate_called(executor: Any, name: Any) -> None:
         catalog.activate([name])
 
 
-def named_in(text: Any) -> Set[str]:
-    """The words of ``text`` that could be action names, for keeping the actions a prompt names listed."""
-    return set(_NAME_WORD.findall(text)) if isinstance(text, str) else set()
+def prompt_named(template: Any, names: Iterable[str]) -> Set[str]:
+    """The ``names`` a prompt template mentions: a compound name as a word, a one-word name only as code or a call."""
+    if not isinstance(template, str) or not template:
+        return set()
+    words = set(_NAME_WORD.findall(template))
+    found: Set[str] = set()
+    for name in names:
+        if name not in words:
+            continue
+        if _COMPOUND.search(name) or re.search(rf"`{re.escape(name)}`|(?<![\w-]){re.escape(name)}\s*\(", template):
+            found.add(name)
+    return found
 
 
-def prepare(agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]] = None) -> Any:
+def prepare(
+    agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]] = None, prompt: Optional[str] = None
+) -> Any:
     """The tools the model gets this turn, decided once per ``tools_dict``: all, or the core and ``search_tools``."""
     executor = getattr(agent, "tool_executor", None)
     if executor is None:
@@ -504,7 +530,11 @@ def prepare(agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]
     # Decided once per turn, whose tools are this very dict.
     decided = getattr(agent, "_tool_search_tools", None) is tools_dict
     agent._tool_search_tools = tools_dict
-    called = set(called or ()) | called_in_history(getattr(agent, "chat_history", None))
+    names = [(schema.get("function") or {}).get("name") for schema in schemas if isinstance(schema, dict)]
+    # Named by the prompt template; a resume, built without it, reads the turn's from its entry.
+    named = prompt_named(prompt, [n for n in names if isinstance(n, str)])
+    named |= {n for n in _saved(tools_dict, NAMED) if isinstance(n, str)}
+    called = set(called or ()) | called_in_history(getattr(agent, "chat_history", None)) | named
     entries = _catalog(tools_dict, schemas, mapping, called)
     if SEARCH_TOOLS_TOOL_ID not in tools_dict:
         if decided or not _should_defer(agent, entries, mapping, executor):
@@ -513,6 +543,7 @@ def prepare(agent: Any, tools_dict: Any, schemas: Any, called: Optional[Set[str]
         from docsgpt.agents.tools.search_tools import add_search_tools_tool
 
         add_search_tools_tool(tools_dict, _search_description(_groups(entries)))
+        tools_dict[SEARCH_TOOLS_TOOL_ID]["config"][NAMED] = sorted(named)
         added = executor.append_tools_for_llm(tools_dict, [SEARCH_TOOLS_TOOL_ID])
         if not isinstance(added, list) or not added:
             tools_dict.pop(SEARCH_TOOLS_TOOL_ID, None)

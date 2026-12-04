@@ -1165,6 +1165,7 @@ class WorkflowEngine:
             "tool_owner": self._workflow_owner_id(),
             "tool_holder": getattr(self.agent, "workflow_row", None),
             "prompt": node_prompt,
+            "prompt_template": node_config.system_prompt,
             "chat_history": self.agent.chat_history,
             "decoded_token": self.agent.decoded_token,
             # Attributes the node's token usage to the workflow agent.
