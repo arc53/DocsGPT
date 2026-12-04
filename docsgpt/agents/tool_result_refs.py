@@ -10,9 +10,10 @@ import re
 import secrets
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import regex
 
@@ -37,7 +38,9 @@ _MAX_KEYS_SHOWN = 30
 _MAX_LINE_CHARS = 2000
 # A ``pattern`` is model-written: bounded in length, in the text one search reads, and in time.
 PATTERN_MAX_CHARS = 200
-MATCH_MAX_CHARS = 2000
+MATCH_MAX_CHARS = 100_000
+# Serialized bytes of parsed results one executor keeps in memory for its turn.
+CACHE_MAX_BYTES = 16_000_000
 REGEX_TIMEOUT_SECONDS = 0.05
 PATTERN_BUDGET_SECONDS = 2.0
 _TURN_PREFIX = "turn:"
@@ -125,11 +128,49 @@ def _normalize(value: Any) -> Tuple[str, Any]:
     return FORMAT_TEXT, text
 
 
-def _cache(executor: Any) -> Dict[str, StoredResult]:
-    """The executor's parsed results by ref, for this turn."""
+class _ResultCache:
+    """Parsed results of one turn by (scope, ref), bounded by serialized bytes; turn-only ones are never evicted."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self.entries: "OrderedDict[Tuple[Tuple[str, str], str], Tuple[StoredResult, int, bool]]" = OrderedDict()
+        self.total = 0
+        self.pinned = 0
+
+    def get(self, scope: Tuple[str, str], ref: str) -> Optional[StoredResult]:
+        entry = self.entries.get((scope, ref))
+        if entry is None:
+            return None
+        self.entries.move_to_end((scope, ref))
+        return entry[0]
+
+    def put(self, scope: Tuple[str, str], stored: StoredResult, size: int, *, pinned: bool) -> bool:
+        """Keep ``stored``, evicting the least recently used reloadable entries; False when a pinned one won't fit."""
+        if pinned and self.pinned + size > self.max_bytes:
+            return False
+        key = (scope, stored.ref)
+        if key in self.entries:
+            self._drop(key)
+        self.entries[key] = (stored, size, pinned)
+        self.total += size
+        self.pinned += size if pinned else 0
+        for old in [k for k, (_s, _n, held) in self.entries.items() if not held]:
+            if self.total <= self.max_bytes:
+                break
+            self._drop(old)
+        return True
+
+    def _drop(self, key: Tuple[Tuple[str, str], str]) -> None:
+        _stored, size, pinned = self.entries.pop(key)
+        self.total -= size
+        self.pinned -= size if pinned else 0
+
+
+def _cache(executor: Any) -> _ResultCache:
+    """The executor's result cache for this turn."""
     cache = getattr(executor, "_result_ref_cache", None)
-    if not isinstance(cache, dict):
-        cache = {}
+    if not isinstance(cache, _ResultCache):
+        cache = _ResultCache(CACHE_MAX_BYTES)
         executor._result_ref_cache = cache
     return cache
 
@@ -147,13 +188,18 @@ def store_result(value: Any, *, executor: Any, tool: str = "") -> Optional[Store
     if len(payload) > int(settings.TOOL_RESULT_REF_MAX_BYTES):
         logger.info("tool result of %s bytes is over TOOL_RESULT_REF_MAX_BYTES; cut instead", len(payload))
         return None
-    if not scope[1].startswith(_TURN_PREFIX):
-        try:
-            _storage().save_file(io.BytesIO(payload), _path(day, token, scope))
-        except Exception:
-            logger.warning("storing a large tool result failed; cut instead", exc_info=True)
+    if scope[1].startswith(_TURN_PREFIX):
+        # Nothing to reload a turn-only result from: past the memory budget it is cut instead.
+        if not _cache(executor).put(scope, stored, len(payload), pinned=True):
+            logger.info("turn-only tool results are over the in-memory budget; cut instead")
             return None
-    _cache(executor)[stored.ref] = stored
+        return stored
+    try:
+        _storage().save_file(io.BytesIO(payload), _path(day, token, scope))
+    except Exception:
+        logger.warning("storing a large tool result failed; cut instead", exc_info=True)
+        return None
+    _cache(executor).put(scope, stored, len(payload), pinned=False)
     return stored
 
 
@@ -163,7 +209,7 @@ def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
     scope = result_scope(executor)
     if match is None or scope is None:
         return None
-    cached = _cache(executor).get(match.group(0))
+    cached = _cache(executor).get(scope, match.group(0))
     if cached is not None:
         return cached
     if scope[1].startswith(_TURN_PREFIX):
@@ -174,7 +220,8 @@ def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
     except Exception:
         return None
     try:
-        payload = json.loads(handle.read().decode("utf-8"))
+        raw = handle.read()
+        payload = json.loads(raw.decode("utf-8"))
     except Exception:
         logger.warning("stored tool result %s is unreadable", ref, exc_info=True)
         return None
@@ -187,7 +234,7 @@ def load_result(ref: Any, *, executor: Any) -> Optional[StoredResult]:
     stored = StoredResult(
         ref=match.group(0), format=payload["format"], data=payload.get("data"), tool=str(payload.get("tool") or "")
     )
-    _cache(executor)[stored.ref] = stored
+    _cache(executor).put(scope, stored, len(raw), pinned=False)
     return stored
 
 
@@ -353,26 +400,42 @@ class _PatternTooSlow(Exception):
     """A ``pattern`` used up its time budget."""
 
 
-def _matcher(pattern: str) -> Union[Callable[[str], bool], str]:
-    """A time-bounded, case-insensitive search for ``pattern``, or an error message."""
+class _Search:
+    """A time-bounded, case-insensitive search that notes when a text was longer than it reads."""
+
+    def __init__(self, compiled: "regex.Pattern") -> None:
+        self.compiled = compiled
+        self.deadline = time.monotonic() + PATTERN_BUDGET_SECONDS
+        self.capped = False
+
+    def __call__(self, text: str) -> bool:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _PatternTooSlow()
+        if len(text) > MATCH_MAX_CHARS:
+            self.capped = True
+        try:
+            found = self.compiled.search(text[:MATCH_MAX_CHARS], timeout=min(REGEX_TIMEOUT_SECONDS, remaining))
+        except TimeoutError:
+            raise _PatternTooSlow() from None
+        return found is not None
+
+
+def _matcher(pattern: str) -> Union[_Search, str]:
+    """A search for ``pattern``, or an error message."""
     if len(pattern) > PATTERN_MAX_CHARS:
         return f"Error: pattern is longer than {PATTERN_MAX_CHARS} characters; use a shorter one."
     try:
         compiled = regex.compile(pattern, regex.IGNORECASE)
     except regex.error:
         compiled = regex.compile(regex.escape(pattern), regex.IGNORECASE)
-    deadline = time.monotonic() + PATTERN_BUDGET_SECONDS
+    return _Search(compiled)
 
-    def search(text: str) -> bool:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise _PatternTooSlow()
-        try:
-            return compiled.search(text[:MATCH_MAX_CHARS], timeout=min(REGEX_TIMEOUT_SECONDS, remaining)) is not None
-        except TimeoutError:
-            raise _PatternTooSlow() from None
 
-    return search
+_CAPPED_NOTE = (
+    f"Some entries are longer than {MATCH_MAX_CHARS:,} characters; the pattern was matched against only their "
+    f"first {MATCH_MAX_CHARS:,} characters, so a match further in was missed. Use an expression to select fields."
+)
 
 
 _TOO_SLOW = "Error: the pattern took too long to match; use a simpler one (plain words work)."
@@ -433,6 +496,8 @@ def _query_json(
             except _PatternTooSlow:
                 return _TOO_SLOW
             response["pattern"] = pattern
+            if search.capped:
+                response["pattern_note"] = _CAPPED_NOTE
         window = value[offset: offset + limit] if limit is not None else value[offset:]
         page = _fit(window, budget)
         response.update({"total": len(value), "offset": offset, "count": len(page), "items": page})
@@ -471,6 +536,9 @@ def _query_text(stored: StoredResult, pattern: str, offset: int, limit: Optional
             numbered = [(number, line) for number, line in numbered if search(line)]
         except _PatternTooSlow:
             return _TOO_SLOW
+        capped = search.capped
+    else:
+        capped = False
     limit = limit if limit is not None else DEFAULT_TEXT_LINES
     window = numbered[offset: offset + limit]
     budget_chars = _page_tokens() * 3
@@ -486,12 +554,13 @@ def _query_text(stored: StoredResult, pattern: str, offset: int, limit: Optional
         used += len(entry) + 1
     total = len(numbered)
     label = f"{total:,} lines matching {pattern!r} of {len(lines):,}" if pattern else f"{total:,} lines"
+    note = f"\n[{_CAPPED_NOTE}]" if capped else ""
     if not shown:
-        return f"[{stored.ref}: {label}; nothing at offset {offset}.]"
+        return f"[{stored.ref}: {label}; nothing at offset {offset}.]{note}"
     end = offset + len(shown)
     header = f"[{stored.ref}: entries {offset + 1}-{end} of {label}; each line starts with its line number.]"
     footer = f"\n[More: call again with offset={end}.]" if end < total else ""
-    return header + "\n" + "\n".join(shown) + footer
+    return header + "\n" + "\n".join(shown) + footer + note
 
 
 def query_stored(

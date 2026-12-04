@@ -117,6 +117,36 @@ class TestStorage:
         assert not os.path.exists(tmp_path / refs.ROOT)
         assert refs.load_result(offloaded.ref, executor=_executor(conversation_id=None)) is None
 
+    def test_turn_only_results_past_the_memory_budget_are_cut(self, storage, small_cap, monkeypatch):
+        monkeypatch.setattr(refs, "CACHE_MAX_BYTES", 3000)
+        executor = _executor(conversation_id=None)
+        first = refs.store_result(["a" * 1000], executor=executor)
+        second = refs.store_result(["b" * 1000], executor=executor)
+        assert first is not None and second is not None
+        assert refs.store_result(["c" * 1500], executor=executor) is None
+        assert refs.load_result(first.ref, executor=executor).data == ["a" * 1000]
+
+    def test_an_evicted_durable_result_is_reloaded_from_storage(self, storage, small_cap, monkeypatch):
+        monkeypatch.setattr(refs, "CACHE_MAX_BYTES", 3000)
+        executor = _executor()
+        first = refs.store_result(["a" * 1000], executor=executor)
+        refs.store_result(["b" * 1000], executor=executor)
+        refs.store_result(["c" * 1500], executor=executor)
+        cache = executor._result_ref_cache
+        assert cache.total <= 3000
+        assert cache.get(refs.result_scope(executor), first.ref) is None
+        reads = []
+        original = storage.get_file
+        monkeypatch.setattr(storage, "get_file", lambda path: reads.append(path) or original(path))
+        assert refs.load_result(first.ref, executor=executor).data == ["a" * 1000]
+        assert len(reads) == 1
+
+    def test_the_cache_is_keyed_by_scope(self, storage, small_cap):
+        executor = _executor()
+        stored = refs.store_result(["a" * 1000], executor=executor)
+        executor.conversation_id = "conv-2"
+        assert refs.load_result(stored.ref, executor=executor) is None
+
     def test_a_loaded_result_is_cached_for_the_turn(self, storage, small_cap, monkeypatch):
         offloaded = _store(ITEMS, _executor())
         reader = _executor()
@@ -207,11 +237,26 @@ class TestQueryText:
         out = refs.query_stored(stored, pattern="a" * (refs.PATTERN_MAX_CHARS + 1))
         assert out.startswith("Error:") and "longer than" in out
 
-    def test_only_the_start_of_a_long_line_is_matched(self):
+    def test_a_line_past_the_match_cap_is_noted(self):
         line = "a" * refs.MATCH_MAX_CHARS + "needle"
         stored = refs.StoredResult(ref="res-20260101-bbbbbbbbbbbb", format=refs.FORMAT_TEXT, data=f"needle\n{line}")
         out = refs.query_stored(stored, pattern="needle")
         assert "1 lines matching" in out
+        assert f"longer than {refs.MATCH_MAX_CHARS:,} characters" in out
+
+    def test_a_mid_sized_object_matches_without_a_note(self):
+        items = [{"id": i, "blob": "y" * 8000, "state": "closed" if i % 2 else "open"} for i in range(20)]
+        stored = refs.StoredResult(ref="res-20260101-aaaaaaaaaaaa", format=refs.FORMAT_JSON, data=items)
+        out = refs.query_stored(stored, pattern='"state": "closed"', limit=50)
+        assert out["total"] == 10
+        assert "pattern_note" not in out
+
+    def test_an_item_past_the_match_cap_is_noted(self):
+        items = [{"blob": "z" * refs.MATCH_MAX_CHARS, "state": "closed"}]
+        stored = refs.StoredResult(ref="res-20260101-aaaaaaaaaaaa", format=refs.FORMAT_JSON, data=items)
+        out = refs.query_stored(stored, pattern="closed")
+        assert out["total"] == 0
+        assert "longer than" in out["pattern_note"]
 
     def test_an_expression_on_text_is_refused(self, stored):
         out = refs.query_stored(stored, expression="length(@)")
@@ -318,6 +363,14 @@ class TestBoundingPath:
             }
         }
         agent = SimpleNamespace(tool_executor=executor, tools=executor.prepare_tools_for_llm(tools_dict))
+        out = bound_tool_result_for_llm(agent, tools_dict, "c1", ITEMS, tool="fetch")
+        assert "tool result truncated" in out
+        assert not os.path.exists(tmp_path / refs.ROOT)
+
+    def test_past_the_context_limit_the_result_is_cut(self, storage, small_cap, tmp_path):
+        executor = _executor()
+        agent, tools_dict = self._agent(executor)
+        agent.context_limit_reached = True
         out = bound_tool_result_for_llm(agent, tools_dict, "c1", ITEMS, tool="fetch")
         assert "tool result truncated" in out
         assert not os.path.exists(tmp_path / refs.ROOT)

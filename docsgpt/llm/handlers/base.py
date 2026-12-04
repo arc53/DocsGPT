@@ -116,6 +116,8 @@ def bound_tool_result_for_llm(
     # round after which no tool can run, or a turn where the query tool's name
     # is taken, could never read a ref either.
     is_query = (entry or {}).get("tool_name") == QUERY_TOOL_RESULT or tool == QUERY_TOOL_RESULT
+    # Past the context limit the turn wraps up with a call that has no tools.
+    final = final or getattr(agent, "context_limit_reached", False) is True
     offloaded = None
     if not is_query and not final and query_tool_available(tools_dict, executor):
         try:
