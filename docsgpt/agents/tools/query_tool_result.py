@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 QUERY_TOOL_RESULT_TOOL_ID = "query_tool_result"
@@ -82,7 +82,7 @@ class QueryToolResultTool(Tool):
         self.config = config or {}
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
-        actions = [
+        return [
             {
                 "name": QUERY_TOOL_RESULT,
                 "description": (
@@ -117,7 +117,6 @@ class QueryToolResultTool(Tool):
                 },
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         return {}

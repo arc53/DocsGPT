@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -137,7 +137,9 @@ class DuckDuckGoSearchTool(Tool):
             obj(
                 {
                     "status_code": scalar("integer", "200 on success, 500 when the search failed."),
-                    "results": arr(obj({"title": scalar("string"), "href": scalar("string"), "body": scalar("string")})),
+                    "results": arr(
+                        obj({"title": scalar("string"), "href": scalar("string"), "body": scalar("string")})
+                    ),
                     "message": scalar("string"),
                 },
                 required=["status_code", "results", "message"],
@@ -192,7 +194,7 @@ class DuckDuckGoSearchTool(Tool):
     }
 
     def get_actions_metadata(self):
-        actions = [
+        return [
             {
                 "name": "ddg_web_search",
                 "description": (
@@ -271,7 +273,6 @@ class DuckDuckGoSearchTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {}

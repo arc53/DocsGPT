@@ -1,4 +1,4 @@
-from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 
 
@@ -53,7 +53,7 @@ class ThinkTool(Tool):
     }
 
     def get_actions_metadata(self):
-        actions = [
+        return [
             {
                 "name": "reason",
                 "access": "read",
@@ -74,7 +74,6 @@ class ThinkTool(Tool):
                 },
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {}

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.agents.tools.artifact_ref import resolve_artifact_id
-from docsgpt.agents.tools.action_contracts import contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.sandbox.artifacts_capture import (
@@ -670,7 +670,7 @@ class ArtifactGeneratorTool(Tool):
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing the create/edit/rewrite actions for tool schemas."""
         kinds = sorted(_KIND_INFO.keys())
-        actions = [
+        return [
             {
                 "name": "create_artifact",
                 "description": (
@@ -761,7 +761,6 @@ class ArtifactGeneratorTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         """Return configuration requirements (none beyond the deployment sandbox backend)."""

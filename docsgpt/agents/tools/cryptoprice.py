@@ -1,5 +1,5 @@
 import requests
-from docsgpt.agents.tools.action_contracts import contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 
@@ -64,7 +64,7 @@ class CryptoPriceTool(Tool):
     }
 
     def get_actions_metadata(self):
-        actions = [
+        return [
             {
                 "name": "cryptoprice_get",
                 "description": (
@@ -89,7 +89,6 @@ class CryptoPriceTool(Tool):
                 },
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         # No specific configuration needed for this tool as it just queries a public endpoint

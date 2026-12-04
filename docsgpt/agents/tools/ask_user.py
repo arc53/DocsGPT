@@ -17,7 +17,7 @@ import copy
 from typing import Any, Dict, List, Mapping, Optional
 
 from docsgpt.agents.questions import CHAT_QUESTIONS_SCHEMA, MAX_QUESTIONS
-from docsgpt.agents.tools.action_contracts import contract, with_contracts
+from docsgpt.agents.tools.action_contracts import contract
 from docsgpt.agents.tools.base import Tool
 
 ASK_USER_TOOL_ID = "ask_user"
@@ -177,7 +177,7 @@ class AskUserTool(Tool):
     action_contracts = {ASK_USER: contract(read_only=False)}
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
-        actions = [
+        return [
             {
                 "name": ASK_USER,
                 "description": (
@@ -199,7 +199,6 @@ class AskUserTool(Tool):
                 "parameters": copy.deepcopy(CHAT_QUESTIONS_SCHEMA),
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         return {}

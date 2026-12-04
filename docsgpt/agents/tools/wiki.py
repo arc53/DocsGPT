@@ -1,7 +1,7 @@
 import logging
 from typing import Any, Dict, List, Optional
 
-from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.path_utils import validate_tool_path
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -110,16 +110,34 @@ class WikiTool(Tool):
         return f"Unknown action: {action_name}"
 
     action_contracts = {
-        "wiki_view": contract(scalar("string", "The page listing or the page's numbered lines, or an error."), read_only=True),
-        "wiki_create": contract(scalar("string", "What was done, or an error."), read_only=False),
-        "wiki_str_replace": contract(scalar("string", "What was done, or an error."), read_only=False),
-        "wiki_insert": contract(scalar("string", "What was done, or an error."), read_only=False),
-        "wiki_delete": contract(scalar("string", "What was done, or an error."), read_only=False),
-        "wiki_rename": contract(scalar("string", "What was done, or an error."), read_only=False),
+        "wiki_view": contract(
+            scalar("string", "The page listing or the page's numbered lines, or an error."),
+            read_only=True,
+        ),
+        "wiki_create": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_str_replace": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_insert": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_delete": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_rename": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
     }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
-        actions = [
+        return [
             {
                 "name": "wiki_view",
                 "description": (
@@ -235,7 +253,6 @@ class WikiTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def _write_denied(self) -> Optional[str]:
         """Re-check the caller's live ``edit`` right before a write.

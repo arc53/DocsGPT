@@ -3918,6 +3918,16 @@ class TestOutputSchemaAndStructuredResults:
 
         assert tool.get_actions_metadata()[0]["returns"] == {"type": "integer"}
 
+    def test_a_ref_chain_in_the_output_schema_gives_no_returns(self, mcp_config):
+        # A hostile server must not be able to break listing (and so saving) the server.
+        chain = {f"d{i}": {"$ref": f"#/$defs/d{i + 1}"} for i in range(3000)}
+        tool = _make_tool(mcp_config)
+        tool.available_tools = [{"name": "deep", "outputSchema": {"$defs": chain, "$ref": "#/$defs/d0"}}]
+
+        action = tool.get_actions_metadata()[0]
+
+        assert action["name"] == "deep" and "returns" not in action
+
     def test_no_output_schema_means_no_returns(self, mcp_config):
         tool = _make_tool(mcp_config)
         tool.available_tools = [{"name": "ping", "inputSchema": {"type": "object", "properties": {}}}]
@@ -3958,9 +3968,32 @@ class TestOutputSchemaAndStructuredResults:
         from types import SimpleNamespace
 
         tool = _make_tool(mcp_config)
-        tool._format_result(SimpleNamespace(content=[], structured_content={"result": [1, 2]}, is_error=False))
+        tool._format_result(SimpleNamespace(content=[], structured_content={"result": [1, 2]}, is_error=False,
+                                            meta={"fastmcp": {"wrap_result": True}}))
 
         assert tool.take_structured_result() == {"value": [1, 2]}
+
+    def test_an_unmarked_result_key_is_kept(self, mcp_config):
+        from types import SimpleNamespace
+
+        tool = _make_tool(mcp_config)
+        tool._format_result(SimpleNamespace(content=[], structured_content={"result": [1, 2]}, is_error=False))
+
+        assert tool.take_structured_result() == {"value": {"result": [1, 2]}}
+
+    def test_an_sdk_result_is_read_without_deprecated_aliases(self, mcp_config):
+        import warnings
+
+        from mcp.types import CallToolResult, TextContent
+
+        tool = _make_tool(mcp_config)
+        result = CallToolResult(content=[TextContent(type="text", text="2")], structured_content={"n": 2})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            formatted = tool._format_result(result)
+
+        assert formatted["content"] == [{"type": "text", "text": "2"}]
+        assert tool.take_structured_result() == {"value": {"n": 2}}
 
     def test_a_failed_call_keeps_no_structured_content(self, mcp_config):
         from types import SimpleNamespace

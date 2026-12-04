@@ -3,7 +3,7 @@ import logging
 from typing import Dict, List, Optional
 
 from docsgpt.agents.citations import register_citation
-from docsgpt.agents.tools.action_contracts import contract, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
@@ -423,7 +423,7 @@ class InternalSearchTool(Tool):
                 }
             )
 
-        return with_contracts(actions, self.action_contracts)
+        return actions
 
     def get_config_requirements(self):
         return {}
@@ -496,7 +496,7 @@ def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
             }
         )
 
-    return {"name": "internal_search", "actions": with_contracts(actions, InternalSearchTool.action_contracts)}
+    return {"name": "internal_search", "actions": actions}
 
 
 # Keep backward compat

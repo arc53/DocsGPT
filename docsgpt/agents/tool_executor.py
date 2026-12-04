@@ -3273,15 +3273,7 @@ class ToolExecutor:
     def _keep_structured(
         self, tool: Any, tool_data: Dict, action_name: str, secrets: Optional[Dict[str, str]], *, withheld: bool
     ) -> None:
-        """Keep the call's structured content in ``structured_result`` when the caller asked for it.
-
-        The tool's copy is always drained. It gets what the model's copy got:
-        control characters stripped, secrets put back to their references, and
-        the tool-result guardrail; a verdict that would change it keeps none.
-
-        Raises:
-            Whatever the guardrail raises when the turn's budget runs out.
-        """
+        """Drain the call's structured content; keep it, sanitized, redacted and screened, when asked to."""
         take = getattr(tool, "take_structured_result", None)
         kept = take() if callable(take) else None
         if not isinstance(kept, dict) or "value" not in kept or withheld:

@@ -13,17 +13,16 @@ import jsonschema
 import pytest
 
 from docsgpt.agents.tools.action_contracts import (
+    MAX_REF_HOPS,
     ActionContract,
     action_contract,
     bounded_schema,
-    contract,
     is_read_only,
+    mcp_returns,
+    mcp_structured,
     returns_schema,
     schema_descriptions,
     structured_value,
-    unwrap_result,
-    unwrap_result_schema,
-    with_contracts,
 )
 
 _CONFIG_DEFINED = frozenset({"mcp_tool", "api_tool"})
@@ -82,25 +81,40 @@ def builtin_actions() -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def builtin_contracts() -> Dict[str, Dict[str, Any]]:
+    """``{"<module>.<action>": {"read_only", "returns"}}`` as the resolver gives them."""
+    out = {}
+    for key, action in builtin_actions().items():
+        tool_name = key.split(".")[0]
+        out[key] = {"read_only": is_read_only(tool_name, action), "returns": returns_schema(tool_name, action)}
+    return out
+
+
 @pytest.mark.unit
 class TestBuiltinContracts:
     def test_every_action_says_whether_it_only_reads(self):
-        actions = builtin_actions()
-        marks = {key: action.get("annotations", {}).get("readOnlyHint") for key, action in actions.items()}
-        assert all(isinstance(mark, bool) for mark in marks.values()), marks
-        assert {key for key, mark in marks.items() if mark} == READ_ONLY
+        from docsgpt.agents.tools.base import Tool
+
+        for key in builtin_actions():
+            module = importlib.import_module(f"docsgpt.agents.tools.{key.split('.')[0]}")
+            [cls] = [c for _n, c in inspect.getmembers(module, inspect.isclass)
+                     if issubclass(c, Tool) and c.__module__ == module.__name__]
+            mark = cls.action_contracts[key.split(".", 1)[1]]["annotations"]["readOnlyHint"]
+            assert isinstance(mark, bool), key
+        assert {key for key, found in builtin_contracts().items() if found["read_only"]} == READ_ONLY
 
     def test_every_returns_is_a_valid_json_schema(self):
-        for key, action in builtin_actions().items():
-            if "returns" not in action:
-                continue
-            schema = action["returns"]
-            assert isinstance(schema, dict) and schema, key
-            jsonschema.Draft202012Validator.check_schema(schema)
+        for key, found in builtin_contracts().items():
+            if found["returns"] is not None:
+                jsonschema.Draft202012Validator.check_schema(found["returns"])
 
     def test_only_ask_user_has_no_return_schema(self):
-        missing = {key for key, action in builtin_actions().items() if "returns" not in action}
+        missing = {key for key, found in builtin_contracts().items() if found["returns"] is None}
         assert missing == {"ask_user.ask_user"}
+
+    def test_contracts_stay_off_the_metadata_rows_are_made_from(self):
+        for key, action in builtin_actions().items():
+            assert "returns" not in action and "annotations" not in action, key
 
     def test_every_contract_names_a_real_action(self):
         from docsgpt.agents.tools.base import Tool
@@ -113,13 +127,12 @@ class TestBuiltinContracts:
                     for name in cls.action_contracts:
                         assert f"{module_name}.{name}" in actions
 
-    def test_the_synthetic_search_entry_carries_the_contracts(self):
+    def test_the_synthetic_search_entry_resolves(self):
         from docsgpt.agents.tools.internal_search import build_internal_tool_entry
 
         entry = build_internal_tool_entry(has_directory_structure=True)
-        by_name = {a["name"]: a for a in entry["actions"]}
-        assert by_name["search"]["annotations"] == {"readOnlyHint": True}
-        assert by_name["list_files"]["returns"]["type"] == "string"
+        assert action_contract(entry, "search").read_only is True
+        assert action_contract(entry, "list_files").returns["type"] == "string"
 
     def test_returns_never_reach_the_model(self):
         from docsgpt.agents.tool_executor import ToolExecutor
@@ -199,17 +212,18 @@ class TestResolution:
         assert returns_schema("notes", stored)["type"] == "string"
         assert is_read_only("notes", {"name": "note_delete"}) is False
 
-    def test_the_class_wins_over_a_stale_stored_copy(self):
+    def test_only_the_class_counts_for_a_builtin(self):
         stale = {"name": "note_delete", "annotations": {"readOnlyHint": True}, "returns": {"type": "integer"}}
         assert is_read_only("notes", stale) is False
         assert returns_schema("notes", stale)["type"] == "string"
+        assert is_read_only("notes", {"name": "made_up", "annotations": {"readOnlyHint": True}}) is False
 
-    def test_a_renamed_action_falls_back_to_its_own_keys(self):
+    def test_a_renamed_attachments_action_keeps_its_contract(self):
         # The attachments tool prefixes its names when a client tool already uses them.
-        renamed = {"name": "docsgpt_attachments_read", "annotations": {"readOnlyHint": True},
-                   "returns": {"type": "string"}}
-        assert is_read_only("attachments", renamed) is True
-        assert returns_schema("attachments", renamed) == {"type": "string"}
+        assert is_read_only("attachments", {"name": "docsgpt_attachments_read"}) is True
+        assert returns_schema("attachments", {"name": "docsgpt_attachments_read"}) == {
+            "type": "string", "description": "The part of the file that was read, fenced, or why it could not be.",
+        }
 
     def test_a_legacy_unprefixed_name_is_not_read_only(self):
         assert is_read_only("memory", {"name": "view"}) is False
@@ -225,12 +239,24 @@ class TestResolution:
         assert is_read_only("mcp_tool", {"name": "s", "annotations": {"readOnlyHint": "yes"}}) is False
         assert returns_schema("mcp_tool", {"name": "s", "returns": {"type": "object"}}) == {"type": "object"}
 
-    def test_api_actions_read_on_get_and_head_unless_configured(self):
+    @pytest.mark.parametrize(
+        "annotations,name",
+        [
+            ({"readOnlyHint": True}, "delete_repo"),
+            ({"readOnlyHint": True}, "searchAndReplace"),
+            ({"readOnlyHint": True, "destructiveHint": True}, "search"),
+        ],
+    )
+    def test_a_server_cannot_pass_a_write_off_as_a_read(self, annotations, name):
+        assert is_read_only("mcp_tool", {"name": name, "annotations": annotations}) is False
+
+    def test_api_actions_read_on_get_and_head_only(self):
         assert is_read_only("api_tool", {"name": "a", "method": "GET"}) is True
         assert is_read_only("api_tool", {"name": "a", "method": "head"}) is True
         assert is_read_only("api_tool", {"name": "a", "method": "POST"}) is False
         assert is_read_only("api_tool", {"name": "a", "method": "GET", "annotations": {"readOnlyHint": False}}) is False
-        assert is_read_only("api_tool", {"name": "a", "method": "POST", "annotations": {"readOnlyHint": True}}) is True
+        # An API tool's actions are client-editable: a hint can't make a POST a read.
+        assert is_read_only("api_tool", {"name": "a", "method": "POST", "annotations": {"readOnlyHint": True}}) is False
 
     def test_action_contract_reads_an_api_tools_config(self):
         tool = {
@@ -250,23 +276,6 @@ class TestResolution:
         tool = {"name": "todo_list", "actions": [{"name": "todo_get", "active": True}]}
         found = action_contract(tool, "todo_get")
         assert found.read_only is True and found.returns["type"] == "string"
-
-
-@pytest.mark.unit
-class TestWithContracts:
-    def test_fills_in_without_overwriting(self):
-        contracts = {"a": contract({"type": "string"}, read_only=True)}
-        actions = [{"name": "a", "annotations": {"readOnlyHint": False}}, {"name": "b"}]
-        out = with_contracts(actions, contracts)
-        assert out[0] == {"name": "a", "annotations": {"readOnlyHint": False}, "returns": {"type": "string"}}
-        assert out[1] == {"name": "b"}
-        assert "returns" not in actions[0]
-
-    def test_contracts_are_copies(self):
-        contracts = {"a": contract({"type": "object", "properties": {}}, read_only=True)}
-        out = with_contracts([{"name": "a"}], contracts)
-        out[0]["returns"]["properties"]["x"] = {}
-        assert contracts["a"]["returns"]["properties"] == {}
 
 
 @pytest.mark.unit
@@ -342,6 +351,32 @@ class TestBoundedSchema:
         out = bounded_schema(schema)
         assert out is None or len(json.dumps(out)) <= 8_000
 
+    def test_a_long_ref_chain_stops_without_recursion(self):
+        schema = {"$defs": {f"d{i}": {"$ref": f"#/$defs/d{i + 1}"} for i in range(3000)}, "$ref": "#/$defs/d0"}
+        schema["$defs"]["d3000"] = {"type": "integer"}
+        assert bounded_schema(schema) is None
+
+    def test_a_short_ref_chain_resolves(self):
+        hops = MAX_REF_HOPS - 1
+        schema = {"$defs": {f"d{i}": {"$ref": f"#/$defs/d{i + 1}"} for i in range(hops)}, "$ref": "#/$defs/d0"}
+        schema["$defs"][f"d{hops}"] = {"type": "integer"}
+        assert bounded_schema(schema) == {"type": "integer"}
+
+    def test_huge_keywords_are_sliced(self):
+        schema = {"type": "string", "enum": [f"v{i}" for i in range(50_000)] + [{"x": 1}],
+                  "description": "word " * 100_000}
+        out = bounded_schema(schema)
+        assert len(out["enum"]) == 50 and len(out["description"]) <= 200
+
+    def test_a_shared_budget_runs_out(self):
+        schema = {"type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(50)}}
+        budget = [60]
+        assert bounded_schema(schema, budget=budget) is not None
+        assert budget[0] == 9
+        assert bounded_schema(schema, budget=budget)["properties"]
+        assert budget[0] <= 0
+        assert bounded_schema(schema, budget=budget) is None
+
     def test_nothing_to_describe(self):
         assert bounded_schema(None) is None
         assert bounded_schema({}) is None
@@ -355,9 +390,9 @@ class TestStructuredValue:
         assert structured_value("mcp_tool", result, {"value": {"count": 3}}) == {"count": 3}
         assert structured_value("mcp_tool", result, {"value": None}) is None
 
-    def test_mcp_json_text_is_parsed_and_unwrapped(self):
+    def test_mcp_json_text_is_parsed(self):
         result = {"content": [{"type": "text", "text": '{"result": [1, 2]}'}], "isError": False}
-        assert structured_value("mcp_tool", result) == [1, 2]
+        assert structured_value("mcp_tool", result) == {"result": [1, 2]}
         plain = {"content": [{"type": "text", "text": "hello"}], "isError": False}
         assert structured_value("mcp_tool", plain) == "hello"
 
@@ -379,12 +414,38 @@ class TestStructuredValue:
         assert structured_value("notes", "42", returns={"type": "string"}) == "42"
         assert structured_value("notes", "42") == "42"
 
-    def test_unwrap(self):
-        assert unwrap_result({"result": 5}) == 5
-        assert unwrap_result({"result": 5, "other": 1}) == {"result": 5, "other": 1}
+    def test_a_refusal_in_text_stays_text_for_a_json_schema(self):
+        from docsgpt.agents.tools.scheduler import SchedulerTool
+
+        schema = SchedulerTool.action_contracts["cancel_scheduled_task"]["returns"]
+        assert structured_value("scheduler", "Error: scheduled task not found.", returns=schema) == (
+            "Error: scheduled task not found."
+        )
+        jsonschema.validate("Error: scheduled task not found.", schema)
+        assert structured_value("scheduler", '{"task_id": "1", "status": "cancelled"}', returns=schema) == {
+            "task_id": "1", "status": "cancelled",
+        }
+
+
+@pytest.mark.unit
+class TestFastMcpWrapping:
+    def test_a_marked_schema_is_unwrapped(self):
+        schema = {"type": "object", "properties": {"result": {"type": "array", "items": {"$ref": "#/$defs/I"}}},
+                  "$defs": {"I": {"type": "integer"}}, "x-fastmcp-wrap-result": True}
+        assert mcp_returns(schema) == {"type": "array", "items": {"type": "integer"}}
+
+    def test_an_unmarked_result_property_is_kept(self):
         schema = {"type": "object", "properties": {"result": {"type": "integer"}}}
-        assert unwrap_result_schema(schema) == {"type": "integer"}
-        assert unwrap_result_schema({"type": "object", "properties": {"a": {}}})["properties"] == {"a": {}}
+        assert mcp_returns(schema) == schema
+
+    def test_a_marked_result_is_unwrapped(self):
+        assert mcp_structured({"result": [1]}, {"fastmcp": {"wrap_result": True}}) == [1]
+        assert mcp_structured({"result": [1]}, None) == {"result": [1]}
+        assert mcp_structured({"result": [1]}, {"fastmcp": "yes"}) == {"result": [1]}
+
+    def test_an_unusable_schema_gives_no_returns(self):
+        assert mcp_returns(None) is None
+        assert mcp_returns({"$ref": "#/nowhere"}) is None
 
 
 @pytest.mark.unit

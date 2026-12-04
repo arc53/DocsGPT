@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.background.results import final_view, model_status, tail_of
 from docsgpt.background.service import cancel_job, claim_for_poll, elapsed_seconds, model_summary
@@ -100,7 +100,7 @@ class CheckJobTool(Tool):
     }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
-        actions = [
+        return [
             {
                 "name": CHECK_JOB,
                 "description": (
@@ -131,7 +131,6 @@ class CheckJobTool(Tool):
                 },
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         return {}

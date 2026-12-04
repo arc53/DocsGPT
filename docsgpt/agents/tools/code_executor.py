@@ -20,7 +20,7 @@ from docsgpt.agents.tools.attachment_bridge import (
     match_attachment,
     too_large_message,
 )
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.code_executor_hints import (
     GENERIC_ERROR_NAMES,
@@ -350,7 +350,7 @@ class CodeExecutorTool(Tool):
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing the ``run_code`` action for tool schemas."""
-        actions = [
+        return [
             {
                 "name": "run_code",
                 "description": self._description(),
@@ -408,7 +408,6 @@ class CodeExecutorTool(Tool):
                 },
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     @classmethod
     def _timeout_parameter_description(cls) -> str:

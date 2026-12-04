@@ -24,7 +24,7 @@ from docsgpt.agents.tools.attachment_bridge import (
     bridge_attachment,
     match_attachment,
 )
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.celery_init import in_worker
 from docsgpt.core.json_schema_utils import (
@@ -91,6 +91,16 @@ class ReadDocumentTool(Tool):
                     "structured": scalar("object", "For output 'structured': the document's structure."),
                     "tables": arr(scalar("object")),
                     "page_count": scalar("integer"),
+                    "summary": obj({}, description="For output 'structured': element counts (texts, tables, ...)."),
+                    "chunks_truncated": scalar("boolean"),
+                    "total_chunks": scalar("integer"),
+                    "ocr_skipped": obj(
+                        {"reason": scalar("string"), "pages": arr(scalar("integer"))},
+                        description="Pages read without the OCR they need; the text is not the whole document.",
+                    ),
+                    "note": scalar("string"),
+                    "code": scalar("string", "Why parsing failed, as a code."),
+                    "artifact_error": scalar("string", "Why the full parse could not be saved."),
                     "artifact": obj(
                         {
                             "artifact_id": scalar("string"),
@@ -108,7 +118,7 @@ class ReadDocumentTool(Tool):
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing the ``read_document`` action for tool schemas."""
-        actions = [
+        return [
             {
                 "name": "read_document",
                 "description": (
@@ -174,7 +184,6 @@ class ReadDocumentTool(Tool):
                 },
             }
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         """Return configuration requirements (none beyond a running parsing worker)."""

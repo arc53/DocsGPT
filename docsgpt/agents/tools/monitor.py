@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.monitors import service
 
@@ -162,7 +162,7 @@ class MonitorTool(Tool):
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Action schemas for the LLM tool catalogue."""
         string = {"type": "string"}
-        actions = [
+        return [
             {
                 "name": service.CREATE,
                 "description": _CREATE_DESCRIPTION,
@@ -299,7 +299,6 @@ class MonitorTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self) -> Dict[str, Any]:
         return {}

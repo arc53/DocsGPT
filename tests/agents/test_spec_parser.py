@@ -808,6 +808,36 @@ paths:
 
         assert len(json.dumps(actions[0]["returns"])) <= 8_000
 
+    def test_a_pathological_spec_stays_fast_and_stops_attaching_returns(self):
+        import time
+
+        from docsgpt.agents.tools.spec_parser import SPEC_SCHEMA_NODES
+
+        # A 50k-value enum behind 60x60 refs, used by many operations: each one bounded once, all on one budget.
+        inner = {"type": "object", "properties": {f"q{j}": {"$ref": "#/components/schemas/E"} for j in range(60)}}
+        outer = {"type": "object", "properties": {f"p{i}": {"$ref": "#/components/schemas/I"} for i in range(60)}}
+        paths = {
+            f"/r{k}": {"get": {"operationId": f"op{k}", "responses": {"200": {"content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/O"}}}}}}}
+            for k in range(200)
+        }
+        spec = json.dumps({
+            "openapi": "3.0.0", "info": {"title": "x", "version": "1"}, "paths": paths,
+            "components": {"schemas": {"E": {"type": "string", "enum": [f"v{i}" for i in range(50_000)]},
+                                       "I": inner, "O": outer}},
+        })
+
+        started = time.monotonic()
+        _meta, actions = parse_spec(spec)
+        elapsed = time.monotonic() - started
+
+        assert len(actions) == 200
+        assert elapsed < 10
+        with_returns = [a for a in actions if "returns" in a]
+        assert 0 < len(with_returns) <= SPEC_SCHEMA_NODES // 1000
+        assert all(len(json.dumps(a["returns"])) <= 8_000 for a in with_returns)
+        assert set(with_returns[0]["returns"]["properties"]) == {f"p{i}" for i in range(60)}
+
     def test_a_failing_response_schema_keeps_the_action(self):
         from unittest.mock import patch
 

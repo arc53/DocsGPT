@@ -2,7 +2,7 @@ import logging
 
 import psycopg
 
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -185,7 +185,7 @@ class PostgresTool(Tool):
     }
 
     def get_actions_metadata(self):
-        actions = [
+        return [
             {
                 "name": "postgres_execute_sql",
                 "access": "write",
@@ -221,7 +221,6 @@ class PostgresTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {

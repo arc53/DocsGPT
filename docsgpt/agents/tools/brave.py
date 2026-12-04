@@ -2,7 +2,7 @@ import logging
 
 import requests
 
-from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -191,7 +191,7 @@ class BraveSearchTool(Tool):
     }
 
     def get_actions_metadata(self):
-        actions = [
+        return [
             {
                 "name": "brave_web_search",
                 "access": "read",
@@ -244,7 +244,6 @@ class BraveSearchTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {

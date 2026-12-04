@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Optional, TypeVar
 from docsgpt.agents.tool_pins import carry_pins
 from docsgpt.connectors import catalog, service
 from docsgpt.connectors.catalog import ConnectorDefinition
-from docsgpt.connectors.permissions import ACCESS_READ, ACCESS_WRITE, apply_default_permissions
+from docsgpt.connectors.permissions import ACCESS_READ, ACCESS_WRITE, apply_default_permissions, hinted_read_only
 from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.guardrails import tool_descriptions
 from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
@@ -39,13 +39,12 @@ def _builtin_definition(connection: dict) -> Optional[ConnectorDefinition]:
 
 
 def _write_endpoint_access(action: dict) -> dict:
-    """Stamp an action of a write endpoint: a read only when the server marks it read-only.
+    """Stamp an action of a write endpoint: a read only when the server marks it read-only and its name agrees.
 
     GitHub marks its read tools, so a name is no evidence there: from the name
     alone ``mark_all_notifications_read`` would pass for a read.
     """
-    annotations = action.get("annotations") if isinstance(action.get("annotations"), dict) else {}
-    return {**action, "access": ACCESS_READ if annotations.get("readOnlyHint") is True else ACCESS_WRITE}
+    return {**action, "access": ACCESS_READ if hinted_read_only(action) is True else ACCESS_WRITE}
 
 
 def _discover(user_id: str, connection: dict, tool: dict) -> list[dict]:

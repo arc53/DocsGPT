@@ -60,7 +60,7 @@ from pydantic import AnyHttpUrl, ValidationError
 from redis import Redis
 
 from docsgpt.agents import mcp_apps
-from docsgpt.agents.tools.action_contracts import RETURNS, bounded_schema, unwrap_result, unwrap_result_schema
+from docsgpt.agents.tools.action_contracts import RETURNS, mcp_returns, mcp_structured
 from docsgpt.agents.tools.base import Tool
 from docsgpt.llm.tool_images import image_ref
 from docsgpt.api.user.tasks import mcp_oauth_task
@@ -320,13 +320,22 @@ def _is_header_mismatch(error: BaseException) -> bool:
     return False
 
 
-def _tool_field(tool: Any, *names: str) -> Optional[Dict[str, Any]]:
-    """The first of ``names`` a listed MCP tool holds a schema in, read without the SDK's deprecated aliases."""
-    fields = getattr(type(tool), "model_fields", None)
+def _field(obj: Any, *names: str) -> Any:
+    """The first of ``names`` set on an MCP SDK object, read without the SDK's deprecated camelCase aliases."""
+    fields = getattr(type(obj), "model_fields", None)
     for name in names:
         if isinstance(fields, dict) and name not in fields:
             continue
-        value = getattr(tool, name, None)
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _tool_field(tool: Any, *names: str) -> Optional[Dict[str, Any]]:
+    """The first of ``names`` a listed MCP tool holds a schema in."""
+    for name in names:
+        value = _field(tool, name)
         if isinstance(value, dict):
             return value
     return None
@@ -929,11 +938,9 @@ class MCPTool(Tool):
         if not hasattr(result, "content"):
             return result
         self._app_result = mcp_apps.app_result(result)
-        structured = getattr(result, "structured_content", None)
-        if structured is None:
-            structured = getattr(result, "structuredContent", None)
-        if structured is not None and not getattr(result, "is_error", False) and not getattr(result, "isError", False):
-            self._structured_result = {"value": unwrap_result(structured)}
+        structured = _field(result, "structured_content", "structuredContent")
+        if isinstance(structured, dict) and _field(result, "is_error", "isError") in (None, False):
+            self._structured_result = {"value": mcp_structured(structured, _field(result, "meta", "_meta"))}
         content_list = []
         for item in result.content:
             kind = getattr(item, "type", None)
@@ -961,7 +968,7 @@ class MCPTool(Tool):
                 content_list.append({"type": "unknown", "content": str(item)})
         if not content_list:
             # Some servers (Airtable) answer only in structured content and leave ``content`` empty.
-            structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None)
+            structured = _field(result, "structured_content", "structuredContent")
             if structured:
                 content_list.append({"type": "text", "text": json.dumps(structured, default=str)})
         # FastMCP's client result names it ``is_error``; the MCP type ``isError``.
@@ -1248,7 +1255,7 @@ class MCPTool(Tool):
             if annotations:
                 action["annotations"] = annotations
             # What the structured content holds, for code that calls the tool; never sent to the model.
-            returns = unwrap_result_schema(bounded_schema(tool.get("outputSchema") or tool.get("output_schema")))
+            returns = mcp_returns(tool.get("outputSchema") or tool.get("output_schema"))
             if returns:
                 action[RETURNS] = returns
             # The MCP App view this action renders, and who may call it (model, app).

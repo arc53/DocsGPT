@@ -2,7 +2,7 @@ import logging
 
 import requests
 
-from docsgpt.agents.tools.action_contracts import contract, obj, scalar, with_contracts
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,7 @@ class TelegramTool(Tool):
                     "status_code": scalar(["integer", "null"], "HTTP status of the send, when it was attempted."),
                     "message": scalar("string", "Only on success."),
                     "status": scalar("string", "'error' when nothing was sent.", enum=["error"]),
-                    "error": scalar("string", "Why nothing was sent."),
+                    "error": scalar("string", "Why nothing was sent (no chat set, or the service refused)."),
                 }
             ),
             read_only=False,
@@ -92,7 +92,7 @@ class TelegramTool(Tool):
                     "status_code": scalar(["integer", "null"], "HTTP status of the send, when it was attempted."),
                     "message": scalar("string", "Only on success."),
                     "status": scalar("string", "'error' when nothing was sent.", enum=["error"]),
-                    "error": scalar("string", "Why nothing was sent."),
+                    "error": scalar("string", "Why nothing was sent (no chat set, or the service refused)."),
                 }
             ),
             read_only=False,
@@ -100,7 +100,7 @@ class TelegramTool(Tool):
     }
 
     def get_actions_metadata(self):
-        actions = [
+        return [
             {
                 "name": "telegram_send_message",
                 "access": "write",
@@ -148,7 +148,6 @@ class TelegramTool(Tool):
                 },
             },
         ]
-        return with_contracts(actions, self.action_contracts)
 
     def get_config_requirements(self):
         return {
