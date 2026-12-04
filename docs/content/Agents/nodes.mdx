@@ -172,22 +172,33 @@ and [The Tools page](/Tools/basics#the-tools-page).
 
 The **Prompt** field lists the same prompts as the agent form's, with the
 workflow's folder first, and the same **Go to Prompts** and **Add prompt** at
-the bottom (see [The Prompts page](/Agents/prompts#the-prompts-page)). Its first
-option is **Write a prompt for this step** (only this step uses it):
+the bottom (see [The Prompts page](/Agents/prompts#the-prompts-page)). Either
+kind of prompt opens in the panel, which widens, in place of the step's
+settings, with the same editor as the Prompts page: the text with its variables
+highlighted, the checks under it, and the **Variables** menus. A new step
+starts on the **default** prompt, as a new agent does, so it runs as soon as
+its **Message** is filled in.
 
-- **Written for this step**: type the prompt in the box under the field. A new
-  step starts here, with the box empty. The box works like the **Message**: it
-  grows with the text, and **Add context** inserts a variable. **Save as
-  prompt** turns the text into a saved prompt: it opens the new prompt, named
-  after the step, and once you save it, files it in the workflow's folder and
-  switches the step to it.
-- **A saved prompt**: the step runs that prompt, and the field shows its first
-  lines and who uses it. **Edit prompt** opens it in the panel, which widens;
-  an included prompt, or one shared with you to view only, opens with **View
-  prompt** instead. Editing it there edits the saved prompt itself, as the
-  Prompts page would, for every agent and workflow that uses it. When something
-  uses it, the panel says what, for example "Changes apply to everything that
-  uses this prompt: 2 agents and 1 workflow."
+- **Write a prompt for this agent**, the first option: a prompt only this step
+  uses, empty until you write it. Picking it, or pointing at it and choosing
+  its pencil (**Edit**), opens the text in the panel. It has no name, and
+  **Workflow variables** joins the menus, with the workflow's input
+  and what the steps before this one saved. **Save** puts the text on the step;
+  the workflow still saves with its own **Save**. **Save as prompt** turns the
+  text into a saved prompt: it opens the new prompt, named after the step, and
+  once you save it, files it in the workflow's folder and switches the step to
+  it. The field then reads **Written for this agent**.
+- **A saved prompt**: the step runs that prompt. Pointing at a prompt in the
+  list shows a pencil (**Edit**) that opens it without picking it; an included
+  prompt, or one shared with you to view only, shows an eye (**View**)
+  instead. Editing it there edits the saved prompt itself, as the Prompts page
+  would, for every agent and workflow that uses it. When something uses it, the
+  panel says what, for example "Changes apply to everything that uses this
+  prompt: 2 agents and 1 workflow."
+
+Going back to the step, closing the panel or opening another step with unsaved
+changes to either asks first: **Save and leave**, **Leave without saving**, or
+**Cancel** to stay.
 
 A prompt a teammate added to the step that you can't use yourself shows who
 added it, such as **Added by lena@example.com**: it runs with their access (see
