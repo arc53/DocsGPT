@@ -1112,6 +1112,45 @@ class TestManageSourceFiles:
         assert response.json["success"] is True
         assert "new.txt" in response.json["added_files"]
 
+    def test_add_keeps_files_whose_names_clean_up_the_same(self, app, pg_conn):
+        """Arabic names reduce to the same Latin remainder ("2024.pdf") and
+        used to overwrite each other in storage."""
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+
+        user = "u-add-arabic"
+        src = _seed_source(pg_conn, user=user, file_path="/data/src")
+
+        fake_storage = MagicMock()
+        # ``2024_2.pdf`` is already stored: the repeated name must skip it.
+        fake_storage.file_exists.side_effect = (
+            lambda path: path == "/data/src/2024_2.pdf"
+        )
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+            return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+            return_value=MagicMock(id="reingest-1"),
+        ), app.test_request_context(
+            "/api/manage_source_files", method="POST",
+            data={
+                "source_id": str(src["id"]),
+                "operation": "add",
+                "file": [
+                    (io.BytesIO(b"report"), "تقرير 2024.pdf"),
+                    (io.BytesIO(b"invoice"), "فاتورة 2024.pdf"),
+                ],
+            },
+            content_type="multipart/form-data",
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = ManageSourceFiles().post()
+        assert response.status_code == 200
+        assert response.json["added_files"] == ["2024.pdf", "2024_3.pdf"]
+        saved = [call.args[1] for call in fake_storage.save_file.call_args_list]
+        assert saved == ["/data/src/2024.pdf", "/data/src/2024_3.pdf"]
+
     def test_each_keyless_change_dispatches_its_own_reingest_key(self, app, pg_conn):
         """Without an Idempotency-Key, two file changes must not share a key:
         the task's guard would replay the first reingest for 24h instead of
