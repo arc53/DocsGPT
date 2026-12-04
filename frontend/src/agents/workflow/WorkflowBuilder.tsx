@@ -1041,10 +1041,20 @@ function WorkflowBuilderInner() {
   }, [selectedNode, deleteLeaving]);
 
   // Clone the open node beside itself and open the copy, once the open
-  // node lets go.
+  // node lets go. The copy waits for the render after that: Save and leave
+  // puts the prompt view's text on the node just before it lets go, so the
+  // copy holds it.
+  const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
   const handleDuplicateNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === 'start') return;
-    const original = nodes.find((n) => n.id === selectedNode.id);
+    const id = selectedNode.id;
+    leaveOpenNode(() => setDuplicateOf(id));
+  }, [selectedNode, leaveOpenNode]);
+
+  useEffect(() => {
+    if (!duplicateOf) return;
+    setDuplicateOf(null);
+    const original = nodes.find((n) => n.id === duplicateOf);
     if (!original) return;
     const stamp = Date.now();
     const copy: Node = {
@@ -1086,18 +1096,16 @@ function WorkflowBuilderInner() {
         target: childIds.get(edge.target) as string,
         selected: false,
       }));
-    leaveOpenNode(() => {
-      takeSnapshot();
-      setNodes((nds) =>
-        nds
-          .map((n) => (n.selected ? { ...n, selected: false } : n))
-          .concat(copy, childCopies),
-      );
-      if (edgeCopies.length > 0) setEdges((eds) => eds.concat(edgeCopies));
-      setSelectedNode(copy);
-      setShowNodeConfig(true);
-    });
-  }, [selectedNode, nodes, edges, takeSnapshot, leaveOpenNode]);
+    takeSnapshot();
+    setNodes((nds) =>
+      nds
+        .map((n) => (n.selected ? { ...n, selected: false } : n))
+        .concat(copy, childCopies),
+    );
+    if (edgeCopies.length > 0) setEdges((eds) => eds.concat(edgeCopies));
+    setSelectedNode(copy);
+    setShowNodeConfig(true);
+  }, [duplicateOf, nodes, edges, takeSnapshot]);
 
   const handleRemoveConditionBranch = useCallback(
     (sourceHandle: string) => {

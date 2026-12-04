@@ -1804,6 +1804,53 @@ describe('WorkflowBuilder canvas', () => {
       expect(shownNode()).toBe(copy);
     });
 
+    // Save and leave puts the prompt view's text (or a new saved prompt) on
+    // the step just before it lets go: the copy holds it; Leave without
+    // saving copies the step as it was.
+    type Config = { system_prompt?: string; prompt_id?: string | null };
+    it.each([
+      ['its own text', { system_prompt: 'Saved now' }],
+      ['a new saved prompt', { prompt_id: 'p2' }],
+      ['nothing (left without saving)', null],
+    ])(
+      'duplicates the step with %s saved on the way out',
+      async (_label, saved) => {
+        api.workflow = workflowWith({
+          model_id: 'm1',
+          llm_name: 'openai',
+          system_prompt: 'Saved before',
+          prompt_id: null,
+        });
+        await render();
+        await select('agent');
+        const leaveRef = panel.props!.leaveRef as Leave;
+        leaveRef.current = (then) => {
+          if (saved) {
+            const onUpdate = panel.props!.onUpdate as (data: object) => void;
+            const node = panel.props!.node as { data: { config: Config } };
+            onUpdate({ config: { ...node.data.config, ...saved } });
+          }
+          then();
+        };
+        const before = nodeIds();
+
+        await act(async () => (nodePanel.props!.onDuplicate as () => void)());
+        const copy = nodeIds().find((id) => !before.includes(id))!;
+        expect(shownNode()).toBe(copy);
+        const shownConfig = () =>
+          (nodePanel.props!.node as { data: { config: Config } }).data.config;
+        const expected = {
+          system_prompt: 'Saved before',
+          prompt_id: null,
+          ...saved,
+        };
+        expect(shownConfig()).toMatchObject(expected);
+        // The graph's copy too: picked again from the canvas.
+        await select(copy);
+        expect(shownConfig()).toMatchObject(expected);
+      },
+    );
+
     it.each([
       ['the menu', null],
       ['Delete on the canvas', { key: 'Delete' }],
