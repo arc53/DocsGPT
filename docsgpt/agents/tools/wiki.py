@@ -111,7 +111,10 @@ class WikiTool(Tool):
 
     action_contracts = {
         "wiki_view": contract(
-            scalar("string", "The page listing or the page's numbered lines, or an error."),
+            scalar(
+                "string",
+                "A directory listing, a page's content (its numbered lines when given a view_range), or an error.",
+            ),
             read_only=True,
         ),
         "wiki_create": contract(

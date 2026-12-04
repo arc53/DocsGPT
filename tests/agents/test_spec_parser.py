@@ -732,14 +732,18 @@ class TestResponseSchemas:
         assert actions[0]["returns"]["properties"]["id"] == {"type": "integer"}
 
     def test_200_is_preferred_then_the_lowest_2xx(self):
-        op = {"operationId": "createPet", "responses": {
-            "201": {"content": {"application/json": {"schema": {"type": "object", "description": "created"}}}},
-            "202": {"content": {"application/json": {"schema": {"type": "string"}}}},
+        # Listed out of order, so picking the first 2xx would pick 202.
+        responses = {
             "400": {"content": {"application/json": {"schema": {"type": "integer"}}}},
-        }}
-        _meta, actions = parse_spec(_spec_with(op))
-
+            "202": {"content": {"application/json": {"schema": {"type": "string"}}}},
+            "201": {"content": {"application/json": {"schema": {"type": "object", "description": "created"}}}},
+        }
+        _meta, actions = parse_spec(_spec_with({"operationId": "createPet", "responses": responses}))
         assert actions[0]["returns"] == {"type": "object", "description": "created"}
+
+        with_ok = {**responses, "200": {"content": {"application/json": {"schema": {"type": "array"}}}}}
+        _meta, actions = parse_spec(_spec_with({"operationId": "createPet", "responses": with_ok}))
+        assert actions[0]["returns"] == {"type": "array"}
 
     def test_yaml_integer_status_codes_work(self):
         yaml_spec = """

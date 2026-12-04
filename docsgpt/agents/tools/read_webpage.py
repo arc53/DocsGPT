@@ -204,7 +204,7 @@ class ReadWebpageTool(Tool):
 
     action_contracts = {
         "read_webpage": contract(
-            scalar("string", "The page as Markdown, or an error starting with 'Error:'."),
+            scalar("string", "The page as Markdown, or an error starting with 'Error'."),
             read_only=True,
         ),
     }

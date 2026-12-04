@@ -63,8 +63,8 @@ READ_ONLY = {
 
 def builtin_actions() -> Dict[str, Dict[str, Any]]:
     """``{"<module>.<action>": metadata}`` for every action of every code-defined tool."""
-    import docsgpt.agents.tool_executor  # noqa: F401
-    import docsgpt.agents.tools as tools_pkg
+    importlib.import_module("docsgpt.agents.tool_executor")
+    tools_pkg = importlib.import_module("docsgpt.agents.tools")
     from docsgpt.agents.tools.base import Tool
 
     out: Dict[str, Dict[str, Any]] = {}
@@ -142,13 +142,26 @@ class TestBuiltinContracts:
         from docsgpt.agents.tools.notes import NotesTool
 
         actions = [{**a, "active": True} for a in NotesTool({}, "u1").get_actions_metadata()]
+        # A stored MCP row carries both fields, as discovery saves them.
+        mcp_action = {
+            "name": "list_issues",
+            "description": "List issues.",
+            "active": True,
+            "parameters": {"type": "object", "properties": {"repo": {"type": "string"}}, "required": ["repo"]},
+            "returns": {"type": "array", "description": "issues-returned-marker"},
+            "annotations": {"readOnlyHint": True},
+        }
         tools = ToolExecutor().prepare_tools_for_llm(
-            {"t1": {"id": "t1", "name": "notes", "config": {}, "actions": actions}}
+            {
+                "t1": {"id": "t1", "name": "notes", "config": {}, "actions": actions},
+                "t2": {"id": "t2", "name": "mcp_tool", "config": {}, "actions": [mcp_action]},
+            }
         )
-        assert len(tools) == len(actions)
+        assert len(tools) == len(actions) + 1
+        assert "list_issues" in [tool["function"]["name"] for tool in tools]
         for tool in tools:
             assert "returns" not in tool["function"] and "annotations" not in tool["function"]
-        assert "readOnlyHint" not in json.dumps(tools)
+        assert "readOnlyHint" not in json.dumps(tools) and "issues-returned-marker" not in json.dumps(tools)
 
 
 @pytest.mark.unit
@@ -171,6 +184,10 @@ class TestReturnsMatchTheValues:
 
         text = json.dumps({"tasks": [{
             "task_id": "1", "instruction": "x", "name": "x", "resolved_run_at": "2026-01-01T00:00:00Z",
+            "timezone": "UTC", "status": "active",
+        }, {
+            # A task saved through the REST API without a name.
+            "task_id": "2", "instruction": "y", "name": None, "resolved_run_at": "2026-01-02T00:00:00Z",
             "timezone": "UTC", "status": "active",
         }]})
         schema = SchedulerTool.action_contracts["list_scheduled_tasks"]["returns"]
@@ -533,8 +550,9 @@ class TestBoundedSchema:
         budget = [60]
         assert bounded_schema(schema, budget=budget) is not None
         assert budget[0] == 9
-        assert bounded_schema(schema, budget=budget)["properties"]
-        assert budget[0] <= 0
+        # Nine nodes left: the root and eight properties, not all fifty.
+        assert len(bounded_schema(schema, budget=budget)["properties"]) == 8
+        assert budget[0] == 0
         assert bounded_schema(schema, budget=budget) is None
 
     def test_nothing_to_describe(self):
@@ -589,6 +607,10 @@ class TestStructuredValue:
 
 @pytest.mark.unit
 class TestFastMcpWrapping:
+    @pytest.mark.parametrize("properties", [["result"], "result", 3, True])
+    def test_a_marked_schema_with_malformed_properties_has_no_returns(self, properties):
+        assert mcp_returns({"type": "object", "properties": properties, "x-fastmcp-wrap-result": True}) is None
+
     def test_a_marked_schema_is_unwrapped(self):
         schema = {"type": "object", "properties": {"result": {"type": "array", "items": {"$ref": "#/$defs/I"}}},
                   "$defs": {"I": {"type": "integer"}}, "x-fastmcp-wrap-result": True}

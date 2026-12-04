@@ -125,7 +125,7 @@ class SchedulerTool(Tool):
                                 {
                                     "task_id": scalar("string"),
                                     "instruction": scalar("string"),
-                                    "name": scalar("string"),
+                                    "name": scalar(["string", "null"], "Null when the task was saved without one."),
                                     "resolved_run_at": scalar("string", "When it runs, ISO 8601 UTC."),
                                     "timezone": scalar("string"),
                                     "status": scalar("string"),

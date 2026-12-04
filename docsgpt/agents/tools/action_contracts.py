@@ -318,6 +318,8 @@ class _Builder:
         if isinstance(properties, dict):
             kept: Dict[str, Any] = {}
             for name, sub in islice(properties.items(), MAX_PROPERTIES):
+                if self.budget <= 0:
+                    break
                 found = self.node(sub, depth + 1)
                 if found is not None:
                     kept[str(name)[:MAX_NAME_CHARS]] = found[0]
@@ -345,6 +347,8 @@ class _Builder:
             if isinstance(variants, list):
                 kept_variants = []
                 for variant in variants[:MAX_VARIANTS]:
+                    if self.budget <= 0:
+                        break
                     found = self.node(variant, depth + 1)
                     if found is not None:
                         kept_variants.append(found[0])
@@ -405,7 +409,8 @@ def mcp_returns(output_schema: Any) -> Optional[Dict[str, Any]]:
         return None
     schema: Any = output_schema
     if output_schema.get(FASTMCP_WRAP_MARKER) is True:
-        schema = (output_schema.get("properties") or {}).get("result")
+        properties = output_schema.get("properties")
+        schema = properties.get("result") if isinstance(properties, dict) else None
     try:
         return bounded_schema(schema, root=output_schema)
     except (RecursionError, ValueError, TypeError) as exc:

@@ -157,8 +157,8 @@ class DuckDuckGoSearchTool(Tool):
                                 "image": scalar("string", "The image URL."),
                                 "thumbnail": scalar("string"),
                                 "url": scalar("string", "The page the image is on."),
-                                "height": scalar("string"),
-                                "width": scalar("string"),
+                                "height": scalar(["integer", "string"]),
+                                "width": scalar(["integer", "string"]),
                                 "source": scalar("string"),
                             }
                         )
