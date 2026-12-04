@@ -89,6 +89,38 @@ class AgentSettings(SettingsGroup):
         ge=1,
         description="Tool actions an agent's own tools may show the model before the rest wait for search_tools.",
     )
+    TOOL_SCRIPT_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Offer the run_tool_script tool: the model writes a short Python script that calls the turn's read-only "
+            "tool actions as functions, loops and aggregates over their results, and gets back only the script's "
+            "final value. Scripts run in the Monty sandbox (no files, network or host access). An agent's "
+            "config.tool_script overrides this."
+        ),
+    )
+    TOOL_SCRIPT_MIN_ACTIONS: int = Field(
+        default=2,
+        ge=1,
+        description="Read-only tool actions a turn needs before it is offered run_tool_script.",
+    )
+    TOOL_SCRIPT_MAX_CALLS: int = Field(
+        default=50,
+        ge=1,
+        description=(
+            "Tool calls one script may make; the call past it stops the script. Each call runs, is checked and is "
+            "journaled like a direct one, so billed tools (Brave search) are billed per call."
+        ),
+    )
+    TOOL_SCRIPT_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0,
+        description="Seconds a script may compute, not counting the time its tool calls take.",
+    )
+    TOOL_SCRIPT_MAX_MEMORY_MB: int = Field(
+        default=256,
+        ge=16,
+        description="Memory one script's sandbox may use, in megabytes, tool results it holds included.",
+    )
 
     # Chat attachments.
     ATTACHMENT_BUDGET_SHARE: float = Field(

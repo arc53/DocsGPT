@@ -36,11 +36,12 @@ logger = logging.getLogger(__name__)
 #: Tools never handed off: their result only means something inside the turn
 #: that called them (``view_image`` shows this turn's model an image), or they
 #: are the background machinery itself (``monitor`` hands back the link or
-#: baseline the user is waiting for).
+#: baseline the user is waiting for). ``run_tool_script`` runs its calls on the
+#: turn's executor, which only the request thread may use.
 NEVER_BACKGROUND_TOOLS = frozenset(
     {
         "check_job", "view_image", "attachments", "monitor", "ask_user", "report_cannot_complete",
-        "query_tool_result", "search_tools",
+        "query_tool_result", "search_tools", "run_tool_script",
     }
 )
 

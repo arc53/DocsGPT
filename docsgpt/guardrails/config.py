@@ -300,6 +300,14 @@ class ToolSearchConfig(BaseModel):
     threshold: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_TOOL_SEARCH_THRESHOLD)
 
 
+class ToolScriptConfig(BaseModel):
+    """An agent's own choice of offering ``run_tool_script``; unset keeps the instance setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+
+
 class AgentConfig(BaseModel):
     """Per-agent behavior contract stored in ``agents.config``."""
 
@@ -367,6 +375,9 @@ class AgentConfig(BaseModel):
     # Tool search for this agent (``docsgpt.agents.tool_search``); None keeps
     # the instance's TOOL_SEARCH_ENABLED and TOOL_SEARCH_THRESHOLD. No UI.
     tool_search: Optional[ToolSearchConfig] = None
+    # Tool scripts for this agent (``docsgpt.agents.tool_scripts``); None keeps
+    # the instance's TOOL_SCRIPT_ENABLED. No UI.
+    tool_script: Optional[ToolScriptConfig] = None
 
     @field_validator("context_window_limit")
     @classmethod
@@ -437,6 +448,7 @@ class AgentConfig(BaseModel):
                 history_token_limit=history_token_limit_of(raw),
                 unattended_approvals=unattended_approvals_of(raw),
                 tool_search=tool_search_of(raw),
+                tool_script=tool_script_of(raw),
             )
 
 
@@ -523,6 +535,16 @@ def tool_search_of(raw: Optional[dict]) -> Optional[ToolSearchConfig]:
         return None
     try:
         return ToolSearchConfig.model_validate(raw["tool_search"])
+    except Exception:
+        return None
+
+
+def tool_script_of(raw: Optional[dict]) -> Optional[ToolScriptConfig]:
+    """The tool script choice in a stored ``agents.config``, or None when missing or invalid."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_script"), dict):
+        return None
+    try:
+        return ToolScriptConfig.model_validate(raw["tool_script"])
     except Exception:
         return None
 

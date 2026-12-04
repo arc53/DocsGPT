@@ -25,7 +25,7 @@ from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabi
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
-from docsgpt.agents import tool_result_refs, tool_search
+from docsgpt.agents import tool_result_refs, tool_scripts, tool_search
 from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
 from docsgpt.agents.approval_recheck import approved_call_refusal
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
@@ -51,7 +51,7 @@ from docsgpt.llm.handlers.base import (
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
-from docsgpt.guardrails.config import context_window_limit_of, tool_search_of
+from docsgpt.guardrails.config import context_window_limit_of, tool_script_of, tool_search_of
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
@@ -455,6 +455,8 @@ class BaseAgent(ABC):
         self.guardrails_config = resolve_guardrails_config(agent_config)
         # The agent's own tool search choice (``config.tool_search``); None keeps the instance's.
         self.tool_search_config = tool_search_of(agent_config)
+        # The agent's own tool script choice (``config.tool_script``); None keeps the instance's.
+        self.tool_script_config = tool_script_of(agent_config)
         # The agent's cap on the context a request fills (``get_context_budget``).
         # Callers without the agent's config (workflow nodes, a resumed turn)
         # pass it on explicitly.
@@ -1265,6 +1267,9 @@ class BaseAgent(ABC):
             called=getattr(self, "_turn_called_names", None),
             prompt=getattr(self, "prompt_template", None),
         )
+        # With enough read-only actions the model can also script them
+        # (``run_tool_script``), seeing stubs for the ones it has now.
+        tool_scripts.offer(self, tools_dict)
         self.turn_capabilities = self._compute_turn_capabilities(tools_dict)
         self._sync_attachments_tool()
 

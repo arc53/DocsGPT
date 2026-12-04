@@ -1,0 +1,504 @@
+"""Tool scripts: stubs, which actions a script may call, the bridge into the executor, limits and errors."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any, Dict, List
+
+import pytest
+
+import docsgpt.api.user.tools.mcp  # noqa: F401  (loads the tool modules in the app's order)
+from docsgpt.agents import tool_scripts, tool_search
+from docsgpt.agents import tool_executor as te_mod
+from docsgpt.agents.tool_executor import ToolExecutor
+from docsgpt.agents.tool_scripts import (
+    RUN_TOOL_SCRIPT,
+    RUN_TOOL_SCRIPT_TOOL_ID,
+    ScriptFunction,
+    ScriptParam,
+    checker_stubs,
+    eligible_functions,
+    from_script,
+    render_stubs,
+    to_script,
+)
+from docsgpt.agents.tools.run_tool_script import RunToolScriptTool
+from docsgpt.llm.handlers.base import ToolCall
+
+pytestmark = pytest.mark.skipif(not tool_scripts.available(), reason="the Monty worker binary is not installed")
+
+PRICE_ID = "00000000-0000-0000-0000-0000000000b1"
+SEARCH_ID = "00000000-0000-0000-0000-0000000000b2"
+NOTES_ID = "00000000-0000-0000-0000-0000000000b3"
+MCP_ID = "00000000-0000-0000-0000-0000000000b4"
+
+
+def _action(name: str, params: Dict[str, Any], required: List[str], **extra: Any) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "description": f"Do {name}. More detail the stub leaves out.",
+        "active": True,
+        "parameters": {"type": "object", "properties": params, "required": required},
+        **extra,
+    }
+
+
+def _tools() -> Dict[str, Dict[str, Any]]:
+    return {
+        PRICE_ID: {
+            "id": PRICE_ID, "name": "cryptoprice", "config": {},
+            "actions": [_action("cryptoprice_get", {"symbol": {"type": "string"}, "currency": {"type": "string"}},
+                                ["symbol"])],
+        },
+        SEARCH_ID: {
+            "id": SEARCH_ID, "name": "duckduckgo", "config": {},
+            "actions": [
+                _action("ddg_web_search", {"query": {"type": "string"}, "max_results": {"type": "integer"}},
+                        ["query"]),
+                _action("ddg_news_search", {"query": {"type": "string"}}, ["query"], require_approval=True),
+            ],
+        },
+        NOTES_ID: {
+            "id": NOTES_ID, "name": "notes", "config": {},
+            "actions": [
+                _action("note_view", {}, []),
+                _action("note_overwrite", {"text": {"type": "string"}}, ["text"]),
+            ],
+        },
+    }
+
+
+class FakePrice:
+    """Stands in for the cryptoprice tool."""
+
+    def __init__(self) -> None:
+        self.calls: List[Dict[str, Any]] = []
+
+    def execute_action(self, action_name: str, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        if kwargs.get("symbol") == "BAD":
+            return {"status_code": 404, "message": "unknown symbol"}
+        return {"status_code": 200, "message": "ok", "price": {"BTC": 100.0, "ETH": 10.0}.get(kwargs["symbol"], 1.0)}
+
+
+class FakeSearch:
+    """Stands in for the duckduckgo tool: JSON text, as the real one answers."""
+
+    def execute_action(self, action_name: str, **kwargs: Any) -> Any:
+        rows = [{"title": f"hit {i}", "href": f"https://example.com/{i}", "body": "b"} for i in range(3)]
+        return json.dumps({"status_code": 200, "results": rows, "message": "ok"})
+
+
+@pytest.fixture
+def turn(monkeypatch):
+    """A prepared turn: an executor, its tools, the agent around them, and the fake tools it runs."""
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SEARCH_ENABLED", False, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_ENABLED", True, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MIN_ACTIONS", 2, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MAX_CALLS", 50, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_TIMEOUT_SECONDS", 30.0, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MAX_MEMORY_MB", 256, raising=False)
+    journal: List[tuple] = []
+
+    def record(call_id, tool_name, action_name, arguments, **kwargs):
+        journal.append((call_id, tool_name, action_name, arguments))
+        return False
+
+    # Journal writes need a database.
+    monkeypatch.setattr(te_mod, "_record_proposed", record)
+    monkeypatch.setattr(te_mod, "_mark_executed", lambda *a, **kw: None)
+    monkeypatch.setattr(te_mod, "_mark_failed", lambda *a, **kw: None)
+    executor = ToolExecutor(user="u1", decoded_token={"sub": "u1"})
+    executor._exposed_secrets = {}
+    tools_dict = _tools()
+    agent = SimpleNamespace(
+        tool_executor=executor, chat_history=[], tool_search_config=None, tool_script_config=None,
+        _llm_supports_tools=lambda: True,
+    )
+    agent.tools = tool_search.prepare(agent, tools_dict, executor.prepare_tools_for_llm(tools_dict))
+    price, search = FakePrice(), FakeSearch()
+    real_load = executor._get_or_load_tool
+
+    def load(tool_data, tool_id, action_name, **kwargs):
+        fakes = {"cryptoprice": price, "duckduckgo": search}
+        if tool_data["name"] in fakes:
+            return fakes[tool_data["name"]]
+        return real_load(tool_data, tool_id, action_name, **kwargs)
+
+    monkeypatch.setattr(executor, "_get_or_load_tool", load)
+    return SimpleNamespace(
+        agent=agent, executor=executor, tools_dict=tools_dict, price=price, journal=journal,
+    )
+
+
+def _run(turn, code: str):
+    """Run ``code`` as the model's ``run_tool_script`` call through the executor; ``(result, events)``."""
+    assert tool_scripts.offer(turn.agent, turn.tools_dict)
+    call = ToolCall(id="call_1", name=RUN_TOOL_SCRIPT, arguments={"code": code})
+    generator = turn.executor.execute(turn.tools_dict, call, "OpenAILLM")
+    events = []
+    while True:
+        try:
+            events.append(next(generator))
+        except StopIteration as stop:
+            return stop.value[0], events
+
+
+def _function(name="list_issues", params=None, returns=None, active=True, llm_name=None):
+    return ScriptFunction(
+        name=name,
+        llm_name=llm_name or name,
+        tool_id="t",
+        action_name=name,
+        tool_name="mcp_tool",
+        description="List issues.",
+        params=params if params is not None else [
+            ScriptParam("repo", {"type": "string"}, True),
+            ScriptParam("state", {"type": "string", "enum": ["open", "closed"]}, False),
+        ],
+        kwargs_only=False,
+        returns=returns,
+        active=active,
+    )
+
+
+@pytest.mark.unit
+class TestStubs:
+    def test_a_typed_return_becomes_typed_dicts(self):
+        returns = {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"number": {"type": "integer"}, "title": {"type": "string"}},
+                "required": ["number", "title"],
+            },
+        }
+        stubs = render_stubs([_function(returns=returns)])
+        assert "class ListIssuesResultItem(TypedDict):\n    number: int\n    title: str" in stubs
+        assert (
+            'async def list_issues(repo: str, state: Literal["open", "closed"] | None = None) '
+            "-> list[ListIssuesResultItem]:" in stubs
+        )
+        assert '"""List issues."""' in stubs
+
+    def test_an_unknown_return_is_any_and_compact_stubs_drop_the_shapes(self):
+        assert "-> Any:" in render_stubs([_function()])
+        returns = {"type": "object", "properties": {"id": {"type": "string"}}}
+        compact = render_stubs([_function(returns=returns)], detailed=False, docs=False)
+        assert "TypedDict" not in compact and "-> dict[str, Any]: ..." in compact
+
+    def test_keys_that_are_not_identifiers_use_the_functional_form(self):
+        returns = {"type": "object", "properties": {"content-type": {"type": "string"}}}
+        stubs = render_stubs([_function(returns=returns)])
+        assert 'ListIssuesResult = TypedDict("ListIssuesResult", {"content-type": str}, total=False)' in stubs
+
+    def test_the_checker_gets_plain_types_and_any_returns(self):
+        returns = {"type": "object", "properties": {"id": {"type": "string"}}}
+        stubs = checker_stubs([_function(returns=returns)])
+        assert "async def list_issues(repo: str, state: str | None = None) -> Any: ..." in stubs
+        assert "Literal" not in stubs and "TypedDict" not in stubs
+
+    def test_a_parameter_that_cannot_be_a_keyword_makes_a_kwargs_stub(self):
+        params, kwargs_only = tool_scripts._params(
+            {"type": "object", "properties": {"from": {"type": "string"}}, "required": ["from"]}
+        )
+        assert kwargs_only is True
+        function = _function(params=params)
+        function.kwargs_only = True
+        assert "async def list_issues(**kwargs: Any) -> Any:" in render_stubs([function])
+        assert "Keyword arguments: from." in render_stubs([function])
+
+    def test_names_become_identifiers_that_shadow_nothing(self):
+        assert tool_scripts._identifier("notion-search") == "notion_search"
+        assert tool_scripts._identifier("list") == "list_tool"
+        assert tool_scripts._identifier("json") == "json_tool"
+        assert tool_scripts._identifier("2fa") == "_2fa"
+
+    def test_the_description_lists_active_functions_and_says_search_finds_more(self):
+        listed = _function()
+        held = _function(name="get_issue", active=False)
+        text = tool_scripts.describe([listed, held], searching=True)
+        assert "async def list_issues" in text and "get_issue" not in text
+        assert "search_tools finds more tools" in text
+
+    def test_a_large_catalog_falls_back_to_names(self):
+        many = [_function(name=f"action_{i:03d}") for i in range(400)]
+        text = tool_scripts.describe(many, searching=False)
+        assert len(text) <= tool_scripts._DESCRIPTION_BUDGET + 2_000
+        assert "Also callable with the same parameters" in text
+
+
+@pytest.mark.unit
+class TestEligibility:
+    def test_only_read_only_actions_that_need_no_approval(self, turn):
+        names = {f.llm_name for f in eligible_functions(turn.executor, turn.tools_dict)}
+        # Writes (note_overwrite) and approval-gated reads (ddg_news_search) are left out.
+        assert names == {"cryptoprice_get", "ddg_web_search", "note_view"}
+
+    def test_excluded_tools_and_actions(self, turn):
+        turn.tools_dict["mon"] = {
+            "id": "mon", "name": "monitor", "config": {},
+            "actions": [_action("monitor_list", {}, [])],
+        }
+        turn.tools_dict["think"] = {
+            "id": "think", "name": "think", "config": {}, "actions": [_action("reason", {}, [])],
+        }
+        turn.tools_dict["client"] = {
+            "id": "client", "name": "cryptoprice", "client_side": True, "config": {},
+            "actions": [_action("client_price", {}, [])],
+        }
+        schemas = turn.executor.prepare_tools_for_llm(turn.tools_dict)
+        turn.agent.tools = tool_search.prepare(turn.agent, turn.tools_dict, schemas)
+        names = {f.llm_name for f in eligible_functions(turn.executor, turn.tools_dict)}
+        assert {"monitor_list", "reason", "client_price"}.isdisjoint(names)
+
+    def test_mcp_actions_need_a_trusted_read_only_hint(self, turn):
+        turn.tools_dict[MCP_ID] = {
+            "id": MCP_ID, "name": "mcp_tool", "config": {},
+            "actions": [
+                _action("list-pages", {"q": {"type": "string"}}, [], annotations={"readOnlyHint": True}),
+                _action("create_page", {}, [], annotations={"readOnlyHint": True}),
+                _action("get_page", {}, []),
+            ],
+        }
+        schemas = turn.executor.prepare_tools_for_llm(turn.tools_dict)
+        turn.agent.tools = tool_search.prepare(turn.agent, turn.tools_dict, schemas)
+        functions = {f.llm_name: f for f in eligible_functions(turn.executor, turn.tools_dict)}
+        assert "list-pages" in functions and functions["list-pages"].name == "list_pages"
+        assert "create_page" not in functions and "get_page" not in functions
+
+    def test_held_back_actions_are_callable_but_not_listed(self, turn):
+        catalog = tool_search.catalog_of(turn.executor)
+        catalog._active.discard("ddg_web_search")
+        functions = {f.llm_name: f for f in eligible_functions(turn.executor, turn.tools_dict)}
+        assert functions["ddg_web_search"].active is False
+        assert "async def ddg_web_search" in checker_stubs(list(functions.values()))
+
+
+@pytest.mark.unit
+class TestOffer:
+    def test_offered_past_the_minimum_with_stubs_for_listed_actions(self, turn):
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is True
+        schema = turn.agent.tools[-1]["function"]
+        assert schema["name"] == RUN_TOOL_SCRIPT
+        assert "async def cryptoprice_get(symbol: str, currency: str | None = None)" in schema["description"]
+        assert "note_overwrite" not in schema["description"]
+        assert schema["parameters"]["required"] == ["code"]
+        assert tool_search.catalog_of(turn.executor).is_active(RUN_TOOL_SCRIPT)
+        # Prepared again (a resumed turn), it keeps the entry it has.
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is True
+        assert [s["function"]["name"] for s in turn.agent.tools].count(RUN_TOOL_SCRIPT) == 1
+
+    def test_not_offered_under_the_minimum(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MIN_ACTIONS", 4, raising=False)
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is False
+        assert RUN_TOOL_SCRIPT_TOOL_ID not in turn.tools_dict
+
+    def test_the_setting_and_the_agents_config(self, turn, monkeypatch):
+        from docsgpt.guardrails.config import ToolScriptConfig
+
+        turn.agent.tool_script_config = ToolScriptConfig(enabled=False)
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is False
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_ENABLED", False, raising=False)
+        turn.agent.tool_script_config = ToolScriptConfig(enabled=True)
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is True
+
+    def test_not_offered_without_tool_calling_or_when_the_name_is_taken(self, turn):
+        turn.agent._llm_supports_tools = lambda: False
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is False
+        turn.agent._llm_supports_tools = lambda: True
+        turn.executor._name_to_tool[RUN_TOOL_SCRIPT] = (PRICE_ID, RUN_TOOL_SCRIPT)
+        assert tool_scripts.offer(turn.agent, turn.tools_dict) is False
+
+    def test_agent_config_is_validated_and_read_leniently(self):
+        from docsgpt.guardrails.config import AgentConfig, tool_script_of
+
+        assert AgentConfig.model_validate({"tool_script": {"enabled": False}}).tool_script.enabled is False
+        with pytest.raises(Exception):
+            AgentConfig.model_validate({"tool_script": {"enabled": "no"}})
+        assert tool_script_of({"tool_script": {"bogus": 1}}) is None
+        assert AgentConfig.parse({"tool_script": {"enabled": True}, "bogus": 1}).tool_script.enabled is True
+
+
+@pytest.mark.unit
+class TestBridge:
+    def test_a_script_aggregates_structured_results(self, turn):
+        code = (
+            "import asyncio\n"
+            "symbols = ['BTC', 'ETH', 'DOGE']\n"
+            "prices = await asyncio.gather(*[cryptoprice_get(symbol=s) for s in symbols])\n"
+            "{s: p['price'] for s, p in zip(symbols, prices)}"
+        )
+        result, events = _run(turn, code)
+        assert result == {"BTC": 100.0, "ETH": 10.0, "DOGE": 1.0}
+        # Calls ran one at a time, in the order the script made them.
+        assert [c["symbol"] for c in turn.price.calls] == ["BTC", "ETH", "DOGE"]
+        # The UI and the conversation get the script's call alone.
+        assert [(e["data"]["action_name"], e["data"]["status"]) for e in events] == [
+            (RUN_TOOL_SCRIPT, "pending"), (RUN_TOOL_SCRIPT, "completed"),
+        ]
+        assert [c["action_name"] for c in turn.executor.tool_calls] == [RUN_TOOL_SCRIPT]
+        # Every nested call is journaled under a key that names the script's call.
+        assert [row[0] for row in turn.journal] == ["call_1", "call_1:script:1", "call_1:script:2", "call_1:script:3"]
+
+    def test_json_text_results_arrive_parsed_and_prints_come_back(self, turn):
+        code = (
+            "found = await ddg_web_search('docsgpt')\n"
+            "print(len(found['results']))\n"
+            "[r['title'] for r in found['results']]"
+        )
+        result, _events = _run(turn, code)
+        assert result == {"result": ["hit 0", "hit 1", "hit 2"], "printed": "3"}
+
+    def test_a_held_back_action_runs_without_joining_the_models_tools(self, turn):
+        catalog = tool_search.catalog_of(turn.executor)
+        catalog._active.discard("ddg_web_search")
+        result, _events = _run(turn, "len((await ddg_web_search(query='x'))['results'])")
+        assert result == "3"
+        assert catalog.is_deferred("ddg_web_search")
+
+    def test_a_call_that_needs_approval_raises_in_the_script(self, turn, monkeypatch):
+        real = ToolExecutor.check_pause
+
+        def pause(self, tools_dict, call, llm_class_name):
+            if call.name == "cryptoprice_get":
+                return {"pause_type": "awaiting_approval", "call_id": call.id}
+            return real(self, tools_dict, call, llm_class_name)
+
+        monkeypatch.setattr(ToolExecutor, "check_pause", pause)
+        code = "try:\n    await cryptoprice_get(symbol='BTC')\nexcept PermissionError as e:\n    out = str(e)\nout"
+        result, _events = _run(turn, code)
+        assert "needs approval" in result and "call it directly" in result
+        assert turn.price.calls == []
+
+    def test_a_headless_refusal_raises_with_its_reason(self, turn, monkeypatch):
+        real = ToolExecutor.check_pause
+
+        def refuse(self, tools_dict, call, llm_class_name):
+            if call.name == "cryptoprice_get":
+                return {"pause_type": "headless_denied", "deny_reason": "not in the run's tool_allowlist"}
+            return real(self, tools_dict, call, llm_class_name)
+
+        monkeypatch.setattr(ToolExecutor, "check_pause", refuse)
+        result, _events = _run(turn, "await cryptoprice_get(symbol='BTC')")
+        assert result.startswith("Error: the script did not finish.")
+        assert "PermissionError" in result and "not in the run's tool_allowlist" in result
+
+    def test_a_failed_call_raises_and_is_listed(self, turn):
+        result, _events = _run(turn, "await cryptoprice_get(symbol='ETH')\nawait cryptoprice_get(symbol='BAD')")
+        assert "RuntimeError: cryptoprice_get failed:" in result and "unknown symbol" in result
+        assert "Tool calls it made (2):" in result
+        assert '- cryptoprice_get({"symbol": "ETH"}): ok' in result
+
+    def test_the_turns_executor_state_is_restored(self, turn):
+        turn.executor.background = sentinel = object()
+        turn.executor.pending_native_parts = [{"kind": "image"}]
+        _run(turn, "await cryptoprice_get(symbol='BTC')")
+        assert turn.executor.background is sentinel
+        assert turn.executor.keep_structured_results is False
+        assert turn.executor.pending_native_parts == [{"kind": "image"}]
+
+    def test_the_tool_needs_its_executor(self):
+        assert RunToolScriptTool({}).execute_action(RUN_TOOL_SCRIPT, code="1").startswith("Error")
+
+
+@pytest.mark.unit
+class TestLimitsAndErrors:
+    def test_the_call_limit_stops_the_script(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MAX_CALLS", 3, raising=False)
+        result, _events = _run(turn, "for i in range(10):\n    await cryptoprice_get(symbol='BTC')")
+        assert "more than 3 tool calls" in result
+        assert len(turn.price.calls) == 3
+
+    def test_the_compute_limit(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_TIMEOUT_SECONDS", 0.2, raising=False)
+        result, _events = _run(turn, "while True:\n    pass")
+        assert "TimeoutError" in result and "more than 0.2 s" in result
+
+    def test_the_memory_limit(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MAX_MEMORY_MB", 16, raising=False)
+        result, _events = _run(turn, "x = 'a' * (64 * 1024 * 1024)\nlen(x)")
+        assert "MemoryError" in result and "16 MB" in result
+
+    def test_type_errors_come_back_before_anything_runs(self, turn):
+        result, _events = _run(turn, "await cryptoprice_get(sym='BTC')")
+        assert "did not pass type checking" in result and "unknown-argument" in result
+        assert "No tool calls ran." in result and turn.price.calls == []
+
+    def test_a_missing_await_is_caught(self, turn):
+        result, _events = _run(turn, "p = cryptoprice_get(symbol='BTC')\np['price']")
+        assert "not-subscriptable" in result
+
+    def test_a_write_action_is_named_as_such(self, turn):
+        result, _events = _run(turn, "await note_overwrite(text='x')")
+        assert "note_overwrite can't be called from a script" in result
+
+    def test_runtime_errors_keep_their_traceback(self, turn):
+        result, _events = _run(turn, "rows = await ddg_web_search(query='x')\nrows['nope']")
+        assert "Traceback" in result and "KeyError" in result
+        assert '- ddg_web_search({"query": "x"}): ok' in result
+
+    def test_no_files_and_an_empty_script(self, turn):
+        assert "PermissionError" in _run(turn, "open('/etc/hosts').read()")[0]
+        assert _run(turn, "   ")[0].startswith("Error: code is required")
+        assert "without a value" in _run(turn, "x = 1")[0]
+
+
+@pytest.mark.unit
+class TestValues:
+    def test_only_json_like_values_enter(self):
+        import datetime
+
+        value = {"a": (1, 2), 3: {"b"}, "c": datetime.date(2024, 1, 2), "d": b"xy", "e": float("nan"), "f": object}
+        out = to_script(value)
+        assert out["a"] == [1, 2] and out["3"] == ["b"] and out["c"] == "2024-01-02" and out["d"] == "xy"
+        assert out["e"] == "nan" and isinstance(out["f"], str)
+
+    def test_values_leave_as_json(self):
+        import datetime
+
+        value = {"t": (1, 2), "s": {3, 1}, 4: None, "dt": datetime.datetime(2024, 1, 1), "big": 2 ** 20000}
+        out = from_script(value)
+        assert out == {"t": [1, 2], "s": [1, 3], "4": None, "dt": "2024-01-01T00:00:00", "big": out["big"]}
+        assert out["big"].startswith("<integer of")
+        json.dumps(out)
+
+
+@pytest.fixture
+def scripts_on(monkeypatch):
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SEARCH_ENABLED", False, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_ENABLED", True, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_MIN_ACTIONS", 2, raising=False)
+
+
+@pytest.mark.unit
+class TestAgentWiring:
+    def test_preparing_tools_offers_it_and_a_resume_keeps_one(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, scripts_on
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        agent = ClassicAgent(**agent_base_params)
+        agent._llm_supports_tools = lambda: True
+        tools_dict = _tools()
+        agent._prepare_tools(tools_dict)
+        names = [schema["function"]["name"] for schema in agent.tools]
+        assert names.count(RUN_TOOL_SCRIPT) == 1
+        assert agent.tools is agent.tool_executor.tool_catalog.sent
+        # A paused turn saves its tools as JSON; the resume prepares them again.
+        saved = json.loads(json.dumps(tools_dict))
+        resumed = ClassicAgent(**agent_base_params)
+        resumed._llm_supports_tools = lambda: True
+        resumed._prepare_tools(saved)
+        assert [schema["function"]["name"] for schema in resumed.tools].count(RUN_TOOL_SCRIPT) == 1
+
+    def test_an_agent_can_turn_it_off(self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, scripts_on):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        agent = ClassicAgent(**{**agent_base_params, "agent_config": {"tool_script": {"enabled": False}}})
+        agent._llm_supports_tools = lambda: True
+        tools_dict = _tools()
+        agent._prepare_tools(tools_dict)
+        assert RUN_TOOL_SCRIPT not in [schema["function"]["name"] for schema in agent.tools]
+        assert RUN_TOOL_SCRIPT_TOOL_ID not in tools_dict

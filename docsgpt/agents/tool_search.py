@@ -27,6 +27,7 @@ CORE_TOOL_IDS = frozenset(
     {
         SEARCH_TOOLS_TOOL_ID,
         "query_tool_result",
+        "run_tool_script",
         "report_cannot_complete",
         "view_image",
         "check_job",
@@ -131,6 +132,11 @@ class ToolCatalog:
         self._active: Set[str] = set(active)
         self._tools_dict = tools_dict
         self._index: Optional[Tuple[List[CatalogEntry], List[Counter], List[float], Dict[str, int], float]] = None
+
+    @property
+    def tools_dict(self) -> Dict:
+        """The turn's tools the catalog was made from."""
+        return self._tools_dict
 
     @property
     def searching(self) -> bool:

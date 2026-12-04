@@ -1,0 +1,969 @@
+"""Tool scripts: the model writes Python that calls the turn's read-only tool actions, run in the Monty sandbox.
+
+A script calls actions as async functions, loops, filters and aggregates over their results, and only its final
+value (or what it prints) comes back as the ``run_tool_script`` result. Each call goes through the executor as a
+direct one does (``check_pause``, then ``execute``): it is screened, journaled and refused the same way, runs in the
+foreground and never adds a schema to the model's tool list. A call that would pause (an approval, a connection to
+make) or is refused raises inside the script instead. Only JSON-like values cross into and out of the sandbox, and
+the sandbox never sees credentials: the host runs every call.
+
+Every run gets its own one-worker Monty pool, opened and closed around the script, so nothing is shared across
+threads or inherited through a fork (Celery prefork, gunicorn workers).
+"""
+
+from __future__ import annotations
+
+import builtins
+import datetime as _dt
+import json
+import keyword
+import logging
+import math
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+
+from docsgpt.agents import tool_search
+from docsgpt.agents.tools.action_contracts import action_contract, find_action, structured_value
+from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.core.settings import settings
+
+logger = logging.getLogger(__name__)
+
+RUN_TOOL_SCRIPT_TOOL_ID = "run_tool_script"
+RUN_TOOL_SCRIPT = "run_tool_script"
+
+#: Tools a script never calls: the turn's machinery, tools that pause or act on the user's devices or
+#: sandbox, artifact writers, images for the model, and the meta-tools themselves.
+EXCLUDED_TOOLS = frozenset(
+    {
+        "ask_user", "remote_device", "code_executor", "artifact_generator", "check_job", "view_image",
+        "report_cannot_complete", "think", "search_tools", RUN_TOOL_SCRIPT, "query_tool_result",
+    }
+)
+#: Read-only actions a script never calls: ``monitor_list`` may show a secret its owner exposed to the
+#: model, and ``attachments_read`` hands the model images.
+EXCLUDED_ACTIONS = frozenset({"monitor_list", "attachments_read", "docsgpt_attachments_read"})
+#: Arguments the background layer reads; a script's calls always run in the foreground.
+_CONTROL_ARGS = ("background", "watch")
+# Nested calls are built as plain ``name`` + dict arguments, which the OpenAI-format parser reads.
+_LLM_CLASS = "OpenAILLM"
+
+MAX_CODE_CHARS = 20_000
+_MAX_PRINT_BYTES = 1_000_000
+# Seconds past the compute limit before the pool kills a worker that stopped answering.
+_KILL_GRACE_SECONDS = 10.0
+# Suspensions besides tool calls (each awaited call takes two) Monty may service: name lookups, OS calls.
+_SPARE_SUSPENSIONS = 50
+_DESCRIPTION_BUDGET = 6_000
+_DOC_CHARS = 100
+_FIELDS_SHOWN = 12
+_LITERAL_VALUES = 10
+_LITERAL_CHARS = 40
+_CALLS_LISTED = 12
+_ARGS_CHARS = 80
+_OUTPUT_DEPTH = 64
+# Names a script needs for itself: the modules it imports and the stub helpers.
+_RESERVED = frozenset(
+    set(dir(builtins))
+    | {
+        "json", "re", "math", "statistics", "collections", "datetime", "itertools", "asyncio", "functools",
+        "typing", "random", "time", "csv", "base64", "hashlib", "bisect", "dataclasses", "copy", "decimal",
+        "Any", "Literal", "TypedDict",
+    }
+)
+_NOT_IDENTIFIER = re.compile(r"\W")
+_UNDEFINED_NAME = re.compile(r"Name `([^`]+)` used when not defined")
+
+_INTRO = (
+    "Run a short Python script that calls tools as async functions and returns only its final value to you. Use it "
+    "to call tools many times (fetch each item of a list, page through results) and to filter, join, count or "
+    "summarize what they return, instead of calling tools one by one and reading every result.\n"
+    "- Await every call: `issues = await list_issues(repo=\"docs\")`. A function takes the tool's parameters, by "
+    "keyword, and returns its result as JSON-like values (dicts, lists, strings, numbers).\n"
+    "- The script's last expression is the result (print() also works); return only what you need.\n"
+    "- Only read-only tools can be called, one at a time (asyncio.gather works but runs them in turn). A failed or "
+    "refused call raises an exception the script can catch; a tool that needs approval must be called directly.\n"
+    "- At most {calls} tool calls and {seconds:g} s of computing per script. Standard library modules such as json, "
+    "re, math, statistics, collections, datetime, itertools and functools are there; files, network and other "
+    "imports are not.\n"
+)
+_SEARCH_NOTE = (
+    "- search_tools finds more tools; a read-only one it finds can be called from a script by its name (with any "
+    "character that is not a letter, digit or _ written as _).\n"
+)
+
+
+@dataclass
+class ScriptParam:
+    """One parameter of a script function, as the tool's schema gives it."""
+
+    name: str
+    schema: Dict[str, Any]
+    required: bool
+
+
+@dataclass
+class ScriptFunction:
+    """A read-only action a script may call, under a Python name."""
+
+    name: str
+    llm_name: str
+    tool_id: str
+    action_name: str
+    tool_name: str
+    description: str
+    params: List[ScriptParam]
+    kwargs_only: bool
+    returns: Optional[Dict[str, Any]]
+    active: bool
+
+
+@dataclass
+class CallRecord:
+    """A call the script made: the function, its arguments and how it ended."""
+
+    name: str
+    arguments: Dict[str, Any]
+    outcome: str
+
+
+class ScriptStopped(Exception):
+    """The host stopped a script (a limit it enforces); the message says why."""
+
+
+# --- settings -----------------------------------------------------------------------------------------------
+
+
+def enabled_for(agent: Any) -> bool:
+    """Whether ``agent`` offers scripts: its ``config.tool_script`` over ``TOOL_SCRIPT_ENABLED``."""
+    enabled = bool(getattr(settings, "TOOL_SCRIPT_ENABLED", True))
+    override = getattr(agent, "tool_script_config", None)
+    if override is not None and getattr(override, "enabled", None) is not None:
+        enabled = bool(override.enabled)
+    return enabled
+
+
+@dataclass(frozen=True)
+class Limits:
+    """A script's limits, read from the settings."""
+
+    max_calls: int
+    seconds: float
+    memory_bytes: int
+
+
+def limits() -> Limits:
+    """The instance's script limits."""
+    return Limits(
+        max_calls=max(1, int(getattr(settings, "TOOL_SCRIPT_MAX_CALLS", 50) or 50)),
+        seconds=float(getattr(settings, "TOOL_SCRIPT_TIMEOUT_SECONDS", 30.0) or 30.0),
+        memory_bytes=max(16, int(getattr(settings, "TOOL_SCRIPT_MAX_MEMORY_MB", 256) or 256)) * 1024 * 1024,
+    )
+
+
+@lru_cache(maxsize=1)
+def available() -> bool:
+    """Whether Monty and its worker binary are installed here."""
+    try:
+        import pydantic_monty  # noqa: F401
+    except ImportError:
+        return False
+    try:
+        from pydantic_monty._binary import find_monty_binary
+    except ImportError:
+        return True
+    try:
+        find_monty_binary()
+    except Exception:
+        logger.warning("The Monty worker binary was not found; run_tool_script is not offered.")
+        return False
+    return True
+
+
+# --- eligibility --------------------------------------------------------------------------------------------
+
+
+def _identifier(name: str) -> str:
+    """``name`` as a Python identifier: other characters become ``_``, a reserved name gets ``_tool``."""
+    out = _NOT_IDENTIFIER.sub("_", name) or "tool"
+    if out[0].isdigit():
+        out = f"_{out}"
+    if keyword.iskeyword(out) or out in _RESERVED:
+        out = f"{out}_tool"
+    return out
+
+
+def _params(parameters: Any) -> Tuple[List[ScriptParam], bool]:
+    """The parameters in signature order (required first) and whether some name can't be a keyword argument."""
+    if not isinstance(parameters, dict) or not isinstance(parameters.get("properties"), dict):
+        return [], False
+    required = set(parameters.get("required") or [])
+    params = [
+        ScriptParam(name=str(name), schema=schema if isinstance(schema, dict) else {}, required=name in required)
+        for name, schema in parameters["properties"].items()
+        if name not in _CONTROL_ARGS
+    ]
+    params.sort(key=lambda p: not p.required)
+    kwargs_only = any(not p.name.isidentifier() or keyword.iskeyword(p.name) for p in params)
+    return params, kwargs_only
+
+
+def eligible_functions(executor: Any, tools_dict: Optional[Mapping[str, Any]] = None) -> List[ScriptFunction]:
+    """The read-only actions of the turn a script may call, sent to the model or held back for search."""
+    catalog = tool_search.catalog_of(executor)
+    if catalog is None:
+        return []
+    tools = tools_dict if isinstance(tools_dict, Mapping) else catalog.tools_dict
+    if not isinstance(tools, Mapping):
+        return []
+    functions: List[ScriptFunction] = []
+    taken: set = set()
+    for entry in catalog.catalog():
+        tool = tools.get(entry.tool_id)
+        if not isinstance(tool, dict) or tool.get("client_side"):
+            continue
+        tool_name = str(tool.get("name") or "")
+        if tool_name in EXCLUDED_TOOLS or entry.action_name in EXCLUDED_ACTIONS:
+            continue
+        action = find_action(tool, entry.action_name)
+        if action is None or action.get("require_approval") or (tool.get("config") or {}).get("require_approval"):
+            continue
+        try:
+            contract = action_contract(tool, entry.action_name)
+        except Exception:
+            logger.debug("reading the contract of %s failed", entry.name, exc_info=True)
+            continue
+        if not contract.read_only:
+            continue
+        function = entry.schema.get("function") or {}
+        params, kwargs_only = _params(function.get("parameters"))
+        name = base = _identifier(entry.name)
+        counter = 2
+        while name in taken:
+            name = f"{base}_{counter}"
+            counter += 1
+        taken.add(name)
+        functions.append(
+            ScriptFunction(
+                name=name,
+                llm_name=entry.name,
+                tool_id=entry.tool_id,
+                action_name=entry.action_name,
+                tool_name=tool_name,
+                description=_first_sentence(function.get("description")),
+                params=params,
+                kwargs_only=kwargs_only,
+                returns=contract.returns,
+                active=catalog.is_active(entry.name),
+            )
+        )
+    return functions
+
+
+def _first_sentence(text: Any) -> str:
+    """The first sentence of a description, on one line and short."""
+    flat = " ".join(str(text or "").split())
+    match = re.match(r"(.+?[.!?])(\s|$)", flat)
+    sentence = match.group(1) if match else flat
+    if len(sentence) > _DOC_CHARS:
+        sentence = sentence[: _DOC_CHARS - 1].rstrip() + "…"
+    return sentence
+
+
+# --- stubs --------------------------------------------------------------------------------------------------
+
+
+def _camel(name: str) -> str:
+    """``list_issues`` as ``ListIssues``."""
+    return "".join(part[:1].upper() + part[1:] for part in re.split(r"[_\W]+", name) if part) or "Value"
+
+
+def _literal(values: Sequence[Any]) -> Optional[str]:
+    """``Literal["a", "b"]`` for a short enum of strings, numbers or booleans, else None."""
+    if not values or len(values) > _LITERAL_VALUES:
+        return None
+    parts = []
+    for value in values:
+        if isinstance(value, bool):
+            parts.append(str(value))
+        elif isinstance(value, int):
+            parts.append(str(value))
+        elif isinstance(value, str) and len(value) <= _LITERAL_CHARS:
+            parts.append(json.dumps(value))
+        else:
+            return None
+    return f"Literal[{', '.join(parts)}]"
+
+
+_SCALARS = {"string": "str", "integer": "int", "number": "float", "boolean": "bool", "null": "None"}
+
+
+def _union(types: Sequence[str]) -> str:
+    """``a | b``, duplicates dropped; ``Any`` swallows the rest."""
+    unique = list(dict.fromkeys(types))
+    if not unique or "Any" in unique:
+        return "Any"
+    return " | ".join(unique)
+
+
+def param_type(schema: Any, *, precise: bool = True, depth: int = 0) -> str:
+    """The Python type of a parameter schema; ``precise`` off drops enums (for the type checker)."""
+    if not isinstance(schema, dict) or depth > 3:
+        return "Any"
+    enum = schema.get("enum")
+    if precise and isinstance(enum, list):
+        literal = _literal(enum)
+        if literal:
+            return literal
+    variants = schema.get("anyOf") or schema.get("oneOf")
+    if isinstance(variants, list) and variants:
+        return _union([param_type(v, precise=precise, depth=depth + 1) for v in variants[:5]])
+    kind = schema.get("type")
+    kinds = kind if isinstance(kind, list) else [kind]
+    out = []
+    for one in kinds:
+        if one in _SCALARS:
+            out.append(_SCALARS[one])
+        elif one == "array":
+            out.append(f"list[{param_type(schema.get('items'), precise=precise, depth=depth + 1)}]")
+        elif one == "object":
+            out.append("dict[str, Any]")
+        else:
+            out.append("Any")
+    return _union(out)
+
+
+class _ReturnTypes:
+    """Renders return schemas as Python types, collecting the TypedDict classes they need."""
+
+    def __init__(self, detailed: bool) -> None:
+        self.detailed = detailed
+        self.classes: List[str] = []
+        self._names: set = set()
+
+    def render(self, schema: Any, hint: str, depth: int = 0) -> str:
+        """The type of ``schema``; objects with properties become TypedDicts while ``detailed``."""
+        if not isinstance(schema, dict) or not schema:
+            return "Any"
+        variants = schema.get("anyOf") or schema.get("oneOf")
+        if isinstance(variants, list) and variants:
+            return _union([self.render(v, f"{hint}{i + 1}", depth + 1) for i, v in enumerate(variants[:3])])
+        enum = schema.get("enum")
+        if isinstance(enum, list):
+            literal = _literal(enum)
+            if literal:
+                return literal
+        kind = schema.get("type")
+        if isinstance(kind, list):
+            return _union([self.render({**schema, "type": k}, hint, depth) for k in kind[:4]])
+        if kind == "array":
+            return f"list[{self.render(schema.get('items'), f'{hint}Item', depth + 1)}]"
+        properties = schema.get("properties")
+        if kind in ("object", None) and isinstance(properties, dict) and properties:
+            if not self.detailed or depth > 2:
+                return "dict[str, Any]"
+            return self._typed_dict(properties, set(schema.get("required") or []), hint, depth)
+        if kind == "object" or (kind is None and isinstance(schema.get("additionalProperties"), dict)):
+            extra = schema.get("additionalProperties")
+            inner = self.render(extra, f"{hint}Value", depth + 1) if isinstance(extra, dict) and extra else "Any"
+            return f"dict[str, {inner}]"
+        return _SCALARS.get(kind, "Any") if isinstance(kind, str) else "Any"
+
+    def _typed_dict(self, properties: Dict[str, Any], required: set, hint: str, depth: int) -> str:
+        """A TypedDict class for ``properties``, added to the classes; its name."""
+        name = base = hint or "Value"
+        counter = 2
+        while name in self._names:
+            name = f"{base}{counter}"
+            counter += 1
+        self._names.add(name)
+        fields = list(properties.items())
+        shown = fields[:_FIELDS_SHOWN]
+        total = all(key in required for key, _schema in fields)
+        typed = [(str(key), self.render(sub, f"{hint}{_camel(str(key))}", depth + 1)) for key, sub in shown]
+        more = len(fields) - len(shown)
+        if all(key.isidentifier() and not keyword.iskeyword(key) for key, _t in typed):
+            header = f"class {name}(TypedDict{'' if total else ', total=False'}):"
+            lines = [header] + [f"    {key}: {kind}" for key, kind in typed]
+            if more:
+                lines.append(f"    # +{more} more keys")
+            text = "\n".join(lines)
+        else:
+            body = ", ".join(f"{json.dumps(key)}: {kind}" for key, kind in typed)
+            text = f"{name} = TypedDict({json.dumps(name)}, {{{body}}}{'' if total else ', total=False'})"
+            if more:
+                text += f"  # +{more} more keys"
+        self.classes.append(text)
+        return name
+
+
+def _signature(function: ScriptFunction, *, precise: bool) -> str:
+    """``(repo: str, state: str | None = None)``, or ``(**kwargs: Any)`` when a name can't be a keyword."""
+    if function.kwargs_only:
+        return "(**kwargs: Any)"
+    parts = []
+    for param in function.params:
+        kind = param_type(param.schema, precise=precise)
+        if param.required:
+            parts.append(f"{param.name}: {kind}")
+        else:
+            optional = kind if kind == "Any" or "None" in kind.split(" | ") else f"{kind} | None"
+            parts.append(f"{param.name}: {optional} = None")
+    return f"({', '.join(parts)})"
+
+
+def _stub(function: ScriptFunction, returns: str, *, docs: bool) -> str:
+    """One function's stub, with its one-line description."""
+    line = f"async def {function.name}{_signature(function, precise=True)} -> {returns}:"
+    doc = function.description
+    if function.kwargs_only:
+        names = ", ".join(f"{p.name}{'' if p.required else '?'}" for p in function.params)
+        doc = f"{doc} Keyword arguments: {names}.".strip()
+    if function.name != function.llm_name:
+        doc = f"{doc} (tool {function.llm_name})".strip()
+    if docs and doc:
+        # Kept a valid docstring: no backslash escapes, no closing quotes inside.
+        text = doc.replace("\\", "/").replace('"', "'")
+        return f'{line}\n    """{text}"""'
+    return f"{line} ..."
+
+
+def render_stubs(functions: Sequence[ScriptFunction], *, detailed: bool = True, docs: bool = True) -> str:
+    """Python stubs for ``functions``: their TypedDicts, then one ``async def`` each."""
+    types = _ReturnTypes(detailed)
+    stubs = []
+    for function in functions:
+        returns = types.render(function.returns, _camel(function.name) + "Result") if function.returns else "Any"
+        stubs.append(_stub(function, returns, docs=docs))
+    return "\n".join(types.classes + stubs)
+
+
+def checker_stubs(functions: Sequence[ScriptFunction]) -> str:
+    """The declarations the type checker reads: every callable function, any return type."""
+    lines = ["from typing import Any"]
+    for function in functions:
+        lines.append(f"async def {function.name}{_signature(function, precise=False)} -> Any: ...")
+    return "\n".join(lines) + "\n"
+
+
+def describe(functions: Sequence[ScriptFunction], *, searching: bool) -> str:
+    """The ``run_tool_script`` description: how scripts work and stubs for the listed read-only actions."""
+    bounds = limits()
+    head = _INTRO.format(calls=bounds.max_calls, seconds=bounds.seconds)
+    if searching:
+        head += _SEARCH_NOTE
+    listed = [f for f in functions if f.active]
+    if not listed:
+        return head + "No listed tool can be called from a script yet; search_tools finds them."
+    room = _DESCRIPTION_BUDGET - len(head)
+    for detailed, docs in ((True, True), (False, True), (False, False)):
+        stubs = render_stubs(listed, detailed=detailed, docs=docs)
+        if len(stubs) <= room:
+            return f"{head}Functions:\n{stubs}"
+    shown: List[ScriptFunction] = []
+    for function in listed:
+        if len(render_stubs(shown + [function], detailed=False, docs=False)) > room - 200:
+            break
+        shown.append(function)
+    rest = [f.name for f in listed[len(shown):]]
+    names = ", ".join(rest[:30]) + (f", and {len(rest) - 30} more" if len(rest) > 30 else "")
+    return (
+        f"{head}Functions:\n{render_stubs(shown, detailed=False, docs=False)}\n"
+        f"# Also callable with the same parameters as the tool of that name: {names}"
+    )
+
+
+# --- offering the tool --------------------------------------------------------------------------------------
+
+
+def run_tool_script_action(description: str = "") -> Dict[str, Any]:
+    """The ``run_tool_script`` action as the model sees it."""
+    return {
+        "name": RUN_TOOL_SCRIPT,
+        "description": description or _INTRO.format(calls=limits().max_calls, seconds=limits().seconds).strip(),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "description": "The Python script. Its last expression (or what it prints) is the result.",
+                },
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def name_free(tools_dict: Mapping[str, Any], executor: Any) -> bool:
+    """Whether no other action of the turn is already called ``run_tool_script``."""
+    mapping = getattr(executor, "_name_to_tool", None)
+    if isinstance(mapping, dict) and RUN_TOOL_SCRIPT in mapping:
+        return mapping[RUN_TOOL_SCRIPT] == (RUN_TOOL_SCRIPT_TOOL_ID, RUN_TOOL_SCRIPT)
+    return RUN_TOOL_SCRIPT_TOOL_ID not in tools_dict
+
+
+def offer(agent: Any, tools_dict: Any) -> bool:
+    """Add ``run_tool_script`` to the turn when it has enough read-only actions; whether the turn has it."""
+    if not isinstance(tools_dict, dict):
+        return False
+    if RUN_TOOL_SCRIPT_TOOL_ID in tools_dict:
+        # A resumed or re-prepared turn keeps the tool it was offered.
+        return True
+    executor = getattr(agent, "tool_executor", None)
+    catalog = tool_search.catalog_of(executor)
+    supports = getattr(agent, "_llm_supports_tools", None)
+    if catalog is None or not enabled_for(agent) or (callable(supports) and not supports()):
+        return False
+    append = getattr(executor, "append_tools_for_llm", None)
+    tools = getattr(agent, "tools", None)
+    if not callable(append) or not isinstance(tools, list) or not name_free(tools_dict, executor):
+        return False
+    functions = eligible_functions(executor, tools_dict)
+    minimum = max(1, int(getattr(settings, "TOOL_SCRIPT_MIN_ACTIONS", 2) or 2))
+    if len(functions) < minimum or not available():
+        return False
+    action = run_tool_script_action(describe(functions, searching=catalog.searching))
+    tools_dict[RUN_TOOL_SCRIPT_TOOL_ID] = {
+        "id": RUN_TOOL_SCRIPT_TOOL_ID,
+        "name": RUN_TOOL_SCRIPT,
+        "actions": [{**action, "active": True}],
+        "config": {},
+    }
+    schemas = append(tools_dict, [RUN_TOOL_SCRIPT_TOOL_ID])
+    if not schemas:
+        tools_dict.pop(RUN_TOOL_SCRIPT_TOOL_ID, None)
+        return False
+    # In place: the turn's catalog holds this very list.
+    tools.extend(schemas)
+    catalog.register(schemas, getattr(executor, "_name_to_tool", None) or {})
+    logger.info("tool_script_offered", extra={"functions": len(functions)})
+    return True
+
+
+# --- values across the boundary -----------------------------------------------------------------------------
+
+
+def to_script(value: Any, depth: int = 0) -> Any:
+    """``value`` as plain JSON-like data for the sandbox: dicts with string keys, lists and scalars."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if depth >= _OUTPUT_DEPTH:
+        return str(value)[:200]
+    if isinstance(value, Mapping):
+        return {str(key): to_script(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [to_script(item, depth + 1) for item in value]
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    return str(value)
+
+
+def from_script(value: Any, depth: int = 0) -> Any:
+    """A value the sandbox gave back as JSON-ready data; anything else becomes its text."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        # Past ~4300 digits ``str`` (and JSON) refuse an int.
+        return value if value.bit_length() < 10_000 else f"<integer of {value.bit_length()} bits>"
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if depth >= _OUTPUT_DEPTH:
+        return "…"
+    if isinstance(value, dict):
+        return {_key(key): from_script(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [from_script(item, depth + 1) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [from_script(item, depth + 1) for item in value]
+        try:
+            return sorted(items)
+        except TypeError:
+            return items
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    return repr(value)[:500]
+
+
+def _key(key: Any) -> str:
+    """A dict key as JSON allows it."""
+    if isinstance(key, str):
+        return key
+    converted = from_script(key)
+    return converted if isinstance(converted, str) else json.dumps(converted)
+
+
+# --- the bridge ---------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def nested_calls(executor: Any) -> Iterator[None]:
+    """Run a script's calls in the foreground, structured results kept, and leave the turn's state as it was."""
+    saved_background = getattr(executor, "background", None)
+    saved_keep = getattr(executor, "keep_structured_results", False)
+    saved_call_id = getattr(executor, "current_call_id", None)
+    saved_parts = list(getattr(executor, "pending_native_parts", None) or [])
+    calls = getattr(executor, "tool_calls", None)
+    recorded = len(calls) if isinstance(calls, list) else 0
+    executor.background = None
+    executor.keep_structured_results = True
+    try:
+        yield
+    finally:
+        executor.background = saved_background
+        executor.keep_structured_results = saved_keep
+        executor.current_call_id = saved_call_id
+        executor.structured_result = None
+        executor.pending_native_parts = saved_parts
+        # The script's call is what the conversation keeps; its nested calls live in the journal.
+        if isinstance(calls, list) and calls is getattr(executor, "tool_calls", None):
+            del calls[recorded:]
+
+
+def _raised(exc_type: str, message: str) -> Dict[str, Any]:
+    """An exception for the sandbox to raise where the call was awaited."""
+    return {"exc_type": exc_type, "message": message[:2000]}
+
+
+def _preview(value: Any) -> str:
+    """A short one-line view of a call's arguments or a failure."""
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(value)
+    text = " ".join(text.split())
+    return text if len(text) <= _ARGS_CHARS else text[: _ARGS_CHARS - 1] + "…"
+
+
+@dataclass
+class ScriptRun:
+    """One script's calls: routes each to the executor, in order, and remembers how they went."""
+
+    executor: Any
+    tools_dict: Dict[str, Any]
+    functions: Dict[str, ScriptFunction]
+    parent_call_id: str
+    max_calls: int
+    calls: List[CallRecord] = field(default_factory=list)
+    attempts: int = 0
+
+    def call(self, name: str, args: Sequence[Any], kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+        """Run one call the script made; its result or the exception to raise in the script."""
+        function = self.functions.get(name)
+        if function is None:
+            return _raised("NameError", self._unknown(name))
+        arguments, problem = self._arguments(function, args, kwargs)
+        if problem:
+            self.calls.append(CallRecord(name, {}, f"not run: {problem}"))
+            return _raised("TypeError", problem)
+        if self.attempts >= self.max_calls:
+            raise ScriptStopped(
+                f"The script tried to make more than {self.max_calls} tool calls, the most one script may make. "
+                "Call fewer tools (narrow the query, or fetch fewer items) and run it again."
+            )
+        from docsgpt.llm.handlers.base import ToolCall
+
+        self.attempts += 1
+        # The journal key carries the script's own call id, which links each nested call to it.
+        call = ToolCall(
+            id=f"{self.parent_call_id}:script:{self.attempts}", name=function.llm_name, arguments=arguments
+        )
+        record = CallRecord(name, arguments, "running")
+        self.calls.append(record)
+        executor = self.executor
+        pause = executor.check_pause(self.tools_dict, call, _LLM_CLASS)
+        if pause is not None:
+            reason = self._refusal(function, pause)
+            record.outcome = f"refused: {reason}"
+            return _raised("PermissionError", reason)
+        before = len(executor.tool_calls)
+        try:
+            result, _call_id = _drive(executor.execute(self.tools_dict, call, _LLM_CLASS, activate_deferred=False))
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.info("tool_script_call_failed", extra={"action": function.llm_name, "error": type(exc).__name__})
+            text = str(exc) or type(exc).__name__
+            record.outcome = f"failed: {_preview(text)}"
+            return _raised("RuntimeError", f"{function.name} failed: {text}")
+        finally:
+            # Images a call returned are for the model's own calls; the script gets the call's value.
+            executor.pending_native_parts = []
+        entry = executor.tool_calls[-1] if len(executor.tool_calls) > before else {}
+        if entry.get("status") == "error":
+            text = result if isinstance(result, str) else json.dumps(to_script(result), ensure_ascii=False)
+            record.outcome = f"failed: {_preview(text)}"
+            return _raised("RuntimeError", f"{function.name} failed: {text}")
+        value = structured_value(function.tool_name, result, executor.structured_result, function.returns)
+        executor.structured_result = None
+        record.outcome = "ok"
+        return {"return_value": to_script(value)}
+
+    def _arguments(
+        self, function: ScriptFunction, args: Sequence[Any], kwargs: Mapping[str, Any]
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        """The call's arguments by parameter name, or why they don't fit the function."""
+        arguments = {str(key): from_script(value) for key, value in kwargs.items()}
+        if args:
+            if function.kwargs_only:
+                return {}, f"{function.name}() takes keyword arguments only."
+            if len(args) > len(function.params):
+                return {}, f"{function.name}() takes at most {len(function.params)} positional arguments."
+            for param, value in zip(function.params, args):
+                if param.name in arguments:
+                    return {}, f"{function.name}() got multiple values for argument '{param.name}'."
+                arguments[param.name] = from_script(value)
+        for key in _CONTROL_ARGS:
+            arguments.pop(key, None)
+        known = {param.name: param for param in function.params}
+        unknown = sorted(set(arguments) - set(known))
+        if unknown and known:
+            return {}, (
+                f"{function.name}() got unexpected arguments: {', '.join(unknown)}. "
+                f"It takes: {', '.join(known)}."
+            )
+        missing = [param.name for param in function.params if param.required and arguments.get(param.name) is None]
+        if missing:
+            return {}, f"{function.name}() is missing required arguments: {', '.join(missing)}."
+        # An optional argument passed as None was not given.
+        return {key: value for key, value in arguments.items() if value is not None or key not in known}, None
+
+    def _unknown(self, name: str) -> str:
+        """Why ``name`` can't be called from a script."""
+        catalog = tool_search.catalog_of(self.executor)
+        names = {entry.name for entry in catalog.catalog()} if catalog is not None else set()
+        if name in names or any(_identifier(n) == name for n in names):
+            return (
+                f"{name} can't be called from a script: only read-only tools that need no approval can. "
+                "Call it directly as a tool."
+            )
+        return f"name '{name}' is not defined (it is not a tool a script can call)"
+
+    @staticmethod
+    def _refusal(function: ScriptFunction, pause: Mapping[str, Any]) -> str:
+        """Why a call that would pause or was refused did not run."""
+        kind = pause.get("pause_type")
+        if kind == "headless_denied":
+            reason = str(pause.get("deny_reason") or "this call is not allowed here")
+            return f"{function.name} was not run: {reason}"
+        if pause.get("connection_required"):
+            return f"{function.name} needs its service connected first; call it directly as a tool."
+        return f"{function.name} needs approval, so it can't run from a script; call it directly as a tool."
+
+
+def _drive(generator: Any) -> Tuple[Any, Any]:
+    """Run an ``execute`` generator to its ``(result, call_id)``, dropping its stream events."""
+    while True:
+        try:
+            next(generator)
+        except StopIteration as stop:
+            value = stop.value
+            return value if isinstance(value, tuple) and len(value) == 2 else (value, None)
+
+
+def _resume_script(snapshot: Any, run: ScriptRun) -> Any:
+    """Answer the script's suspensions until it completes; its final value."""
+    from pydantic_monty import FunctionSnapshot, FutureSnapshot, MontyComplete, NameLookupSnapshot
+
+    settled: Dict[int, Dict[str, Any]] = {}
+    while not isinstance(snapshot, MontyComplete):
+        if isinstance(snapshot, FunctionSnapshot):
+            if snapshot.is_os_function:
+                snapshot = snapshot.resume_not_handled()
+                continue
+            # Run now, in call order; the script gets a future it awaits (asyncio.gather included).
+            settled[snapshot.call_id] = run.call(str(snapshot.function_name), snapshot.args, snapshot.kwargs)
+            snapshot = snapshot.resume({"future": ...})
+        elif isinstance(snapshot, FutureSnapshot):
+            ready = {call_id: settled.pop(call_id) for call_id in snapshot.pending_call_ids if call_id in settled}
+            if not ready:
+                raise ScriptStopped("The script waited on something that is not a tool call.")
+            snapshot = snapshot.resume(ready)
+        elif isinstance(snapshot, NameLookupSnapshot):
+            # A tool function used as a value rather than called (``f = list_issues``) is not defined.
+            snapshot = snapshot.resume()
+        else:
+            raise ScriptStopped("The script stopped in a way scripts can't continue from.")
+    return snapshot.output
+
+
+# --- running a script ---------------------------------------------------------------------------------------
+
+
+def run(executor: Any, code: Any) -> Any:
+    """Run ``code`` against the turn's read-only actions; its final value, or an error the model can act on."""
+    if not isinstance(code, str) or not code.strip():
+        return "Error: code is required: a Python script whose last expression is the result."
+    if len(code) > MAX_CODE_CHARS:
+        return f"Error: the script is {len(code):,} characters; a script may have at most {MAX_CODE_CHARS:,}."
+    catalog = tool_search.catalog_of(executor)
+    if catalog is None or not isinstance(catalog.tools_dict, dict):
+        return "Error: tool scripts can't run in this turn."
+    if not available():
+        return "Error: tool scripts can't run on this server (the Monty sandbox is not installed)."
+    functions = eligible_functions(executor, catalog.tools_dict)
+    bounds = limits()
+    script = ScriptRun(
+        executor=executor,
+        tools_dict=catalog.tools_dict,
+        functions={f.name: f for f in functions},
+        parent_call_id=str(getattr(executor, "current_call_id", None) or "script"),
+        max_calls=bounds.max_calls,
+    )
+    from pydantic_monty import CollectString, Monty
+
+    printed = CollectString(max_bytes=_MAX_PRINT_BYTES)
+    try:
+        with nested_calls(executor):
+            with Monty(
+                min_processes=0, max_processes=1, request_timeout=bounds.seconds + _KILL_GRACE_SECONDS
+            ) as pool:
+                with pool.checkout(
+                    script_name="script.py",
+                    limits={
+                        "max_feed_duration_secs": bounds.seconds,
+                        "max_memory": bounds.memory_bytes,
+                        "max_suspensions": bounds.max_calls * 2 + _SPARE_SUSPENSIONS,
+                    },
+                    type_check=True,
+                    type_check_stubs=checker_stubs(functions),
+                    type_check_format="concise",
+                    os_policy={"sleep": "zero"},
+                ) as session:
+                    output = _resume_script(session.feed_start(code, print_callback=printed), script)
+    except Exception as exc:
+        if is_budget_exhausted(exc):
+            raise
+        return _failure(exc, script, _printed(printed), bounds)
+    finally:
+        _log(script)
+    return _success(output, _printed(printed))
+
+
+def _printed(collector: Any) -> str:
+    """What the script printed so far."""
+    try:
+        return str(collector.output or "")
+    except Exception:
+        return ""
+
+
+def _success(output: Any, printed: str) -> Any:
+    """The tool result for a script that finished: its value, what it printed, or both."""
+    value = from_script(output)
+    printed = printed.rstrip("\n")
+    if value is None:
+        if printed:
+            return printed
+        return "The script finished without a value. End it with an expression (or print()) holding the result."
+    if printed:
+        return {"result": value, "printed": printed}
+    if isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    limit = int(getattr(settings, "TOOL_RESULT_REF_MAX_BYTES", 8_000_000) or 8_000_000)
+    size = len(json.dumps(value, ensure_ascii=False)) if isinstance(value, (dict, list)) else len(value)
+    if size > limit:
+        return (
+            f"Error: the script's value is {size:,} bytes, more than the {limit:,} a script may return. "
+            "Return less: filter, aggregate or slice it in the script."
+        )
+    return value
+
+
+def _failure(exc: Exception, script: ScriptRun, printed: str, bounds: Limits) -> str:
+    """The tool result for a script that did not finish: what went wrong and which calls already ran."""
+    from pydantic_monty import (
+        MontyCrashedError,
+        MontyError,
+        MontyRuntimeError,
+        MontySyntaxError,
+        MontyTypingError,
+    )
+
+    hint = ""
+    if isinstance(exc, ScriptStopped):
+        detail = str(exc)
+    elif isinstance(exc, MontyTypingError):
+        detail = "The script did not pass type checking:\n" + exc.display().strip()
+        hint = _unknown_names_hint(exc.display(), script)
+    elif isinstance(exc, MontySyntaxError):
+        detail = exc.display().strip()
+    elif isinstance(exc, MontyRuntimeError):
+        detail = exc.display().strip()
+        kind = exc.display("type-msg")
+        if kind.startswith("TimeoutError") and "time limit" in kind:
+            hint = f"The script computed for more than {bounds.seconds:g} s (time spent in tool calls not counted)."
+        elif kind.startswith("MemoryError"):
+            hint = (
+                f"The script used more than its {bounds.memory_bytes // (1024 * 1024)} MB of memory, or printed "
+                "too much."
+            )
+        elif "suspension limit" in kind:
+            hint = f"The script made too many calls; at most {bounds.max_calls} tool calls per script."
+        elif "coroutine" in kind:
+            hint = "Tool functions are async: write `await name(...)`."
+    elif isinstance(exc, MontyCrashedError):
+        detail = (
+            "The script was stopped: it ran too long without answering."
+            if getattr(exc, "timed_out", False)
+            else "The script's sandbox stopped unexpectedly."
+        )
+    elif isinstance(exc, MontyError):
+        logger.warning("tool_script_sandbox_error", extra={"error": type(exc).__name__}, exc_info=True)
+        detail = "The script could not run in the sandbox right now."
+    else:
+        logger.warning("tool_script_failed", extra={"error": type(exc).__name__}, exc_info=True)
+        detail = "The script could not run."
+    parts = [f"Error: the script did not finish.\n{detail}"]
+    if hint:
+        parts.append(hint)
+    parts.append(_calls_text(script.calls))
+    if printed:
+        parts.append("It printed:\n" + printed[-2000:])
+    parts.append("Fix the script and run it again.")
+    return "\n".join(parts)
+
+
+def _unknown_names_hint(display: str, script: ScriptRun) -> str:
+    """Why names the type checker could not find are not script functions, when they are tools."""
+    notes = []
+    for name in dict.fromkeys(_UNDEFINED_NAME.findall(display)):
+        text = script._unknown(name)
+        if "can't be called from a script" in text:
+            notes.append(text)
+    return "\n".join(notes)
+
+
+def _calls_text(calls: Sequence[CallRecord]) -> str:
+    """Which tool calls the script made before it stopped."""
+    if not calls:
+        return "No tool calls ran."
+    lines = [f"Tool calls it made ({len(calls)}):"]
+    for record in calls[:_CALLS_LISTED]:
+        lines.append(f"- {record.name}({_preview(record.arguments)}): {record.outcome}")
+    if len(calls) > _CALLS_LISTED:
+        lines.append(f"- and {len(calls) - _CALLS_LISTED} more")
+    return "\n".join(lines)
+
+
+def _log(script: ScriptRun) -> None:
+    """Log how many calls a script made and how they ended."""
+    outcomes: Dict[str, int] = {}
+    for record in script.calls:
+        key = record.outcome.split(":", 1)[0]
+        outcomes[key] = outcomes.get(key, 0) + 1
+    logger.info("tool_script_ran", extra={"calls": len(script.calls), "outcomes": outcomes})

@@ -849,6 +849,17 @@
       }
     }
   },
+  "run_tool_script.run_tool_script": {
+    "type": "object",
+    "required": [
+      "code"
+    ],
+    "properties": {
+      "code": {
+        "type": "string"
+      }
+    }
+  },
   "scheduler.cancel_scheduled_task": {
     "type": "object",
     "required": [
