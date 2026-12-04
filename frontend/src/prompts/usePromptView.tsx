@@ -59,7 +59,7 @@ export type PromptViewOptions = {
   getPickedId?: () => string | null | undefined;
   /**
    * A save went through. The pickers' list already has it; the view closes
-   * right after.
+   * right after. None for a save that lands after its prompt was left.
    */
   onSaved?: (saved: PromptViewSaved) => void;
   /** Every close, first (a host's own state about the open prompt). */
@@ -299,15 +299,20 @@ export function usePromptView({
 
   /**
    * A save went through: the pickers' list has it at once (and is read
-   * again), the host hears of it, and the view closes.
+   * again), the host hears of it, and the view closes. A save that lands
+   * after its prompt was left (another may be open now) only updates the
+   * list.
    */
-  const handleSaved = ({ id, name }: { id: string; name: string }) => {
+  const handleSaved = ({
+    id,
+    name,
+    current,
+  }: {
+    id: string;
+    name: string;
+    current: boolean;
+  }) => {
     const target = detail.target;
-    const created =
-      target?.kind === 'new' ||
-      (target?.kind === 'edit' &&
-        target.prompt.id !== id &&
-        getPickedId?.() === target.prompt.id);
     const listed = prompts.find((prompt) => prompt.id === id);
     dispatch(
       setPrompts(
@@ -319,6 +324,12 @@ export function usePromptView({
       ),
     );
     void reloadPrompts();
+    if (!current) return;
+    const created =
+      target?.kind === 'new' ||
+      (target?.kind === 'edit' &&
+        target.prompt.id !== id &&
+        getPickedId?.() === target.prompt.id);
     onSaved?.({ id, name, created, listed });
     close();
   };

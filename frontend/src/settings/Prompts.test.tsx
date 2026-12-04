@@ -953,6 +953,33 @@ describe('Prompts page', () => {
     expect(view()).toBeNull();
   });
 
+  // Saved, then left without waiting and another prompt opened: the save
+  // landing reloads the list but leaves the prompt open now on screen.
+  it('keeps a prompt opened while an earlier save runs', async () => {
+    withText('You check vendors.');
+    let finish!: (value: unknown) => void;
+    service.updatePrompt.mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    await render();
+    await openCard('Vendor checks');
+    await type(textArea()!, 'Changed.');
+    await click(save());
+    await click(button('settings.prompts.label', view()!)!);
+    await leaveWithoutSaving();
+    expect(view()).toBeNull();
+    withText('Summarise for tier 2.');
+    await openCard('Escalation summary');
+    const loads = service.getPrompts.mock.calls.length;
+    await act(async () => {
+      finish({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    expect(view()).not.toBeNull();
+    expect(nameInput().value).toBe('Escalation summary');
+    expect(textArea()!.value).toBe('Summarise for tier 2.');
+    expect(service.getPrompts).toHaveBeenCalledTimes(loads + 1);
+  });
+
   it('saves and leaves from the unsaved-changes confirm', async () => {
     withText('You check vendors.');
     service.updatePrompt.mockImplementation(() => response({}, false, 409));

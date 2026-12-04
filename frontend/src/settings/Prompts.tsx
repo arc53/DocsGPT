@@ -209,9 +209,10 @@ export default function Prompts() {
   const detail = usePromptDetail({
     prompts,
     folderId,
-    // Saved: back on the list, which loads again.
-    onSaved: () => {
-      detail.close();
+    // Saved: back on the list, which loads again. A save landing after
+    // its prompt was left leaves the one open now.
+    onSaved: ({ current }) => {
+      if (current) detail.close();
       loadPrompts(true);
     },
   });

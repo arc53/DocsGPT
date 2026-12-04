@@ -455,4 +455,42 @@ describe('usePromptView', () => {
     });
     expect(service.updatePrompt.mock.calls[0][0].content).toBe('First edit.');
   });
+
+  // Saved, left and another prompt opened before the save landed: the save
+  // still reaches the list, but the prompt open now stays, as does where
+  // its leave question goes.
+  it('keeps a prompt opened while an earlier save runs', async () => {
+    const onSaved = vi.fn();
+    const pending = deferred<unknown>();
+    service.updatePrompt.mockImplementation(() => pending.promise);
+    await mount({ prompts: [own, other], onSaved });
+    await act(async () => view().openPrompt(own));
+    let saving!: Promise<unknown>;
+    await act(async () => {
+      saving = view().detail.save();
+    });
+    // Nothing changed: the crumb closes at once.
+    await act(async () => crumb().click());
+    expect(view().open).toBe(false);
+    await act(async () => view().openPrompt(other));
+    await act(async () => view().detail.setContent('B work in progress.'));
+    const next = vi.fn();
+    await act(async () => {
+      view().leave(false, next);
+    });
+    expect(dialogShown()).toBe(true);
+    service.getPrompts.mockClear();
+    await act(async () => {
+      pending.resolve(okResponse({ success: true, updated_at: 'v2' }));
+      await saving;
+    });
+    expect(view().open).toBe(true);
+    expect(view().detail.target).toEqual({ kind: 'edit', prompt: other });
+    expect(view().detail.content).toBe('B work in progress.');
+    expect(view().dirty).toBe(true);
+    expect(next).not.toHaveBeenCalled();
+    expect(dialogShown()).toBe(true);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(service.getPrompts).toHaveBeenCalledTimes(1);
+  });
 });
