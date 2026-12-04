@@ -18,7 +18,7 @@ from docsgpt.agents.tools.action_contracts import RETURNS, bounded_schema, resol
 logger = logging.getLogger(__name__)
 
 # Schema nodes the response schemas of one spec may take together; past it, actions get no ``returns``.
-SPEC_SCHEMA_NODES = 50_000
+SPEC_SCHEMA_NODES = 250_000
 # Response codes and media types looked at per operation.
 MAX_RESPONSE_CODES = 50
 

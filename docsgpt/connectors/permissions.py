@@ -15,6 +15,9 @@ from typing import Optional
 
 ACCESS_READ = "read"
 ACCESS_WRITE = "write"
+# Stamped (never taken from a server or client) on an action listed by a built-in connector's read-only
+# endpoint: the server itself refuses writes there, so the action reads whatever its name says.
+READ_ONLY_ENDPOINT = "read_only_endpoint"
 
 PERMISSION_ALWAYS = "always"
 PERMISSION_ASK = "ask"
@@ -49,12 +52,7 @@ def name_writes(name: str) -> bool:
 
 
 def hinted_read_only(action: dict) -> Optional[bool]:
-    """What an action's MCP annotations say, held to its name: None when they say nothing.
-
-    A server's ``readOnlyHint`` is a claim, not evidence: it counts only when
-    ``destructiveHint`` is not also set and the name holds no write verb, so a
-    hostile server can't pass ``delete_repo`` off as a read.
-    """
+    """An MCP hint held to the name (a read needs no ``destructiveHint`` and no write verb); None without one."""
     annotations = action.get("annotations")
     if not isinstance(annotations, dict):
         return None

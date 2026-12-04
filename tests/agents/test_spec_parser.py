@@ -808,24 +808,26 @@ paths:
 
         assert len(json.dumps(actions[0]["returns"])) <= 8_000
 
-    def test_a_pathological_spec_stays_fast_and_stops_attaching_returns(self):
-        import time
-
-        from docsgpt.agents.tools.spec_parser import SPEC_SCHEMA_NODES
-
-        # A 50k-value enum behind 60x60 refs, used by many operations: each one bounded once, all on one budget.
+    @staticmethod
+    def _pathological_spec(operations):
+        """A 50k-value enum behind 60x60 refs, the response of every operation."""
         inner = {"type": "object", "properties": {f"q{j}": {"$ref": "#/components/schemas/E"} for j in range(60)}}
         outer = {"type": "object", "properties": {f"p{i}": {"$ref": "#/components/schemas/I"} for i in range(60)}}
         paths = {
             f"/r{k}": {"get": {"operationId": f"op{k}", "responses": {"200": {"content": {"application/json": {
                 "schema": {"$ref": "#/components/schemas/O"}}}}}}}
-            for k in range(200)
+            for k in range(operations)
         }
-        spec = json.dumps({
+        return json.dumps({
             "openapi": "3.0.0", "info": {"title": "x", "version": "1"}, "paths": paths,
             "components": {"schemas": {"E": {"type": "string", "enum": [f"v{i}" for i in range(50_000)]},
                                        "I": inner, "O": outer}},
         })
+
+    def test_a_pathological_spec_stays_fast(self):
+        import time
+
+        spec = self._pathological_spec(200)
 
         started = time.monotonic()
         _meta, actions = parse_spec(spec)
@@ -833,10 +835,53 @@ paths:
 
         assert len(actions) == 200
         assert elapsed < 10
+        assert all(len(json.dumps(a["returns"])) <= 8_000 for a in actions)
+        assert set(actions[0]["returns"]["properties"]) == {f"p{i}" for i in range(60)}
+
+    def test_a_spent_spec_budget_stops_attaching_returns(self, monkeypatch):
+        from docsgpt.agents.tools import spec_parser
+        from docsgpt.agents.tools.action_contracts import MAX_SCHEMA_NODES
+
+        monkeypatch.setattr(spec_parser, "SPEC_SCHEMA_NODES", MAX_SCHEMA_NODES * 3)
+        _meta, actions = parse_spec(self._pathological_spec(20))
+
         with_returns = [a for a in actions if "returns" in a]
-        assert 0 < len(with_returns) <= SPEC_SCHEMA_NODES // 1000
-        assert all(len(json.dumps(a["returns"])) <= 8_000 for a in with_returns)
-        assert set(with_returns[0]["returns"]["properties"]) == {f"p{i}" for i in range(60)}
+        assert len(actions) == 20
+        assert "returns" in actions[0] and "returns" not in actions[-1]
+        assert len(with_returns) < 10
+
+    def test_a_large_ordinary_spec_gets_returns_on_every_operation(self):
+        import time
+
+        # Stripe-like: 120 resources of 40 fields that expand into one another, behind 500 operations.
+        schemas = {}
+        for r in range(120):
+            props = {}
+            for f in range(40):
+                if f % 10 == 3:
+                    props[f"f{f}"] = {"$ref": f"#/components/schemas/R{(r + f) % 120}", "description": "Expandable."}
+                elif f % 10 == 7:
+                    props[f"f{f}"] = {"type": "array", "items": {"type": "string"}, "description": "Ids."}
+                else:
+                    props[f"f{f}"] = {"type": "string", "description": f"Field {f} of resource {r}."}
+            schemas[f"R{r}"] = {"type": "object", "properties": props, "required": ["f0"]}
+        paths = {
+            f"/v1/r{op % 120}/{op}": {"get": {"operationId": f"op{op}", "responses": {"200": {"content": {
+                "application/json": {"schema": {"$ref": f"#/components/schemas/R{op % 120}"}}}}}}}
+            for op in range(500)
+        }
+        spec = json.dumps({"openapi": "3.0.0", "info": {"title": "s", "version": "1"}, "paths": paths,
+                           "components": {"schemas": schemas}})
+
+        started = time.monotonic()
+        _meta, actions = parse_spec(spec)
+        elapsed = time.monotonic() - started
+
+        assert len(actions) == 500
+        assert all("returns" in a for a in actions)
+        assert all(len(json.dumps(a["returns"])) <= 8_000 for a in actions)
+        assert actions[0]["returns"]["required"] == ["f0"]
+        assert elapsed < 10
 
     def test_a_failing_response_schema_keeps_the_action(self):
         from unittest.mock import patch

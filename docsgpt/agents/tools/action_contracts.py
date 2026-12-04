@@ -25,7 +25,7 @@ from functools import lru_cache
 from itertools import islice
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from docsgpt.connectors.permissions import hinted_read_only
+from docsgpt.connectors.permissions import READ_ONLY_ENDPOINT, hinted_read_only
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ MAX_DESCRIPTION_CHARS = 200
 MAX_REF_CHARS = 1_000
 MAX_REF_HOPS = 32
 # Nodes one schema may take, shared refs counted every time they are used.
-MAX_SCHEMA_NODES = 2_000
+MAX_SCHEMA_NODES = 400
 _KEPT_KEYWORDS = ("format", "const", "nullable")
 _VARIANT_KEYWORDS = ("anyOf", "oneOf", "allOf")
 _NESTED_KEYWORDS = ("properties", "items", "additionalProperties") + _VARIANT_KEYWORDS
@@ -133,11 +133,13 @@ def returns_schema(tool_name: str, action: Mapping[str, Any]) -> Optional[Dict[s
 
 
 def is_read_only(tool_name: str, action: Mapping[str, Any]) -> bool:
-    """Whether ``action`` only reads: a GET or HEAD API action, else a ``readOnlyHint`` its name agrees with."""
+    """Whether ``action`` only reads: a GET or HEAD API action, an MCP read-only endpoint's, or a trusted hint."""
     own = _own(tool_name, action)
     if tool_name == "api_tool":
         hinted = hinted_read_only(dict(own))
         return str(action.get("method") or "").upper() in READ_ONLY_METHODS and hinted is not False
+    if tool_name == "mcp_tool" and own.get(READ_ONLY_ENDPOINT) is True:
+        return True
     annotations = own.get(ANNOTATIONS)
     if not isinstance(annotations, dict):
         return False

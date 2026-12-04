@@ -18,7 +18,13 @@ from typing import Any, Awaitable, Callable, Optional, TypeVar
 from docsgpt.agents.tool_pins import carry_pins
 from docsgpt.connectors import catalog, service
 from docsgpt.connectors.catalog import ConnectorDefinition
-from docsgpt.connectors.permissions import ACCESS_READ, ACCESS_WRITE, apply_default_permissions, hinted_read_only
+from docsgpt.connectors.permissions import (
+    ACCESS_READ,
+    ACCESS_WRITE,
+    READ_ONLY_ENDPOINT,
+    apply_default_permissions,
+    hinted_read_only,
+)
 from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.guardrails import tool_descriptions
 from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
@@ -64,11 +70,16 @@ def _discover(user_id: str, connection: dict, tool: dict) -> list[dict]:
 
 
 def _classified(connection: dict, config: dict, actions: list[dict]) -> list[dict]:
-    """``actions`` as read from ``config``'s server, stamped strictly when it is a write endpoint."""
+    """``actions`` as read from ``config``'s server: strictly on a write endpoint, all reads on its read-only one."""
     definition = _builtin_definition(connection)
-    if definition is None or not definition.mcp_write_url or config.get("server_url") != definition.mcp_write_url:
+    if definition is None or not definition.mcp_write_url:
         return actions
-    return [_write_endpoint_access(action) for action in actions]
+    if config.get("server_url") == definition.mcp_write_url:
+        return [_write_endpoint_access(action) for action in actions]
+    if config.get("server_url") == definition.mcp_url:
+        # GitHub's /readonly server refuses writes itself, so get_workflow_run_logs reads whatever its name says.
+        return [{**action, "access": ACCESS_READ, READ_ONLY_ENDPOINT: True} for action in actions]
+    return actions
 
 
 def discover_connection_actions(user_id: str, connection: dict, writes: bool = False) -> list[dict]:
