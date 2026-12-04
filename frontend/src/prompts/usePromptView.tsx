@@ -96,7 +96,10 @@ export type PromptViewRenderOptions = {
   saveLabel?: string;
   /** Save waits (a drafter turn runs, a review is open). */
   busy?: boolean;
-  /** The text is locked (a drafter turn runs). */
+  /**
+   * The text is locked (a drafter turn runs); it is also locked while a
+   * save runs.
+   */
   locked?: boolean;
   /** The editor's drafter parts: a review and the Drafted marks. */
   editor?: Pick<
@@ -424,7 +427,8 @@ export function usePromptView({
             ? t('modals.prompts.nameExists')
             : undefined
         }
-        locked={locked}
+        // A save sends the text as it stood: a later change would be lost.
+        locked={locked || detail.saving}
       />
     );
   };

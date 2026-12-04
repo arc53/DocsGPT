@@ -434,4 +434,25 @@ describe('usePromptView', () => {
     await act(async () => view().openPrompt(other));
     expect(dialogShown()).toBe(false);
   });
+
+  it('locks the text while a save runs', async () => {
+    const pending = deferred<unknown>();
+    service.updatePrompt.mockImplementation(() => pending.promise);
+    await mount();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('First edit.'));
+    const textarea = () => container.querySelector('textarea')!;
+    expect(textarea().readOnly).toBe(false);
+    let saving!: Promise<unknown>;
+    await act(async () => {
+      saving = view().detail.save();
+    });
+    expect(view().detail.saving).toBe(true);
+    expect(textarea().readOnly).toBe(true);
+    await act(async () => {
+      pending.resolve(okResponse({ success: true, updated_at: 'v2' }));
+      await saving;
+    });
+    expect(service.updatePrompt.mock.calls[0][0].content).toBe('First edit.');
+  });
 });

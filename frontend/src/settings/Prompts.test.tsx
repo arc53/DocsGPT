@@ -819,6 +819,24 @@ describe('Prompts page', () => {
     expect(service.getPrompts).toHaveBeenCalledTimes(2);
   });
 
+  it('locks the text while a save runs', async () => {
+    withText('You check vendors.');
+    let finish!: (value: unknown) => void;
+    service.updatePrompt.mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    await render();
+    await openCard('Vendor checks');
+    await type(textArea()!, 'You check vendors twice.');
+    expect(textArea()!.readOnly).toBe(false);
+    await click(save());
+    expect(textArea()!.readOnly).toBe(true);
+    await act(async () => {
+      finish({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    expect(view()).toBeNull();
+  });
+
   it('stays on the prompt and says so when someone else changed it', async () => {
     withText('You check vendors.');
     service.updatePrompt.mockImplementation(() => response({}, false, 409));

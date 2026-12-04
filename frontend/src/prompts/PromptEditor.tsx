@@ -332,9 +332,9 @@ export type PromptEditorProps = {
   /** Under the name field, in red ("Name already exists"). */
   nameError?: string;
   /**
-   * A draft is running: the name and text are read-only, and the variable
-   * menus and the Drafted undos are off, since the draft's changes are made
-   * for the text it was sent with.
+   * A draft or a save is running: the name and text are read-only, and the
+   * variable menus and the Drafted undos are off, since the draft's changes
+   * are made for (and the save sends) the text as it stood.
    */
   locked?: boolean;
   /**
@@ -357,7 +357,7 @@ export type PromptEditorProps = {
  * cursor; a template that won't parse says so under the text (its Save is
  * off: usePromptDetail's `canSave`). The drafter's parts: the Drafted marks with undo, an improve
  * proposal's review in place of the text (its per-change Accept and Reject
- * inline), and `locked` while a draft runs. Under the text, the checks that
+ * inline), and `locked` while a draft (or a save) runs. Under the text, the checks that
  * need no model (PromptChecksHint) are a folded hint, with a way to the
  * drafter's review when the host gives one. A prompt to view has the name
  * disabled, the text read-only, no menus and no hint.
