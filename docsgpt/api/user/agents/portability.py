@@ -1628,10 +1628,11 @@ def _editable_prompt(
         owner: The workspace's owner.
         agent_id: The agent the file updates; None when it creates one.
         name: The file's prompt name.
-        for_update: Lock the prompt before counting its agents, for a caller that then edits it.
-            Pointing an agent at a prompt takes a key-share lock on it through the foreign key,
-            which this lock waits for and then blocks, so the count stays true until the edit
-            commits.
+        for_update: Lock the prompt before counting its agents and workflow steps, for a caller that
+            then edits it. Pointing an agent at a prompt takes a key-share lock on it through the
+            foreign key, and an import reusing it for a workflow step locks it outright
+            (:func:`_apply_node_prompts`); this lock waits for either and then blocks both, so the
+            count stays true until the edit commits.
 
     Returns:
         The prompt row, or None.
@@ -1730,7 +1731,11 @@ def _apply_node_prompts(conn, user: str, spec: dict, created_by: Optional[str] =
     repo = PromptsRepository(conn)
     ids: dict[str, str] = {}
     for key, name, content in _node_prompt_entries(spec):
-        row = repo.find(user, name, content) or repo.create(user, name, content, created_by=created_by)
+        # Locked until the steps naming it are written, as in _apply_prompt: an import editing
+        # it in place waits, then counts those steps and leaves it alone.
+        row = repo.find(user, name, content, for_update=True) or repo.create(
+            user, name, content, created_by=created_by
+        )
         ids[key] = str(row["id"])
     return ids
 
