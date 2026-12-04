@@ -1275,9 +1275,9 @@ class BaseAgent(ABC):
         catalog = tool_search.catalog_of(getattr(self, "tool_executor", None))
         if plan is None or not isinstance(action, str) or catalog is None or not catalog.is_deferred(action):
             return
-        from docsgpt.agents.attachment_context import render_attachment_block
+        from docsgpt.agents.attachment_context import render_manifest
 
-        if action in render_attachment_block(plan):
+        if action in render_manifest(plan):
             catalog.activate([action])
 
     def _offers_questions(self) -> bool:

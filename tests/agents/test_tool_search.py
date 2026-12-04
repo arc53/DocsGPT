@@ -580,7 +580,7 @@ class TestAgents:
         agent.attachment_plan = SimpleNamespace(capabilities=agent.turn_capabilities)
         block = {"text": "<attached_files>F1 report.csv</attached_files>"}
         monkeypatch.setattr(
-            "docsgpt.agents.attachment_context.render_attachment_block", lambda plan: block["text"]
+            "docsgpt.agents.attachment_context.render_manifest", lambda plan: block["text"]
         )
         agent._declare_manifest_actions()
         assert _names(agent.tools) == [SEARCH_TOOLS]
