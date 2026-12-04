@@ -1321,9 +1321,9 @@ describe('WorkflowBuilder canvas', () => {
       return container.querySelector('[role="alert"]')?.textContent ?? '';
     };
 
-    // B3: not the chat preset and not pre-typed text; the step's own text
-    // waits for the user.
-    it('starts a new step on its own prompt, empty', async () => {
+    // As a new agent does: the default prompt, so the step runs as added.
+    // Its own text stays empty until the first row is picked.
+    it('starts a new step on the default prompt', async () => {
       await render();
       await act(async () =>
         container
@@ -1335,7 +1335,7 @@ describe('WorkflowBuilder canvas', () => {
       ].find((b) => b.dataset.node!.startsWith('agent_'))!;
       await act(async () => added.click());
       expect(config()).toEqual(
-        expect.objectContaining({ system_prompt: '', prompt_id: null }),
+        expect.objectContaining({ system_prompt: '', prompt_id: 'default' }),
       );
       // Named as the palette names it, translated, not "agent node".
       expect(

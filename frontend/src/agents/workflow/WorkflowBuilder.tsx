@@ -795,10 +795,10 @@ function WorkflowBuilderInner() {
           agent_type: 'classic',
           model_id: defaultModelId,
           llm_name: defaultModelProvider || '',
-          // The step's own prompt, empty with a placeholder until written
-          // or a saved one is picked: no preset fits every step.
+          // The default prompt, as on a new agent, so the step runs as
+          // added; its own text stays empty until the first row is picked.
           system_prompt: '',
-          prompt_id: null,
+          prompt_id: 'default',
           prompt_template: '',
           stream_to_user: true,
           sources: [],
