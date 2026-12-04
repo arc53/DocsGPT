@@ -36,6 +36,8 @@ DEFAULT_TEXT_LINES = 200
 MAX_LIMIT = 1000
 _MAX_KEYS_SHOWN = 30
 _MAX_LINE_CHARS = 2000
+_MAX_KEY_CHARS = 80
+SHAPE_MAX_CHARS = 2000
 # A ``pattern`` is model-written: bounded in length, in the text one search reads, and in time.
 PATTERN_MAX_CHARS = 200
 MATCH_MAX_CHARS = 100_000
@@ -257,9 +259,14 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
+def _key(key: Any) -> str:
+    text = str(key)
+    return text if len(text) <= _MAX_KEY_CHARS else text[:_MAX_KEY_CHARS] + "..."
+
+
 def _keys_summary(obj: Dict[str, Any]) -> str:
     keys = list(obj.items())
-    shown = ", ".join(f"{key} ({_type_name(value)})" for key, value in keys[:_MAX_KEYS_SHOWN])
+    shown = ", ".join(f"{_key(key)} ({_type_name(value)})" for key, value in keys[:_MAX_KEYS_SHOWN])
     if len(keys) > _MAX_KEYS_SHOWN:
         shown += f", ... ({len(keys) - _MAX_KEYS_SHOWN} more)"
     return shown
@@ -277,7 +284,12 @@ def _array_summary(items: List[Any]) -> str:
 
 
 def describe_shape(fmt: str, data: Any) -> str:
-    """One line on what a stored result holds, for the model to write its query from."""
+    """One line on what a stored result holds, for the model to write its query from, at most ``SHAPE_MAX_CHARS``."""
+    shape = _shape(fmt, data)
+    return shape if len(shape) <= SHAPE_MAX_CHARS else shape[:SHAPE_MAX_CHARS] + " ..."
+
+
+def _shape(fmt: str, data: Any) -> str:
     if fmt == FORMAT_TEXT:
         text = data if isinstance(data, str) else str(data)
         return f"text, {len(text.splitlines()):,} lines, {len(text):,} characters"
@@ -287,9 +299,9 @@ def describe_shape(fmt: str, data: Any) -> str:
         parts = []
         for key, value in list(data.items())[:_MAX_KEYS_SHOWN]:
             if isinstance(value, list):
-                parts.append(f"{key} ({_array_summary(value)})")
+                parts.append(f"{_key(key)} ({_array_summary(value)})")
             else:
-                parts.append(f"{key} ({_type_name(value)})")
+                parts.append(f"{_key(key)} ({_type_name(value)})")
         more = f", ... ({len(data) - _MAX_KEYS_SHOWN} more)" if len(data) > _MAX_KEYS_SHOWN else ""
         return f"JSON object with {len(data)} keys: {'; '.join(parts)}{more}"
     return f"JSON {_type_name(data)}"
@@ -526,6 +538,20 @@ def _query_json(
     return response
 
 
+def _line_parts(numbered: List[Tuple[int, str]]) -> List[Tuple[str, str]]:
+    """Each line as one entry, a line over ``_MAX_LINE_CHARS`` as several, so offset pages through all of it."""
+    entries: List[Tuple[str, str]] = []
+    for number, line in numbered:
+        if len(line) <= _MAX_LINE_CHARS:
+            entries.append((str(number), line))
+            continue
+        count = -(-len(line) // _MAX_LINE_CHARS)
+        for part in range(count):
+            start = part * _MAX_LINE_CHARS
+            entries.append((f"{number} (part {part + 1}/{count})", line[start: start + _MAX_LINE_CHARS]))
+    return entries
+
+
 def _query_text(stored: StoredResult, pattern: str, offset: int, limit: Optional[int]) -> str:
     text = stored.data if isinstance(stored.data, str) else str(stored.data)
     lines = text.splitlines()
@@ -542,20 +568,21 @@ def _query_text(stored: StoredResult, pattern: str, offset: int, limit: Optional
     else:
         capped = False
     limit = limit if limit is not None else DEFAULT_TEXT_LINES
-    window = numbered[offset: offset + limit]
+    entries = _line_parts(numbered)
+    window = entries[offset: offset + limit]
     budget_chars = _page_tokens() * 3
     shown: List[str] = []
     used = 0
     for number, line in window:
-        if len(line) > _MAX_LINE_CHARS:
-            line = line[:_MAX_LINE_CHARS] + " ...[line cut]"
         entry = f"{number}: {line}"
         if shown and used + len(entry) + 1 > budget_chars:
             break
         shown.append(entry)
         used += len(entry) + 1
-    total = len(numbered)
-    label = f"{total:,} lines matching {pattern!r} of {len(lines):,}" if pattern else f"{total:,} lines"
+    total = len(entries)
+    label = f"{len(numbered):,} lines matching {pattern!r} of {len(lines):,}" if pattern else f"{len(numbered):,} lines"
+    if total != len(numbered):
+        label = f"{total:,} entries from {label}, lines over {_MAX_LINE_CHARS:,} characters split into parts"
     note = f"\n[{_CAPPED_NOTE}]" if capped else ""
     if not shown:
         return f"[{stored.ref}: {label}; nothing at offset {offset}.]{note}"

@@ -109,6 +109,15 @@ class TestStorage:
         assert _store(ITEMS, Mock()) is None
         assert _store(ITEMS, None) is None
 
+    def test_long_keys_do_not_grow_the_ref_text(self, storage, small_cap):
+        value = {"k" * 100_000: list(range(2000)), "rows": [{"v" * 50_000: i} for i in range(50)]}
+        offloaded = _store(value, _executor())
+        assert offloaded is not None
+        assert offloaded.ref in offloaded.text and "query_tool_result" in offloaded.text
+        shape = offloaded.text.split("Shape: ", 1)[1].split("\nPreview:", 1)[0]
+        assert len(shape) <= refs.SHAPE_MAX_CHARS + 4
+        assert len(offloaded.text) < 10_000
+
     def test_a_turn_only_scope_is_kept_in_memory_and_never_written(self, storage, small_cap, tmp_path):
         executor = _executor(conversation_id=None)
         offloaded = _store(ITEMS, executor)
@@ -236,6 +245,21 @@ class TestQueryText:
     def test_an_overlong_pattern_is_refused(self, stored):
         out = refs.query_stored(stored, pattern="a" * (refs.PATTERN_MAX_CHARS + 1))
         assert out.startswith("Error:") and "longer than" in out
+
+    def test_a_long_line_pages_in_parts(self):
+        line = "a" * 4500 + "needle"
+        stored = refs.StoredResult(ref="res-20260101-bbbbbbbbbbbb", format=refs.FORMAT_TEXT, data=f"short\n{line}")
+        first = refs.query_stored(stored, limit=2)
+        assert "1: short" in first and "2 (part 1/3): " in first
+        assert "offset=2" in first
+        last = refs.query_stored(stored, offset=3)
+        assert "2 (part 3/3): " in last and last.rstrip().endswith("needle")
+        matched = refs.query_stored(stored, pattern="needle")
+        assert "1 lines matching" in matched and "2 (part 3/3): " in matched
+
+    def test_short_lines_are_one_entry_each(self, stored):
+        out = refs.query_stored(stored, limit=3)
+        assert "entries 1-3 of 5,000 lines;" in out
 
     def test_a_line_past_the_match_cap_is_noted(self):
         line = "a" * refs.MATCH_MAX_CHARS + "needle"
