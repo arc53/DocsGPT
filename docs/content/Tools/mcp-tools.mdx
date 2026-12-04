@@ -2,7 +2,7 @@
 title: MCP Tool Integration
 sidebarTitle: 🔗 MCP Tools
 description: Connect any MCP (Model Context Protocol) server to DocsGPT agents as a tool, with bearer, API key, basic or OAuth sign-in, a worked example and troubleshooting.
-lastUpdated: 2026-11-18
+lastUpdated: 2026-12-04
 ---
 
 # MCP Tool Integration
@@ -47,7 +47,7 @@ Each action of an MCP server is a **Read** or a **Write**, and writes start as *
 - `readOnlyHint: true` makes a read only when the action's name has no write verb (`create`, `update`, `delete`, `send`, `run`, `mark`, and so on). A server can mark anything read-only, so the name has to agree: `mark_all_notifications_read` is a write whatever its hint says.
 - Without either hint, an action is a read when its name has a read verb (`get`, `list`, `search`, `read`, `fetch`, ...) and no write verb.
 
-You can change any action's permission in the tool's settings. Actions that count as read-only can also be called from [tool scripts](/Tools/large-toolsets#tool-scripts), unless they are set to **Needs approval**.
+You can change any action's permission in the tool's settings. [Tool scripts](/Tools/large-toolsets#tool-scripts) can call an action only when the server marks it `readOnlyHint: true` and the name check above agrees, unless it is set to **Needs approval**. A read decided from the name alone, or set to **Read** in the tool's settings, is not enough: the model has to call it directly.
 
 When a server declares a tool's `outputSchema`, DocsGPT keeps it as what the action returns. It is not sent to the model with the tool: [tool search](/Tools/large-toolsets#tool-search) shows it in a match, and tool scripts type the action's function from it. A script gets the call's `structuredContent` as data. What the model reads from a direct call is unchanged.
 

@@ -65,7 +65,7 @@ JMESPath can count, filter, sort, project and slice:
 | `max_by(@, &stars).name` | The name of the item with the most stars |
 | `data[0:20].{id: id, name: name}` | Two fields of the first 20 items under `data` |
 
-A JSON query that selects a list returns a page of it, with `total`, `offset`, `count`, `items` and `next_offset` while more remain. A text query returns numbered lines and the offset to continue from. Each page is at most 8,000 tokens (and under `TOOL_RESULT_MAX_TOKENS`). An expression that fails returns the error and the result's shape so the model can try again. A pattern is limited to 200 characters and 2 seconds of matching.
+A JSON query that selects a list returns a page of it, with `total`, `offset`, `count`, `items` and `next_offset` while more remain. A text query returns numbered lines and the offset to continue from; a line over 2,000 characters comes in parts, and `offset` and `limit` count each part. Each page is at most 8,000 tokens (and under `TOOL_RESULT_MAX_TOKENS`). An expression that fails returns the error and the result's shape so the model can try again. A pattern is limited to 200 characters and 2 seconds of matching.
 
 ### Where results are stored
 
@@ -75,7 +75,7 @@ A result belongs to the user whose turn stored it and to its scope: the conversa
 
 A turn that is not saved to a conversation and belongs to no run, such as a stateless [`/v1/chat/completions`](/API/openai-compatible) call or a request with `persist: false`, keeps its results in memory for that turn only, up to 8 MB in all. Past that, results are cut.
 
-A daily task deletes stored results older than `TOOL_RESULT_REF_RETENTION_DAYS` (30). It runs on the Celery beat scheduler, so beat must run somewhere (see [Development Environment](/Deploying/Development-Environment)). After that, a query for an expired ref tells the model to call the tool again.
+A daily task deletes stored results older than `TOOL_RESULT_REF_RETENTION_DAYS` (30). It runs on the Celery beat scheduler, so beat must run somewhere (see [Development Environment](/Deploying/Development-Environment)). After that, a query for an expired ref tells the model to call the tool again. Each run checks the 90 days past the retention window. If you lower the retention by more than 90 days, or beat was down for longer than that, delete the older `tool_results/<YYYYMMDD>` folders in storage yourself.
 
 ## Tool search
 
@@ -139,7 +139,7 @@ When the stubs would be long, the description shows signatures only, then names 
 A script can call only actions that read and don't need approval:
 
 - built-in and custom Python tool actions their code declares read-only, in `action_contracts` or with `"access": "read"` in the tool's own metadata (see [Creating a Custom Tool](/Tools/creating-a-tool#describing-results-and-read-only-actions)),
-- MCP actions the server marks `readOnlyHint` with no `destructiveHint` and no write verb in their name (see [MCP Tools](/Tools/mcp-tools#read-and-write-actions)), and every action of a built-in connector's read-only endpoint, such as GitHub's,
+- MCP actions the server marks `readOnlyHint` with no `destructiveHint` and no write verb in their name (see [MCP Tools](/Tools/mcp-tools#read-and-write-actions)), and every action of a built-in connector's read-only endpoint, such as GitHub's (a connection made before this release gets that last rule once you refresh it),
 - API tool actions that use `GET`, `HEAD` or `OPTIONS` (see [API Tool](/Tools/api-tool#response-schemas-and-tool-scripts)).
 
 An action set to **Needs approval** is left out, and so are client-side tools, `ask_user`, the remote device, the code executor, the artifact tool, `check_job`, `view_image`, `think`, `monitor_list`, the attachments reader and the meta-tools on this page. Actions held back by tool search can be called from a script by name: the description shows stubs only for the listed ones.
