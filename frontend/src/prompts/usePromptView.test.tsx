@@ -493,4 +493,34 @@ describe('usePromptView', () => {
     expect(onSaved).not.toHaveBeenCalled();
     expect(service.getPrompts).toHaveBeenCalledTimes(1);
   });
+
+  // Save and leave runs to its end: staying (Cancel, Escape) or leaving
+  // without saving can't be chosen meanwhile, as the save then leaves.
+  it('holds the leave question while Save and leave runs', async () => {
+    const pending = deferred<unknown>();
+    service.updatePrompt.mockImplementation(() => pending.promise);
+    await mount();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setContent('Changed.'));
+    await act(async () => crumb().click());
+    const button = (label: string) =>
+      Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )!;
+    await act(async () => button('settings.prompts.saveAndLeave').click());
+    expect(view().detail.saving).toBe(true);
+    expect(button('cancel').disabled).toBe(true);
+    expect(button('settings.prompts.leaveWithoutSaving').disabled).toBe(true);
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(dialogShown()).toBe(true);
+    await act(async () => {
+      pending.resolve(okResponse({ success: true, updated_at: 'v2' }));
+    });
+    expect(view().open).toBe(false);
+    expect(dialogShown()).toBe(false);
+  });
 });

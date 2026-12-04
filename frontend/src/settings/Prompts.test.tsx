@@ -87,12 +87,12 @@ const confirm = vi.hoisted(() => ({
     handleSubmit: () => void | Promise<unknown>;
     handleCancel?: () => void;
     setModalState?: (state: string) => void;
-    footerStart?: { props: { onClick: () => void } };
+    footerStart?: (pending: boolean) => { props: { onClick: () => void } };
   },
 }));
 // The leave confirm's third choice, pinned left of Cancel and Save and leave.
 const leaveWithoutSaving = () =>
-  act(async () => confirm.props!.footerStart!.props.onClick());
+  act(async () => confirm.props!.footerStart!(false).props.onClick());
 vi.mock('../modals/ConfirmationModal', () => ({
   // Only an open confirm counts: the folder dialogs keep a closed one.
   default: (

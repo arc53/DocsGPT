@@ -107,8 +107,8 @@ export function PromptConflictNotice({
 
 /**
  * Leaving a prompt with unsaved changes: Save and leave (a copy after a
- * conflict), Leave without saving, or Cancel to stay. Pending while the save runs; a
- * refused save rejects, so its error stays in the dialog and the view
+ * conflict), Leave without saving, or Cancel to stay. Pending while the save runs, when
+ * neither of the others can be chosen; a refused save rejects, so its error stays in the dialog and the view
  * stays. A prompt that can't be saved yet (an open review, no name) rejects
  * with what stops it, which the dialog says.
  *
@@ -156,13 +156,15 @@ export function PromptLeaveDialog({
             'settings.prompts.saveFailed',
         )
       }
-      // Cancel, the ghost beside Save and leave, stays on the prompt.
-      footerStart={
+      // Cancel, the ghost beside Save and leave, stays on the prompt. Both
+      // are off while Save and leave runs.
+      footerStart={(pending) => (
         <Button
           type="button"
           variant="outline"
           size="lg"
           shape="pill"
+          disabled={pending}
           onClick={() => {
             onClose();
             onLeave();
@@ -170,7 +172,7 @@ export function PromptLeaveDialog({
         >
           {t('settings.prompts.leaveWithoutSaving')}
         </Button>
-      }
+      )}
     />
   );
 }
