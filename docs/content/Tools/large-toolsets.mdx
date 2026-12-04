@@ -17,7 +17,7 @@ All three are on by default and work with every LLM provider that supports tool 
 
 ## Large tool results
 
-`TOOL_RESULT_MAX_TOKENS` (20,000 by default) caps how much of one tool result enters the model's context. The conversation and the tool-call journal always keep the whole result.
+`TOOL_RESULT_MAX_TOKENS` (20,000 by default) caps how much of one tool result enters the model's context. The cap does not change what is recorded: the conversation keeps its usual short preview of each call's result, and the tool-call journal keeps the result up to 400,000 characters.
 
 When a result is over the cap, DocsGPT stores it whole and gives the model this in its place:
 
