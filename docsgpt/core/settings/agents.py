@@ -76,6 +76,19 @@ class AgentSettings(SettingsGroup):
         gt=0,
         description="Days a stored tool result stays readable with query_tool_result before a daily sweep deletes it.",
     )
+    TOOL_SEARCH_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Past TOOL_SEARCH_THRESHOLD tool actions, send the model only the turn's core actions (server tools, "
+            "retrieval tools, client tools, actions called earlier in the conversation) and let it find the rest with "
+            "the search_tools tool. An agent's config.tool_search overrides this and the threshold."
+        ),
+    )
+    TOOL_SEARCH_THRESHOLD: int = Field(
+        default=30,
+        ge=1,
+        description="Tool actions an agent's own tools may show the model before the rest wait for search_tools.",
+    )
 
     # Chat attachments.
     ATTACHMENT_BUDGET_SHARE: float = Field(

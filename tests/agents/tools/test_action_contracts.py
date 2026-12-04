@@ -50,6 +50,7 @@ READ_ONLY = {
     "query_tool_result.query_tool_result",
     "read_webpage.read_webpage",
     "scheduler.list_scheduled_tasks",
+    "search_tools.search_tools",
     "think.reason",
     "todo_list.todo_list",
     "todo_list.todo_get",

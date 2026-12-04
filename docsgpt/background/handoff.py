@@ -38,7 +38,10 @@ logger = logging.getLogger(__name__)
 #: are the background machinery itself (``monitor`` hands back the link or
 #: baseline the user is waiting for).
 NEVER_BACKGROUND_TOOLS = frozenset(
-    {"check_job", "view_image", "attachments", "monitor", "ask_user", "report_cannot_complete", "query_tool_result"}
+    {
+        "check_job", "view_image", "attachments", "monitor", "ask_user", "report_cannot_complete",
+        "query_tool_result", "search_tools",
+    }
 )
 
 #: Arguments the background layer reads and the tool never sees.

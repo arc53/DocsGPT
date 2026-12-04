@@ -885,6 +885,20 @@
       }
     }
   },
+  "search_tools.search_tools": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
+      }
+    }
+  },
   "telegram.telegram_send_image": {
     "type": "object",
     "required": [

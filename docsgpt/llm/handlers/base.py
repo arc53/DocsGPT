@@ -176,7 +176,8 @@ def activate_query_tool(agent: Any, tools_dict: Optional[Dict], executor: Any) -
     schemas = append(tools_dict, [QUERY_TOOL_RESULT_TOOL_ID])
     tools = getattr(agent, "tools", None)
     if schemas and isinstance(tools, list):
-        agent.tools = tools + schemas
+        # In place: the turn's tool catalog holds this list (``tool_search``).
+        tools.extend(schemas)
     return bool(schemas)
 
 

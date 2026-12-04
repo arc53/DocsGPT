@@ -10,7 +10,17 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, StrictInt, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, AskMode, WaitChoice
 from docsgpt.analytics.config import AnalyticsConfig
@@ -42,6 +52,8 @@ MAX_CONTEXT_WINDOW_LIMIT = 10_000_000
 # Floor of ``AgentConfig.history_token_limit``. Below it a single turn with a
 # tool call or two passes the limit, summarizing on nearly every message.
 MIN_HISTORY_TOKEN_LIMIT = 4000
+# Ceiling of ``AgentConfig.tool_search.threshold``.
+MAX_TOOL_SEARCH_THRESHOLD = 1000
 
 
 def _item_level(check: str) -> bool:
@@ -279,6 +291,15 @@ class UnattendedApprovals(BaseModel):
     wait: WaitChoice = DEFAULT_WAIT
 
 
+class ToolSearchConfig(BaseModel):
+    """An agent's own tool search choice; an unset field keeps the instance setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+    threshold: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_TOOL_SEARCH_THRESHOLD)
+
+
 class AgentConfig(BaseModel):
     """Per-agent behavior contract stored in ``agents.config``."""
 
@@ -343,6 +364,9 @@ class AgentConfig(BaseModel):
     # A tool call that needs approval in a scheduled, webhook or API run:
     # denied (None, or ``mode: deny``) or asked in Activity. ``docsgpt.agents.unattended_approvals``.
     unattended_approvals: Optional[UnattendedApprovals] = None
+    # Tool search for this agent (``docsgpt.agents.tool_search``); None keeps
+    # the instance's TOOL_SEARCH_ENABLED and TOOL_SEARCH_THRESHOLD. No UI.
+    tool_search: Optional[ToolSearchConfig] = None
 
     @field_validator("context_window_limit")
     @classmethod
@@ -412,6 +436,7 @@ class AgentConfig(BaseModel):
                 context_window_limit=context_window_limit_of(raw),
                 history_token_limit=history_token_limit_of(raw),
                 unattended_approvals=unattended_approvals_of(raw),
+                tool_search=tool_search_of(raw),
             )
 
 
@@ -488,6 +513,16 @@ def unattended_approvals_of(raw: Optional[dict]) -> Optional[UnattendedApprovals
         return None
     try:
         return UnattendedApprovals.model_validate(raw["unattended_approvals"])
+    except Exception:
+        return None
+
+
+def tool_search_of(raw: Optional[dict]) -> Optional[ToolSearchConfig]:
+    """The tool search choice in a stored ``agents.config``, or None when missing or invalid."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_search"), dict):
+        return None
+    try:
+        return ToolSearchConfig.model_validate(raw["tool_search"])
     except Exception:
         return None
 

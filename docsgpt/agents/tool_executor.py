@@ -829,6 +829,9 @@ class ToolExecutor:
         # structured content, screened like the result, in ``structured_result``.
         self.keep_structured_results = False
         self.structured_result: Optional[Dict[str, Any]] = None
+        # The turn's LLM-visible actions, sent and held back for ``search_tools``
+        # (``docsgpt.agents.tool_search``), set when an agent prepares its tools.
+        self.tool_catalog = None
         self.images_shown = 0
         # Context a tool result may still take (tokens below the compression
         # threshold), set by the LLM handler before each call, and the
@@ -2258,18 +2261,25 @@ class ToolExecutor:
         provider already received.
         """
         scope = set(tools_dict or {})
-        names = sorted(
-            name
-            for (tool_id, _action), name in self._tool_to_name.items()
-            if not scope or tool_id in scope
-        )
+        # With actions held back for search, only the listed ones are named.
+        catalog = getattr(self, "tool_catalog", None)
+        searching = catalog is not None and getattr(catalog, "searching", False) is True
+        if searching:
+            names = sorted(e.name for e in catalog.active_entries() if not scope or e.tool_id in scope)
+        else:
+            names = sorted(
+                name
+                for (tool_id, _action), name in self._tool_to_name.items()
+                if not scope or tool_id in scope
+            )
         if not names:
             names = sorted(self._advertisable_action_names(tools_dict or {}))
         names = [str(name) for name in names if name != exclude]
         if len(names) > self.MAX_ADVERTISED_TOOL_NAMES:
             hidden = len(names) - self.MAX_ADVERTISED_TOOL_NAMES
             names = names[: self.MAX_ADVERTISED_TOOL_NAMES] + [f"and {hidden} more"]
-        return ", ".join(names) if names else "(none available)"
+        listed = ", ".join(names) if names else "(none available)"
+        return f"{listed}; search_tools finds more" if searching else listed
 
     # After this many unresolvable calls to the same name, refuse rather than
     # re-run.
@@ -2290,6 +2300,11 @@ class ToolExecutor:
 
         check_stream(getattr(self, "message_id", None))
         self.structured_result = None
+        # An action held back for search runs when called by its exact name,
+        # and the model gets its schema for the rest of the turn.
+        catalog = getattr(self, "tool_catalog", None)
+        if catalog is not None and callable(getattr(catalog, "activate", None)):
+            catalog.activate([getattr(call, "name", None)])
         span = record_tool_span_start(call)
         recorded = len(self.tool_calls)
         try:
@@ -3092,10 +3107,11 @@ class ToolExecutor:
                 if self.external_caller:
                     # Its runs act as the owner for an API-key caller.
                     tool_config["created_via"] = "api"
-            if tool_data["name"] in ("monitor", "query_tool_result"):
+            if tool_data["name"] in ("monitor", "query_tool_result", "search_tools"):
                 # The monitor tool resolves its source among this caller's
                 # tools and checks the approval of the call creating it; the
-                # query tool reads results stored for this caller's scope.
+                # query tool reads results stored for this caller's scope;
+                # the search tool ranks and adds this turn's actions.
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
