@@ -39,6 +39,8 @@ _MAX_KEYS_SHOWN = 30
 _MAX_LINE_CHARS = 2000
 _MAX_KEY_CHARS = 80
 SHAPE_MAX_CHARS = 2000
+_MIN_SHAPE_CHARS = 200
+_MIN_PREVIEW_CHARS = 200
 # A ``pattern`` is model-written: bounded in length, in the text one search reads, and in time.
 PATTERN_MAX_CHARS = 200
 MATCH_MAX_CHARS = 100_000
@@ -339,10 +341,10 @@ def _array_summary(items: List[Any]) -> str:
     return f"{text} of {'/'.join(kinds)}"
 
 
-def describe_shape(fmt: str, data: Any) -> str:
-    """One line on what a stored result holds, for the model to write its query from, at most ``SHAPE_MAX_CHARS``."""
+def describe_shape(fmt: str, data: Any, max_chars: int = SHAPE_MAX_CHARS) -> str:
+    """One line on what a stored result holds, for the model to write its query from, at most ``max_chars``."""
     shape = _shape(fmt, data)
-    return shape if len(shape) <= SHAPE_MAX_CHARS else shape[:SHAPE_MAX_CHARS] + " ..."
+    return shape if len(shape) <= max_chars else shape[:max_chars] + " ..."
 
 
 def _shape(fmt: str, data: Any) -> str:
@@ -432,12 +434,32 @@ def offload_result(
         f"The result of {tool or 'this tool'} is too large for the context ({tokens:,} tokens; the limit is "
         f"{max_tokens:,}), so it was stored whole as ref {stored.ref}."
     )
-    return Offloaded(ref=stored.ref, text=ref_text(stored, head, int(preview_tokens * chars_per_token)))
+    message = _fitted_ref_text(stored, head, int(preview_tokens * chars_per_token), max_tokens)
+    return Offloaded(ref=stored.ref, text=message)
 
 
-def ref_text(stored: StoredResult, head: str, preview_chars: int) -> str:
+def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_tokens: int) -> str:
+    """``ref_text`` within ``max_tokens``: a smaller preview, then a shorter shape.
+
+    A cap too small even for that still gets the ref and how to query it (about 200 tokens): the result is
+    stored, and without the ref the model could not read any of it.
+    """
+    text = ref_text(stored, head, preview_chars)
+    if max_tokens <= 0:
+        return text
+    while _over(text, max_tokens) and preview_chars > 0:
+        preview_chars = preview_chars // 2 if preview_chars > _MIN_PREVIEW_CHARS else 0
+        text = ref_text(stored, head, preview_chars)
+    if _over(text, max_tokens):
+        text = ref_text(stored, head, 0, shape_chars=_MIN_SHAPE_CHARS)
+    return text
+
+
+def ref_text(stored: StoredResult, head: str, preview_chars: int, shape_chars: int = SHAPE_MAX_CHARS) -> str:
     """What the model gets for a stored result: ``head``, its shape, a preview and how to query it."""
-    preview = _preview(stored.format, stored.data, preview_chars)
+    preview = (
+        _preview(stored.format, stored.data, preview_chars) if preview_chars > 0 else "(left out to fit the limit)"
+    )
     if stored.format == FORMAT_JSON:
         how = (
             f'Read it with query_tool_result(ref="{stored.ref}", expression=...) using a JMESPath expression, '
@@ -449,7 +471,7 @@ def ref_text(stored: StoredResult, head: str, preview_chars: int) -> str:
             f'Read it with query_tool_result(ref="{stored.ref}"): offset and limit page through its lines, '
             "pattern keeps only the lines matching a regular expression."
         )
-    return f"{head}\nShape: {describe_shape(stored.format, stored.data)}\nPreview:\n{preview}\n{how}"
+    return f"{head}\nShape: {describe_shape(stored.format, stored.data, shape_chars)}\nPreview:\n{preview}\n{how}"
 
 
 def offload_job_result(

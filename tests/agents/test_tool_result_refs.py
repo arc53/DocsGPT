@@ -109,14 +109,24 @@ class TestStorage:
         assert _store(ITEMS, Mock()) is None
         assert _store(ITEMS, None) is None
 
-    def test_long_keys_do_not_grow_the_ref_text(self, storage, small_cap):
+    @pytest.mark.parametrize("cap", [400, 2000])
+    def test_the_whole_ref_text_fits_the_cap(self, storage, small_cap, monkeypatch, cap):
+        from docsgpt.utils import num_tokens_from_string
+
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", cap, raising=False)
         value = {"k" * 100_000: list(range(2000)), "rows": [{"v" * 50_000: i} for i in range(50)]}
         offloaded = _store(value, _executor())
         assert offloaded is not None
         assert offloaded.ref in offloaded.text and "query_tool_result" in offloaded.text
         shape = offloaded.text.split("Shape: ", 1)[1].split("\nPreview:", 1)[0]
         assert len(shape) <= refs.SHAPE_MAX_CHARS + 4
-        assert len(offloaded.text) < 10_000
+        assert num_tokens_from_string(offloaded.text) <= cap
+
+    def test_a_cap_too_small_for_the_instructions_still_gets_the_ref(self, storage, small_cap, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 40, raising=False)
+        offloaded = _store(ITEMS, _executor())
+        assert offloaded.ref in offloaded.text and "query_tool_result" in offloaded.text
+        assert "(left out to fit the limit)" in offloaded.text
 
     def test_a_turn_only_scope_is_kept_in_memory_and_never_written(self, storage, small_cap, tmp_path):
         executor = _executor(conversation_id=None)
