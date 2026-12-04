@@ -209,6 +209,29 @@ function isCanvasTarget(target: EventTarget | null): boolean {
   return target.closest('.react-flow__renderer') !== null;
 }
 
+/**
+ * The ids a deletion removes: never Start, and a loop takes the nodes
+ * inside it.
+ *
+ * Args:
+ *   nodes: Every node on the canvas.
+ *   nodesToDelete: The nodes asked to go.
+ *
+ * Returns:
+ *   The ids of the nodes the deletion removes.
+ */
+function removableNodeIds(nodes: Node[], nodesToDelete: Node[]): Set<string> {
+  const removableIds = new Set(
+    nodesToDelete.filter((n) => n.type !== 'start').map((n) => n.id),
+  );
+  nodes.forEach((n) => {
+    if (n.parentNode && removableIds.has(n.parentNode)) {
+      removableIds.add(n.id);
+    }
+  });
+  return removableIds;
+}
+
 function createEmptyWorkflowAgent(): Agent {
   return {
     id: '',
@@ -964,15 +987,7 @@ function WorkflowBuilderInner() {
 
   const deleteNodesAndEdges = useCallback(
     (nodesToDelete: Node[], edgesToDelete: Edge[]) => {
-      const removableIds = new Set(
-        nodesToDelete.filter((n) => n.type !== 'start').map((n) => n.id),
-      );
-      // A loop goes with the nodes inside it.
-      nodes.forEach((n) => {
-        if (n.parentNode && removableIds.has(n.parentNode)) {
-          removableIds.add(n.id);
-        }
-      });
+      const removableIds = removableNodeIds(nodes, nodesToDelete);
       const edgeIdsToDelete = new Set(edgesToDelete.map((e) => e.id));
       if (removableIds.size === 0 && edgeIdsToDelete.size === 0) return;
 
@@ -1007,17 +1022,30 @@ function WorkflowBuilderInner() {
     [nodes, selectedNode, takeSnapshot],
   );
 
+  // A deletion that takes the open node leaves it first, as Undo does:
+  // unsaved prompt text there isn't in the graph.
+  const deleteLeaving = useCallback(
+    (nodesToDelete: Node[], edgesToDelete: Edge[]) => {
+      const openId = openNodeIdRef.current;
+      const remove = () => deleteNodesAndEdges(nodesToDelete, edgesToDelete);
+      if (openId && removableNodeIds(nodes, nodesToDelete).has(openId)) {
+        leaveOpenNode(remove);
+      } else remove();
+    },
+    [nodes, deleteNodesAndEdges, leaveOpenNode],
+  );
+
   const handleDeleteNode = useCallback(() => {
     if (!selectedNode) return;
-    deleteNodesAndEdges([selectedNode], []);
-  }, [selectedNode, deleteNodesAndEdges]);
+    deleteLeaving([selectedNode], []);
+  }, [selectedNode, deleteLeaving]);
 
-  // Clone the open node beside itself and open the copy.
+  // Clone the open node beside itself and open the copy, once the open
+  // node lets go.
   const handleDuplicateNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === 'start') return;
     const original = nodes.find((n) => n.id === selectedNode.id);
     if (!original) return;
-    takeSnapshot();
     const stamp = Date.now();
     const copy: Node = {
       id: `${original.type}_${stamp}`,
@@ -1058,15 +1086,18 @@ function WorkflowBuilderInner() {
         target: childIds.get(edge.target) as string,
         selected: false,
       }));
-    setNodes((nds) =>
-      nds
-        .map((n) => (n.selected ? { ...n, selected: false } : n))
-        .concat(copy, childCopies),
-    );
-    if (edgeCopies.length > 0) setEdges((eds) => eds.concat(edgeCopies));
-    setSelectedNode(copy);
-    setShowNodeConfig(true);
-  }, [selectedNode, nodes, edges, takeSnapshot]);
+    leaveOpenNode(() => {
+      takeSnapshot();
+      setNodes((nds) =>
+        nds
+          .map((n) => (n.selected ? { ...n, selected: false } : n))
+          .concat(copy, childCopies),
+      );
+      if (edgeCopies.length > 0) setEdges((eds) => eds.concat(edgeCopies));
+      setSelectedNode(copy);
+      setShowNodeConfig(true);
+    });
+  }, [selectedNode, nodes, edges, takeSnapshot, leaveOpenNode]);
 
   const handleRemoveConditionBranch = useCallback(
     (sourceHandle: string) => {
@@ -1346,7 +1377,7 @@ function WorkflowBuilderInner() {
         isCanvasTarget(e.target)
       ) {
         e.preventDefault();
-        deleteNodesAndEdges(
+        deleteLeaving(
           nodes.filter((n) => n.selected || n.id === selectedNode?.id),
           edges.filter((edge) => edge.selected),
         );
@@ -1364,7 +1395,7 @@ function WorkflowBuilderInner() {
     nodes,
     edges,
     selectedNode,
-    deleteNodesAndEdges,
+    deleteLeaving,
     undo,
     redo,
     showPreview,

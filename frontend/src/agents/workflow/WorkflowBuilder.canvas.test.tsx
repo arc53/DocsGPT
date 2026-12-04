@@ -1782,5 +1782,70 @@ describe('WorkflowBuilder canvas', () => {
       expect(nodeIds()).toEqual(before);
       expect(shownNode()).toBe('agent');
     });
+
+    // Duplicate and Delete from the panel's menu, and Delete from the
+    // canvas, leave the open step first: Duplicate opens the copy, Delete
+    // closes the panel.
+    it('asks before the menu duplicates the open step, and opens the copy only once it lets go', async () => {
+      await render();
+      await select('agent');
+      const { guard, held } = holdLeave();
+      const before = nodeIds();
+
+      await act(async () => (nodePanel.props!.onDuplicate as () => void)());
+      expect(guard).toHaveBeenCalledTimes(1);
+      // Stayed (still unanswered): no copy, the step stays open.
+      expect(nodeIds()).toEqual(before);
+      expect(shownNode()).toBe('agent');
+
+      await act(async () => held.then!());
+      const copy = nodeIds().find((id) => !before.includes(id));
+      expect(copy).toBeDefined();
+      expect(shownNode()).toBe(copy);
+    });
+
+    it.each([
+      ['the menu', null],
+      ['Delete on the canvas', { key: 'Delete' }],
+      ['Backspace on the page', { key: 'Backspace' }],
+    ])(
+      'asks before %s deletes the open step, and deletes it only once it lets go',
+      async (_label, keys) => {
+        await render();
+        await select('agent');
+        const { guard, held } = holdLeave();
+
+        if (keys)
+          await press(
+            keys.key === 'Delete' ? nodeButton('agent')! : document.body,
+            keys,
+          );
+        else await act(async () => (nodePanel.props!.onDelete as () => void)());
+        expect(guard).toHaveBeenCalledTimes(1);
+        // Stayed (still unanswered): the step and its panel stay.
+        expect(nodeIds()).toContain('agent');
+        expect(panelOpen()).toBe(true);
+        expect(shownNode()).toBe('agent');
+
+        await act(async () => held.then!());
+        expect(nodeIds()).not.toContain('agent');
+        expect(panelOpen()).toBe(false);
+      },
+    );
+
+    it('deletes at once once no step is open', async () => {
+      await render();
+      await select('agent');
+      const { guard, held } = holdLeave();
+      await act(async () => (nodePanel.props!.onClose as () => void)());
+      await act(async () => held.then!());
+      expect(panelOpen()).toBe(false);
+      guard.mockClear();
+
+      // The closed step is still the selection: the canvas deletes it as is.
+      await press(document.body, { key: 'Delete' });
+      expect(guard).not.toHaveBeenCalled();
+      expect(nodeIds()).not.toContain('agent');
+    });
   });
 });
