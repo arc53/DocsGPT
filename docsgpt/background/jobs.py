@@ -366,11 +366,13 @@ def _stores_whole(job: Dict[str, Any], text: str) -> bool:
     """Whether a job's result is too long for the turn that reads it and can be stored for its conversation."""
     from docsgpt.agents import tool_result_refs
 
+    # Over the stored-result cap it would be cut anyway; no point scanning it whole first.
     return (
         tool_result_refs.enabled()
         and bool(job.get("conversation_id"))
         and bool(job.get("user_id"))
-        and len(text) > int(settings.AUTO_RESUME_MAX_RESULT_CHARS)
+        and int(settings.AUTO_RESUME_MAX_RESULT_CHARS) < len(text)
+        and len(text.encode("utf-8")) <= int(settings.TOOL_RESULT_REF_MAX_BYTES)
     )
 
 

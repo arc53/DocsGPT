@@ -3127,12 +3127,13 @@ class ToolExecutor:
                 if self.external_caller:
                     # Its runs act as the owner for an API-key caller.
                     tool_config["created_via"] = "api"
-            if tool_data["name"] in ("monitor", "query_tool_result", "search_tools", "run_tool_script"):
+            if tool_data["name"] in ("monitor", "query_tool_result", "search_tools", "run_tool_script", "check_job"):
                 # The monitor tool resolves its source among this caller's
                 # tools and checks the approval of the call creating it; the
                 # query tool reads results stored for this caller's scope;
                 # the search tool ranks and adds this turn's actions; a
-                # script calls this turn's actions through this executor.
+                # script calls this turn's actions through this executor;
+                # check_job shows a stored result by ref only if it can be queried.
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True

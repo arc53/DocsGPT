@@ -230,12 +230,7 @@ class ToolCatalog:
                 self._record(entry)
 
     def ordered(self, schemas: Sequence[Dict]) -> List[Dict]:
-        """``schemas`` in the turn's fixed order, the same on a resume: the starting list, then what joined later.
-
-        With actions held back for search, the tools the turn adds itself come first, then the agent's own
-        that are always sent; without, the agent's own come first. Either way the tools a turn adds itself keep
-        ``_CORE_ORDER`` and the rest the catalog's order; what joined the list mid-turn follows, as it joined.
-        """
+        """``schemas`` in one order a resume repeats: server tools (first when searching), own tools, then joins."""
         position = {name: index for index, name in enumerate(self.entries)}
         names = {(entry.tool_id, entry.action_name): entry.name for entry in self.entries.values()}
         joined = {
@@ -655,6 +650,7 @@ def prepare(
         if not isinstance(added, list) or not added:
             tools_dict.pop(SEARCH_TOOLS_TOOL_ID, None)
             executor.tool_catalog = ToolCatalog(entries, schemas, {entry.name for entry in entries}, tools_dict)
+            schemas[:] = executor.tool_catalog.ordered(schemas)
             return schemas
         entries.extend(_catalog(tools_dict, added, mapping, called))
     by_target = {(entry.tool_id, entry.action_name): entry for entry in entries}

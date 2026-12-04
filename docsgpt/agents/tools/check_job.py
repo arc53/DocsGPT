@@ -217,13 +217,26 @@ class CheckJobTool(Tool):
 
     def _finished(self, job: Dict[str, Any]) -> Dict[str, Any]:
         row, claimed = claim_for_poll(str(job["id"]))
-        view = final_view(row or job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS), by_ref=True)
+        view = final_view(row or job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS), by_ref=self._reads_refs())
         if not claimed:
             state = (row or job).get("delivery_state")
             view["note"] = (view.get("note", "") + " " if view.get("note") else "") + (
                 f"This result was already delivered ({state}); don't report it again unless asked."
             )
         return view
+
+    def _reads_refs(self) -> bool:
+        """Whether this turn can get ``query_tool_result``, so a result stored whole is shown by its ref."""
+        from docsgpt.agents import tool_result_refs, tool_search
+        from docsgpt.llm.handlers.base import query_tool_available
+
+        executor = self.config.get("executor")
+        if executor is None or not tool_result_refs.enabled():
+            return False
+        if not getattr(executor, "conversation_id", None) or getattr(executor, "allowed_tool_ids", None) is not None:
+            return False
+        catalog = tool_search.catalog_of(executor)
+        return query_tool_available(catalog.tools_dict if catalog is not None else None, executor)
 
     def _running(self, job: Dict[str, Any]) -> Dict[str, Any]:
         job_id = str(job["id"])

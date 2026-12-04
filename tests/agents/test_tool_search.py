@@ -613,14 +613,14 @@ class TestAgents:
         agent._llm_supports_tools = lambda: True
         tools_dict = _tools()
         agent._prepare_tools(tools_dict)
-        assert _names(agent.tools) == ["list_issue", SEARCH_TOOLS]
+        assert _names(agent.tools) == [SEARCH_TOOLS, "list_issue"]
         assert tools_dict[SEARCH_TOOLS_TOOL_ID]["config"][tool_search.NAMED] == ["list_issue"]
 
         # A resume is built without the template; the turn's entry still names it.
         resumed = ClassicAgent(**agent_base_params)
         resumed._llm_supports_tools = lambda: True
         resumed._prepare_tools(json.loads(json.dumps(tools_dict)))
-        assert _names(resumed.tools) == ["list_issue", SEARCH_TOOLS]
+        assert _names(resumed.tools) == [SEARCH_TOOLS, "list_issue"]
 
     def test_a_prompt_names_actions_the_executor_renamed(self, threshold):
         def turn(prompt):
@@ -683,7 +683,7 @@ class TestAgents:
         tools_dict = _tools()
         agent._turn_called_names = called_in_messages([], [{"llm_name": "delete_branch", "name": "delete_branch"}])
         agent._prepare_tools(tools_dict)
-        assert _names(agent.tools) == ["delete_branch", SEARCH_TOOLS]
+        assert _names(agent.tools) == [SEARCH_TOOLS, "delete_branch"]
 
 
 @pytest.mark.unit

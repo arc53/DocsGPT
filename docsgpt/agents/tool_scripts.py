@@ -544,10 +544,7 @@ def name_free(tools_dict: Mapping[str, Any], executor: Any) -> bool:
 
 
 def offer(agent: Any, tools_dict: Any, *, force: bool = False) -> bool:
-    """Add ``run_tool_script`` when the turn has enough read-only actions and lists one; whether it has it.
-
-    ``force``, or a script run earlier in the conversation, offers it before a read-only action is listed.
-    """
+    """Add ``run_tool_script`` with enough read-only actions and one listed (or ``force``, or scripted before)."""
     if not isinstance(tools_dict, dict):
         return False
     if RUN_TOOL_SCRIPT_TOOL_ID in tools_dict:
@@ -1035,6 +1032,8 @@ def _resume_script(snapshot: Any, script: ScriptRun) -> Any:
 
 def run(executor: Any, code: Any) -> Any:
     """Run ``code`` against the turn's read-only actions; its final value, or an error the model can act on."""
+    # A script that never starts called nothing; an earlier run's list must not land on this call's entry.
+    executor.last_script_actions = None
     if not isinstance(code, str) or not code.strip():
         return "Error: code is required: a Python script whose last expression is the result."
     if len(code) > MAX_CODE_CHARS:

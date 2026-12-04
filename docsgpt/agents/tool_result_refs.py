@@ -163,11 +163,7 @@ def _mcp_texts(value: Any) -> Optional[List[str]]:
 
 
 def stored_value(value: Any, structured: Optional[Callable[[], Any]] = None) -> Any:
-    """What a result is stored as: JSON text parsed, an MCP result as its data rather than its text blocks.
-
-    An MCP result whose text is not JSON is stored as its structured content when ``structured`` gives it
-    (``{"value": ...}``, screened like the result), else as its text, several texts as a list.
-    """
+    """JSON text parsed; an MCP result as its JSON text, else ``structured()["value"]``, else its text(s)."""
     if isinstance(value, str):
         parsed = _json_value(value)
         if parsed is None:
@@ -187,7 +183,8 @@ def stored_value(value: Any, structured: Optional[Callable[[], Any]] = None) -> 
         return value
     if len(texts) == 1:
         return texts[0]
-    return [_json_value(text) or text for text in texts]
+    parsed_texts = [_json_value(text) for text in texts]
+    return [text if parsed is None else parsed for text, parsed in zip(texts, parsed_texts)]
 
 
 class _ResultCache:
@@ -414,11 +411,14 @@ def offload_result(
         return None
     value = stored_value(value, structured)
     exposed = getattr(executor, "exposed_secrets", None)
-    if callable(exposed):
+    filled = getattr(executor, "secret_values", None)
+    if callable(exposed) or isinstance(filled, dict):
         from docsgpt.monitors import secret_refs
 
+        # Parsed JSON can hold a secret its text only had escaped, which the executor's redaction missed.
         try:
-            value = secret_refs.redact(value, exposed())
+            secrets = {**(filled if isinstance(filled, dict) else {}), **(exposed() if callable(exposed) else {})}
+            value = secret_refs.redact(value, secrets)
         except Exception:
             logger.warning("redacting a large tool result failed; cut instead", exc_info=True)
             return None
@@ -458,8 +458,15 @@ def offload_job_result(
     """Store a finished background job's whole result for its conversation; the text later turns get instead."""
     if not enabled() or not isinstance(user, str) or not user or not conversation_id:
         return None
+    from docsgpt.monitors import secret_refs
+
+    try:
+        value = secret_refs.redact(stored_value(value), secret_refs.exposed_values(user))
+    except Exception:
+        logger.warning("redacting a background job's result failed; not stored", exc_info=True)
+        return None
     owner = SimpleNamespace(user=user, conversation_id=str(conversation_id))
-    stored = store_result(stored_value(value), executor=owner, tool=tool)
+    stored = store_result(value, executor=owner, tool=tool)
     if stored is None:
         return None
     preview_chars = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS) * 4, max(max_chars // 2, 200))

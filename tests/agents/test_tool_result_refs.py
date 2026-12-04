@@ -240,6 +240,33 @@ class TestMcpResults:
     def test_an_mcp_result_sent_as_json_text_is_unwrapped_too(self):
         assert refs.stored_value(json.dumps(_mcp(json.dumps(ORDERS[:3])))) == ORDERS[:3]
 
+    def test_a_filled_secret_only_escaped_in_the_text_is_stored_as_its_reference(self, storage, small_cap):
+        executor = _executor()
+        secret = 'pä"ss-123'
+        executor.secret_values = {secret: "{{secret:API}}"}
+        text = json.dumps([{"token": secret, "n": i} for i in range(500)])
+        # The text escapes it, so a redaction of the text alone misses it.
+        assert secret not in text
+        stored = refs.load_result(_store(_mcp(text), executor).ref, executor=executor)
+        assert stored.data[0] == {"token": "{{secret:API}}", "n": 0}
+
+    def test_an_empty_json_block_is_parsed_too(self):
+        assert refs.stored_value(_mcp("[]", "{}", "note")) == [[], {}, "note"]
+
+    def test_a_background_jobs_result_is_stored_with_shown_secrets_as_references(
+        self, storage, small_cap, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "docsgpt.monitors.secret_refs.exposed_values", lambda user: {"sk-live-9": "{{secret:K}}"}
+        )
+        rows = [{"key": "sk-live-9", "n": i} for i in range(500)]
+        offloaded = refs.offload_job_result(
+            _mcp(json.dumps(rows)), user="alice", conversation_id="conv-1", tool="list_keys", max_chars=16_000
+        )
+        stored = refs.load_result(offloaded.ref, executor=_executor())
+        assert stored.data[0] == {"key": "{{secret:K}}", "n": 0}
+        assert "array of 500 items" in offloaded.text and "query_tool_result" in offloaded.text
+
     def test_secrets_in_the_parsed_text_are_stored_as_references(self, storage, small_cap):
         executor = _executor(**{"sk-live-123": "{{secret:API}}"})
         rows = [{"token": "sk-live-123", "n": i} for i in range(500)]
