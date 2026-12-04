@@ -223,11 +223,24 @@ class TestStubs:
         assert "async def list_issues" in text and "get_issue" not in text
         assert "search_tools finds more tools" in text
 
-    def test_a_large_catalog_falls_back_to_names(self):
+    def test_a_large_catalog_falls_back_to_names_within_the_budget(self):
         many = [_function(name=f"action_{i:03d}") for i in range(400)]
-        text = tool_scripts.describe(many, searching=False)
-        assert len(text) <= tool_scripts._DESCRIPTION_BUDGET + 2_000
+        text = tool_scripts.describe(many, searching=True)
+        assert len(text) <= tool_scripts._DESCRIPTION_BUDGET
         assert "Also callable with the same parameters" in text
+        assert re.search(r", and \d+ more$", text)
+        assert "async def action_000(" in text
+
+    def test_stubs_shrink_before_they_pass_the_budget(self):
+        returns = {
+            "type": "array",
+            "items": {"type": "object", "properties": {k: {"type": "string"} for k in ("id", "title", "url")}},
+        }
+        for count in (1, 5, 10, 20, 40):
+            functions = [_function(name=f"list_things_{i}", returns=returns) for i in range(count)]
+            text = tool_scripts.describe(functions, searching=True)
+            assert len(text) <= tool_scripts._DESCRIPTION_BUDGET, count
+        assert "TypedDict" in tool_scripts.describe([_function(returns=returns)], searching=False)
 
 
 @pytest.mark.unit
@@ -607,3 +620,112 @@ class TestAgentWiring:
         agent._prepare_tools(tools_dict)
         assert RUN_TOOL_SCRIPT not in [schema["function"]["name"] for schema in agent.tools]
         assert RUN_TOOL_SCRIPT_TOOL_ID not in tools_dict
+
+
+@pytest.mark.unit
+class TestLimits:
+    def test_unset_limits_fall_back_to_the_settings_defaults(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        fields = type(settings).model_fields
+        for name in ("TOOL_SCRIPT_MAX_MEMORY_MB", "TOOL_SCRIPT_MAX_CALLS", "TOOL_SCRIPT_MIN_ACTIONS"):
+            monkeypatch.setattr(settings, name, None, raising=False)
+        bounds = tool_scripts.limits()
+        assert bounds.memory_bytes == fields["TOOL_SCRIPT_MAX_MEMORY_MB"].default * 1024 * 1024
+        assert bounds.max_calls == fields["TOOL_SCRIPT_MAX_CALLS"].default
+        assert tool_scripts.min_actions() == fields["TOOL_SCRIPT_MIN_ACTIONS"].default
+
+
+def _search(turn, query: str) -> str:
+    """Run the model's ``search_tools`` call through the executor; its result."""
+    call = ToolCall(id=f"search_{query}", name=tool_search.SEARCH_TOOLS, arguments={"query": query})
+    generator = turn.executor.execute(turn.tools_dict, call, "OpenAILLM")
+    while True:
+        try:
+            next(generator)
+        except StopIteration as stop:
+            return stop.value[0]
+
+
+def _names(schemas) -> List[str]:
+    return [schema["function"]["name"] for schema in schemas]
+
+
+@pytest.fixture
+def held_back(turn, monkeypatch):
+    """The same turn prepared again with tool search on, so every action of the agent waits for a search."""
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SEARCH_ENABLED", True, raising=False)
+    monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SEARCH_THRESHOLD", 2, raising=False)
+    turn.agent._tool_search_tools = None
+    turn.agent.tools = tool_search.prepare(
+        turn.agent, turn.tools_dict, turn.executor.prepare_tools_for_llm(turn.tools_dict)
+    )
+    assert _names(turn.agent.tools) == [tool_search.SEARCH_TOOLS]
+    return turn
+
+
+@pytest.mark.unit
+class TestOfferAfterSearch:
+    def test_not_offered_while_no_read_only_action_is_listed(self, held_back):
+        assert tool_scripts.offer(held_back.agent, held_back.tools_dict) is False
+        assert RUN_TOOL_SCRIPT_TOOL_ID not in held_back.tools_dict
+        assert _names(held_back.agent.tools) == [tool_search.SEARCH_TOOLS]
+        # The search tool says what a script could do with what it finds.
+        search = held_back.tools_dict[tool_search.SEARCH_TOOLS_TOOL_ID]["actions"][0]["description"]
+        assert "run_tool_script" in search
+
+    def test_the_search_tool_says_nothing_of_scripts_when_they_are_off(self, turn, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SCRIPT_ENABLED", False, raising=False)
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SEARCH_ENABLED", True, raising=False)
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_SEARCH_THRESHOLD", 2, raising=False)
+        turn.agent._tool_search_tools = None
+        tool_search.prepare(turn.agent, turn.tools_dict, turn.executor.prepare_tools_for_llm(turn.tools_dict))
+        search = turn.tools_dict[tool_search.SEARCH_TOOLS_TOOL_ID]["actions"][0]["description"]
+        assert "run_tool_script" not in search
+
+    def test_a_search_that_lists_only_a_write_does_not_offer_it(self, held_back):
+        tool_scripts.offer(held_back.agent, held_back.tools_dict)
+        result = _search(held_back, "note_overwrite")
+        assert "note_overwrite" in result and RUN_TOOL_SCRIPT not in result
+        assert RUN_TOOL_SCRIPT_TOOL_ID not in held_back.tools_dict
+        assert _names(held_back.agent.tools) == [tool_search.SEARCH_TOOLS, "note_overwrite"]
+
+    def test_a_search_that_lists_a_read_only_action_appends_it(self, held_back):
+        tool_scripts.offer(held_back.agent, held_back.tools_dict)
+        result = _search(held_back, "cryptoprice_get")
+        assert f"{RUN_TOOL_SCRIPT} is now available" in result
+        assert _names(held_back.agent.tools) == [tool_search.SEARCH_TOOLS, "cryptoprice_get", RUN_TOOL_SCRIPT]
+        catalog = tool_search.catalog_of(held_back.executor)
+        assert catalog.is_active(RUN_TOOL_SCRIPT) and catalog.entries[RUN_TOOL_SCRIPT].core
+        description = held_back.agent.tools[-1]["function"]["description"]
+        # Stubs for what is listed; the held-back reads stay callable by name.
+        assert "async def cryptoprice_get(" in description and "ddg_web_search" not in description
+        assert "search_tools finds more tools" in description
+        # Marked read-only, the tool itself is still never one a script calls.
+        names = {f.llm_name for f in eligible_functions(held_back.executor, held_back.tools_dict)}
+        assert RUN_TOOL_SCRIPT not in names and "cryptoprice_get" in names
+        # A later search adds nothing more.
+        assert RUN_TOOL_SCRIPT not in _search(held_back, "ddg_web_search")
+        assert _names(held_back.agent.tools).count(RUN_TOOL_SCRIPT) == 1
+
+    def test_a_call_by_name_offers_it_too(self, held_back):
+        tool_scripts.offer(held_back.agent, held_back.tools_dict)
+        tool_search.activate_called(held_back.executor, "note_view")
+        assert RUN_TOOL_SCRIPT in _names(held_back.agent.tools)
+
+    def test_a_resumed_turn_keeps_what_the_search_added(self, held_back):
+        tool_scripts.offer(held_back.agent, held_back.tools_dict)
+        _search(held_back, "cryptoprice_get")
+        # A paused turn saves its tools as JSON; the resume prepares them again.
+        saved = json.loads(json.dumps(held_back.tools_dict))
+        executor = ToolExecutor(user="u1", decoded_token={"sub": "u1"})
+        resumed = SimpleNamespace(
+            tool_executor=executor, chat_history=[], tool_search_config=None, tool_script_config=None,
+            _llm_supports_tools=lambda: True,
+        )
+        tool_search.keep_decision(resumed, saved)
+        resumed.tools = tool_search.prepare(resumed, saved, executor.prepare_tools_for_llm(saved))
+        assert tool_scripts.offer(resumed, saved) is True
+        names = _names(resumed.tools)
+        assert names.count(RUN_TOOL_SCRIPT) == 1 and "cryptoprice_get" in names
+        assert tool_search.catalog_of(executor).is_deferred("ddg_web_search")

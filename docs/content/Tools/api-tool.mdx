@@ -148,7 +148,7 @@ When you import an OpenAPI or Swagger spec, DocsGPT keeps each operation's succe
 
 The schema is not sent to the model with the tool. [Tool search](/Tools/large-toolsets#tool-search) shows it in a match, and [tool scripts](/Tools/large-toolsets#tool-scripts) type the action's function from it.
 
-`GET` and `HEAD` actions count as read-only, so a model can call them from a [tool script](/Tools/large-toolsets#tool-scripts) unless their **Approval** switch is on. `OPTIONS` actions are reads for permissions but can't be called from a script, and nor can any other method. A script gets the response body of a `2xx` response as JSON data.
+`GET`, `HEAD` and `OPTIONS` actions count as read-only, as they do for permissions, so a model can call them from a [tool script](/Tools/large-toolsets#tool-scripts) unless their **Approval** switch is on. Actions with any other method can't be called from a script. A script gets the response body of a `2xx` response as JSON data.
 
 ## Advanced Tips and Best Practices
 

@@ -102,8 +102,9 @@ class AgentSettings(SettingsGroup):
         default=3,
         ge=1,
         description=(
-            "Read-only tool actions a turn needs before it is offered run_tool_script. The default chat tools an "
-            "agentless chat gets without adding them (DEFAULT_CHAT_TOOLS) don't count, though a script can call them."
+            "Read-only tool actions a turn needs, listed or held back for tool search, before it is offered "
+            "run_tool_script; the tool is added once one of them is listed. The default chat tools an agentless chat "
+            "gets without adding them (DEFAULT_CHAT_TOOLS) don't count, though a script can call them."
         ),
     )
     TOOL_SCRIPT_MAX_CALLS: int = Field(

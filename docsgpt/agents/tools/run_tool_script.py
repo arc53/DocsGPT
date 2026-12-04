@@ -25,8 +25,8 @@ class RunToolScriptTool(Tool):
                     "with its traceback and the tool calls it made."
                 )
             },
-            # Its calls only read, but the read-only policy takes "run" in a name for a write.
-            read_only=False,
+            # Its calls only read; scripts still never call it (``tool_scripts.EXCLUDED_TOOLS``).
+            read_only=True,
         ),
     }
 

@@ -5,27 +5,29 @@ Neither is sent in the function-calling tool definitions:
 - ``returns``: JSON Schema of the value a code caller gets (see :func:`structured_value`): a built-in tool's
   ``execute_action`` value (parsed when the tool answers in JSON text), an MCP tool's structured content
   (its ``outputSchema``), an API action's 2xx response body.
-- ``annotations``: ``{"readOnlyHint": bool}``, the MCP tool annotation. A read needs the hint, no
-  ``destructiveHint`` and a name without a write verb; an API action reads only on GET or HEAD.
+- ``annotations``: ``{"readOnlyHint": bool}``, the MCP tool annotation.
 
 Code-defined tools declare both in ``action_contracts`` on the class, read from there and never stored on
-their rows; MCP and API tools carry them on the stored action.
+their rows, and their marks are taken as declared. MCP and API tools carry them on the stored action, which
+a server or a client wrote, so their read-only marks are held to the action's name or HTTP method.
 """
 
 from __future__ import annotations
 
 import copy
-import importlib
-import inspect
 import json
 import logging
 import re
 from dataclasses import dataclass
-from functools import lru_cache
 from itertools import islice
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from docsgpt.connectors.permissions import READ_ONLY_ENDPOINT, hinted_read_only
+from docsgpt.connectors.permissions import (
+    ACCESS_READ,
+    READ_ONLY_ENDPOINT,
+    READ_ONLY_METHODS,
+    hinted_read_only,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,6 @@ ANNOTATIONS = "annotations"
 READ_ONLY_HINT = "readOnlyHint"
 # Tools whose actions come from their stored config (an MCP server, an imported API), not from code.
 CONFIG_DEFINED_TOOLS = frozenset({"mcp_tool", "api_tool"})
-READ_ONLY_METHODS = frozenset({"GET", "HEAD"})
 # FastMCP wraps a non-object return as ``{"result": ...}`` and marks the schema (and the result's meta) so.
 FASTMCP_WRAP_MARKER = "x-fastmcp-wrap-result"
 
@@ -100,21 +101,57 @@ def contract(returns: Optional[Mapping[str, Any]] = None, *, read_only: bool) ->
     return out
 
 
-@lru_cache(maxsize=128)
-def _class_contracts(tool_name: str) -> Dict[str, Dict[str, Any]]:
-    """The ``action_contracts`` of the tool class ``docsgpt.agents.tools.<tool_name>`` defines."""
-    from docsgpt.agents.tools.base import Tool
+# Resolved per tool key; a key that failed to resolve is tried again next time (an import cycle may have passed).
+_CLASSES: Dict[str, type] = {}
+_DECLARED_ACCESS: Dict[str, Dict[str, str]] = {}
 
+
+def _tool_class(tool_name: str) -> Optional[type]:
+    """The class ``ToolManager`` runs for a code-defined tool, or None."""
     if not _TOOL_MODULE.match(tool_name) or tool_name in CONFIG_DEFINED_TOOLS:
+        return None
+    if tool_name in _CLASSES:
+        return _CLASSES[tool_name]
+    from docsgpt.agents.tools.tool_manager import tool_class
+
+    try:
+        cls = tool_class(tool_name)
+    except Exception:
+        logger.debug("Could not resolve the tool class of %s", tool_name, exc_info=True)
+        return None
+    if cls is not None:
+        _CLASSES[tool_name] = cls
+    return cls
+
+
+def _class_contracts(tool_name: str) -> Dict[str, Dict[str, Any]]:
+    """The ``action_contracts`` of the class a code-defined tool runs."""
+    cls = _tool_class(tool_name)
+    contracts = getattr(cls, "action_contracts", None)
+    return contracts if isinstance(contracts, dict) else {}
+
+
+def _declared_access(tool_name: str) -> Dict[str, str]:
+    """``access`` per action as a code-defined tool's own ``get_actions_metadata()`` declares it."""
+    if tool_name in _DECLARED_ACCESS:
+        return _DECLARED_ACCESS[tool_name]
+    cls = _tool_class(tool_name)
+    if cls is None:
         return {}
     try:
-        module = importlib.import_module(f"docsgpt.agents.tools.{tool_name}")
-    except ImportError:
-        return {}
-    for _name, cls in inspect.getmembers(module, inspect.isclass):
-        if issubclass(cls, Tool) and cls is not Tool and cls.__module__ == module.__name__ and cls.action_contracts:
-            return cls.action_contracts
-    return {}
+        # As ``ToolManager`` loads it; the metadata is the code's, never a stored row's.
+        metadata = cls({}).get_actions_metadata()
+    except Exception:
+        # A class that can't be made without more than a config declares nothing here.
+        logger.debug("Could not read the action metadata of %s", tool_name, exc_info=True)
+        metadata = []
+    declared = {
+        str(action["name"]): action["access"]
+        for action in metadata or []
+        if isinstance(action, dict) and action.get("name") and isinstance(action.get("access"), str)
+    }
+    _DECLARED_ACCESS[tool_name] = declared
+    return declared
 
 
 def _own(tool_name: str, action: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -133,17 +170,26 @@ def returns_schema(tool_name: str, action: Mapping[str, Any]) -> Optional[Dict[s
 
 
 def is_read_only(tool_name: str, action: Mapping[str, Any]) -> bool:
-    """Whether ``action`` only reads: a GET or HEAD API action, an MCP read-only endpoint's, or a trusted hint."""
+    """Whether ``action`` only reads: as its code declares, or by an MCP or API action's hint held to its name."""
     own = _own(tool_name, action)
     if tool_name == "api_tool":
         hinted = hinted_read_only(dict(own))
         return str(action.get("method") or "").upper() in READ_ONLY_METHODS and hinted is not False
-    if tool_name == "mcp_tool" and own.get(READ_ONLY_ENDPOINT) is True:
-        return True
+    if tool_name == "mcp_tool":
+        if own.get(READ_ONLY_ENDPOINT) is True:
+            return True
+        annotations = own.get(ANNOTATIONS)
+        if not isinstance(annotations, dict):
+            return False
+        return hinted_read_only({"name": action.get("name"), "annotations": annotations}) is True
+    # Code-defined: its author's mark counts as written, whatever the action is called.
     annotations = own.get(ANNOTATIONS)
-    if not isinstance(annotations, dict):
-        return False
-    return hinted_read_only({"name": action.get("name"), "annotations": annotations}) is True
+    if isinstance(annotations, dict) and READ_ONLY_HINT in annotations:
+        return annotations[READ_ONLY_HINT] is True and annotations.get("destructiveHint") is not True
+    name = str(action.get("name") or "")
+    declared = _declared_access(tool_name)
+    access = declared.get(name, declared.get(name.removeprefix(_COLLISION_PREFIX)))
+    return access == ACCESS_READ
 
 
 @dataclass(frozen=True)

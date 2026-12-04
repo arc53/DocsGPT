@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from docsgpt.agents import tool_search
 from docsgpt.agents.tools.action_contracts import action_contract, find_action, structured_value
@@ -47,7 +47,9 @@ _MAX_PRINT_BYTES = 1_000_000
 _KILL_GRACE_SECONDS = 10.0
 # Suspensions besides tool calls (each awaited call takes two) Monty may service: name lookups, OS calls.
 _SPARE_SUSPENSIONS = 50
-_DESCRIPTION_BUDGET = 6_000
+# Characters of the tool's description, sent every turn it is offered; past it stubs get shorter.
+_DESCRIPTION_BUDGET = 4_500
+_NAMES_LISTED = 30
 _DOC_CHARS = 100
 _FIELDS_SHOWN = 12
 _LITERAL_VALUES = 10
@@ -152,14 +154,25 @@ class Limits:
     memory_bytes: int
 
 
+def _setting(name: str) -> Any:
+    """A script setting's value, else the default its field declares."""
+    value = getattr(settings, name, None)
+    return value if value else type(settings).model_fields[name].default
+
+
 def limits() -> Limits:
     """The instance's script limits."""
     return Limits(
-        max_calls=max(1, int(getattr(settings, "TOOL_SCRIPT_MAX_CALLS", 50) or 50)),
-        max_turn_calls=max(1, int(getattr(settings, "TOOL_SCRIPT_MAX_CALLS_PER_TURN", 200) or 200)),
-        seconds=float(getattr(settings, "TOOL_SCRIPT_TIMEOUT_SECONDS", 30.0) or 30.0),
-        memory_bytes=max(16, int(getattr(settings, "TOOL_SCRIPT_MAX_MEMORY_MB", 256) or 256)) * 1024 * 1024,
+        max_calls=max(1, int(_setting("TOOL_SCRIPT_MAX_CALLS"))),
+        max_turn_calls=max(1, int(_setting("TOOL_SCRIPT_MAX_CALLS_PER_TURN"))),
+        seconds=float(_setting("TOOL_SCRIPT_TIMEOUT_SECONDS")),
+        memory_bytes=max(16, int(_setting("TOOL_SCRIPT_MAX_MEMORY_MB"))) * 1024 * 1024,
     )
+
+
+def min_actions() -> int:
+    """Read-only actions a turn needs, the default chat tools not counted, before it is offered scripts."""
+    return max(1, int(_setting("TOOL_SCRIPT_MIN_ACTIONS")))
 
 
 @lru_cache(maxsize=1)
@@ -217,9 +230,19 @@ def eligible_functions(executor: Any, tools_dict: Optional[Mapping[str, Any]] = 
     tools = tools_dict if isinstance(tools_dict, Mapping) else catalog.tools_dict
     if not isinstance(tools, Mapping):
         return []
+    return _eligible(executor, catalog.catalog(), tools, catalog.is_active)
+
+
+def _eligible(
+    executor: Any,
+    entries: Sequence[tool_search.CatalogEntry],
+    tools: Mapping[str, Any],
+    is_active: Callable[[str], bool],
+) -> List[ScriptFunction]:
+    """The read-only actions among ``entries`` a script may call."""
     functions: List[ScriptFunction] = []
     taken: set = set()
-    for entry in catalog.catalog():
+    for entry in entries:
         tool = tools.get(entry.tool_id)
         if not isinstance(tool, dict) or tool.get("client_side"):
             continue
@@ -255,7 +278,7 @@ def eligible_functions(executor: Any, tools_dict: Optional[Mapping[str, Any]] = 
                 params=params,
                 kwargs_only=kwargs_only,
                 returns=contract.returns,
-                active=catalog.is_active(entry.name),
+                active=is_active(entry.name),
                 counts=not _implicit_default(executor, tool),
             )
         )
@@ -464,18 +487,24 @@ def describe(functions: Sequence[ScriptFunction], *, searching: bool) -> str:
     listed = [f for f in functions if f.active]
     if not listed:
         return head + "No listed tool can be called from a script yet; search_tools finds them."
-    room = _DESCRIPTION_BUDGET - len(head)
     for detailed, docs in ((True, True), (False, True), (False, False)):
-        stubs = render_stubs(listed, detailed=detailed, docs=docs)
-        if len(stubs) <= room:
-            return f"{head}Functions:\n{stubs}"
+        text = f"{head}Functions:\n{render_stubs(listed, detailed=detailed, docs=docs)}"
+        if len(text) <= _DESCRIPTION_BUDGET:
+            return text
     shown: List[ScriptFunction] = []
     for function in listed:
-        if len(render_stubs(shown + [function], detailed=False, docs=False)) > room - 200:
+        if len(_names_fallback(head, shown + [function], listed)) > _DESCRIPTION_BUDGET:
             break
         shown.append(function)
+    return _names_fallback(head, shown, listed)
+
+
+def _names_fallback(head: str, shown: Sequence[ScriptFunction], listed: Sequence[ScriptFunction]) -> str:
+    """The description with signatures for ``shown`` and only the names of the rest of ``listed``."""
     rest = [f.name for f in listed[len(shown):]]
-    names = ", ".join(rest[:30]) + (f", and {len(rest) - 30} more" if len(rest) > 30 else "")
+    names = ", ".join(rest[:_NAMES_LISTED])
+    if len(rest) > _NAMES_LISTED:
+        names += f", and {len(rest) - _NAMES_LISTED} more"
     return (
         f"{head}Functions:\n{render_stubs(shown, detailed=False, docs=False)}\n"
         f"# Also callable with the same parameters as the tool of that name: {names}"
@@ -513,7 +542,7 @@ def name_free(tools_dict: Mapping[str, Any], executor: Any) -> bool:
 
 
 def offer(agent: Any, tools_dict: Any) -> bool:
-    """Add ``run_tool_script`` to the turn when it has enough read-only actions; whether the turn has it."""
+    """Add ``run_tool_script`` when the turn has enough read-only actions and lists one; whether it has it."""
     if not isinstance(tools_dict, dict):
         return False
     if RUN_TOOL_SCRIPT_TOOL_ID in tools_dict:
@@ -529,8 +558,11 @@ def offer(agent: Any, tools_dict: Any) -> bool:
     if not callable(append) or not isinstance(tools, list) or not name_free(tools_dict, executor):
         return False
     functions = eligible_functions(executor, tools_dict)
-    minimum = max(1, int(getattr(settings, "TOOL_SCRIPT_MIN_ACTIONS", 3) or 3))
-    if sum(1 for f in functions if f.counts) < minimum or not available():
+    if sum(1 for f in functions if f.counts) < min_actions() or not available():
+        return False
+    if not any(f.active and f.counts for f in functions):
+        # Stubs for nothing would cost every round; a search or a call by name that lists one offers it then.
+        catalog.after_activate = lambda: _offer_later(agent, tools_dict)
         return False
     action = run_tool_script_action(describe(functions, searching=catalog.searching))
     tools_dict[RUN_TOOL_SCRIPT_TOOL_ID] = {
@@ -545,9 +577,30 @@ def offer(agent: Any, tools_dict: Any) -> bool:
         return False
     # In place: the turn's catalog holds this very list.
     tools.extend(schemas)
+    catalog.after_activate = None
     catalog.register(schemas, getattr(executor, "_name_to_tool", None) or {})
     logger.info("tool_script_offered", extra={"functions": len(functions)})
     return True
+
+
+def _offer_later(agent: Any, tools_dict: Dict[str, Any]) -> Optional[str]:
+    """Offer ``run_tool_script`` after a search listed more actions; a note for the search result when it did."""
+    if not offer(agent, tools_dict):
+        return None
+    return (
+        f"{RUN_TOOL_SCRIPT} is now available too: one Python script can call read-only tools like these many times "
+        "and return only what you need."
+    )
+
+
+def could_offer(agent: Any, tools_dict: Mapping[str, Any], entries: Sequence[tool_search.CatalogEntry]) -> bool:
+    """Whether a turn with ``entries`` gets ``run_tool_script`` once one of its read-only actions is listed."""
+    supports = getattr(agent, "_llm_supports_tools", None)
+    if not enabled_for(agent) or (callable(supports) and not supports()):
+        return False
+    executor = getattr(agent, "tool_executor", None)
+    functions = _eligible(executor, entries, tools_dict, lambda _name: False)
+    return sum(1 for f in functions if f.counts) >= min_actions() and available()
 
 
 # --- values across the boundary -----------------------------------------------------------------------------

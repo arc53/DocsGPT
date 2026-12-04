@@ -7,7 +7,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from docsgpt.core.settings import settings
 
@@ -132,6 +132,9 @@ class ToolCatalog:
         self._active: Set[str] = set(active)
         self._tools_dict = tools_dict
         self._index: Optional[Tuple[List[CatalogEntry], List[Counter], List[float], Dict[str, int], float]] = None
+        #: Called after actions are listed (``run_tool_script`` waits for a read-only one); returns a note or None.
+        self.after_activate: Optional[Callable[[], Optional[str]]] = None
+        self._notes: List[str] = []
 
     @property
     def tools_dict(self) -> Dict:
@@ -177,7 +180,21 @@ class ToolCatalog:
             self._record(entry)
         if added:
             logger.info("tool_search_activated", extra={"actions": added})
+            self._after_activate()
         return added
+
+    def _after_activate(self) -> None:
+        """Run the ``after_activate`` hook, keeping its note for the search result."""
+        hook = self.after_activate
+        if hook is None:
+            return
+        try:
+            note = hook()
+        except Exception:
+            logger.warning("tool_search_after_activate_failed", exc_info=True)
+            return
+        if isinstance(note, str) and note:
+            self._notes.append(note)
 
     def register(self, schemas: Sequence[Dict], mapping: Mapping[str, Any]) -> None:
         """Add tools a turn joined after its catalog was made (``query_tool_result``) as core and already sent."""
@@ -278,10 +295,13 @@ class ToolCatalog:
         found = self.search(text, count)
         if not found:
             return f'No tools match "{text}". Try other words. {self._groups_line()}'
+        self._notes = []
         newly = set(self.activate([entry.name for entry in found]))
         lines = [f'{len(found)} tool(s) match "{text}"; call them directly now:']
         for entry in found:
             lines.append(self._summary(entry, newly_added=entry.name in newly))
+        lines.extend(self._notes)
+        self._notes = []
         return "\n".join(lines)
 
     def _groups_line(self) -> str:
@@ -489,12 +509,13 @@ def _groups_text(groups: List[Tuple[str, int]]) -> str:
     return shown + more
 
 
-def _search_description(groups: List[Tuple[str, int]]) -> str:
-    """The ``search_tools`` description: what it does and which tools it reaches."""
+def _search_description(groups: List[Tuple[str, int]], scripts: bool = False) -> str:
+    """The ``search_tools`` description: what it does, which tools it reaches, and whether scripts can call them."""
+    script_note = "Read-only matches can also be called together from one run_tool_script. " if scripts else ""
     return (
         "More tools are available than are listed here. Search them by what you need to do (a few words, "
         "e.g. 'create issue' or 'send message'); the matches become callable right away. Search before "
-        f"saying a task can't be done. Searchable tools (actions): {_groups_text(groups)}."
+        f"saying a task can't be done. {script_note}Searchable tools (actions): {_groups_text(groups)}."
     )
 
 
@@ -546,9 +567,15 @@ def prepare(
         if decided or not _should_defer(agent, entries, mapping, executor):
             executor.tool_catalog = ToolCatalog(entries, schemas, {entry.name for entry in entries}, tools_dict)
             return schemas
+        from docsgpt.agents import tool_scripts
         from docsgpt.agents.tools.search_tools import add_search_tools_tool
 
-        add_search_tools_tool(tools_dict, _search_description(_groups(entries)))
+        try:
+            scripts = tool_scripts.could_offer(agent, tools_dict, entries)
+        except Exception:
+            logger.debug("deciding whether scripts can call found tools failed", exc_info=True)
+            scripts = False
+        add_search_tools_tool(tools_dict, _search_description(_groups(entries), scripts))
         tools_dict[SEARCH_TOOLS_TOOL_ID]["config"][NAMED] = sorted(named)
         added = executor.append_tools_for_llm(tools_dict, [SEARCH_TOOLS_TOOL_ID])
         if not isinstance(added, list) or not added:

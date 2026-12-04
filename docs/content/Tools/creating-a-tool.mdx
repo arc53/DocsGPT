@@ -224,11 +224,11 @@ class WeatherTool(Tool):
     }
 ```
 
-`returns` is the JSON Schema of the value `execute_action` returns. If the action returns JSON text and `returns` describes an object or an array, a script gets the parsed value. `read_only=True` marks an action with no side effects. It counts only when the action's name has no write verb (`create`, `update`, `delete`, `send`, `run`, `mark`, and so on), so an action named `run_report` is never treated as read-only.
+`returns` is the JSON Schema of the value `execute_action` returns. If the action returns JSON text and `returns` describes an object or an array, a script gets the parsed value. `read_only=True` marks an action with no side effects. DocsGPT takes the mark as you declare it, whatever the action is called: an action named `run_report` that only reads can be marked read-only. (A read-only hint from an MCP server or an API tool counts only when the action's name has no write verb, because a server or a client wrote it, not your code.)
 
-Neither is sent in the tool definitions the model gets every turn. They are used by [tool search](/Tools/large-toolsets#tool-search), which shows what a match returns, and by [tool scripts](/Tools/large-toolsets#tool-scripts), which can call only read-only actions and type their functions from `returns`. An action without a contract still works everywhere, but scripts can't call it.
+Neither is sent in the tool definitions the model gets every turn. They are used by [tool search](/Tools/large-toolsets#tool-search), which shows what a match returns, and by [tool scripts](/Tools/large-toolsets#tool-scripts), which can call only read-only actions and type their functions from `returns`. An action without a contract still works everywhere. Scripts can call it only when the tool's own `get_actions_metadata()` sets `"access": "read"` on it; a contract's mark comes first when both are there. Only what your code declares counts: an `access` stamped on a stored tool row, or worked out from the action's name, does not let a script call the action.
 
-`action_contracts` is found through the module named by the tool's key, so it works only for a tool in its own module under `docsgpt/agents/tools/`. It is separate from the `access` field above: `access` decides permissions and approval, and `action_contracts` decides what scripts may call. Mark a read-only action in both.
+DocsGPT reads `action_contracts` from the class `ToolManager` loads for the tool's key: the `Tool` subclass the module `docsgpt/agents/tools/<key>.py` defines, or else one it imports. The `access` field above decides permissions and approval, so mark a read-only action in both: `access` for the permission checks, `action_contracts` for its return schema.
 
 ## Configuration & Secrets Management
 

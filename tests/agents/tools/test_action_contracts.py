@@ -6,6 +6,7 @@ import importlib
 import inspect
 import json
 import pkgutil
+from types import SimpleNamespace
 from typing import Any, Dict
 from unittest.mock import patch
 
@@ -49,6 +50,7 @@ READ_ONLY = {
     "postgres.postgres_get_schema",
     "query_tool_result.query_tool_result",
     "read_webpage.read_webpage",
+    "run_tool_script.run_tool_script",
     "scheduler.list_scheduled_tasks",
     "search_tools.search_tools",
     "think.reason",
@@ -251,9 +253,16 @@ class TestResolution:
     def test_a_server_cannot_pass_a_write_off_as_a_read(self, annotations, name):
         assert is_read_only("mcp_tool", {"name": name, "annotations": annotations}) is False
 
-    def test_api_actions_read_on_get_and_head_only(self):
+    def test_api_actions_read_on_get_head_and_options_only(self):
+        from docsgpt.agents.tools import action_contracts
+        from docsgpt.connectors import permissions
+
         assert is_read_only("api_tool", {"name": "a", "method": "GET"}) is True
         assert is_read_only("api_tool", {"name": "a", "method": "head"}) is True
+        assert is_read_only("api_tool", {"name": "a", "method": "OPTIONS"}) is True
+        # Permissions and scripts read the one list.
+        assert permissions.action_access("api_tool", {"name": "a", "method": "OPTIONS"}) == "read"
+        assert action_contracts.READ_ONLY_METHODS is permissions.READ_ONLY_METHODS
         assert is_read_only("api_tool", {"name": "a", "method": "POST"}) is False
         assert is_read_only("api_tool", {"name": "a", "method": "GET", "annotations": {"readOnlyHint": False}}) is False
         # An API tool's actions are client-editable: a hint can't make a POST a read.
@@ -277,6 +286,156 @@ class TestResolution:
         tool = {"name": "todo_list", "actions": [{"name": "todo_get", "active": True}]}
         found = action_contract(tool, "todo_get")
         assert found.read_only is True and found.returns["type"] == "string"
+
+
+@pytest.fixture
+def reports_tool(monkeypatch):
+    """A code-defined tool ``reports`` that ``ToolManager`` would resolve, with the resolver's caches empty."""
+    from docsgpt.agents.tools import action_contracts
+    from docsgpt.agents.tools.action_contracts import contract
+    from docsgpt.agents.tools.base import Tool
+
+    class ReportsTool(Tool):
+        action_contracts = {
+            "run_report": contract({"type": "object"}, read_only=True),
+            "list_reports": contract(read_only=False),
+        }
+
+        def __init__(self, config, user_id=None):
+            self.config = config
+
+        def execute_action(self, action_name, **kwargs):
+            return {}
+
+        def get_actions_metadata(self):
+            return [
+                {"name": "run_report"},
+                {"name": "list_reports", "access": "read"},
+                {"name": "export_reports", "access": "read"},
+                {"name": "get_summary"},
+                {"name": "purge_reports", "access": "write"},
+            ]
+
+        def get_config_requirements(self):
+            return {}
+
+    resolved = []
+
+    def tool_class(name):
+        resolved.append(name)
+        if name != "reports":
+            raise ImportError(name)
+        return ReportsTool
+
+    monkeypatch.setattr(action_contracts, "_CLASSES", {})
+    monkeypatch.setattr(action_contracts, "_DECLARED_ACCESS", {})
+    monkeypatch.setattr("docsgpt.agents.tools.tool_manager.tool_class", tool_class)
+    return SimpleNamespace(cls=ReportsTool, resolved=resolved)
+
+
+@pytest.mark.unit
+class TestCodeDefinedMarks:
+    def test_a_builtin_contract_counts_as_declared_whatever_the_name(self, reports_tool):
+        assert is_read_only("reports", {"name": "run_report"}) is True
+        assert returns_schema("reports", {"name": "run_report"}) == {"type": "object"}
+        # The same hint from an MCP server is held to the name.
+        assert is_read_only("mcp_tool", {"name": "run_report", "annotations": {"readOnlyHint": True}}) is False
+
+    def test_a_contract_wins_over_the_metadata(self, reports_tool):
+        assert is_read_only("reports", {"name": "list_reports"}) is False
+
+    def test_an_access_the_author_declared_marks_a_read_without_a_contract(self, reports_tool):
+        assert is_read_only("reports", {"name": "export_reports"}) is True
+        assert is_read_only("reports", {"name": "purge_reports"}) is False
+
+    def test_no_access_is_guessed_from_the_name(self, reports_tool):
+        assert is_read_only("reports", {"name": "get_summary"}) is False
+
+    def test_an_access_on_a_stored_row_is_not_trusted(self, reports_tool):
+        # Rows are stamped with a guessed ``access`` and clients can edit them; only the code counts.
+        assert is_read_only("reports", {"name": "get_summary", "access": "read"}) is False
+        assert is_read_only("mcp_tool", {"name": "get_page", "access": "read"}) is False
+        assert is_read_only("api_tool", {"name": "add", "method": "POST", "access": "read"}) is False
+
+    def test_the_class_is_resolved_as_tool_manager_resolves_it(self, reports_tool):
+        # ``ReportsTool`` lives in this test module, not in ``docsgpt.agents.tools.reports``.
+        assert reports_tool.cls.__module__ != "docsgpt.agents.tools.reports"
+        assert is_read_only("reports", {"name": "run_report"}) is True
+        assert reports_tool.resolved == ["reports"]
+        is_read_only("reports", {"name": "export_reports"})
+        assert reports_tool.resolved == ["reports"]
+
+    def test_a_tool_that_does_not_resolve_reads_nothing_and_is_tried_again(self, reports_tool):
+        from docsgpt.agents.tools import action_contracts
+
+        assert is_read_only("missing", {"name": "x"}) is False
+        tries = len(reports_tool.resolved)
+        assert is_read_only("missing", {"name": "x"}) is False
+        assert len(reports_tool.resolved) > tries and "missing" not in action_contracts._CLASSES
+
+    def test_a_class_that_needs_more_than_a_config_declares_nothing(self, reports_tool, monkeypatch):
+        def refuse(self, config, user_id):
+            raise TypeError("user_id is required")
+
+        monkeypatch.setattr(reports_tool.cls, "__init__", refuse)
+        assert is_read_only("reports", {"name": "export_reports"}) is False
+        assert is_read_only("reports", {"name": "run_report"}) is True
+
+
+@pytest.mark.unit
+class TestToolClass:
+    def _module(self, monkeypatch, *classes):
+        import types
+
+        from docsgpt.agents.tools import tool_manager
+
+        module = types.ModuleType("docsgpt.agents.tools.fake_tool")
+        for cls in classes:
+            setattr(module, cls.__name__, cls)
+        real = tool_manager.importlib.import_module
+        monkeypatch.setattr(
+            tool_manager.importlib, "import_module",
+            lambda name, *a: module if name == module.__name__ else real(name, *a),
+        )
+        return module
+
+    def _tool(self, name, module_name):
+        from docsgpt.agents.tools.base import Tool
+
+        class Made(Tool):
+            def __init__(self, config, user_id=None):
+                self.config = config
+
+            def execute_action(self, action_name, **kwargs):
+                return None
+
+            def get_actions_metadata(self):
+                return []
+
+            def get_config_requirements(self):
+                return {}
+
+        Made.__name__ = Made.__qualname__ = name
+        Made.__module__ = module_name
+        return Made
+
+    def test_a_class_the_module_imports_is_found(self, monkeypatch):
+        from docsgpt.agents.tools.tool_manager import tool_class
+
+        imported = self._tool("ImportedTool", "somewhere.else")
+        self._module(monkeypatch, imported)
+        assert tool_class("fake_tool") is imported
+
+    def test_the_modules_own_class_comes_first(self, monkeypatch):
+        from docsgpt.agents.tools.tool_manager import ToolManager, tool_class
+
+        imported = self._tool("AImportedTool", "somewhere.else")
+        own = self._tool("ZOwnTool", "docsgpt.agents.tools.fake_tool")
+        self._module(monkeypatch, imported, own)
+        assert tool_class("fake_tool") is own
+        manager = ToolManager.__new__(ToolManager)
+        manager.config = {}
+        assert isinstance(manager.load_tool("fake_tool", {}), own)
 
 
 @pytest.mark.unit

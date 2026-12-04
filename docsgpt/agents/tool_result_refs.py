@@ -81,7 +81,8 @@ def result_scope(executor: Any) -> Optional[Tuple[str, str]]:
         value = getattr(executor, attr, None)
         if isinstance(value, (str, uuid.UUID)) and str(value):
             return user, f"{attr}:{value}"
-    # A turn with no conversation or run (``save_conversation=False``) keeps its results in memory for the turn.
+    # A turn with no conversation or run keeps its results in memory for the turn: a ``persist: false``
+    # request, or a stateless ``/v1`` call without a conversation id.
     scope = getattr(executor, "_result_ref_scope", None)
     if not scope:
         scope = f"{_TURN_PREFIX}{uuid.uuid4().hex}"

@@ -85,13 +85,13 @@ Tool search starts when the agent's own actions in a turn are more than `TOOL_SE
 
 These stay listed every turn:
 
-- DocsGPT's server tools: retrieval (`internal`, `graph_search`, `wiki`), `think`, `ask_user`, attachments, `view_image`, `check_job`, `report_cannot_complete`, `query_tool_result` and `run_tool_script`
+- DocsGPT's server tools: retrieval (`internal`, `graph_search`, `wiki`), `think`, `ask_user`, attachments, `view_image`, `check_job`, `report_cannot_complete`, and `query_tool_result` and `run_tool_script` once the turn has them
 - client-side tools (tools the API caller runs)
 - actions called earlier in the conversation, so a multi-turn chat doesn't search again
 - actions called earlier in the same turn, including a turn resumed after an approval
 - actions the agent's prompt names (see below)
 
-The `search_tools` description names the tools it reaches and how many actions each has, for example `GitHub (41), Notion (12)`. The model calls it with a few words or an exact name:
+The `search_tools` description names the tools it reaches and how many actions each has, for example `GitHub (41), Notion (12)`. When the turn can get [tool scripts](#tool-scripts), it also says that read-only matches can be called together from one script. The model calls it with a few words or an exact name:
 
 ```text
 search_tools(query="create issue", limit=5)
@@ -138,9 +138,9 @@ When the stubs would be long, the description shows signatures only, then names 
 
 A script can call only actions that read and don't need approval:
 
-- built-in tool actions that declare themselves read-only (see [Creating a Custom Tool](/Tools/creating-a-tool#describing-results-and-read-only-actions)),
+- built-in and custom Python tool actions their code declares read-only, in `action_contracts` or with `"access": "read"` in the tool's own metadata (see [Creating a Custom Tool](/Tools/creating-a-tool#describing-results-and-read-only-actions)),
 - MCP actions the server marks `readOnlyHint` with no `destructiveHint` and no write verb in their name (see [MCP Tools](/Tools/mcp-tools#read-and-write-actions)), and every action of a built-in connector's read-only endpoint, such as GitHub's,
-- API tool actions that use `GET` or `HEAD` (see [API Tool](/Tools/api-tool#response-schemas-and-tool-scripts)).
+- API tool actions that use `GET`, `HEAD` or `OPTIONS` (see [API Tool](/Tools/api-tool#response-schemas-and-tool-scripts)).
 
 An action set to **Needs approval** is left out, and so are client-side tools, `ask_user`, the remote device, the code executor, the artifact tool, `check_job`, `view_image`, `think`, `monitor_list`, the attachments reader and the meta-tools on this page. Actions held back by tool search can be called from a script by name: the description shows stubs only for the listed ones.
 
@@ -148,7 +148,9 @@ Scripts run their calls without a person watching each one, so the read-only rul
 
 A call returns the tool's value as plain JSON data: an MCP tool's structured content, an API action's response body, or a built-in tool's result (parsed when it is JSON text and the tool says it returns an object or a list). A failed call raises an exception the script can catch. Calls run one at a time in the order the script makes them; `asyncio.gather` works but does not run them in parallel. Script calls always run in the foreground and are never handed off to a [background job](/Tools/background-jobs).
 
-The tool is offered when tool scripts are on, the [Monty](https://github.com/pydantic/monty) sandbox is installed (it is a core dependency), and the turn has at least `TOOL_SCRIPT_MIN_ACTIONS` (3) actions a script can call. In an agentless chat, the default chat tools (`DEFAULT_CHAT_TOOLS`) don't count toward that number, though a script can call them.
+The tool is offered when tool scripts are on, the [Monty](https://github.com/pydantic/monty) sandbox is installed (it is a core dependency), the turn has at least `TOOL_SCRIPT_MIN_ACTIONS` (3) actions a script can call, and at least one of them is listed for the model. In an agentless chat, the default chat tools (`DEFAULT_CHAT_TOOLS`) don't count toward either condition, though a script can call them.
+
+The actions counted toward `TOOL_SCRIPT_MIN_ACTIONS` include those held back by [tool search](#tool-search). When tool search holds back every one of them, the turn starts without `run_tool_script`, so it doesn't pay for the tool's description in every model call. Once a search, or a call by name, lists one of them, `run_tool_script` is added for the rest of the turn; a search that adds it says so in its result. A turn resumed after an approval keeps it.
 
 ### The sandbox
 
@@ -187,7 +189,7 @@ Set these in `.env`. The [Settings Reference](/Deploying/Settings-Reference#agen
 | `TOOL_SEARCH_ENABLED` | `true` | Tool search for agents past the threshold |
 | `TOOL_SEARCH_THRESHOLD` | `30` | An agent's own actions before the rest wait for `search_tools` |
 | `TOOL_SCRIPT_ENABLED` | `true` | Offer `run_tool_script` |
-| `TOOL_SCRIPT_MIN_ACTIONS` | `3` | Actions a script can call before the tool is offered |
+| `TOOL_SCRIPT_MIN_ACTIONS` | `3` | Actions a script can call, listed or held back, before the tool is offered |
 | `TOOL_SCRIPT_MAX_CALLS` | `50` | Tool calls per script |
 | `TOOL_SCRIPT_MAX_CALLS_PER_TURN` | `200` | Tool calls by all of a turn's scripts |
 | `TOOL_SCRIPT_TIMEOUT_SECONDS` | `30` | Computing seconds per script, tool calls not counted |

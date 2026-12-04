@@ -36,7 +36,8 @@ _WRITE_WORDS = frozenset((
     "run", "invoke", "trigger", "start", "stop", "cancel", "close", "merge", "approve", "reject", "reply",
     "comment", "mark", "enable", "disable", "grant", "revoke", "transfer", "import", "sync", "lock", "unlock",
 ))
-_SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
+# HTTP methods an API tool action reads with; every other method writes.
+READ_ONLY_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _NON_WORD = re.compile(r"[^A-Za-z0-9]+")
 
@@ -81,7 +82,7 @@ def action_access(tool_name: Optional[str], action: dict) -> str:
         ``read`` or ``write``.
     """
     method = (action.get("method") or "").upper()
-    unsafe_api_method = tool_name == "api_tool" and method and method not in _SAFE_METHODS
+    unsafe_api_method = tool_name == "api_tool" and method and method not in READ_ONLY_METHODS
     access = action.get("access")
     if access == ACCESS_WRITE or (access == ACCESS_READ and unsafe_api_method):
         return ACCESS_WRITE
