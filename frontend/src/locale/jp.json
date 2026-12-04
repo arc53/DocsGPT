@@ -3693,6 +3693,7 @@
       "descriptions": {
         "brave": "Brave Search API でウェブと画像を検索します。",
         "confluence": "Confluence のスペースとページをナレッジに同期します。",
+        "context_dev": "Context.dev のクエリに関連する Highlights でウェブを検索します。",
         "custom_mcp": "任意のリモート Model Context Protocol サーバーに接続します。",
         "custom_openapi": "OpenAPI 仕様をインポートし、そのエンドポイントをツールとして呼び出します。",
         "github": "リポジトリをナレッジに同期し、エージェントがコード、Issue、プルリクエストを読めるようにします。",

@@ -4015,6 +4015,7 @@
       "descriptions": {
         "brave": "Поиск в интернете и по картинкам через Brave Search API.",
         "confluence": "Синхронизирует пространства и страницы Confluence в знания.",
+        "context_dev": "Поиск в интернете с релевантными запросу Highlights от Context.dev.",
         "custom_mcp": "Подключает любой удалённый сервер Model Context Protocol.",
         "custom_openapi": "Импортирует спецификацию OpenAPI и вызывает её эндпоинты как инструменты.",
         "github": "Синхронизируйте репозитории в базу знаний и дайте агентам читать код, issues и pull requests.",
