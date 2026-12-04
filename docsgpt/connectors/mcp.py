@@ -71,6 +71,7 @@ def _discover(user_id: str, connection: dict, tool: dict) -> list[dict]:
 
 def _classified(connection: dict, config: dict, actions: list[dict]) -> list[dict]:
     """``actions`` as read from ``config``'s server: strictly on a write endpoint, all reads on its read-only one."""
+    actions = [{k: v for k, v in action.items() if k != READ_ONLY_ENDPOINT} for action in actions]
     definition = _builtin_definition(connection)
     if definition is None or not definition.mcp_write_url:
         return actions
