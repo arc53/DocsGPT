@@ -508,19 +508,12 @@ def _unparsed_files_report(reader: Any, base_dir: str) -> Dict[str, Any]:
     return {"files_unparsed": len(paths), "unparsed_files": paths[:_UNPARSED_FILES_LISTED]}
 
 
-# Define a function to extract metadata from a given filename.
-
-
-def metadata_from_filename(title):
-    return {"title": title}
-
-
 def filename_metadata(name: str) -> Dict[str, str]:
-    """An upload reader's file callback: the file's name as ``filename``, never as ``title`` (D14).
+    """Every reader's file callback: the file's name as ``filename``, never as ``title`` (D14).
 
     The parser's title (an HTML ``<title>``, a PDF's) is left to win; a file
-    without one is titled by its original name when its identity is stamped
-    (``stamp_upload_documents``).
+    without one is titled by its original name or its upstream title when its
+    identity is stamped (``stamp_upload_documents``, ``stamp_connector_chunks``).
     """
     return {"filename": name}
 
@@ -5134,7 +5127,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                         exclude_hidden=True,
                         errors="ignore",
                         file_extractor=file_extractor,
-                        file_metadata=metadata_from_filename,
+                        file_metadata=filename_metadata,
                     ).load_data()
                 )
             finally:
@@ -7325,7 +7318,7 @@ def _read_within_budget(
         recursive=True,
         required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
         exclude_hidden=True,
-        file_metadata=metadata_from_filename,
+        file_metadata=filename_metadata,
         parse_cache_user=user,
     )
     try:
@@ -8624,7 +8617,7 @@ def _ingest_connector(
                     recursive=True,
                     required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
                     exclude_hidden=True,
-                    file_metadata=metadata_from_filename,
+                    file_metadata=filename_metadata,
                     parse_cache_user=user,
                 )
                 check_file_count(len(getattr(reader, "input_files", None) or []))
