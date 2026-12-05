@@ -454,7 +454,6 @@ class WikiTool(Tool):
             page = WikiPagesRepository(conn).get_by_path(self.source_id, path)
         if not page or page.get("content") is None:
             return f"Error: Page not found: {path}"
-        self._saw(page)
         content = str(page["content"])
         if view_range and len(view_range) == 2:
             lines = content.split("\n")
@@ -462,10 +461,13 @@ class WikiTool(Tool):
             start_idx = max(0, start - 1)
             end_idx = min(len(lines), end)
             if start_idx >= len(lines):
+                # Nothing shown: the version read before still stands.
                 return f"Error: Line range out of bounds. Page has {len(lines)} lines."
+            self._saw(page)
             selected = lines[start_idx:end_idx]
             numbered = [f"{i}: {line}" for i, line in enumerate(selected, start=start)]
             return self._fence_page(path, "\n".join(numbered), page)
+        self._saw(page)
         return self._fence_page(path, content, page)
 
     def _saw(self, page: Optional[Dict[str, Any]]) -> None:

@@ -948,6 +948,19 @@ class TestTheAgentWritesAtTheVersionItRead:
         assert "changed since it was read" in result
         assert self._content(pg_conn, source_id, "/docs/a.md") == "two"
 
+    def test_a_view_out_of_range_keeps_the_version_read_before(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one\ntwo")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "three")
+
+        error = tool.execute_action("wiki_view", path="/a.md", view_range=[50, 60])
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert error.startswith("Error: Line range")
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "three"
+
     def test_insert_after_a_human_edit_conflicts(self, pg_wiki, pg_conn):
         tool, source_id = pg_wiki
         self._human_edit(pg_conn, source_id, "/a.md", "one")
