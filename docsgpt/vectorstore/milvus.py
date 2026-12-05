@@ -219,6 +219,17 @@ class MilvusStore(BaseVectorStore):
         self._client.insert(collection_name=self._collection, data=rows)
         return ids
 
+    def rows_for(self, texts: List[str]) -> int:
+        """How many rows (and ids) :meth:`add_texts` writes for ``texts``, counting each split text's pieces.
+
+        Args:
+            texts: The texts about to be added.
+
+        Returns:
+            The number of rows a complete write gives back.
+        """
+        return sum(len(_split_text(text or "")) for text in texts)
+
     def save_local(self, *args, **kwargs):
         """No-op: Milvus persists server-side."""
         pass

@@ -274,7 +274,8 @@ class _Store:
     """A real ``BaseVectorStore`` subclass held in a dict, built lazily so the import stays local."""
 
     @staticmethod
-    def make(add_failures=0, overrides_add_chunks=False):
+    def make(add_failures=0, overrides_add_chunks=False, split_over=None):
+        """A store; with ``split_over``, a text longer than that is written as two rows, as Milvus does."""
         from docsgpt.vectorstore.base import BaseVectorStore
 
         class Store(BaseVectorStore):
@@ -294,9 +295,11 @@ class _Store:
                 self.writes.append(len(texts))
                 ids = []
                 for text, meta in zip(texts, metadatas):
-                    cid = str(len(self.chunks) + 1)
-                    self.chunks[cid] = {"doc_id": cid, "text": text, "metadata": dict(meta)}
-                    ids.append(cid)
+                    halves = [text[: split_over], text[split_over:]] if split_over and len(text) > split_over else [text]
+                    for half in halves:
+                        cid = str(len(self.chunks) + 1)
+                        self.chunks[cid] = {"doc_id": cid, "text": half, "metadata": dict(meta)}
+                        ids.append(cid)
                 return ids
 
             def get_chunks(self, *a, **k):
@@ -310,6 +313,8 @@ class _Store:
 
         if overrides_add_chunks:
             Store.add_chunks = lambda self, texts, metadatas=None: self.add_texts(texts, metadatas)
+        if split_over:
+            Store.rows_for = lambda self, texts: sum(2 if len(t) > split_over else 1 for t in texts)
         return Store()
 
 
@@ -337,6 +342,31 @@ class TestBatchedWrites:
         monkeypatch.setattr(incremental, "_sleep", lambda s: None)
         with pytest.raises(RuntimeError):
             incremental.add_chunks(_Store.make(add_failures=incremental.ADD_TRIES), [("t", {})])
+
+    def test_a_text_the_store_splits_into_rows_is_a_complete_write(self, monkeypatch):
+        monkeypatch.setattr(incremental, "_sleep", lambda s: None)
+        store = _Store.make(split_over=5)
+        chunks = [("long text", {"source": "a"}), ("short", {"source": "b"}), ("tiny", {"source": "c"})]
+
+        assert incremental.add_chunks(store, chunks, batch=2) == 3
+
+        assert store.writes == [2, 1]
+        assert sorted(c["text"] for c in store.chunks.values()) == ["long ", "short", "text", "tiny"]
+
+    def test_a_write_short_of_its_rows_raises_and_removes_what_it_left(self, monkeypatch):
+        monkeypatch.setattr(incremental, "_sleep", lambda s: None)
+        store = _Store.make(split_over=5)
+        store.add_texts(["kept"], [{"source": "z"}])
+        real = store.add_texts
+
+        def short(texts, metadatas=None, *a, **k):
+            return real(texts, metadatas)[:-1]  # one row's id missing from the reply
+
+        monkeypatch.setattr(store, "add_texts", short)
+        with pytest.raises(RuntimeError, match="added 1 of 2"):
+            incremental.add_chunks(store, [("long text", {"source": "a"})])
+
+        assert [c["text"] for c in store.chunks.values()] == ["kept"]
 
     def test_a_short_delete_names_the_paths_left(self, monkeypatch):
         store = _Store.make()

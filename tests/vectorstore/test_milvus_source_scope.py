@@ -155,3 +155,36 @@ class TestMilvusExpressionsAndFieldCap:
 
         store._embeddings.embed_documents.assert_not_called()
         store._client.insert.assert_not_called()
+
+
+@pytest.mark.unit
+class TestMilvusSplitRows:
+    """A text over the ``text`` field's cap is stored as several rows (one id each)."""
+
+    def _embedding_store(self):
+        store = _store()
+        store._embeddings = MagicMock()
+        store._embeddings.embed_documents.side_effect = lambda texts: [[0.1, 0.2] for _ in texts]
+        return store
+
+    def test_rows_for_counts_the_rows_a_split_writes(self):
+        from docsgpt.vectorstore.milvus import TEXT_MAX_BYTES
+
+        store = self._embedding_store()
+        texts = ["x" * (TEXT_MAX_BYTES * 2 + 1), "small", ""]
+
+        assert store.rows_for(texts) == 5 == len(store.add_texts(texts, [{}, {}, {}]))
+
+    def test_a_sync_adds_a_split_chunk_and_the_files_after_it(self, monkeypatch):
+        from docsgpt.parser import incremental
+        from docsgpt.vectorstore.milvus import TEXT_MAX_BYTES
+
+        monkeypatch.setattr(incremental, "_sleep", lambda s: None)
+        store = self._embedding_store()
+        chunks = [("x" * (TEXT_MAX_BYTES + 10), {"source": "a.md"}), ("small", {"source": "b.md"})]
+
+        assert incremental.add_chunks(store, chunks, source_id="src-A", batch=1) == 2
+
+        inserts = [call.kwargs["data"] for call in store._client.insert.call_args_list]
+        assert [len(rows) for rows in inserts] == [2, 1]
+        assert inserts[1][0]["text"] == "small" and inserts[1][0]["metadata"]["source"] == "b.md"

@@ -929,6 +929,21 @@ class BaseVectorStore(ABC):
         """Ids of the chunks whose ``metadata.source`` is one of ``paths``."""
         return self._chunk_ids_where(lambda metadata: metadata.get("source"), paths)
 
+    def rows_for(self, texts: List[str]) -> int:
+        """How many ids :meth:`add_texts` returns for ``texts``: one per row it writes.
+
+        One per text here; a store that writes a long text as several rows
+        (Milvus) overrides this, so a caller can tell a complete write from a
+        short one.
+
+        Args:
+            texts: The texts about to be added.
+
+        Returns:
+            The number of rows, and so of ids, a complete write gives back.
+        """
+        return len(texts)
+
     def add_chunks(self, texts: List[str], metadatas: Optional[List[Dict[str, Any]]] = None) -> List[str]:
         """Add several chunks, all or none; stores that save per write override this to save once.
 
