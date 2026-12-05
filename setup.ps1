@@ -378,6 +378,7 @@ function Configure-VectorStore {
         "1" {
             Write-EnvValue VECTOR_STORE "pgvector"
             $pgvector_conn = Read-Host "Enter a pgvector connection string (leave empty to use the bundled Postgres)"
+            Remove-EnvKeys @("PGVECTOR_CONNECTION_STRING")
             if ($pgvector_conn) { Write-EnvValue PGVECTOR_CONNECTION_STRING "$pgvector_conn" }
             Write-ColorText "Vector store set to pgvector." -ForegroundColor "Green"
         }

@@ -259,6 +259,7 @@ configure_vector_store() {
         1)
             write_env VECTOR_STORE "pgvector"
             read -rp "$(echo -e "${DEFAULT_FG}Enter a pgvector connection string (leave empty to use the bundled Postgres): ${NC}")" pgvector_conn
+            remove_env_keys PGVECTOR_CONNECTION_STRING
             [ -n "$pgvector_conn" ] && write_env PGVECTOR_CONNECTION_STRING "$pgvector_conn"
             echo -e "${GREEN}Vector store set to pgvector.${NC}"
             ;;
