@@ -3710,7 +3710,10 @@ def _upload_through_the_api(pg_conn, monkeypatch) -> None:
     def _upload(full_path, file_data):
         form = {key: str(value) for key, value in file_data.items() if value is not None}
         with app.test_client() as client:
-            return client.post("/api/upload_index", headers={"X-Internal-Key": "k"}, data=form).json
+            response = client.post("/api/upload_index", headers={"X-Internal-Key": "k"}, data=form)
+        # The worker reads anything but a "skipped" answer as stored; some refusals answer 200.
+        assert response.status_code == 200 and response.json == {"status": "ok"}, (response.status_code, response.json)
+        return response.json
 
     monkeypatch.setattr(worker, "upload_index", _upload)
 
@@ -3950,6 +3953,16 @@ class TestStagedFullRebuild:
         unlisted.download_to_directory.reset_mock()
         assert staged.sync()["status"] == "unchanged"
         unlisted.download_to_directory.assert_not_called()
+
+    @pytest.mark.parametrize("drop", ["tokens", "user"])
+    def test_the_api_upload_fails_the_test_when_the_route_rejects_it(self, staged, monkeypatch, drop):
+        """A rejected upload changes nothing, which the failed-swap tests would read as the row kept."""
+        _upload_through_the_api(staged.pg, monkeypatch)
+        form = {"user": "dave", "name": "drive", "tokens": "1", "id": staged.source_id, "type": "connector:file"}
+        del form[drop]
+
+        with pytest.raises(AssertionError):
+            worker.upload_index("", form)
 
     def test_a_failed_swap_leaves_the_row_describing_the_live_index(self, staged, monkeypatch):
         _upload_through_the_api(staged.pg, monkeypatch)
