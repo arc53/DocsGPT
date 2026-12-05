@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-from docsgpt.api.user.resource_usage import used_by_many
+from docsgpt.api.user.resource_usage import EMPTY_USAGE, used_by_many
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
@@ -59,7 +59,7 @@ class TestTeamUsage:
     def test_an_outsider_learns_nothing(self, pg_conn):
         source, _agent = _setup(pg_conn)
         usage = used_by_many(pg_conn, STRANGER, "source", [source], deletable_ids=[])
-        assert usage[source] == {"agents": [], "others": 0}
+        assert usage[source] == EMPTY_USAGE
 
 
 def _uses(conn, sources: int, agents: int) -> tuple[list[str], set[str]]:

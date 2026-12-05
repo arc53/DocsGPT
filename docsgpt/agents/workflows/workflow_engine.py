@@ -84,6 +84,18 @@ StateValue = Any
 WorkflowState = Dict[str, StateValue]
 TEMPLATE_RESERVED_NAMESPACES = {"agent", "artifacts", "system", "source", "tools", "passthrough"}
 
+# ``_build_template_context`` fills ``source.*`` with the run's documents unless given a step's own.
+_RUN_DOCUMENTS = object()
+
+
+def _uses_template_syntax(text: Optional[str]) -> bool:
+    """Whether a step's system prompt is a template, by the rule chat prompts follow (``PromptRenderer``).
+
+    Text without ``{{ }}`` is sent as typed.
+    """
+    return bool(text) and "{{" in text and "}}" in text
+
+
 # Run ids become a sandbox-session / kernel-workspace path component; the gateway
 # only accepts [A-Za-z0-9_-]+, so any disallowed character is stripped before binding.
 _SESSION_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -1068,6 +1080,7 @@ class WorkflowEngine:
 
         from docsgpt.api.answer.services.prompt_renderer import (
             prompt_embeds_documents as _prompt_embeds_documents,
+            prompt_requests_citations as _prompt_requests_citations,
         )
 
         raw_config = node.config.get("config", node.config)
@@ -1142,12 +1155,23 @@ class WorkflowEngine:
                     f'Model "{node_model_id}" does not support structured output for node "{node.title}"'
                 )
 
-        node_prompt = node_config.system_prompt
+        # A saved prompt wins over the step's own text. Either is rendered like
+        # a chat prompt once the step's tools are known (below); text without
+        # template syntax is sent as typed.
+        raw_system_prompt = self._node_system_prompt(node_config)
+        renders_system_prompt = _uses_template_syntax(raw_system_prompt)
+        template_embeds_documents = _prompt_embeds_documents(node_config.prompt_template)
         doc_manifest = self._node_document_manifest(node_config)
-        if doc_manifest:
-            node_prompt = f"{node_prompt}\n\n{doc_manifest}" if node_prompt else doc_manifest
-        if node_config.file_passing == "lines" and node_config.input_documents:
-            node_prompt = f"{node_prompt}\n\n{LINES_INSTRUCTION}" if node_prompt else LINES_INSTRUCTION
+
+        def _with_notes(prompt: str) -> str:
+            # The documents manifest and the line rule follow the step's prompt.
+            if doc_manifest:
+                prompt = f"{prompt}\n\n{doc_manifest}" if prompt else doc_manifest
+            if node_config.file_passing == "lines" and node_config.input_documents:
+                prompt = f"{prompt}\n\n{LINES_INSTRUCTION}" if prompt else LINES_INSTRUCTION
+            return prompt
+
+        node_prompt = _with_notes(raw_system_prompt)
 
         # No ``agent_config`` here, deliberately: per-agent guardrails are not
         # wired through workflows yet, so a node runs the instance floor (which
@@ -1172,11 +1196,15 @@ class WorkflowEngine:
             "agent_id": getattr(self.agent, "agent_id", None),
             "json_schema": node_json_schema,
             "retrieved_docs": node_docs,
-            # A template that interpolates the documents itself already carries
-            # them; suppress the user-turn block so they are not sent twice.
-            "prompt_embeds_documents": _prompt_embeds_documents(
-                node_config.prompt_template
+            # A template (the message, or a rendered system prompt) that
+            # interpolates the documents itself already carries them; suppress
+            # the user-turn block so they are not sent twice.
+            "prompt_embeds_documents": template_embeds_documents or (
+                renders_system_prompt and _prompt_embeds_documents(raw_system_prompt)
             ),
+            # A system prompt with ``{{ source.citation_rules }}`` asks for
+            # ``[n]`` citations itself, as in chat.
+            "prompt_cites_sources": renders_system_prompt and _prompt_requests_citations(raw_system_prompt),
             # What the retrieval actually covered: a node whose folders are gone
             # or empty, or whose sources all went, searched nothing.
             "sources_were_searched": bool(self._node_search_outcome and self._node_search_outcome.searched),
@@ -1231,6 +1259,23 @@ class WorkflowEngine:
         node_attachments = self._materialize_node_attachments(
             node_config, node.title, self._agent_supported_attachment_types(node_agent)
         )
+        if renders_system_prompt:
+            # Rendered with the step's real tool set, read from its own
+            # executor once the caller's rules are on it.
+            rendered = self._render_node_prompt(
+                raw_system_prompt,
+                node_config,
+                node_docs,
+                self._node_enabled_tool_names(node_agent),
+                node_attachments,
+            )
+            if rendered is not None:
+                node_prompt = _with_notes(rendered)
+                node_agent.prompt = node_prompt
+            else:
+                # Sent raw: it no longer carries the documents or the citation rule.
+                node_agent.prompt_embeds_documents = template_embeds_documents
+                node_agent.prompt_cites_sources = False
         if node_attachments:
             if node_config.file_passing == "lines":
                 self._check_documents_fit(
@@ -2598,8 +2643,127 @@ class WorkflowEngine:
             )
             return template
 
-    def _build_template_context(self) -> Dict[str, Any]:
-        docs, docs_together = self._get_source_template_data()
+    def _node_system_prompt(self, node_config: AgentNodeConfig) -> str:
+        """The unrendered system prompt a step runs: its saved prompt, else its own text.
+
+        A saved prompt (``prompt_id``) resolves as the workflow's owner, like an
+        agent's prompt: one the owner can't use still runs while the editor who
+        attached it (its sponsor) qualifies, and otherwise falls back to the
+        ``default`` preset (``authorized_prompt_id``). A prompt that can't be
+        read falls back to the same preset rather than failing the step.
+
+        Args:
+            node_config: The step's configuration.
+
+        Returns:
+            The prompt text, before rendering.
+        """
+        prompt_id = (node_config.prompt_id or "").strip()
+        if not prompt_id:
+            return node_config.system_prompt
+        # Lazy: the chat service pulls in the API package.
+        from docsgpt.api.answer.services import stream_processor
+
+        resolved = stream_processor.authorized_prompt_id(
+            prompt_id, self._workflow_owner_id(), getattr(self.agent, "workflow_row", None), holder_type="workflow",
+        )
+        try:
+            return stream_processor.get_prompt(resolved)
+        except Exception:
+            logger.warning("Workflow step prompt %s could not be read; using the default prompt", resolved)
+            return stream_processor.get_prompt("default")
+
+    @staticmethod
+    def _node_enabled_tool_names(node_agent: Any) -> Optional[set]:
+        """The names of the tools a step's agent runs, for ``tools.enabled``.
+
+        Read from the step's own executor, so a prompt's tool sections follow
+        the step's tools. None when they can't be worked out, so the sections
+        fail open as they do in chat.
+
+        Args:
+            node_agent: The step's agent.
+
+        Returns:
+            The tool names, an empty set for an agent without an executor, or None.
+        """
+        executor = getattr(node_agent, "tool_executor", None)
+        if executor is None:
+            return set()
+        try:
+            return set(executor.get_enabled_tool_names())
+        except Exception:
+            logger.warning("Could not resolve the workflow step's tool names for its prompt", exc_info=True)
+            return None
+
+    def _render_node_prompt(
+        self,
+        prompt: str,
+        node_config: AgentNodeConfig,
+        node_docs: list,
+        enabled_tools: Optional[set],
+        attachments: Optional[list],
+    ) -> Optional[str]:
+        """Render a step's system prompt through the chat prompt namespaces.
+
+        The context is a chat prompt's (``source.*`` from the step's own
+        documents, ``tools.enabled`` from its tools, ``attachments.files``)
+        plus the workflow's ``agent.*`` variables, as the step's message gets them.
+
+        Args:
+            prompt: The unrendered prompt, with template syntax.
+            node_config: The step's configuration.
+            node_docs: The documents the step retrieved.
+            enabled_tools: The step's tool names, or None to fail open.
+            attachments: The step's documents, as passed to its model.
+
+        Returns:
+            The rendered prompt, or None when it fails to render (the caller
+            then sends the raw text, as :meth:`_format_template` does).
+        """
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        if self._template_engine.references_variable(prompt, DOCUMENTS_STATE_KEY, via={"agent"}):
+            self._load_all_documents()
+        context = self._build_template_context(
+            docs=node_docs or None,
+            docs_together=format_docs_for_prompt(node_docs),
+            enabled_tools=enabled_tools,
+            sources_attached=bool(node_config.sources or node_config.folders),
+            attachments=attachments,
+        )
+        try:
+            return self._template_engine.render(prompt, context)
+        except TemplateRenderError as e:
+            logger.warning("Workflow step prompt rendering failed, using the raw prompt: %s", str(e))
+            return None
+
+    def _build_template_context(
+        self,
+        *,
+        docs: Any = _RUN_DOCUMENTS,
+        docs_together: Optional[str] = None,
+        enabled_tools: Optional[set] = frozenset(),
+        sources_attached: bool = False,
+        attachments: Optional[list] = None,
+    ) -> Dict[str, Any]:
+        """The template context of a step's message, or of its system prompt.
+
+        Args:
+            docs: The step's own documents for a system prompt; left out, the
+                run's documents fill ``source.*`` (a step's message).
+            docs_together: The documents as one text, with ``docs``.
+            enabled_tools: Tool names for ``tools.enabled``. A step's message
+                gets none: an unresolved set would fail open and advertise
+                tools the node does not have. None fails open.
+            sources_attached: The step has sources, so ``source.citation_rules`` is set.
+            attachments: The step's documents, for ``attachments.files``.
+
+        Returns:
+            The context, with the workflow's state under ``agent``.
+        """
+        if docs is _RUN_DOCUMENTS:
+            docs, docs_together = self._get_source_template_data()
         passthrough_data = (
             self.state.get("passthrough")
             if isinstance(self.state.get("passthrough"), dict)
@@ -2618,9 +2782,9 @@ class WorkflowEngine:
             tools_data=tools_data,
             artifacts_data=self._collect_artifact_refs(),
             artifact_parent={"workflow_run_id": self.workflow_run_id},
-            # Node templates gate tool-specific sections on this; an unresolved
-            # set would fail open and advertise tools the node does not have.
-            enabled_tools=set(),
+            enabled_tools=enabled_tools,
+            sources_attached=sources_attached,
+            attachments=attachments,
         )
 
         agent_context: Dict[str, Any] = {}

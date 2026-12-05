@@ -562,11 +562,13 @@ class TestToolPrefetch:
 # ---------------------------------------------------------------------------
 
 
-def _wf_body(tool=None, source=None, tools=None, confirm=()):
+def _wf_body(tool=None, source=None, tools=None, confirm=(), prompt=None):
     if tools is None:
         tools = [tool] if tool else []
     agent_cfg = {"agent_type": "classic", "system_prompt": "s", "tools": tools,
                  "sources": [source] if source else []}
+    if prompt is not None:
+        agent_cfg["prompt_id"] = prompt
     return {
         "confirm_sponsor": list(confirm),
         "name": "WF",

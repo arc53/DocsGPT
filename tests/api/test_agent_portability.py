@@ -28,6 +28,8 @@ from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
+from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 
 
 pytestmark = pytest.mark.integration
@@ -642,6 +644,27 @@ def test_a_prompt_another_agent_uses_is_left_alone(pg_conn):
     assert repo.get(str(moved), user)["content"] == "Be brief"
 
 
+def test_a_prompt_a_workflow_step_uses_is_left_alone(pg_conn):
+    """A workflow's AI Agent step naming the prompt counts as a use too, linked to an agent or not."""
+    user = "u_prompt_step_shared"
+    agent, prompt, slug = _agent_with_prompt(pg_conn, user)
+    wf = WorkflowsRepository(pg_conn).create(user, "Pipeline")
+    WorkflowNodesRepository(pg_conn).bulk_create(
+        str(wf["id"]),
+        1,
+        [{"node_id": "agent-1", "node_type": "agent", "config": {"prompt_id": str(prompt["id"])}}],
+    )
+
+    assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
+    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+
+    repo = PromptsRepository(pg_conn)
+    assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
+    moved = AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]
+    assert str(moved) != str(prompt["id"])
+    assert repo.get(str(moved), user)["content"] == "Be brief"
+
+
 def test_a_renamed_prompt_is_a_different_prompt(pg_conn):
     """Only the same name is the same prompt; the old one stays for whoever picked it in chat."""
     user = "u_prompt_rename"
@@ -729,6 +752,36 @@ def test_a_prompt_an_import_reuses_cannot_be_edited_under_it(pg_engine, monkeypa
     with pg_engine.connect() as conn:
         new_agent = AgentsRepository(conn).get(created["agent_id"], user)
         assert PromptsRepository(conn).get(str(new_agent["prompt_id"]), user)["content"] == "Be terse"
+
+
+@pytest.mark.fresh_db
+def test_a_prompt_a_workflow_import_reuses_cannot_be_edited_under_it(pg_engine):
+    """A workflow file's step prompt matched to a saved one locks it, so an edit in place waits for its steps."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    from docsgpt.api.user.agents.portability import _apply_node_prompts
+
+    user = "u_prompt_step_reuse_lock"
+    with pg_engine.begin() as conn:
+        _agent, prompt, slug = _agent_with_prompt(conn, user)
+    spec = {
+        "agent_type": "workflow",
+        "workflow": {"nodes": [], "edges": []},
+        "prompts": [{"key": "prompt-0", "name": "Sys", "content": "Be terse"}],
+    }
+
+    with pg_engine.connect() as reuser, pg_engine.connect() as editor:
+        reuser.begin()
+        assert _apply_node_prompts(reuser, user, spec) == {"prompt-0": str(prompt["id"])}
+        editor.execute(text("SET lock_timeout = '200ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            apply_import(editor, user, _prompt_doc(slug, "Sys", "Be brief"))
+        editor.rollback()
+        reuser.rollback()
+
+    with pg_engine.connect() as conn:
+        assert PromptsRepository(conn).get(str(prompt["id"]), user)["content"] == "Be terse"
 
 
 def test_tool_skipped_when_encryption_fails(pg_conn, monkeypatch):

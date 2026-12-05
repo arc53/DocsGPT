@@ -78,6 +78,7 @@ class TestToolsUsedBy:
         assert tools[tid]["used_by"] == {
             "agents": [{"id": str(agent["id"]), "name": "Migrated", "agent_type": "classic", "can_edit": True, "status": "published"}],
             "others": 0,
+            "others_workflows": 0,
         }
 
     def test_own_shared_and_default_tools(self, app, pg_conn):
@@ -91,6 +92,7 @@ class TestToolsUsedBy:
         assert tools[tid]["used_by"] == {
             "agents": [{"id": str(agent["id"]), "name": "Researcher", "agent_type": "classic", "can_edit": True, "status": "published"}],
             "others": 1,
+            "others_workflows": 0,
         }
         memory = tools[default_tool_id("memory")]
         assert memory["default"] is True
@@ -125,8 +127,8 @@ class TestPromptsUsedByAndPreview:
 
         prompts = self._prompts(app, pg_conn, ALICE)
         assert [a["name"] for a in prompts["default"]["used_by"]["agents"]] == ["Default one"]
-        assert prompts["creative"]["used_by"] == {"agents": [], "others": 0}
-        assert prompts["strict"]["used_by"] == {"agents": [], "others": 0}
+        assert prompts["creative"]["used_by"] == {"agents": [], "others": 0, "others_workflows": 0}
+        assert prompts["strict"]["used_by"] == {"agents": [], "others": 0, "others_workflows": 0}
         assert [a["name"] for a in prompts[str(own["id"])]["used_by"]["agents"]] == ["Uses mine"]
         shared = prompts[str(team["id"])]["used_by"]
         assert [a["name"] for a in shared["agents"]] == ["Uses Bob's"]
@@ -167,9 +169,9 @@ class TestTokenWithoutAgentsRead:
         helper = TestPromptsUsedByAndPreview()
 
         prompts = helper._prompts(app, pg_conn, ALICE, token=_pat(["prompts:read"]))
-        assert prompts[str(own["id"])]["used_by"] == {"agents": [], "others": 1}
+        assert prompts[str(own["id"])]["used_by"] == {"agents": [], "others": 1, "others_workflows": 0}
         # A preset has no owner: nothing is counted.
-        assert prompts["default"]["used_by"] == {"agents": [], "others": 0}
+        assert prompts["default"]["used_by"] == {"agents": [], "others": 0, "others_workflows": 0}
 
         allowed = helper._prompts(app, pg_conn, ALICE, token=_pat(["prompts:read", "agents:read"]))
         assert [a["name"] for a in allowed[str(own["id"])]["used_by"]["agents"]] == ["Uses mine"]
@@ -180,8 +182,8 @@ class TestTokenWithoutAgentsRead:
         helper = TestToolsUsedBy()
 
         tools = helper._tools(app, pg_conn, ALICE, token=_pat(["tools:read"]))
-        assert tools[tid]["used_by"] == {"agents": [], "others": 1}
-        assert tools[default_tool_id("memory")]["used_by"] == {"agents": [], "others": 0}
+        assert tools[tid]["used_by"] == {"agents": [], "others": 1, "others_workflows": 0}
+        assert tools[default_tool_id("memory")]["used_by"] == {"agents": [], "others": 0, "others_workflows": 0}
 
         writer = helper._tools(app, pg_conn, ALICE, token=_pat(["tools:read", "agents:write"]))
         assert [a["name"] for a in writer[tid]["used_by"]["agents"]] == ["Researcher"]
@@ -196,6 +198,6 @@ class TestTokenWithoutAgentsRead:
         token = _pat(["sources:read"])
 
         listing = _get(app, pg_conn, CombinedJson, module, ALICE, "/api/sources", token).json
-        assert {r["id"]: r["used_by"] for r in listing}[sid] == {"agents": [], "others": 1}
+        assert {r["id"]: r["used_by"] for r in listing}[sid] == {"agents": [], "others": 1, "others_workflows": 0}
         page = _get(app, pg_conn, PaginatedSources, module, ALICE, "/api/sources/paginated?usage=in_use", token).json
-        assert [(r["id"], r["used_by"]) for r in page["paginated"]] == [(sid, {"agents": [], "others": 1})]
+        assert [(r["id"], r["used_by"]) for r in page["paginated"]] == [(sid, {"agents": [], "others": 1, "others_workflows": 0})]
