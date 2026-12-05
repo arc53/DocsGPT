@@ -3228,6 +3228,22 @@ class TestRemoteIncrementalSync:
         assert remote.sync()["files_changed"] == 1
         assert remote.row()["remote_files"]["files"]["guide/p2.md"]["sha256"]
 
+    def test_a_sync_with_nothing_to_change_fills_in_missing_totals(self, remote):
+        from sqlalchemy import text
+
+        remote.sync()
+        remote.sync()
+        remote.pg.execute(
+            text("UPDATE sources SET chunk_count = NULL, byte_size = NULL WHERE id = :id"),
+            {"id": str(remote.row()["id"])},
+        )
+
+        assert remote.sync()["files_changed"] == 0
+
+        row = remote.row()
+        assert row["chunk_count"] == len(remote.store.chunks)
+        assert row["byte_size"] == sum(len(c["text"].encode()) for c in remote.store.chunks.values())
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()
