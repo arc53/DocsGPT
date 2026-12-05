@@ -7,6 +7,7 @@ import pytest
 
 from docsgpt.parser.connector_documents import (
     Relocation,
+    connector_facts,
     connector_key,
     connector_records,
     manifest_document_keys,
@@ -102,7 +103,7 @@ class TestRelocation:
         changes = move(old)
         assert changes == {
             "source": entry.path, "doc_id": str(document_id(SOURCE, "f1")), "doc_key": "f1", "path": "New/b.md",
-            "filename": "b.md", "title": "b.md", "url": "https://drive/f1?v=2",
+            "filename": "b.md", "title": "b.md", "url": "https://drive/f1?v=2", "upstream_id": "f1",
         }
         record = move.record()
         assert (record.doc_key, record.path, record.filename, record.title, record.url, record.upstream_id) == (
@@ -124,3 +125,46 @@ class TestRelocation:
     def test_a_link_gone_upstream_is_removed(self):
         changes = Relocation(SOURCE, FileEntry(id="f1", path="a.md"))({"source": "a.md", "url": "https://old"})
         assert changes["url"] is None
+
+
+@pytest.mark.unit
+class TestConnectorFacts:
+    """D17: what the listing says about a file goes on its document, the provider's size and MIME labelled."""
+
+    ENTRY = FileEntry(
+        id="f1", path="Docs/Plan.docx", version="2024-03-01T10:00:00.000Z", url="https://drive/f1", size=None,
+        mime_type="application/vnd.google-apps.document", title="Plan",
+        created_at="2024-01-01T09:00:00.000Z", modified_at="2024-03-01T10:00:00.000Z", author="Ada",
+        origin={"parents": ["folder-1"], "drive_id": None},
+    )
+
+    def test_the_listing_facts_are_document_facts(self):
+        assert connector_facts(self.ENTRY) == {
+            "upstream_id": "f1",
+            "media_type": "application/vnd.google-apps.document",
+            "version": "2024-03-01T10:00:00.000Z",
+            "origin_created_at": "2024-01-01T09:00:00+00:00",
+            "origin_modified_at": "2024-03-01T10:00:00+00:00",
+            "author": "Ada",
+            "origin": {"parents": ["folder-1"]},
+        }
+
+    def test_the_providers_size_is_kept_in_origin(self):
+        entry = FileEntry(id="a", path="a.pdf", size=2048, mime_type="application/pdf")
+        assert connector_facts(entry)["origin"] == {"size": 2048}
+
+    def test_stamped_chunks_and_their_row_carry_the_facts(self):
+        chunk = Document(text="x", extra_info={"source": os.path.join("Docs", "Plan.docx"), "title": "Plan.docx"})
+        stamp_connector_chunks([chunk], SOURCE, {self.ENTRY.path: self.ENTRY})
+        assert chunk.extra_info["author"] == "Ada"
+        assert chunk.extra_info["origin"] == {"parents": ["folder-1"]}
+        (record,) = connector_records([chunk], [self.ENTRY], {})
+        assert (record.media_type, record.author, record.version) == (
+            "application/vnd.google-apps.document", "Ada", "2024-03-01T10:00:00.000Z",
+        )
+        assert record.origin_created_at.isoformat() == "2024-01-01T09:00:00+00:00"
+        assert record.url == "https://drive/f1"
+
+    def test_a_move_writes_the_listings_new_facts(self):
+        changes = Relocation(SOURCE, self.ENTRY)({"source": "Old/Plan.docx", "title": "Plan"})
+        assert changes["origin"] == {"parents": ["folder-1"]}

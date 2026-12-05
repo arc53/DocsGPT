@@ -7,7 +7,10 @@ moves (``provider_item_key``), or by the key its listing gives it
 ``path`` is where the listing puts it (``FileEntry.path``, the path its chunks'
 ``source`` also holds), its ``filename`` that path's last part, its ``title``
 the parser's, else the provider's (``FileEntry.title``), else the file name,
-and its ``url`` the link the download or the listing gave.
+and its ``url`` the link the download or the listing gave. What the listing
+says about it (MIME type, size, dates, owner, parents and ids; D17) is
+written beside its identity (:func:`connector_facts`), so it stays on the
+document even when the connection is gone (G10).
 
 Everything here is pure: no database, no storage, no provider calls.
 """
@@ -23,6 +26,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 from docsgpt.parser.connectors.base import FileEntry
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
+    document_facts,
     normalize_relative_path,
     provider_item_key,
     records_from_chunks,
@@ -33,6 +37,26 @@ from docsgpt.storage.db.document_identity import (
 def connector_key(entry: FileEntry) -> str:
     """A listed connector file's document key: the key its listing gives, else its provider item id."""
     return entry.key or provider_item_key(entry.id)
+
+
+def connector_facts(entry: FileEntry) -> Dict[str, Any]:
+    """What a connector file's listing says about it, as document facts (M04, D17).
+
+    ``upstream_id`` is the provider id, ``version`` the marker the sync keys
+    changes on (Drive ``modifiedTime``, SharePoint ``cTag``, a Confluence
+    version number), ``media_type`` the original's MIME type; ``origin``
+    holds the listing's own facts and the provider's ``size`` of the
+    original. Nothing here is requested from the provider.
+    """
+    return document_facts(
+        upstream_id=entry.id,
+        media_type=entry.mime_type,
+        version=entry.version,
+        origin_created_at=entry.created_at,
+        origin_modified_at=entry.modified_at,
+        author=entry.author,
+        origin={**(entry.origin or {}), "size": entry.size},
+    )
 
 
 def _metadata(chunk: Any) -> Optional[Dict[str, Any]]:
@@ -52,7 +76,8 @@ def stamp_connector_chunks(chunks: Iterable[Any], source_id: Any, entries: Mappi
     A title the parser gave (an HTML ``<title>``) wins; a chunk titled only
     by its file name (the reader's default) takes the provider's title, else
     the file name. A link already on the chunk (the download's) wins over the
-    listed one. A chunk of a file no entry names is left as it is.
+    listed one. The listing's facts (:func:`connector_facts`) go beside the
+    identity. A chunk of a file no entry names is left as it is.
 
     Args:
         chunks: Parsed documents or chunks, ``source`` each one's path in the download directory.
@@ -75,6 +100,7 @@ def stamp_connector_chunks(chunks: Iterable[Any], source_id: Any, entries: Mappi
             meta, source_id, connector_key(entry), path=path, filename=filename, title=title,
             url=meta.get("url") or entry.url,
         )
+        meta.update(connector_facts(entry))
 
 
 def connector_records(
@@ -159,6 +185,8 @@ class Relocation:
             path=path, filename=filename, title=title,
         )
         changes["url"] = self.entry.url
+        # A move changes the listing's facts too (its parents); a legacy chunk gains them.
+        changes.update(connector_facts(self.entry))
         if self.changes is None:
             self.changes = changes
         return changes

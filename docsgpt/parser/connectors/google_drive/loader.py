@@ -26,9 +26,11 @@ _NATIVE_MIME_PREFIX = 'application/vnd.google-apps.'
 # Metadata read for every walked item; shortcutDetails says where a shortcut points,
 # inheritedPermissionsDisabled whether an item keeps its folder's sharing, and size
 # lets an oversized file be skipped unread (see ``_listed_bytes`` for native files).
+# createdTime, parents and owners are the document's facts (D17): asked for in the
+# same listing request, never in one of their own.
 _ITEM_FIELDS = (
     'id,name,mimeType,size,modifiedTime,driveId,webViewLink,inheritedPermissionsDisabled,'
-    'shortcutDetails(targetId,targetMimeType)'
+    'shortcutDetails(targetId,targetMimeType),createdTime,parents,owners(displayName)'
 )
 # What Google's client waits on a connection unless told otherwise.
 _HTTP_TIMEOUT_SECONDS = 60
@@ -825,6 +827,10 @@ class GoogleDriveLoader(BaseConnectorLoader):
                     size=_listed_bytes(meta),
                     mime_type=meta.get('mimeType'),
                     title=(meta.get('name') or None) if meta.get('mimeType') in self.EXPORT_FORMATS else None,
+                    created_at=meta.get('createdTime'),
+                    modified_at=meta.get('modifiedTime'),
+                    author=_owner_name(meta),
+                    origin={'parents': meta.get('parents'), 'drive_id': meta.get('driveId')},
                 )
                 for meta, parts, _ in walked
             ],
@@ -1012,6 +1018,14 @@ class _WalkStats:
         else:
             self.failed += 1
             logging.warning(f"Could not download Google Drive item {name!r}: {error}")
+
+
+def _owner_name(meta: Dict[str, Any]) -> Optional[str]:
+    """The name of a file's first owner; ``None`` in a shared drive (whose files have no owner)."""
+    owners = meta.get('owners')
+    owner = owners[0] if isinstance(owners, list) and owners and isinstance(owners[0], dict) else {}
+    name = owner.get('displayName')
+    return name if isinstance(name, str) and name.strip() else None
 
 
 def _listed_bytes(meta: Dict[str, Any]) -> Optional[int]:

@@ -137,13 +137,15 @@ class Expected:
     origin: Optional[Dict[str, object]] = None
 
 
-def _row_value(value):
-    """A catalog value as a chunk carries it: a time as its ISO string in UTC."""
+def _row_value(name: str, value):
+    """A catalog value as a chunk carries it: an origin time (a timestamp column) as its ISO string in UTC."""
     import datetime
 
-    if isinstance(value, str) and re.match(r"\d{4}-\d\d-\d\dT", value):
+    if name not in ("origin_created_at", "origin_modified_at") or value is None:
+        return value
+    if isinstance(value, str):
         value = datetime.datetime.fromisoformat(value)
-    return value.astimezone(datetime.timezone.utc).isoformat() if hasattr(value, "astimezone") else value
+    return value.astimezone(datetime.timezone.utc).isoformat()
 
 
 def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expected]) -> Dict[str, dict]:
@@ -167,7 +169,7 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
         if doc.upstream_id is not None:
             assert row["upstream_id"] == doc.upstream_id
         for name, value in (doc.facts or {}).items():
-            assert _row_value(row[name]) == value, f"{doc.doc_key}: row {name}"
+            assert _row_value(name, row[name]) == value, f"{doc.doc_key}: row {name}"
         assert row["indexed_at"] is not None
         if doc.engine is not None:
             assert row["parse"]["engine"] == doc.engine
@@ -1220,6 +1222,31 @@ class TestGoogleDriveTracer:
         assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
         assert world.rows() == {}
 
+    def test_a_file_keeps_what_the_listing_says_about_it(self, drive, pg_conn):
+        """D17: MIME type, created and modified times, owner and parents from the listing the sync makes."""
+        world, tree = drive
+        tree.items["n1"].update(
+            createdTime="2024-01-01T09:00:00.000Z", modifiedTime="2024-03-01T10:00:00.000Z",
+            owners=[{"displayName": "Ada"}], parents=["root"],
+        )
+
+        world.ingest()
+
+        notes = Expected(
+            "n1", "notes.md", "notes.md", NOTES, url="https://drive/n1", stored="Team/notes.md", path="Team/notes.md",
+            upstream_id="n1",
+            facts={"media_type": "text/markdown", "version": "2024-03-01T10:00:00.000Z", "author": "Ada",
+                   "origin_created_at": "2024-01-01T09:00:00+00:00",
+                   "origin_modified_at": "2024-03-01T10:00:00+00:00"},
+            origin={"parents": ["root"]},
+        )
+        _check_layers(pg_conn, world.store, SOURCE_ID, [
+            notes,
+            Expected("h1", "Handbook.html", "Getting started", HTML, url="https://drive/h1",
+                     stored="Team/Handbook.html", path="Team/Handbook.html"),
+            Expected("g1", "guide.md", "guide.md", GUIDE, path="Team/guide.md"),
+        ])
+
     def test_a_move_writes_the_whole_identity_on_stamped_and_legacy_chunks(self, drive, pg_conn):
         world, tree = drive
         world.ingest()
@@ -1357,12 +1384,13 @@ class TestSharePointTracer:
                 f"{self.GRAPH}/folder": sp_tests._graph_response(data={"id": "folder", "name": "Docs"}),
                 f"{self.GRAPH}/folder/children": sp_tests._graph_response(data={"value": [
                     {"id": fid, "name": f["name"], "file": {"mimeType": "text/plain"}, "cTag": f["cTag"],
-                     **({"webUrl": f["webUrl"]} if f.get("webUrl") else {})}
+                     **({"webUrl": f["webUrl"]} if f.get("webUrl") else {}), **f.get("listed", {})}
                     for fid, f in files.items()
                 ]}),
             }
             for fid, f in files.items():
-                meta = {"id": fid, "name": f["name"], "file": {"mimeType": "text/plain"}, "cTag": f["cTag"]}
+                meta = {"id": fid, "name": f["name"], "file": {"mimeType": "text/plain"}, "cTag": f["cTag"],
+                        **f.get("listed", {})}
                 if f.get("webUrl"):
                     meta["webUrl"] = f["webUrl"]
                 out[f"{self.GRAPH}/{fid}"] = sp_tests._graph_response(data=meta)
@@ -1376,6 +1404,29 @@ class TestSharePointTracer:
         world.make_loader = sp_tests._make_loader
         with patch("docsgpt.parser.connectors.share_point.loader.requests.get", side_effect=get):
             yield world, files
+
+    def test_a_file_keeps_what_the_listing_says_about_it(self, sharepoint, pg_conn):
+        """D17: MIME type, dates, creator, item and parent ids, cTag and eTag from the folder listing."""
+        world, files = sharepoint
+        files["b"]["listed"] = {
+            "createdDateTime": "2024-01-01T09:00:00Z", "lastModifiedDateTime": "2024-03-01T10:00:00Z",
+            "createdBy": {"user": {"displayName": "Ada"}}, "eTag": "e1", "size": 61,
+            "parentReference": {"driveId": "drive-1", "id": "folder"},
+        }
+
+        world.ingest()
+
+        plain = Expected(
+            "b", "plain.md", "plain.md", NOTES, path="Docs/plain.md", upstream_id="b",
+            facts={"media_type": "text/plain", "version": "c1", "author": "Ada",
+                   "origin_created_at": "2024-01-01T09:00:00+00:00",
+                   "origin_modified_at": "2024-03-01T10:00:00+00:00"},
+            origin={"item_id": "b", "drive_id": "drive-1", "parent_id": "folder", "ctag": "c1", "etag": "e1",
+                    "size": 61},
+        )
+        guide = Expected("a", "Guide.html", "Getting started", HTML, url="https://sp/a", stored="Docs/Guide.html",
+                         path="Docs/Guide.html", upstream_id="a")
+        _check_layers(pg_conn, world.store, SOURCE_ID, [guide, plain])
 
     def test_a_document_is_traced_from_ingest_to_delete(self, sharepoint, pg_conn):
         world, files = sharepoint
@@ -1429,6 +1480,9 @@ class TestConfluenceTracer:
             "test_cloud:77:11", "Overview (11).html", "Overview",
             b"<h1>Overview</h1><p>The first overview page.</p>", url=f"{site.BASE}/spaces/ENG/pages/11",
             stored="Overview (11).html", path="Overview (11).html", upstream_id="page:11",
+            # D17: the page's ids and version number survive as its facts.
+            facts={"version": "1"},
+            origin={"cloud_id": "test_cloud", "space_id": "77", "page_id": "11", "version_number": "1"},
         )
         second_page = Expected(
             "test_cloud:77:12", "Overview (12).html", "Overview", b"<h1>Overview</h1><p>Another team's overview.</p>",
@@ -1436,7 +1490,8 @@ class TestConfluenceTracer:
         )
         attachment = Expected(
             "test_cloud:77:11/a1", "spec.txt", "spec.txt", SPEC, url=f"{site.BASE}/pages/11/att/a1",
-            path="spec.txt", upstream_id="attachment:a1",
+            path="spec.txt", upstream_id="attachment:a1", facts={"media_type": "text/plain"},
+            origin={"cloud_id": "test_cloud", "space_id": "77", "page_id": "11", "attachment_id": "a1"},
         )
         first = _check_layers(pg_conn, world.store, SOURCE_ID, [first_page, second_page, attachment])
         manifest = SourcesRepository(pg_conn).get_remote_files(SOURCE_ID)

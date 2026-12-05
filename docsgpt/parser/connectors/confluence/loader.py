@@ -58,6 +58,12 @@ def _version_number(item: Dict[str, Any]) -> Optional[str]:
     return str(number) if number is not None else None
 
 
+def _version_field(item: Dict[str, Any], name: str) -> Any:
+    """One field of a page's or attachment's ``version`` object (``createdAt``, ``authorId``), or ``None``."""
+    version = item.get("version")
+    return version.get(name) if isinstance(version, dict) else None
+
+
 def _selection_key(config: Dict[str, Any]) -> str:
     """A selection's identity, to tell whether a listing was made for it."""
     return json.dumps(
@@ -254,6 +260,19 @@ class ConfluenceLoader(BaseConnectorLoader):
             version=_version_number(page),
             key=self._document_key(space, page_id),
             title=str(title) if title else None,
+            # What the listing says (D17); the author is an account id, its name would cost a request.
+            created_at=page.get("createdAt"),
+            modified_at=_version_field(page, "createdAt"),
+            origin={
+                "cloud_id": self.cloud_id,
+                "space_id": space,
+                "page_id": page_id,
+                "parent_id": page.get("parentId"),
+                "parent_type": page.get("parentType"),
+                "status": page.get("status"),
+                "version_number": _version_number(page),
+                "author_id": page.get("authorId"),
+            },
         ))
         if page_links.get("webui"):
             links[f"page:{page_id}"] = str(page_links["webui"])
@@ -280,6 +299,17 @@ class ConfluenceLoader(BaseConnectorLoader):
                         size=listed_size(att.get("fileSize")),
                         mime_type=att.get("mediaType") or None,
                         key=self._document_key(space, page_id, att.get("id")),
+                        created_at=att.get("createdAt"),
+                        modified_at=_version_field(att, "createdAt"),
+                        origin={
+                            "cloud_id": self.cloud_id,
+                            "space_id": space,
+                            "page_id": page_id,
+                            "attachment_id": att.get("id"),
+                            "file_id": att.get("fileId"),
+                            "version_number": _version_number(att),
+                            "author_id": _version_field(att, "authorId"),
+                        },
                     ))
                     self._listed_downloads[entry_id] = str(att_links["download"])
                     if att_links.get("webui"):

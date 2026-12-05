@@ -682,6 +682,7 @@ class SharePointLoader(BaseConnectorLoader):
             return None
         if mime_type not in self.SUPPORTED_MIME_TYPES:
             return None
+        parent = item.get('parentReference') if isinstance(item.get('parentReference'), dict) else {}
         return FileEntry(
             id=str(item_ref),
             path=os.path.join(rel_dir, name) if rel_dir else name,
@@ -689,6 +690,17 @@ class SharePointLoader(BaseConnectorLoader):
             url=item.get('webUrl'),
             size=listed_size(item.get('size')),
             mime_type=mime_type,
+            # The listed item's own facts (D17): no request of their own.
+            created_at=item.get('createdDateTime'),
+            modified_at=item.get('lastModifiedDateTime'),
+            author=_user_name(item.get('createdBy')),
+            origin={
+                'item_id': item.get('id'),
+                'drive_id': parent.get('driveId'),
+                'parent_id': parent.get('id'),
+                'ctag': item.get('cTag'),
+                'etag': item.get('eTag'),
+            },
         )
 
     def _list_folder(self, folder_ref: str, rel_dir: str, recursive: bool, listing: SelectionListing) -> None:
@@ -921,3 +933,10 @@ class SharePointLoader(BaseConnectorLoader):
     def _relative_file_urls(self, local_dir: str) -> Dict[str, str]:
         """The downloaded files' links, keyed by their path under ``local_dir``."""
         return {os.path.relpath(path, local_dir): url for path, url in self._file_urls.items()}
+
+
+def _user_name(identity: Any) -> Optional[str]:
+    """The user's display name in a Graph ``identitySet`` (``createdBy``), or ``None``."""
+    user = identity.get('user') if isinstance(identity, dict) else None
+    name = user.get('displayName') if isinstance(user, dict) else None
+    return name if isinstance(name, str) and name.strip() else None

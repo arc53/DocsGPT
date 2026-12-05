@@ -42,6 +42,16 @@ class FileEntry:
         title: The file's title as the provider shows it, when that is not its
             file name: a Confluence page's title, a native Google Doc's name.
             ``None`` titles it by the parser's title, else its file name.
+        created_at: When the provider says the file was created, as it spells it (D17).
+        modified_at: When the provider says it last changed.
+        author: Its owner's or creator's name, as the listing gives it.
+        origin: Provider-specific facts the listing gives (parents, drive,
+            item, page and space ids, cTag/eTag, version number), for the
+            document's ``origin`` (``connector_documents.connector_facts``).
+            Every one of these comes from the listing a sync already makes,
+            never from a request of its own. ``size`` and ``mime_type`` above
+            describe the original as the provider stores it; the downloaded
+            copy (an exported Google Doc) is described by the local tree.
     """
 
     id: str
@@ -52,6 +62,10 @@ class FileEntry:
     mime_type: Optional[str] = None
     key: Optional[str] = None
     title: Optional[str] = None
+    created_at: Optional[str] = None
+    modified_at: Optional[str] = None
+    author: Optional[str] = None
+    origin: Optional[Dict[str, Any]] = field(default=None, hash=False)
 
 
 @dataclass
