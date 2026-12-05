@@ -68,6 +68,12 @@ class TestPostgresImage:
         postgres = yaml.safe_load(path.read_text())["services"]["postgres"]
         assert postgres["image"] == _image()
 
+    def test_the_dev_compose_file_builds_it_when_the_tag_cannot_be_pulled(self):
+        """A checkout can start its database before the tag is published, or offline."""
+        path = DEPLOYMENT / "docker-compose-dev.yaml"
+        build = yaml.safe_load(path.read_text())["services"]["postgres"]["build"]
+        assert (path.parent / build["context"]).resolve() == DOCKERFILE.parent
+
     @pytest.mark.parametrize("path", K8S_FILES, ids=lambda path: path.name)
     def test_every_postgres_container_in_the_manifests_runs_it(self, path):
         images = [
