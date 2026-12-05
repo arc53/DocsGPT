@@ -3282,6 +3282,38 @@ class TestRemoteIncrementalSync:
         after = remote.store.by_source()
         assert "guide/p2.md" not in after and "guide/p3.md" in after
 
+    @staticmethod
+    def _redirected_guide_tree() -> Dict[str, Any]:
+        leaf = {"type": "md", "size_bytes": 1, "url": "https://x/guide", "requested_urls": ["https://x/old-guide"]}
+        return {"guide.md": leaf, "other.md": {"type": "md", "size_bytes": 1, "url": "https://x/other"}}
+
+    def test_a_404_on_an_old_address_keeps_a_page_its_unfinished_site_did_not_reach(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/old-guide"}
+        loader.incomplete_scopes = [lambda url: url.startswith("https://x/")]
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert set(out) == {"guide.md", "other.md"}
+
+    def test_a_404_on_a_page_s_own_address_still_removes_it_from_an_unfinished_site(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/guide"}
+        loader.incomplete_scopes = [lambda url: url.startswith("https://x/")]
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert set(out) == {"other.md"}
+
+    def test_a_page_outside_every_unfinished_site_is_not_kept_for_it(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/old-guide"}
+        loader.incomplete_scopes = [lambda url: url.startswith("https://x/other")]
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert set(out) == {"other.md"}
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()

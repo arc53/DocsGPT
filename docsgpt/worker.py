@@ -2956,8 +2956,8 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
     A loader reports a file it could not fetch by its path (GitHub) or a page
     by its address (``fetch_failed``; a 404 or 410 is no failure), and a site
     whose pages it could not all list by the site's ``accepts``
-    (``incomplete_scopes``); a page of such a site that answered 404 or 410
-    (``gone``) is not kept for it. An address is matched to its path through the
+    (``incomplete_scopes``); a page of such a site whose own address answered
+    404 or 410 (``gone``) is not kept for it. An address is matched to its path through the
     source's tree, whose page leaves keep the address they were fetched from
     and the ones that led there.
 
@@ -2987,7 +2987,9 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
         keys = [_web_page_key(address) for address in addresses]
         for page_key in keys:
             by_address.setdefault(page_key, path)
-        if path in out or any(page_key in gone for page_key in keys):
+        # Only the page's own address answering 404 or 410 shows it is gone; an old
+        # address that once redirected to it can go while the page stays.
+        if path in out or keys[0] in gone:
             continue
         if any(scope(address) for scope in scopes for address in addresses):
             out[path] = "The site's pages could not all be listed"
