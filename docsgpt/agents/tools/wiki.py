@@ -8,8 +8,9 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPageConflict,
     WikiPagesRepository,
-    _content_hash,
     rebuild_wiki_directory_structure,
+    wiki_purge_key,
+    wiki_reembed_key,
 )
 from docsgpt.storage.db.session import db_readonly, db_session
 
@@ -316,23 +317,46 @@ class WikiTool(Tool):
     def _validate_path(self, path: str) -> Optional[str]:
         return validate_tool_path(path)
 
-    def _reembed(self, path: str, content_hash: str) -> None:
-        """Enqueue an async re-embed for ``path``, authored as the source owner.
+    def _reembed(self, page: Dict[str, Any]) -> None:
+        """Enqueue an async re-embed of ``page`` as written, authored as the source owner.
 
         The re-embed worker loads the source via ``get_any(source_id, user)``
         (owner-scoped), so the owner — not the caller — must be passed as
-        ``user`` or a team editor's edit would fail to re-embed. A per-page
-        idempotency key guards each edit independently and dedups broker
-        redeliveries without colliding across pages of the same source.
+        ``user`` or a team editor's edit would fail to re-embed. The key names
+        the page, its version and its path (``wiki_reembed_key``), so each
+        change runs once and a broker redelivery is deduplicated.
+
+        Args:
+            page: The page row the write returned.
+        """
+        from docsgpt.api.user.tasks import reembed_wiki_page
+
+        reembed_wiki_page.delay(
+            self.source_id,
+            page["path"],
+            page.get("content_hash") or "",
+            user=self.source_owner_id,
+            idempotency_key=wiki_reembed_key(page),
+        )
+
+    def _purge(self, path: str) -> None:
+        """Enqueue the removal of ``path``'s chunks after a delete or a rename.
+
+        A purge never matches a completed key (``wiki_purge_key``): reusing
+        the last write's key returned that write's cached result and left the
+        chunks searchable.
+
+        Args:
+            path: The page path that no longer holds the page.
         """
         from docsgpt.api.user.tasks import reembed_wiki_page
 
         reembed_wiki_page.delay(
             self.source_id,
             path,
-            content_hash,
+            "",
             user=self.source_owner_id,
-            idempotency_key=f"reembed-wiki:{self.source_id}:{path}:{content_hash}",
+            idempotency_key=wiki_purge_key(self.source_id, path),
         )
 
     def _rebuild_directory_structure(self) -> None:
@@ -428,7 +452,7 @@ class WikiTool(Tool):
             with db_session() as conn:
                 repo = WikiPagesRepository(conn)
                 existing = repo.get_by_path(self.source_id, validated_path)
-                repo.upsert(
+                page = repo.upsert(
                     self.source_id,
                     validated_path,
                     content,
@@ -443,7 +467,7 @@ class WikiTool(Tool):
                 f"Error: Page {validated_path} changed since it was read. "
                 "Re-read it with wiki_view and retry."
             )
-        self._reembed(validated_path, _content_hash(content))
+        self._reembed(page)
         self._rebuild_directory_structure()
         return f"Page created: {validated_path}"
 
@@ -472,7 +496,7 @@ class WikiTool(Tool):
             if oversize:
                 return oversize
             try:
-                repo.upsert(
+                written = repo.upsert(
                     self.source_id,
                     validated_path,
                     updated,
@@ -486,7 +510,7 @@ class WikiTool(Tool):
                     f"Error: Page {validated_path} changed since it was read. "
                     "Re-read it with wiki_view and retry."
                 )
-        self._reembed(validated_path, _content_hash(updated))
+        self._reembed(written)
         self._rebuild_directory_structure()
         return f"Page updated: {validated_path}"
 
@@ -511,7 +535,7 @@ class WikiTool(Tool):
             if oversize:
                 return oversize
             try:
-                repo.upsert(
+                written = repo.upsert(
                     self.source_id,
                     validated_path,
                     updated,
@@ -525,7 +549,7 @@ class WikiTool(Tool):
                     f"Error: Page {validated_path} changed since it was read. "
                     "Re-read it with wiki_view and retry."
                 )
-        self._reembed(validated_path, _content_hash(updated))
+        self._reembed(written)
         self._rebuild_directory_structure()
         return f"Text inserted at line {insert_line} in {validated_path}"
 
@@ -543,7 +567,7 @@ class WikiTool(Tool):
             if deleted == 0:
                 return f"Error: Directory not found: {validated_path}"
             for page in pages:
-                self._reembed(page["path"], page.get("content_hash") or "")
+                self._purge(page["path"])
             self._rebuild_directory_structure()
             return f"Deleted directory and {deleted} page(s)."
         with db_session() as conn:
@@ -552,7 +576,7 @@ class WikiTool(Tool):
             if page is None:
                 return f"Error: Page not found: {validated_path}"
             repo.delete_by_path(self.source_id, validated_path)
-        self._reembed(validated_path, page.get("content_hash") or "")
+        self._purge(validated_path)
         self._rebuild_directory_structure()
         return f"Deleted: {validated_path}"
 
@@ -572,10 +596,11 @@ class WikiTool(Tool):
                 return f"Error: Page not found: {validated_old}"
             if repo.get_by_path(self.source_id, validated_new) is not None:
                 return f"Error: Page already exists at {validated_new}."
-            if not repo.update_path(self.source_id, validated_old, validated_new):
+            moved = repo.update_path(self.source_id, validated_old, validated_new)
+            if moved is None:
                 return f"Error: Could not rename {validated_old}."
-        self._reembed(validated_old, page.get("content_hash") or "")
-        self._reembed(validated_new, page.get("content_hash") or "")
+        self._purge(validated_old)
+        self._reembed(moved)
         self._rebuild_directory_structure()
         return f"Renamed: {validated_old} -> {validated_new}"
 

@@ -99,8 +99,9 @@ class TestConvertSourceToWikiWorker:
         for call in delay.call_args_list:
             assert call.args[0] == source_id
             assert call.kwargs["user"] == "alice"
-            assert call.kwargs["idempotency_key"].startswith(
-                f"reembed-wiki:{source_id}:"
+            page = by_path[call.args[1]]
+            assert call.kwargs["idempotency_key"] == (
+                f"reembed-wiki:{page['id']}:{page['version']}:{page['path']}"
             )
 
     def test_original_chunks_deleted_after_convert(

@@ -72,8 +72,8 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPageConflict,
     WikiPagesRepository,
-    _content_hash,
     rebuild_wiki_directory_structure,
+    wiki_reembed_key,
 )
 from docsgpt.storage.db import source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -1892,8 +1892,9 @@ class CreateWikiSource(Resource):
                     # correctly-embedded source as stale on every startup.
                     model=settings.EMBEDDINGS_NAME,
                 )
+                seed_page = None
                 if initial_content:
-                    WikiPagesRepository(conn).upsert(
+                    seed_page = WikiPagesRepository(conn).upsert(
                         source_id,
                         WIKI_INDEX_PATH,
                         initial_content,
@@ -1916,17 +1917,14 @@ class CreateWikiSource(Resource):
                 f"Error creating wiki source: {err}", exc_info=True
             )
             return make_response(jsonify({"success": False}), 400)
-        if initial_content:
+        if seed_page:
             try:
                 reembed_wiki_page.delay(
                     source_id,
                     WIKI_INDEX_PATH,
-                    _content_hash(initial_content),
+                    seed_page.get("content_hash") or "",
                     user=owner,
-                    idempotency_key=(
-                        f"reembed-wiki:{source_id}:{WIKI_INDEX_PATH}:"
-                        f"{_content_hash(initial_content)}"
-                    ),
+                    idempotency_key=wiki_reembed_key(seed_page),
                 )
             except Exception as err:
                 current_app.logger.error(
@@ -2079,12 +2077,9 @@ class WikiPage(Resource):
             reembed_wiki_page.delay(
                 resolved_source_id,
                 path,
-                _content_hash(content),
+                page.get("content_hash") or "",
                 user=owner,
-                idempotency_key=(
-                    f"reembed-wiki:{resolved_source_id}:{path}:"
-                    f"{_content_hash(content)}"
-                ),
+                idempotency_key=wiki_reembed_key(page),
             )
         except Exception as err:
             current_app.logger.error(

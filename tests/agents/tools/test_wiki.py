@@ -114,13 +114,14 @@ class _FakeWikiRepo:
 
     def update_path(self, source_id, old_path, new_path):
         if (source_id, new_path) in self._store:
-            return False
+            return None
         row = self._store.pop((source_id, old_path), None)
         if row is None:
-            return False
+            return None
         row["path"] = new_path
+        row["version"] += 1
         self._store[(source_id, new_path)] = row
-        return True
+        return row
 
 
 @contextmanager
@@ -469,20 +470,37 @@ class TestOwnerContract:
         assert kwargs["user"] == "owner-sub"
         assert kwargs["user"] != "caller-sub"
 
-    def test_reembed_passes_per_page_idempotency_key(
+    def test_reembed_keys_on_page_version_and_path(
         self, wiki_tool, reembed_mock
     ):
         wiki_tool.execute_action("wiki_create", path="/a.md", content="hi")
-        _args, kwargs_a = reembed_mock.call_args
-        key_a = kwargs_a["idempotency_key"]
-        assert key_a == f"reembed-wiki:src-1:/a.md:{_hash('hi')}"
+        page_a = _FakeWikiRepo._store[("src-1", "/a.md")]
+        key_a = reembed_mock.call_args.kwargs["idempotency_key"]
+        assert key_a == f"reembed-wiki:{page_a['id']}:1:/a.md"
 
         wiki_tool.execute_action("wiki_create", path="/b.md", content="hi")
-        _args, kwargs_b = reembed_mock.call_args
-        key_b = kwargs_b["idempotency_key"]
+        key_b = reembed_mock.call_args.kwargs["idempotency_key"]
         # Same content on a different page must NOT collide on the key.
-        assert key_b == f"reembed-wiki:src-1:/b.md:{_hash('hi')}"
         assert key_a != key_b
+
+        # Each write is a new version, so an edit reverted to earlier content gets a new key.
+        wiki_tool.execute_action("wiki_str_replace", path="/a.md", old_str="hi", new_str="ho")
+        wiki_tool.execute_action("wiki_str_replace", path="/a.md", old_str="ho", new_str="hi")
+        assert reembed_mock.call_args.kwargs["idempotency_key"] == f"reembed-wiki:{page_a['id']}:3:/a.md"
+
+    def test_purges_never_reuse_a_key(self, wiki_tool, reembed_mock):
+        wiki_tool.execute_action("wiki_create", path="/a.md", content="hi")
+        write_key = reembed_mock.call_args.kwargs["idempotency_key"]
+
+        wiki_tool.execute_action("wiki_rename", old_path="/a.md", new_path="/b.md")
+        purge_key, embed_key = (c.kwargs["idempotency_key"] for c in reembed_mock.call_args_list[-2:])
+        wiki_tool.execute_action("wiki_delete", path="/b.md")
+        delete_key = reembed_mock.call_args.kwargs["idempotency_key"]
+
+        assert purge_key.startswith("purge-wiki:src-1:/a.md:")
+        assert delete_key.startswith("purge-wiki:src-1:/b.md:")
+        assert embed_key.endswith(":2:/b.md")
+        assert len({write_key, purge_key, embed_key, delete_key}) == 4
 
 
 # =====================================================================

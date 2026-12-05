@@ -10,6 +10,7 @@ driving the async per-page re-embed.
 from __future__ import annotations
 
 import hashlib
+import uuid
 from typing import Optional
 
 from sqlalchemy import Connection, text
@@ -24,6 +25,38 @@ class WikiPageConflict(Exception):
 
 def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def wiki_reembed_key(page: dict) -> str:
+    """The idempotency key of a page's re-embed: ``reembed-wiki:{page_id}:{version}:{path}``.
+
+    Every write and every rename bumps the version, so each change gets its
+    own key (an edit reverted within the dedup window is not skipped as done),
+    while a broker redelivery of the same change is still deduplicated.
+
+    Args:
+        page: The page row as written.
+
+    Returns:
+        The key.
+    """
+    return f"reembed-wiki:{page['id']}:{page['version']}:{page['path']}"
+
+
+def wiki_purge_key(source_id: str, path: str) -> str:
+    """A key unique to one purge dispatch of ``path``, so a purge never hits the dedup cache.
+
+    A purge removes the chunks of a page that is gone or moved; replaying an
+    earlier run's cached result would leave them searchable.
+
+    Args:
+        source_id: The wiki source.
+        path: The path whose chunks are purged.
+
+    Returns:
+        The key.
+    """
+    return f"purge-wiki:{source_id}:{path}:{uuid.uuid4().hex}"
 
 
 

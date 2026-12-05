@@ -92,8 +92,8 @@ from docsgpt.storage.db.repositories.ingest_chunk_progress import (
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPagesRepository,
-    _content_hash,
     rebuild_wiki_directory_structure,
+    wiki_reembed_key,
 )
 from docsgpt.quotas.payer import (
     agent_payer_and_team, billed_to, carried_agent_id, carried_billing, current_run_billing, payer_for,
@@ -10007,7 +10007,7 @@ def _convert_source_to_wiki(
 
     file_name_map = _normalize_file_name_map(source.get("file_name_map"))
 
-    created_pages: list[tuple[str, str]] = []
+    created_pages: list[dict] = []
     skipped: list[dict] = []
 
     store = VectorCreator.create_vectorstore(
@@ -10054,15 +10054,16 @@ def _convert_source_to_wiki(
             title = _get_display_name(file_name_map, rel_path) or os.path.basename(
                 rel_path
             )
-            repo.upsert(
-                source_id,
-                page_path,
-                content,
-                title=title,
-                updated_by=author,
-                updated_via="agent",
+            created_pages.append(
+                repo.upsert(
+                    source_id,
+                    page_path,
+                    content,
+                    title=title,
+                    updated_by=author,
+                    updated_via="agent",
+                )
             )
-            created_pages.append((page_path, _content_hash(content)))
 
     if not created_pages:
         return {
@@ -10086,13 +10087,13 @@ def _convert_source_to_wiki(
         except Exception as exc:
             logging.error(f"Failed deleting the original chunks of {source_id}: {exc}", exc_info=True)
 
-    for page_path, content_hash in created_pages:
+    for page in created_pages:
         reembed_wiki_page.delay(
             source_id,
-            page_path,
-            content_hash,
+            page["path"],
+            page.get("content_hash") or "",
             user=user,
-            idempotency_key=f"reembed-wiki:{source_id}:{page_path}:{content_hash}",
+            idempotency_key=wiki_reembed_key(page),
         )
 
     with db_session() as conn:
