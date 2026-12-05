@@ -9091,18 +9091,24 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     # Read now, under the lock: an earlier task may have re-embedded the wiki already.
     with db_readonly() as conn:
         current = SourcesRepository(conn).get_any(source_id, user) or {}
+    from docsgpt.storage.db.source_record import same_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
     stored_model = current.get("model")
-    if stored_model != settings.EMBEDDINGS_NAME:
-        failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if stored_model else []
+    # A wiki created before the model was recorded carries NULL: its vectors
+    # are the legacy model's, as the boot mismatch check reads it. An alias
+    # names the same model, so it needs no rebuild.
+    rebuild = not same_model(stored_model or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
+    if rebuild or stored_model is None:
+        failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else []
         if failed:
             logging.error(
                 "Wiki %s keeps model %s: %d page(s) failed to re-embed with %s",
                 source_id, stored_model, len(failed), settings.EMBEDDINGS_NAME,
             )
         else:
-            # Every page now carries the configured model's vectors. A wiki
-            # created before the model was recorded carries NULL, which the
-            # boot mismatch check reads as the legacy model; stamping heals it.
+            # Every page now carries the configured model's vectors; stamping
+            # a NULL also heals it.
             with db_session() as conn:
                 SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
 

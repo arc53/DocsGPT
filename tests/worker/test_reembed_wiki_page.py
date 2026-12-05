@@ -600,6 +600,50 @@ class TestAWikiEmbeddedWithAnotherModel:
         assert statuses == {"/a.md": "embedded", "/b.md": "failed", "/c.md": "embedded"}
         assert self._model(pg_conn, source_id) == "old-model"
 
+    def test_a_wiki_with_no_model_recorded_is_rebuilt_as_the_legacy_model(
+        self, pg_conn, task_self, wiki, monkeypatch,
+    ):
+        """NULL pre-dates the column, so the vectors are the legacy model's, not the configured one's."""
+        from docsgpt.vectorstore.model_registry import DEFAULT_NEW_INSTALL
+
+        source_id, repo, store = wiki
+        SourcesRepository(pg_conn).update(source_id, "alice", {"model": None})
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", DEFAULT_NEW_INSTALL)
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+
+        embedded = sorted(call.args[1][0]["source"] for call in store.add_chunks.call_args_list)
+        assert embedded == ["a.md", "b.md", "c.md"]
+        assert self._model(pg_conn, source_id) == DEFAULT_NEW_INSTALL
+
+    def test_a_wiki_with_no_model_recorded_on_the_legacy_model_re_embeds_only_the_page(
+        self, pg_conn, task_self, wiki, monkeypatch,
+    ):
+        from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+        source_id, repo, store = wiki
+        SourcesRepository(pg_conn).update(source_id, "alice", {"model": None})
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", DEFAULT_LEGACY)
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+
+        assert store.add_chunks.call_count == 1
+        # Recorded, so the boot check needn't read NULL as the legacy model any more.
+        assert self._model(pg_conn, source_id) == DEFAULT_LEGACY
+
+    def test_a_wiki_recorded_under_an_alias_of_the_model_re_embeds_only_the_page(self, pg_conn, task_self, wiki):
+        from docsgpt.core.settings import settings
+        from docsgpt.vectorstore.model_registry import resolve
+
+        source_id, repo, store = wiki
+        alias = next(a for a in resolve(settings.EMBEDDINGS_NAME).aliases if a != settings.EMBEDDINGS_NAME)
+        SourcesRepository(pg_conn).update(source_id, "alice", {"model": alias})
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+
+        assert store.add_chunks.call_count == 1
+        assert self._model(pg_conn, source_id) == alias
+
     def test_a_wiki_on_the_current_model_re_embeds_only_the_page(self, pg_conn, task_self, wiki):
         from docsgpt.core.settings import settings
 
