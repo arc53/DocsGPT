@@ -11,6 +11,7 @@ from flask_restx import fields, Namespace, Resource
 from pydantic import ValidationError
 
 from docsgpt.agents.tools.path_utils import validate_tool_path
+from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.pat.rules import filter_listing, used_by_agent_allowlist
@@ -2061,6 +2062,18 @@ class WikiPage(Resource):
                 jsonify({"success": False, "message": "Invalid page path"}), 400
             )
         content = data["content"]
+        if not isinstance(content, str):
+            return make_response(jsonify({"success": False, "message": "content must be text"}), 400)
+        # The cap the agent's wiki tool enforces, in UTF-8 bytes.
+        size = len(content.encode("utf-8"))
+        if size > MAX_WIKI_PAGE_BYTES:
+            return make_response(
+                jsonify({
+                    "success": False,
+                    "message": f"Page too large: {size} bytes exceeds the {MAX_WIKI_PAGE_BYTES} byte limit.",
+                }),
+                413,
+            )
         expected_version = data.get("expected_version")
         try:
             with db_session() as conn:

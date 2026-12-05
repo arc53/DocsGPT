@@ -544,6 +544,33 @@ class TestWikiPageEdit:
         assert mock_reembed.call_args.args[1] == "/notes.md"
         assert mock_reembed.call_args.kwargs["user"] == user
 
+    def test_a_page_over_the_size_cap_is_refused(self, app, pg_conn):
+        # The agent tool refuses a page over MAX_WIKI_PAGE_BYTES; a human edit must too.
+        from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
+        from docsgpt.api.user.sources.routes import WikiPage
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-big"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ) as mock_reembed, app.test_request_context(
+            f"/api/sources/{sid}/wiki/page",
+            method="PUT",
+            # Multi-byte characters: the cap counts UTF-8 bytes, not characters.
+            json={"path": "/big.md", "content": "é" * (MAX_WIKI_PAGE_BYTES // 2 + 1)},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = WikiPage().put(sid)
+
+        assert response.status_code == 413
+        assert str(MAX_WIKI_PAGE_BYTES) in response.json["message"]
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/big.md") is None
+        mock_reembed.assert_not_called()
+
     def test_team_editor_reembeds_as_owner(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiPage
         from docsgpt.storage.db.repositories.sources import SourcesRepository
