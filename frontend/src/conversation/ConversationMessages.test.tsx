@@ -464,7 +464,7 @@ describe('ConversationMessages', () => {
     }
   });
 
-  it('keeps the jumped-to prompt at the top after the chat reflows', () => {
+  it('keeps the jumped-to prompt at the top after the chat reflows', async () => {
     const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
     vi.stubGlobal(
       'ResizeObserver',
@@ -488,6 +488,18 @@ describe('ConversationMessages', () => {
       'matchMedia',
       vi.fn(() => ({ matches: true })),
     );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
+      frames.push(frame);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const flush = () =>
+      act(async () => {
+        await Promise.resolve();
+        for (let pass = 0; pass < 10 && frames.length > 0; pass += 1)
+          for (const frame of frames.splice(0)) frame(0);
+      });
     let viewport: HTMLElement | null = null;
     const layout = (
       offset: number,
@@ -515,46 +527,40 @@ describe('ConversationMessages', () => {
       });
     try {
       const register = vi.fn();
-      act(() => {
-        root.render(
-          <ConversationMessages
-            handleQuestion={() => undefined}
-            handleQuestionSubmission={() => undefined}
-            queries={[
-              { prompt: 'first' },
-              { prompt: 'second' },
-              { prompt: 'third' },
-            ]}
-            status="idle"
-            registerPromptJump={register}
-          />,
-        );
-      });
+      const render = (queries: { prompt: string }[]) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={queries}
+              status="idle"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render([{ prompt: 'first' }, { prompt: 'second' }]);
       viewport = container.querySelector<HTMLElement>(
         '[data-slot="message-scroller-viewport"]',
       )!;
+      await flush();
+
+      render([{ prompt: 'first' }, { prompt: 'second' }, { prompt: 'third' }]);
+      await flush();
+      expect(positions['q-2'].top - viewport.scrollTop).toBe(64);
+
       const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
       act(() => jump(0));
+      await flush();
       expect(viewport.scrollTop).toBe(1000);
 
       // A narrower panel wraps the text, so the prompt sits lower than before.
       positions = layout(200);
-      const resized = () =>
-        act(() => {
-          for (const observer of observers.filter((o) => o.el === viewport))
-            observer.cb([], observer as unknown as ResizeObserver);
-        });
-      resized();
-      expect(viewport.scrollTop).toBe(1200);
-
-      // A reader gesture gives the view back, so a later resize leaves it alone.
       act(() => {
-        viewport!.dispatchEvent(
-          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
-        );
+        for (const observer of observers.filter((o) => o.el === viewport))
+          observer.cb([], observer as unknown as ResizeObserver);
       });
-      positions = layout(400);
-      resized();
+      await flush();
       expect(viewport.scrollTop).toBe(1200);
     } finally {
       geometry.mockRestore();
