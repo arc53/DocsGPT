@@ -1732,6 +1732,38 @@ class TestVectorStoreCheck:
         monkeypatch.setenv("VECTOR_STORE", "pgvector")
         assert commands._check_vector_store({}).detail == "faiss (standard tier)"
 
+    @pytest.mark.parametrize("store, extra, module", [
+        ("milvus", "milvus", "pymilvus"), ("elasticsearch", "elasticsearch", "elasticsearch"),
+        ("mongodb", "mongodb", "pymongo"),
+    ])
+    def test_a_store_whose_client_is_not_installed_warns_with_the_install_command(
+        self, monkeypatch, store, extra, module
+    ):
+        """Importing the store class needs no client, so loading it proves nothing."""
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: name != module)
+        check = commands._check_vector_store({"VECTOR_STORE": store})
+        assert check.level == "warn"
+        assert f"{module} is not installed" in check.detail
+        assert f"uv sync --extra {extra}" in check.detail and f"requirements-{extra}.txt" in check.detail
+
+    def test_a_store_whose_client_is_installed_is_fine(self, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: True)
+        check = commands._check_vector_store({"VECTOR_STORE": "mongodb"})
+        assert check.level == "ok"
+        assert check.detail == "mongodb (basic tier)"
+
+    def test_in_docker_the_published_images_have_no_store_client(self, monkeypatch):
+        """The containers, not this process, run the store: the host's packages say nothing about them."""
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: True)
+        check = commands._check_vector_store({"VECTOR_STORE": "mongodb"}, docker=True)
+        assert check.level == "warn"
+        assert "EXTRAS=mongodb" in check.detail
+
+    def test_in_docker_an_image_built_with_the_extra_is_fine(self, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: False)
+        check = commands._check_vector_store({"VECTOR_STORE": "milvus", "EXTRAS": "docling, milvus"}, docker=True)
+        assert check.level == "ok"
+
     def test_settings_that_do_not_load_are_a_warning(self):
         check = commands._check_vector_store({"VECTOR_STORE": "not-a-store"})
         assert check.level == "warn"

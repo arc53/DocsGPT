@@ -1671,14 +1671,47 @@ def _check_analytics(env: Mapping[str, str], broker_url: Optional[str]) -> Check
 STORE_CAPABILITY_SETTINGS = {"GRAPHRAG_ENABLED": "graphrag"}
 
 
-def _check_vector_store(env: Mapping[str, str]) -> Check:
+def _store_client_missing(name: str, env: Mapping[str, str], docker: bool) -> Optional[str]:
+    """Why the services can't reach the store's client library, or None when they can (or it needs none).
+
+    Importing a store class never imports its client (the store asks for it on first use), so a store that loads
+    proves nothing. Natively the services run in this Python, so the client is looked for here; in Docker they
+    run the published images, which carry no store client unless ``EXTRAS`` names an image built with it.
+
+    Args:
+        name: The ``VECTOR_STORE`` name.
+        env: The stack's settings file.
+        docker: Whether the services run in this stack's containers.
+
+    Returns:
+        What is missing and how to add it, or None.
+    """
+    from docsgpt.core import optional_deps
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    extra = VectorCreator.extras.get(name)
+    if not extra:
+        return None
+    if docker:
+        built_with = {item.strip() for item in (env.get("EXTRAS") or "").split(",")}
+        if extra in built_with:
+            return None
+        return (f"the published DocsGPT images leave out its client ({', '.join(optional_deps.EXTRAS[extra])}); "
+                f"run an image built with --build-arg EXTRAS={extra}")
+    missing = [module for module in optional_deps.EXTRAS[extra] if not optional_deps.is_available(module)]
+    return optional_deps.missing_message(missing[0]) if missing else None
+
+
+def _check_vector_store(env: Mapping[str, str], docker: bool = False) -> Check:
     """The vector store, its tier, and any capability the settings ask for that the store lacks; never a failure.
 
     ``GRAPHRAG_ENABLED`` on FAISS or Qdrant, for example: GraphRAG needs a store with the ``graphrag`` capability
-    (pgvector), so it stays off whatever the setting says.
+    (pgvector), so it stays off whatever the setting says. A store whose client library is missing (pymongo,
+    pymilvus or elasticsearch, each an optional extra) is a warning too, with the command that installs it.
 
     Args:
         env: The stack's settings file.
+        docker: Whether the services run in this stack's containers rather than this Python.
     """
     try:
         with _service_environment(env):
@@ -1697,6 +1730,9 @@ def _check_vector_store(env: Mapping[str, str]) -> Check:
     except Exception as exc:  # noqa: BLE001 - a store whose package is missing is reported, not raised
         return Check("store", "warn", f"{name} cannot be loaded: {_first_error(exc)}")
     detail = f"{name} ({store_class.tier} tier)"
+    client = _store_client_missing(name, env, docker)
+    if client:
+        detail = f"{detail}; {client}"
     missing = [
         f"{setting} is on, but {name} has no {capability}"
         for setting, capability in STORE_CAPABILITY_SETTINGS.items()
@@ -1704,7 +1740,7 @@ def _check_vector_store(env: Mapping[str, str]) -> Check:
     ]
     if missing:
         return Check("store", "warn", f"{detail}; {'; '.join(missing)}, so it stays off (needs pgvector)")
-    return Check("store", "ok", detail)
+    return Check("store", "warn" if client else "ok", detail)
 
 
 def doctor(args, context: Optional[Context] = None) -> int:
@@ -1743,7 +1779,7 @@ def doctor(args, context: Optional[Context] = None) -> int:
         _check_model(env),
         _check_decisions(env, docker),
         _check_analytics(env, redis_urls.get("broker")),
-        _check_vector_store(env),
+        _check_vector_store(env, docker),
     ]
 
     # The one command that exists to explain a broken setup must not fall over on one.
