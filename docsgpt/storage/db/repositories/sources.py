@@ -15,11 +15,11 @@ from docsgpt.storage.db.source_record import coerce_count
 
 
 _SCALAR_COLUMNS = {
-    "name", "type", "sync_frequency", "tokens", "file_path",
+    "name", "type", "sync_frequency", "tokens", "chunk_count", "byte_size", "file_path",
     "language", "model", "date",
 }
 # Counts stored as integers, whatever a writer sends (see ``coerce_count``).
-_COUNT_COLUMNS = {"tokens"}
+_COUNT_COLUMNS = {"tokens", "chunk_count", "byte_size"}
 _JSONB_COLUMNS = {
     "metadata", "remote_data", "remote_files", "directory_structure", "file_name_map", "sync_manifest", "config",
 }
@@ -164,6 +164,8 @@ class SourcesRepository:
         config: Optional[dict] = None,
         sync_frequency: Optional[str] = None,
         tokens: Any = None,
+        chunk_count: Any = None,
+        byte_size: Any = None,
         file_path: Optional[str] = None,
         remote_data: Any = None,
         directory_structure: Any = None,
@@ -188,7 +190,7 @@ class SourcesRepository:
                 """
                 INSERT INTO sources (
                     id, user_id, name, type, metadata, config,
-                    sync_frequency, tokens, file_path,
+                    sync_frequency, tokens, chunk_count, byte_size, file_path,
                     remote_data, directory_structure, file_name_map,
                     language, model, date, legacy_mongo_id, created_by
                 )
@@ -196,7 +198,7 @@ class SourcesRepository:
                     COALESCE(CAST(:source_id AS uuid), gen_random_uuid()),
                     :user_id, :name, :type, CAST(:metadata AS jsonb),
                     CAST(:config AS jsonb),
-                    :sync_frequency, :tokens, :file_path,
+                    :sync_frequency, :tokens, :chunk_count, :byte_size, :file_path,
                     CAST(:remote_data AS jsonb),
                     CAST(:directory_structure AS jsonb),
                     CAST(:file_name_map AS jsonb),
@@ -216,6 +218,8 @@ class SourcesRepository:
                 "config": json.dumps(_normalize_config(config)),
                 "sync_frequency": sync_frequency,
                 "tokens": coerce_count(tokens),
+                "chunk_count": coerce_count(chunk_count),
+                "byte_size": coerce_count(byte_size),
                 "file_path": file_path,
                 "remote_data": (
                     None if remote_data is None
@@ -661,6 +665,38 @@ class SourcesRepository:
             .values(**values)
         )
         self._conn.execute(stmt)
+
+    def adjust_counts(self, source_id: str, *, tokens: int = 0, chunks: int = 0, byte_size: int = 0) -> bool:
+        """Move a source's index totals by a chunk write's difference.
+
+        A chunk added, edited or deleted by hand changes the index without a
+        reingest. A total not counted yet (NULL) stays unknown; none goes
+        below zero. Not scoped by owner: the route checked the caller may
+        edit the source.
+
+        Args:
+            source_id: The source's UUID.
+            tokens: Tokens added (negative: removed).
+            chunks: Chunks added (negative: removed).
+            byte_size: UTF-8 bytes of chunk text added (negative: removed).
+
+        Returns:
+            bool: Whether a row was updated.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                # GREATEST skips a NULL, so an unknown total is passed through by hand.
+                "UPDATE sources SET "
+                "tokens = CASE WHEN tokens IS NULL THEN NULL ELSE GREATEST(tokens + :tokens, 0) END, "
+                "chunk_count = CASE WHEN chunk_count IS NULL THEN NULL ELSE GREATEST(chunk_count + :chunks, 0) END, "
+                "byte_size = CASE WHEN byte_size IS NULL THEN NULL ELSE GREATEST(byte_size + :bytes, 0) END "
+                "WHERE id = CAST(:sid AS uuid)"
+            ),
+            {"sid": str(source_id), "tokens": int(tokens), "chunks": int(chunks), "bytes": int(byte_size)},
+        )
+        return result.rowcount > 0
 
     def mark_sync_indexed(self, source_id: str, generation: Optional[str]) -> bool:
         """Record that the index was built from the files of ``generation``.

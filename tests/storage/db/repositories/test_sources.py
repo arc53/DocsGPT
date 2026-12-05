@@ -522,3 +522,32 @@ class TestClearSyncIndexed:
         repo.clear_sync_indexed("not-a-uuid")
 
         assert repo.get(str(src["id"]), "u")["sync_manifest"] is None
+
+
+class TestCounts:
+    def test_update_stores_the_index_totals(self, pg_conn):
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u")
+        repo.update(str(src["id"]), "u", {"tokens": 30, "chunk_count": "3", "byte_size": 120})
+        row = repo.get(str(src["id"]), "u")
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (30, 3, 120)
+
+    def test_adjust_moves_counted_totals_and_never_below_zero(self, pg_conn):
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u", tokens=30)
+        repo.update(str(src["id"]), "u", {"chunk_count": 3, "byte_size": 120})
+        assert repo.adjust_counts(str(src["id"]), tokens=5, chunks=1, byte_size=20)
+        row = repo.get(str(src["id"]), "u")
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (35, 4, 140)
+        repo.adjust_counts(str(src["id"]), tokens=-100, chunks=-1, byte_size=-20)
+        row = repo.get(str(src["id"]), "u")
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (0, 3, 120)
+
+    def test_adjust_leaves_an_uncounted_total_unknown(self, pg_conn):
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u", tokens=10)
+        repo.adjust_counts(str(src["id"]), tokens=2, chunks=1, byte_size=4)
+        row = repo.get(str(src["id"]), "u")
+        # One chunk more than an unknown number is still unknown.
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (12, None, None)
+        assert repo.adjust_counts("not-a-uuid", chunks=1) is False

@@ -74,3 +74,12 @@ class TestFields:
         for rows in _both(app, pg_conn):
             assert rows["graph"]["retriever"] == "graphrag"
             assert rows["plain"]["retriever"] == "classic"
+
+    def test_the_index_totals_are_listed_and_unknown_until_counted(self, app, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        counted = repo.create("counted", user_id=USER, tokens=10)
+        repo.update(str(counted["id"]), USER, {"chunk_count": 2, "byte_size": 300})
+        repo.create("old", user_id=USER)
+        for rows in _both(app, pg_conn):
+            assert (rows["counted"]["chunk_count"], rows["counted"]["byte_size"]) == (2, 300)
+            assert (rows["old"]["tokens"], rows["old"]["chunk_count"], rows["old"]["byte_size"]) == (None, None, None)

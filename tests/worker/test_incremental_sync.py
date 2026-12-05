@@ -2150,6 +2150,7 @@ class TestIncrementalSyncOverTheBudget:
         # No room at all: the new file was not even downloaded.
         assert harness.loader.single_downloads == [] and harness.parser.parsed == []
         assert _indexed_paths(harness) == before and int(harness.row()["tokens"]) == each * 5
+        assert harness.row()["chunk_count"] == len(harness.store.get_chunks())
 
     def test_a_changed_file_that_no_longer_fits_keeps_its_old_version(self, harness, monkeypatch):
         each = _file_tokens(harness)
@@ -3182,6 +3183,10 @@ class TestRemoteIncrementalSync:
         assert "p2.md" in remote.row()["directory_structure"]["guide"]
         # Its chunks are still indexed, so the source's total still counts them.
         assert int(remote.row()["tokens"]) == sum(entry["tokens"] for entry in files.values())
+        # And its chunk totals are what the index holds now.
+        chunks = remote.store.get_chunks()
+        assert remote.row()["chunk_count"] == len(chunks)
+        assert remote.row()["byte_size"] == sum(len(c["text"].encode()) for c in chunks)
         # OCR runs on the next sync: the scan is read again, and unchanged.
         remote.loader.pages["guide/p2.md"] = scan
         remote.loader.ocr_refused = {}

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import math
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from docsgpt.storage.db.source_config import SourceConfig
+
+logger = logging.getLogger(__name__)
 
 
 def coerce_count(value: Any) -> Optional[int]:
@@ -37,6 +40,60 @@ def coerce_count(value: Any) -> Optional[int]:
     return int(round(number))
 
 
+def _text_of(item: Any) -> str:
+    """The text of a chunk, a parser Document or a plain string."""
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        return str(item.get("text") or "")
+    return str(getattr(item, "page_content", None) or getattr(item, "text", None) or "")
+
+
+def chunk_totals(chunks: Iterable[Any]) -> dict:
+    """How many chunks an index built from ``chunks`` holds, and the UTF-8 bytes of their text.
+
+    Counted as the embed counts them: a chunk with no text but whitespace is
+    never stored (``embed_and_store_documents``).
+
+    Args:
+        chunks: The documents about to be embedded (``page_content``), chunk
+            dicts (``text``) or strings.
+
+    Returns:
+        ``{"chunk_count", "byte_size"}``.
+    """
+    count = size = 0
+    for item in chunks:
+        text = _text_of(item)
+        if text.strip():
+            count += 1
+            size += len(text.encode("utf-8"))
+    return {"chunk_count": count, "byte_size": size}
+
+
+def store_totals(store: Any) -> dict:
+    """``chunk_count`` and ``byte_size`` of what a source's vector store holds now, from one listing.
+
+    For a path that changed part of an index (a reingest, an incremental
+    sync) and so can't count from the documents it embedded. Every chunk the
+    store lists counts, hand-added ones included.
+
+    Args:
+        store: The source's vector store.
+
+    Returns:
+        ``{"chunk_count", "byte_size"}``, or ``{}`` when the store can't list
+        its chunks (the stored totals are then left as they were).
+    """
+    try:
+        chunks = store.get_chunks() or []
+    except Exception:  # noqa: BLE001 - the counts are a convenience; the index is already written
+        logger.warning("Could not count the chunks of a source's index", exc_info=True)
+        return {}
+    size = sum(len(_text_of(chunk).encode("utf-8")) for chunk in chunks)
+    return {"chunk_count": len(chunks), "byte_size": size}
+
+
 def record_fields(row: dict) -> dict:
     """The fields both source listings return about the row itself.
 
@@ -47,11 +104,14 @@ def record_fields(row: dict) -> dict:
         row: A ``sources`` row.
 
     Returns:
-        ``tokens`` (an int, or None when not counted) and ``retriever``,
-        the one ``config.retrieval`` names (the only record of it).
+        ``tokens``, ``chunk_count`` and ``byte_size`` (ints, or None when
+        not counted yet) and ``retriever``, the one ``config.retrieval``
+        names (the only record of it).
     """
     return {
         "tokens": coerce_count(row.get("tokens")),
+        "chunk_count": coerce_count(row.get("chunk_count")),
+        "byte_size": coerce_count(row.get("byte_size")),
         "retriever": SourceConfig.parse(row.get("config")).retrieval.retriever,
     }
 

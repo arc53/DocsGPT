@@ -29,7 +29,9 @@ current_dir = str(home_dir())
 internal = Blueprint("internal", __name__)
 
 # What a sync's write changes on an existing source: the content it rebuilt.
-_SYNC_FIELDS = ("date", "model", "tokens", "directory_structure")
+_SYNC_FIELDS = ("date", "model", "tokens", "chunk_count", "byte_size", "directory_structure")
+# The index totals a worker sends besides ``tokens``; an older worker sends neither.
+_TOTAL_FIELDS = ("chunk_count", "byte_size")
 
 
 @internal.before_request
@@ -141,6 +143,9 @@ def upload_index_files():
         "file_path": file_path,
         "directory_structure": directory_structure,
     }
+    for total in _TOTAL_FIELDS:
+        if request.form.get(total) is not None:
+            update_fields[total] = request.form[total]
     if file_name_map is not None:
         update_fields["file_name_map"] = file_name_map
     # Only persist ``config`` when supplied so a re-ingest that omits it
@@ -189,7 +194,7 @@ def upload_index_files():
             # The form carries what the source looked like when the sync was
             # queued; name, type, remote_data, schedule and config may have
             # changed since, so a sync writes only what it rebuilt.
-            update_fields = {key: update_fields[key] for key in _SYNC_FIELDS}
+            update_fields = {key: update_fields[key] for key in _SYNC_FIELDS if key in update_fields}
             fingerprint = request.form.get("sync_fingerprint")
             stored_remote = existing.get("remote_data")
             if fingerprint is not None and isinstance(stored_remote, dict):
@@ -214,6 +219,8 @@ def upload_index_files():
                 # admin's default retrieval settings, under any the request set.
                 config=source_defaults.seed(conn, config),
                 tokens=tokens,
+                chunk_count=request.form.get("chunk_count"),
+                byte_size=request.form.get("byte_size"),
                 remote_data=remote_data,
                 sync_frequency=sync_frequency,
                 file_path=file_path,

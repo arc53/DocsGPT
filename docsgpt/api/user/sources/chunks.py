@@ -56,6 +56,27 @@ def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
     return doc
 
 
+def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
+    """Move the source's index totals by one chunk write, best effort.
+
+    Args:
+        doc: The source row.
+        text_added: Text the write put in the index.
+        text_removed: Text it took out.
+        chunks: Chunks added (negative: removed).
+    """
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).adjust_counts(
+                str(doc["id"]),
+                tokens=num_tokens_from_string(text_added) - num_tokens_from_string(text_removed),
+                chunks=chunks,
+                byte_size=len(text_added.encode("utf-8")) - len(text_removed.encode("utf-8")),
+            )
+    except Exception as err:  # noqa: BLE001 - the chunk is written; only its totals lag
+        current_app.logger.warning(f"Could not update the counts of source {doc.get('id')}: {err}")
+
+
 def _remap_graph_chunk(doc: dict, old_chunk_id: str, new_chunk_id: str) -> None:
     """Move a graphrag source's links from an edited chunk's old id to its new one.
 
@@ -451,6 +472,7 @@ class AddChunk(Resource):
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
                 chunk_id = store.add_chunk(text, metadata)
+                _adjust_counts(doc, text_added=text, chunks=1)
                 _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
                 jsonify({"message": "Chunk added successfully", "chunk_id": chunk_id}),
@@ -515,6 +537,7 @@ class DeleteChunk(Resource):
                     # cleanup fails after this point, a retry sees no vector
                     # row and retries the idempotent graph cleanup below.
                     if deleted:
+                        _adjust_counts(doc, text_removed=target.get("text") or "", chunks=-1)
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -650,6 +673,8 @@ def _update_chunk(
             # edited chunk unchanged so no stale parent can expose removed text.
             _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
+        if text_changed:
+            _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
         if new_chunk_id != chunk_id:
             _remap_graph_chunk(doc, chunk_id, new_chunk_id)
         if text_changed:

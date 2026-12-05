@@ -97,7 +97,11 @@ export type Doc = {
   name: string;
   date: string;
   model: string;
+  // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
+  // API); null until the next ingest, sync or reingest counts them.
   tokens?: number | null;
+  chunk_count?: number | null;
+  byte_size?: number | null;
   type?: string;
   retriever?: string;
   syncFrequency?: string;

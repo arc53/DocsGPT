@@ -102,6 +102,7 @@ from docsgpt.quotas.payer import (
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import chunk_totals, store_totals
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 from docsgpt.workspaces.roles import role_at_least, team_role_for
@@ -1222,6 +1223,7 @@ def ingest_worker(
                 "file": filename,
                 "user": user,
                 "tokens": tokens,
+                **chunk_totals(docs),
                 "retriever": retriever,
                 "id": source_id_for_events,
                 "type": "local",
@@ -1818,6 +1820,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 "directory_structure": directory_structure,
                                 "date": now,
                                 "tokens": total_tokens,
+                                **store_totals(vector_store),
                             },
                         )
                         if rechunk and not inner_warnings:
@@ -2821,6 +2824,7 @@ def remote_worker(
             "name": name_job,
             "user": user,
             "tokens": tokens,
+            **chunk_totals(docs),
             "retriever": retriever,
             "id": source_id_for_events,
             "type": loader,
@@ -3182,6 +3186,7 @@ def _sync_remote_changes(
                 if str(doc.page_content or "").strip()
             ],
         )
+        fields.update(store_totals(store))
     if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields):
         if not plan.empty:
             _discard_orphan_index(source_id)
@@ -7772,7 +7777,10 @@ def _apply_connector_plan(
         remote_files=incremental.build_manifest("connector", key, new_manifest, skipped=new_skipped),
         failed_files=new_failed,
         fingerprint=fingerprint,
-        fields={"directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now},
+        fields={
+            "directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now,
+            **store_totals(store),
+        },
     ):
         _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, job_name, source_type, "gone", actor_id)
@@ -8549,6 +8557,7 @@ def _ingest_connector(
                 "user": user,
                 "name": job_name,
                 "tokens": tokens,
+                **chunk_totals(docs),
                 "retriever": retriever,
                 "id": source_id_for_events,
                 "type": "connector:file",
@@ -9444,6 +9453,24 @@ def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, An
     return fields
 
 
+def _record_index_totals(store: Any, source_id: str, user: str) -> None:
+    """Store the chunk totals of the index as it is now, best effort (a page change is already written).
+
+    Args:
+        store: The source's vector store.
+        source_id: The source.
+        user: Its owner.
+    """
+    totals = store_totals(store)
+    if not totals:
+        return
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).update(source_id, user, totals)
+    except Exception:  # noqa: BLE001 - only the totals lag; the next change or sync counts again
+        logging.warning("Could not store the chunk totals of source %s", source_id, exc_info=True)
+
+
 def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> None:
     """Delete a page change's old or new chunks, logging rather than raising.
 
@@ -9523,6 +9550,7 @@ def _save_page_changes(
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
+    _record_index_totals(store, source_id, user)
     return kept, paths
 
 
@@ -9695,7 +9723,7 @@ def _remove_web_pages(
             if (_web_page_key(leaf["url"]) in removed_keys if leaf.get("url") else path in legacy_paths)
         ]
         remove_pages(tree, stale)
-        repo.update(source_id, user, _tree_fields(row, tree))
+        repo.update(source_id, user, {**_tree_fields(row, tree), **store_totals(store)})
     return {"pages": len(found), "paths": [path for path, _url in found]}
 
 

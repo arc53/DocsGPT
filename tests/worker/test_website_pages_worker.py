@@ -453,6 +453,8 @@ class TestRemovePages:
         row = _source_row(pg_conn, two_pages)
         assert row["directory_structure"] == {"a.md": _leaf("https://docs.x.io/a", 40)}
         assert row["tokens"] == 40
+        # The chunk totals are what the index holds now: page A's two chunks.
+        assert (row["chunk_count"], row["byte_size"]) == (2, len("old A one") + len("old A two"))
         assert pipeline["events"].kinds() == ["source.ingest.queued", "source.ingest.completed"]
         assert all(payload["task_id"] == "remove-1" for _, payload in pipeline["events"])
         assert pipeline["events"][-1][1]["operation"] == "remove_pages"

@@ -183,7 +183,7 @@ class TestUploadIndex:
         from docsgpt.storage.db.repositories.sources import SourcesRepository
 
         app = _make_app()
-        form = {**self._base_form(source_id="legacy-source-1")}
+        form = {**self._base_form(source_id="legacy-source-1"), "chunk_count": "3", "byte_size": "900"}
         with patch(
             "docsgpt.api.internal.routes.settings.INTERNAL_KEY", _TEST_KEY
         ), patch(
@@ -205,6 +205,7 @@ class TestUploadIndex:
         # The job name is not a language, and the retriever lives in the config.
         assert found["language"] is None and "retriever" not in found
         assert found["tokens"] == 100 and found["model"] == "emb"
+        assert (found["chunk_count"], found["byte_size"]) == (3, 900)
 
     def test_updates_existing_source(self, pg_conn):
         from docsgpt.storage.db.repositories.sources import SourcesRepository

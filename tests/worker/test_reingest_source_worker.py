@@ -79,6 +79,8 @@ class TestReingestSourceWorker:
             "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
             lambda *a, **kw: fake_store,
         )
+        # What the index holds once the run is done, counted for the source's totals.
+        monkeypatch.setattr(worker, "store_totals", lambda store: {"chunk_count": 2, "byte_size": 77})
 
         result = worker.reingest_source_worker(task_self, source_id, "alice")
 
@@ -91,6 +93,7 @@ class TestReingestSourceWorker:
         assert refreshed is not None
         # Token count was recomputed from the reader.
         assert refreshed["tokens"] == 17
+        assert (refreshed["chunk_count"], refreshed["byte_size"]) == (2, 77)
         # And the new directory_structure replaced the stale one.
         assert "fresh.md" in refreshed["directory_structure"]
         assert "stale.txt" not in refreshed["directory_structure"]
