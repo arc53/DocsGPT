@@ -222,23 +222,24 @@ class WikiPagesRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
-    def count_unembedded(self, source_id: str) -> int:
-        """How many of a wiki's pages are not ``embedded`` (``pending`` or ``failed``).
+    def embed_counts(self, source_id: str) -> tuple[int, int]:
+        """How many pages a wiki has, and how many of them are not ``embedded`` (``pending`` or ``failed``).
 
         Args:
             source_id: The wiki source.
 
         Returns:
-            The count; 0 once every page is in the index.
+            ``(pages, not embedded)``; the second is 0 once every page is in the index.
         """
         result = self._conn.execute(
             text(
-                "SELECT count(*) FROM wiki_pages "
-                "WHERE source_id = CAST(:source_id AS uuid) AND embed_status IS DISTINCT FROM 'embedded'"
+                "SELECT count(*), count(*) FILTER (WHERE embed_status IS DISTINCT FROM 'embedded') "
+                "FROM wiki_pages WHERE source_id = CAST(:source_id AS uuid)"
             ),
             {"source_id": source_id},
         )
-        return int(result.scalar() or 0)
+        pages, unembedded = result.one()
+        return int(pages or 0), int(unembedded or 0)
 
     def delete_by_path(self, source_id: str, path: str) -> int:
         result = self._conn.execute(

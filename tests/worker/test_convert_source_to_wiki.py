@@ -78,6 +78,14 @@ def _pages(pg_conn, result):
     return {p["path"]: p for p in WikiPagesRepository(pg_conn).list_for_source(result["source_id"])}
 
 
+def _move_pending(pg_conn, copy_id, owner="alice"):
+    """The copy's pending agent move, or ``None`` once it is made."""
+    from docsgpt.storage.db.source_record import SourceOperationalState
+
+    copy = SourcesRepository(pg_conn).get_any(copy_id, owner)
+    return SourceOperationalState.parse(copy["metadata"]).agents_move_pending
+
+
 @pytest.mark.unit
 class TestConvertSourceToWikiWorker:
     def test_two_pages_reassembled_from_chunks(
@@ -431,6 +439,105 @@ class TestConvertSourceToWikiWorker:
 
         assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
         assert WikiPagesRepository(pg_conn).get_by_path(result["source_id"], "/a.md")["embed_status"] == "failed"
+
+    def test_deleting_the_page_that_failed_lets_the_agents_move(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # The deleted page's purge finds every page left embedded: the move goes ahead.
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(
+            monkeypatch,
+            [_chunk("one.", source="a.md", doc_id="a1"), _chunk("two.", source="b.md", doc_id="b1")],
+        )
+        _patch_reembed(monkeypatch)
+        copy_id = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)["source_id"]
+        _embed_copy(monkeypatch, task_self, pg_conn, copy_id, fail=("/b.md",))
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+
+        WikiPagesRepository(pg_conn).delete_by_path(copy_id, "/b.md")
+        purged = worker.reembed_wiki_page_worker(task_self, copy_id, "/b.md", "", "alice")
+
+        assert purged["status"] == "deleted"
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == copy_id
+        assert _move_pending(pg_conn, copy_id) is None
+
+    def test_a_copy_left_with_no_pages_keeps_the_agents_on_the_original(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # An empty wiki answers nothing: the move waits for a page to embed.
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        _patch_reembed(monkeypatch)
+        copy_id = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)["source_id"]
+        _embed_copy(monkeypatch, task_self, pg_conn, copy_id, fail=("/a.md",))
+
+        WikiPagesRepository(pg_conn).delete_by_path(copy_id, "/a.md")
+        worker.reembed_wiki_page_worker(task_self, copy_id, "/a.md", "", "alice")
+
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+        assert _move_pending(pg_conn, copy_id)["from"] == source_id
+
+    def test_a_move_that_fails_after_the_last_page_embeds_is_queued_to_retry(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        _patch_reembed(monkeypatch)
+        retry = MagicMock(name="finish_wiki_agent_move_delay")
+        monkeypatch.setattr("docsgpt.api.user.tasks.finish_wiki_agent_move.delay", retry)
+        copy_id = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)["source_id"]
+
+        with monkeypatch.context() as down:
+            down.setattr("docsgpt.worker._move_agents_to_copy", MagicMock(side_effect=RuntimeError("db down")))
+            _embed_copy(monkeypatch, task_self, pg_conn, copy_id)
+
+        # The page embedded; the move waits for the queued task.
+        assert WikiPagesRepository(pg_conn).get_by_path(copy_id, "/a.md")["embed_status"] == "embedded"
+        retry.assert_called_once_with(copy_id, "alice")
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+        assert _move_pending(pg_conn, copy_id)["from"] == source_id
+
+        result = worker.finish_wiki_agent_move_worker(copy_id, "alice")
+
+        assert result == {"agents_moved": 1, "agents_move_pending": False}
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == copy_id
+        assert _move_pending(pg_conn, copy_id) is None
+        # A redelivered task finds the move made: it does nothing.
+        assert worker.finish_wiki_agent_move_worker(copy_id, "alice") == {
+            "agents_moved": 0, "agents_move_pending": False,
+        }
+
+    def test_the_move_task_raises_on_a_failed_move_so_it_retries(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        _patch_reembed(monkeypatch)
+        copy_id = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)["source_id"]
+        WikiPagesRepository(pg_conn).set_embed_status(copy_id, "/a.md", "embedded")
+        monkeypatch.setattr("docsgpt.worker._move_agents_to_copy", MagicMock(side_effect=RuntimeError("db down")))
+
+        with pytest.raises(RuntimeError):
+            worker.finish_wiki_agent_move_worker(copy_id, "alice")
+
+        assert _move_pending(pg_conn, copy_id)["from"] == source_id
 
     def test_leaves_agents_alone_by_default(
         self, pg_conn, patch_worker_db, task_self, monkeypatch

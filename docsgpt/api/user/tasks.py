@@ -257,6 +257,17 @@ def convert_source_to_wiki(
     return resp
 
 
+@celery.task(**DURABLE_TASK)
+def finish_wiki_agent_move(self, copy_id, user):
+    """Retry a converted wiki's agent move that failed (``finish_wiki_agent_move_worker``).
+
+    No idempotency key: a move already made is a no-op.
+    """
+    from docsgpt.worker import finish_wiki_agent_move_worker
+
+    return finish_wiki_agent_move_worker(copy_id, user)
+
+
 def _emit_graph_poison_event(task_name, bound):
     """Publish a terminal ``graph.extract.failed`` when the poison-guard trips.
 

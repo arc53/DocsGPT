@@ -151,6 +151,20 @@ class TestConvertSourceToWikiTask:
         )
 
 
+class TestFinishWikiAgentMoveTask:
+    @pytest.mark.unit
+    @patch("docsgpt.worker.finish_wiki_agent_move_worker")
+    def test_calls_the_move_worker(self, mock_worker):
+        from docsgpt.api.user.tasks import finish_wiki_agent_move
+
+        mock_worker.return_value = {"agents_moved": 1, "agents_move_pending": False}
+
+        result = finish_wiki_agent_move("copy123", "user1")
+
+        mock_worker.assert_called_once_with("copy123", "user1")
+        assert result == {"agents_moved": 1, "agents_move_pending": False}
+
+
 class TestExtractGraphTask:
     @pytest.mark.unit
     @patch("docsgpt.worker.extract_graph_worker")
@@ -476,6 +490,7 @@ class TestDurableTaskRetryPolicy:
             "ingest_connector_task",
             "reembed_wiki_page",
             "convert_source_to_wiki",
+            "finish_wiki_agent_move",
             "extract_graph",
         ],
     )
@@ -1251,6 +1266,7 @@ CONTROL_LANE_TASKS = (
     "docsgpt.api.user.tasks.store_attachment",
     "docsgpt.api.user.tasks.store_archive_member",
     "docsgpt.api.user.tasks.reembed_wiki_page",
+    "docsgpt.api.user.tasks.finish_wiki_agent_move",
     "docsgpt.api.user.tasks.sweep_background_jobs",
 )
 

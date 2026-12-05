@@ -182,6 +182,21 @@ class TestListByPrefix:
         assert repo.get_by_path(sid2, "/a.md")["content"] == "b"
 
 
+class TestEmbedCounts:
+    def test_counts_the_pages_and_those_not_embedded(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        assert repo.embed_counts(sid) == (0, 0)
+        repo.upsert(sid, "/a.md", "a")
+        repo.upsert(sid, "/b.md", "b")
+        repo.upsert(sid, "/c.md", "c")
+        repo.set_embed_status(sid, "/a.md", "embedded")
+        repo.set_embed_status(sid, "/b.md", "failed")
+        repo.upsert(_make_source(pg_conn, name="other"), "/a.md", "a")
+
+        assert repo.embed_counts(sid) == (3, 2)
+
+
 class TestUpdatePath:
     def test_renames_page(self, pg_conn):
         repo = _repo(pg_conn)
