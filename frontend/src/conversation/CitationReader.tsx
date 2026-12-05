@@ -66,9 +66,9 @@ type ReaderState =
  * One cited source, the second level of an answer's sources panel: a Back
  * arrow to the list, the full passage rendered, and what is known about the
  * chunk and its knowledge. The passage is fetched by the chunk key retrieval
- * labelled it with; for a re-chunked source the server searches the answer's
- * excerpt in the same call, and when neither finds it the excerpt is shown
- * with a note saying why.
+ * labelled it with, in its own document when the citation names one; for a
+ * re-chunked source the server searches the answer's excerpt in the same
+ * call, and when neither finds it the excerpt is shown with a note saying why.
  * Render it inside the panel, keyed on the source.
  */
 export default function CitationReader({
@@ -89,6 +89,7 @@ export default function CitationReader({
 
   const sourceId = source.source_id;
   const chunkKey = source.chunk_key;
+  const docId = source.doc_id;
   // A withheld source's text is a placeholder: nothing to search or show.
   const withheld = Boolean(source.withheld);
   const excerpt = withheld ? '' : sourceExcerpt(source);
@@ -110,6 +111,7 @@ export default function CitationReader({
         chunkKey,
         token,
         excerpt.slice(0, SEARCH_LENGTH).trim() || undefined,
+        docId,
       )
       .then(async (response) => {
         if (response.ok) {
@@ -142,7 +144,7 @@ export default function CitationReader({
     return () => {
       cancelled = true;
     };
-  }, [sourceId, chunkKey, excerpt, token, attempt]);
+  }, [sourceId, chunkKey, docId, excerpt, token, attempt]);
 
   const href = sourceHref(source);
   const ready = state.status === 'ready' ? state : null;
@@ -152,8 +154,14 @@ export default function CitationReader({
     ready?.source?.kind ??
     (listed?.type === 'wiki' ? 'wiki' : listed?.config?.kind);
   const metadata = ready?.chunk.metadata ?? {};
+  // The document's path in its source, else the stored `source` older
+  // chunks carry.
   const path =
-    typeof metadata.source === 'string' ? metadata.source : source.source;
+    typeof metadata.path === 'string' && metadata.path
+      ? metadata.path
+      : typeof metadata.source === 'string'
+        ? metadata.source
+        : source.source;
   const tokens = formatChunkTokens(
     metadata as Parameters<typeof formatChunkTokens>[0],
   );

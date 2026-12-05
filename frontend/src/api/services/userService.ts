@@ -401,15 +401,20 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.get(endpoints.USER.SOURCE_WORKSPACE(sourceId), token),
-  /** The chunk behind a citation, by the content key retrieval labelled it with. */
+  /**
+   * The chunk behind a citation, by the content key retrieval labelled it
+   * with and, when it has one, its document: text other documents share
+   * then reopens the one cited.
+   */
   getSourceChunk: (
     sourceId: string,
     chunkKey: string,
     token: string | null,
     excerpt?: string,
+    docId?: string,
   ): Promise<Response> =>
     throttledApiClient.get(
-      endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt),
+      endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt, docId),
       token,
     ),
   addChunk: (data: any, token: string | null): Promise<any> =>

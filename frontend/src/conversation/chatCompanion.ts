@@ -8,9 +8,9 @@ import type { ArtifactCardItem } from './artifactCards';
  * `text` is an excerpt: the live stream carries the first 100 characters, a
  * saved message up to 1,000. `source` is a file path for an uploaded source
  * or a URL for a crawled one. `source_id` and `chunk_key` find the full chunk
- * again (`/api/sources/<id>/chunk`); messages saved before retrieval carried
- * them have neither. `link` is the URL older web-search answers saved instead
- * of `source`.
+ * again (`/api/sources/<id>/chunk`), within its document `doc_id` when it has
+ * one; messages saved before retrieval carried them have none of them. `link`
+ * is the URL older web-search answers saved instead of `source`.
  */
 export type AnswerSource = {
   title: string;
@@ -22,6 +22,8 @@ export type AnswerSource = {
   filename?: string;
   source_id?: string;
   chunk_key?: string;
+  // The chunk's document; absent on chunks stored before documents had ids.
+  doc_id?: string;
   // A chunk synced from a connection names the service, never the account.
   connector_key?: string | null;
   connector_name?: string | null;

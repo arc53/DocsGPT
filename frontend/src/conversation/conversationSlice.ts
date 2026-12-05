@@ -865,18 +865,8 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
       );
       if (answer) {
-        const sourcesPrepped = answer.sources.map(
-          (source: { title: string }) => {
-            if (source && source.title) {
-              const titleParts = source.title.split('/');
-              return {
-                ...source,
-                title: titleParts[titleParts.length - 1],
-              };
-            }
-            return source;
-          },
-        );
+        // A title is a name, not a path: shown whole (`API / Authentication`).
+        const sourcesPrepped = answer.sources;
 
         const targetIndex = indx ?? state.conversation.queries.length - 1;
 

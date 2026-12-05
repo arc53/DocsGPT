@@ -120,8 +120,14 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/sources/defaults',
     SOURCE_WORKSPACE: (id: string) =>
       `/api/sources/${encodeURIComponent(id)}/workspace`,
-    SOURCE_CHUNK: (id: string, chunkKey: string, excerpt?: string) => {
+    SOURCE_CHUNK: (
+      id: string,
+      chunkKey: string,
+      excerpt?: string,
+      docId?: string,
+    ) => {
       const params = new URLSearchParams({ chunk_key: chunkKey });
+      if (docId) params.set('doc_id', docId);
       if (excerpt) params.set('excerpt', excerpt);
       return `/api/sources/${id}/chunk?${params.toString()}`;
     },
