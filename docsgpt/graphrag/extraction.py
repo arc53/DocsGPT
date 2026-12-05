@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from docsgpt import tracing
 from docsgpt.core.model_utils import get_task_model_id
@@ -314,7 +314,9 @@ def extract_graph_for_source(
         progress_cb: Optional callback invoked after each processed chunk with
             ``{current, total, nodes, edges}`` for progress reporting.
         chunk_ids: For a page change, the ids of the chunks it stored; the
-            other pending chunks are left as they are. ``None`` for a build.
+            other pending chunks are left as they are. One of them already
+            ``done`` from other text is reset and extracted again
+            (``_reset_stale_chunks``). ``None`` for a build.
         payer: The person every extraction call bills (``billed_to``), when
             not the owner: whoever added the knowledge, since a team's
             principal never pays. The calls are a ``knowledge`` run in the
@@ -333,6 +335,48 @@ def extract_graph_for_source(
     limits = RunLimits.start(payer, bucket="direct")
     with billed_to(payer, request_id, kind="knowledge", team_id=team_of_principal(user), limits=limits):
         return _build_graph(source_id, user, chunks, **kwargs)
+
+
+def _reset_stale_chunks(
+    store: Any, source_id: str, chunks: List[Tuple[Dict[str, Any], str]], chunk_ids: List[str],
+) -> Set[str]:
+    """Make a page change's chunks pending again where they are ``done`` from other text.
+
+    A chunk edit clears the chunk's checkpoint (``GraphStore.reset_chunks``)
+    and queues its own extraction, but a build already running (holding the
+    lock this run waits on) read the old text: it writes the old entities and
+    marks the chunk ``done`` with the old text's hash. Skipped as done, the
+    edit would never reach the graph. Such a chunk is reset again here --
+    its old facts out, its checkpoint cleared -- so this run extracts it from
+    what the store holds now. The same repairs an edit whose reset failed. A
+    row with no hash (written before rows carried one) is left as it is.
+
+    Args:
+        store: The source's graph store.
+        source_id: The source.
+        chunks: ``(chunk, chunk id)`` pairs of what the store holds now.
+        chunk_ids: The page change's chunk ids.
+
+    Returns:
+        The ids reset, now pending; empty when none were stale or the reset failed.
+    """
+    wanted = {str(cid) for cid in chunk_ids}
+    try:
+        done = {
+            str(row["chunk_id"]): row["content_hash"]
+            for row in store.checkpoint(source_id)
+            if row["status"] == "done" and row["content_hash"] and str(row["chunk_id"]) in wanted
+        }
+        stale = [
+            str(cid) for chunk, cid in chunks
+            if str(cid) in done and done[str(cid)] != content_hash(_chunk_text(chunk))
+        ]
+        if stale:
+            store.reset_chunks(source_id, stale)
+    except Exception as exc:  # noqa: BLE001 - the chunk keeps its old graph until the next edit or build
+        logger.warning("Could not reset stale graph chunks of source %s: %s", source_id, exc)
+        return set()
+    return set(stale)
 
 
 def _build_graph(
@@ -358,6 +402,8 @@ def _build_graph(
     all_chunk_ids = [cid for _, cid in valid]
 
     pending_ids = set(store.pending_chunks(source_id, all_chunk_ids))
+    if chunk_ids is not None:
+        pending_ids |= _reset_stale_chunks(store, source_id, valid, chunk_ids)
     pending = [(c, cid) for c, cid in valid if cid in pending_ids]
 
     # The cap is the source's, so the chunks it has extracted already count:
