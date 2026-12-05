@@ -4912,6 +4912,7 @@
           "showLinksHint": "Citations and the agent get each file's link in the service it was synced from. Opening a link still needs access to the file there.",
           "similarityThreshold": "Similarity threshold",
           "similarityThresholdHint": "Drops chunks whose similarity score from the retriever is below this (0–1). It filters on the retriever's score, not the relevance model.",
+          "similarityThresholdMaybeIgnored": "Here it applies only where the scores are cosine similarity, so it may do nothing. Clear the field to remove it.",
           "similarityThresholdPlaceholder": "None",
           "tag": "no re-ingest",
           "title": "Retrieval"

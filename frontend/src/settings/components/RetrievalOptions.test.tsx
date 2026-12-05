@@ -475,14 +475,21 @@ describe('scoreThresholdHidden', () => {
     expect(scoreThresholdHidden('classic')).toBe(false);
   });
 
-  it('hides the threshold for hybrid and graphrag', () => {
+  it('hides the threshold for hybrid, not for graphrag, which applies it', () => {
     expect(scoreThresholdHidden('hybrid')).toBe(true);
-    expect(scoreThresholdHidden('graphrag')).toBe(true);
+    expect(scoreThresholdHidden('graphrag')).toBe(false);
   });
 
   it('hides the threshold where the vector store has none', () => {
     expect(scoreThresholdHidden('classic', ['keyed_lookup'])).toBe(true);
     expect(scoreThresholdHidden('classic', ['score_threshold'])).toBe(false);
+  });
+
+  it('shows a set threshold wherever it is, so it can be cleared', () => {
+    // A FAISS index of unit vectors applies a saved threshold though the
+    // store declares no `score_threshold`.
+    expect(scoreThresholdHidden('classic', ['keyed_lookup'], true)).toBe(false);
+    expect(scoreThresholdHidden('hybrid', null, true)).toBe(false);
   });
 
   it('shows it while the store is unknown (an older backend)', () => {

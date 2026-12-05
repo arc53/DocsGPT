@@ -4845,6 +4845,7 @@
           "showLinksHint": "引用和智能体会获得每个文件在其同步来源服务中的链接。打开链接仍需在该服务中拥有文件的访问权限。",
           "similarityThreshold": "相似度阈值",
           "similarityThresholdHint": "丢弃检索器相似度得分低于此值（0–1）的文本块。按检索器的得分过滤，而不是按相关度模型。",
+          "similarityThresholdMaybeIgnored": "此处仅在得分为余弦相似度时生效，因此可能不起作用。清空该字段即可移除。",
           "similarityThresholdPlaceholder": "无",
           "tag": "无需重新索引",
           "title": "检索"

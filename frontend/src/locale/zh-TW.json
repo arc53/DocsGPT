@@ -4848,6 +4848,7 @@
           "showLinksHint": "引用和代理會取得每個檔案在其同步來源服務中的連結。開啟連結仍需在該服務中擁有檔案的存取權限。",
           "similarityThreshold": "相似度門檻",
           "similarityThresholdHint": "捨棄檢索器相似度分數低於此值（0–1）的區塊。依檢索器的分數篩選，而非相關度模型。",
+          "similarityThresholdMaybeIgnored": "此處僅在分數為餘弦相似度時生效，因此可能沒有作用。清空此欄位即可移除。",
           "similarityThresholdPlaceholder": "無",
           "tag": "無需重新索引",
           "title": "檢索"

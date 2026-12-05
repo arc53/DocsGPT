@@ -295,19 +295,34 @@ const GRAPH_DEFAULT_MODEL = '__default__';
 export type StoreCapabilities = string[] | null | undefined;
 
 /**
- * The similarity threshold (`score_threshold`) is a cosine-similarity cutoff
- * on the retriever's own scores; the hybrid (RRF) and graphrag
- * (PPR) retrievers don't produce comparable scores, so the control is hidden
- * for them, and on a vector store whose scores aren't cosine similarity
- * (no `score_threshold` capability).
+ * Whether the similarity threshold (`score_threshold`) may do nothing here:
+ * it is a cosine-similarity cutoff, which the hybrid (RRF) retriever ignores,
+ * as does a vector store whose scores aren't cosine similarity (no
+ * `score_threshold` capability; FAISS applies it per index, only to an index
+ * of unit vectors). The graphrag retriever applies it to each chunk's cosine
+ * similarity.
  */
-export function scoreThresholdHidden(
+export function scoreThresholdMaybeIgnored(
   retriever: string,
   storeCapabilities?: StoreCapabilities,
 ): boolean {
   if (storeCapabilities && !storeCapabilities.includes('score_threshold'))
     return true;
-  return retriever === HYBRID_RETRIEVER || retriever === GRAPHRAG_RETRIEVER;
+  return retriever === HYBRID_RETRIEVER;
+}
+
+/**
+ * Whether to hide the similarity threshold control: where it may do nothing
+ * (`scoreThresholdMaybeIgnored`), unless a threshold is set, which stays
+ * shown so it can be cleared (a FAISS index of unit vectors applies it).
+ */
+export function scoreThresholdHidden(
+  retriever: string,
+  storeCapabilities?: StoreCapabilities,
+  thresholdSet = false,
+): boolean {
+  if (thresholdSet) return false;
+  return scoreThresholdMaybeIgnored(retriever, storeCapabilities);
 }
 
 /**
@@ -561,7 +576,7 @@ type RetrievalOptionsProps = {
   // supports it (pgvector + GRAPHRAG_ENABLED, from /api/config).
   graphRAGAvailable?: boolean;
   // The vector store's capabilities (/api/config `vector_store`): the
-  // similarity threshold shows only with `score_threshold`, and the picker
+  // similarity threshold shows only with `score_threshold` or once set, and the picker
   // says which retrievers need pgvector. Unknown (the default) hides nothing.
   storeCapabilities?: StoreCapabilities;
   // Models for the graph extraction-model picker, same shape as the agent form.
@@ -724,7 +739,18 @@ export default function RetrievalOptions({
   const relevanceOn = decision.relevance && reranker.mode !== 'off';
   const filtering = decision.relevance && reranker.mode === 'filter';
   const strictness = strictnessOf(value);
+  // Once shown for a set threshold, the field stays while it is cleared.
+  const [thresholdShown, setThresholdShown] = useState(
+    value.retrieval.score_threshold !== null,
+  );
+  if (value.retrieval.score_threshold !== null && !thresholdShown)
+    setThresholdShown(true);
   const showSimilarity = !scoreThresholdHidden(
+    value.retrieval.retriever,
+    storeCapabilities,
+    thresholdShown,
+  );
+  const similarityMaybeIgnored = scoreThresholdMaybeIgnored(
     value.retrieval.retriever,
     storeCapabilities,
   );
@@ -881,7 +907,16 @@ export default function RetrievalOptions({
           <SettingRow
             label={tr('retrieval.similarityThreshold')}
             htmlFor="retrieval-score-threshold"
-            description={tr('retrieval.similarityThresholdHint')}
+            description={
+              similarityMaybeIgnored ? (
+                <>
+                  {tr('retrieval.similarityThresholdHint')}{' '}
+                  {tr('retrieval.similarityThresholdMaybeIgnored')}
+                </>
+              ) : (
+                tr('retrieval.similarityThresholdHint')
+              )
+            }
             alignStart
           >
             <Input
