@@ -127,8 +127,9 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
         logger: Optional logger. Defaults to this module's logger.
 
     Raises:
-        RuntimeError: The existing ``documents`` table was built for a
-            different embedding width than the configured model produces.
+        RuntimeError: The existing ``documents`` table (or, with GraphRAG on,
+            ``graph_nodes`` / ``graph_edges``) was built for a different
+            embedding width than the configured model produces.
         Exception: Any connection or DDL failure is re-raised so the app fails
             fast, matching :func:`ensure_database_ready`.
     """
@@ -249,6 +250,19 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
                 "vectors; re-ingest into a fresh table or point "
                 "PGVECTOR_CONNECTION_STRING at the matching database."
             )
+        if graph_enabled and dim:
+            # Node and fact vectors come from the same model; a graph table
+            # left at another width would seed every graph walk from vectors
+            # the query is not comparable with.
+            for table, column in (("graph_nodes", "name_embedding"), ("graph_edges", "fact_embedding")):
+                width = PGVectorStore.table_dimension(conn, table, column)
+                if width and width != dim:
+                    raise RuntimeError(
+                        f"pgvector table '{table}' has {column} vector({width}) but "
+                        f"EMBEDDINGS_NAME={settings.EMBEDDINGS_NAME} produces {dim}-dim "
+                        "vectors; rebuild the graphs into a fresh table or point "
+                        "PGVECTOR_CONNECTION_STRING at the matching database."
+                    )
 
         log.info(
             "ensure_vector_schema: table 'documents' ready "
