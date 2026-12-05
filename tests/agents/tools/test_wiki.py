@@ -45,8 +45,14 @@ class _FakeWikiRepo:
         key = (source_id, path)
         existing = self._store.get(key)
         content_hash = _hash(content)
-        if existing is not None and existing.get("content_hash") == content_hash:
+        if (
+            existing is not None
+            and existing.get("content_hash") == content_hash
+            and (title is None or title == existing.get("title"))
+        ):
             return existing
+        if existing is not None and title is None:
+            title = existing.get("title")
         if expected_version is not None and existing is not None:
             if existing["version"] != expected_version:
                 raise WikiPageConflict("version changed")
@@ -844,3 +850,55 @@ class TestBuildConfigOutsideCallers:
         assert cfg["outside_caller"] is False
         assert cfg["writes_allowed"] is True
         assert cfg["approval_required"] is False
+
+
+@contextmanager
+def _yield(conn):
+    yield conn
+
+
+@pytest.fixture
+def pg_wiki(pg_conn, monkeypatch, reembed_mock):
+    """A WikiTool over the real ``WikiPagesRepository`` and the test database."""
+    from docsgpt.agents.tools.wiki import WikiTool
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    owner = "owner-sub"
+    source_id = str(
+        SourcesRepository(pg_conn).create("wiki", user_id=owner, type="wiki", config={"kind": "wiki"})["id"]
+    )
+    monkeypatch.setattr("docsgpt.agents.tools.wiki.db_session", lambda: _yield(pg_conn))
+    monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", lambda: _yield(pg_conn))
+    task = MagicMock()
+    task.delay = reembed_mock
+    monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page", task)
+    monkeypatch.setattr(
+        "docsgpt.api.user.resource_access.resolve",
+        lambda conn, rt, rid, uid: _access("editor"),
+    )
+    tool = WikiTool(
+        {
+            "source_id": source_id,
+            "source_owner_id": owner,
+            "decoded_token": {"sub": owner},
+            "user": owner,
+        }
+    )
+    return tool, source_id
+
+
+@pytest.mark.unit
+class TestAgainstPostgres:
+    def test_create_over_a_page_keeps_its_title(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        WikiPagesRepository(pg_conn).upsert(source_id, "/guide.md", "v1", title="Setup guide")
+        tool.execute_action("wiki_view", path="/guide.md")
+
+        result = tool.execute_action("wiki_create", path="/guide.md", content="v2")
+
+        assert "Page created" in result
+        page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/guide.md")
+        assert page["content"] == "v2"
+        assert page["title"] == "Setup guide"

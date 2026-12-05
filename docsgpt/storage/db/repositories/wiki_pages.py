@@ -77,19 +77,40 @@ class WikiPagesRepository:
         """Create or overwrite a page.
 
         Short-circuits (no write, returns the row unchanged) when an existing
-        page already has the same ``content_hash``. Otherwise inserts, or on
-        conflict updates content/title/hash/updated_by, bumps ``version``, and
-        resets ``embed_status`` to ``pending``.
+        page already has the same ``content_hash`` and the same title (or no
+        title is given). Otherwise inserts, or on conflict updates
+        content/title/hash/updated_by, bumps ``version``, and resets
+        ``embed_status`` to ``pending``. A title-only change is a write: the
+        title is in every chunk's metadata, so the page re-embeds.
 
         When ``expected_version`` is given, the update on an existing row is
         conditional on its ``version`` still matching; a concurrent write that
         changed the version causes zero rows to update and raises
         :class:`WikiPageConflict` so the caller can re-read and retry.
+
+        Args:
+            source_id: The wiki source.
+            path: The page path.
+            content: The page's Markdown.
+            title: The page title; ``None`` keeps an existing page's title.
+            updated_by: Who wrote it.
+            updated_via: The channel (``human`` or ``agent``).
+            expected_version: The version the writer last read, or ``None``.
+
+        Returns:
+            The page row as written (or unchanged).
+
+        Raises:
+            WikiPageConflict: ``expected_version`` no longer matches.
         """
         content_hash = _content_hash(content)
 
         existing = self.get_by_path(source_id, path)
-        if existing is not None and existing.get("content_hash") == content_hash:
+        if (
+            existing is not None
+            and existing.get("content_hash") == content_hash
+            and (title is None or title == existing.get("title"))
+        ):
             return existing
 
         if expected_version is not None and existing is not None:
@@ -97,7 +118,7 @@ class WikiPagesRepository:
                 text(
                     """
                     UPDATE wiki_pages SET
-                        title = :title,
+                        title = COALESCE(CAST(:title AS text), title),
                         content = :content,
                         token_count = :token_count,
                         content_hash = :content_hash,
@@ -143,7 +164,7 @@ class WikiPagesRepository:
                      :content_hash, :updated_by, :updated_via, 'pending')
                 ON CONFLICT (source_id, path)
                 DO UPDATE SET
-                    title = EXCLUDED.title,
+                    title = COALESCE(EXCLUDED.title, wiki_pages.title),
                     content = EXCLUDED.content,
                     token_count = EXCLUDED.token_count,
                     content_hash = EXCLUDED.content_hash,

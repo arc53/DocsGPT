@@ -1837,6 +1837,7 @@ _wiki_page_edit_model = sources_ns.model(
     {
         "path": fields.String(required=True, description="Page path"),
         "content": fields.String(required=True, description="Markdown content"),
+        "title": fields.String(description="Page title; omitted keeps the page's current title"),
         "expected_version": fields.Integer(
             description="Optimistic-lock version from the last read"
         ),
@@ -2070,6 +2071,9 @@ class WikiPage(Resource):
                 }),
                 413,
             )
+        title = data.get("title")
+        if title is not None and not isinstance(title, str):
+            return make_response(jsonify({"success": False, "message": "title must be text"}), 400)
         expected_version = data.get("expected_version")
         try:
             with db_session() as conn:
@@ -2085,6 +2089,7 @@ class WikiPage(Resource):
                         resolved_source_id,
                         path,
                         content,
+                        title=title,
                         updated_by=user,
                         updated_via="human",
                         expected_version=expected_version,

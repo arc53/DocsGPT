@@ -107,6 +107,42 @@ class TestVersionBump:
         assert v2["content_hash"] != v1["content_hash"]
 
 
+
+class TestTitle:
+    def test_a_body_write_without_a_title_keeps_the_title(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "v1", title="Setup guide")
+        page = repo.upsert(sid, "/a.md", "v2")
+        assert page["content"] == "v2"
+        assert page["title"] == "Setup guide"
+
+    def test_a_versioned_body_write_without_a_title_keeps_the_title(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        v1 = repo.upsert(sid, "/a.md", "v1", title="Setup guide")
+        page = repo.upsert(sid, "/a.md", "v2", expected_version=v1["version"])
+        assert page["title"] == "Setup guide"
+
+    def test_a_title_only_change_is_saved(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "same", title="Old")
+        repo.set_embed_status(sid, "/a.md", "embedded")
+        page = repo.upsert(sid, "/a.md", "same", title="New")
+        assert page["title"] == "New"
+        assert page["version"] == 2
+        # The title is in every chunk's metadata, so the page re-embeds.
+        assert page["embed_status"] == "pending"
+
+    def test_the_same_body_and_title_is_still_a_no_op(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "same", title="T")
+        assert repo.upsert(sid, "/a.md", "same", title="T")["version"] == 1
+        assert repo.upsert(sid, "/a.md", "same")["version"] == 1
+
+
 class TestListByPrefix:
     def test_lists_matching_prefix(self, pg_conn):
         repo = _repo(pg_conn)

@@ -656,6 +656,57 @@ class TestWikiPageEdit:
         assert response.status_code == 409
         mock_reembed.assert_not_called()
 
+    def _put(self, app, pg_conn, sid, user, body):
+        from docsgpt.api.user.sources.routes import WikiPage
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ), app.test_request_context(
+            f"/api/sources/{sid}/wiki/page", method="PUT", json=body,
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return WikiPage().put(sid)
+
+    def test_a_body_edit_keeps_the_page_title(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/t.md", "v1", title="Setup guide")
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "v2"})
+
+        assert response.status_code == 200
+        assert response.json["page"]["title"] == "Setup guide"
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md")["title"] == "Setup guide"
+
+    def test_a_title_only_edit_is_saved(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title-only"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/t.md", "same", title="Old")
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "same", "title": "New"})
+
+        assert response.status_code == 200
+        page = WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md")
+        assert page["title"] == "New"
+        assert page["version"] == 2
+
+    def test_a_title_that_is_not_text_is_400(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-edit-title-bad"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": 5})
+
+        assert response.status_code == 400
+
     def test_traversal_path_returns_400(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiPage
         from docsgpt.storage.db.repositories.sources import SourcesRepository
