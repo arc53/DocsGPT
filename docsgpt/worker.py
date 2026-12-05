@@ -10572,7 +10572,8 @@ def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:
     instead of making it, since the copy's pages embed after it. Until every
     page is ``embedded`` the agents stay on the original, which still answers
     for them; a page that failed holds the move until it embeds or is
-    deleted, and a copy left with no pages holds it until one embeds. The
+    deleted, and a copy left with no pages holds it until one embeds. So
+    does a model rebuild of the copy, until it names the configured model. The
     record goes in the same transaction as the move, under the copy's row
     lock, so the move happens once.
 
@@ -10586,6 +10587,9 @@ def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:
     Raises:
         Exception: The move's transaction failed; the record stays.
     """
+    from docsgpt.storage.db.source_record import same_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
     with db_session() as conn:
         sources = SourcesRepository(conn)
         row = sources.get_for_update(copy_id, user)
@@ -10593,7 +10597,10 @@ def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:
         if not isinstance(pending, dict):
             return 0, False
         pages, unembedded = WikiPagesRepository(conn).embed_counts(copy_id)
-        if unembedded or not pages:
+        # A rebuild keeps each page embedded with the old model's chunks until
+        # every page has embedded with the configured one, and names it then.
+        rebuilding = not same_model(row.get("model") or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
+        if unembedded or not pages or rebuilding:
             return 0, True
         moved = _move_agents_to_copy(conn, user, pending.get("actor"), str(pending.get("from") or ""), copy_id)
         sources.remove_metadata_key(copy_id, user, AGENTS_MOVE_PENDING)

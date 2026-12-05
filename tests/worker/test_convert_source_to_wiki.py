@@ -531,6 +531,33 @@ class TestConvertSourceToWikiWorker:
         assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
         assert _move_pending(pg_conn, copy_id)["from"] == source_id
 
+    def test_a_move_waits_while_a_model_rebuild_of_the_copy_runs(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # The rebuild keeps each page embedded with the old model's chunks, and
+        # names the new model only once every page has embedded with it.
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        _patch_reembed(monkeypatch)
+        copy_id = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)["source_id"]
+        _embed_copy(monkeypatch, task_self, pg_conn, copy_id, fail=("/a.md",))
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "new-model")
+        WikiPagesRepository(pg_conn).set_embed_status(copy_id, "/a.md", "embedded")
+
+        assert worker.finish_wiki_agent_move_worker(copy_id, "alice") == {
+            "agents_moved": 0, "agents_move_pending": True,
+        }
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+
+        SourcesRepository(pg_conn).update(copy_id, "alice", {"model": "new-model"})
+        assert worker.finish_wiki_agent_move_worker(copy_id, "alice")["agents_moved"] == 1
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == copy_id
+
     def test_a_move_that_fails_after_the_last_page_embeds_is_queued_to_retry(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
