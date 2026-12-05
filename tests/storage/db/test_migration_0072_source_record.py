@@ -9,6 +9,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
+from docsgpt.storage.db.source_config import SourceConfig
+
 _OLD = "2020-01-01T00:00:00+00:00"
 
 
@@ -91,7 +93,7 @@ def test_upgrade_keeps_a_retriever_only_the_column_held(pg_conn):
         migration.downgrade()
         rows = {
             "hybrid": ("hybrid", {}),
-            "kept_settings": ("hybrid", {"retrieval": {"candidate_k": 5}, "chunking": {"max_tokens": 100}}),
+            "kept_settings": ("hybrid", {"retrieval": {"chunks": 5}, "chunking": {"max_tokens": 100}}),
             "not_an_object": ("hybrid", {"retrieval": "x", "chunking": {"max_tokens": 100}}),
             "config_wins": ("hybrid", {"retrieval": {"retriever": "graphrag"}}),
             "classic": ("classic", {}),
@@ -114,8 +116,11 @@ def test_upgrade_keeps_a_retriever_only_the_column_held(pg_conn):
         configs = dict(pg_conn.execute(text("SELECT name, config FROM sources")).fetchall())
         assert configs["hybrid"] == {"retrieval": {"retriever": "hybrid"}}
         assert configs["kept_settings"] == {
-            "retrieval": {"candidate_k": 5, "retriever": "hybrid"}, "chunking": {"max_tokens": 100},
+            "retrieval": {"chunks": 5, "retriever": "hybrid"}, "chunking": {"max_tokens": 100},
         }
+        # The merged row is one the app reads as written, not the defaults.
+        kept = SourceConfig.parse(configs["kept_settings"])
+        assert (kept.retrieval.retriever, kept.retrieval.chunks) == ("hybrid", 5)
         assert configs["not_an_object"] == {"retrieval": {"retriever": "hybrid"}, "chunking": {"max_tokens": 100}}
         assert configs["config_wins"] == {"retrieval": {"retriever": "graphrag"}}
         assert configs["classic"] == {} and configs["unset"] == {}
