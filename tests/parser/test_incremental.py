@@ -290,6 +290,14 @@ class TestFileHashes:
         for key in ("title", "url", "source", "file_path", "filename", "doc_id", "doc_key", "updated_at", "version"):
             assert key in incremental.STABLE_METADATA_KEYS
 
+    def test_the_upstream_facts_are_stable_and_scores_are_not(self):
+        """M04: every ``document_facts`` key is stable; a Reddit score or comment count stays volatile."""
+        from docsgpt.storage.db.document_identity import FACT_FIELDS, ORIGIN_FIELD
+
+        assert set(FACT_FIELDS) | {ORIGIN_FIELD} <= set(incremental.STABLE_METADATA_KEYS)
+        for key in ("post_score", "post_num_comments", "fetched_at"):
+            assert key not in incremental.STABLE_METADATA_KEYS
+
     def test_a_null_value_reads_as_absent(self):
         assert incremental.file_hashes(["x"], [{"title": None}]) == incremental.file_hashes(["x"], [{}])
 

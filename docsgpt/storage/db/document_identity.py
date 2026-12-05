@@ -235,6 +235,136 @@ class DocumentRecord:
     parse: Optional[Dict[str, Any]] = None
 
 
+#: The upstream facts (M04) a document's chunks carry beside its identity, each named as its catalog column.
+FACT_FIELDS = ("upstream_id", "media_type", "version", "origin_created_at", "origin_modified_at", "author")
+#: The chunk key of a document's origin-specific facts: an object no catalog column holds (a Linear issue's
+#: state and labels, a Drive file's parents, a GitHub file's commit). Stable facts only: a value that moves on
+#: its own (a score, a comment count) goes in a key of its own, outside it.
+ORIGIN_FIELD = "origin"
+_DATE_FIELDS = ("origin_created_at", "origin_modified_at")
+
+
+def _clean_text(value: Any) -> Optional[str]:
+    """A fact as stripped text without NUL characters; ``None`` when that is empty or the value is no scalar."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    text = str(value).replace("\x00", "").strip()
+    return text or None
+
+
+def upstream_time(value: Any) -> Optional[datetime.datetime]:
+    """An upstream date as an aware UTC datetime, whichever way upstream spells it.
+
+    Reads a datetime, ISO 8601 (``Z`` and fractions included; a date or a time
+    without a zone is UTC), an HTTP date (``Tue, 02 Jan 2024 03:04:05 GMT``)
+    and seconds since the epoch.
+
+    Returns:
+        The time, or ``None`` for anything else (a boolean, an unreadable string).
+    """
+    from email.utils import parsedate_to_datetime
+
+    when: Optional[datetime.datetime] = None
+    if isinstance(value, datetime.datetime):
+        when = value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            when = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            when = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(text)
+            except (TypeError, ValueError, IndexError):
+                return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when.astimezone(datetime.timezone.utc)
+
+
+def _clean_origin(value: Any) -> Any:
+    """``value`` as JSON the stores keep as given: NUL dropped from text, empty values and floats' noise left out."""
+    if isinstance(value, Mapping):
+        cleaned = {str(k): _clean_origin(v) for k, v in value.items()}
+        return {k: v for k, v in cleaned.items() if v not in (None, "", [], {})}
+    if isinstance(value, (list, tuple)):
+        return [item for item in (_clean_origin(v) for v in value) if item not in (None, "", [], {})]
+    if isinstance(value, str):
+        return value.replace("\x00", "").strip()
+    if isinstance(value, (bool, int)) or value is None:
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else value
+    return str(value)
+
+
+def document_facts(
+    *,
+    upstream_id: Any = None,
+    media_type: Any = None,
+    version: Any = None,
+    origin_created_at: Any = None,
+    origin_modified_at: Any = None,
+    author: Any = None,
+    origin: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """What upstream says about a document, as the chunk metadata that carries it (M04).
+
+    Every loader gives its facts in this one shape; a remote loader puts the
+    result in a document's ``extra_info`` beside ``remote_identity``, the
+    connector adapter writes it from the listed ``FileEntry``. The chunker
+    copies it to every chunk, and :func:`records_from_chunks` reads the row's
+    columns back from it. The origin dates are what upstream says (when the
+    document was made and last changed there); ``fetched_at`` is ours and is
+    never filled from them, nor they from it. Unknown facts are left out.
+
+    Args:
+        upstream_id: The provider's id for the item, when it has one.
+        media_type: The original's MIME type as upstream gives it (not guessed
+            from an extension; an exported copy's type is the local tree's).
+        version: Upstream's version marker (a blob sha, an ETag, a version number).
+        origin_created_at: When upstream says it was made (any :func:`upstream_time` spelling).
+        origin_modified_at: When upstream says it last changed.
+        author: Its author's name, as upstream gives it.
+        origin: Origin-specific stable facts (:data:`ORIGIN_FIELD`), JSON values.
+
+    Returns:
+        ``{field: value}`` for each known fact; dates as ISO 8601 UTC strings.
+    """
+    facts: Dict[str, Any] = {}
+    for name, value in (("upstream_id", upstream_id), ("version", version), ("author", author)):
+        text = _clean_text(value)
+        if text:
+            facts[name] = text
+    kind = _clean_text(media_type)
+    if kind:
+        kind = kind.split(";", 1)[0].strip().lower()
+        if kind:
+            facts["media_type"] = kind
+    for name, value in (("origin_created_at", origin_created_at), ("origin_modified_at", origin_modified_at)):
+        when = upstream_time(value)
+        if when is not None:
+            facts[name] = when.isoformat()
+    extras = _clean_origin(origin) if isinstance(origin, Mapping) else None
+    if extras:
+        facts[ORIGIN_FIELD] = extras
+    return facts
+
+
+def _facts_of(metadata: Mapping[str, Any]) -> Dict[str, Any]:
+    """The catalog columns of the facts a chunk carries (:func:`document_facts`); a fact it lacks is ``None``."""
+    facts: Dict[str, Any] = {name: _clean_text(metadata.get(name)) for name in FACT_FIELDS if name not in _DATE_FIELDS}
+    for name in _DATE_FIELDS:
+        facts[name] = upstream_time(metadata.get(name)) if isinstance(metadata.get(name), str) else None
+    return facts
+
+
 def _text_and_metadata(chunk: Any) -> tuple:
     """A chunk's text and metadata, from a vector-store document or a ``{"text", "metadata"}`` dict."""
     if isinstance(chunk, Mapping):
@@ -280,7 +410,9 @@ def records_from_chunks(
     A chunk cut from a parsed file carries its file's parse record in memory
     (``parse``, see ``docsgpt.parser.parse_record``): it becomes the row's
     ``parse``, and the document properties in it (EPUB and Office author and
-    dates) its ``author`` / ``origin_created_at`` / ``origin_modified_at``.
+    dates) its ``author`` / ``origin_created_at`` / ``origin_modified_at``
+    where the chunk carries no upstream fact for them (:func:`document_facts`:
+    the loader's facts win).
 
     Args:
         chunks: Stamped chunks (:func:`stamp_chunk_metadata`).
@@ -288,7 +420,8 @@ def records_from_chunks(
         fetched_at: When the documents' content was fetched (or uploaded).
 
     Returns:
-        One record per document, its fields from its first chunk.
+        One record per document, its fields (identity and upstream facts,
+        :func:`document_facts`) from its first chunk.
     """
     hashes = content_hashes or {}
     records: Dict[str, DocumentRecord] = {}
@@ -298,7 +431,14 @@ def records_from_chunks(
         if not text.strip() or not metadata.get("doc_id") or not isinstance(doc_key, str) or doc_key in records:
             continue
         parse, properties = _parse_of(chunk)
+        # Upstream's facts (the loader's) win; the file's own properties fill only what upstream left empty.
+        facts = _facts_of(metadata)
         author = properties.get("author")
+        if facts["author"] is None and isinstance(author, str) and author:
+            facts["author"] = author
+        for name, prop in (("origin_created_at", "created"), ("origin_modified_at", "modified")):
+            if facts[name] is None:
+                facts[name] = _iso_time(properties.get(prop))
         records[doc_key] = DocumentRecord(
             doc_key=doc_key,
             path=metadata.get("path"),
@@ -306,10 +446,8 @@ def records_from_chunks(
             title=metadata.get("title"),
             url=metadata.get("url"),
             content_hash=hashes.get(doc_key),
-            origin_created_at=_iso_time(properties.get("created")),
-            origin_modified_at=_iso_time(properties.get("modified")),
-            author=author if isinstance(author, str) and author else None,
             fetched_at=fetched_at,
             parse=parse,
+            **facts,
         )
     return list(records.values())

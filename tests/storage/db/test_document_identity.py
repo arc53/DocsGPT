@@ -188,3 +188,79 @@ class TestRecordsFromChunks:
     def test_dict_chunks_are_read_too(self):
         a = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
         assert [r.doc_key for r in ident.records_from_chunks([{"text": "x", "metadata": a}])] == ["a.md"]
+
+
+@pytest.mark.unit
+class TestDocumentFacts:
+    """M04: a loader's upstream facts, one shape, on the chunks and on the row."""
+
+    def test_the_facts_are_chunk_keys_named_as_the_row_fields(self):
+        facts = ident.document_facts(
+            upstream_id="item-1", media_type="Application/PDF; charset=binary", version="v3",
+            origin_created_at="2024-01-02T03:04:05.120Z", origin_modified_at=1704164645,
+            author=" Ada ", origin={"state": "Done", "labels": ["b", "a"], "empty": "", "none": None},
+        )
+        assert facts == {
+            "upstream_id": "item-1",
+            "media_type": "application/pdf",
+            "version": "v3",
+            "origin_created_at": "2024-01-02T03:04:05.120000+00:00",
+            "origin_modified_at": "2024-01-02T03:04:05+00:00",
+            "author": "Ada",
+            "origin": {"state": "Done", "labels": ["b", "a"]},
+        }
+        assert set(ident.FACT_FIELDS) | {ident.ORIGIN_FIELD} == set(facts)
+
+    def test_unknown_facts_are_left_out(self):
+        assert ident.document_facts(version="", author=None, origin_created_at="not a date", origin={}) == {}
+
+    @pytest.mark.parametrize("value", [
+        "Tue, 02 Jan 2024 03:04:05 GMT",
+        "2024-01-02T03:04:05Z",
+        "2024-01-02T04:04:05+01:00",
+        1704164645.0,
+    ])
+    def test_upstream_dates_in_any_spelling_read_as_one_utc_time(self, value):
+        assert ident.document_facts(origin_modified_at=value) == {"origin_modified_at": "2024-01-02T03:04:05+00:00"}
+
+    def test_a_date_without_a_zone_is_utc(self):
+        assert ident.document_facts(origin_created_at="2024-01-02") == {
+            "origin_created_at": "2024-01-02T00:00:00+00:00",
+        }
+
+    def test_nul_characters_are_dropped(self):
+        assert ident.document_facts(author="A\x00da", origin={"x": "y\x00"}) == {"author": "Ada", "origin": {"x": "y"}}
+
+    def test_a_boolean_or_an_out_of_range_number_is_no_date(self):
+        assert ident.document_facts(origin_modified_at=True, origin_created_at=10 ** 20) == {}
+
+    def test_a_record_takes_the_facts_from_its_first_chunk(self):
+        meta = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        meta.update(ident.document_facts(
+            upstream_id="7", media_type="text/markdown", version="sha", origin_created_at="2024-01-02T03:04:05Z",
+            origin_modified_at="2024-02-02T03:04:05Z", author="Ada", origin={"state": "Done"},
+        ))
+        (record,) = ident.records_from_chunks([_chunk("one", **meta)])
+        assert (record.upstream_id, record.media_type, record.version, record.author) == (
+            "7", "text/markdown", "sha", "Ada",
+        )
+        assert record.origin_created_at.isoformat() == "2024-01-02T03:04:05+00:00"
+        assert record.origin_modified_at.isoformat() == "2024-02-02T03:04:05+00:00"
+
+    def test_a_record_reads_no_fact_from_a_chunk_without_any(self):
+        meta = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        (record,) = ident.records_from_chunks([_chunk("one", **meta, author=["not", "text"], version=3)])
+        assert (record.upstream_id, record.version, record.author, record.origin_created_at) == (None, "3", None, None)
+
+    def test_upstream_facts_win_and_document_properties_fill_the_rest(self):
+        """A loader's facts win; a file's own properties (Office, EPUB) fill only what upstream left empty."""
+        meta = ident.stamp_chunk_metadata({}, SOURCE, "a.docx", path="a.docx", filename="a.docx", title="A")
+        meta.update(ident.document_facts(author="Drive owner", origin_modified_at="2024-03-01T00:00:00Z"))
+        chunk = _chunk("one", **meta)
+        chunk.parse = {"engine": "x", "properties": {
+            "author": "Word author", "created": "2020-01-01T00:00:00+00:00", "modified": "2020-02-01T00:00:00+00:00",
+        }}
+        (record,) = ident.records_from_chunks([chunk])
+        assert record.author == "Drive owner"
+        assert record.origin_modified_at.isoformat() == "2024-03-01T00:00:00+00:00"
+        assert record.origin_created_at.isoformat() == "2020-01-01T00:00:00+00:00"

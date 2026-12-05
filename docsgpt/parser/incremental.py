@@ -868,6 +868,8 @@ STABLE_METADATA_KEYS: Tuple[str, ...] = (
     "doc_id", "doc_key",
     # Upstream version and dates
     "version", "etag", "created_at", "updated_at", "published_at", "last_modified",
+    # Upstream facts (M04, ``document_identity.document_facts``); ``origin`` holds stable facts only
+    "upstream_id", "media_type", "origin_created_at", "origin_modified_at", "author", "origin",
 )
 
 
