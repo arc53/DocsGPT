@@ -216,7 +216,8 @@ class DocumentRecord:
     """One document's catalog row as a writer gives it (``source_documents``, current revision).
 
     The row's ``id`` is derived (:func:`document_id`), ``indexed_at`` is the
-    time of the write, and ``custom`` is reserved: no writer sets it.
+    time its current revision (``content_hash``, ``version``) was first
+    written, and ``custom`` is reserved: no writer sets it.
     """
 
     doc_key: str

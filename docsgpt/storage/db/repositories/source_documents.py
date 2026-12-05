@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy import Connection, text
 
@@ -56,6 +56,10 @@ _NAMES = ", ".join(name for name, _ in _RECORD_COLUMNS)
 
 # Rows for a source that is gone are not written (the join finds no source).
 # A write is the document's content stored again: its fetch failures end.
+# ``indexed_at`` is when the document's current revision was indexed: it moves
+# when the content hash or the upstream version changes (or a row has neither,
+# so a write can't be told from a new revision), never on a write of the same
+# revision (a new title, refreshed facts). The id stays either way.
 _UPSERT_SQL = f"""
 INSERT INTO source_documents (source_id, {_NAMES}, indexed_at)
 SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, now()
@@ -65,7 +69,14 @@ CROSS JOIN jsonb_to_recordset(CAST(%(rows)s AS jsonb))
 WHERE s.id = CAST(%(source_id)s AS uuid)
 ON CONFLICT (id) DO UPDATE SET
     {", ".join(f"{name} = EXCLUDED.{name}" for name, _ in _RECORD_COLUMNS if name != "id")},
-    indexed_at = EXCLUDED.indexed_at,
+    indexed_at = CASE
+        WHEN source_documents.indexed_at IS NULL
+          OR (source_documents.content_hash IS NULL AND source_documents.version IS NULL)
+          OR source_documents.content_hash IS DISTINCT FROM EXCLUDED.content_hash
+          OR source_documents.version IS DISTINCT FROM EXCLUDED.version
+        THEN EXCLUDED.indexed_at
+        ELSE source_documents.indexed_at
+    END,
     fetch_failures = 0,
     last_fetch_error = NULL,
     fetch_failing_since = NULL
@@ -73,9 +84,13 @@ ON CONFLICT (id) DO UPDATE SET
 
 #: What a move, a rename or a new link changes: where the document is and what it is called.
 _LOCATION_COLUMNS = ("upstream_id", "path", "filename", "title", "url")
+#: The upstream facts a listing gives without the content being read again: written when the record names
+#: them, kept otherwise (a listing-driven refresh of an unchanged file, M06b).
+_LISTED_FACT_COLUMNS = ("media_type", "version", "origin_created_at", "origin_modified_at", "author")
 
-# The document's content was not stored again: its hash, version, fetch and
-# index times and fetch failures stay. A document without a row gains one.
+# The document's content was not stored again: its hash, fetch and index
+# times and fetch failures stay, as do the facts the record leaves out. A
+# document without a row gains one.
 _RELOCATE_SQL = f"""
 INSERT INTO source_documents (source_id, {_NAMES}, indexed_at)
 SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, now()
@@ -84,7 +99,27 @@ CROSS JOIN jsonb_to_recordset(CAST(%(rows)s AS jsonb))
     AS r({", ".join(f"{name} {kind}" for name, kind in _RECORD_COLUMNS)})
 WHERE s.id = CAST(%(source_id)s AS uuid)
 ON CONFLICT (id) DO UPDATE SET
-    {", ".join(f"{name} = EXCLUDED.{name}" for name in _LOCATION_COLUMNS)}
+    {", ".join(f"{name} = EXCLUDED.{name}" for name in _LOCATION_COLUMNS)},
+    {", ".join(f"{name} = COALESCE(EXCLUDED.{name}, source_documents.{name})" for name in _LISTED_FACT_COLUMNS)}
+"""
+
+# D1: each failing document's count of failed syncs in a row, found by its
+# path (a remote row's ``path`` is its file's tree path); every other row of
+# the source that still shows failures is cleared.
+_FETCH_FAILURES_SQL = """
+WITH failing AS (
+    SELECT * FROM jsonb_to_recordset(CAST(%(rows)s AS jsonb))
+        AS f(path text, failures int, error text, since timestamptz)
+)
+UPDATE source_documents d SET
+    fetch_failures = COALESCE(f.failures, 0),
+    last_fetch_error = f.error,
+    fetch_failing_since = f.since
+FROM source_documents cur
+LEFT JOIN failing f ON f.path = cur.path
+WHERE d.id = cur.id
+  AND cur.source_id = CAST(%(source_id)s AS uuid)
+  AND (f.path IS NOT NULL OR cur.fetch_failures > 0 OR cur.last_fetch_error IS NOT NULL)
 """
 
 _PRUNE_SQL = """
@@ -161,9 +196,12 @@ class SourceDocumentsRepository:
         """Write where documents now are and what they are called, after their chunks' metadata was rewritten.
 
         For a file that moved, was renamed or got a new link upstream without
-        new content: only ``upstream_id``, ``path``, ``filename``, ``title`` and
-        ``url`` change; the hash, version, upstream facts, fetch and index
-        times and fetch failures stay. A document without a row gains one.
+        new content, or whose listing says more about it than its row holds
+        (M06b): ``upstream_id``, ``path``, ``filename``, ``title`` and ``url``
+        change, and so do the listed facts (``media_type``, ``version``, origin
+        dates, ``author``) the records name; the hash, the facts they leave
+        out, fetch and index times and fetch failures stay. A document without
+        a row gains one.
 
         Args:
             source_id: The source.
@@ -176,6 +214,43 @@ class SourceDocumentsRepository:
             return 0
         params = {"source_id": str(uuid.UUID(str(source_id))), "rows": _rows_json(source_id, records)}
         return self._conn.exec_driver_sql(_RELOCATE_SQL, params).rowcount
+
+    def record_fetch_failures(self, source_id: Any, failing: Mapping[str, Tuple[int, str, Any]]) -> int:
+        """Write each failing document's failed syncs in a row and clear the rest (D1).
+
+        Mirrors the sync's per-path count (``sources.metadata.fetch_failures``)
+        onto the rows, so a document's own record says it could not be
+        fetched. Nothing else on a row changes.
+
+        Args:
+            source_id: The source.
+            failing: ``{path: (failures, error, since)}`` of the paths this
+                sync kept because their fetch failed; ``since`` is when the
+                run of failures began.
+
+        Returns:
+            How many rows were written (failing ones, and ones cleared).
+        """
+        rows = [
+            {"path": path, "failures": int(failures), "error": (error or "")[:300] or None, "since": since}
+            for path, (failures, error, since) in failing.items()
+        ]
+        params = {
+            "source_id": str(uuid.UUID(str(source_id))),
+            "rows": json.dumps(rows, cls=PGNativeJSONEncoder),
+        }
+        return self._conn.exec_driver_sql(_FETCH_FAILURES_SQL, params).rowcount
+
+    def failing_for_source(self, source_id: Any) -> List[Dict[str, Any]]:
+        """The source's documents whose last fetches failed, by path (D1)."""
+        result = self._conn.execute(
+            text(
+                "SELECT * FROM source_documents "
+                "WHERE source_id = CAST(:source_id AS uuid) AND fetch_failures > 0 ORDER BY path, doc_key"
+            ),
+            {"source_id": str(source_id)},
+        )
+        return [row_to_dict(row) for row in result.fetchall()]
 
     def replace_for_source(self, source_id: Any, records: Sequence[DocumentRecord]) -> Tuple[int, int]:
         """Make ``records`` the source's whole catalog (a rebuild, in the step that swaps its index in).

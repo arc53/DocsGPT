@@ -22,6 +22,11 @@ def repo(pg_conn):
     return SourceDocumentsRepository(pg_conn)
 
 
+def _at(value) -> datetime.datetime:
+    """A timestamp column as read (ISO text)."""
+    return datetime.datetime.fromisoformat(value)
+
+
 def _keys(repo, source):
     return [row["doc_key"] for row in repo.list_for_source(source["id"])]
 
@@ -67,6 +72,30 @@ class TestUpsert:
         row = repo.get_by_key(source["id"], "a.md")
         assert (row["fetch_failures"], row["last_fetch_error"], row["fetch_failing_since"]) == (0, None, None)
 
+    def test_a_new_revision_moves_indexed_at_and_the_same_one_keeps_it(self, repo, source, pg_conn):
+        """D13/M06b: ``indexed_at`` is when the current revision (hash, version) was indexed; the id stays."""
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", content_hash="h1", version="v1")])
+        pg_conn.execute(text("UPDATE source_documents SET indexed_at = :t"), {"t": WHEN})
+        first = repo.get_by_key(source["id"], "a.md")
+
+        # A metadata-only write (a new title, refreshed facts) is the same revision.
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="Renamed", content_hash="h1", version="v1")])
+        assert repo.get_by_key(source["id"], "a.md")["indexed_at"] == first["indexed_at"]
+
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", content_hash="h2", version="v1")])
+        by_hash = repo.get_by_key(source["id"], "a.md")
+        assert _at(by_hash["indexed_at"]) > WHEN and by_hash["id"] == first["id"]
+
+        pg_conn.execute(text("UPDATE source_documents SET indexed_at = :t"), {"t": WHEN})
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", content_hash="h2", version="v2")])
+        assert _at(repo.get_by_key(source["id"], "a.md")["indexed_at"]) > WHEN
+
+    def test_a_row_with_no_revision_counts_every_write_as_new(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
+        pg_conn.execute(text("UPDATE source_documents SET indexed_at = :t"), {"t": WHEN})
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
+        assert _at(repo.get_by_key(source["id"], "a.md")["indexed_at"]) > WHEN
+
     def test_custom_is_never_written_by_a_writer(self, repo, source, pg_conn):
         repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
         pg_conn.execute(text("UPDATE source_documents SET custom = '{\"acme\": {\"owner\": \"Ann\"}}'"))
@@ -107,6 +136,20 @@ class TestRelocate:
             "h1", "v1", "text/markdown", 2,
         )
         assert (row["fetched_at"], row["indexed_at"]) == (before["fetched_at"], before["indexed_at"])
+
+    def test_facts_the_listing_gives_are_written_and_missing_ones_kept(self, repo, source, pg_conn):
+        """A listing-driven refresh (M06b): the facts it names replace the row's, the rest stay."""
+        repo.upsert(source["id"], [DocumentRecord(doc_key="f1", path="a.md", content_hash="h1", version="v1",
+                                                  media_type="text/plain")])
+        pg_conn.execute(text("UPDATE source_documents SET indexed_at = :t"), {"t": WHEN})
+        repo.relocate(source["id"], [DocumentRecord(
+            doc_key="f1", path="a.md", filename="a.md", author="Ann", origin_modified_at=WHEN,
+        )])
+        row = repo.get_by_key(source["id"], "f1")
+        assert (row["author"], _at(row["origin_modified_at"]), row["media_type"], row["version"]) == (
+            "Ann", WHEN, "text/plain", "v1",
+        )
+        assert _at(row["indexed_at"]) == WHEN
 
     def test_a_document_without_a_row_gains_one(self, repo, source):
         assert repo.relocate(source["id"], [DocumentRecord(doc_key="f2", path="b.md", filename="b.md")]) == 1
@@ -190,3 +233,37 @@ class TestDeleteAndRead:
         assert repo.get(source["id"], document_id(other["id"], "a.md")) is None
         assert repo.get_by_key(source["id"], "a.md") is None
         assert repo.get(source["id"], "not-a-uuid") is None
+
+
+@pytest.mark.unit
+class TestFetchFailures:
+    """D1 (M06b): each document's failed syncs in a row, mirrored from the sync's per-path count."""
+
+    def test_failing_paths_are_counted_and_the_others_cleared(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="k1", path="a.md"), DocumentRecord(doc_key="k2", path="b.md"),
+                                   DocumentRecord(doc_key="k3", path="c.md")])
+        pg_conn.execute(text(
+            "UPDATE source_documents SET fetch_failures = 1, last_fetch_error = 'old' WHERE doc_key = 'k3'"
+        ))
+
+        assert repo.record_fetch_failures(source["id"], {"a.md": (5, "timeout", WHEN)}) == 2
+
+        rows = {row["doc_key"]: row for row in repo.list_for_source(source["id"])}
+        assert (rows["k1"]["fetch_failures"], rows["k1"]["last_fetch_error"]) == (5, "timeout")
+        assert _at(rows["k1"]["fetch_failing_since"]) == WHEN
+        assert (rows["k3"]["fetch_failures"], rows["k3"]["last_fetch_error"]) == (0, None)
+        assert rows["k2"]["fetch_failures"] == 0
+
+    def test_nothing_failing_clears_every_row_and_writes_nothing_else(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="k1", path="a.md", title="A")])
+        pg_conn.execute(text("UPDATE source_documents SET fetch_failures = 2, indexed_at = :t"), {"t": WHEN})
+        assert repo.record_fetch_failures(source["id"], {}) == 1
+        row = repo.get_by_key(source["id"], "k1")
+        assert (row["fetch_failures"], row["title"], _at(row["indexed_at"])) == (0, "A", WHEN)
+        assert repo.record_fetch_failures(source["id"], {}) == 0
+
+    def test_failing_documents_are_read_by_path(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="k1", path="a.md"), DocumentRecord(doc_key="k2", path="b.md")])
+        repo.record_fetch_failures(source["id"], {"a.md": (2, "timeout", WHEN)})
+        failing = repo.failing_for_source(source["id"])
+        assert [(row["path"], row["fetch_failures"]) for row in failing] == [("a.md", 2)]
