@@ -1,0 +1,284 @@
+"""Document identity: what one original document of a source is, wherever its chunks are stored.
+
+A source is a collection; a *document* is one thing in it as its origin
+knows it (an uploaded file, a web page, a GitHub file, a Reddit post, a
+Linear issue, a connector item, a wiki page). Each document has:
+
+* a ``doc_key``, the origin's identity key for it (one normaliser per origin
+  below), unique within its source;
+* a ``doc_id``, ``uuid5(DOCUMENT_ID_NAMESPACE, "<source id>:<doc_key>")``.
+  Derived, so a writer never looks it up and a retry, a rebuild or a
+  re-ingest writes the same id. A document whose key changes (an upload
+  renamed on disk) is a new document.
+
+Every chunk of a document carries ``doc_id``, ``doc_key``, ``path``,
+``filename``, ``title`` and, when there is one, ``url`` (:data:`CHUNK_FIELDS`),
+each with one meaning. ``source`` keeps the value it always had (the stored
+path or address) for readers that predate these fields; it is deprecated
+for anything new. The document's catalog row is in ``source_documents``
+(``docsgpt/storage/db/repositories/source_documents.py``), built here from
+the stamped chunks (:func:`records_from_chunks`).
+
+Everything here is pure: no database, no storage.
+"""
+
+from __future__ import annotations
+
+import datetime
+import unicodedata
+import uuid
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Mapping, Optional
+from urllib.parse import urlsplit
+
+# DO NOT CHANGE: every stored doc_id is derived from it.
+DOCUMENT_ID_NAMESPACE = uuid.UUID("9f574fc1-b76c-451b-9e1c-7e4d82a113fa")
+
+#: The identity fields every chunk of a document carries (``url`` only when the document has one).
+CHUNK_FIELDS = ("doc_id", "doc_key", "path", "filename", "title", "url")
+
+#: ``linear_key`` kinds.
+LINEAR_KINDS = ("issue", "doc")
+
+
+def document_id(source_id: Any, doc_key: str) -> uuid.UUID:
+    """The id of the document ``doc_key`` of ``source_id``.
+
+    Args:
+        source_id: The source's id, as a UUID or in any spelling of one.
+        doc_key: The document's key (one of the ``*_key`` functions below).
+
+    Returns:
+        ``uuid5(DOCUMENT_ID_NAMESPACE, "<canonical source id>:<doc_key>")``.
+
+    Raises:
+        ValueError: ``source_id`` is no UUID, or ``doc_key`` is empty.
+    """
+    source = uuid.UUID(str(source_id))
+    if not isinstance(doc_key, str) or not doc_key:
+        raise ValueError("A document needs a key")
+    return uuid.uuid5(DOCUMENT_ID_NAMESPACE, f"{source}:{doc_key}")
+
+
+def _required(value: Any, what: str) -> str:
+    """``value`` as a stripped string; ValueError when that is empty."""
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        raise ValueError(f"A document key needs {what}")
+    return text
+
+
+def _path_parts(path: str) -> List[str]:
+    """A relative path's parts: ``\\`` counts as ``/``; empty, ``.`` and ``..`` parts are dropped."""
+    return [part for part in path.replace("\\", "/").split("/") if part not in ("", ".", "..")]
+
+
+def normalize_relative_path(path: Any) -> str:
+    """A relative path as the ``/``-joined parts :func:`_path_parts` keeps (``""`` when none)."""
+    return "/".join(_path_parts(path)) if isinstance(path, str) else ""
+
+
+def upload_key(path: Any) -> str:
+    """The key of an uploaded file, archive member or promoted attachment: its original relative path.
+
+    The path the client sent (or the member's path in its archive), never the
+    hashed name it is stored under. Normalised to Unicode NFC, so one file
+    keys the same whichever system uploaded it (macOS sends names decomposed).
+
+    Raises:
+        ValueError: No path is left once empty, ``.`` and ``..`` parts are dropped.
+    """
+    key = unicodedata.normalize("NFC", normalize_relative_path(path))
+    if not key:
+        raise ValueError("A document key needs a path")
+    return key
+
+
+def url_key(url: Any) -> str:
+    """The key of a web page: scheme, host, path and sorted query; fragment and credentials dropped.
+
+    The scheme and host are lower-cased (the host in its ASCII form), a port
+    is kept unless it is the scheme's own, the path is percent-encoded one
+    way with dot segments resolved (``/`` when empty), and the query's
+    ``&``-separated pairs are sorted. Two hosts serving one path are two
+    documents; so are ``http`` and ``https``. A trailing slash is the path's.
+
+    Raises:
+        ValueError: The address has no host, or a bad port.
+    """
+    from docsgpt.parser.remote.page_content import (
+        ascii_host,
+        host_with_port,
+        normalize_percent_encoding,
+        normalized_path,
+    )
+
+    parts = urlsplit(_required(url, "an address"))
+    if not parts.scheme or not parts.hostname:
+        raise ValueError("A web document's key needs an address with a host")
+    host = host_with_port(parts, ascii_host(parts.hostname).rstrip("."))
+    key = f"{parts.scheme.lower()}://{host}{normalized_path(parts.path) or '/'}"
+    pairs = sorted(normalize_percent_encoding(pair) for pair in parts.query.split("&") if pair)
+    return f"{key}?{'&'.join(pairs)}" if pairs else key
+
+
+def github_key(owner: Any, repo: Any, path: Any) -> str:
+    """The key of a file in a GitHub repository: ``owner/repo:path`` (owner and repo lower-cased, as GitHub
+    treats them; the path as git stores it)."""
+    file_path = "/".join(_path_parts(_required(path, "a path")))
+    if not file_path:
+        raise ValueError("A document key needs a path")
+    return f"{_required(owner, 'an owner').lower()}/{_required(repo, 'a repository').lower()}:{file_path}"
+
+
+def s3_key(bucket: Any, key: Any) -> str:
+    """The key of an S3 object: ``s3://bucket/key``, the object key as S3 stores it (leading ``/`` dropped)."""
+    object_key = _required(key, "an object key").lstrip("/")
+    if not object_key:
+        raise ValueError("A document key needs an object key")
+    return f"s3://{_required(bucket, 'a bucket')}/{object_key}"
+
+
+def reddit_key(post_id: Any) -> str:
+    """The key of a Reddit post: ``reddit:<post id>`` (the base-36 id, without the ``t3_`` kind prefix)."""
+    post = _required(post_id, "a post id").lower()
+    post = post[3:] if post.startswith("t3_") else post
+    if not post:
+        raise ValueError("A document key needs a post id")
+    return f"reddit:{post}"
+
+
+def linear_key(kind: str, item_id: Any) -> str:
+    """The key of a Linear item: ``linear:issue:<id>`` or ``linear:doc:<id>``."""
+    if kind not in LINEAR_KINDS:
+        raise ValueError(f"A Linear document is one of {', '.join(LINEAR_KINDS)}")
+    return f"linear:{kind}:{_required(item_id, 'an id')}"
+
+
+def provider_item_key(item_id: Any) -> str:
+    """The key of a connector item (Google Drive, SharePoint): the provider's item id, which survives moves."""
+    return _required(item_id, "an item id")
+
+
+def confluence_key(cloud_id: Any, space_key: Any, page_id: Any, attachment_id: Any = None) -> str:
+    """The key of a Confluence page, ``cloud:space:page``, or of one of its attachments, ``…/attachment``."""
+    key = f"{_required(cloud_id, 'a site')}:{_required(space_key, 'a space')}:{_required(page_id, 'a page')}"
+    if attachment_id is not None:
+        key = f"{key}/{_required(attachment_id, 'an attachment id')}"
+    return key
+
+
+def wiki_page_key(page_id: Any) -> str:
+    """The key of a wiki page: its page UUID (canonical form).
+
+    Raises:
+        ValueError: ``page_id`` is no UUID.
+    """
+    return str(uuid.UUID(str(page_id)))
+
+
+def stamp_chunk_metadata(
+    metadata: Dict[str, Any],
+    source_id: Any,
+    doc_key: str,
+    *,
+    path: Optional[str],
+    filename: Optional[str],
+    title: Optional[str],
+    url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Write a document's identity fields onto one chunk's (or parsed document's) metadata, in place.
+
+    Args:
+        metadata: The metadata to stamp; ``source`` and every other key are left as they are.
+        source_id: The source the document belongs to (never a staging id).
+        doc_key: The document's key.
+        path: Its path as the user or upstream knows it (not a hashed storage name).
+        filename: Its file name.
+        title: Its title: the parser's or upstream's when there is one, else the file name.
+        url: Its back-link, when it has one; the key is left unset otherwise.
+
+    Returns:
+        ``metadata``.
+    """
+    metadata["doc_id"] = str(document_id(source_id, doc_key))
+    metadata["doc_key"] = doc_key
+    metadata["path"] = path
+    metadata["filename"] = filename
+    metadata["title"] = title
+    if url:
+        metadata["url"] = url
+    return metadata
+
+
+@dataclass(frozen=True)
+class DocumentRecord:
+    """One document's catalog row as a writer gives it (``source_documents``, current revision).
+
+    The row's ``id`` is derived (:func:`document_id`), ``indexed_at`` is the
+    time of the write, and ``custom`` is reserved: no writer sets it.
+    """
+
+    doc_key: str
+    path: Optional[str] = None
+    filename: Optional[str] = None
+    title: Optional[str] = None
+    url: Optional[str] = None
+    upstream_id: Optional[str] = None
+    media_type: Optional[str] = None
+    content_hash: Optional[str] = None
+    version: Optional[str] = None
+    origin_created_at: Optional[datetime.datetime] = None
+    origin_modified_at: Optional[datetime.datetime] = None
+    author: Optional[str] = None
+    fetched_at: Optional[datetime.datetime] = None
+    parse: Optional[Dict[str, Any]] = None
+
+
+def _text_and_metadata(chunk: Any) -> tuple:
+    """A chunk's text and metadata, from a vector-store document or a ``{"text", "metadata"}`` dict."""
+    if isinstance(chunk, Mapping):
+        text = chunk.get("text", chunk.get("page_content"))
+        metadata = chunk.get("metadata")
+    else:
+        text = getattr(chunk, "page_content", getattr(chunk, "text", None))
+        metadata = getattr(chunk, "metadata", getattr(chunk, "extra_info", None))
+    return str(text or ""), metadata if isinstance(metadata, Mapping) else {}
+
+
+def records_from_chunks(
+    chunks: Iterable[Any],
+    content_hashes: Optional[Mapping[str, Optional[str]]] = None,
+    fetched_at: Optional[datetime.datetime] = None,
+) -> List[DocumentRecord]:
+    """The catalog rows of the documents some stamped chunks belong to, in order of first appearance.
+
+    A chunk with no identity (a legacy chunk) or no text (the embedding
+    pipeline drops it, so the index never holds it) makes no row: a row is
+    written only for a document whose chunks are stored.
+
+    Args:
+        chunks: Stamped chunks (:func:`stamp_chunk_metadata`).
+        content_hashes: Each document's content hash, by ``doc_key``.
+        fetched_at: When the documents' content was fetched (or uploaded).
+
+    Returns:
+        One record per document, its fields from its first chunk.
+    """
+    hashes = content_hashes or {}
+    records: Dict[str, DocumentRecord] = {}
+    for chunk in chunks:
+        text, metadata = _text_and_metadata(chunk)
+        doc_key = metadata.get("doc_key")
+        if not text.strip() or not metadata.get("doc_id") or not isinstance(doc_key, str) or doc_key in records:
+            continue
+        records[doc_key] = DocumentRecord(
+            doc_key=doc_key,
+            path=metadata.get("path"),
+            filename=metadata.get("filename"),
+            title=metadata.get("title"),
+            url=metadata.get("url"),
+            content_hash=hashes.get(doc_key),
+            fetched_at=fetched_at,
+        )
+    return list(records.values())
