@@ -155,6 +155,8 @@ def record_fields(row: dict) -> dict:
         "last_synced_at": row.get("date"),
         "date": row.get("date"),
         "model": source_model(row),
+        # Whether its files form a tree, spelled as the frontend reads it.
+        "isNested": bool(row.get("directory_structure")),
         "tokens": coerce_count(row.get("tokens")),
         "chunk_count": coerce_count(row.get("chunk_count")),
         "byte_size": coerce_count(row.get("byte_size")),

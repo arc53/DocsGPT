@@ -583,7 +583,6 @@ class CombinedJson(Resource):
                     **record_fields(index),
                     "syncFrequency": index.get("sync_frequency", ""),
                     "provider": provider,
-                    "is_nested": bool(index.get("directory_structure")),
                     "type": index.get("type", "file"),
                     # Lenient read (D7): always emit a fully-defaulted config so
                     # the frontend edit modal can pre-fill from a legacy {} row.
@@ -839,7 +838,6 @@ class PaginatedSources(Resource):
                     **record_fields(doc),
                     "syncFrequency": doc.get("sync_frequency", ""),
                     "provider": provider,
-                    "isNested": bool(doc.get("directory_structure")),
                     "type": doc.get("type", "file"),
                     # Lenient read (D7): always emit a fully-defaulted
                     # config so the edit modal can pre-fill, even for a

@@ -1454,7 +1454,7 @@ describe('Sources citation link', () => {
 
   it('finds a source off this page in the knowledge list, folders included', async () => {
     knowledge.docs = [
-      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true },
+      { ...doc({ id: 'src-9', name: 'Handbook' }), isNested: true },
     ];
     await render(
       '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
@@ -1469,7 +1469,7 @@ describe('Sources citation link', () => {
     knowledge.docs = [
       {
         ...doc({ id: 'src-9', name: 'Docs site', type: 'website' }),
-        is_nested: true,
+        isNested: true,
         website: { hosts: ['docs.x.io'], pages: 12 },
         files: 12,
       },
@@ -1619,7 +1619,7 @@ describe('Sources citation link', () => {
       // the source opens from it; the link is spent.
       const fresh = {
         ...doc({ id: 'src-new', name: 'Handbook' }),
-        is_nested: true,
+        isNested: true,
       };
       vi.mocked(getDocs).mockResolvedValue([fresh] as never);
       connectors.events = [ingest('source.ingest.completed')];
@@ -1677,7 +1677,7 @@ describe('Sources citation link', () => {
     };
     const fresh = {
       ...doc({ id: 'src-new', name: 'Handbook' }),
-      is_nested: true,
+      isNested: true,
     };
     const ingest = (type: string) => ({
       id: `evt-${type}`,

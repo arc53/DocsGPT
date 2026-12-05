@@ -122,3 +122,11 @@ class TestFields:
         repo.update(str(src["id"]), USER, {"description": "What it holds"})
         for rows in _both(app, pg_conn):
             assert rows["s"]["description"] == "What it holds"
+
+    def test_both_listings_spell_the_nested_flag_one_way(self, app, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        repo.create("tree", user_id=USER, directory_structure={"a.md": {"token_count": 1, "size_bytes": 1}})
+        repo.create("flat", user_id=USER)
+        for rows in _both(app, pg_conn):
+            assert rows["tree"]["isNested"] is True and rows["flat"]["isNested"] is False
+            assert "is_nested" not in rows["tree"]
