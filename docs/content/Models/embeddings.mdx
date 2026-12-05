@@ -180,7 +180,7 @@ Raise it only if your chunks are short and uniform in length.
 
 Each embedding model produces vectors of a fixed dimension, and your vector store is created with that dimension. **Changing `EMBEDDINGS_NAME` to a model with a different dimension is not compatible with an existing index** — FAISS will raise a dimension-mismatch error, and pgvector/Qdrant tables are sized to the original dimension.
 
-If you need to switch embedding models, you must re-ingest your sources so the index is rebuilt with the new dimension. This also applies to the [GraphRAG](/Sources/GraphRAG) graph tables, which are sized to the embedding dimension at creation time.
+A reingest alone doesn't rebuild an index at a new dimension: it re-embeds only the files that changed. How to switch depends on the store; the end of this section covers FAISS and `pgvector`. The [GraphRAG](/Sources/GraphRAG) graph tables are sized to the embedding dimension at creation time too.
 
 ### A matching dimension is not a matching model
 
@@ -196,7 +196,7 @@ Run it after changing `EMBEDDINGS_NAME` and before serving queries. See [Upgradi
 
 Until a source is re-embedded or re-ingested, its chunks can't be added or edited: the chunk editor says to re-ingest it, and the API refuses with `409` and the code `embedding_model_mismatch`. Deleting a chunk still works.
 
-Changing to a model of a *different* width is supported for FAISS: the script rebuilds the index at the new width and keeps the existing chunk ids. For `pgvector` the vector column is sized at creation time, so a width change there still means re-ingesting those sources.
+Changing to a model of a *different* width is supported for FAISS: the script rebuilds the index at the new width and keeps the existing chunk ids. On `pgvector` every source shares one `documents` table whose vector column has one width, so a width change moves every source at once, and the app refuses to start while the table's width and the model's differ. Point `PGVECTOR_CONNECTION_STRING` at an empty database where the pgvector extension can be created: the app creates the tables there at the new width when it starts. Then fill each source as you would [a new vector store](/Deploying/Vector-Stores), since a reingest of an unchanged source finds nothing to do. With `GRAPHRAG_ENABLED`, the graph tables start empty there too, so each source's graph has to be built again.
 
 With `GRAPHRAG_ENABLED`, the script also rewrites `graph_nodes.name_embedding` on `pgvector`. Those vectors seed every graph traversal, and they share the chunk vectors' width, so leaving them behind degrades graph retrieval just as silently.
 
