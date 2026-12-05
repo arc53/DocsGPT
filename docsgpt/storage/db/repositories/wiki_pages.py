@@ -302,16 +302,45 @@ class WikiPagesRepository:
         return result.rowcount > 0
 
 
+def wiki_tree_path(path: str) -> str:
+    """A page path as the source's file tree and its chunks name it: without the leading slash.
+
+    Page rows and the wiki tool use ``/docs/a.md``; the ``directory_structure``
+    keys, and the ``source``/``file_path`` of the page's chunks, use ``docs/a.md``.
+
+    Args:
+        path: The page path.
+
+    Returns:
+        The tree path.
+    """
+    return (path or "").lstrip("/")
+
+
+def iso_time(value: object) -> Optional[str]:
+    """A row's timestamp as ISO 8601 text, or ``None``; text passes through."""
+    if value is None:
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
 def build_wiki_directory_structure(pages: list[dict]) -> dict:
     """Build the nested ``directory_structure`` tree from wiki page rows.
 
     Mirrors the ingest pipeline's tree shape so ``internal_search.list_files``
     and the UI file tree work unchanged: leaf files carry ``type``,
-    ``size_bytes`` and ``token_count`` metadata.
+    ``size_bytes`` and ``token_count`` metadata, plus the page's ``title``,
+    ``version``, ``updated_at`` and ``updated_via`` (who last changed it).
+
+    Args:
+        pages: The wiki's page rows.
+
+    Returns:
+        The tree.
     """
     tree: dict = {}
     for page in pages:
-        path = (page.get("path") or "").lstrip("/")
+        path = wiki_tree_path(page.get("path") or "")
         if not path:
             continue
         parts = path.split("/")
@@ -323,6 +352,10 @@ def build_wiki_directory_structure(pages: list[dict]) -> dict:
                     "type": "text/markdown",
                     "size_bytes": len(content.encode("utf-8")),
                     "token_count": page.get("token_count") or 0,
+                    "title": page.get("title"),
+                    "version": page.get("version"),
+                    "updated_at": iso_time(page.get("updated_at")),
+                    "updated_via": page.get("updated_via"),
                 }
             else:
                 current = current.setdefault(part, {})

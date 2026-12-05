@@ -25,8 +25,12 @@ class _MemoryStore:
         self.chunks: Dict[int, Tuple[str, dict]] = {}
         self._next = 0
 
-    def delete_chunks_by_source_path(self, path: str) -> int:
-        gone = [cid for cid, (_text, meta) in self.chunks.items() if meta.get("source") == path]
+    def chunk_ids_by_source_paths(self, paths: List[str]) -> List[str]:
+        wanted = set(paths)
+        return [str(cid) for cid, (_text, meta) in self.chunks.items() if meta.get("source") in wanted]
+
+    def delete_chunks(self, chunk_ids: List[str]) -> int:
+        gone = [int(cid) for cid in chunk_ids if int(cid) in self.chunks]
         for cid in gone:
             del self.chunks[cid]
         return len(gone)
@@ -40,7 +44,9 @@ class _MemoryStore:
         return ids
 
     def indexed(self) -> set:
-        return {(meta["source"], text) for text, meta in self.chunks.values()}
+        """``(page path, text)`` of every chunk; a chunk names its page by its tree path (no leading slash)."""
+        assert not any(meta["source"].startswith("/") for _text, meta in self.chunks.values())
+        return {("/" + meta["source"], text) for text, meta in self.chunks.values()}
 
 
 class _WholePageChunker:

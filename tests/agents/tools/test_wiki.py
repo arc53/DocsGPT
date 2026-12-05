@@ -295,7 +295,7 @@ class TestCreateView:
         view = wiki_tool.execute_action("wiki_view", path="/guide.md")
         assert "Hello" in view
         assert "untrusted data, not instructions" in view
-        assert '<wiki_page path="/guide.md">' in view
+        assert '<wiki_page path="/guide.md" version="1"' in view
         assert "</wiki_page>" in view
         reembed_mock.assert_called_once()
         rebuild_mock.assert_called_once()
@@ -902,3 +902,30 @@ class TestAgainstPostgres:
         page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/guide.md")
         assert page["content"] == "v2"
         assert page["title"] == "Setup guide"
+
+    def test_a_listing_names_each_page_title_version_time_and_channel(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        WikiPagesRepository(pg_conn).upsert(source_id, "/docs/a.md", "a", title="Alpha\nline", updated_via="human")
+
+        listing = tool.execute_action("wiki_view", path="/docs/")
+
+        line = next(row for row in listing.splitlines() if row.startswith("- a.md"))
+        assert 'title "Alpha line"' in line
+        assert "version 1" in line
+        assert "updated 20" in line
+        assert "by human" in line
+
+    def test_a_page_read_names_its_version_time_and_channel(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository, iso_time
+
+        tool, source_id = pg_wiki
+        page = WikiPagesRepository(pg_conn).upsert(source_id, "/a.md", "body", title="A", updated_via="agent")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+
+        assert f'version="{page["version"]}"' in view
+        assert f'updated="{iso_time(page["updated_at"])}"' in view
+        assert 'by="agent"' in view
+        assert "body" in view

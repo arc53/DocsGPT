@@ -94,6 +94,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPagesRepository,
     rebuild_wiki_directory_structure,
     wiki_reembed_key,
+    wiki_tree_path,
 )
 from docsgpt.quotas.payer import (
     agent_payer_and_team, billed_to, carried_agent_id, carried_billing, current_run_billing, payer_for,
@@ -8819,7 +8820,8 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
     Targeted delete of the page's existing chunks runs first, so a deleted
     page becomes a pure purge and an edited page is re-embedded cleanly. The
     chunk metadata shape matches the reingest path (``source``/``title``/
-    ``filename``) so retrieval and future targeted deletes line up, and names
+    ``filename``/``file_path``, each the page's tree path without the leading
+    slash, as ``directory_structure`` keys it) so path lookups line up, and names
     the page revision embedded (``page_id``/``version``/``content_hash``).
     The page is marked ``embedded`` only while it is still at that version.
 
@@ -8936,7 +8938,11 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
     try:
         store = _open_wiki_store(source_id)
-        deleted = store.delete_chunks_by_source_path(path)
+        # Chunks embedded before they named the page by its tree path carry
+        # the leading slash; both forms go.
+        tree_path = wiki_tree_path(path)
+        stale = store.chunk_ids_by_source_paths([tree_path, f"/{tree_path}"])
+        deleted = store.delete_chunks(stale) if stale else 0
 
         with db_readonly() as conn:
             page = WikiPagesRepository(conn).get_by_path(source_id, path)
@@ -8945,7 +8951,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             return {"status": "deleted", "deleted": deleted}
         version = page.get("version")
 
-        title = page.get("title") or path
+        title = page.get("title") or tree_path
         chunker = ChunkerCreator.create_chunker(
             cfg.chunking.strategy,
             chunking_strategy=cfg.chunking.strategy,
@@ -8959,9 +8965,10 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
                 Document(
                     text=page["content"],
                     extra_info={
-                        "source": path,
+                        "source": tree_path,
                         "title": title,
-                        "filename": path,
+                        "filename": tree_path,
+                        "file_path": tree_path,
                     },
                 )
             ]
@@ -8973,7 +8980,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             # all, which the source viewer reads per chunk -- and let the
             # page's own identity win over anything stale it inherited.
             metadata = dict(chunk.extra_info or {})
-            metadata.update({"source": path, "title": title, "filename": path})
+            metadata.update({"source": tree_path, "title": title, "filename": tree_path, "file_path": tree_path})
             # Which page and revision the chunk was cut from.
             metadata.update(
                 {

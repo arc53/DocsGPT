@@ -74,7 +74,8 @@ class TestReembedWikiPageWorker:
         source_id = _seed_source(pg_conn)
 
         store = MagicMock(name="vector_store")
-        store.delete_chunks_by_source_path.return_value = 3
+        store.chunk_ids_by_source_paths.return_value = ["1", "2", "3"]
+        store.delete_chunks.return_value = 3
         _patch_store(monkeypatch, store)
 
         repo = _patch_repo(
@@ -90,9 +91,7 @@ class TestReembedWikiPageWorker:
             task_self, source_id, "guide/intro.md", "hash-1", "alice"
         )
 
-        store.delete_chunks_by_source_path.assert_called_once_with(
-            "guide/intro.md"
-        )
+        store.delete_chunks.assert_called_once_with(["1", "2", "3"])
         # One call per page: FAISS saves the whole index on every add.
         store.add_chunk.assert_not_called()
         store.add_chunks.assert_called_once()
@@ -118,7 +117,7 @@ class TestReembedWikiPageWorker:
         source_id = _seed_source(pg_conn)
 
         store = MagicMock(name="vector_store")
-        store.delete_chunks_by_source_path.return_value = 0
+        store.chunk_ids_by_source_paths.return_value = []
         _patch_store(monkeypatch, store)
 
         _patch_repo(monkeypatch, {"content": "page body", "title": "Page Title"})
@@ -149,7 +148,7 @@ class TestReembedWikiPageWorker:
         source_id = _seed_source(pg_conn)
 
         store = MagicMock(name="vector_store")
-        store.delete_chunks_by_source_path.return_value = 0
+        store.chunk_ids_by_source_paths.return_value = []
         _patch_store(monkeypatch, store)
 
         _patch_repo(monkeypatch, {"content": "body", "title": "Page Title"})
@@ -226,7 +225,8 @@ class TestReembedWikiPageWorker:
         source_id = _seed_source(pg_conn)
 
         store = MagicMock(name="vector_store")
-        store.delete_chunks_by_source_path.return_value = 4
+        store.chunk_ids_by_source_paths.return_value = ["1", "2", "3", "4"]
+        store.delete_chunks.return_value = 4
         _patch_store(monkeypatch, store)
 
         repo = _patch_repo(monkeypatch, None)
@@ -235,7 +235,7 @@ class TestReembedWikiPageWorker:
             task_self, source_id, "old/page.md", "hash-x", "alice"
         )
 
-        store.delete_chunks_by_source_path.assert_called_once_with("old/page.md")
+        store.delete_chunks.assert_called_once_with(["1", "2", "3", "4"])
         store.add_chunks.assert_not_called()
         repo.set_embed_status.assert_not_called()
         assert result == {"status": "deleted", "deleted": 4}
@@ -248,7 +248,7 @@ class TestReembedWikiPageWorker:
         source_id = _seed_source(pg_conn)
 
         store = MagicMock(name="vector_store")
-        store.delete_chunks_by_source_path.return_value = 0
+        store.chunk_ids_by_source_paths.return_value = []
         store.add_chunks.side_effect = RuntimeError("embed boom")
         _patch_store(monkeypatch, store)
 
@@ -308,7 +308,7 @@ class TestReembedTakesTurns:
         # the whole index: the later save drops the other page's chunks.
         source_id = _seed_source(pg_conn)
         store = MagicMock(name="vector_store")
-        store.delete_chunks_by_source_path.side_effect = lambda path: held_lock.append("deleting") or 0
+        store.chunk_ids_by_source_paths.side_effect = lambda paths: held_lock.append("deleting") or []
         store.add_chunks.side_effect = lambda *a, **k: held_lock.append("adding")
         _patch_store(monkeypatch, store)
         _patch_repo(monkeypatch, {"content": "page body", "title": "T"})
@@ -331,7 +331,7 @@ class TestReembedTakesTurns:
 
         assert task_self.retry.call_args.kwargs["countdown"] > 0
         assert isinstance(task_self.retry.call_args.kwargs["exc"], SourceBusy)
-        store.delete_chunks_by_source_path.assert_not_called()
+        store.chunk_ids_by_source_paths.assert_not_called()
         repo.set_embed_status.assert_not_called()
 
     def test_a_source_busy_past_the_retries_marks_the_page_failed(
@@ -397,7 +397,7 @@ class TestReembedOnAFreshFaissWiki:
         assert result == {"status": "embedded", "added": 2, "deleted": 0}
         assert WikiPagesRepository(pg_conn).get_by_path(faiss_wiki, "/index.md")["embed_status"] == "embedded"
         stored = FaissStore(faiss_wiki, "key").get_chunks()
-        assert [c["metadata"]["source"] for c in stored] == ["/index.md", "/index.md"]
+        assert [c["metadata"]["source"] for c in stored] == ["index.md", "index.md"]
 
     def test_a_failed_open_ends_failed_not_pending(
         self, pg_conn, patch_worker_db, task_self, held_lock, faiss_wiki, monkeypatch,
@@ -422,7 +422,7 @@ class TestAnEditDuringAnEmbed:
     def _store(self, on_add=None):
         store = MagicMock(name="vector_store")
         store.chunk_ids_by_source_paths.return_value = []
-        store.delete_chunks_by_source_path.return_value = 0
+        store.chunk_ids_by_source_paths.return_value = []
         if on_add is not None:
             store.add_chunks.side_effect = on_add
         return store
@@ -478,3 +478,53 @@ class TestAnEditDuringAnEmbed:
             assert metadata["page_id"] == str(page["id"])
             assert metadata["version"] == page["version"]
             assert metadata["content_hash"] == page["content_hash"]
+
+
+@pytest.mark.unit
+class TestOnePathForm:
+    """A wiki chunk names its page the way the source's file tree does: no leading slash."""
+
+    def test_chunks_carry_the_tree_path_as_source_and_file_path(
+        self, pg_conn, patch_worker_db, task_self, held_lock, monkeypatch,
+    ):
+        from docsgpt.api.user.sources.chunks import _chunk_matches_path
+        from docsgpt.storage.db.repositories.wiki_pages import (
+            WikiPagesRepository,
+            build_wiki_directory_structure,
+        )
+        from docsgpt.vectorstore.base import legacy_path_key
+
+        source_id = _seed_source(pg_conn)
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(source_id, "/docs/setup.md", "body", title="Setup")
+        _patch_chunker(monkeypatch, [Document(text="c1")])
+        store = MagicMock(name="vector_store")
+        store.chunk_ids_by_source_paths.return_value = []
+        _patch_store(monkeypatch, store)
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "/docs/setup.md", "h", "alice")
+
+        metadata = store.add_chunks.call_args.args[1][0]
+        assert metadata["source"] == metadata["file_path"] == metadata["filename"] == "docs/setup.md"
+        tree = build_wiki_directory_structure(repo.list_for_source(source_id))
+        assert "setup.md" in tree["docs"]
+        # The chunk list's path filter and the store's file-path lookup both find it by the tree key.
+        assert _chunk_matches_path(metadata, "docs/setup.md")
+        assert legacy_path_key(metadata) == "docs/setup.md"
+
+    def test_a_re_embed_purges_chunks_stored_under_either_form(
+        self, pg_conn, patch_worker_db, task_self, held_lock, monkeypatch,
+    ):
+        """Chunks embedded before the change carry ``/docs/setup.md``; they go too."""
+        source_id = _seed_source(pg_conn)
+        _patch_repo(monkeypatch, None)
+        store = MagicMock(name="vector_store")
+        store.chunk_ids_by_source_paths.return_value = ["1", "2"]
+        store.delete_chunks.return_value = 2
+        _patch_store(monkeypatch, store)
+
+        result = worker.reembed_wiki_page_worker(task_self, source_id, "/docs/setup.md", "h", "alice")
+
+        assert sorted(store.chunk_ids_by_source_paths.call_args.args[0]) == ["/docs/setup.md", "docs/setup.md"]
+        store.delete_chunks.assert_called_once_with(["1", "2"])
+        assert result == {"status": "deleted", "deleted": 2}

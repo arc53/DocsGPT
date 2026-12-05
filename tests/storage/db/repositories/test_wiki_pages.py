@@ -294,6 +294,41 @@ class TestDirectoryStructure:
         assert tree["docs"]["setup.md"]["token_count"] == 3
         assert tree["readme.md"]["size_bytes"] == 1
 
+    def test_a_leaf_names_the_page_title_version_time_and_channel(self):
+        from datetime import datetime, timezone
+
+        when = datetime(2026, 12, 5, 10, 30, tzinfo=timezone.utc)
+        pages = [
+            {
+                "path": "/docs/setup.md",
+                "content": "hello",
+                "token_count": 3,
+                "title": "Setup",
+                "version": 4,
+                "updated_at": when,
+                "updated_via": "agent",
+            },
+        ]
+        leaf = build_wiki_directory_structure(pages)["docs"]["setup.md"]
+        assert leaf["title"] == "Setup"
+        assert leaf["version"] == 4
+        assert leaf["updated_at"] == when.isoformat()
+        assert leaf["updated_via"] == "agent"
+
+    def test_a_rebuilt_tree_is_json(self, pg_conn):
+        import json
+
+        repo = _repo(pg_conn)
+        owner = "rebuild-json-user"
+        sid = str(SourcesRepository(pg_conn).create("json-src", user_id=owner, type="wiki")["id"])
+        repo.upsert(sid, "/a.md", "a", title="A", updated_via="human")
+        tree = rebuild_wiki_directory_structure(pg_conn, sid, owner)
+        json.dumps(tree)
+        stored = SourcesRepository(pg_conn).get(sid, owner)["directory_structure"]
+        assert stored["a.md"]["title"] == "A"
+        assert stored["a.md"]["version"] == 1
+        assert stored["a.md"]["updated_via"] == "human"
+
     def test_rebuild_writes_to_source(self, pg_conn):
         repo = _repo(pg_conn)
         sid = str(
