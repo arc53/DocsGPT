@@ -1,6 +1,6 @@
 import logging
 from functools import cached_property
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from docsgpt.core.optional_deps import require
 from docsgpt.core.settings import settings
@@ -15,8 +15,6 @@ def _lazy_import_pymongo():
 
 class MongoDBVectorStore(BaseVectorStore):
     tier = "basic"
-    # ``update_chunk`` edits in place, keeping the id.
-    _capabilities = frozenset({"stable_chunk_ids"})
 
     def __init__(
         self,
@@ -51,21 +49,14 @@ class MongoDBVectorStore(BaseVectorStore):
     def _collection(self):
         return self._database[self._collection_name]
 
-    score_kind = "cosine_similarity"
+    # Atlas' ``vectorSearchScore``, (1 + cos) / 2 for a cosine index: a native
+    # score, shown with its own label; no similarity threshold is applied to it.
+    score_kind = "native"
 
     def search(
         self, question, k=2, *args, score_threshold=None, query_vector=None, **kwargs
     ):
-        """Search via Atlas ``$vectorSearch``.
-
-        Args:
-            question: The query string.
-            k: Maximum number of results.
-            score_threshold: Optional ``vectorSearchScore`` floor in ``[0, 1]``;
-                results scoring below it are dropped.
-            query_vector: Precomputed embedding of ``question``, so a caller
-                searching several sources embeds the query only once.
-        """
+        """Search via Atlas ``$vectorSearch``; see :meth:`search_with_scores`."""
         return [
             doc
             for doc, _ in self.search_with_scores(
@@ -81,10 +72,10 @@ class MongoDBVectorStore(BaseVectorStore):
     def search_with_scores(
         self, question, k=2, *args, score_threshold=None, query_vector=None, **kwargs
     ):
-        """Same search as :meth:`search`, pairing each hit with its score.
+        """Search via Atlas ``$vectorSearch``, pairing each hit with its ``vectorSearchScore``.
 
-        The score is Atlas' ``vectorSearchScore`` — the same quantity
-        ``score_threshold`` is compared against. ``query_vector`` skips the
+        ``score_threshold`` is accepted and not applied: the score is Atlas'
+        own scale, not a cosine similarity. ``query_vector`` skips the
         per-store query embedding when the caller already has one.
         """
         if query_vector is None:
@@ -103,8 +94,6 @@ class MongoDBVectorStore(BaseVectorStore):
             },
             {"$addFields": {"_score": {"$meta": "vectorSearchScore"}}},
         ]
-        if score_threshold is not None:
-            pipeline.append({"$match": {"_score": {"$gte": float(score_threshold)}}})
 
         cursor = self._collection.aggregate(pipeline)
 
@@ -163,6 +152,11 @@ class MongoDBVectorStore(BaseVectorStore):
         #         self._collection.create_index(self._index_name, index_mongo)
 
         batch_size = 100
+        if metadatas:
+            # Checked up front, so a bad key late in a large ingest writes nothing.
+            metadatas = list(metadatas)
+            for metadata in metadatas:
+                self._check_metadata(metadata)
         _metadatas = metadatas or ({} for _ in texts)
         texts_batch = []
         metadatas_batch = []
@@ -193,7 +187,8 @@ class MongoDBVectorStore(BaseVectorStore):
 
         A chunk with no text is listed too (its text as ``""``): removing a
         page finds its chunks through this list, and one left out would
-        never be deleted.
+        never be deleted. ``source_id`` stays in the metadata, as search
+        returns it.
         """
         chunks = []
         cursor = self._collection.find({"source_id": self._source_id})
@@ -203,8 +198,7 @@ class MongoDBVectorStore(BaseVectorStore):
             metadata = {
                 k: v
                 for k, v in doc.items()
-                if k
-                not in ["_id", self._text_key, self._embedding_key, "source_id"]
+                if k not in ["_id", self._text_key, self._embedding_key]
             }
             chunks.append({"doc_id": doc_id, "text": text, "metadata": metadata})
 
@@ -212,6 +206,7 @@ class MongoDBVectorStore(BaseVectorStore):
 
     def add_chunk(self, text, metadata=None):
         metadata = metadata or {}
+        self._check_metadata(metadata)
         embeddings = self._embedding.embed_documents([text])
         if not embeddings:
             raise ValueError("Could not generate embedding for chunk")
@@ -219,13 +214,40 @@ class MongoDBVectorStore(BaseVectorStore):
         result = self._collection.insert_one(self._chunk_document(text, embeddings[0], metadata))
         return str(result.inserted_id)
 
+    def _check_metadata(self, metadata: Optional[Dict[str, Any]]) -> None:
+        """Refuse metadata a chunk document can't hold as top-level fields.
+
+        Metadata is stored as the document's own fields, so a key Mongo reads
+        as a path (``.``) or an operator (leading ``$``) can't be stored as
+        given, and ``_id``, the text and the embedding fields belong to the
+        chunk. ``source_id`` is accepted only as this source's own id, which
+        is what :meth:`get_chunks` lists; caller metadata (``POST
+        /api/add_chunk`` passes it through) can't file a chunk under another
+        source.
+
+        Args:
+            metadata: One chunk's metadata.
+
+        Raises:
+            InvalidChunkMetadataError: For the first key it refuses.
+        """
+        for key, value in (metadata or {}).items():
+            if not isinstance(key, str) or not key or "." in key or key.startswith("$"):
+                raise InvalidChunkMetadataError(
+                    f"Metadata key {key!r} is not allowed: keys must be non-empty, "
+                    "contain no '.' and not start with '$'"
+                )
+            if key in ("_id", self._text_key, self._embedding_key):
+                raise InvalidChunkMetadataError(f"Metadata key {key!r} is reserved")
+            if key == "source_id" and str(value).replace("docsgpt/indexes/", "").rstrip("/") != self._source_id:
+                raise InvalidChunkMetadataError("Metadata 'source_id' names another source")
+
     def _chunk_document(self, text: str, embedding: List[float], metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """The document stored for one chunk: its metadata as top-level fields, then the reserved fields.
 
-        ``_id``, the text, the embedding and ``source_id`` are set after the
-        metadata and dropped from it, so caller metadata (``POST
-        /api/add_chunk`` passes it through) can't file the chunk under another
-        source or replace its text or vector.
+        The metadata has passed :meth:`_check_metadata`; ``_id``, the text,
+        the embedding and ``source_id`` are still set after it and dropped
+        from it, so nothing in it can replace them.
 
         Args:
             text: The chunk's text.
@@ -242,81 +264,6 @@ class MongoDBVectorStore(BaseVectorStore):
             self._embedding_key: embedding,
             "source_id": self._source_id,
         }
-
-    def update_chunk(self, chunk_id: str, text: str, metadata: dict) -> str:
-        """Rewrite a chunk's document in place, keeping its ``_id``.
-
-        Metadata lives as top-level fields, so the new metadata is ``$set``
-        and any field the record carries but the new metadata lacks is
-        ``$unset``; the record then holds exactly the new metadata. ``_id``,
-        the text, the embedding and ``source_id`` are reserved and cannot be
-        overwritten through ``metadata``. The embedding is computed before
-        anything is written.
-
-        Args:
-            chunk_id: Id of the chunk to replace.
-            text: The chunk's new text.
-            metadata: The chunk's complete new metadata.
-
-        Returns:
-            ``chunk_id``, unchanged.
-
-        Raises:
-            KeyError: If this source has no chunk with that id.
-            InvalidChunkMetadataError: If a metadata key is empty, contains
-                ``.`` or starts with ``$``. Mongo reads those as a path or an
-                operator, so ``$set`` would fail or write a nested field.
-            ValueError: If no embedding could be generated.
-        """
-        from bson.objectid import ObjectId
-
-        for key in metadata or {}:
-            if not isinstance(key, str) or not key or "." in key or key.startswith("$"):
-                raise InvalidChunkMetadataError(
-                    f"Metadata key {key!r} is not allowed: keys must be non-empty, "
-                    "contain no '.' and not start with '$'"
-                )
-
-        query = {"_id": ObjectId(chunk_id), "source_id": self._source_id}
-        existing = self._collection.find_one(query)
-        if existing is None:
-            raise KeyError(f"Chunk {chunk_id} not found for source {self._source_id}")
-
-        embeddings = self._embedding.embed_documents([text])
-        if not embeddings:
-            raise ValueError("Could not generate embedding for chunk")
-
-        reserved = {"_id", self._text_key, self._embedding_key, "source_id"}
-        fields = {k: v for k, v in (metadata or {}).items() if k not in reserved}
-        update = {
-            "$set": {
-                self._text_key: text,
-                self._embedding_key: embeddings[0],
-                "source_id": self._source_id,
-                **fields,
-            }
-        }
-        stale = {k: "" for k in existing if k not in reserved and k not in fields}
-        if stale:
-            update["$unset"] = stale
-
-        result = self._collection.update_one(query, update)
-        if result.matched_count == 0:
-            raise KeyError(f"Chunk {chunk_id} not found for source {self._source_id}")
-        return chunk_id
-
-    def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
-        """Unset parent metadata from this source's listed chunks without embedding."""
-        from bson.objectid import ObjectId
-
-        ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids))
-        if not ids:
-            return []
-        self._collection.update_many(
-            {"_id": {"$in": [ObjectId(chunk_id) for chunk_id in ids]}, "source_id": self._source_id},
-            {"$unset": {"parent_text": ""}},
-        )
-        return [(chunk_id, chunk_id) for chunk_id in ids]
 
     def delete_chunk(self, chunk_id):
         """Delete one of this source's chunks by id.

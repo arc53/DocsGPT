@@ -65,17 +65,16 @@ class TestMongoDBVectorStoreSearch:
         assert len(results) == 1
         assert str(results[0]) == "hello world"
 
-    def test_score_threshold_adds_match_stage(self):
+    def test_score_threshold_is_not_applied(self):
+        # vectorSearchScore is Atlas' own scale, (1 + cos) / 2: no cosine threshold applies to it.
         store, mock_collection, _ = _make_mongodb_store()
         mock_collection.aggregate.return_value = iter([])
 
         store.search("query", k=3, score_threshold=0.6)
 
         pipeline = mock_collection.aggregate.call_args[0][0]
-        # $addFields surfaces the vectorSearchScore, $match enforces the floor.
         assert any("$addFields" in stage for stage in pipeline)
-        match_stages = [s for s in pipeline if "$match" in s]
-        assert match_stages[0]["$match"]["_score"]["$gte"] == 0.6
+        assert not any("$match" in stage for stage in pipeline)
 
     def test_no_score_threshold_omits_match_stage(self):
         store, mock_collection, _ = _make_mongodb_store()
@@ -170,20 +169,30 @@ class TestMongoDBVectorStoreInsertTexts:
         assert inserted_docs[0]["embedding"] == [0.1, 0.2]
         assert inserted_docs[0]["source"] == "test"
 
-    def test_insert_texts_stamps_its_own_source_and_reserved_fields_last(self):
+    def test_add_texts_stamps_its_own_source(self):
         store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
         mock_emb.embed_documents.return_value = [[0.1, 0.2]]
         mock_collection.insert_many.return_value = Mock(inserted_ids=["id1"])
 
-        store._insert_texts(
-            ["hello"], [{"source_id": "victim", "_id": "forged", "text": "other", "embedding": [9.0]}]
-        )
+        store.add_texts(["hello"], [{"source_id": "src1", "title": "T"}])
 
         inserted = mock_collection.insert_many.call_args[0][0][0]
         assert inserted["source_id"] == "src1"
         assert inserted["text"] == "hello"
         assert inserted["embedding"] == [0.1, 0.2]
+        assert inserted["title"] == "T"
         assert "_id" not in inserted
+
+    def test_add_texts_refuses_another_source_id_before_embedding(self):
+        from docsgpt.vectorstore.base import InvalidChunkMetadataError
+
+        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
+
+        with pytest.raises(InvalidChunkMetadataError):
+            store.add_texts(["hello"], [{"source_id": "victim"}])
+
+        mock_emb.embed_documents.assert_not_called()
+        mock_collection.insert_many.assert_not_called()
 
 
 @pytest.mark.unit
@@ -223,9 +232,9 @@ class TestMongoDBVectorStoreGetChunks:
         assert len(chunks) == 2
         assert chunks[0]["doc_id"] == "id1"
         assert chunks[0]["text"] == "chunk1"
-        assert chunks[0]["metadata"] == {"extra": "val"}
+        # source_id stays, as search returns it, so a listed chunk's metadata round-trips.
+        assert chunks[0]["metadata"] == {"extra": "val", "source_id": "src"}
         assert "embedding" not in chunks[0]["metadata"]
-        assert "source_id" not in chunks[0]["metadata"]
 
     def test_get_chunks_lists_chunks_with_no_text(self):
         # Removing a page lists its chunks by metadata; one with no text must still be found and deleted.
@@ -239,8 +248,8 @@ class TestMongoDBVectorStoreGetChunks:
 
         chunks = store.get_chunks()
         assert [(c["doc_id"], c["text"], c["metadata"]) for c in chunks] == [
-            ("id1", "", {"source": "a.md"}),
-            ("id2", "", {"source": "a.md"}),
+            ("id1", "", {"source_id": "src", "source": "a.md"}),
+            ("id2", "", {"source_id": "src", "source": "a.md"}),
         ]
 
     def test_chunks_with_no_text_are_found_by_source(self):
@@ -291,23 +300,58 @@ class TestMongoDBVectorStoreAddChunk:
         inserted = mock_collection.insert_one.call_args[0][0]
         assert "source_id" in inserted
 
-    def test_add_chunk_metadata_cannot_override_reserved_fields(self):
+    @pytest.mark.parametrize(
+        "metadata",
+        [{"source_id": "victim"}, {"_id": "forged"}, {"text": "other"}, {"embedding": [9.0]}],
+    )
+    def test_add_chunk_rejects_reserved_fields(self, metadata):
         # POST /api/add_chunk passes caller metadata through: it must not move the chunk to another source.
+        from docsgpt.vectorstore.base import InvalidChunkMetadataError
+
+        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
+
+        with pytest.raises(InvalidChunkMetadataError):
+            store.add_chunk("hello chunk", metadata={"key": "val", **metadata})
+
+        mock_emb.embed_documents.assert_not_called()
+        mock_collection.insert_one.assert_not_called()
+
+    def test_add_chunk_accepts_its_own_source_id(self):
+        # What get_chunks lists comes back through the base update (add, then delete).
         store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
         mock_emb.embed_documents.return_value = [[0.1, 0.2]]
         mock_collection.insert_one.return_value = Mock(inserted_id="new_id")
 
-        store.add_chunk(
-            "hello chunk",
-            metadata={"source_id": "victim", "_id": "forged", "text": "other", "embedding": [9.0], "key": "val"},
-        )
+        store.add_chunk("hello chunk", metadata={"source_id": "src1", "key": "val"})
 
         inserted = mock_collection.insert_one.call_args[0][0]
         assert inserted["source_id"] == "src1"
-        assert inserted["text"] == "hello chunk"
-        assert inserted["embedding"] == [0.1, 0.2]
-        assert "_id" not in inserted
         assert inserted["key"] == "val"
+
+    @pytest.mark.parametrize("key", ["a.b", "$where", "", "meta.$x", 3])
+    def test_keys_mongo_cannot_store_are_rejected_before_any_write(self, key):
+        from docsgpt.vectorstore.base import InvalidChunkMetadataError
+
+        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
+
+        with pytest.raises(InvalidChunkMetadataError) as excinfo:
+            store.add_chunk("text", {"title": "T", key: 1})
+        with pytest.raises(InvalidChunkMetadataError):
+            store.add_texts(["a", "b"], [{"title": "T"}, {key: 1}])
+
+        assert isinstance(excinfo.value, ValueError)
+        mock_emb.embed_documents.assert_not_called()
+        mock_collection.insert_one.assert_not_called()
+        mock_collection.insert_many.assert_not_called()
+
+    def test_dollar_inside_a_key_is_allowed(self):
+        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
+        mock_emb.embed_documents.return_value = [[0.4]]
+        mock_collection.insert_one.return_value = Mock(inserted_id="new_id")
+
+        store.add_chunk("text", {"price$": 1})
+
+        assert mock_collection.insert_one.call_args[0][0]["price$"] == 1
 
     def test_add_chunk_raises_on_empty_embedding(self):
         store, _, mock_emb = _make_mongodb_store()
@@ -335,7 +379,7 @@ class TestMongoDBSearchWithScores:
 
         results = store.search_with_scores("query", k=1)
 
-        assert store.score_kind == "cosine_similarity"
+        assert store.score_kind == "native"
         assert results[0][0].page_content == "hello"
         assert results[0][1] == pytest.approx(0.83)
         # The score must not leak into metadata — it rides alongside the doc.
@@ -402,130 +446,37 @@ class TestMongoDBChunkDeletesStayInTheirSource:
 
 
 @pytest.mark.unit
-class TestMongoDBVectorStoreUpdateChunk:
-    def _existing(self, **extra):
-        return {
-            "_id": ("oid", "abc"),
-            "text": "old",
-            "embedding": [0.0],
-            "source_id": "src1",
-            **extra,
-        }
+class TestMongoDBBasicContract:
+    def test_edits_go_through_the_base_add_then_delete(self):
+        from docsgpt.vectorstore.base import BaseVectorStore
+        from docsgpt.vectorstore.mongodb import MongoDBVectorStore
 
-    def test_clears_parent_metadata_with_one_scoped_update_without_embedding(self):
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_collection.update_many.return_value = Mock(modified_count=2)
+        assert MongoDBVectorStore.update_chunk is BaseVectorStore.update_chunk
+        assert MongoDBVectorStore.clear_parent_text is BaseVectorStore.clear_parent_text
 
-        with patch.dict("sys.modules", _fake_bson()):
-            updated = store.clear_parent_text(["abc", "def"])
-
-        assert updated == [("abc", "abc"), ("def", "def")]
-        query, update = mock_collection.update_many.call_args[0]
-        assert query == {
-            "_id": {"$in": [("oid", "abc"), ("oid", "def")]}, "source_id": "src1"
-        }
-        assert update == {"$unset": {"parent_text": ""}}
-        mock_emb.embed_documents.assert_not_called()
-
-    def test_updates_in_place_with_set(self):
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_emb.embed_documents.return_value = [[0.4, 0.5]]
-        mock_collection.find_one.return_value = self._existing(title="T")
-        mock_collection.update_one.return_value = Mock(matched_count=1)
-
-        with patch.dict("sys.modules", _fake_bson()):
-            returned = store.update_chunk("abc", "new text", {"title": "T2", "extra": 1})
-
-        assert returned == "abc"
-        query, update = mock_collection.update_one.call_args[0]
-        assert query == {"_id": ("oid", "abc"), "source_id": "src1"}
-        assert update == {
-            "$set": {
-                "text": "new text",
-                "embedding": [0.4, 0.5],
-                "source_id": "src1",
-                "title": "T2",
-                "extra": 1,
-            }
-        }
-        mock_collection.insert_one.assert_not_called()
-        mock_collection.delete_many.assert_not_called()
-
-    def test_unsets_keys_missing_from_the_new_metadata(self):
+    def test_update_adds_the_new_chunk_and_deletes_the_old_one(self):
         store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
         mock_emb.embed_documents.return_value = [[0.4]]
-        mock_collection.find_one.return_value = self._existing(title="T", stale="x")
-        mock_collection.update_one.return_value = Mock(matched_count=1)
+        mock_collection.insert_one.return_value = Mock(inserted_id="new")
+        mock_collection.delete_many.return_value = Mock(deleted_count=1)
 
         with patch.dict("sys.modules", _fake_bson()):
-            store.update_chunk("abc", "new text", {"title": "T"})
+            returned = store.update_chunk("abc", "new text", {"title": "T2", "source_id": "src1"})
 
-        _, update = mock_collection.update_one.call_args[0]
-        assert update["$unset"] == {"stale": ""}
-        assert "source_id" not in update["$unset"]
+        assert returned == "new"
+        inserted = mock_collection.insert_one.call_args[0][0]
+        assert inserted["text"] == "new text"
+        assert inserted["title"] == "T2"
+        mock_collection.delete_many.assert_called_once_with({"_id": {"$in": [("oid", "abc")]}, "source_id": "src1"})
 
-    def test_reserved_keys_in_metadata_cannot_clobber_the_record(self):
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_emb.embed_documents.return_value = [[0.4]]
-        mock_collection.find_one.return_value = self._existing()
-        mock_collection.update_one.return_value = Mock(matched_count=1)
-
-        with patch.dict("sys.modules", _fake_bson()):
-            store.update_chunk(
-                "abc", "new text",
-                {"_id": "x", "text": "x", "embedding": [9], "source_id": "other"},
-            )
-
-        _, update = mock_collection.update_one.call_args[0]
-        assert update["$set"] == {
-            "text": "new text", "embedding": [0.4], "source_id": "src1"
-        }
-
-    def test_embedding_failure_writes_nothing(self):
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_emb.embed_documents.side_effect = RuntimeError("embed down")
-        mock_collection.find_one.return_value = self._existing()
-
-        with patch.dict("sys.modules", _fake_bson()):
-            with pytest.raises(RuntimeError):
-                store.update_chunk("abc", "new text", {})
-
-        mock_collection.update_one.assert_not_called()
-
-    @pytest.mark.parametrize("key", ["a.b", "$where", "", "meta.$x"])
-    def test_keys_mongo_cannot_store_are_rejected_before_any_write(self, key):
+    def test_update_with_a_bad_key_writes_nothing(self):
         from docsgpt.vectorstore.base import InvalidChunkMetadataError
 
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_collection.find_one.return_value = self._existing()
+        store, mock_collection, _ = _make_mongodb_store(source_id="src1")
 
         with patch.dict("sys.modules", _fake_bson()):
-            with pytest.raises(InvalidChunkMetadataError) as excinfo:
-                store.update_chunk("abc", "new text", {"title": "T", key: 1})
+            with pytest.raises(InvalidChunkMetadataError):
+                store.update_chunk("abc", "new text", {"a.b": 1})
 
-        assert isinstance(excinfo.value, ValueError)
-        mock_emb.embed_documents.assert_not_called()
-        mock_collection.update_one.assert_not_called()
-
-    def test_dollar_inside_a_key_is_allowed(self):
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_emb.embed_documents.return_value = [[0.4]]
-        mock_collection.find_one.return_value = self._existing()
-        mock_collection.update_one.return_value = Mock(matched_count=1)
-
-        with patch.dict("sys.modules", _fake_bson()):
-            store.update_chunk("abc", "new text", {"price$": 1})
-
-        _, update = mock_collection.update_one.call_args[0]
-        assert update["$set"]["price$"] == 1
-
-    def test_unknown_id_raises(self):
-        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
-        mock_collection.find_one.return_value = None
-
-        with patch.dict("sys.modules", _fake_bson()):
-            with pytest.raises(KeyError):
-                store.update_chunk("abc", "new text", {})
-
-        mock_emb.embed_documents.assert_not_called()
-        mock_collection.update_one.assert_not_called()
+        mock_collection.insert_one.assert_not_called()
+        mock_collection.delete_many.assert_not_called()

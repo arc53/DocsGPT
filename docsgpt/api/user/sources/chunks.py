@@ -458,6 +458,9 @@ class AddChunk(Resource):
             )
         except SourceBusy:
             return error_response(SOURCE_BUSY, 409, code="source_busy")
+        except InvalidChunkMetadataError as meta_error:
+            current_app.logger.warning("Rejected metadata for a new chunk: %s", meta_error)
+            return make_response(jsonify({"error": "Invalid metadata"}), 400)
         except Exception as e:
             current_app.logger.error(f"Error adding chunk: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 500)

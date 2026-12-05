@@ -870,6 +870,28 @@ class TestAddChunk:
 
         assert response.status_code == 400
 
+    def test_returns_400_for_metadata_the_store_refuses(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import AddChunk
+        from docsgpt.vectorstore.base import InvalidChunkMetadataError
+
+        user = "u-add-bad-meta"
+        src = _seed_source(pg_conn, user=user)
+        fake_store = MagicMock()
+        fake_store.add_chunk.side_effect = InvalidChunkMetadataError("Metadata key 'a.b' is not allowed")
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store",
+            return_value=fake_store,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST",
+            json={"id": str(src["id"]), "text": "x", "metadata": {"a.b": 1}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+        assert response.status_code == 400
+        assert response.json == {"error": "Invalid metadata"}
+
     def test_returns_500_on_vector_error(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk
 

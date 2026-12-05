@@ -73,7 +73,7 @@ class TestCapabilities:
     def test_the_basic_stores(self):
         assert MilvusStore.capabilities() == {"score_threshold"}
         assert ElasticsearchStore.capabilities() == frozenset()
-        assert MongoDBVectorStore.capabilities() == {"stable_chunk_ids"}
+        assert MongoDBVectorStore.capabilities() == frozenset()
 
     @pytest.mark.parametrize("cls", STORES)
     def test_only_known_names(self, cls):
