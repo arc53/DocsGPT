@@ -86,3 +86,33 @@ def test_default_file_extractor_supports_audio_extensions():
     assert isinstance(extractor[".m4a"], AudioParser)
     assert isinstance(extractor[".ogg"], AudioParser)
     assert isinstance(extractor[".webm"], AudioParser)
+
+
+@patch("docsgpt.stt.upload_limits.settings")
+@patch("docsgpt.parser.file.audio_parser.STTCreator.create_stt")
+@patch("docsgpt.parser.file.audio_parser.settings")
+def test_transcript_metadata_is_reset_for_each_file(mock_settings, mock_create_stt, mock_limit_settings, tmp_path):
+    # The parser is one shared instance per process (DEFAULT_FILE_EXTRACTOR): a
+    # file's segments must not answer for the next file read at that path, nor pile up.
+    mock_settings.STT_PROVIDER = "openai"
+    mock_limit_settings.STT_MAX_FILE_SIZE_MB = 25
+    stt = MagicMock()
+    mock_create_stt.return_value = stt
+    first, second = tmp_path / "a.wav", tmp_path / "b.wav"
+    first.write_bytes(b"audio")
+    second.write_bytes(b"audio")
+    parser = AudioParser()
+
+    stt.transcribe.return_value = {"text": "one", "segments": [{"start": 0, "end": 1, "text": "one"}]}
+    parser.parse_file(first)
+    assert parser.get_file_metadata(first)["transcript_segments"]
+
+    stt.transcribe.return_value = {"text": "two", "language": "en"}
+    parser.parse_file(second)
+    assert parser.get_file_metadata(second) == {"transcript_language": "en"}
+    assert parser.get_file_metadata(first) == {}
+
+    stt.transcribe.side_effect = RuntimeError("provider down")
+    with pytest.raises(RuntimeError):
+        parser.parse_file(second)
+    assert parser.get_file_metadata(second) == {}
