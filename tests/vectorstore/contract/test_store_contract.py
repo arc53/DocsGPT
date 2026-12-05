@@ -106,6 +106,28 @@ class TestBasicContract:
         assert backend.make("src").delete_chunks([second]) == 1
         assert _chunks(backend.make("src")) == {}
 
+    def test_clearing_a_parent_window_embeds_nothing_and_keeps_the_ids(self, backend, embeddings):
+        """A chunk delete clears its siblings' parent window; doing it by embedding again would mix models."""
+        parent = {"parent_text": "The shared parent window."}
+        ids = [str(i) for i in backend.make("src").add_chunks(
+            ["First child.", "Second child.", "No parent."],
+            [{**METADATA, **parent}, {"source": "b.md", **parent}, {"source": "c.md"}],
+        )]
+        [foreign] = [str(i) for i in backend.make("other").add_chunks(["Another source's child."], [parent])]
+        before = embeddings.documents_embedded
+
+        remaps = backend.make("src").clear_parent_text(ids + [foreign])
+
+        assert embeddings.documents_embedded == before
+        assert all(old == new for old, new in remaps)
+        listed = _chunks(backend.make("src"))
+        assert set(listed) == set(ids)
+        assert not any("parent_text" in chunk["metadata"] for chunk in listed.values())
+        assert listed[ids[0]]["text"] == "First child."
+        assert _carries(listed[ids[0]]["metadata"], METADATA)
+        assert backend.make("src").search("First child.", k=1)[0].page_content == "First child."
+        assert _chunks(backend.make("other"))[foreign]["metadata"]["parent_text"] == "The shared parent window."
+
     def test_deleting_a_source_leaves_the_others(self, backend):
         backend.make("doomed").add_chunks(["Doomed one.", "Doomed two."], [{}, {}])
         backend.make("kept").add_chunks(["Kept one."], [{}])

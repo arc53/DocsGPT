@@ -79,17 +79,18 @@ def other(populated, tmp_path):
 
 @pytest.mark.unit
 class TestMilvusStore:
-    def test_clears_parent_metadata_through_the_base_fallback(self, store):
+    def test_clears_parent_metadata_in_place(self, store):
         ids = store.add_texts(
             ["first child", "second child"],
             [{"parent_text": "parent"}, {"parent_text": "parent"}],
         )
 
-        updated = store.clear_parent_text(ids)
+        with patch.object(store._embeddings, "embed_documents", side_effect=AssertionError("embedded")):
+            updated = store.clear_parent_text(ids)
 
-        # Re-added under new ids: the caller follows the returned pairs.
-        assert [old for old, _ in updated] == ids
-        assert {chunk["doc_id"] for chunk in store.get_chunks()} == {new for _, new in updated}
+        # The stored vectors and ids stay: nothing is embedded again.
+        assert updated == [(chunk_id, chunk_id) for chunk_id in ids]
+        assert {chunk["doc_id"] for chunk in store.get_chunks()} == set(ids)
         assert all("parent_text" not in chunk["metadata"] for chunk in store.get_chunks())
 
     def test_source_id_stored(self, store):

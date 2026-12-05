@@ -452,7 +452,26 @@ class TestMongoDBBasicContract:
         from docsgpt.vectorstore.mongodb import MongoDBVectorStore
 
         assert MongoDBVectorStore.update_chunk is BaseVectorStore.update_chunk
-        assert MongoDBVectorStore.clear_parent_text is BaseVectorStore.clear_parent_text
+
+    def test_a_parent_clear_unsets_the_field_without_embedding(self):
+        store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")
+
+        with patch.dict("sys.modules", _fake_bson()):
+            assert store.clear_parent_text(["abc", "def", "abc"]) == [("abc", "abc"), ("def", "def")]
+
+        mock_collection.update_many.assert_called_once_with(
+            {"_id": {"$in": [("oid", "abc"), ("oid", "def")]}, "source_id": "src1"},
+            {"$unset": {"parent_text": ""}},
+        )
+        mock_emb.embed_documents.assert_not_called()
+        mock_collection.insert_one.assert_not_called()
+        mock_collection.delete_many.assert_not_called()
+
+    def test_a_parent_clear_with_no_ids_writes_nothing(self):
+        store, mock_collection, _ = _make_mongodb_store(source_id="src1")
+
+        assert store.clear_parent_text([]) == []
+        mock_collection.update_many.assert_not_called()
 
     def test_update_adds_the_new_chunk_and_deletes_the_old_one(self):
         store, mock_collection, mock_emb = _make_mongodb_store(source_id="src1")

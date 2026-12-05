@@ -797,9 +797,12 @@ class BaseVectorStore(ABC):
     def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
         """Remove stored parent windows from chunks without changing their text.
 
-        Backends should override this to update metadata without recomputing
-        embeddings. This compatibility fallback preserves support for custom
-        stores by using their existing chunk update operation.
+        Every shipped store overrides this to rewrite the metadata alone. This
+        fallback, kept for custom stores, goes through :meth:`update_chunk`:
+        it embeds each chunk again with the current model under a new id, so
+        on a source indexed by another model it writes vectors of the wrong
+        space. A chunk delete calls it, and a delete isn't refused on a model
+        mismatch, so a custom store should override it too.
 
         Args:
             chunk_ids: IDs of chunks whose parent window should be removed.

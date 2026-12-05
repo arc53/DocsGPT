@@ -432,11 +432,42 @@ class TestElasticsearchChunks:
         mock_es.delete_by_query.side_effect = RuntimeError("down")
         assert store.delete_chunks(["a"]) == 0
 
+    def test_a_parent_clear_updates_by_query_without_embedding(self):
+        store, mock_es, _ = _make_es_store(source_id="src1")
+        mock_es.update_by_query.return_value = {"updated": 2, "timed_out": False, "failures": []}
+
+        with patch.object(store, "_get_embeddings", side_effect=AssertionError("embedded")):
+            assert store.clear_parent_text(["a", "b", "a"]) == [("a", "a"), ("b", "b")]
+
+        mock_es.update_by_query.assert_called_once_with(
+            index="test_index",
+            query={"bool": {"filter": [
+                {"term": {"metadata.source_id.keyword": "src1"}}, {"ids": {"values": ["a", "b"]}},
+            ]}},
+            script={"lang": "painless", "source": "ctx._source.metadata.remove('parent_text')"},
+            refresh=True,
+        )
+        mock_es.delete_by_query.assert_not_called()
+
+    @pytest.mark.parametrize("result", [{"timed_out": True}, {"failures": [{"id": "a"}]}])
+    def test_an_incomplete_parent_clear_raises(self, result):
+        store, mock_es, _ = _make_es_store()
+        mock_es.update_by_query.return_value = result
+
+        with pytest.raises(RuntimeError, match="incomplete"):
+            store.clear_parent_text(["a"])
+
+    def test_a_parent_clear_with_no_ids_writes_nothing(self):
+        store, mock_es, _ = _make_es_store()
+
+        assert store.clear_parent_text([]) == []
+        mock_es.update_by_query.assert_not_called()
+
     def test_delete_chunk_and_update_come_from_the_base(self):
         from docsgpt.vectorstore.base import BaseVectorStore
         from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
 
-        assert ElasticsearchStore.clear_parent_text is BaseVectorStore.clear_parent_text
+        assert ElasticsearchStore.update_chunk is BaseVectorStore.update_chunk
         store, mock_es, _ = _make_es_store()
         mock_es.delete_by_query.return_value = {"deleted": 1}
         assert store.delete_chunk("a") is True

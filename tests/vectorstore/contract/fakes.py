@@ -98,6 +98,19 @@ class FakeElasticsearch:
             del self.docs[doc_id]
         return {"deleted": len(doomed)}
 
+    #: The one script the store runs through ``update_by_query``: dropping a chunk's parent window.
+    REMOVE_PARENT = "ctx._source.metadata.remove('parent_text')"
+
+    def update_by_query(
+        self, index: str, query: Dict[str, Any], script: Dict[str, Any], refresh: Any = None,
+    ) -> Dict[str, Any]:
+        """Run the parent-window removal script on every matching document."""
+        assert script == {"lang": "painless", "source": self.REMOVE_PARENT}, f"unexpected script {script}"
+        matched = [doc for doc_id, doc in self.docs.items() if self._matches(doc_id, doc, query)]
+        for doc in matched:
+            (doc.get("metadata") or {}).pop("parent_text", None)
+        return {"updated": len(matched), "timed_out": False, "failures": []}
+
 
 @contextmanager
 def elasticsearch_modules(client: FakeElasticsearch) -> Iterator[None]:
@@ -182,6 +195,16 @@ class FakeMongoCollection:
 
     def find(self, query: Dict[str, Any]):
         return [copy.deepcopy(doc) for doc in self.docs if self._matches(doc, query)]
+
+    def update_many(self, query: Dict[str, Any], update: Dict[str, Any]):
+        """Apply an ``$unset``, the only update the store sends."""
+        [(op, fields)] = update.items()
+        assert op == "$unset", f"unexpected update operator {op}"
+        matched = [doc for doc in self.docs if self._matches(doc, query)]
+        for doc in matched:
+            for field in fields:
+                doc.pop(field, None)
+        return types.SimpleNamespace(matched_count=len(matched), modified_count=len(matched))
 
     def delete_many(self, query: Dict[str, Any]):
         kept = [doc for doc in self.docs if not self._matches(doc, query)]

@@ -95,6 +95,11 @@ class TestCapabilities:
             assert cls.score_kind == "cosine_similarity"
         assert cls.supports_staged_rebuild() == _overrides(cls, "promote_staged")
 
+    @pytest.mark.parametrize("cls", STORES)
+    def test_every_store_clears_a_parent_window_without_the_base_fallback(self, cls):
+        """The fallback embeds the siblings again with the current model, into an index another may have built."""
+        assert _overrides(cls, "clear_parent_text")
+
 
 @pytest.mark.unit
 class TestVectorCreatorLookups:

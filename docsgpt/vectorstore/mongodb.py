@@ -1,6 +1,6 @@
 import logging
 from functools import cached_property
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from docsgpt.core.optional_deps import require
 from docsgpt.core.settings import settings
@@ -241,6 +241,29 @@ class MongoDBVectorStore(BaseVectorStore):
             self._embedding_key: embedding,
             "source_id": self._source_id,
         }
+
+    def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
+        """Unset the parent window on this source's listed chunks, without embedding them again.
+
+        The base fallback would re-embed each sibling with the current model
+        under a new id; an ``$unset`` keeps the stored vector and the id.
+
+        Args:
+            chunk_ids: Ids of the chunks to clear; other sources' are left alone.
+
+        Returns:
+            ``(id, id)`` for each id given: the ids don't change.
+        """
+        ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids))
+        if not ids:
+            return []
+        from bson.objectid import ObjectId
+
+        self._collection.update_many(
+            {"_id": {"$in": [ObjectId(chunk_id) for chunk_id in ids]}, "source_id": self._source_id},
+            {"$unset": {"parent_text": ""}},
+        )
+        return [(chunk_id, chunk_id) for chunk_id in ids]
 
     def delete_chunks(self, chunk_ids) -> int:
         """Delete several of this source's chunks in one ``delete_many``.

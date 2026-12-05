@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from docsgpt.core.optional_deps import require
 from docsgpt.vectorstore.base import BaseVectorStore
@@ -247,6 +247,34 @@ class ElasticsearchStore(BaseVectorStore):
     def add_chunk(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> str:
         """Embed and index one chunk under this source, returning its id."""
         return self.add_texts([text], [dict(metadata or {})])[0]
+
+    def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
+        """Remove the parent window from this source's documents in one ``update_by_query``, without embedding.
+
+        The base fallback would re-embed each sibling with the current model
+        under a new id; the update keeps the stored vector and the id.
+
+        Args:
+            chunk_ids: Ids of the chunks to clear; other sources' are left alone.
+
+        Returns:
+            ``(id, id)`` for each id given: the ids don't change.
+
+        Raises:
+            RuntimeError: The update timed out or reported failures.
+        """
+        ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids))
+        if not ids:
+            return []
+        result = self._es_connection.update_by_query(
+            index=self.index_name,
+            query={"bool": {"filter": [self._source_filter(), {"ids": {"values": ids}}]}},
+            script={"lang": "painless", "source": "ctx._source.metadata.remove('parent_text')"},
+            refresh=True,
+        )
+        if result.get("timed_out") or result.get("failures"):
+            raise RuntimeError("Elasticsearch parent metadata update was incomplete")
+        return [(chunk_id, chunk_id) for chunk_id in ids]
 
     def delete_chunks(self, chunk_ids: Iterable[str]) -> int:
         """Delete several of this source's chunks in one ``delete_by_query``.

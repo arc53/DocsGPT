@@ -21,11 +21,44 @@ def _store(source_id="src-A"):
 
 @pytest.mark.unit
 class TestMilvusChunkDeletesStayInTheirSource:
-    def test_parent_clears_go_through_the_base_fallback(self):
-        from docsgpt.vectorstore.base import BaseVectorStore
-        from docsgpt.vectorstore.milvus import MilvusStore
+    def test_a_parent_clear_rewrites_metadata_in_place_without_embedding(self):
+        store = _store()
+        store._embeddings = MagicMock()
+        store._client.query.return_value = [
+            {"id": "s1", "text": "sib", "vector": [0.1, 0.2], "source_id": "src-A",
+             "metadata": {"parent_text": "P", "source": "a.md", "source_id": "src-A"}},
+            {"id": "s2", "text": "plain", "vector": [0.3, 0.4], "source_id": "src-A",
+             "metadata": {"source": "b.md", "source_id": "src-A"}},
+        ]
+        store._client.upsert.return_value = {"upsert_count": 1}
 
-        assert MilvusStore.clear_parent_text is BaseVectorStore.clear_parent_text
+        assert store.clear_parent_text(["s1", "s2", "s1"]) == [("s1", "s1")]
+
+        store._embeddings.embed_documents.assert_not_called()
+        store._client.insert.assert_not_called()
+        store._client.delete.assert_not_called()
+        query = store._client.query.call_args.kwargs
+        assert query["filter"] == 'id in ["s1", "s2"] and source_id == "src-A"'
+        assert "vector" in query["output_fields"]
+        [row] = store._client.upsert.call_args.kwargs["data"]
+        assert row["id"] == "s1" and row["vector"] == [0.1, 0.2] and row["text"] == "sib"
+        assert row["metadata"] == {"source": "a.md", "source_id": "src-A"}
+
+    def test_an_incomplete_parent_clear_raises(self):
+        store = _store()
+        store._client.query.return_value = [
+            {"id": "s1", "text": "sib", "vector": [0.1], "metadata": {"parent_text": "P", "source_id": "src-A"}},
+        ]
+        store._client.upsert.return_value = {"upsert_count": 0}
+
+        with pytest.raises(RuntimeError, match="incomplete"):
+            store.clear_parent_text(["s1"])
+
+    def test_a_parent_clear_with_no_ids_reads_nothing(self):
+        store = _store()
+
+        assert store.clear_parent_text([]) == []
+        store._client.query.assert_not_called()
 
     def test_delete_chunk_is_filtered_on_the_source(self):
         store = _store()
