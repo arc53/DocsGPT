@@ -34,7 +34,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Pinned: uv releases change how the exported markers are written, so an
+      # unpinned uv fails this check on files exported with another one.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.13.13
 
       - name: Re-export and diff
         run: |

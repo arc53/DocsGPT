@@ -8,6 +8,9 @@
 #   uv lock                      # or: uv lock --upgrade-package <name>
 #   bash scripts/export_requirements.sh
 #
+# Export with the uv that CI pins (the setup-uv `version` in .github/workflows/lint.yml):
+#   uvx --from uv==<that version> bash scripts/export_requirements.sh
+#
 # Each exported file is a complete environment (core plus the named extra),
 # so `pip install -r docsgpt/requirements-docling.txt` on its own works,
 # and installing it on top of requirements.txt only adds the extra's packages.
