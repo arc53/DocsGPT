@@ -1,4 +1,5 @@
 import requests
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 
@@ -47,6 +48,20 @@ class CryptoPriceTool(Tool):
                 "status_code": response.status_code,
                 "message": "Failed to retrieve price.",
             }
+
+    action_contracts = {
+        "cryptoprice_get": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "HTTP status of the CryptoCompare call."),
+                    "price": scalar("number", "The price in the asked currency; only when one was found."),
+                    "message": scalar("string"),
+                },
+                required=["status_code", "message"],
+            ),
+            read_only=True,
+        ),
+    }
 
     def get_actions_metadata(self):
         return [

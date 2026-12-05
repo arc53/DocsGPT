@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from collections import Counter, OrderedDict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
@@ -342,6 +342,35 @@ def _scan_text(result: Any) -> str:
     lines: List[str] = []
     _scan_lines(result, "", lines)
     return "\n".join(lines)
+
+
+_JSON_HEX = re.compile(r"\\u([0-9a-f]{4})")
+
+
+def _json_escaped_forms(value: str) -> List[str]:
+    """``value`` as common JSON encoders write it inside a string: Python's, Go's (``\\u0026``), ``\\/``, upper hex."""
+    forms = set()
+    for ascii_only in (True, False):
+        base = json.dumps(value, ensure_ascii=ascii_only)[1:-1]
+        for html in (False, True):
+            text = base.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e") if html else base
+            for slash in (False, True):
+                escaped = text.replace("/", "\\/") if slash else text
+                forms.add(escaped)
+                forms.add(_JSON_HEX.sub(lambda match: "\\u" + match.group(1).upper(), escaped))
+    forms.discard(value)
+    return sorted(forms)
+
+
+def with_json_escapes(secrets: Mapping[str, str]) -> Dict[str, str]:
+    """``secrets`` plus each value as JSON text escapes it, so an echo inside a JSON string is put back too."""
+    out = dict(secrets)
+    for value, ref in secrets.items():
+        if not isinstance(value, str) or not value:
+            continue
+        for escaped in _json_escaped_forms(value):
+            out.setdefault(escaped, ref)
+    return out
 
 
 def bound_result_full(text: str) -> str:
@@ -825,6 +854,19 @@ class ToolExecutor:
         # see ``docsgpt.llm.tool_images``). The LLM handler moves them onto
         # that call's tool message; ``images_shown`` counts them per turn.
         self.pending_native_parts: List[Dict] = []
+        # Code that calls tools (not the model) sets this to get each MCP call's
+        # structured content, screened like the result, in ``structured_result``.
+        self.keep_structured_results = False
+        self.structured_result: Optional[Dict[str, Any]] = None
+        # The last call's structured content, unscreened, for a result stored whole (``screened_structured``).
+        self._held_structured: Optional[Dict[str, Any]] = None
+        # Tool calls this turn's scripts (``run_tool_script``) made, against TOOL_SCRIPT_MAX_CALLS_PER_TURN.
+        self.script_calls = 0
+        # The actions the last script called, kept on its call's entry so the next turn still lists them.
+        self.last_script_actions: Optional[List[str]] = None
+        # The turn's LLM-visible actions, sent and held back for ``search_tools``
+        # (``docsgpt.agents.tool_search``), set when an agent prepares its tools.
+        self.tool_catalog = None
         self.images_shown = 0
         # Context a tool result may still take (tokens below the compression
         # threshold), set by the LLM handler before each call, and the
@@ -1373,6 +1415,42 @@ class ToolExecutor:
                 }
             )
         return result
+
+    def append_tools_for_llm(self, tools_dict: Dict, tool_ids: List[str]) -> List[Dict]:
+        """Schemas for tools added mid-turn, mapped without renaming or reordering the turn's existing names."""
+        if not isinstance(getattr(self, "_name_to_tool", None), dict):
+            self._name_to_tool = {}
+        if not isinstance(getattr(self, "_tool_to_name", None), dict):
+            self._tool_to_name = {}
+        schemas: List[Dict] = []
+        for tool_id in tool_ids:
+            tool = tools_dict.get(tool_id)
+            if not isinstance(tool, dict) or tool.get("client_side") or tool.get("name") == "api_tool":
+                continue
+            for action in tool.get("actions") or []:
+                if not isinstance(action, dict) or not action.get("active", True):
+                    continue
+                name = action.get("name")
+                if not name or name in self._name_to_tool or len(name) > _MAX_LLM_NAME_LEN:
+                    continue
+                self._name_to_tool[name] = (tool_id, name)
+                self._tool_to_name[(tool_id, name)] = name
+                params = self._build_tool_parameters(action, hidden=set(self._connection_parameters(tool)))
+                if getattr(self, "background", None) is not None:
+                    from docsgpt.background.schema import add_background_params
+
+                    add_background_params(tool.get("name", ""), params)
+                schemas.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "description": action.get("description", ""),
+                            "parameters": params,
+                        },
+                    }
+                )
+        return schemas
 
     def _connection_names(self, tool_data: Dict) -> Optional[Tuple[str, str]]:
         """``(service, account)`` a connection tool runs with, e.g. ``("Telegram", "Alerts bot")``."""
@@ -2218,17 +2296,28 @@ class ToolExecutor:
         provider already received.
         """
         scope = set(tools_dict or {})
-        names = sorted(
-            name
-            for (tool_id, _action), name in self._tool_to_name.items()
-            if not scope or tool_id in scope
-        )
+        # With actions held back for search, only the listed ones are named.
+        catalog = getattr(self, "tool_catalog", None)
+        searching = catalog is not None and getattr(catalog, "searching", False) is True
+        if searching:
+            names = sorted(e.name for e in catalog.active_entries() if not scope or e.tool_id in scope)
+        else:
+            names = sorted(
+                name
+                for (tool_id, _action), name in self._tool_to_name.items()
+                if not scope or tool_id in scope
+            )
         if not names:
             names = sorted(self._advertisable_action_names(tools_dict or {}))
         names = [str(name) for name in names if name != exclude]
         if len(names) > self.MAX_ADVERTISED_TOOL_NAMES:
             hidden = len(names) - self.MAX_ADVERTISED_TOOL_NAMES
             names = names[: self.MAX_ADVERTISED_TOOL_NAMES] + [f"and {hidden} more"]
+        if searching:
+            others = [name for name in names if name != "search_tools"]
+            if not others:
+                return "search_tools, which finds the rest"
+            return f"{', '.join(others)}; search_tools finds more"
         return ", ".join(names) if names else "(none available)"
 
     # After this many unresolvable calls to the same name, refuse rather than
@@ -2239,8 +2328,11 @@ class ToolExecutor:
     # :meth:`_available_tool_names`.
     MAX_ADVERTISED_TOOL_NAMES = 30
 
-    def execute(self, tools_dict: Dict, call, llm_class_name: str):
+    def execute(self, tools_dict: Dict, call, llm_class_name: str, *, activate_deferred: bool = True):
         """Execute a tool call. Yields status events, returns (result, call_id).
+
+        ``activate_deferred`` off (code calling tools, not the model) runs an
+        action held back for ``search_tools`` without adding it to the model's tools.
 
         Every call is recorded as an ``execute_tool`` trace span; its outcome
         is read from the ``tool_calls`` entry each branch of :meth:`_execute`
@@ -2249,6 +2341,13 @@ class ToolExecutor:
         from docsgpt.activity.flags import check_stream
 
         check_stream(getattr(self, "message_id", None))
+        self.structured_result = None
+        self._held_structured = None
+        # An action held back for search runs when called by its exact name,
+        # and the model gets its schema for the rest of the turn.
+        catalog = getattr(self, "tool_catalog", None)
+        if activate_deferred and catalog is not None and callable(getattr(catalog, "activate", None)):
+            catalog.activate([getattr(call, "name", None)])
         span = record_tool_span_start(call)
         recorded = len(self.tool_calls)
         try:
@@ -2673,7 +2772,8 @@ class ToolExecutor:
                         raise
                     message = secret_refs.redact(str(exc) or type(exc).__name__, known_secrets)
                     raise RuntimeError(message) from None
-            return secret_refs.redact(value, known_secrets) if known_secrets else value
+            # A JSON text block may carry a secret escaped; parsing it later (a stored result) would undo that.
+            return secret_refs.redact(value, with_json_escapes(known_secrets)) if known_secrets else value
 
         self.current_call_id = call_id
 
@@ -2701,6 +2801,7 @@ class ToolExecutor:
                     tool,
                     _invoke,
                     explicit=explicit,
+                    secrets=known_secrets,
                 )
                 result = None if outcome.handed_off else outcome.value
             else:
@@ -2861,6 +2962,9 @@ class ToolExecutor:
                 view = self._app_view(
                     tool, tool_data, action_data, known_secrets, withheld=result is not unscreened
                 )
+                self._keep_structured(
+                    tool, tool_data, action_name, known_secrets, withheld=result is not unscreened, call_id=call_id
+                )
             except Exception as exc:
                 if is_budget_exhausted(exc):
                     keep_interrupted(artifact_id or None)
@@ -2870,6 +2974,10 @@ class ToolExecutor:
                 # live event and the journal, which ``/api/mcp_apps/result`` reads.
                 app_result = view.pop("result", None)
                 tool_call_data["ui"] = view
+        if tool_data["name"] == "run_tool_script":
+            script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
+            if script_actions:
+                tool_call_data["script_actions"] = list(script_actions)
         result_full = journal_executed(artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
@@ -3050,9 +3158,13 @@ class ToolExecutor:
                 if self.external_caller:
                     # Its runs act as the owner for an API-key caller.
                     tool_config["created_via"] = "api"
-            if tool_data["name"] == "monitor":
+            if tool_data["name"] in ("monitor", "query_tool_result", "search_tools", "run_tool_script", "check_job"):
                 # The monitor tool resolves its source among this caller's
-                # tools and checks the approval of the call creating it.
+                # tools and checks the approval of the call creating it; the
+                # query tool reads results stored for this caller's scope;
+                # the search tool ranks and adds this turn's actions; a
+                # script calls this turn's actions through this executor;
+                # check_job shows a stored result by ref only if it can be queried.
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
@@ -3165,7 +3277,7 @@ class ToolExecutor:
     # after a reload as it did live.
     _PRESERVED_TOOL_CALL_KEYS = (
         "artifacts", "device_id", "connector_key", "connector_name", "access", "sent_arguments", "images",
-        "job_id", "error", "error_type",
+        "job_id", "error", "error_type", "result_ref", "script_actions",
     )
 
     @staticmethod
@@ -3226,6 +3338,52 @@ class ToolExecutor:
                     return None
             view["result"] = result
         return view
+
+    def _keep_structured(
+        self,
+        tool: Any,
+        tool_data: Dict,
+        action_name: str,
+        secrets: Optional[Dict[str, str]],
+        *,
+        withheld: bool,
+        call_id: Optional[str] = None,
+    ) -> None:
+        """Drain the call's structured content; keep it screened when asked to, else hold it for this call."""
+        take = getattr(tool, "take_structured_result", None)
+        kept = take() if callable(take) else None
+        self._held_structured = None
+        if not isinstance(kept, dict) or "value" not in kept or withheld:
+            return
+        if not getattr(self, "keep_structured_results", False):
+            # Screened only if the result is stored whole (``screened_structured``), not on every call.
+            self._held_structured = {
+                "call_id": call_id,
+                "value": kept["value"],
+                "secrets": dict(secrets or {}),
+                "tool_name": tool_data.get("name", ""),
+                "action_name": action_name,
+            }
+            return
+        self.structured_result = self._screen_structured(kept["value"], secrets, tool_data.get("name", ""), action_name)
+
+    def _screen_structured(
+        self, value: Any, secrets: Optional[Dict[str, str]], tool_name: str, action_name: str
+    ) -> Optional[Dict[str, Any]]:
+        """``{"value": ...}`` sanitized and redacted, or None when the tool-result guardrail would change it."""
+        value = sanitize_tool_result(value)
+        secrets = {**(secrets or {}), **self.exposed_secrets()}
+        if secrets:
+            value = secret_refs.redact(value, secrets)
+        screened = self._guardrail_tool_result(value, tool_name, action_name)
+        return {"value": value} if screened is value else None
+
+    def screened_structured(self, call_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The structured content of the last call, if it is ``call_id``, screened like its result; taken once."""
+        held, self._held_structured = getattr(self, "_held_structured", None), None
+        if not isinstance(held, dict) or not call_id or held.get("call_id") != call_id:
+            return None
+        return self._screen_structured(held["value"], held["secrets"], held["tool_name"], held["action_name"])
 
     def redact_app_result(self, result: Dict, secrets: Optional[Dict[str, str]] = None) -> Dict:
         """A ``CallToolResult`` as it may leave the server for an MCP App view.

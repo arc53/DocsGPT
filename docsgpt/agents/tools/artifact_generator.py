@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.agents.tools.artifact_ref import resolve_artifact_id
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.sandbox.artifacts_capture import (
@@ -615,6 +616,57 @@ class ArtifactGeneratorTool(Tool):
     # ------------------------------------------------------------------
     # Tool ABC
     # ------------------------------------------------------------------
+    action_contracts = {
+        "create_artifact": contract(
+            obj(
+                {
+                    "status": scalar("string", enum=["ok", "error"]),
+                    "artifact_id": scalar("string"),
+                    "ref": scalar("string", "The artifact's short ref in this conversation, like A2."),
+                    "version": scalar("integer"),
+                    "filename": scalar("string"),
+                    "mime_type": scalar("string"),
+                    "size": scalar("integer", "Bytes."),
+                    "error": scalar("string"),
+                },
+                required=["status"],
+            ),
+            read_only=False,
+        ),
+        "edit_artifact": contract(
+            obj(
+                {
+                    "status": scalar("string", enum=["ok", "error"]),
+                    "artifact_id": scalar("string"),
+                    "ref": scalar("string", "The artifact's short ref in this conversation, like A2."),
+                    "version": scalar("integer"),
+                    "filename": scalar("string"),
+                    "mime_type": scalar("string"),
+                    "size": scalar("integer", "Bytes."),
+                    "error": scalar("string"),
+                },
+                required=["status"],
+            ),
+            read_only=False,
+        ),
+        "rewrite_artifact": contract(
+            obj(
+                {
+                    "status": scalar("string", enum=["ok", "error"]),
+                    "artifact_id": scalar("string"),
+                    "ref": scalar("string", "The artifact's short ref in this conversation, like A2."),
+                    "version": scalar("integer"),
+                    "filename": scalar("string"),
+                    "mime_type": scalar("string"),
+                    "size": scalar("integer", "Bytes."),
+                    "error": scalar("string"),
+                },
+                required=["status"],
+            ),
+            read_only=False,
+        ),
+    }
+
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing the create/edit/rewrite actions for tool schemas."""
         kinds = sorted(_KIND_INFO.keys())

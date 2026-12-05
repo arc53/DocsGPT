@@ -142,6 +142,14 @@ DocsGPT treats an action by its HTTP method: `GET`, `HEAD` and `OPTIONS` are rea
 - **API keys, widgets and public links.** Someone who uses the agent through its API key, the chat widget or its public link can't approve on your behalf. So a write action that sends a header or query value you saved (a key or token) is refused for them unless you allow it in the agent's **Access Details > Changes others can make as you**. An allowed action then runs without asking. Reads, and actions that send no saved value, are not limited. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes) and [Agents used through an API key](/Sources/Connectors#agents-used-through-an-api-key).
 - **Webhooks and schedules.** Nobody can approve during a [webhook](/API/webhooks#how-a-webhook-run-behaves) or scheduled run, so an action with **Approval** on is skipped there, unless the schedule lists the tool in its `tool_allowlist`.
 
+## Response schemas and tool scripts
+
+When you import an OpenAPI or Swagger spec, DocsGPT keeps each operation's success response schema as the action's `returns`: the `200` response, else the lowest other `2xx`, else `2XX`, with its JSON media type (or `*/*`). References are resolved, and a schema is cut to a bounded depth and size; past a total budget, the rest of a very large spec's actions get none. An action added by hand has no `returns`.
+
+The schema is not sent to the model with the tool. [Tool search](/Tools/large-toolsets#tool-search) shows it in a match, and [tool scripts](/Tools/large-toolsets#tool-scripts) type the action's function from it.
+
+`GET`, `HEAD` and `OPTIONS` actions count as read-only, as they do for permissions, so a model can call them from a [tool script](/Tools/large-toolsets#tool-scripts) unless their **Approval** switch is on. Actions with any other method can't be called from a script. A script gets the response body of a `2xx` response as JSON data.
+
 ## Advanced Tips and Best Practices
 
 **Clear Description is the Key:** The LLM relies heavily on the `Description` field of the API action and its parameters. Make them unambiguous and action-oriented. Clearly state what the tool does and what kind of input it expects (even if implicitly through parameter descriptions). 
@@ -163,7 +171,7 @@ DocsGPT treats an action by its HTTP method: `GET`, `HEAD` and `OPTIONS` are rea
 While powerful, the Generic API Tool has some limitations:
 
 -   **Complex Authentication:** Advanced authentication flows like OAuth 2.0 (especially 3-legged OAuth requiring user redirection) or custom signature-based authentication often require custom Python tools.
--   **Multi-Step API Interactions:** If a task requires multiple API calls that depend on each other (e.g., fetch a list, then for each item, fetch details), this kind of complex chaining and logic is better handled by a custom Python tool.
+-   **Multi-Step API Interactions:** If a task requires multiple API calls that depend on each other (e.g., fetch a list, then for each item, fetch details), the model can chain `GET` actions in a [tool script](/Tools/large-toolsets#tool-scripts). Chains that write, or that need logic the model shouldn't write each time, are better handled by a custom Python tool.
 -   **Complex Data Transformations:** If the API response needs significant transformation or processing before being useful to the LLM, a custom Python tool offers more flexibility.
 -   **Real-time Streaming (SSE, WebSockets):** The tool is designed for request-response interactions, not for maintaining persistent streaming connections.
 

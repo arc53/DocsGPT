@@ -12,8 +12,41 @@ class TestActionAccess:
         assert p.action_access("telegram", {"name": "search", "access": "write"}) == "write"
 
     def test_mcp_annotations(self):
-        assert p.action_access("mcp_tool", {"name": "create_page", "annotations": {"readOnlyHint": True}}) == "read"
+        assert p.action_access("mcp_tool", {"name": "GLOBAL_QUOTE", "annotations": {"readOnlyHint": True}}) == "read"
         assert p.action_access("mcp_tool", {"name": "search", "annotations": {"destructiveHint": True}}) == "write"
+        assert p.action_access("mcp_tool", {"name": "search", "annotations": {"readOnlyHint": False}}) == "write"
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            {"name": "delete_repo", "annotations": {"readOnlyHint": True}},
+            {"name": "create_page", "annotations": {"readOnlyHint": True}},
+            {"name": "search", "annotations": {"readOnlyHint": True, "destructiveHint": True}},
+        ],
+    )
+    def test_a_read_only_hint_needs_the_name_and_destructive_hint_to_agree(self, action):
+        assert p.action_access("mcp_tool", action) == "write"
+        assert p.hinted_read_only(action) is False
+
+    def test_no_hint_is_no_claim(self):
+        assert p.hinted_read_only({"name": "search"}) is None
+        assert p.hinted_read_only({"name": "search", "annotations": {"idempotentHint": True}}) is None
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            {"name": "x", "method": "POST", "annotations": {"readOnlyHint": True}},
+            {"name": "x", "method": "DELETE", "access": "read"},
+        ],
+    )
+    def test_an_api_tools_own_claims_never_make_an_unsafe_method_a_read(self, action):
+        assert p.action_access("api_tool", action) == "write"
+
+    def test_an_api_tool_get_marked_writing_writes(self):
+        assert p.action_access("api_tool", {"name": "x", "method": "GET", "annotations": {"readOnlyHint": False}}) \
+            == "write"
+        assert p.action_access("api_tool", {"name": "x", "method": "GET", "annotations": {"readOnlyHint": True}}) \
+            == "read"
 
     def test_api_tool_method(self):
         assert p.action_access("api_tool", {"name": "x", "method": "get"}) == "read"

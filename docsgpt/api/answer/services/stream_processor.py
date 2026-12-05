@@ -3165,6 +3165,10 @@ class StreamProcessor:
         tool_executor.questions_asked = bool(agent_config.get("questions_asked")) or any(
             is_awaiting_answer(call) for call in pending_tool_calls or []
         )
+        # The script calls the paused turn made still count against its allowance.
+        saved_script_calls = agent_config.get("script_calls")
+        if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
+            tool_executor.script_calls = saved_script_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
@@ -3223,8 +3227,14 @@ class StreamProcessor:
         # A resumed turn is still the same turn: rebuild it with the guardrails
         # config captured at pause, floor already applied.
         saved_guardrails = agent_config.get("guardrails")
+        resumed_config: Dict[str, Any] = {}
         if saved_guardrails:
-            agent_kwargs["agent_config"] = {"guardrails": saved_guardrails}
+            resumed_config["guardrails"] = saved_guardrails
+        # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
+        if isinstance(agent_config.get("tool_script"), dict):
+            resumed_config["tool_script"] = agent_config["tool_script"]
+        if resumed_config:
+            agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.
         agent_kwargs["context_window_limit"] = agent_config.get("context_window_limit")
         agent_kwargs["request_id"] = agent_config.get("request_id")
@@ -3551,6 +3561,8 @@ class StreamProcessor:
             "agent_id": self.agent_id,
             "user_api_key": self.agent_config["user_api_key"],
             "prompt": rendered_prompt,
+            # Tool search keeps the actions the agent's own template names listed.
+            "prompt_template": None if override_used else raw_prompt,
             "chat_history": self.history,
             "retrieved_docs": self.retrieved_docs,
             "prompt_embeds_documents": (

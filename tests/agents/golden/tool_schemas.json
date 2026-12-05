@@ -735,6 +735,29 @@
     "required": [],
     "properties": {}
   },
+  "query_tool_result.query_tool_result": {
+    "type": "object",
+    "required": [
+      "ref"
+    ],
+    "properties": {
+      "ref": {
+        "type": "string"
+      },
+      "expression": {
+        "type": "string"
+      },
+      "pattern": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      },
+      "limit": {
+        "type": "integer"
+      }
+    }
+  },
   "read_document.read_document": {
     "type": "object",
     "required": [
@@ -826,6 +849,17 @@
       }
     }
   },
+  "run_tool_script.run_tool_script": {
+    "type": "object",
+    "required": [
+      "code"
+    ],
+    "properties": {
+      "code": {
+        "type": "string"
+      }
+    }
+  },
   "scheduler.cancel_scheduled_task": {
     "type": "object",
     "required": [
@@ -859,6 +893,20 @@
       },
       "timezone": {
         "type": "string"
+      }
+    }
+  },
+  "search_tools.search_tools": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
       }
     }
   },
