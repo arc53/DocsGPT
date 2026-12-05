@@ -10,18 +10,25 @@ For each origin the same layers are checked (``_check_layers``):
 then an update (a changed, an added and a removed document) and the source's delete.
 
 Real parsing and chunking run; storage and the vector store are in memory, and the API's
-``/api/upload_index`` is replaced by creating the source row as it would. Later origins
-(web, GitHub, S3, Reddit, Linear, Drive, SharePoint, Confluence) add a class here using the
-same helpers; later layers (wiki conversion, citation keys) add a check to ``_check_layers``.
+``/api/upload_index`` is replaced by creating the source row as it would. The remote origins
+(website pages, GitHub, S3, Reddit, Linear) run their real loaders against faked upstream
+responses (no network). Later origins (Drive, SharePoint, Confluence) add a class here using
+the same helpers; later layers (wiki conversion, citation keys) add a check to ``_check_layers``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
+import json
+import re
+import sys
+import types
 import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Dict, List, Optional
 
 import pytest
@@ -29,10 +36,19 @@ from werkzeug.datastructures import FileStorage
 
 from docsgpt import worker
 from docsgpt.core.settings import settings
+from docsgpt.parser.schema.base import Document
 from docsgpt.retriever.labels import labels_from_metadata
 from docsgpt.storage.db.document_identity import document_id
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.vectorstore import staged_rebuild
+from docsgpt.vectorstore.base import StagedIndexIncomplete
+from docsgpt.vectorstore.staged_rebuild import staging_id
+from tests.parser.remote.test_github_archive import _archive_response, _tarball
+from tests.parser.remote.test_linear_loader import ISSUE as LINEAR_ISSUE
+from tests.parser.remote.test_linear_loader import FakeLinear
+from tests.parser.remote.test_website_loader import FakeWeb, page
+from tests.worker.test_incremental_sync import MemoryStore as SyncStore
 
 SOURCE_ID = "3f0c9b1e-8d2a-4c5b-9e6f-7a8b9c0d1e2f"
 OWNER = "tracer-user"
@@ -93,14 +109,22 @@ class MemoryStore:
 
 @dataclass
 class Expected:
-    """What one document should look like at every layer."""
+    """What one document should look like at every layer.
+
+    ``content`` is what its ``content_hash`` hashes (a file's bytes, a remote
+    document's text as loaded), or ``None`` when the test can't know it (a
+    page's extracted text): the hash is then only checked to be one. ``path``
+    defaults to the key (an upload's key is its path). ``stored`` is the
+    legacy ``source`` every chunk keeps.
+    """
 
     doc_key: str
     filename: str
     title: str
-    content: bytes
+    content: Optional[bytes]
     url: Optional[str] = None
     stored: Optional[str] = None
+    path: Optional[str] = None
 
 
 def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expected]) -> Dict[str, dict]:
@@ -114,11 +138,13 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
     for doc in expected:
         doc_id = str(document_id(source_id, doc.doc_key))
         row = rows[doc.doc_key]
+        path = doc.path or doc.doc_key
         assert row["id"] == doc_id
-        assert (row["path"], row["filename"], row["title"], row["url"]) == (
-            doc.doc_key, doc.filename, doc.title, doc.url,
-        )
-        assert row["content_hash"] == _sha(doc.content)
+        assert (row["path"], row["filename"], row["title"], row["url"]) == (path, doc.filename, doc.title, doc.url)
+        if doc.content is None:
+            assert re.fullmatch(r"[0-9a-f]{64}", row["content_hash"])
+        else:
+            assert row["content_hash"] == _sha(doc.content)
         assert row["indexed_at"] is not None
 
         chunks = [chunk for chunk in store.get_chunks() if chunk["metadata"].get("doc_id") == doc_id]
@@ -126,7 +152,7 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
         for chunk in chunks:
             meta = chunk["metadata"]
             assert (meta["doc_key"], meta["path"], meta["filename"], meta["title"], meta.get("url")) == (
-                doc.doc_key, doc.doc_key, doc.filename, doc.title, doc.url,
+                doc.doc_key, path, doc.filename, doc.title, doc.url,
             )
             if doc.stored is not None:
                 assert meta["source"] == doc.stored
@@ -271,3 +297,546 @@ class TestUploadTracer:
             ])
             ids.append(sorted(row["id"] for row in rows.values()))
         assert ids[0] == ids[1]
+
+
+# ---------------------------------------------------------------------------
+# Remote origins: website pages, GitHub, S3, Reddit, Linear
+# ---------------------------------------------------------------------------
+
+
+class IndexStore(SyncStore):
+    """One index id's chunks in a shared map, so a staged rebuild can be swapped in; counts every embedding."""
+
+    def __init__(self, world: "RemoteWorld", index_id: str) -> None:
+        super().__init__()
+        self.world = world
+        self.index_id = index_id
+
+    def _put(self, text: str, metadata: Optional[dict]) -> str:
+        self.world.embedded.append(text)
+        return super()._put(text, metadata)
+
+    def promote_staged(self, staging_id, expected=None, in_swap=None):
+        staged = self.world.indexes.pop(staging_id, None)
+        chunks = dict(staged.chunks) if staged else {}
+        if expected is not None and len(chunks) != expected:
+            raise StagedIndexIncomplete(f"{len(chunks)} staged chunks, {expected} expected")
+        self.chunks = chunks
+        self.next_id = max(self.next_id, staged.next_id if staged else 0)
+        return len(chunks)
+
+
+class RemoteWorld:
+    """A remote source's run: the real ``remote_worker`` and loaders, upstreams faked by each test."""
+
+    def __init__(self, pg, task) -> None:
+        self.pg = pg
+        self.task = task
+        self.directory = ""
+        self.indexes: Dict[str, IndexStore] = {}
+        # Every text embedded, staged or live.
+        self.embedded: List[str] = []
+        # Rebuild under a staging id (pgvector, Qdrant) rather than in place.
+        self.staged = False
+        # Fail the embedding after this many chunks.
+        self.fail_after: Optional[int] = None
+
+    def store(self, index_id: str = SOURCE_ID) -> IndexStore:
+        return self.indexes.setdefault(str(index_id), IndexStore(self, str(index_id)))
+
+    def ingest(self, loader: str, source_data):
+        return worker.remote_worker(
+            self.task, source_data, "tracer", OWNER, loader, directory=self.directory, source_id=SOURCE_ID,
+        )
+
+    def sync(self, loader: str, source_data):
+        return worker.remote_worker(
+            self.task, source_data, "tracer", OWNER, loader, directory=self.directory,
+            operation_mode="sync", doc_id=SOURCE_ID,
+        )
+
+    def check(self, expected: List[Expected]) -> Dict[str, dict]:
+        return _check_layers(self.pg, self.store(), SOURCE_ID, expected)
+
+    def rows(self) -> Dict[str, dict]:
+        return {row["doc_key"]: row for row in SourceDocumentsRepository(self.pg).list_for_source(SOURCE_ID)}
+
+    def tree(self) -> dict:
+        return SourcesRepository(self.pg).get(SOURCE_ID, OWNER)["directory_structure"]
+
+    def forget_manifest(self) -> None:
+        """Drop what the source indexed, so its next sync rebuilds it whole."""
+        from sqlalchemy import text
+
+        self.pg.execute(
+            text("UPDATE sources SET remote_files = NULL WHERE id = CAST(:id AS uuid)"), {"id": SOURCE_ID},
+        )
+
+    def delete(self) -> None:
+        assert SourcesRepository(self.pg).delete(SOURCE_ID, OWNER)
+        assert SourceDocumentsRepository(self.pg).list_for_source(SOURCE_ID) == []
+
+
+@pytest.fixture
+def remote_world(pg_conn, patch_worker_db, published, monkeypatch, tmp_path, task_self):
+    """The remote ingest and sync with an in-memory vector store and the API's upload endpoint faked."""
+    world = RemoteWorld(pg_conn, task_self)
+    world.directory = str(tmp_path)
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
+        lambda store_type, *args, **kwargs: world.store(kwargs.get("source_id") or args[0]),
+    )
+
+    def _embed(docs, folder, source_id, task, index_id=None, **kwargs):
+        # A rebuild in place starts from nothing; so does a staged one of other chunks than a failed one left.
+        target = world.store(index_id or source_id)
+        target.delete_index()
+        stored = 0
+        for doc in docs:
+            if not str(doc.page_content or "").strip():
+                continue
+            if world.fail_after is not None and stored >= world.fail_after:
+                raise RuntimeError("embedding service down")
+            target.add_texts([doc.page_content], [{**doc.metadata, "source_id": str(source_id)}])
+            stored += 1
+        return stored
+
+    def _upload_index(full_path, file_data):
+        repo = SourcesRepository(pg_conn)
+        tree = json.loads(file_data["directory_structure"])
+        if repo.get(file_data["id"], file_data["user"]) is None:
+            repo.create(
+                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type=file_data["type"],
+                remote_data=file_data["remote_data"], directory_structure=tree, model=settings.EMBEDDINGS_NAME,
+            )
+        elif not file_data.get("staged"):
+            repo.update(file_data["id"], file_data["user"], {"directory_structure": tree})
+        return {}
+
+    @contextmanager
+    def _same_conn():
+        yield pg_conn
+
+    @contextmanager
+    def _lock(source_id, **kwargs):
+        yield
+
+    monkeypatch.setattr(worker, "embed_and_store_documents", _embed)
+    monkeypatch.setattr(worker, "assert_index_complete", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "upload_index", _upload_index)
+    monkeypatch.setattr(worker, "source_index_lock", _lock)
+    monkeypatch.setattr(worker, "staged_index_id", lambda source_id: staging_id(str(source_id)) if world.staged else None)
+    monkeypatch.setattr(staged_rebuild, "db_session", _same_conn)
+    return world
+
+
+SETUP_URL = "https://docs.example.com/guide/setup"
+NOTES_URL = "https://docs.example.com/notes"
+FAQ_URL = "https://docs.example.com/faq"
+EXTRA_URL = "https://docs.example.com/extra"
+
+
+def _untitled(body: str) -> tuple:
+    return "text/html; charset=utf-8", f"<html><body><main><p>{body}</p></main></body></html>"
+
+
+def _site(*urls: str) -> dict:
+    return {"entries": [{"url": url, "mode": "page"} for url in urls]}
+
+
+@pytest.fixture
+def fake_web():
+    """The web the page loaders fetch from: ``pinned_fetch_bytes`` answers from a URL map."""
+    stacks = []
+
+    def install(sites):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+
+        fake = FakeWeb(sites)
+        stack = ExitStack()
+        stack.enter_context(patch("docsgpt.parser.remote.page_content.pinned_fetch_bytes", fake))
+        stack.enter_context(patch("docsgpt.core.url_validation.resolve_hostname", return_value="93.184.216.34"))
+        stacks.append(stack)
+        return fake
+
+    yield install
+    for stack in stacks:
+        stack.close()
+
+
+@pytest.mark.unit
+class TestWebsiteTracer:
+    """Website (and crawler, sitemap, URL) pages: keyed by their normalised address."""
+
+    def test_a_page_is_traced_from_ingest_to_delete(self, remote_world, fake_web, task_self):
+        sites = {
+            SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents."),
+            NOTES_URL: _untitled("Nothing but notes about the rollout plan, written out in full."),
+            FAQ_URL: page("FAQ", "Questions people ask about the rollout, answered at length."),
+            EXTRA_URL: page("Extra", "A page added on its own after the source was made."),
+        }
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+
+        setup = Expected(SETUP_URL, "setup.md", "Setup guide", None, url=SETUP_URL, stored=SETUP_URL,
+                         path="guide/setup.md")
+        notes = Expected(NOTES_URL, "notes.md", "notes.md", None, url=NOTES_URL, stored=NOTES_URL, path="notes.md")
+        first = remote_world.check([setup, notes])
+        # The tree names a page by the title the page gave, none when it gave none.
+        assert remote_world.tree()["notes.md"].get("title") is None
+
+        # A sync: one page edited, one dropped from the source, one added.
+        sites[SETUP_URL] = page("Setup guide", "Install the agent on Thursday, then point it at your documents.")
+        result = remote_world.sync("website", _site(SETUP_URL, FAQ_URL))
+
+        assert result["incremental"] is True
+        faq = Expected(FAQ_URL, "faq.md", "FAQ", None, url=FAQ_URL, stored=FAQ_URL, path="faq.md")
+        second = remote_world.check([setup, faq])
+        assert second[SETUP_URL]["id"] == first[SETUP_URL]["id"]
+        assert second[SETUP_URL]["content_hash"] != first[SETUP_URL]["content_hash"]
+
+        # A page added and removed on its own (``website_pages_worker``): its row follows its chunks.
+        SourcesRepository(remote_world.pg).update(SOURCE_ID, OWNER, {"remote_data": _site(SETUP_URL, FAQ_URL, EXTRA_URL)})
+        worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "add", urls=[EXTRA_URL])
+        extra = Expected(EXTRA_URL, "extra.md", "Extra", None, url=EXTRA_URL, stored=EXTRA_URL, path="extra.md")
+        remote_world.check([setup, faq, extra])
+
+        SourcesRepository(remote_world.pg).update(SOURCE_ID, OWNER, {"remote_data": _site(SETUP_URL, FAQ_URL)})
+        worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "remove", pages=[{"path": "extra.md", "url": EXTRA_URL}])
+        remote_world.check([setup, faq])
+
+        remote_world.delete()
+
+    def test_two_hosts_serving_one_path_are_two_documents(self, remote_world, fake_web):
+        """Finding 1: ``a.example/docs/setup`` and ``b.example/docs/setup`` (both titled "Overview") never merge."""
+        a, b = "https://a.example/docs/setup", "https://b.example/docs/setup"
+        fake_web({a: page("Overview", "Host A explains its setup in a full sentence."),
+                  b: page("Overview", "Host B explains a different setup in a full sentence.")})
+
+        remote_world.ingest("website", _site(a, b))
+
+        rows = remote_world.check([
+            Expected(a, "setup.md", "Overview", None, url=a, stored=a, path="a.example/docs/setup.md"),
+            Expected(b, "setup.md", "Overview", None, url=b, stored=b, path="b.example/docs/setup.md"),
+        ])
+        assert rows[a]["id"] != rows[b]["id"]
+
+
+GITHUB_REPO = "https://github.com/Acme/Handbook"
+
+
+def _blob(path: str) -> str:
+    return f"https://github.com/Acme/Handbook/blob/main/{path}"
+
+
+@pytest.fixture
+def github_repo(monkeypatch):
+    """The repository the GitHub loader reads, as one tarball; edit the dict to change it."""
+    from docsgpt.parser.remote.github_loader import GitHubLoader
+
+    files: Dict[str, bytes] = {}
+    monkeypatch.setattr(settings, "GITHUB_ACCESS_TOKEN", None)
+    monkeypatch.setattr(GitHubLoader, "get_default_branch", lambda self, repo: "main")
+    monkeypatch.setattr(
+        "docsgpt.parser.remote.github_loader.requests.get",
+        lambda *args, **kwargs: _archive_response(_tarball(files)),
+    )
+    return files
+
+
+def _gh(path: str, content: bytes) -> Expected:
+    """A GitHub file's expected document: its text as loaded is the file's, stripped."""
+    name = path.rsplit("/", 1)[-1]
+    return Expected(f"acme/handbook:{path}", name, name, content.strip(), url=_blob(path), stored=_blob(path), path=path)
+
+
+@pytest.mark.unit
+class TestGitHubTracer:
+    """GitHub files: keyed ``owner/repo:path``, titled by their file name."""
+
+    def test_a_file_is_traced_from_ingest_to_delete(self, remote_world, github_repo):
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        remote_world.ingest("github", GITHUB_REPO)
+        first = remote_world.check([_gh("README.md", NOTES), _gh("docs/guide.md", CHAPTER)])
+
+        github_repo.pop("README.md")
+        github_repo["docs/guide.md"] = NOTES_EDITED
+        github_repo["docs/added.md"] = ADDED
+        result = remote_world.sync("github", GITHUB_REPO)
+
+        assert (result["files_added"], result["files_changed"], result["files_removed"]) == (1, 1, 1)
+        second = remote_world.check([_gh("docs/guide.md", NOTES_EDITED), _gh("docs/added.md", ADDED)])
+        key = "acme/handbook:docs/guide.md"
+        assert second[key]["id"] == first[key]["id"]
+
+        remote_world.delete()
+
+    def test_an_existing_source_gains_its_identity_on_its_next_sync_without_embedding(
+        self, remote_world, github_repo, monkeypatch,
+    ):
+        """``doc_id``/``doc_key`` are stable metadata (M06a): a source indexed before them is rewritten in place."""
+        from docsgpt.parser.remote.github_loader import GitHubLoader
+
+        def _before(repo_name, branch, file_path, text):
+            # The loader's documents before identity: titled by their path, no key.
+            return Document(text=text, doc_id=file_path, extra_info={
+                "title": file_path, "source": f"https://github.com/{repo_name}/blob/{branch}/{file_path}",
+            })
+
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        with monkeypatch.context() as before:
+            before.setattr(GitHubLoader, "_document", staticmethod(_before))
+            remote_world.ingest("github", GITHUB_REPO)
+        assert remote_world.rows() == {}
+        assert not any("doc_id" in chunk["metadata"] for chunk in remote_world.store().get_chunks())
+        held = sorted(remote_world.store().chunks)
+        remote_world.embedded.clear()
+
+        result = remote_world.sync("github", GITHUB_REPO)
+
+        assert remote_world.embedded == []
+        assert (result["files_metadata_updated"], result["files_changed"], result["files_added"]) == (2, 0, 0)
+        assert sorted(remote_world.store().chunks) == held
+        remote_world.check([_gh("README.md", NOTES), _gh("docs/guide.md", CHAPTER)])
+
+
+class FakeBucket:
+    """An S3 client over a dict of object keys to bytes."""
+
+    meta = SimpleNamespace(endpoint_url=None)
+
+    def __init__(self) -> None:
+        self.objects: Dict[str, bytes] = {}
+
+    def get_paginator(self, name):
+        return SimpleNamespace(paginate=lambda Bucket, Prefix: [
+            {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}
+        ])
+
+    def get_object(self, Bucket, Key):
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+
+S3_DATA = {"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "tracer-bucket"}
+
+
+@pytest.fixture
+def bucket(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from docsgpt.parser.remote import s3_loader
+
+    fake = FakeBucket()
+
+    def _init_client(self, key_id, secret, region_name="us-east-1", endpoint_url=None, bucket=None):
+        self.s3_client = fake
+        return bucket
+
+    monkeypatch.setattr(s3_loader, "boto3", MagicMock())
+    monkeypatch.setattr(s3_loader.S3Loader, "_init_client", _init_client)
+    return fake
+
+
+def _s3(key: str, content: bytes) -> Expected:
+    name = key.rsplit("/", 1)[-1]
+    address = f"s3://tracer-bucket/{key}"
+    return Expected(address, name, name, content.strip(), stored=address, path=key)
+
+
+@pytest.mark.unit
+class TestS3Tracer:
+    """S3 objects: keyed ``s3://bucket/key``, in the tree at their object key, with no back-link."""
+
+    def test_an_object_is_traced_from_ingest_to_delete(self, remote_world, bucket):
+        bucket.objects.update({"docs/plain.md": NOTES, "chapter.txt": CHAPTER})
+        remote_world.ingest("s3", S3_DATA)
+        first = remote_world.check([_s3("docs/plain.md", NOTES), _s3("chapter.txt", CHAPTER)])
+
+        bucket.objects["docs/plain.md"] = NOTES_EDITED
+        bucket.objects.pop("chapter.txt")
+        bucket.objects["docs/added.md"] = ADDED
+        remote_world.sync("s3", S3_DATA)
+
+        second = remote_world.check([_s3("docs/plain.md", NOTES_EDITED), _s3("docs/added.md", ADDED)])
+        key = "s3://tracer-bucket/docs/plain.md"
+        assert second[key]["id"] == first[key]["id"]
+
+        remote_world.delete()
+
+
+class FakeReddit:
+    """``praw`` with one listing whose posts a test edits."""
+
+    def __init__(self) -> None:
+        self.posts: List[SimpleNamespace] = []
+        self.module = types.ModuleType("praw")
+        listing = SimpleNamespace(new=lambda limit: list(self.posts))
+        reddit = SimpleNamespace(subreddit=lambda name: listing)
+        self.module.Reddit = lambda **kwargs: reddit
+
+    def post(self, post_id: str, title: str, body: str) -> None:
+        self.posts.append(SimpleNamespace(
+            id=post_id, title=title, selftext=body, subreddit_name_prefixed="r/docs", score=1,
+            url=f"https://www.reddit.com/r/docs/comments/{post_id}/", author="someone",
+        ))
+
+
+REDDIT_DATA = json.dumps({
+    "client_id": "id", "client_secret": "secret", "user_agent": "tracer", "search_queries": ["docs"],
+    "categories": ["new"],
+})
+
+
+@pytest.fixture
+def reddit(monkeypatch):
+    fake = FakeReddit()
+    monkeypatch.setitem(sys.modules, "praw", fake.module)
+    return fake
+
+
+def _post(post_id: str, title: str, body: str, path: str) -> Expected:
+    link = f"https://www.reddit.com/r/docs/comments/{post_id}/"
+    return Expected(f"reddit:{post_id}", path, title, body.encode(), url=link, stored=link, path=path)
+
+
+@pytest.mark.unit
+class TestRedditTracer:
+    """Reddit posts: keyed ``reddit:<id>``, never by title (finding 18)."""
+
+    def test_a_post_is_traced_from_ingest_to_delete(self, remote_world, reddit):
+        reddit.post("abc1", "Release notes", "What shipped in the release, in a full paragraph.")
+        reddit.post("abc2", "Roadmap", "What ships next quarter, in a full paragraph.")
+        remote_world.ingest("reddit", REDDIT_DATA)
+        first = remote_world.check([
+            _post("abc1", "Release notes", "What shipped in the release, in a full paragraph.",
+                  "Release notes (abc1).md"),
+            _post("abc2", "Roadmap", "What ships next quarter, in a full paragraph.", "Roadmap (abc2).md"),
+        ])
+
+        reddit.posts[0].selftext = "What shipped in the release, corrected."
+        reddit.posts.pop(1)
+        reddit.post("abc3", "Hiring", "Open roles on the team, in a full paragraph.")
+        remote_world.sync("reddit", REDDIT_DATA)
+
+        second = remote_world.check([
+            _post("abc1", "Release notes", "What shipped in the release, corrected.", "Release notes (abc1).md"),
+            _post("abc3", "Hiring", "Open roles on the team, in a full paragraph.", "Hiring (abc3).md"),
+        ])
+        assert second["reddit:abc1"]["id"] == first["reddit:abc1"]["id"]
+
+        remote_world.delete()
+
+    def test_two_posts_with_one_title_stay_two_documents_and_a_slash_makes_no_folder(self, remote_world, reddit):
+        reddit.post("w1", "Weekly thread", "The first week's thread, in a full paragraph.")
+        reddit.post("w2", "Weekly thread", "The second week's thread, in a full paragraph.")
+        reddit.post("s1", "A/B testing", "How the team runs experiments, in a full paragraph.")
+
+        remote_world.ingest("reddit", REDDIT_DATA)
+
+        rows = remote_world.rows()
+        assert set(rows) == {"reddit:w1", "reddit:w2", "reddit:s1"}
+        assert rows["reddit:w1"]["id"] != rows["reddit:w2"]["id"]
+        assert rows["reddit:s1"]["title"] == "A/B testing"
+        tree = remote_world.tree()
+        assert sorted(tree) == ["A B testing (s1).md", "Weekly thread (w1).md", "Weekly thread (w2).md"]
+        assert all("type" in entry for entry in tree.values())
+
+
+LINEAR_DATA = {
+    "connection_id": "conn-1", "teams": [{"id": "team-1", "key": "ENG", "name": "Engineering"}],
+    "projects": [{"id": "project-1", "name": "Acme"}], "include_documents": True, "include_comments": False,
+}
+LAUNCH_URL = "https://linear.app/acme/document/launch-plan-d1"
+
+
+@pytest.fixture
+def linear_workspace(monkeypatch):
+    """Linear's MCP server for the source's connection; edit ``issues`` and ``documents`` to change it."""
+    from docsgpt.parser.remote import linear_loader
+
+    state = SimpleNamespace(
+        issues=[dict(LINEAR_ISSUE)],
+        documents=[{"id": "d1", "title": "Launch plan", "content": "We ship on Monday.", "url": LAUNCH_URL}],
+    )
+    session = FakeLinear({
+        "list_issues": lambda args: {"issues": list(state.issues)},
+        "list_documents": lambda args: {"documents": list(state.documents)},
+    })
+    monkeypatch.setattr(linear_loader, "_connection", lambda connection_id: {"id": connection_id})
+    monkeypatch.setattr(
+        linear_loader, "run_connection_session", lambda connection, url, work: asyncio.run(work(session)),
+    )
+    return state
+
+
+@pytest.mark.unit
+class TestLinearTracer:
+    """Linear issues and documents: keyed ``linear:issue:<id>`` and ``linear:doc:<id>``."""
+
+    def test_an_issue_and_a_document_are_traced_from_ingest_to_delete(self, remote_world, linear_workspace):
+        remote_world.ingest("linear", LINEAR_DATA)
+
+        issue = Expected("linear:issue:ENG-1310", "ENG-1310.md", "ENG-1310: Fix the loader", None,
+                         url=LINEAR_ISSUE["url"], stored=LINEAR_ISSUE["url"], path="ENG/ENG-1310.md")
+        launch = Expected("linear:doc:d1", "Launch plan.md", "Launch plan", None, url=LAUNCH_URL, stored=LAUNCH_URL,
+                          path="Acme/Documents/Launch plan.md")
+        first = remote_world.check([issue, launch])
+
+        linear_workspace.issues[0]["description"] = "The spinner is gone."
+        linear_workspace.documents.clear()
+        remote_world.sync("linear", LINEAR_DATA)
+
+        second = remote_world.check([issue])
+        assert second[issue.doc_key]["id"] == first[issue.doc_key]["id"]
+        assert second[issue.doc_key]["content_hash"] != first[issue.doc_key]["content_hash"]
+
+        remote_world.delete()
+
+
+@pytest.mark.unit
+class TestRemoteRebuild:
+    """D39 on a full rebuild: the rows are swapped in with the index, or left as they were."""
+
+    def test_a_staged_rebuild_swaps_its_rows_in_with_its_index(self, remote_world, bucket):
+        remote_world.staged = True
+        bucket.objects.update({"docs/plain.md": NOTES, "chapter.txt": CHAPTER})
+        remote_world.ingest("s3", S3_DATA)
+        first = remote_world.rows()
+
+        bucket.objects["docs/plain.md"] = NOTES_EDITED
+        remote_world.forget_manifest()
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert "incremental" not in result
+        second = remote_world.check([_s3("docs/plain.md", NOTES_EDITED), _s3("chapter.txt", CHAPTER)])
+        assert {key: row["id"] for key, row in second.items()} == {key: row["id"] for key, row in first.items()}
+        assert SOURCE_ID + ":staging" not in remote_world.indexes
+
+    def test_a_rebuild_that_fails_half_way_leaves_the_previous_rows_and_a_retry_writes_the_same_ids(
+        self, remote_world, bucket,
+    ):
+        remote_world.staged = True
+        bucket.objects.update({"docs/plain.md": NOTES, "chapter.txt": CHAPTER, "docs/added.md": ADDED})
+        remote_world.ingest("s3", S3_DATA)
+        before = remote_world.rows()
+        live = {cid: dict(chunk) for cid, chunk in remote_world.store().chunks.items()}
+
+        bucket.objects["docs/plain.md"] = NOTES_EDITED
+        remote_world.forget_manifest()
+        remote_world.fail_after = 1
+        with pytest.raises(RuntimeError, match="embedding service down"):
+            remote_world.sync("s3", S3_DATA)
+
+        # The live index and its rows are as they were.
+        assert remote_world.rows() == before
+        assert remote_world.store().chunks == live
+
+        remote_world.fail_after = None
+        remote_world.task.request.retries = 1
+        remote_world.sync("s3", S3_DATA)
+
+        after = remote_world.check([
+            _s3("docs/plain.md", NOTES_EDITED), _s3("chapter.txt", CHAPTER), _s3("docs/added.md", ADDED),
+        ])
+        assert {key: row["id"] for key, row in after.items()} == {key: row["id"] for key, row in before.items()}

@@ -3957,7 +3957,7 @@ def _described(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _promote_fails(monkeypatch) -> None:
-    def _fails(source_id, staged_id, expected):
+    def _fails(source_id, staged_id, expected, documents=None):
         raise RuntimeError("deadlock")
 
     monkeypatch.setattr(worker, "promote_staged_index", _fails)

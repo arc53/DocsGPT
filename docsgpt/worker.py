@@ -2815,6 +2815,15 @@ def remote_worker(
                 str(exc), connection_id=str(connection_id),
             ) from exc
         check_file_count(_loaded_file_count(raw_docs))
+        from docsgpt.parser.remote.remote_documents import stamp_remote_documents
+
+        # A page's tree entry keeps the title the page itself gave (none when it gave none).
+        page_titles = {
+            doc.extra_info.get("source"): doc.extra_info.get("title") for doc in raw_docs if doc.extra_info
+        }
+        # Each document's identity, before chunking copies it to every chunk;
+        # the hashes of their texts go on their catalog rows.
+        content_hashes = stamp_remote_documents(raw_docs, source_id_for_events)
 
         cfg = SourceConfig.parse(config)
         chunker = ChunkerCreator.create_chunker(
@@ -2834,7 +2843,8 @@ def remote_worker(
         # Build directory structure from loaded documents
         # Format matches local file uploads: nested structure with type, size_bytes, token_count
         directory_structure = {}
-        fetched_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        fetched = datetime.datetime.now(datetime.timezone.utc)
+        fetched_at = fetched.isoformat()
         for doc in raw_docs:
             # Get the file path from extra_info
             # For crawlers: file_path is a virtual path like "guides/setup.md"
@@ -2890,7 +2900,7 @@ def remote_worker(
                     page = strip_null_bytes({
                         "url": doc.extra_info["source"],
                         **_alias_fields(_page_aliases(doc.extra_info["source"], doc.extra_info)),
-                        "title": doc.extra_info.get("title"),
+                        "title": page_titles.get(doc.extra_info["source"]),
                         "fetched_at": fetched_at,
                     })
 
@@ -2922,7 +2932,7 @@ def remote_worker(
                 docs=docs, content_files=content_files, key=content_key, legacy_key=legacy_content_key,
                 cfg=cfg, tokens=tokens,
                 directory_structure=directory_structure, connection_id=connection_id,
-                remote_loader=remote_loader, fetched_at=fetched_at,
+                remote_loader=remote_loader, fetched_at=fetched_at, content_hashes=content_hashes,
             )
             if outcome is not None:
                 if outcome.get("incremental"):
@@ -3012,11 +3022,16 @@ def remote_worker(
                 discard_staged_index(source_id_for_events)
             # No website report either: nothing was stored.
             return _skip_refused_sync(self, user, source_id_for_events, name_job, loader, refused, actor_id)
+        # The documents' rows follow the index (D39): swapped in with a staged
+        # rebuild, written once an index built whole is stored otherwise.
+        documents = records_from_chunks(docs, content_hashes, fetched_at=fetched)
         if staged:
-            promote_staged_index(source_id_for_events, staged, embedded)
+            promote_staged_index(source_id_for_events, staged, embedded, documents=documents)
             if not _publish_swapped_index(source_id_for_events, file_data):
                 # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
                 content_files = None
+        else:
+            _replace_source_documents(source_id_for_events, documents)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -3248,6 +3263,36 @@ def _discard_orphan_index(source_id: str) -> None:
         logging.warning(f"Could not remove the index of deleted source {source_id}: {err}")
 
 
+def _write_remote_document_changes(
+    source_id: str, records: List[DocumentRecord], loaded_keys: Iterable[str], kept_paths: Iterable[str],
+) -> None:
+    """Record a remote sync's file-by-file changes in the catalog, after its chunk writes and deletes (D39).
+
+    Rows are written for the documents whose chunks this sync stored or
+    rewrote; every other row goes unless its document was loaded again
+    (unchanged) or kept while its fetch failed, found by its ``path``, which
+    is the tree path the sync keeps it under. Logged, never raised: the
+    outcome is chunks without a row (read as legacy), never a row without chunks.
+
+    Args:
+        source_id: The source.
+        records: The documents whose chunks were stored or rewritten.
+        loaded_keys: The key of every document this sync loaded.
+        kept_paths: The tree paths of the files kept with their earlier chunks.
+    """
+    kept_paths = set(kept_paths)
+    try:
+        with db_session() as conn:
+            repo = SourceDocumentsRepository(conn)
+            kept_keys = {
+                row["doc_key"] for row in repo.list_for_source(source_id) if row.get("path") in kept_paths
+            } if kept_paths else set()
+            repo.upsert(source_id, records)
+            repo.prune(source_id, {*loaded_keys, *kept_keys, *(record.doc_key for record in records)})
+    except Exception as e:
+        logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
+
+
 def _sync_remote_changes(
     task: Any,
     *,
@@ -3266,6 +3311,7 @@ def _sync_remote_changes(
     remote_loader: Any,
     fetched_at: str,
     legacy_key: Optional[str] = None,
+    content_hashes: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Sync a remote source by re-embedding only the files whose text changed.
 
@@ -3418,6 +3464,21 @@ def _sync_remote_changes(
     # ``meta_sha``, so the next sync tries again.
     incremental.rewrite_chunks_metadata(store, updates)
     if not plan.empty:
+        # The catalog, after the chunks: rows for the files stored or rewritten
+        # (an existing source's files gain theirs here, as a metadata change).
+        _write_remote_document_changes(
+            source_id,
+            records_from_chunks(
+                [
+                    doc for path in [*plan.added, *plan.changed, *plan.metadata_changed]
+                    for doc in content_files.get(path, {}).get("docs", [])
+                ],
+                content_hashes,
+                fetched_at=datetime.datetime.fromisoformat(fetched_at),
+            ),
+            {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
+            kept,
+        )
         fields.update(store_totals(store))
     elif row.get("chunk_count") is None or row.get("byte_size") is None:
         # Nothing changed, but the totals were never counted (or were lost): count them now.
@@ -9604,7 +9665,7 @@ def _update_page_graph(
 
 
 def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_url: Optional[str],
-                      fetched_at: str) -> Dict[str, Any]:
+                      fetched_at: str, source_id: str) -> Dict[str, Any]:
     """Store a fetched page's new chunks, in one batch; its previous copy stays until the tree is written.
 
     ``add_chunks`` stores all of them or none, so a page is never left with
@@ -9619,11 +9680,12 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         path: Its tree path.
         old_url: The stored address of the copy it replaces, if any.
         fetched_at: When it was fetched (ISO 8601).
+        source_id: The source, whose identity the page's chunks are stamped with.
 
     Returns:
         ``{"key", "path", "leaf", "old_url", "requested_urls", "old_ids",
-        "new_ids"}``: the tree change for the page, the chunks it replaces and
-        the ones it added.
+        "new_ids", "documents"}``: the tree change for the page, the chunks it
+        replaces and the ones it added, and its catalog row.
 
     Raises:
         Exception: Whatever adding the chunks raised; none of them stay.
@@ -9634,6 +9696,10 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
     # pgvector refuses a NUL in a chunk's text, and JSONB one in its metadata
     # or the tree's leaf; the full ingest strips them too.
     title = strip_null_bytes(doc.extra_info.get("title"))
+    from docsgpt.parser.remote.remote_documents import stamp_remote_documents
+
+    # Its identity, now that its tree path is final.
+    content_hashes = stamp_remote_documents([doc], source_id)
     # A copy stored under an asked-for address (before it redirected) is this page too.
     old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u])
     texts: List[str] = []
@@ -9652,6 +9718,10 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         size_bytes += len(text.encode("utf-8"))
     # One batch per page: FAISS saves the whole index once, not once per chunk.
     added = store.add_chunks(texts, metadatas) if texts else []
+    documents = records_from_chunks(
+        [{"text": text, "metadata": metadata} for text, metadata in zip(texts, metadatas)],
+        content_hashes, fetched_at=datetime.datetime.fromisoformat(fetched_at),
+    )
     new_ids = [chunk_id for chunk_id in added if chunk_id is not None]
     leaf = {
         "type": "text/markdown",
@@ -9670,6 +9740,7 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         "old_ids": old_ids,
         "new_ids": new_ids,
         "leaf": leaf,
+        "documents": documents,
     }
 
 
@@ -9783,6 +9854,31 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> Non
         )
 
 
+def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: Iterable[str]) -> None:
+    """Record a Website page change in the catalog, once its new chunks are listed and its old ones deleted (D39).
+
+    Args:
+        source_id: The source.
+        records: The rows of the pages stored.
+        paths: The tree paths the change wrote or removed; any other row at
+            one of them (a page that now has another address, or none) goes.
+    """
+    paths = set(paths)
+    try:
+        with db_session() as conn:
+            repo = SourceDocumentsRepository(conn)
+            repo.upsert(source_id, records)
+            written = {record.doc_key for record in records}
+            stale = [
+                row["doc_key"] for row in repo.list_for_source(source_id)
+                if row.get("path") in paths and row["doc_key"] not in written
+            ]
+            if stale:
+                repo.delete_keys(source_id, stale)
+    except Exception as e:
+        logging.error(f"Error recording the page changes of source {source_id}: {e}", exc_info=True)
+
+
 def _save_page_changes(
     store: Any, source_id: str, user: str, changes: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -9841,6 +9937,12 @@ def _save_page_changes(
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
+    # A page left out lost both copies' chunks: no row stays at its path either.
+    _write_page_documents(
+        source_id,
+        [record for change in kept for record in change.get("documents", [])],
+        {change["path"] for change in changes},
+    )
     _record_index_totals(store, source_id, user)
     return kept, paths
 
@@ -10015,6 +10117,8 @@ def _remove_web_pages(
         ]
         remove_pages(tree, stale)
         repo.update(source_id, user, {**_tree_fields(row, tree), **store_totals(store)})
+    # Their rows go after their chunks.
+    _write_page_documents(source_id, [], {*stale, *(path for path, _url in found)})
     return {"pages": len(found), "paths": [path for path, _url in found]}
 
 
@@ -10353,7 +10457,9 @@ def _run_website_pages(
                 f"{moved} outside this source's sites or skip rules, so the page was removed, as a sync would"
             )
         try:
-            changes.append(_replace_web_page(store, chunker, doc, target["path"], target["old_url"], fetched_at))
+            changes.append(
+                _replace_web_page(store, chunker, doc, target["path"], target["old_url"], fetched_at, source_id)
+            )
         except Exception as err:  # noqa: BLE001 - re-raised once the finished pages are saved
             failure = err
             break
