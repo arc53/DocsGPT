@@ -57,13 +57,25 @@ class _ScriptedLLM(_FakeLLM):
         return _DONE
 
 
-def _run(rounds, streaming=True):
+class _FlagHandler(_ScriptHandler):
+    """Notes ``_final_tool_round`` as each round's tools run."""
+
+    def __init__(self):
+        super().__init__()
+        self.final_flags = []
+
+    def handle_tool_calls(self, *args, **kwargs):
+        self.final_flags.append(self._final_tool_round)
+        return (yield from super().handle_tool_calls(*args, **kwargs))
+
+
+def _run(rounds, streaming=True, handler=None):
     """Drive one turn whose model makes ``rounds`` of tool calls while tools are offered."""
     llm = _ScriptedLLM(rounds[1:])
     agent = _fake_agent(llm)
     agent.tools = [{"type": "function"}]
     messages = [{"role": "system", "content": "p"}, {"role": "user", "content": "q"}]
-    handler = _ScriptHandler()
+    handler = handler or _ScriptHandler()
     if not streaming:
         _, answer = _drain(handler.handle_non_streaming(agent, rounds[0], {}, messages))
         return llm, llm.gen_tools_seen, llm.gen_messages_seen, answer
@@ -96,6 +108,12 @@ class TestToolLoopDetection:
         loop_logs = [r.getMessage() for r in caplog.records if "loop detected" in r.getMessage()]
         assert len(loop_logs) == 2
         assert "search" in loop_logs[0]
+
+    def test_loop_stop_round_is_the_final_tool_round(self, streaming):
+        """The round that ends the loop runs as the final one, so its results are not offloaded to refs."""
+        handler = _FlagHandler()
+        _run([_call()] * 12, streaming, handler)
+        assert handler.final_flags == [False, False, False, True]
 
     def test_model_that_changes_course_after_warning_keeps_tools(self, streaming):
         """A model that heeds the warning carries on with tools and is not cut off."""

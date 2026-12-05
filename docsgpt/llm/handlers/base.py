@@ -2253,9 +2253,10 @@ class LLMHandler(ABC):
         while parsed.requires_tool_call:
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
-            round_calls = list(parsed.tool_calls)
+            # Known before the tools run, so a round that ends the loop keeps its results whole.
+            loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
-            self._final_tool_round = iteration >= max_iterations
+            self._final_tool_round = iteration >= max_iterations or loop == "stop"
             tool_handler_gen = self.handle_tool_calls(
                 agent,
                 parsed.tool_calls,
@@ -2302,7 +2303,6 @@ class LLMHandler(ABC):
             # Past the context limit the turn wraps up too, as the streaming
             # loop does: the tools it skipped would only be asked for again.
             # So does a loop that went on after the model was warned of it.
-            loop = loop_detector.record(round_calls)
             limit_reached = getattr(agent, "context_limit_reached", False) is True
             if iteration >= max_iterations or limit_reached or loop == "stop":
                 if loop != "stop":
@@ -2525,7 +2525,8 @@ class LLMHandler(ABC):
             return
 
         round_calls = list(tool_calls.values())
-        self._final_tool_round = _iteration + 1 >= max_iterations
+        loop = self._tool_loop.record(round_calls)
+        self._final_tool_round = _iteration + 1 >= max_iterations or loop == "stop"
         tool_handler_gen = self.handle_tool_calls(
             agent,
             round_calls,
@@ -2563,7 +2564,6 @@ class LLMHandler(ABC):
             return
 
         next_iteration = _iteration + 1
-        loop = self._tool_loop.record(round_calls)
         cap_reached = next_iteration >= max_iterations or self._tool_loop.stopped
 
         # Check if context limit was reached during tool execution.
