@@ -3212,8 +3212,11 @@ def _sync_remote_changes(
         fields.update(store_totals(store))
     elif row.get("chunk_count") is None or row.get("byte_size") is None:
         # Nothing changed, but the totals were never counted (or were lost): count them now.
-        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
-        fields.update(store_totals(store))
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+            fields.update(store_totals(store))
+        except Exception as err:  # noqa: BLE001 - the counts are a convenience; nothing else changes
+            logging.warning(f"Could not count the chunks of source {source_id}: {err}")
     if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields):
         if not plan.empty:
             _discard_orphan_index(source_id)
