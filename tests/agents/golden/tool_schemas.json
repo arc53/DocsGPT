@@ -254,6 +254,17 @@
       }
     }
   },
+  "context_dev.context_web_search": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      }
+    }
+  },
   "cryptoprice.cryptoprice_get": {
     "type": "object",
     "required": [

@@ -73,6 +73,7 @@ const BUILT_IN_ICONS: Record<string, string> = {
   s3: 's3',
   reddit: 'reddit',
   brave: 'tool_brave',
+  context_dev: 'tool_context_dev',
   telegram: 'tool_telegram',
   ntfy: 'tool_ntfy',
   postgres: 'tool_postgres',

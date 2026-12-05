@@ -355,6 +355,18 @@ _BUILT_IN: tuple[ConnectorDefinition, ...] = (
         setup={"tools": "auto", "sync": "off"},
     ),
     ConnectorDefinition(
+        key="context_dev",
+        name="Context.dev",
+        description="Search the web with query-relevant Highlights from Context.dev.",
+        icon="tool_context_dev",
+        category="search",
+        auth_kind="api_key",
+        capabilities=("read",),
+        credential_fields=(CredentialField("token", "API key"),),
+        tool_templates=("context_dev",),
+        setup={"tools": "auto", "sync": "off"},
+    ),
+    ConnectorDefinition(
         key="telegram",
         name="Telegram",
         description="Send messages and images to a Telegram chat.",
