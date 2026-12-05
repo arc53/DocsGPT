@@ -5,6 +5,25 @@ from pathlib import Path
 
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
 
+def _row_text(item: Any) -> str:
+    """Return the text indexed for one JSON row.
+
+    Objects and arrays are written as JSON, so ``true``/``false``/``null`` and
+    double quotes match the source file. ``str()`` would give their Python repr
+    (``True``, ``None``, ``Decimal('1.25')``). Scalars keep ``str()``.
+
+    Args:
+        item: One row of the parsed JSON document.
+
+    Returns:
+        The row as text. Values ``json`` cannot encode, such as a ``Decimal``
+        from a custom ``parse_float``, are written as JSON strings via ``str()``.
+    """
+    if isinstance(item, (dict, list)):
+        return json.dumps(item, ensure_ascii=False, default=str)
+    return str(item)
+
+
 class JSONParser(BaseParser):
     r"""JSON (.json) parser.
 
@@ -83,6 +102,6 @@ class JSONParser(BaseParser):
             data = [data]
 
         if self._concat_rows:
-            return self._row_joiner.join([str(item) for item in data])
+            return self._row_joiner.join([_row_text(item) for item in data])
         else:
             return data
