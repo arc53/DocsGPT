@@ -3884,6 +3884,7 @@
         "mcp_clickup": "Busca, lee y actualiza tareas, documentos y listas de ClickUp, y añade comentarios.",
         "mcp_cloudflare": "Gestiona Workers, DNS, R2 y más a través de la API de Cloudflare.",
         "mcp_coingecko": "Consulta precios de criptomonedas en tiempo real, capitalizaciones de mercado, volúmenes, monedas en tendencia e historial de precios.",
+        "mcp_composio": "Accede a herramientas de múltiples aplicaciones a través de una única conexión.",
         "mcp_context7": "Consulta documentación actualizada y ejemplos de código de bibliotecas.",
         "mcp_drawio": "Crea diagramas de flujo y otros diagramas editables con draw.io.",
         "mcp_excalidraw": "Dibuja diagramas y obtén un enlace para editarlos en Excalidraw.",

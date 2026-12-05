@@ -1,0 +1,10 @@
+key: mcp:composio
+rank: 10
+name: Composio Connect
+description: Access tools from multiple apps through a single connection.
+icon: composio
+category: business
+mcp_url: https://connect.composio.dev/mcp
+auth_kind: mcp_oauth
+capabilities: [read, write]
+docs_url: https://docs.composio.dev/docs/composio-connect
