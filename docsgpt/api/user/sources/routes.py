@@ -1805,8 +1805,7 @@ def _unsupported_retrieval_warnings(config) -> list:
 
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    store_cls = VectorCreator.vectorstores.get(settings.VECTOR_STORE)
-    if getattr(store_cls, "score_kind", None) != "cosine_similarity":
+    if "score_threshold" not in VectorCreator.capabilities(settings.VECTOR_STORE):
         warnings.append(
             f"score_threshold is ignored by the configured vector store "
             f"'{settings.VECTOR_STORE}', which does not report cosine "

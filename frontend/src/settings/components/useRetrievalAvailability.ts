@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import { useSelector } from 'react-redux';
 
 import modelService from '../../api/services/modelService';
 import userService from '../../api/services/userService';
 import type { Model } from '../../models/types';
+import { selectVectorStore } from '../../preferences/preferenceSlice';
 import {
   type DecisionFeatures,
   NO_DECISION_FEATURES,
@@ -16,7 +18,8 @@ import {
  * retrievers, the decision-model controls and what OCR is (`sourceOcr`, for
  * the "Read scanned pages and images" switch), all from /api/config, and,
  * when graphrag is on, the models for its extraction-model picker. Nothing
- * is fetched until `enabled`.
+ * is fetched until `enabled`. `storeCapabilities` is the vector store's, from
+ * the config state (null until it loads).
  */
 export default function useRetrievalAvailability(
   token: string | null,
@@ -28,6 +31,10 @@ export default function useRetrievalAvailability(
     useState<DecisionFeatures>(NO_DECISION_FEATURES);
   const [sourceOcr, setSourceOcr] = useState<SourceOcrMode>('off');
   const [availableModels, setAvailableModels] = useState<Model[]>([]);
+  const vectorStore = useSelector(selectVectorStore);
+  const storeCapabilities = Array.isArray(vectorStore?.capabilities)
+    ? vectorStore.capabilities
+    : null;
 
   useEffect(() => {
     if (!enabled) return;
@@ -70,6 +77,7 @@ export default function useRetrievalAvailability(
   return {
     graphRAGAvailable,
     hybridAvailable,
+    storeCapabilities,
     availableModels,
     decision,
     sourceOcr,

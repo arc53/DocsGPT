@@ -4821,6 +4821,11 @@
             "agentic_tool": "按需搜索工具",
             "prefetch": "预取到上下文"
           },
+          "needsPgvector": {
+            "both": "混合检索和 GraphRAG 需要 pgvector 向量存储。",
+            "graphrag": "GraphRAG 需要 pgvector 向量存储。",
+            "hybrid": "混合检索需要 pgvector 向量存储。"
+          },
           "note": "这些更改立即生效，无需重新索引。",
           "rephraseQuery": "搜索前改写查询",
           "retriever": "检索器",
@@ -4935,6 +4940,7 @@
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距离",
+          "native": "分数",
           "rrf": "RRF"
         },
         "showLess": "收起",

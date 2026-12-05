@@ -4824,6 +4824,11 @@
             "agentic_tool": "隨選搜尋工具",
             "prefetch": "預先載入至脈絡"
           },
+          "needsPgvector": {
+            "both": "混合檢索和 GraphRAG 需要 pgvector 向量儲存。",
+            "graphrag": "GraphRAG 需要 pgvector 向量儲存。",
+            "hybrid": "混合檢索需要 pgvector 向量儲存。"
+          },
           "note": "這些變更立即生效，無需重新索引。",
           "rephraseQuery": "搜尋前改寫查詢",
           "retriever": "檢索器",
@@ -4938,6 +4943,7 @@
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距離",
+          "native": "分數",
           "rrf": "RRF"
         },
         "showLess": "收合",

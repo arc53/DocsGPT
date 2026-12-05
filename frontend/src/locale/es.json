@@ -5049,6 +5049,11 @@
             "agentic_tool": "Herramienta de búsqueda bajo demanda",
             "prefetch": "Precargar en el contexto"
           },
+          "needsPgvector": {
+            "both": "Híbrido y GraphRAG necesitan el almacén vectorial pgvector.",
+            "graphrag": "GraphRAG necesita el almacén vectorial pgvector.",
+            "hybrid": "Híbrido necesita el almacén vectorial pgvector."
+          },
           "note": "Estos cambios surten efecto de inmediato, sin necesidad de reindexar.",
           "rephraseQuery": "Reformular la consulta antes de buscar",
           "retriever": "Recuperador",
@@ -5168,6 +5173,7 @@
         "scoreKinds": {
           "cosine_similarity": "similitud",
           "l2_distance": "distancia",
+          "native": "puntuación",
           "rrf": "RRF"
         },
         "showLess": "Mostrar menos",

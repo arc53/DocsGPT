@@ -124,6 +124,7 @@ export function useSourceActions({
   const {
     graphRAGAvailable,
     hybridAvailable,
+    storeCapabilities,
     availableModels,
     decision,
     sourceOcr,
@@ -430,6 +431,7 @@ export function useSourceActions({
         onReingest={(doc) => void reingest(doc)}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
         sourceOcr={sourceOcr}
@@ -445,6 +447,7 @@ export function useSourceActions({
         document={toTest}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
         // The open source and the list both show the saved config.

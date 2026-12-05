@@ -289,13 +289,42 @@ const GRAPHRAG_RETRIEVER = 'graphrag';
 const GRAPH_DEFAULT_MODEL = '__default__';
 
 /**
+ * The vector store's capabilities (/api/config `vector_store`), or null/undefined
+ * while unknown: a backend from before they were sent, which hides nothing.
+ */
+export type StoreCapabilities = string[] | null | undefined;
+
+/**
  * The similarity threshold (`score_threshold`) is a cosine-similarity cutoff
  * on the retriever's own scores; the hybrid (RRF) and graphrag
  * (PPR) retrievers don't produce comparable scores, so the control is hidden
- * for them.
+ * for them, and on a vector store whose scores aren't cosine similarity
+ * (no `score_threshold` capability).
  */
-export function scoreThresholdHidden(retriever: string): boolean {
+export function scoreThresholdHidden(
+  retriever: string,
+  storeCapabilities?: StoreCapabilities,
+): boolean {
+  if (storeCapabilities && !storeCapabilities.includes('score_threshold'))
+    return true;
   return retriever === HYBRID_RETRIEVER || retriever === GRAPHRAG_RETRIEVER;
+}
+
+/**
+ * Which retrievers the vector store can't run, for the "needs pgvector" line
+ * under the retriever picker: hybrid needs `keyword_search`, GraphRAG
+ * `graphrag`. Null when it can run both, or while the store is unknown.
+ */
+export function pgvectorNote(
+  storeCapabilities: StoreCapabilities,
+): 'both' | 'hybrid' | 'graphrag' | null {
+  if (!storeCapabilities) return null;
+  const hybrid = !storeCapabilities.includes('keyword_search');
+  const graphrag = !storeCapabilities.includes('graphrag');
+  if (hybrid && graphrag) return 'both';
+  if (hybrid) return 'hybrid';
+  if (graphrag) return 'graphrag';
+  return null;
 }
 
 /**
@@ -531,6 +560,10 @@ type RetrievalOptionsProps = {
   // Adds the graphrag retriever option + extraction config when the instance
   // supports it (pgvector + GRAPHRAG_ENABLED, from /api/config).
   graphRAGAvailable?: boolean;
+  // The vector store's capabilities (/api/config `vector_store`): the
+  // similarity threshold shows only with `score_threshold`, and the picker
+  // says which retrievers need pgvector. Unknown (the default) hides nothing.
+  storeCapabilities?: StoreCapabilities;
   // Models for the graph extraction-model picker, same shape as the agent form.
   availableModels?: Model[];
   // Shows only the knobs that change what a query retrieves, hiding the
@@ -582,6 +615,7 @@ export default function RetrievalOptions({
   disabled = false,
   hybridAvailable = false,
   graphRAGAvailable = false,
+  storeCapabilities,
   availableModels = [],
   queryOnly = false,
   retrievalOnly = false,
@@ -690,7 +724,11 @@ export default function RetrievalOptions({
   const relevanceOn = decision.relevance && reranker.mode !== 'off';
   const filtering = decision.relevance && reranker.mode === 'filter';
   const strictness = strictnessOf(value);
-  const showSimilarity = !scoreThresholdHidden(value.retrieval.retriever);
+  const showSimilarity = !scoreThresholdHidden(
+    value.retrieval.retriever,
+    storeCapabilities,
+  );
+  const needsPgvector = pgvectorNote(storeCapabilities);
 
   const relevanceGroup = decision.relevance && (
     <div className="flex flex-col gap-3">
@@ -956,7 +994,16 @@ export default function RetrievalOptions({
           <SettingRow
             label={tr('retrieval.retriever')}
             htmlFor="retrieval-retriever"
-            description={tr('retrieval.retrieverHint')}
+            description={
+              needsPgvector ? (
+                <>
+                  {tr('retrieval.retrieverHint')}{' '}
+                  {tr(`retrieval.needsPgvector.${needsPgvector}`)}
+                </>
+              ) : (
+                tr('retrieval.retrieverHint')
+              )
+            }
             alignStart
           >
             <Select

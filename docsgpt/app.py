@@ -259,11 +259,21 @@ def get_config():
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     decision_available = decisions.available()
+    store = str(settings.VECTOR_STORE or "").lower()
+    store_capabilities = VectorCreator.capabilities(store)
     response = {
         "auth_type": settings.AUTH_TYPE,
         "requires_auth": settings.AUTH_TYPE in ["simple_jwt", "session_jwt", "oidc"],
         "graphrag_available": graphrag_available(),
-        "hybrid_available": "keyword_search" in VectorCreator.capabilities(settings.VECTOR_STORE),
+        # Both kept one release for older frontends; ``vector_store`` says the same and more.
+        "hybrid_available": "keyword_search" in store_capabilities,
+        # The vector store, its tier and capabilities (vectorstore/base.py),
+        # so the UI hides a control the store can't honour.
+        "vector_store": {
+            "name": store,
+            "tier": VectorCreator.tier(store),
+            "capabilities": sorted(store_capabilities),
+        },
         # What OCR is here, for a source's "Read scanned pages and images"
         # switch: "off" (OCR_ENABLED is off: nothing to switch), "free" (a
         # local engine or the operator's own hardware) or "paid" (its pages

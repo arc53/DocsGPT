@@ -42,6 +42,7 @@ import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
   type RetrievalOptionsValue,
+  type StoreCapabilities,
   type SourceOcrMode,
   sourceHasFileLinks,
   sourceReadsFiles,
@@ -56,6 +57,8 @@ interface SourceConfigModalProps {
   onReingest: (document: Doc) => void;
   hybridAvailable?: boolean;
   graphRAGAvailable?: boolean;
+  // The vector store's capabilities (see RetrievalOptions).
+  storeCapabilities?: StoreCapabilities;
   availableModels?: Model[];
   // The decision-model controls the operator turned on (/api/config).
   decision?: DecisionFeatures;
@@ -92,6 +95,7 @@ export default function SourceConfigModal({
   onReingest,
   hybridAvailable = false,
   graphRAGAvailable = false,
+  storeCapabilities,
   availableModels = [],
   decision = NO_DECISION_FEATURES,
   sourceOcr = 'off',
@@ -415,6 +419,7 @@ export default function SourceConfigModal({
               disabled={isReadOnly}
               hybridAvailable={hybridAvailable}
               graphRAGAvailable={graphRAGAvailable}
+              storeCapabilities={storeCapabilities}
               availableModels={availableModels}
               decision={decision}
               linksAvailable={sourceHasFileLinks(document?.provider)}

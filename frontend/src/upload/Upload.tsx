@@ -242,6 +242,7 @@ function Upload({
   const {
     graphRAGAvailable,
     hybridAvailable,
+    storeCapabilities,
     availableModels,
     decision,
     sourceOcr,
@@ -1342,6 +1343,7 @@ function Upload({
                     onChange={setRetrievalOptions}
                     hybridAvailable={hybridAvailable}
                     graphRAGAvailable={graphRAGAvailable}
+                    storeCapabilities={storeCapabilities}
                     availableModels={availableModels}
                     decision={decision}
                     variant="create"

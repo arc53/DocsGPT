@@ -4888,6 +4888,11 @@
             "agentic_tool": "On-demand search tool",
             "prefetch": "Pre-fetch into context"
           },
+          "needsPgvector": {
+            "both": "Hybrid and GraphRAG need the pgvector vector store.",
+            "graphrag": "GraphRAG needs the pgvector vector store.",
+            "hybrid": "Hybrid needs the pgvector vector store."
+          },
           "note": "These changes take effect immediately, no re-ingest needed.",
           "rephraseQuery": "Rephrase query before search",
           "retriever": "Retriever",
@@ -5003,6 +5008,7 @@
         "scoreKinds": {
           "cosine_similarity": "similarity",
           "l2_distance": "distance",
+          "native": "score",
           "rrf": "RRF"
         },
         "showLess": "Show less",

@@ -7,6 +7,7 @@ import {
   optionsToConfig,
   isPrescreenConfigValid,
   chunkingChanged,
+  pgvectorNote,
   scoreThresholdHidden,
   sourceHasFileLinks,
   sourceOcrMode,
@@ -477,6 +478,30 @@ describe('scoreThresholdHidden', () => {
   it('hides the threshold for hybrid and graphrag', () => {
     expect(scoreThresholdHidden('hybrid')).toBe(true);
     expect(scoreThresholdHidden('graphrag')).toBe(true);
+  });
+
+  it('hides the threshold where the vector store has none', () => {
+    expect(scoreThresholdHidden('classic', ['keyed_lookup'])).toBe(true);
+    expect(scoreThresholdHidden('classic', ['score_threshold'])).toBe(false);
+  });
+
+  it('shows it while the store is unknown (an older backend)', () => {
+    expect(scoreThresholdHidden('classic', null)).toBe(false);
+    expect(scoreThresholdHidden('classic', undefined)).toBe(false);
+  });
+});
+
+describe('pgvectorNote', () => {
+  it('says which retrievers the store lacks', () => {
+    expect(pgvectorNote([])).toBe('both');
+    expect(pgvectorNote(['keyword_search'])).toBe('graphrag');
+    expect(pgvectorNote(['graphrag'])).toBe('hybrid');
+    expect(pgvectorNote(['graphrag', 'keyword_search'])).toBeNull();
+  });
+
+  it('says nothing while the store is unknown', () => {
+    expect(pgvectorNote(null)).toBeNull();
+    expect(pgvectorNote(undefined)).toBeNull();
   });
 });
 
