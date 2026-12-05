@@ -1671,16 +1671,16 @@ def _check_analytics(env: Mapping[str, str], broker_url: Optional[str]) -> Check
 STORE_CAPABILITY_SETTINGS = {"GRAPHRAG_ENABLED": "graphrag"}
 
 
-def _store_client_missing(name: str, env: Mapping[str, str], docker: bool) -> Optional[str]:
+def _store_client_missing(name: str, docker: bool) -> Optional[str]:
     """Why the services can't reach the store's client library, or None when they can (or it needs none).
 
     Importing a store class never imports its client (the store asks for it on first use), so a store that loads
     proves nothing. Natively the services run in this Python, so the client is looked for here; in Docker they
-    run the published images, which carry no store client unless ``EXTRAS`` names an image built with it.
+    run the image ``DOCSGPT_IMAGE_TAG`` names, which this cannot look inside. The published images carry no store
+    client, and ``EXTRAS`` in the settings changes nothing there (only a build reads it), so it is not consulted.
 
     Args:
         name: The ``VECTOR_STORE`` name.
-        env: The stack's settings file.
         docker: Whether the services run in this stack's containers.
 
     Returns:
@@ -1693,11 +1693,9 @@ def _store_client_missing(name: str, env: Mapping[str, str], docker: bool) -> Op
     if not extra:
         return None
     if docker:
-        built_with = {item.strip() for item in (env.get("EXTRAS") or "").split(",")}
-        if extra in built_with:
-            return None
-        return (f"the published DocsGPT images leave out its client ({', '.join(optional_deps.EXTRAS[extra])}); "
-                f"run an image built with --build-arg EXTRAS={extra}")
+        return (f"the published DocsGPT images leave out its client ({', '.join(optional_deps.EXTRAS[extra])}), "
+                f"so the services can't reach it unless DOCSGPT_IMAGE_TAG names an image built with "
+                f"--build-arg EXTRAS={extra}")
     missing = [module for module in optional_deps.EXTRAS[extra] if not optional_deps.is_available(module)]
     return optional_deps.missing_message(missing[0]) if missing else None
 
@@ -1730,7 +1728,7 @@ def _check_vector_store(env: Mapping[str, str], docker: bool = False) -> Check:
     except Exception as exc:  # noqa: BLE001 - a store whose package is missing is reported, not raised
         return Check("store", "warn", f"{name} cannot be loaded: {_first_error(exc)}")
     detail = f"{name} ({store_class.tier} tier)"
-    client = _store_client_missing(name, env, docker)
+    client = _store_client_missing(name, docker)
     if client:
         detail = f"{detail}; {client}"
     missing = [

@@ -1757,12 +1757,14 @@ class TestVectorStoreCheck:
         monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: True)
         check = commands._check_vector_store({"VECTOR_STORE": "mongodb"}, docker=True)
         assert check.level == "warn"
-        assert "EXTRAS=mongodb" in check.detail
+        assert "unless DOCSGPT_IMAGE_TAG names an image built with --build-arg EXTRAS=mongodb" in check.detail
 
-    def test_in_docker_an_image_built_with_the_extra_is_fine(self, monkeypatch):
+    def test_in_docker_extras_in_the_settings_say_nothing_about_the_image(self, monkeypatch):
+        """The stack runs the image DOCSGPT_IMAGE_TAG names and never builds one, so EXTRAS there changes nothing."""
         monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: False)
         check = commands._check_vector_store({"VECTOR_STORE": "milvus", "EXTRAS": "docling, milvus"}, docker=True)
-        assert check.level == "ok"
+        assert check.level == "warn"
+        assert "--build-arg EXTRAS=milvus" in check.detail
 
     def test_settings_that_do_not_load_are_a_warning(self):
         check = commands._check_vector_store({"VECTOR_STORE": "not-a-store"})
