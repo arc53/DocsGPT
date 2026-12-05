@@ -23,7 +23,7 @@ from docsgpt.parser.remote.page_content import (
 )
 from docsgpt.parser.schema.base import Document
 from docsgpt.core.url_validation import validate_url, SSRFError
-from docsgpt.security.safe_url import UnsafeUserUrlError
+from docsgpt.security.safe_url import UnresolvableHostError, UnsafeUserUrlError
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +148,7 @@ def _read_entries(
     on_page: Callable[[str], None],
     on_child: Callable[[str], None],
     done: Callable[[], bool],
+    on_partial: Optional[Callable[[], None]] = None,
 ) -> bool:
     """Read a sitemap's ``<url>`` and ``<sitemap>`` entries incrementally.
 
@@ -164,6 +165,9 @@ def _read_entries(
         on_page: Called with each ``<url>``'s first ``<loc>``.
         on_child: Called with each ``<sitemap>``'s first ``<loc>``.
         done: Checked after each entry; True stops the reading.
+        on_partial: Called when the reading stops before the end of the
+            XML (it stops parsing, or nests too deep), so entries after the
+            stop may be missing.
 
     Returns:
         False when ``done`` stopped the reading, True otherwise.
@@ -175,6 +179,8 @@ def _read_entries(
             if event == "start":
                 if len(open_elements) >= MAX_XML_NESTING:
                     logger.warning(f"Stopped reading a sitemap whose elements are nested more than {MAX_XML_NESTING} deep")
+                    if on_partial is not None:
+                        on_partial()
                     return True
                 open_elements.append([element, ""])
                 continue
@@ -198,6 +204,8 @@ def _read_entries(
         # ValueError covers defusedxml's refusals and an encoding expat
         # still won't take: one bad sitemap never fails the ingest.
         logger.warning(f"Stopped reading a sitemap that could not be parsed: {e}")
+        if on_partial is not None:
+            on_partial()
     return True
 
 
@@ -230,8 +238,8 @@ class SitemapLoader:
         # ``{url: reason}`` of the pages that could not be fetched (not those
         # that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
-        # Whether a sitemap of the last walk could not be fetched, so a page
-        # it doesn't list may still be on the site.
+        # Whether a sitemap of the last walk could not be fetched or read
+        # whole, so a page it doesn't list may still be on the site.
         self.listing_failed = False
         # page_key of every page URL the current walk collected, so
         # duplicates and variants (``/a``, ``/a/``, ``/a#x``) count once.
@@ -401,6 +409,10 @@ class SitemapLoader:
             response.raise_for_status()
         except UnsafeUserUrlError as e:
             logger.error(f"URL validation failed for sitemap: {sitemap_url}. Error: {e}")
+            if isinstance(e, UnresolvableHostError):
+                # Its name did not resolve (DNS), perhaps only for now; an
+                # address refused as unsafe lists nothing that is on the site.
+                self.listing_failed = True
             return []
         except Exception as e:
             logger.error(f"Failed to fetch sitemap: {sitemap_url}. Error: {e}")
@@ -413,7 +425,11 @@ class SitemapLoader:
         # undone by requests; a gzip *file* is not).
         if _is_gzip(content):
             content = _gunzip(content, sitemap_url)
-            return [] if content is None else self._parse_sitemap(content, visited, depth, budget)
+            if content is None:
+                # Corrupt or too large: what it lists is unknown.
+                self.listing_failed = True
+                return []
+            return self._parse_sitemap(content, visited, depth, budget)
         if self._is_sitemap(response, content):
             return self._parse_sitemap(content, visited, depth, budget)
         return []
@@ -436,7 +452,8 @@ class SitemapLoader:
         The URL budget is shared by the whole walk: once it is spent, no more
         page URLs are collected (the file isn't read further) and no more
         child sitemaps are fetched. XML that stops parsing keeps the entries
-        read before the error rather than failing the whole ingest. A child
+        read before the error rather than failing the whole ingest, and marks
+        the walk's listing failed (``listing_failed``). A child
         entry that turns out not to be a sitemap is dropped: only ``<url>``
         entries are pages, and only after ``accept``. A page counts once per
         walk (by ``page_key``).
@@ -487,7 +504,11 @@ class SitemapLoader:
 
         # The tree is gone once this returns, so it isn't held while the
         # child sitemaps are walked.
-        if not _read_entries(sitemap_content, take_page, take_child, lambda: remaining() == 0):
+        def partial() -> None:
+            # Entries past where the reading stopped are unknown, not gone.
+            self.listing_failed = True
+
+        if not _read_entries(sitemap_content, take_page, take_child, lambda: remaining() == 0, partial):
             return urls
 
         # Check for nested sitemaps

@@ -17,7 +17,7 @@ from docsgpt.parser.remote.sitemap_loader import (
     _read_entries,
 )
 from docsgpt.parser.schema.base import Document
-from docsgpt.security.safe_url import UnsafeUserUrlError
+from docsgpt.security.safe_url import UnresolvableHostError, UnsafeUserUrlError
 
 NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 
@@ -140,6 +140,28 @@ class TestCollectUrls:
     def test_a_sitemap_that_fails_to_fetch_lists_nothing(self, error):
         with patch.object(sitemap_loader, "fetch_page", side_effect=error):
             assert SitemapLoader().collect_urls(["http://169.254.169.254/"]) == []
+
+    @pytest.mark.parametrize("error, failed", [
+        (UnsafeUserUrlError("hostname 'x.io' resolves to blocked address 10.0.0.5"), False),
+        (UnresolvableHostError("could not resolve hostname 'x.io'"), True),
+    ])
+    def test_only_a_host_that_did_not_resolve_is_a_failed_listing(self, error, failed):
+        loader = SitemapLoader()
+        with patch.object(sitemap_loader, "fetch_page", side_effect=error):
+            loader.collect_urls(["https://x.io/sitemap.xml"])
+        assert loader.listing_failed is failed
+
+    @pytest.mark.parametrize("body, failed", [
+        (_urlset("https://e.io/a", "https://e.io/b"), False),
+        (_urlset("https://e.io/a", "https://e.io/b")[:-30], True),
+        (b'<?xml version="1.0"?><urlset><url><loc>https://e.io/a</loc></url>' + b"<a>" * 20 + b"</urlset>", True),
+    ], ids=["whole", "cut-off", "nested-too-deep"])
+    def test_a_sitemap_read_only_in_part_is_a_failed_listing(self, body, failed):
+        url = "https://e.io/sitemap.xml"
+        loader = SitemapLoader()
+        with patch.object(sitemap_loader, "fetch_page", _serve({url: body})):
+            assert loader.collect_urls([url])[0] == "https://e.io/a"
+        assert loader.listing_failed is failed
 
 
 @pytest.mark.unit
