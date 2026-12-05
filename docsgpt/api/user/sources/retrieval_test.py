@@ -34,7 +34,6 @@ from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
 from docsgpt.retriever.dispatcher import Dispatcher
-from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.retriever.stages.relevance import relevance_enabled
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import RetrievalConfig, SourceConfig, validation_message
@@ -153,20 +152,6 @@ class SourceSearch(Resource):
         # trusting the body's presence, or a source whose saved config is
         # expensive could never be tested at all (see the ceiling below).
         ad_hoc = retrieval != saved
-
-        # RetrievalConfig.retriever is a free string, so an unknown key would
-        # only blow up inside RetrieverCreator — a caller's typo must be a 400,
-        # not a 500.
-        if retrieval.retriever not in RetrieverCreator.retrievers:
-            return make_response(
-                jsonify(
-                    {
-                        "success": False,
-                        "message": f"Unknown retriever '{retrieval.retriever}'.",
-                    }
-                ),
-                400,
-            )
 
         # Prescreen screens candidate_k candidates in batches of batch_size, one
         # synchronous LLM call each, so candidate_k=500 / batch_size=1 is 500

@@ -272,6 +272,33 @@ class TestRelevanceOrPrescreen:
 
 
 @pytest.mark.unit
+class TestRetrieverName:
+    """A source names a registered retriever; a blank name is no name."""
+
+    @pytest.mark.parametrize("blank", ["", "   ", None])
+    def test_a_blank_name_is_the_default(self, blank):
+        assert RetrievalConfig.model_validate({"retriever": blank}).retriever == "classic"
+
+    def test_a_name_is_stripped(self):
+        assert RetrievalConfig.model_validate({"retriever": " hybrid "}).retriever == "hybrid"
+
+    def test_an_unknown_name_is_refused_on_write_with_a_message_a_user_can_act_on(self):
+        with pytest.raises(ValidationError) as caught:
+            SourceConfig.model_validate({"retrieval": {"retriever": "bogus"}})
+        assert validation_message(caught.value, "static") == "Unknown retriever 'bogus'."
+
+    def test_every_registered_name_is_accepted(self):
+        from docsgpt.retriever.retriever_creator import RetrieverCreator
+
+        for name in RetrieverCreator.retrievers:
+            assert RetrievalConfig(retriever=name).retriever == name
+
+    def test_a_stored_row_with_an_unknown_name_reads_as_classic_and_keeps_the_rest(self):
+        cfg = SourceConfig.parse({"chunking": {"max_tokens": 900}, "retrieval": {"retriever": "bogus", "chunks": 9}})
+        assert (cfg.retrieval.retriever, cfg.retrieval.chunks, cfg.chunking.max_tokens) == ("classic", 9, 900)
+
+
+@pytest.mark.unit
 class TestGraphConfig:
     def test_defaults(self):
         g = GraphConfig()

@@ -348,6 +348,21 @@ class TestConnectorRetriever:
     def test_without_one_nothing_is_added(self, app, pg_conn, lists):
         assert self._config(app, pg_conn, lists) is None
 
+    def test_a_blank_retriever_in_the_config_is_no_retriever(self, app, pg_conn, lists):
+        config = self._config(
+            app, pg_conn, lists, retriever="hybrid", config={"retrieval": {"retriever": "  "}},
+        )
+        assert config["retrieval"]["retriever"] == "hybrid"
+
+    @pytest.mark.parametrize("named", [{"retriever": "bogus"}, {"config": {"retrieval": {"retriever": "bogus"}}}])
+    def test_an_unknown_retriever_is_refused(self, app, pg_conn, lists, named):
+        lists(_Loader(count=1, size=10))
+        apply = _queued()
+        response = _post_remote(app, pg_conn, apply, **named)
+        assert response.status_code == 400
+        assert response.get_json()["message"] == "Unknown retriever 'bogus'."
+        apply.assert_not_called()
+
     def test_a_retrieval_that_is_not_an_object_is_refused(self, app, pg_conn, lists):
         lists(_Loader(count=1, size=10))
         apply = _queued()

@@ -286,7 +286,8 @@ def _with_connector_retriever(form) -> Any:
 
     A connector upload sends its retriever in ``data``; the worker used to store
     it in a column of its own, and ``config.retrieval.retriever`` is the only
-    record now. A retriever the config names wins.
+    record now. A retriever the config names wins; a blank one names none.
+    Validation then refuses a name no retriever is registered under.
 
     Args:
         form: The request form.
@@ -309,7 +310,8 @@ def _with_connector_retriever(form) -> Any:
         retrieval = {}
     elif not isinstance(retrieval, dict):
         return raw  # validation refuses it
-    if retrieval.get("retriever"):
+    named = retrieval.get("retriever")
+    if named is not None and not (isinstance(named, str) and not named.strip()):
         return raw
     return {**config, "retrieval": {**retrieval, "retriever": retriever.strip()}}
 

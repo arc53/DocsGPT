@@ -12,6 +12,7 @@ reproduces today's chunking byte-for-byte.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
@@ -30,17 +31,36 @@ RELEVANCE_OR_PRESCREEN = (
 )
 
 
+#: Why a retrieval config naming a retriever nobody registered is refused; routes show it as it is.
+_UNKNOWN_RETRIEVER = re.compile(r"Unknown retriever '[^'\n]*'\.")
+
+
 def validation_message(error: Exception, default: str) -> str:
     """The message a route returns for a config that failed validation.
 
-    Validation internals stay hidden behind ``default``, except the one rule a
-    user has to act on: relevance and LLM screening are mutually exclusive.
+    Validation internals stay hidden behind ``default``, except the rules a
+    user has to act on: relevance and LLM screening are mutually exclusive,
+    and the retriever must be one this server has.
 
     Args:
         error: The ``ValidationError`` (or ``ValueError``) validation raised.
         default: The route's static message for every other failure.
     """
-    return RELEVANCE_OR_PRESCREEN if RELEVANCE_OR_PRESCREEN in str(error) else default
+    text = str(error)
+    if RELEVANCE_OR_PRESCREEN in text:
+        return RELEVANCE_OR_PRESCREEN
+    unknown = _UNKNOWN_RETRIEVER.search(text)
+    return unknown.group(0) if unknown else default
+
+
+def _known_retrievers() -> Any:
+    """The retriever keys this server has (``RetrieverCreator.retrievers``).
+
+    Imported on use: the retrievers import this module.
+    """
+    from docsgpt.retriever.retriever_creator import RetrieverCreator
+
+    return RetrieverCreator.retrievers
 
 
 def _probability(value: Optional[float]) -> Optional[float]:
@@ -263,6 +283,23 @@ class RetrievalConfig(BaseModel):
     prescreen: Optional[dict] = None  # None = off; else PreScreenConfig dict (D12)
     graph: GraphRetrievalConfig = GraphRetrievalConfig()  # graphrag retriever only
 
+    @field_validator("retriever", mode="before")
+    @classmethod
+    def _registered_retriever(cls, value: Any) -> Any:
+        """Strip the name, read a blank one as unset, and refuse one no retriever is registered under.
+
+        An unknown name would only fail at answer time, when the dispatcher
+        builds the retriever.
+        """
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "classic"
+        if not isinstance(value, str):
+            return value  # the type check refuses it
+        value = value.strip()
+        if value not in _known_retrievers():
+            raise ValueError(f"Unknown retriever '{value}'.")
+        return value
+
     @field_validator("chunks")
     @classmethod
     def _bounded_chunks(cls, value: int) -> int:
@@ -423,6 +460,13 @@ class SourceConfig(BaseModel):
                 readable = False
             if not readable:
                 raw = {**raw, "retrieval": {**retrieval, "reranker": None}}
+        # A row naming a retriever this server does not have (one written
+        # before names were checked, or by a plugin since removed) reads with
+        # the default retriever and keeps the rest.
+        retrieval = raw.get("retrieval")
+        if isinstance(retrieval, dict) and isinstance(retrieval.get("retriever"), str):
+            if retrieval["retriever"].strip() not in {"", *_known_retrievers()}:
+                raw = {**raw, "retrieval": {**retrieval, "retriever": "classic"}}
         try:
             return cls.model_validate(raw)
         except Exception:

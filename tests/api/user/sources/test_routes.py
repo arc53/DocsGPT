@@ -1753,6 +1753,26 @@ class TestSourceConfigResource:
             response = SourceConfigResource().patch(str(src["id"]))
         assert response.status_code == 400
 
+    def test_an_unknown_retriever_is_refused(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceConfigResource
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-unknown"
+        src = _seed_source(pg_conn, user, name="cfg-unknown", type="file")
+
+        with _patch_db(pg_conn), app.test_request_context(
+            f"/api/sources/{src['id']}/config",
+            method="PATCH",
+            json={"retrieval": {"retriever": "bogus"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceConfigResource().patch(str(src["id"]))
+        assert response.status_code == 400
+        assert response.json["message"] == "Unknown retriever 'bogus'."
+        got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)
+        assert (got.get("config") or {}).get("retrieval", {}).get("retriever", "classic") == "classic"
+
     def test_owner_updates_retrieval_no_reingest(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceConfigResource
         from docsgpt.storage.db.repositories.sources import SourcesRepository
