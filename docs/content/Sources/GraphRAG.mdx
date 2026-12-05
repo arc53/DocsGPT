@@ -91,7 +91,11 @@ Like any sync (below), that keeps the graph of every page whose text is unchange
 
 Editing a chunk's text in the source's chunk view takes that chunk's entities and relationships out of the graph and extracts the chunk again, one LLM call. A chunk you add is extracted the same way, within the source's chunk cap.
 
-An entity that several pages mention merges their descriptions into one text, and that text can't be split by page. After you remove a page, such an entity keeps its description from that page until the next full build.
+Each entity and relationship a chunk yields is kept as a separate fact about that chunk, with a short quote from the chunk that states it and the model that extracted it. An entity's description joins what its chunks said, and a relationship's description is the one most of its chunks gave, so when a page goes, what only that page said leaves the graph with it.
+
+Entities merge when they have the same name and the same type: Mercury the planet and Mercury the element stay two entities. Other spellings of a name, such as `ACME Corp` beside `Acme`, are kept as aliases.
+
+A graph built before DocsGPT kept these facts still works, but its descriptions keep a removed page's text, and the graph view says **Rebuild to get evidence for each fact**. **Enable GraphRAG** rebuilds it, at about one LLM call per chunk; DocsGPT never rebuilds it on its own.
 
 ## When a source syncs
 
@@ -176,7 +180,7 @@ GET /api/sources/<source_id>/graph                    # bounded {nodes, edges} o
 GET /api/sources/<source_id>/graph/node/<node_id>     # one node and its neighbors
 ```
 
-The overview is bounded to a default node limit to keep large graphs responsive. Its `stats` carry the whole graph's `nodes` and `edges` counts and `not_extracted`, the source's chunks the graph does not cover (past the cap, failed, or still to come in a running build). The node detail lists each relationship with its description, weight and the chunks it came from, and the node's chunks in the order they were ingested.
+The overview is bounded to a default node limit to keep large graphs responsive. Its `stats` carry the whole graph's `nodes` and `edges` counts, `not_extracted`, the source's chunks the graph does not cover (past the cap, failed, or still to come in a running build), and `needs_evidence_rebuild`, true when some fact was extracted before facts were kept per chunk. The node detail lists each relationship with its description, weight and the chunks it came from, the node's chunks in the order they were ingested, and its `aliases`.
 
 ## Related
 
