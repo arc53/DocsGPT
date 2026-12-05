@@ -52,6 +52,10 @@ type EditError = {
   kind: 'conflict' | 'forbidden' | 'failed';
 } | null;
 
+/** How often, and how many times, a page being indexed is asked for its status. */
+const INDEX_POLL_MS = 3000;
+const INDEX_POLL_LIMIT = 40;
+
 /** Bars in the reader body while a page loads. */
 function ReaderBars() {
   return (
@@ -172,6 +176,52 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
       cancelled = true;
     };
   }, [docId, selectedPath, contentAttempt]);
+
+  // A saved page is indexed in the background: while it is pending, ask again
+  // now and then and take only its status, so the "indexing" stamp clears
+  // without touching the text shown or an open editor's draft.
+  const indexingVersion =
+    page?.embed_status === 'pending' ? page.version : undefined;
+  useEffect(() => {
+    if (!selectedPath || indexingVersion === undefined) return;
+    let cancelled = false;
+    let polls = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      timer = setTimeout(async () => {
+        polls += 1;
+        try {
+          const response = await userService.getWikiPage(
+            docId,
+            selectedPath,
+            tokenRef.current,
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = await response.json();
+          if (cancelled) return;
+          const fresh: WikiPageNode | null = data?.page ?? null;
+          // Changed again since: its status isn't this version's.
+          if (!fresh || fresh.version !== indexingVersion) return;
+          if (fresh.embed_status !== 'pending') {
+            setPage((current) =>
+              current?.version === indexingVersion
+                ? { ...current, embed_status: fresh.embed_status }
+                : current,
+            );
+            return;
+          }
+        } catch (error) {
+          console.error('Error refreshing wiki page status:', error);
+        }
+        if (!cancelled && polls < INDEX_POLL_LIMIT) poll();
+      }, INDEX_POLL_MS);
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [docId, selectedPath, indexingVersion]);
 
   const homeLabel = t('settings.sources.wiki.home');
   const navigatorNodes = useMemo(

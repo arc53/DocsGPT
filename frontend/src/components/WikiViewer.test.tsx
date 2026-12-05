@@ -469,6 +469,90 @@ describe('WikiViewer', () => {
     );
   });
 
+  describe('while the page is indexing', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const tick = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+
+    const pageAt = (status: string, content = 'Body text') =>
+      ok({
+        page: {
+          path: 'company/meeting-types.md',
+          content,
+          version: 2,
+          embed_status: status,
+        },
+      });
+
+    it('clears the indexing stamp once the page is embedded', async () => {
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockResolvedValue(pageAt('embedded'));
+      await render();
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await tick(3000);
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await tick(3000);
+      expect(container.textContent).not.toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      const calls = service.getWikiPage.mock.calls.length;
+      await tick(30000);
+      expect(service.getWikiPage.mock.calls.length).toBe(calls);
+    });
+
+    it('refreshes the status after a save without touching the open editor', async () => {
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('embedded'))
+        .mockResolvedValue(pageAt('embedded', 'Somebody else'));
+      service.updateWikiPage.mockResolvedValue(
+        pageAt('pending', '# Hello\n\nNew body'),
+      );
+      await render(true);
+      await openEditor();
+      await typeDraft('# Hello\n\nNew body');
+      await save();
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await openEditor();
+      await typeDraft('Half-written');
+      await tick(3000);
+      expect(container.textContent).not.toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      // Only the status merged: the text shown and the draft stay.
+      expect(container.textContent).toContain('New body');
+      expect(container.textContent).not.toContain('Somebody else');
+      expect(editor()?.value).toBe('Half-written');
+    });
+
+    it('stops polling when the page is closed', async () => {
+      service.getWikiPage.mockResolvedValue(pageAt('pending'));
+      await render();
+      const calls = service.getWikiPage.mock.calls.length;
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await tick(30000);
+      expect(service.getWikiPage.mock.calls.length).toBe(calls);
+    });
+  });
+
   // Bug: a failed page switch kept the previous page's "Edited by · vN".
   it("drops the previous page's stamp when the next page fails to load", async () => {
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
