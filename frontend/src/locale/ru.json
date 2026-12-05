@@ -5561,12 +5561,15 @@
         },
         "stamp": {
           "agent": "агент",
+          "apiKey": "{{name}} (API-ключ)",
+          "conversion": "Преобразовано из источника",
           "editedBy": "Изменено: {{who}}",
           "human": "человек",
           "indexing": "Индексируется…",
           "notIndexed": "Не проиндексирована",
           "unknown": "неизвестно",
           "version": "v{{version}}",
+          "widget": "{{name}} (виджет)",
           "you": "вы"
         },
         "view": "Просмотр вики"

@@ -6,6 +6,7 @@ import {
   findWikiPage,
   provenanceKey,
   saveWikiPage,
+  stampWho,
   wikiLinkTarget,
   wikiPageLabel,
 } from './wikiViewerUtils';
@@ -37,6 +38,60 @@ describe('provenanceKey', () => {
   it('names the channel before the user', () => {
     expect(provenanceKey('agent', 'user-1', 'user-1')).toBe('agent');
     expect(provenanceKey(null, 'user-1', 'user-1')).toBe('unknown');
+  });
+});
+
+describe('stampWho', () => {
+  const t = (key: string, opts?: Record<string, unknown>) =>
+    opts ? `${key}(${JSON.stringify(opts)})` : key;
+  const page = (
+    via: string,
+    agent?: { id: string; name: string } | null,
+    by: string | null = 'owner',
+  ) => ({
+    path: '/a.md',
+    updated_via: via,
+    updated_by: by,
+    updated_agent: agent,
+  });
+  const bot = { id: 'a1', name: 'Support Bot' };
+
+  it('names the agent behind a widget or API-key edit, not the owner', () => {
+    expect(stampWho(page('widget', bot, null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.widget({"name":"Support Bot"})',
+    );
+    expect(stampWho(page('api_key', bot, null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.apiKey({"name":"Support Bot"})',
+    );
+  });
+
+  it('falls back to "agent" when the agent is gone', () => {
+    expect(stampWho(page('widget', null, null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.widget({"name":"settings.sources.wiki.stamp.agent"})',
+    );
+  });
+
+  it("names an agent's own edit by the agent", () => {
+    expect(stampWho(page('agent', bot), 'owner', t)).toBe('Support Bot');
+    expect(stampWho(page('agent', null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.agent',
+    );
+  });
+
+  it('keeps "you" and "human" for people', () => {
+    expect(stampWho(page('human', null, 'owner'), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.you',
+    );
+    expect(stampWho(page('human', null, 'other'), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.human',
+    );
+  });
+
+  it('says a converted page came from a conversion', () => {
+    expect(provenanceKey('conversion', 'owner', 'owner')).toBe('conversion');
+    expect(stampWho(page('conversion'), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.conversion',
+    );
   });
 });
 

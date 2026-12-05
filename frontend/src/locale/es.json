@@ -5361,12 +5361,15 @@
         },
         "stamp": {
           "agent": "agente",
+          "apiKey": "{{name}} (clave de API)",
+          "conversion": "Convertida desde una fuente",
           "editedBy": "Editado por {{who}}",
           "human": "humano",
           "indexing": "Indexando…",
           "notIndexed": "Sin indexar",
           "unknown": "desconocido",
           "version": "v{{version}}",
+          "widget": "{{name}} (widget)",
           "you": "tú"
         },
         "view": "Ver wiki"

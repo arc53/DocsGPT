@@ -5116,12 +5116,15 @@
         },
         "stamp": {
           "agent": "エージェント",
+          "apiKey": "{{name}}（APIキー）",
+          "conversion": "ソースから変換",
           "editedBy": "{{who}}が編集",
           "human": "人間",
           "indexing": "インデックス作成中…",
           "notIndexed": "未インデックス",
           "unknown": "不明",
           "version": "v{{version}}",
+          "widget": "{{name}}（ウィジェット）",
           "you": "あなた"
         },
         "view": "Wikiを表示"

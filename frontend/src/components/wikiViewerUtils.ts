@@ -8,15 +8,21 @@ export interface WikiPageNode {
   version?: number;
   updated_by?: string | null;
   updated_via?: string | null;
+  /** The agent whose run made the last edit. */
+  updated_agent?: { id: string; name: string } | null;
   updated_at?: string | null;
   content?: string;
 }
 
+export type ProvenanceKey =
+  'you' | 'agent' | 'human' | 'widget' | 'apiKey' | 'conversion' | 'unknown';
+
 /**
  * Who last changed a page, for its stamp. The channel comes first: an agent
- * edit made in the user's own chat is the agent's, not "you".
+ * edit made in the user's own chat is the agent's, not "you", and an edit
+ * through an agent's widget or API key is that channel's, not the owner's.
  *
- * @param via The channel (`human` or `agent`).
+ * @param via The channel (`human`, `agent`, `widget`, `api_key` or `conversion`).
  * @param by The editor's user id.
  * @param currentUserSub The viewing user's id.
  * @returns The stamp key.
@@ -25,11 +31,42 @@ export function provenanceKey(
   via?: string | null,
   by?: string | null,
   currentUserSub?: string | null,
-): 'you' | 'agent' | 'human' | 'unknown' {
+): ProvenanceKey {
   if (via === 'agent') return 'agent';
+  if (via === 'widget') return 'widget';
+  if (via === 'api_key') return 'apiKey';
+  if (via === 'conversion') return 'conversion';
   if (via !== 'human') return 'unknown';
   if (by && currentUserSub && by === currentUserSub) return 'you';
   return 'human';
+}
+
+type Translate = (key: string, opts?: Record<string, unknown>) => string;
+
+/**
+ * The "who" of a page's stamp: "Support Bot (widget)" for an edit made
+ * through an agent's widget, the agent's name for its own edit, "you" or
+ * "human" for a person. A converted page's stamp is the conversion itself.
+ *
+ * @param page The page (its channel, editor and agent).
+ * @param currentUserSub The viewing user's id.
+ * @param t The translator.
+ * @returns The label.
+ */
+export function stampWho(
+  page: Pick<WikiPageNode, 'updated_via' | 'updated_by' | 'updated_agent'>,
+  currentUserSub: string | null | undefined,
+  t: Translate,
+): string {
+  const key = provenanceKey(page.updated_via, page.updated_by, currentUserSub);
+  const agentName = page.updated_agent?.name?.trim() || null;
+  if (key === 'agent' && agentName) return agentName;
+  if (key === 'widget' || key === 'apiKey') {
+    return t(`settings.sources.wiki.stamp.${key}`, {
+      name: agentName ?? t('settings.sources.wiki.stamp.agent'),
+    });
+  }
+  return t(`settings.sources.wiki.stamp.${key}`);
 }
 
 /**

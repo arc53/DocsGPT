@@ -5182,12 +5182,15 @@
         },
         "stamp": {
           "agent": "agent",
+          "apiKey": "{{name}} (API key)",
+          "conversion": "Converted from a source",
           "editedBy": "Edited by {{who}}",
           "human": "human",
           "indexing": "Indexing…",
           "notIndexed": "Not indexed",
           "unknown": "unknown",
           "version": "v{{version}}",
+          "widget": "{{name}} (widget)",
           "you": "you"
         },
         "view": "View wiki"

@@ -5161,12 +5161,15 @@
         },
         "stamp": {
           "agent": "Agent",
+          "apiKey": "{{name}} (API-Schlüssel)",
+          "conversion": "Aus einer Quelle umgewandelt",
           "editedBy": "Bearbeitet von {{who}}",
           "human": "Mensch",
           "indexing": "Wird indexiert…",
           "notIndexed": "Nicht indexiert",
           "unknown": "unbekannt",
           "version": "v{{version}}",
+          "widget": "{{name}} (Widget)",
           "you": "dir"
         },
         "view": "Wiki anzeigen"

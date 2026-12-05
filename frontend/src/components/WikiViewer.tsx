@@ -30,7 +30,7 @@ import {
   buildWikiNavigator,
   embedStatusKey,
   findWikiPage,
-  provenanceKey,
+  stampWho,
   saveWikiPage,
   wikiLinkTarget,
 } from './wikiViewerUtils';
@@ -304,14 +304,16 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     }
   };
 
-  const provenanceLabel = (via?: string | null, by?: string | null): string =>
-    t(`settings.sources.wiki.stamp.${provenanceKey(via, by, currentUserSub)}`);
-
   const stamp = (): string | null => {
     if (!page) return null;
-    const who = provenanceLabel(page.updated_via, page.updated_by);
+    const who = stampWho(page, currentUserSub, t);
     const when = formatRelative(page.updated_at);
-    const parts = [t('settings.sources.wiki.stamp.editedBy', { who })];
+    // A converted page's stamp says so on its own: no one edited it yet.
+    const parts = [
+      page.updated_via === 'conversion'
+        ? who
+        : t('settings.sources.wiki.stamp.editedBy', { who }),
+    ];
     if (when) parts.push(when);
     // Version 0 is a deleted page the next save recreates.
     if (page.version) {

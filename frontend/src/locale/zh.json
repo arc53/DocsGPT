@@ -5113,12 +5113,15 @@
         },
         "stamp": {
           "agent": "智能体",
+          "apiKey": "{{name}}（API 密钥）",
+          "conversion": "由来源转换而来",
           "editedBy": "由{{who}}编辑",
           "human": "人工",
           "indexing": "正在索引…",
           "notIndexed": "未索引",
           "unknown": "未知",
           "version": "v{{version}}",
+          "widget": "{{name}}（小组件）",
           "you": "您"
         },
         "view": "查看 Wiki"
