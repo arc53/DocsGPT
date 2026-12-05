@@ -6554,18 +6554,13 @@ def _save_source_sync_state(
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
     """Whether a sync may change a source's index file by file rather than rebuild it.
 
-    Not when the vector store can't list, add and delete single chunks
-    (``supports_chunk_edits``), and not when the index was embedded with
-    another model than the one configured now: new chunks would sit beside
-    vectors of another model.
+    Every store lists, adds and deletes single chunks; not when the index was
+    embedded with another model than the one configured now: new chunks would
+    sit beside vectors of another model.
 
     Args:
         row: The source's row.
     """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
-
-    if not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        return False
     model = row.get("model")
     return not model or model == settings.EMBEDDINGS_NAME
 
@@ -9757,14 +9752,8 @@ def _website_to_change(source_id: str, user: str) -> Dict[str, Any]:
     """Read a Website source under its index lock, refusing a page change it can't take.
 
     Raises:
-        ValueError: The store can't change single pages, or the source is gone or a wiki.
+        ValueError: The source is gone or a wiki.
     """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
-
-    if not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        raise ValueError(
-            f"The {settings.VECTOR_STORE} vector store can't change single pages; sync the source instead"
-        )
     with db_readonly() as conn:
         source = SourcesRepository(conn).get_any(source_id, user)
     if not source:

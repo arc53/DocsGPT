@@ -1556,12 +1556,12 @@ class TestAWikiIsNotEditedAsAWebsite:
         assert "extra.md" in saved["directory_structure"]
 
 
-class TestAStoreWithoutChunkEdits:
-    """Elasticsearch can't change single chunks: page changes are refused or rebuilt, never faked."""
+class TestElasticsearchChangesSinglePages:
+    """Every store lists, adds and deletes single chunks, Elasticsearch included: page changes are page by page."""
 
     @pytest.fixture(autouse=True)
     def _elasticsearch(self):
-        with patch("docsgpt.api.user.sources.website.settings.VECTOR_STORE", "elasticsearch"):
+        with patch("docsgpt.core.settings.settings.VECTOR_STORE", "elasticsearch"):
             yield
 
     @pytest.mark.parametrize(
@@ -1571,24 +1571,21 @@ class TestAStoreWithoutChunkEdits:
             ("RemoveWebsitePages", {"file_paths": ["extra.md"]}),
         ],
     )
-    def test_refresh_and_remove_are_refused(self, app, pg_conn, resource, body):
+    def test_refresh_and_remove_queue_the_page_task(self, app, pg_conn, resource, body):
         src = _seed(pg_conn)
-        response, pages_task, _ = _post(app, pg_conn, resource, src, **body)
+        response, pages_task, sync_task = _post(app, pg_conn, resource, src, **body)
 
-        assert response.status_code == 400
-        assert response.json["code"] == "chunks_unsupported"
-        pages_task.delay.assert_not_called()
-        saved = SourcesRepository(pg_conn).get(str(src["id"]), USER)
-        assert saved["remote_data"] == CONFIG
-        assert "extra.md" in saved["directory_structure"]
+        assert response.status_code == 200, response.json
+        pages_task.delay.assert_called_once()
+        sync_task.delay.assert_not_called()
 
-    def test_added_pages_rebuild_the_source(self, app, pg_conn):
+    def test_added_pages_are_appended(self, app, pg_conn):
         src = _seed(pg_conn)
         response, pages_task, sync_task = _post(
             app, pg_conn, "AddWebsitePages", src, entries=[{"url": "https://docs.x.io/new", "mode": "page"}]
         )
 
         assert response.status_code == 200
-        assert response.json["mode"] == "sync"
-        pages_task.delay.assert_not_called()
-        sync_task.delay.assert_called_once()
+        assert response.json["mode"] == "append"
+        pages_task.delay.assert_called_once()
+        sync_task.delay.assert_not_called()

@@ -53,22 +53,6 @@ class MongoDBVectorStore(BaseVectorStore):
     # score, shown with its own label; no similarity threshold is applied to it.
     score_kind = "native"
 
-    def search(
-        self, question, k=2, *args, score_threshold=None, query_vector=None, **kwargs
-    ):
-        """Search via Atlas ``$vectorSearch``; see :meth:`search_with_scores`."""
-        return [
-            doc
-            for doc, _ in self.search_with_scores(
-                question,
-                k,
-                *args,
-                score_threshold=score_threshold,
-                query_vector=query_vector,
-                **kwargs,
-            )
-        ]
-
     def search_with_scores(
         self, question, k=2, *args, score_threshold=None, query_vector=None, **kwargs
     ):
@@ -175,13 +159,6 @@ class MongoDBVectorStore(BaseVectorStore):
     def delete_index(self, *args, **kwargs):
         self._collection.delete_many({"source_id": self._source_id})
 
-    def get_chunks(self):
-        try:
-            return self._scan_chunks()
-        except Exception as e:
-            logging.error(f"Error getting chunks: {e}", exc_info=True)
-            return []
-
     def _scan_chunks(self):
         """Every chunk of this source, one with no text included; a store error raises.
 
@@ -264,18 +241,6 @@ class MongoDBVectorStore(BaseVectorStore):
             self._embedding_key: embedding,
             "source_id": self._source_id,
         }
-
-    def delete_chunk(self, chunk_id):
-        """Delete one of this source's chunks by id.
-
-        The collection holds every source, so the delete is filtered on this
-        source's id: another source's chunk is not touched.
-
-        Returns:
-            bool: False when this source has no such chunk or the delete
-            failed (logged).
-        """
-        return self.delete_chunks([chunk_id]) == 1
 
     def delete_chunks(self, chunk_ids) -> int:
         """Delete several of this source's chunks in one ``delete_many``.

@@ -2684,24 +2684,6 @@ class TestConnectorFailedFiles:
 @pytest.mark.unit
 class TestIncrementalSafety:
 
-    def test_a_store_that_cannot_edit_chunks_syncs_in_full(self, harness, monkeypatch):
-        harness.sync()
-        monkeypatch.setattr(
-            "docsgpt.vectorstore.vector_creator.VectorCreator.supports_chunk_edits", lambda type_: False,
-        )
-        harness.reset()
-        # Nothing changed: kept as it is, whatever the store.
-        assert harness.sync()["status"] == "unchanged"
-        assert harness.loader.full_downloads == 0
-
-        harness.loader.files["id2"]["version"] = "v2"
-        harness.sync()
-        harness.sync()
-
-        # The change rebuilds the index once; the sync after it finds nothing to do.
-        assert harness.loader.full_downloads == 1
-        assert harness.loader.single_downloads == []
-
     def test_a_failed_chunk_listing_changes_nothing_and_the_next_sync_redoes_it(self, harness):
         harness.sync()
         path = os.path.join("Docs", "doc2.md")

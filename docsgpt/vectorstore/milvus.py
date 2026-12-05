@@ -137,10 +137,6 @@ class MilvusStore(BaseVectorStore):
             metadata=row.get("metadata") or {},
         )
 
-    def search(self, question: str, k: int = 2, *args, **kwargs) -> List[Document]:
-        """Return the ``k`` nearest chunks for ``question``."""
-        return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
-
     def search_with_scores(
         self,
         question: str,
@@ -237,14 +233,6 @@ class MilvusStore(BaseVectorStore):
             logging.error("Error deleting index: %s", e, exc_info=True)
             return None
 
-    def get_chunks(self) -> List[Dict[str, Any]]:
-        """Return every chunk stored for this source."""
-        try:
-            return self._scan_chunks()
-        except Exception as e:
-            logging.error("Error getting chunks: %s", e, exc_info=True)
-            return []
-
     def _scan_chunks(self) -> List[Dict[str, Any]]:
         """Every chunk of this source; a client error raises."""
         rows = self._client.query(
@@ -272,15 +260,6 @@ class MilvusStore(BaseVectorStore):
             raise ValueError(f"Chunk text is over Milvus' {TEXT_MAX_BYTES:,}-byte text field")
         ids = self.add_texts([text], [metadata or {}])
         return ids[0]
-
-    def delete_chunk(self, chunk_id: str) -> bool:
-        """Delete one of this source's chunks by id.
-
-        Returns:
-            False when this source has no such chunk (another source's id
-            included) or the delete failed (logged).
-        """
-        return self.delete_chunks([chunk_id]) == 1
 
     def delete_chunks(self, chunk_ids: Iterable[str]) -> int:
         """Delete several of this source's chunks in one call.

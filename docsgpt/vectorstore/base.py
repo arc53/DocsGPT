@@ -548,8 +548,7 @@ class BaseVectorStore(ABC):
     def __init__(self):
         pass
 
-    @abstractmethod
-    def search(self, *args, **kwargs):
+    def search(self, question, k=2, *args, **kwargs):
         """Search for similar documents/chunks in the vectorstore.
 
         Implementations accept an optional ``query_vector`` kwarg: the query
@@ -557,8 +556,16 @@ class BaseVectorStore(ABC):
         instead of once per store. A store that cannot use it must still swallow
         the kwarg (every signature here ends in ``**kwargs``) and embed the
         question itself.
+
+        The default returns the documents of :meth:`search_with_scores`, so a
+        store implements one of the two.
+
+        Raises:
+            NotImplementedError: The store implements neither.
         """
-        pass
+        if type(self).search_with_scores is BaseVectorStore.search_with_scores:
+            raise NotImplementedError(f"{type(self).__name__} implements neither search nor search_with_scores")
+        return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
 
     def keyword_search(self, question, k=10):
         """Keyword/full-text search.
@@ -697,16 +704,33 @@ class BaseVectorStore(ABC):
         pass
 
     def get_chunks(self, *args, **kwargs):
-        """Get all chunks from the vectorstore"""
-        pass
+        """Every chunk of this source, ``[]`` when the store fails (logged).
+
+        The default reads :meth:`_scan_chunks` when the store overrides it,
+        so a store implements the unguarded listing once; it returns ``None``
+        for a store that can list neither way.
+        """
+        if type(self)._scan_chunks is BaseVectorStore._scan_chunks:
+            return None
+        try:
+            return self._scan_chunks()
+        except Exception as e:
+            logging.error("Error getting chunks: %s", e, exc_info=True)
+            return []
 
     def add_chunk(self, text, metadata=None, *args, **kwargs):
         """Add a single chunk to the vectorstore"""
         pass
 
     def delete_chunk(self, chunk_id, *args, **kwargs):
-        """Delete a specific chunk from the vectorstore"""
-        pass
+        """Delete one of this source's chunks, True when it went.
+
+        The default goes through :meth:`delete_chunks` when the store
+        overrides it, and does nothing otherwise.
+        """
+        if type(self).delete_chunks is BaseVectorStore.delete_chunks:
+            return None
+        return self.delete_chunks([chunk_id]) == 1
 
     def update_chunk(self, chunk_id: str, text: str, metadata: dict) -> str:
         """Replace a chunk's text and metadata, returning the id it is now under.
@@ -847,14 +871,6 @@ class BaseVectorStore(ABC):
             NotImplementedError: The store cannot swap a staged index in.
         """
         raise NotImplementedError(f"{type(self).__name__} cannot swap in a staged index")
-
-    @classmethod
-    def supports_chunk_edits(cls) -> bool:
-        """Whether the store overrides ``add_chunk``, ``get_chunks`` and ``delete_chunk`` (the base ones do nothing)."""
-        return all(
-            getattr(cls, name) is not getattr(BaseVectorStore, name)
-            for name in ("add_chunk", "get_chunks", "delete_chunk")
-        )
 
     def delete_chunks_by_source_path(self, path: str) -> int:
         """Delete every chunk whose ``metadata.source`` equals ``path``; returns how many were deleted.

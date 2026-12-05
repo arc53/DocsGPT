@@ -44,12 +44,6 @@ class VectorCreator:
         return getattr(importlib.import_module(module_name), class_name)
 
     @classmethod
-    def supports_chunk_edits(cls, type: str) -> bool:
-        """Whether the ``VECTOR_STORE`` named ``type`` can edit single chunks; False when unknown."""
-        vectorstore_class = cls._load(type)
-        return bool(vectorstore_class and vectorstore_class.supports_chunk_edits())
-
-    @classmethod
     def supports_staged_rebuild(cls, type: str) -> bool:
         """Whether the ``VECTOR_STORE`` named ``type`` can swap a staged rebuild in at once; False when unknown."""
         vectorstore_class = cls._load(type)

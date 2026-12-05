@@ -1,4 +1,5 @@
-from typing import Iterable, List, Tuple
+import logging
+from typing import Any, Dict, Iterable, List, Optional
 
 from docsgpt.core.optional_deps import require
 from docsgpt.vectorstore.base import BaseVectorStore
@@ -74,10 +75,6 @@ class ElasticsearchStore(BaseVectorStore):
     # Elasticsearch's own ``_score`` for the ``cosine`` similarity, not a cosine
     # value: shown with its own label, and no similarity threshold applies.
     score_kind = "native"
-
-    def search(self, question, k=2, *args, query_vector=None, **kwargs):
-        """Return the ``k`` nearest chunks of this source; see :meth:`search_with_scores`."""
-        return [doc for doc, _ in self.search_with_scores(question, k, *args, query_vector=query_vector, **kwargs)]
 
     def search_with_scores(self, question, k=2, *args, query_vector=None, **kwargs):
         """Plain kNN over the ``vector`` field, filtered to this source.
@@ -178,7 +175,9 @@ class ElasticsearchStore(BaseVectorStore):
             )
 
         for i, (text, vector) in enumerate(zip(texts, vectors)):
-            metadata = metadatas[i] if metadatas else {}
+            # Stamped last: the search and chunk filters read it, so metadata
+            # can't file a chunk under another source.
+            metadata = {**(metadatas[i] if metadatas else {}), "source_id": self.source_id}
 
             requests.append(
                 {
@@ -216,24 +215,61 @@ class ElasticsearchStore(BaseVectorStore):
         self._es_connection.delete_by_query(index=self.index_name, query={"match": {
                                       "metadata.source_id.keyword": self.source_id}},)
 
-    def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
-        """Clear parent metadata from these source's documents without embedding."""
+    def _source_filter(self) -> Dict[str, Any]:
+        """Term query matching this source's chunks."""
+        return {"term": {"metadata.source_id.keyword": self.source_id}}
+
+    def _scan_chunks(self) -> List[Dict[str, Any]]:
+        """Every chunk of this source, through a scroll; a client error raises.
+
+        Returns:
+            ``{"doc_id", "text", "metadata"}`` per chunk; none before the index exists.
+        """
+        if not self._es_connection.indices.exists(index=self.index_name):
+            return []
+        from elasticsearch.helpers import scan
+
+        hits = scan(
+            self._es_connection,
+            index=self.index_name,
+            query={"query": self._source_filter()},
+            _source=["text", "metadata"],
+        )
+        return [
+            {
+                "doc_id": str(hit["_id"]),
+                "text": hit.get("_source", {}).get("text") or "",
+                "metadata": hit.get("_source", {}).get("metadata") or {},
+            }
+            for hit in hits
+        ]
+
+    def add_chunk(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> str:
+        """Embed and index one chunk under this source, returning its id."""
+        return self.add_texts([text], [dict(metadata or {})])[0]
+
+    def delete_chunks(self, chunk_ids: Iterable[str]) -> int:
+        """Delete several of this source's chunks in one ``delete_by_query``.
+
+        The index holds every source, so the delete is filtered on this
+        source's id too: another source's chunk is not touched.
+
+        Args:
+            chunk_ids: Ids to delete; other sources' and missing ids are skipped.
+
+        Returns:
+            How many were deleted; 0 when the client failed (logged).
+        """
         ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids))
         if not ids:
-            return []
-        result = self.docsearch.update_by_query(
-            index=self.index_name,
-            query={
-                "bool": {
-                    "filter": [
-                        {"term": {"metadata.source_id.keyword": self.source_id}},
-                        {"ids": {"values": ids}},
-                    ]
-                }
-            },
-            script={"lang": "painless", "source": "ctx._source.metadata.remove('parent_text')"},
-            refresh=True,
-        )
-        if result.get("timed_out") or result.get("failures"):
-            raise RuntimeError("Elasticsearch parent metadata update was incomplete")
-        return [(chunk_id, chunk_id) for chunk_id in ids]
+            return 0
+        try:
+            result = self._es_connection.delete_by_query(
+                index=self.index_name,
+                query={"bool": {"filter": [self._source_filter(), {"ids": {"values": ids}}]}},
+                refresh=True,
+            )
+            return int(result.get("deleted") or 0)
+        except Exception as e:
+            logging.error("Error deleting chunks: %s", e, exc_info=True)
+            return 0

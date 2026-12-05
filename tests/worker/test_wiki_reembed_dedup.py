@@ -67,7 +67,6 @@ def wiki(pg_conn, patch_worker_db, held_lock, monkeypatch):
     for module in ("docsgpt.api.user.idempotency", "docsgpt.agents.tools.wiki"):
         monkeypatch.setattr(f"{module}.db_session", _use_pg_conn)
         monkeypatch.setattr(f"{module}.db_readonly", _use_pg_conn)
-    monkeypatch.setattr("docsgpt.agents.tools.wiki._store_denied", lambda: None)
     monkeypatch.setattr(WikiTool, "_write_denied", lambda self: None)
 
     store = _MemoryStore()

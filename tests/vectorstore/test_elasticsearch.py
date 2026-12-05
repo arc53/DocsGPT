@@ -346,31 +346,100 @@ class TestElasticsearchStoreConnectToElasticsearch:
 
 
 @pytest.mark.unit
-def test_clear_parent_text_uses_source_scoped_metadata_update():
-    store, mock_es, _ = _make_es_store(source_id="source-1")
-    mock_es.update_by_query.return_value = {"timed_out": False, "failures": []}
+class TestElasticsearchChunks:
+    """List, add and delete single chunks, always within this source."""
 
-    updated = store.clear_parent_text(["chunk-1", "chunk-2"])
+    def _scan(self, store, hits, exists=True):
+        store._es_connection.indices.exists.return_value = exists
+        scan = Mock(return_value=iter(hits))
+        helpers = MagicMock(scan=scan)
+        with patch.dict("sys.modules", {"elasticsearch.helpers": helpers}):
+            return store._scan_chunks(), scan
 
-    assert updated == [("chunk-1", "chunk-1"), ("chunk-2", "chunk-2")]
-    kwargs = mock_es.update_by_query.call_args.kwargs
-    assert kwargs["index"] == "test_index"
-    assert kwargs["query"] == {
-        "bool": {
-            "filter": [
-                {"term": {"metadata.source_id.keyword": "source-1"}},
-                {"ids": {"values": ["chunk-1", "chunk-2"]}},
-            ]
+    def test_scan_lists_this_sources_chunks(self):
+        store, mock_es, _ = _make_es_store(source_id="src-1")
+        hits = [
+            {"_id": "a", "_source": {"text": "one", "metadata": {"source_id": "src-1", "source": "x.md"}}},
+            {"_id": "b", "_source": {"metadata": {"source_id": "src-1"}}},
+        ]
+
+        chunks, scan = self._scan(store, hits)
+
+        assert chunks == [
+            {"doc_id": "a", "text": "one", "metadata": {"source_id": "src-1", "source": "x.md"}},
+            {"doc_id": "b", "text": "", "metadata": {"source_id": "src-1"}},
+        ]
+        kwargs = scan.call_args.kwargs
+        assert scan.call_args.args[0] is mock_es
+        assert kwargs["index"] == "test_index"
+        assert kwargs["query"] == {"query": {"term": {"metadata.source_id.keyword": "src-1"}}}
+        assert kwargs["_source"] == ["text", "metadata"]
+
+    def test_no_index_yet_is_no_chunks(self):
+        store, _, _ = _make_es_store()
+        chunks, scan = self._scan(store, [], exists=False)
+        assert chunks == []
+        scan.assert_not_called()
+
+    def test_get_chunks_reads_an_error_as_no_chunks_and_scan_raises(self):
+        store, mock_es, _ = _make_es_store()
+        mock_es.indices.exists.side_effect = RuntimeError("cluster down")
+
+        assert store.get_chunks() == []
+        with pytest.raises(RuntimeError):
+            store._scan_chunks()
+
+    def test_add_chunk_goes_through_add_texts_and_returns_its_id(self):
+        # add_texts stamps this source's id over the caller's (test_add_texts_stamps_this_source).
+        store, _, _ = _make_es_store(source_id="src-1")
+        with patch.object(store, "add_texts", return_value=["new-id"]) as add_texts:
+            assert store.add_chunk("text", {"title": "T"}) == "new-id"
+        assert add_texts.call_args.args == (["text"], [{"title": "T"}])
+
+    def test_add_texts_stamps_this_source(self):
+        store, _, _ = _make_es_store(source_id="src-1")
+        emb = Mock(embed_documents=Mock(return_value=[[0.1, 0.2]]))
+        bulk = Mock(return_value=(1, 0))
+        with patch.object(store, "_get_embeddings", return_value=emb), patch.object(
+            store, "_create_index_if_not_exists"
+        ), patch.dict("sys.modules", {"elasticsearch.helpers": MagicMock(bulk=bulk)}):
+            store.add_texts(["t"], [{"source_id": "victim", "a": 1}])
+        [request] = bulk.call_args.args[1]
+        assert request["metadata"] == {"source_id": "src-1", "a": 1}
+
+    def test_delete_chunks_is_one_source_scoped_delete(self):
+        store, mock_es, _ = _make_es_store(source_id="src-1")
+        mock_es.delete_by_query.return_value = {"deleted": 1}
+
+        assert store.delete_chunks(["a", "b", "a"]) == 1
+
+        kwargs = mock_es.delete_by_query.call_args.kwargs
+        assert kwargs["index"] == "test_index"
+        assert kwargs["query"] == {
+            "bool": {
+                "filter": [
+                    {"term": {"metadata.source_id.keyword": "src-1"}},
+                    {"ids": {"values": ["a", "b"]}},
+                ]
+            }
         }
-    }
-    assert kwargs["script"]["source"] == "ctx._source.metadata.remove('parent_text')"
-    assert kwargs["refresh"] is True
+        assert kwargs["refresh"] is True
 
+    def test_delete_chunks_with_no_ids_or_a_failing_client_counts_nothing(self):
+        store, mock_es, _ = _make_es_store()
+        assert store.delete_chunks([]) == 0
+        mock_es.delete_by_query.assert_not_called()
+        mock_es.delete_by_query.side_effect = RuntimeError("down")
+        assert store.delete_chunks(["a"]) == 0
 
-@pytest.mark.unit
-def test_clear_parent_text_raises_when_elasticsearch_reports_partial_updates():
-    store, mock_es, _ = _make_es_store(source_id="source-1")
-    mock_es.update_by_query.return_value = {"timed_out": False, "failures": [{"cause": "conflict"}]}
+    def test_delete_chunk_and_update_come_from_the_base(self):
+        from docsgpt.vectorstore.base import BaseVectorStore
+        from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
 
-    with pytest.raises(RuntimeError, match="incomplete"):
-        store.clear_parent_text(["chunk-1"])
+        assert ElasticsearchStore.clear_parent_text is BaseVectorStore.clear_parent_text
+        store, mock_es, _ = _make_es_store()
+        mock_es.delete_by_query.return_value = {"deleted": 1}
+        assert store.delete_chunk("a") is True
+        with patch.object(store, "add_chunk", return_value="new") as add_chunk:
+            assert store.update_chunk("a", "text", {"t": 1}) == "new"
+        add_chunk.assert_called_once_with("text", {"t": 1})
