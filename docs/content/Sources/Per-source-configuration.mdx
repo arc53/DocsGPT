@@ -128,7 +128,7 @@ Retrieval decides which chunks are pulled in to answer a question. These setting
 | `retriever` | `classic` | Retrieval strategy: `classic`, `hybrid`, or `graphrag`. |
 | `exposure` | `prefetch` | How retrieved context reaches the model: `prefetch` or `agentic_tool` (see below). |
 | `chunks` | `6` | Final number of chunks (top-k) returned to the answer. Range 1–500. Set here, it **overrides** whatever a request asks for. |
-| `score_threshold` | `null` | Minimum similarity score, shown as **Similarity threshold** in the **Filtering** group: it filters on the retriever's own similarity, not on the relevance model's score. Honored by pgvector, MongoDB Atlas, Qdrant and Milvus (MongoDB Atlas scores cosine as `(1 + cos) / 2`, so `0.8` there is cosine `0.6`; Qdrant's score follows `QDRANT_DISTANCE_FUNC`, cosine by default); FAISS, Elasticsearch and the `hybrid` retriever ignore it — the config API returns a `warnings` entry when you set it on one of those. |
+| `score_threshold` | `null` | Minimum similarity score, shown as **Similarity threshold** in the **Filtering** group: it filters on the retriever's own similarity, not on the relevance model's score. Honored only by vector stores with cosine scores (see [Vector Stores](/Deploying/Vector-Stores#capabilities)); the other stores and the `hybrid` retriever ignore it, and the source settings hide it there — the config API returns a `warnings` entry when you set it on one of those. |
 | `rephrase_query` | `true` | Whether to run a query-rephrasing side-call before retrieval. |
 | `prescreen` | `null` | Optional LLM screening (see below). `null` = off. A source sets this or `reranker`, never both. |
 | `graph` | see [GraphRAG](/Sources/GraphRAG#graph-retrieval-settings) | How the `graphrag` retriever walks the graph: `seed_strategy`, `passage_nodes`, `blend_vector`. Ignored by the other retrievers. |
@@ -158,7 +158,7 @@ Requests are also bounded: `chunks` is clamped to 0–500, and `0` still means
 - **`graphrag`** — Knowledge-graph retrieval. Set indirectly when you enable GraphRAG on a source. See [GraphRAG](/Sources/GraphRAG).
 
 <Callout type="warning">
-Keyword search for the **hybrid** retriever is currently implemented only for the **pgvector** vector store. On other stores (FAISS, Qdrant, Milvus, etc.) the keyword half returns nothing, so `hybrid` quietly behaves like `classic` (vector-only).
+Keyword search for the **hybrid** retriever is currently implemented only for the **pgvector** vector store (see [Vector Stores](/Deploying/Vector-Stores#capabilities)). On other stores (FAISS, Qdrant, Milvus, etc.) the keyword half returns nothing, so `hybrid` quietly behaves like `classic` (vector-only).
 </Callout>
 
 ### Exposure: prefetch vs. agentic tool
@@ -309,14 +309,15 @@ While `DECISION_RELEVANCE_ENABLED` is on, a strictness picker next to the query 
 
 ### Reading the scores
 
-The meaning of a score depends on the retriever and the vector store, and the modal labels each one:
+The meaning of a score depends on the retriever and the [vector store](/Deploying/Vector-Stores#capabilities), and the modal labels each one:
 
 | Label | Comes from | How to read it |
 | --- | --- | --- |
-| **similarity** | `classic` on pgvector, MongoDB Atlas, Qdrant or Milvus | Cosine similarity: higher is better, at most 1. This is the value `score_threshold` is compared with. |
+| **similarity** | `classic` on pgvector, Qdrant (cosine distance) or Milvus | Cosine similarity: higher is better, at most 1. This is the value `score_threshold` is compared with. |
 | **distance** | `classic` on FAISS | L2 distance: lower is better, with no fixed upper bound. |
 | **RRF** | `hybrid` | A reciprocal-rank-fusion score. It only orders the results of this query; don't compare it across queries or with a threshold. |
-| **no score** | `graphrag`, and `classic` on Elasticsearch | The retriever ranks chunks without a comparable per-chunk score. A `graphrag` source that has no graph yet falls back to classic retrieval, so its results carry the vector store's scores instead. |
+| **score** | `classic` on Elasticsearch or MongoDB Atlas | The store's own relevance score, on its own scale: higher is better, but it isn't a cosine similarity, so no threshold applies. |
+| **no score** | `graphrag` | The retriever ranks chunks without a comparable per-chunk score. A `graphrag` source that has no graph yet falls back to classic retrieval, so its results carry the vector store's scores instead. |
 
 When nothing comes back and a `score_threshold` is set, the modal says so: lower the threshold to see the near misses.
 
