@@ -66,6 +66,8 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     ```
 
     `POSTGRES_URI` is commented out in the template, and without it the backend skips its database setup.
+    The template also sets `VECTOR_STORE=pgvector`, which needs the pgvector extension in that Postgres: the
+    `docker-compose-dev.yaml` one has it. For a Postgres without it, set `VECTOR_STORE=faiss`.
     `INTERNAL_KEY` is how the worker hands a finished index back to the API, so without it every upload fails
     after parsing. The API and the worker read the same `.env`, so they share the key.
 

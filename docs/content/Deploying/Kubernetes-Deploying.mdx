@@ -138,7 +138,7 @@ File and artifact downloads are streamed through the API (`URL_STRATEGY: backend
 
 ### Vectors: pgvector
 
-The bundled Postgres runs the `pgvector/pgvector` image, and pgvector uses the same database as `POSTGRES_URI`. To keep vectors in a managed Postgres with pgvector, set `PGVECTOR_CONNECTION_STRING` to it. To use Qdrant, apply `deployments/qdrant-deploy.yaml` and `services/qdrant-service.yaml`, and set `VECTOR_STORE: qdrant` and `QDRANT_URL: http://qdrant:6333`. The other stores and their settings are in the [settings reference](/Deploying/Settings-Reference#vector-stores).
+The bundled Postgres runs `arc53/docsgpt-postgres`, the official `postgres:16-alpine` image with the pgvector extension, rebuilt every week; pgvector uses the same database as `POSTGRES_URI`. To keep vectors in a managed Postgres with pgvector, set `PGVECTOR_CONNECTION_STRING` to it. To use Qdrant, apply `deployments/qdrant-deploy.yaml` and `services/qdrant-service.yaml`, and set `VECTOR_STORE: qdrant` and `QDRANT_URL: http://qdrant:6333`. The other stores and their settings are in the [settings reference](/Deploying/Settings-Reference#vector-stores).
 
 ### Alternative: a shared volume
 

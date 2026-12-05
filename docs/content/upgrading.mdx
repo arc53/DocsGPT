@@ -168,6 +168,56 @@ docker compose run --rm backend alembic -c docsgpt/alembic.ini downgrade <revisi
 
 Newest first. Each note says what an existing deployment has to do.
 
+### Upgrading to 1.3.0
+
+These apply to the release after 1.2.0.
+
+#### The bundled Postgres runs our own image
+
+The Compose files and the Kubernetes manifests now run `arc53/docsgpt-postgres:16-0.8.7` (also at
+`ghcr.io/arc53/docsgpt-postgres`): the official `postgres:16-alpine` image with the pgvector extension,
+rebuilt every week so Postgres minor releases and Alpine fixes arrive without a DocsGPT release. Pull it
+with the rest of the stack.
+
+- **Compose** (`docker-compose-standalone.yaml`, `docker-compose-hub.yaml`, `docker-compose.yaml`,
+  `docker-compose-dev.yaml`, and `docsgpt up`): the base is the same Alpine image as before, so an existing
+  volume keeps its text sort order and needs nothing. The stack's Postgres can now hold vectors; your
+  install keeps the store it uses (see below).
+- **Kubernetes**: since 1.0.0 the manifests ran the Debian `pgvector/pgvector` image, which sorts text
+  differently from Alpine. The first `postgres-init` Job on the new image notices the change and rebuilds the
+  database's text indexes once (the log says `rebuilding the indexes on text`); the vector indexes are left
+  alone. Run the Job as in [Kubernetes](#kubernetes) before rolling the Deployments, as on every upgrade.
+
+DocsGPT now records the server's C library (`musl` on Alpine, `gnu` on Debian, Ubuntu and most managed
+services) in the database each time it migrates, and rebuilds the text indexes whenever it changes, in
+either direction. A database migrated with `AUTO_MIGRATE` off and no `docsgpt migrate` is not checked.
+
+The first check has nothing to compare with. On an Alpine server it rebuilds when the database was created
+under glibc or already has pgvector, which covers the Kubernetes case above (an Alpine image of your own
+with pgvector gets one rebuild it did not need, which is harmless); otherwise it only records the library.
+So if you moved a data directory from an Alpine server to a Debian one yourself before this release,
+rebuild the indexes once by hand:
+
+```bash
+docker compose exec postgres psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
+kubectl exec deploy/postgres -- psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
+```
+
+A database kept in a separate cluster through `PGVECTOR_CONNECTION_STRING` is not checked either; the
+same command applies to it.
+
+#### New installs store vectors in pgvector
+
+`setup.sh`, `setup.ps1`, `docsgpt up` on a new database, `.env-template` and the standalone `.env` example
+now set `VECTOR_STORE=pgvector`, so a new install gets hybrid search, GraphRAG and the other features that
+need pgvector. The default when `VECTOR_STORE` is unset stays `faiss`, and none of the Compose files sets
+it, so an existing install keeps its store. Rerunning `setup.sh` or `setup.ps1` keeps the `VECTOR_STORE` of
+the `.env` it replaces, and leaves it unset when that `.env` had none.
+
+The setup scripts list pgvector, FAISS and Qdrant first, then Milvus, Elasticsearch and MongoDB as
+community-supported. Choosing one of those three with locally built images adds its extra to `EXTRAS`
+(`milvus`, `elasticsearch` or `mongodb`); the pre-built images leave those clients out.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.
