@@ -79,7 +79,9 @@ from sqlalchemy import create_engine
 # checkout, so a developer's (pgvector, GraphRAG, VAPID keys, a provider key)
 # would leak into every test, which CI, having none, never sees. Point both at
 # an empty file of this process's own, before anything imports ``docsgpt``
-# (this file imports it only inside fixtures).
+# (this file imports it only inside fixtures). ``tests/integration`` puts the
+# developer's file back, since those tests run against the database it names.
+DEVELOPER_ENV_FILE = os.environ.get("DOCSGPT_ENV_FILE")
 _fd, _EMPTY_ENV_FILE = tempfile.mkstemp(prefix="docsgpt-tests-", suffix=".env")
 os.close(_fd)
 atexit.register(lambda: os.path.exists(_EMPTY_ENV_FILE) and os.remove(_EMPTY_ENV_FILE))
