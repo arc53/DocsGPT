@@ -4719,6 +4719,8 @@
           "noEntities": "No entities found",
           "noRelationships": "No relationships for this entity.",
           "nodeLoadFailed": "Couldn't load this entity.",
+          "notExtracted_one": "{{formatted}} chunk not extracted",
+          "notExtracted_other": "{{formatted}} chunks not extracted",
           "openInFiles": "Open in Files",
           "otherTypes": "Other: {{types}}",
           "otherTypesMore_one": "{{formatted}} more",

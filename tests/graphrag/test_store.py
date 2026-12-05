@@ -513,12 +513,14 @@ class TestGraphStoreLive:
         assert by_id[ids["alan"]] == {
             "id": ids["alan"], "name": "Alan Turing", "type": "Person",
             "degree": 2, "edge_type": "knows", "direction": "out",
+            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [],
         }
         assert by_id[ids["acme"]]["edge_type"] == "works_at"
         assert by_id[ids["acme"]]["direction"] == "out"
         assert rels[2] == {
             "id": ids["grace"], "name": "Grace Hopper", "type": "PERSON",
             "degree": 1, "edge_type": "cites", "direction": "in",
+            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [],
         }
 
         assert detail["relationships_total"] == 3
@@ -526,6 +528,32 @@ class TestGraphStoreLive:
         lonely = store.get_node_detail(source_id, ids["babbage"])
         assert lonely["relationships"] == []
         assert lonely["relationships_total"] == 0
+
+    def test_node_detail_carries_each_edges_description_weight_and_chunks(self, store, source_id):
+        ada = store.upsert_node(source_id, "Ada", "ada")
+        engine = store.upsert_node(source_id, "Engine", "engine")
+        store.add_edge(
+            source_id, ada, engine, "designed", description="Ada wrote its first program.",
+            weight=7.5, source_chunk_ids=["4", "9"],
+        )
+
+        [rel] = store.get_node_detail(source_id, ada)["relationships"]
+
+        assert rel["edge_description"] == "Ada wrote its first program."
+        assert rel["edge_weight"] == 7.5
+        assert rel["edge_chunk_ids"] == ["4", "9"]
+
+    def test_node_detail_lists_chunks_in_order_and_counts_them(self, store, source_id):
+        node = store.upsert_node(source_id, "Ada", "ada")
+        for chunk_id in ("10", "2", "1", "33"):
+            store.link_node_chunk(source_id, node, chunk_id)
+
+        detail = store.get_node_detail(source_id, node, max_chunks=3)
+
+        # Chunk ids are pgvector's serial ids as text: numeric order, the
+        # order they were ingested in, not text order ("10" < "2").
+        assert [c["chunk_id"] for c in detail["chunks"]] == ["1", "2", "10"]
+        assert detail["chunks_total"] == 4
 
     def test_node_detail_counts_every_relationship_past_the_cap(
         self, store, source_id, monkeypatch
@@ -1187,7 +1215,7 @@ class TestGraphStoreParameterization:
         other = str(uuid.uuid4())
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
-            [(other, "Alan", "person", 2, "knows", "out")],  # relationships
+            [(other, "Alan", "person", 2, "knows", "out", "met at a lecture", 2.0, ["c1"])],  # relationships
             [],  # chunk ids
         ]
 
@@ -1195,7 +1223,8 @@ class TestGraphStoreParameterization:
 
         assert detail["relationships"] == [
             {"id": other, "name": "Alan", "type": "person", "degree": 2,
-             "edge_type": "knows", "direction": "out"},
+             "edge_type": "knows", "direction": "out",
+             "edge_description": "met at a lecture", "edge_weight": 2.0, "edge_chunk_ids": ["c1"]},
         ]
         rel_call = next(
             c for c in cursor.execute.call_args_list if "direction" in c.args[0]
@@ -1216,7 +1245,7 @@ class TestGraphStoreParameterization:
         monkeypatch.setattr(store_module, "MAX_NODE_RELATIONSHIPS", 2)
         sid = str(uuid.uuid4())
         nid = str(uuid.uuid4())
-        rel = (str(uuid.uuid4()), "Alan", "person", 2, "knows", "out")
+        rel = (str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)
         cursor.fetchone.side_effect = [
             (nid, "Ada", "person", "d", 1, 1),  # the node
             (1204,),  # relationships total
@@ -1242,7 +1271,7 @@ class TestGraphStoreParameterization:
         nid = str(uuid.uuid4())
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
-            [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out")],
+            [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)],
             [],
         ]
 
@@ -1380,6 +1409,17 @@ class TestGraphStoreParameterization:
         # The aborted transaction is rolled back before the chunk read reuses it.
         assert conn.rollback.call_count >= 2
 
+    def test_count_unextracted_chunks_binds_the_source_and_survives_a_failure(self):
+        store, cursor = self._store_with_mock_conn()
+        cursor.fetchone.return_value = (7,)
+
+        assert store.count_unextracted_chunks("sid") == 7
+        sql, params = cursor.execute.call_args.args
+        assert "sid" not in str(sql) and params == ("sid", "sid")
+
+        cursor.execute.side_effect = RuntimeError("no documents table")
+        assert store.count_unextracted_chunks("sid") == 0
+
     def test_upsert_node_binds_all_values(self):
         store, cursor = self._store_with_mock_conn()
         sid = str(uuid.uuid4())
@@ -1452,6 +1492,26 @@ class TestEntityPagesLive:
         assert [page["text"] for page in pages] == ["Quill is a write-ahead store."]
         assert pages[0]["metadata"] == {"title": "quill.md"}
 
+
+    def test_count_unextracted_chunks_counts_the_chunks_with_no_done_checkpoint(self, store):
+        source_id = str(uuid.uuid4())
+        conn = store._get_connection()
+        cursor = conn.cursor()
+        ids = []
+        for text in ("a", "b", "c", "d"):
+            cursor.execute(
+                "INSERT INTO documents (text, metadata, source_id) VALUES (%s, %s, %s) RETURNING id;",
+                (text, Jsonb({}), source_id),
+            )
+            ids.append(str(cursor.fetchone()[0]))
+        conn.commit()
+        cursor.close()
+        store.mark_chunk(source_id, ids[0], "done")
+        store.mark_chunk(source_id, ids[1], "failed")
+
+        # One done; one failed and two past the cap (no row) are not extracted.
+        assert store.count_unextracted_chunks(source_id) == 3
+        assert store.count_unextracted_chunks(str(uuid.uuid4())) == 0
 
     def test_two_chunks_with_identical_text_collapse_into_one_page(self, store):
         """Deliberate: the caller gets at most four pages to hand a model, and a

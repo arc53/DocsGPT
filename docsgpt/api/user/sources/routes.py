@@ -2441,19 +2441,22 @@ def _graph_overview_payload(source_id: str, limit: int) -> dict:
 
     Returns:
         dict: ``{"nodes": [...], "edges": [...], "stats": {"nodes": int,
-        "edges": int}}``.
+        "edges": int, "not_extracted": int}}``, where ``not_extracted`` is how
+        many of the source's chunks the graph does not cover (past the
+        extraction cap, failed, or still to come in a running build).
     """
     from docsgpt.graphrag.store import GraphStore
 
     store = GraphStore()
     node_count = store.count_nodes(source_id)
+    not_extracted = store.count_unextracted_chunks(source_id)
     if node_count == 0:
-        return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0}}
+        return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0, "not_extracted": not_extracted}}
     overview = store.get_graph_overview(source_id, limit)
     return {
         "nodes": overview["nodes"],
         "edges": overview["edges"],
-        "stats": {"nodes": node_count, "edges": store.count_edges(source_id)},
+        "stats": {"nodes": node_count, "edges": store.count_edges(source_id), "not_extracted": not_extracted},
     }
 
 
@@ -2477,8 +2480,10 @@ def _int_arg(name: str, default: int) -> int:
 class SourceGraph(Resource):
     @api.doc(
         description="Bounded knowledge-graph overview for a graphrag source: "
-        "top nodes by degree and the edges among them (read access: owner or "
-        "shared). Returns empty lists when no graph has been built yet."
+        "top nodes by degree and the edges among them, and stats with the whole "
+        "graph's node and edge counts and how many chunks are not extracted "
+        "(read access: owner or shared). Returns empty lists when no graph has "
+        "been built yet."
     )
     def get(self, source_id):
         decoded_token = request.decoded_token

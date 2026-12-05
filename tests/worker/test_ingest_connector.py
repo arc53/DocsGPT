@@ -350,7 +350,7 @@ class TestConnectorSyncFingerprint:
             {"retrieval": {"exposure": "agentic_tool", "rephrase_query": False}},
             {"retrieval": {"reranker": {"type": "decision", "min_relevance": 0.3}}},
             {"retrieval": {"graph": {"seed_strategy": "relationships"}}},
-            {"graph": {"extraction_model": "other", "gleanings": 1}},
+            {"graph": {"extraction_model": "other", "max_chunks": 10}},
         ],
     )
     def test_a_retrieval_edit_does_not_force_a_reingest(self, edit):

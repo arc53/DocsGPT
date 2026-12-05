@@ -1000,6 +1000,46 @@ class GraphStore:
             cursor.close()
             conn.rollback()
 
+    def count_unextracted_chunks(self, source_id: str) -> int:
+        """How many of a source's chunks are not in its graph.
+
+        A chunk counts until its checkpoint is ``done``: one past the
+        source's extraction cap (``max_chunks``), one whose extraction failed,
+        and one still waiting in a running build. The chunks are read from the
+        co-located pgvector table, as :meth:`get_chunk_texts` reads them.
+
+        Args:
+            source_id: The source.
+
+        Returns:
+            int: The count; 0 when the read fails.
+        """
+        table, _text_col, _metadata_col, source_col = _pgvector_identifiers()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                sql.SQL(
+                    """
+                    SELECT count(*) FROM {table} d
+                    WHERE d.{source} = %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM graph_ingest_progress p
+                          WHERE p.source_id = %s AND p.chunk_id = d.id::text AND p.status = 'done'
+                      );
+                    """
+                ).format(table=_identifier(table), source=_identifier(source_col)),
+                (source_id, source_id),
+            )
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:
+            logging.error(f"Error counting unextracted chunks: {e}")
+            return 0
+        finally:
+            cursor.close()
+            conn.rollback()
+
     def count_edges(self, source_id: str) -> int:
         """Number of edges for a source.
 
@@ -1418,11 +1458,15 @@ class GraphStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
+            # Chunk ids are pgvector's serial ids as text: ordering by length
+            # first puts them in numeric (ingest) order, so a capped read is
+            # always the same, earliest chunks.
             cursor.execute(
                 """
                 SELECT node_id, chunk_id
                 FROM graph_node_chunks
-                WHERE source_id = %s AND node_id = ANY(%s);
+                WHERE source_id = %s AND node_id = ANY(%s)
+                ORDER BY node_id, length(chunk_id), chunk_id;
                 """,
                 (source_id, [str(n) for n in node_ids]),
             )
@@ -1710,9 +1754,11 @@ class GraphStore:
         """A node's full record, its relationships and a bounded list of its chunks.
 
         Chunk texts are read from the co-located pgvector table; at most
-        ``max_chunks`` are returned so a hub node never streams an unbounded
-        payload. ``relationships`` holds every edge touching the node in either
-        direction (self-loops skipped), joined to the other endpoint, strongest
+        ``max_chunks`` are returned, earliest first, so a hub node never
+        streams an unbounded payload, and ``chunks_total`` says how many there
+        are. ``relationships`` holds every edge touching the node in either
+        direction (self-loops skipped), joined to the other endpoint, with the
+        edge's description, weight and the chunks it came from, strongest
         neighbour first and capped at ``MAX_NODE_RELATIONSHIPS``;
         ``relationships_total`` is how many such edges there are, so a capped
         list can say what it leaves out.
@@ -1724,9 +1770,10 @@ class GraphStore:
 
         Returns:
             dict | None: ``{id, name, type, description, degree, doc_freq,
-            relationships: [{id, name, type, degree, edge_type, direction}],
-            relationships_total, chunks: [{chunk_id, text, metadata}]}``; ``None`` when the node does
-            not belong to the source or the read fails.
+            relationships: [{id, name, type, degree, edge_type, direction,
+            edge_description, edge_weight, edge_chunk_ids}], relationships_total,
+            chunks: [{chunk_id, text, metadata}], chunks_total}``; ``None`` when
+            the node does not belong to the source or the read fails.
         """
         conn = self._get_connection()
         try:
@@ -1763,9 +1810,11 @@ class GraphStore:
                 else len(relationships)
             )
 
-            chunk_ids = self.get_chunk_ids_for_nodes(source_id, [node_id]).get(
+            all_chunk_ids = self.get_chunk_ids_for_nodes(source_id, [node_id]).get(
                 str(node_id), []
-            )[: max(0, int(max_chunks))]
+            )
+            node["chunks_total"] = len(all_chunk_ids)
+            chunk_ids = all_chunk_ids[: max(0, int(max_chunks))]
             texts = (
                 self.get_chunk_texts(source_id, chunk_ids) if chunk_ids else {}
             )
@@ -1795,8 +1844,10 @@ class GraphStore:
             node_id: The node whose relationships to read.
 
         Returns:
-            list: ``[{id, name, type, degree, edge_type, direction}]`` where
-            ``direction`` is ``"out"`` when the node is the edge's source,
+            list: ``[{id, name, type, degree, edge_type, direction,
+            edge_description, edge_weight, edge_chunk_ids}]`` where
+            ``direction`` is ``"out"`` when the node is the edge's source and
+            ``edge_chunk_ids`` are the chunks the edge was extracted from,
             ordered by neighbour degree descending, neighbour id, edge type.
             Empty when the read fails (the transaction is rolled back).
         """
@@ -1805,7 +1856,8 @@ class GraphStore:
             cursor.execute(
                 """
                 SELECT o.id, o.name, o.type, o.degree, e.type,
-                       CASE WHEN e.src_node_id = %s THEN 'out' ELSE 'in' END AS direction
+                       CASE WHEN e.src_node_id = %s THEN 'out' ELSE 'in' END AS direction,
+                       e.description, e.weight, e.source_chunk_ids
                 FROM graph_edges e
                 JOIN graph_nodes o
                   ON o.id = CASE WHEN e.src_node_id = %s
@@ -1830,6 +1882,9 @@ class GraphStore:
                     "degree": row[3],
                     "edge_type": row[4],
                     "direction": row[5],
+                    "edge_description": row[6],
+                    "edge_weight": row[7],
+                    "edge_chunk_ids": [str(c) for c in row[8]] if isinstance(row[8], list) else [],
                 }
                 for row in cursor.fetchall()
             ]

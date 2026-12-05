@@ -4652,6 +4652,8 @@
           "noEntities": "未找到实体",
           "noRelationships": "此实体没有关系。",
           "nodeLoadFailed": "无法加载此实体。",
+          "notExtracted_one": "{{formatted}} 个分块未提取",
+          "notExtracted_other": "{{formatted}} 个分块未提取",
           "openInFiles": "在文件中打开",
           "otherTypes": "其他：{{types}}",
           "otherTypesMore_one": "另外 {{formatted}} 个",

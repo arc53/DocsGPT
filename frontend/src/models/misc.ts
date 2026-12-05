@@ -73,7 +73,6 @@ export type SourceRetrievalConfig = {
 export type SourceGraphConfig = {
   extraction_model?: string | null; // null → instance default model
   max_chunks?: number | null; // null → GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION
-  gleanings?: number; // extra extraction passes per chunk, default 0
 };
 
 /**

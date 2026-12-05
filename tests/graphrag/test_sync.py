@@ -184,6 +184,59 @@ class TestGraphSync:
         finally:
             store.delete_by_source(source_id)
 
+    def test_the_checkpoint_names_the_model_that_extracted(
+        self, store, source_id, llm, stub_embedding, monkeypatch,  # noqa: F811
+    ):
+        monkeypatch.setattr(extraction_module, "_resolve_extraction_model", lambda config, user: "model-a")
+        try:
+            self._build(source_id, _chunks(a1=ALPHA))
+
+            [row] = store.checkpoint(source_id)
+            assert json.loads(row["extraction_key"])["model"] == "model-a"
+        finally:
+            store.delete_by_source(source_id)
+
+    def test_a_task_model_change_keeps_the_graph(
+        self, store, source_id, llm, stub_embedding, monkeypatch,  # noqa: F811
+    ):
+        # The resolved model is recorded, not compared: an instance-wide
+        # change must not rebuild every graph at its next sync.
+        monkeypatch.setattr(extraction_module, "_resolve_extraction_model", lambda config, user: "model-a")
+        try:
+            self._build(source_id, _chunks(a1=ALPHA, b1=BETA))
+            llm.calls.clear()
+            monkeypatch.setattr(extraction_module, "_resolve_extraction_model", lambda config, user: "model-b")
+
+            self._sync(source_id, _chunks(a2=ALPHA, b2=BETA))
+
+            assert llm.calls == []
+        finally:
+            store.delete_by_source(source_id)
+
+    def test_a_graph_keyed_before_the_resolved_model_is_kept(
+        self, store, source_id, llm, stub_embedding, monkeypatch,  # noqa: F811
+    ):
+        from docsgpt.core.settings import settings
+
+        try:
+            self._build(source_id, _chunks(a1=ALPHA, b1=BETA))
+            legacy = json.dumps({"model": None, "gleanings": 0, "embeddings": settings.EMBEDDINGS_NAME}, sort_keys=True)
+            conn = store._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE graph_ingest_progress SET extraction_key = %s WHERE source_id = %s;", (legacy, source_id),
+            )
+            conn.commit()
+            cursor.close()
+            llm.calls.clear()
+
+            self._sync(source_id, _chunks(a2=ALPHA, b2=BETA))
+
+            assert llm.calls == []
+            assert self._links(store, source_id, "alpha") == ["a2", "b2"]
+        finally:
+            store.delete_by_source(source_id)
+
     def test_an_embeddings_model_change_rebuilds(self, store, source_id, llm, stub_embedding, monkeypatch):  # noqa: F811
         # Node and fact embeddings come from it: kept chunks would keep vectors of another model.
         from docsgpt.core.settings import settings

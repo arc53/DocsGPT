@@ -98,7 +98,7 @@ A sync re-reads the whole source and stores every chunk again, but the graph fol
 A sync rebuilds the whole graph instead, once, when:
 
 - the graph was built before DocsGPT recorded content hashes;
-- the source's `graph.extraction_model` or `graph.gleanings` changed since the graph was built. A change to `GRAPHRAG_EXTRACTION_MODEL` or to the task model does not rebuild existing graphs; use **Enable GraphRAG** for that;
+- the source's `graph.extraction_model` changed since the graph was built. A change to `GRAPHRAG_EXTRACTION_MODEL` or to the task model does not rebuild existing graphs; use **Enable GraphRAG** for that. Each extracted chunk records the model that extracted it;
 - the embeddings model (`EMBEDDINGS_NAME`) changed, since the graph's node and fact embeddings come from it.
 
 A re-ingest or **Enable GraphRAG** always rebuilds the whole graph and extracts every chunk again.
@@ -129,10 +129,11 @@ Per-source extraction knobs live under the source config's `graph` object and ov
 | --- | --- | --- |
 | `extraction_model` | `null` | Override the extraction model for this source. |
 | `max_chunks` | `null` | Override the chunk cap; `null` falls back to `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`. |
-| `gleanings` | `0` | Extra extraction passes per chunk to catch entities missed on the first pass. Off by default (each pass costs additional LLM calls). |
+
+Chunks past the cap stay out of the graph; the graph view's header says how many chunks are not extracted.
 
 <Callout type="warning">
-Graph extraction makes an LLM call per chunk (more if `gleanings > 0`), so it has a real token cost. The cost is attributed to token usage under a `graph_extraction` tag, and the `max_chunks` cap bounds it. A source runs one extraction at a time, so page changes made close together, or a page change during a full build, wait for each other and share the cap.
+Graph extraction makes an LLM call per chunk, so it has a real token cost. The cost is attributed to token usage under a `graph_extraction` tag, and the `max_chunks` cap bounds it. A source runs one extraction at a time, so page changes made close together, or a page change during a full build, wait for each other and share the cap.
 </Callout>
 
 ## Graph retrieval settings
@@ -160,7 +161,7 @@ curl -X PATCH https://your-docsgpt/api/sources/<source_id>/config \
       "chunks": 6,
       "graph": { "seed_strategy": "relationships", "passage_nodes": true, "blend_vector": true }
     },
-    "graph": { "extraction_model": null, "max_chunks": null, "gleanings": 0 }
+    "graph": { "extraction_model": null, "max_chunks": null }
   }'
 ```
 
@@ -173,7 +174,7 @@ GET /api/sources/<source_id>/graph                    # bounded {nodes, edges} o
 GET /api/sources/<source_id>/graph/node/<node_id>     # one node and its neighbors
 ```
 
-The overview is bounded to a default node limit to keep large graphs responsive.
+The overview is bounded to a default node limit to keep large graphs responsive. Its `stats` carry the whole graph's `nodes` and `edges` counts and `not_extracted`, the source's chunks the graph does not cover (past the cap, failed, or still to come in a running build). The node detail lists each relationship with its description, weight and the chunks it came from, and the node's chunks in the order they were ingested.
 
 ## Related
 

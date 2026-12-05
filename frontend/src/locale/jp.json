@@ -4655,6 +4655,8 @@
           "noEntities": "エンティティが見つかりません",
           "noRelationships": "このエンティティには関係がありません。",
           "nodeLoadFailed": "このエンティティを読み込めませんでした。",
+          "notExtracted_one": "{{formatted}}件のチャンクが未抽出",
+          "notExtracted_other": "{{formatted}}件のチャンクが未抽出",
           "openInFiles": "ファイルで開く",
           "otherTypes": "その他: {{types}}",
           "otherTypesMore_one": "他{{formatted}}件",

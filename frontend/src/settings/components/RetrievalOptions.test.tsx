@@ -105,12 +105,11 @@ describe('optionsToConfig (write path)', () => {
     const v = clone(DEFAULT_RETRIEVAL_OPTIONS);
     v.kind = 'graphrag';
     v.retrieval.retriever = 'graphrag';
-    v.graph = { extraction_model: 'gpt-x', max_chunks: 50, gleanings: 1 };
+    v.graph = { extraction_model: 'gpt-x', max_chunks: 50 };
     const cfg = optionsToConfig(v);
     expect(cfg.graph).toEqual({
       extraction_model: 'gpt-x',
       max_chunks: 50,
-      gleanings: 1,
     });
     expect(configToOptions(cfg)).toEqual(v);
   });
@@ -186,7 +185,6 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
       graph: {
         extraction_model: null,
         max_chunks: null,
-        gleanings: 0,
       },
       parsing: {
         ocr: 'off',

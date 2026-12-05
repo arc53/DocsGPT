@@ -6,8 +6,7 @@ Turns a source's chunks into the per-source knowledge graph held by
 are added between resolved endpoints, and chunk links are recorded so retrieval
 can join ``graph_node_chunks`` back to the retrievable chunk ids.
 
-Cost controls: gleanings off (exactly one ``.gen()`` per chunk), a hard
-chunk cap, a resumable ``graph_ingest_progress`` checkpoint (an idempotent retry
+Cost controls: exactly one ``.gen()`` per chunk, a hard chunk cap, a resumable ``graph_ingest_progress`` checkpoint (an idempotent retry
 never re-bills), and concat-merge of entity descriptions (no LLM summary pass).
 
 The extraction LLM is built through ``create_stateless_llm`` and tagged
@@ -111,25 +110,58 @@ def _resolve_extraction_model(config: SourceConfig, user: Optional[str]) -> str:
     return model_id
 
 
-def extraction_fingerprint(config: SourceConfig) -> str:
-    """What a source's chunks were extracted with: its extraction settings and the embeddings model.
+def extraction_fingerprint(config: SourceConfig, model_id: Optional[str]) -> str:
+    """What a chunk was extracted with: the model that ran, the source's override and the embeddings model.
 
-    A sync keeps a chunk's graph only when this matches. It covers the
-    source's own extraction settings, not the instance's default extraction
-    model: changing the task model or ``GRAPHRAG_EXTRACTION_MODEL`` must not
-    rebuild every graph at its next sync (an explicit rebuild does that). The
-    embeddings model is included because
-    node and fact embeddings come from it, and a kept chunk would keep vectors
-    retrieval no longer compares against.
+    Stored on each ``done`` checkpoint row. ``model`` is the model the run
+    resolved (``_resolve_extraction_model``), which is what the graph came
+    from; ``override`` is the source's own ``graph.extraction_model`` (usually
+    None). A sync compares the key with ``fingerprint_matches``.
+
+    Args:
+        config: The source's parsed config.
+        model_id: The resolved extraction model.
+
+    Returns:
+        A JSON object with sorted keys.
     """
     return json.dumps(
         {
-            "model": config.graph.extraction_model,
-            "gleanings": config.graph.gleanings,
+            "model": model_id,
+            "override": config.graph.extraction_model,
             "embeddings": settings.EMBEDDINGS_NAME,
         },
         sort_keys=True,
     )
+
+
+def fingerprint_matches(stored: Optional[str], config: SourceConfig) -> bool:
+    """Whether a chunk extracted under ``stored`` may keep its graph through a sync.
+
+    It may when the source's extraction override and the embeddings model
+    are the ones it was extracted with. The resolved model is recorded but not
+    compared: changing the task model or ``GRAPHRAG_EXTRACTION_MODEL`` must not
+    rebuild every graph at its next sync (an explicit rebuild does that). The
+    embeddings model is compared because node and fact embeddings come from
+    it, and a kept chunk would keep vectors retrieval no longer compares
+    against. A key written before ``override`` existed held the override in
+    ``model`` (and an unused ``gleanings``), and is read that way.
+
+    Args:
+        stored: The checkpoint row's ``extraction_key``.
+        config: The source's parsed config now.
+
+    Returns:
+        False for a missing or unreadable key.
+    """
+    try:
+        key = json.loads(stored) if stored else None
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(key, dict):
+        return False
+    override = key["override"] if "override" in key else key.get("model")
+    return override == config.graph.extraction_model and key.get("embeddings") == settings.EMBEDDINGS_NAME
 
 
 def content_hash(text: str) -> str:
@@ -203,7 +235,7 @@ def _parse_extraction(raw: Any) -> Optional[Dict[str, List[Dict[str, Any]]]]:
 def _extract_chunk(
     llm, text: str, chunk_id: Optional[str] = None
 ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-    """Run exactly one extraction call for a chunk (gleanings off).
+    """Run exactly one extraction call for a chunk.
 
     Both failure modes name the chunk: an unparseable response used to return
     ``None`` silently, so a graph could come back short with nothing in the
@@ -343,7 +375,7 @@ def _build_graph(
     embedding = get_embeddings()
 
     model_id = _resolve_extraction_model(config, user)
-    fingerprint = extraction_fingerprint(config)
+    fingerprint = extraction_fingerprint(config, model_id)
     # Built here first so a misconfigured model fails the run before any
     # chunk is touched; this instance serves the calling thread.
     thread_llm = threading.local()
@@ -546,7 +578,7 @@ def sync_graph_to_chunks(
     text's chunk ids are returned for ``extract_graph_for_source(chunk_ids=)``.
 
     A graph built before content hashes were recorded, or under another
-    extraction config (``extraction_fingerprint``), is reset and ``None`` is
+    extraction config (``fingerprint_matches``), is reset and ``None`` is
     returned: the caller extracts the whole source. A redelivered sync finds
     the chunks it already carried over under their new ids and keeps them.
 
@@ -563,10 +595,9 @@ def sync_graph_to_chunks(
     from docsgpt.graphrag.store import GraphStore
 
     store = GraphStore()
-    fingerprint = extraction_fingerprint(config)
     rows = store.checkpoint(source_id)
     done = [row for row in rows if row["status"] == "done"]
-    if any(row["content_hash"] is None or row["extraction_key"] != fingerprint for row in done):
+    if any(row["content_hash"] is None or not fingerprint_matches(row["extraction_key"], config) for row in done):
         logger.info("Graph of source %s has no content hashes for this config; rebuilding it.", source_id)
         store.delete_by_source(source_id)
         return None

@@ -1811,7 +1811,8 @@ class TestSourceConfigResource:
             response = SourceConfigResource().patch(str(src["id"]))
         assert response.status_code == 200 and response.json["requires_reingest"] is False
         got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]
-        assert got["chunking"]["max_tokens"] == 800 and got["graph"]["gleanings"] == 1
+        # The retired ``gleanings`` key goes; the rest of the saved config stays.
+        assert got["chunking"]["max_tokens"] == 800 and "gleanings" not in got["graph"]
         assert got["retrieval"]["reranker"] == reranker
 
     def _patch(self, app, pg_conn, src, user, body):

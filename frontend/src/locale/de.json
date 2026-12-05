@@ -4698,6 +4698,8 @@
           "noEntities": "Keine Entitäten gefunden",
           "noRelationships": "Keine Beziehungen für diese Entität.",
           "nodeLoadFailed": "Diese Entität konnte nicht geladen werden.",
+          "notExtracted_one": "{{formatted}} Chunk nicht extrahiert",
+          "notExtracted_other": "{{formatted}} Chunks nicht extrahiert",
           "openInFiles": "In Dateien öffnen",
           "otherTypes": "Sonstige: {{types}}",
           "otherTypesMore_one": "{{formatted}} weitere",

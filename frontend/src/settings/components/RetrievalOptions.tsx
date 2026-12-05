@@ -191,7 +191,6 @@ export type RetrievalOptionsValue = {
   graph: {
     extraction_model: string | null;
     max_chunks: number | null;
-    gleanings: number;
   };
   // `auto`: scanned pages and images are read with OCR when the deployment
   // has it on. `off`: text layers only.
@@ -234,7 +233,6 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
   graph: {
     extraction_model: null,
     max_chunks: null,
-    gleanings: 0,
   },
   parsing: {
     ocr: 'auto',
@@ -425,7 +423,6 @@ export function configToOptions(config?: SourceConfig): RetrievalOptionsValue {
     graph: {
       extraction_model: graph.extraction_model ?? d.graph.extraction_model,
       max_chunks: graph.max_chunks ?? d.graph.max_chunks,
-      gleanings: graph.gleanings ?? d.graph.gleanings,
     },
     parsing: {
       ocr: config?.parsing?.ocr === 'off' ? 'off' : d.parsing.ocr,
@@ -488,7 +485,6 @@ export function optionsToConfig(value: RetrievalOptionsValue): SourceConfig {
         ? value.graph.extraction_model.trim()
         : null,
       max_chunks: value.graph.max_chunks,
-      gleanings: value.graph.gleanings,
     },
     parsing: {
       ocr: value.parsing.ocr,

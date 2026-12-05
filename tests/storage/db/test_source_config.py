@@ -277,7 +277,7 @@ class TestGraphConfig:
         g = GraphConfig()
         assert g.extraction_model is None
         assert g.max_chunks is None
-        assert g.gleanings == 0
+        assert not hasattr(g, "gleanings")
 
     def test_parse_graph_block_round_trips(self):
         raw = {
@@ -285,21 +285,28 @@ class TestGraphConfig:
             "graph": {
                 "extraction_model": "gpt-4o-mini",
                 "max_chunks": 500,
-                "gleanings": 1,
             },
         }
         cfg = SourceConfig.parse(raw)
         assert cfg.kind == "graphrag"
         assert cfg.graph.extraction_model == "gpt-4o-mini"
         assert cfg.graph.max_chunks == 500
-        assert cfg.graph.gleanings == 1
         dumped = cfg.model_dump()
         assert SourceConfig.model_validate(dumped) == cfg
         assert dumped["graph"] == {
             "extraction_model": "gpt-4o-mini",
             "max_chunks": 500,
-            "gleanings": 1,
         }
+
+    def test_a_saved_gleanings_key_still_loads_and_is_dropped(self):
+        # ``gleanings`` was in the schema and never used (D35). A stored config
+        # or an older client still carrying it keeps every other setting.
+        raw = {"kind": "graphrag", "graph": {"extraction_model": "m", "max_chunks": 9, "gleanings": 1}}
+
+        for cfg in (SourceConfig.parse(raw), SourceConfig.model_validate(raw)):
+            assert cfg.kind == "graphrag"
+            assert cfg.graph.extraction_model == "m" and cfg.graph.max_chunks == 9
+            assert "gleanings" not in cfg.model_dump()["graph"]
 
     def test_forbid_unknown_graph_key(self):
         with pytest.raises(ValidationError):
@@ -309,14 +316,12 @@ class TestGraphConfig:
 
     def test_negative_values_rejected(self):
         with pytest.raises(ValidationError):
-            GraphConfig(gleanings=-1)
-        with pytest.raises(ValidationError):
             GraphConfig(max_chunks=0)
 
     def test_parse_lenient_on_garbage_graph(self):
         # A non-dict / invalid graph blob falls back to all-defaults on read.
         assert SourceConfig.parse({"graph": "nope"}) == SourceConfig()
-        assert SourceConfig.parse({"graph": {"gleanings": "lots"}}) == SourceConfig()
+        assert SourceConfig.parse({"graph": {"max_chunks": "lots"}}) == SourceConfig()
         # Missing graph block still yields the default GraphConfig.
         cfg = SourceConfig.parse({"kind": "graphrag"})
         assert cfg.graph == GraphConfig()

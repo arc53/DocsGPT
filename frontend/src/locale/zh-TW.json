@@ -4655,6 +4655,8 @@
           "noEntities": "找不到實體",
           "noRelationships": "此實體沒有關係。",
           "nodeLoadFailed": "無法載入此實體。",
+          "notExtracted_one": "{{formatted}} 個區塊未擷取",
+          "notExtracted_other": "{{formatted}} 個區塊未擷取",
           "openInFiles": "在檔案中開啟",
           "otherTypes": "其他：{{types}}",
           "otherTypesMore_one": "另外 {{formatted}} 個",
