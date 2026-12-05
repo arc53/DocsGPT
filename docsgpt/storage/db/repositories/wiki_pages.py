@@ -189,18 +189,34 @@ class WikiPagesRepository:
         )
         return result.rowcount
 
-    def update_path(self, source_id: str, old_path: str, new_path: str) -> bool:
-        """Move a page. Rejects (returns ``False``) if ``new_path`` already exists."""
+    def update_path(self, source_id: str, old_path: str, new_path: str) -> Optional[dict]:
+        """Move a page, bumping its ``version`` and resetting ``embed_status`` to ``pending``.
+
+        The page is indexed under its path, so a move is a change the index
+        has to catch up with, and the re-embed is keyed on the version.
+
+        Args:
+            source_id: The wiki source.
+            old_path: The page's current path.
+            new_path: Where it moves.
+
+        Returns:
+            The moved row, or ``None`` when there is no page at ``old_path``
+            or one already exists at ``new_path``.
+        """
         if self.get_by_path(source_id, new_path) is not None:
-            return False
+            return None
         result = self._conn.execute(
             text(
-                "UPDATE wiki_pages SET path = :new_path, updated_at = now() "
-                "WHERE source_id = CAST(:source_id AS uuid) AND path = :old_path"
+                "UPDATE wiki_pages SET path = :new_path, version = version + 1, "
+                "embed_status = 'pending', updated_at = now() "
+                "WHERE source_id = CAST(:source_id AS uuid) AND path = :old_path "
+                "RETURNING *"
             ),
             {"source_id": source_id, "old_path": old_path, "new_path": new_path},
         )
-        return result.rowcount > 0
+        row = result.fetchone()
+        return row_to_dict(row) if row is not None else None
 
     def set_embed_status(self, source_id: str, path: str, status: str) -> bool:
         result = self._conn.execute(

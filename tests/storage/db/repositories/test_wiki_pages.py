@@ -152,21 +152,35 @@ class TestUpdatePath:
         sid = _make_source(pg_conn)
         repo.upsert(sid, "/old.md", "content")
         moved = repo.update_path(sid, "/old.md", "/new.md")
-        assert moved is True
+        assert moved["path"] == "/new.md"
         assert repo.get_by_path(sid, "/old.md") is None
         assert repo.get_by_path(sid, "/new.md")["content"] == "content"
 
-    def test_rename_nonexistent_returns_false(self, pg_conn):
+    def test_rename_bumps_the_version_and_resets_the_status(self, pg_conn):
+        # The re-embed of the new path keys on the version: without a bump it
+        # would carry the last write's key and be skipped as already done.
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
-        assert repo.update_path(sid, "/nope.md", "/new.md") is False
+        page = repo.upsert(sid, "/old.md", "content")
+        repo.set_embed_status(sid, "/old.md", "embedded")
+
+        moved = repo.update_path(sid, "/old.md", "/new.md")
+
+        assert moved["version"] == page["version"] + 1
+        assert moved["id"] == page["id"]
+        assert repo.get_by_path(sid, "/new.md")["embed_status"] == "pending"
+
+    def test_rename_nonexistent_returns_none(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        assert repo.update_path(sid, "/nope.md", "/new.md") is None
 
     def test_rename_rejects_existing_target(self, pg_conn):
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
         repo.upsert(sid, "/a.md", "a")
         repo.upsert(sid, "/b.md", "b")
-        assert repo.update_path(sid, "/a.md", "/b.md") is False
+        assert repo.update_path(sid, "/a.md", "/b.md") is None
         # Both pages survive untouched.
         assert repo.get_by_path(sid, "/a.md")["content"] == "a"
         assert repo.get_by_path(sid, "/b.md")["content"] == "b"
