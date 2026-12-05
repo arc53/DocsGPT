@@ -10222,7 +10222,8 @@ def convert_source_to_wiki_worker(
             pages name this person (or, with none, whoever added the source).
         copy_id: The id the copy is created under. The route picks it, so a
             redelivered task finds the copy it already made rather than making
-            a second one. ``None`` picks a fresh one.
+            a second one, and adds only the pages missing there (an edit made
+            to the copy meanwhile stays). ``None`` picks a fresh one.
         move_agents: Point the owner's agents that use the original at the
             copy (``AgentsRepository.move_source``), those ``actor_id`` may
             edit only (``_move_agents_to_copy``), once every page of the copy
@@ -10273,6 +10274,8 @@ def _convert_source_to_wiki(
     file_name_map = _normalize_file_name_map(source.get("file_name_map"))
 
     created_pages: list[dict] = []
+    # Pages a redelivered task found already in the copy, kept as they are.
+    kept_pages: list[dict] = []
     skipped: list[dict] = []
 
     store = VectorCreator.create_vectorstore(
@@ -10305,7 +10308,14 @@ def _convert_source_to_wiki(
     copy_id = str(copy_id or uuid.uuid4())
     with db_session() as conn:
         sources_repo = SourcesRepository(conn)
-        if sources_repo.get_any(copy_id, user) is None:
+        repo = WikiPagesRepository(conn)
+        # A redelivered task finds the copy it made, which its owner may have
+        # edited since: it adds only the pages missing there and queues only
+        # those still waiting to embed, rather than rewriting the edits.
+        existing: Dict[str, Dict[str, Any]] = {}
+        if sources_repo.get_any(copy_id, user) is not None:
+            existing = {page["path"]: page for page in repo.list_for_source(copy_id)}
+        else:
             copy_name = f"{source.get('name') or 'Source'}{WIKI_COPY_SUFFIX}"
             sources_repo.create(
                 copy_name,
@@ -10339,9 +10349,11 @@ def _convert_source_to_wiki(
                 copied_from=source_id,
                 **({"owner": user} if author and author != user else {}),
             )
-        repo = WikiPagesRepository(conn)
         for rel_path in sorted(grouped):
             page_path = _wiki_page_path_from_rel(rel_path)
+            if page_path in existing:
+                kept_pages.append(existing[page_path])
+                continue
             entries = grouped[rel_path]
             if any(hint is not None for hint, _ in entries):
                 entries = sorted(
@@ -10368,7 +10380,7 @@ def _convert_source_to_wiki(
             )
         rebuild_wiki_directory_structure(conn, copy_id, user)
 
-    for page in created_pages:
+    for page in created_pages + [page for page in kept_pages if page.get("embed_status") == "pending"]:
         reembed_wiki_page.delay(
             copy_id,
             page["path"],
@@ -10382,7 +10394,8 @@ def _convert_source_to_wiki(
     return {
         "status": "converted",
         "source_id": copy_id,
-        "pages_created": len(created_pages),
+        # A redelivered task counts the pages the first run wrote too.
+        "pages_created": len(created_pages) + len(kept_pages),
         "skipped": skipped,
         "agents_moved": agents_moved,
         "agents_move_pending": move_pending,

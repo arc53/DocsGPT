@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from docsgpt.storage.db.repositories.sources import SourcesRepository
-from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository, wiki_reembed_key
 
 
 def _seed_source(pg_conn, config=None, file_path=""):
@@ -221,6 +221,53 @@ class TestConvertSourceToWikiWorker:
         assert first["source_id"] == second["source_id"] == copy_id
         names = [s["name"] for s in SourcesRepository(pg_conn).list_for_user("alice")]
         assert names.count("doc-set (wiki)") == 1
+
+    def test_retry_keeps_edits_made_to_the_copy(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # A redelivered task adds only the pages the first run didn't write
+        # and queues only those still waiting to embed.
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [_chunk("one.", source="a.md", doc_id="a1"), _chunk("two.", source="b.md", doc_id="b1")],
+        )
+        delay = _patch_reembed(monkeypatch)
+        copy_id = "11111111-2222-3333-4444-666666666666"
+        worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+        pages = WikiPagesRepository(pg_conn)
+        pages.upsert(copy_id, "/a.md", "USER EDIT", updated_by="alice", updated_via="human")
+        pages.set_embed_status(copy_id, "/a.md", "embedded")
+        pages.delete_by_path(copy_id, "/b.md")
+        delay.reset_mock()
+
+        second = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+
+        assert pages.get_by_path(copy_id, "/a.md")["content"] == "USER EDIT"
+        assert pages.get_by_path(copy_id, "/b.md")["content"] == "two."
+        assert [c.args[1] for c in delay.call_args_list] == ["/b.md"]
+        assert second["pages_created"] == 2
+
+    def test_retry_queues_the_pages_still_pending(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        delay = _patch_reembed(monkeypatch)
+        copy_id = "11111111-2222-3333-4444-777777777777"
+        worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+        page = WikiPagesRepository(pg_conn).get_by_path(copy_id, "/a.md")
+        delay.reset_mock()
+
+        worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+
+        assert [c.args[1] for c in delay.call_args_list] == ["/a.md"]
+        assert delay.call_args.kwargs["idempotency_key"] == wiki_reembed_key(page)
+        assert WikiPagesRepository(pg_conn).get_by_path(copy_id, "/a.md")["version"] == page["version"]
 
     def test_moves_the_owners_agents_when_asked(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
