@@ -71,16 +71,16 @@ class TestCLI:
         assert args.batch_size == reembed.DEFAULT_BATCH_SIZE
 
     def test_unsupported_store_exits_without_touching_anything(self):
-        with patch.object(reembed.settings, "VECTOR_STORE", "qdrant", create=True):
+        with patch.object(reembed.settings, "VECTOR_STORE", "milvus", create=True):
             with patch.object(reembed, "run") as run:
                 assert reembed.main([]) == 2
         run.assert_not_called()
 
     def test_a_store_without_ops_tooling_has_no_routine(self):
-        for store in ("pgvector", "faiss"):
+        for store in ("pgvector", "faiss", "qdrant"):
             assert reembed._routines(store)
         with pytest.raises(reembed.ReembedError):
-            reembed._routines("qdrant")
+            reembed._routines("milvus")
 
     def test_sources_are_split_and_trimmed(self):
         with patch.object(reembed.settings, "VECTOR_STORE", "faiss", create=True):
@@ -626,6 +626,57 @@ class TestThePinIsResolved:
     def test_an_unsupported_store_still_resolved_the_pin_first(self):
         with patch(
             "docsgpt.storage.db.embeddings_pin.resolve_embeddings_pin"
-        ) as pin, patch.object(reembed.settings, "VECTOR_STORE", "qdrant", create=True):
+        ) as pin, patch.object(reembed.settings, "VECTOR_STORE", "milvus", create=True):
             assert reembed.main([]) == 2
         pin.assert_called_once()
+
+
+class TestQdrantReembed:
+    """Qdrant's vectors are rewritten in place from the point text, payloads untouched."""
+
+    @pytest.fixture
+    def qdrant(self, monkeypatch):
+        from qdrant_client import QdrantClient
+
+        from docsgpt.vectorstore.qdrant import QdrantStore
+        from tests.vectorstore.test_qdrant import _store_for
+
+        client = QdrantClient(location=":memory:")
+        store = _store_for("src-A", client)
+        store.add_texts(["The capital of France is Paris.", "Celery runs background tasks.", "x"], [{"n": 1}] * 3)
+        monkeypatch.setattr(QdrantStore, "_new_client", classmethod(lambda cls: client))
+        monkeypatch.setattr(reembed, "get_token_counter", lambda: _CharacterCounter())
+        monkeypatch.setattr(
+            reembed.VectorCreator, "create_vectorstore", lambda *args, **kwargs: _store_for(kwargs["source_id"], client),
+        )
+        return store, client
+
+    def test_lists_the_sources_in_the_collection(self, qdrant):
+        with patch("docsgpt.vectorstore.qdrant.settings") as mock_settings:
+            mock_settings.QDRANT_COLLECTION_NAME = "test_collection"
+            assert reembed.list_source_ids("qdrant") == ["src-A"]
+
+    def test_dry_run_counts_and_writes_nothing(self, qdrant):
+        store, _ = qdrant
+        embed = MagicMock()
+        store._embeddings.embed_documents = embed
+        assert reembed.reembed_qdrant("src-A", 2, True) == (3, 0)
+
+    def test_rewrites_every_vector_and_keeps_payloads(self, qdrant):
+        store, client = qdrant
+        before = {c["doc_id"]: c for c in store.get_chunks()}
+        with patch(
+            "tests.vectorstore.test_qdrant._FakeEmbeddings.embed_documents",
+            lambda self, texts: [[0.0, 0.0, 1.0] for _ in texts],
+        ):
+            assert reembed.reembed_qdrant("src-A", 2, False) == (3, 3)
+        records = client.retrieve(store._collection, ids=list(before), with_vectors=True, with_payload=True)
+        assert all(r.vector == pytest.approx([0.0, 0.0, 1.0]) for r in records)
+        assert {str(r.id): r.payload["metadata"] for r in records} == {k: c["metadata"] for k, c in before.items()}
+
+    def test_refuses_a_model_of_another_width(self, qdrant):
+        with patch(
+            "tests.vectorstore.test_qdrant._FakeEmbeddings.embed_documents",
+            lambda self, texts: [[0.0] * 4 for _ in texts],
+        ), pytest.raises(reembed.ReembedError, match="QDRANT_COLLECTION_NAME"):
+            reembed.reembed_qdrant("src-A", 2, False)

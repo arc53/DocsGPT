@@ -142,7 +142,7 @@ def _report_row(source_id: str, vectors: Optional[int], progress: Optional[dict]
 def orphan_report(conn: Connection) -> List[Dict[str, Any]]:
     """Sources with vectors but no ``sources`` row, and whether the sweep will delete them.
 
-    On a store that counts its chunks by source cheaply (pgvector), every
+    On a store that counts its chunks by source cheaply (pgvector, Qdrant), every
     source id in the store that no source owns, with its chunk count: those
     without a progress row are never swept and need deleting by hand. A
     staged rebuild (``<source id>:staging``) counts as its source's. On other

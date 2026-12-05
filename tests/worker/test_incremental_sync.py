@@ -3722,7 +3722,7 @@ class TestStagedFullRebuild:
         unlisted.download_to_directory.assert_not_called()
 
     def test_a_store_that_cannot_swap_rebuilds_in_place(self, staged, monkeypatch):
-        monkeypatch.setattr(worker.settings, "VECTOR_STORE", "qdrant")
+        monkeypatch.setattr(worker.settings, "VECTOR_STORE", "milvus")
 
         staged.sync()
 

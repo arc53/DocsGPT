@@ -8,7 +8,7 @@ answers rather than as an error.
 
 This script rebuilds the vectors from the chunk text already held in the store,
 so it never re-downloads, re-parses or re-chunks anything: no source files, no
-crawl, no docling. It works against pgvector and FAISS. With ``GRAPHRAG_ENABLED``
+crawl, no docling. It works against pgvector, FAISS and Qdrant. With ``GRAPHRAG_ENABLED``
 it also rewrites ``graph_nodes.name_embedding``, which seeds graph traversal,
 and ``graph_edges.fact_embedding``, which relationship seeding matches against;
 both would otherwise be left behind in the previous model's space.
@@ -115,6 +115,7 @@ def _routines(store_type: str) -> Tuple[Callable[[], List[str]], Callable[..., T
     routines = {
         "pgvector": (_pgvector_source_ids, reembed_pgvector),
         "faiss": (_faiss_source_ids, reembed_faiss),
+        "qdrant": (_qdrant_source_ids, reembed_qdrant),
     }.get(store_type)
     if routines is None:
         raise ReembedError(f"This script can't re-embed the {store_type} vector store yet.")
@@ -176,6 +177,12 @@ def _faiss_source_ids() -> List[str]:
             f"Could not list FAISS indexes under {root!r}: {exc}"
         ) from exc
     return sorted(set(ids))
+
+
+def _qdrant_source_ids() -> List[str]:
+    """Every source id with points in the Qdrant collection (staging ids included, as on pgvector)."""
+    counts = VectorCreator.store_class("qdrant").chunk_counts_by_source() or {}
+    return sorted(counts)
 
 
 def _graph_nodes_exist(conn) -> bool:
@@ -510,6 +517,50 @@ def reembed_faiss(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int, 
     rebuilt.save_local()
     _log_clipped_chunks(source_id, clipped)
     return len(chunks), len(docs)
+
+
+def reembed_qdrant(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int, int]:
+    """Rewrite one source's Qdrant vectors in place from the text in each point's payload.
+
+    Points are updated, never deleted and re-added, so their ids, payloads
+    and chunk keys stay, and an interrupted run leaves every chunk present.
+    The collection holds every source at one width, so a model of another
+    width can't be written into it: that is refused before anything changes.
+
+    Args:
+        source_id: Source whose points to re-embed.
+        batch_size: Points per page and per embed call.
+        dry_run: When true, count the work and change nothing.
+
+    Returns:
+        ``(chunks_seen, chunks_written)``.
+
+    Raises:
+        ReembedError: The model's width differs from the collection's.
+    """
+    store = VectorCreator.create_vectorstore("qdrant", source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY)
+    if dry_run:
+        return store.count_chunks(), 0
+    width = store.collection_dimension()
+    seen = written = clipped = 0
+    for page in store.chunk_text_pages(batch_size):
+        texts, page_clipped = _bounded_embedding_texts([text for _, text in page])
+        vectors = store._embeddings.embed_documents(texts)
+        if len(vectors) != len(page):
+            raise RuntimeError(f"Got {len(vectors)} embeddings for {len(page)} chunks")
+        if width and vectors and len(vectors[0]) != width:
+            raise ReembedError(
+                f"The Qdrant collection holds {width}-dim vectors and {settings.EMBEDDINGS_NAME} makes "
+                f"{len(vectors[0])}-dim ones, so they can't be rewritten in place. Point "
+                "QDRANT_COLLECTION_NAME at a new collection and re-ingest the sources, or set "
+                "EMBEDDINGS_NAME back to the model the collection was built with."
+            )
+        store.replace_vectors([(point_id, vector) for (point_id, _), vector in zip(page, vectors)])
+        clipped += page_clipped
+        seen += len(page)
+        written += len(page)
+    _log_clipped_chunks(source_id, clipped)
+    return seen, written
 
 
 def record_source_model(source_id: str) -> None:

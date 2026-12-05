@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Optional
+from typing import Any, Optional
 
 #: ``app_metadata`` key holding the C library (``musl`` or ``gnu``) of the server
 #: that last booted against this database.
@@ -362,6 +362,88 @@ def _release_boot_only_embeddings(log: logging.Logger) -> None:
     )
 
 
+def _probe_model_dimension(log: logging.Logger) -> Optional[int]:
+    """The configured model's width, by building it in-process (and calling it once if it won't say).
+
+    For a model the registry doesn't describe. Built in-process rather than
+    through ``get_embeddings``: at boot there is no Celery task in flight, so a
+    delegating client would dispatch to a worker that may not be up yet. The
+    width must come from the model and not from the existing index -- reading
+    the index would compare a value against itself, which is how a model of a
+    different width silently inherits an index it does not fit.
+
+    Args:
+        log: Logger for releasing a model loaded only for this.
+
+    Returns:
+        The width, or None when the model reports none.
+
+    Raises:
+        Exception: The model can't be built or called.
+    """
+    try:
+        from docsgpt.vectorstore.base import build_local_embeddings
+
+        embedding = build_local_embeddings()
+        dim = getattr(embedding, "dimension", None)
+        if not dim:
+            # A remote client knows nothing about its server until it
+            # has called it, so ask once. Without this the table is
+            # sized at the default and the check is skipped --
+            # which is how a remote model of any other width silently
+            # got a vector(768) column, the exact failure this hook
+            # exists to catch. Milvus and Qdrant probe the same way.
+            dim = len(embedding.embed_query("dimension probe"))
+        return dim or None
+    finally:
+        _release_boot_only_embeddings(log)
+
+
+def _check_shared_index_dimension(store_class: Any, log: logging.Logger) -> None:
+    """Compare the width of a store's shared index (a Qdrant collection) with the model's, as for ``documents``.
+
+    A store that can't be reached, or a model whose width can't be learned,
+    only logs: boot never waits on either. A store without a shared index
+    (``index_dimension`` None) has nothing to check.
+
+    Args:
+        store_class: The configured store's class.
+        log: Logger for the outcome.
+
+    Raises:
+        RuntimeError: The index was built for another width than the model produces.
+    """
+    from docsgpt.core.settings import settings
+    from docsgpt.vectorstore.model_registry import dimension_for
+
+    try:
+        width = store_class.index_dimension()
+    except Exception as exc:  # noqa: BLE001 — never block boot on the vector store
+        log.warning(
+            "ensure_vector_schema: could not read the %s index's vector width (%s); skipping the dimension check.",
+            settings.VECTOR_STORE, exc,
+        )
+        return
+    if not width:
+        return
+    dim: Optional[int] = dimension_for(settings.EMBEDDINGS_NAME)
+    if dim is None:
+        try:
+            dim = _probe_model_dimension(log)
+        except Exception as exc:  # noqa: BLE001 — never block boot on the model
+            log.warning("ensure_vector_schema: could not determine the embedding width (%s); "
+                        "skipping the dimension check.", exc)
+            return
+    if dim and dim != width:
+        raise RuntimeError(
+            f"The {settings.VECTOR_STORE} index holds {width}-dim vectors but "
+            f"EMBEDDINGS_NAME={settings.EMBEDDINGS_NAME} produces {dim}-dim vectors; "
+            "point EMBEDDINGS_NAME back at the model the index was built with, or "
+            "re-ingest into a new collection."
+        )
+    log.info("ensure_vector_schema: the %s index's vector width (%s) matches the model.", settings.VECTOR_STORE, width)
+
+
 def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
     """Create the pgvector schema once at boot and verify its dimension.
 
@@ -392,7 +474,10 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
         store_class = VectorCreator.store_class(settings.VECTOR_STORE)
     except ValueError:
         store_class = None
-    if store_class is None or not store_class.creates_schema_at_boot:
+    if store_class is not None and not store_class.creates_schema_at_boot:
+        _check_shared_index_dimension(store_class, log)
+        return
+    if store_class is None:
         log.debug(
             "ensure_vector_schema: VECTOR_STORE is %r, which keeps no schema here; nothing to do.",
             settings.VECTOR_STORE,
@@ -454,18 +539,7 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
             # value against itself, which is how a model of a different width
             # silently inherits a table it does not fit.
             try:
-                from docsgpt.vectorstore.base import build_local_embeddings
-
-                embedding = build_local_embeddings()
-                dim = getattr(embedding, "dimension", None)
-                if not dim:
-                    # A remote client knows nothing about its server until it
-                    # has called it, so ask once. Without this the table is
-                    # sized at the default and the check below is skipped --
-                    # which is how a remote model of any other width silently
-                    # got a vector(768) column, the exact failure this hook
-                    # exists to catch. Milvus and Qdrant probe the same way.
-                    dim = len(embedding.embed_query("dimension probe"))
+                dim = _probe_model_dimension(log)
             except Exception as exc:  # noqa: BLE001 — never block boot on the model
                 log.warning(
                     "ensure_vector_schema: could not determine the embedding width "
@@ -474,8 +548,6 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
                     exc,
                     DEFAULT_EMBEDDING_DIM,
                 )
-            finally:
-                _release_boot_only_embeddings(log)
 
         if dim is None:
             log.warning(

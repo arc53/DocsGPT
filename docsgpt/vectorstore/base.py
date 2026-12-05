@@ -658,6 +658,23 @@ class BaseVectorStore(ABC):
         """
         return None
 
+    @classmethod
+    def index_dimension(cls) -> Optional[int]:
+        """The vector width of the store's shared index, for the boot dimension check; None when unknown.
+
+        For a store that keeps every source in one collection of a fixed
+        width that the app doesn't create at boot (Qdrant). pgvector's table
+        is checked where it is created (``creates_schema_at_boot``), FAISS's
+        per-source index when it is opened.
+
+        Returns:
+            The width, or None (no such index, or none yet).
+
+        Raises:
+            Exception: The store can't be reached.
+        """
+        return None
+
     # What ``search_with_scores`` reports, so a caller can label the number.
     # ``cosine_similarity`` is higher-is-better in [0, 1]; ``l2_distance`` is
     # lower-is-better and unbounded. None = this store reports no score.

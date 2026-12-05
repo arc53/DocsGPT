@@ -432,3 +432,40 @@ class TestBootLoadedModelIsReleased:
         )
         assert retained, "a RemoteEmbeddings holds no model and is what the "\
             "process goes on to use"
+
+
+@pytest.mark.unit
+class TestSharedIndexDimension:
+    """A store with one shared index of fixed width (Qdrant) is checked against the model at boot too."""
+
+    def _run(self, monkeypatch, vector_settings, *, model=768, index=768, error=None):
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        monkeypatch.setattr(vector_settings, "VECTOR_STORE", "qdrant", raising=False)
+        width = MagicMock(return_value=index, side_effect=error)
+        with patch("psycopg.connect") as connect, patch(
+            "docsgpt.vectorstore.model_registry.dimension_for", return_value=model,
+        ), patch.object(QdrantStore, "index_dimension", width):
+            ensure_vector_schema()
+        connect.assert_not_called()
+        return width
+
+    def test_a_matching_collection_passes(self, monkeypatch, vector_settings):
+        assert self._run(monkeypatch, vector_settings).call_count == 1
+
+    def test_a_collection_of_another_width_raises(self, monkeypatch, vector_settings):
+        with pytest.raises(RuntimeError, match="1024"):
+            self._run(monkeypatch, vector_settings, index=1024)
+
+    def test_no_collection_yet_passes(self, monkeypatch, vector_settings):
+        self._run(monkeypatch, vector_settings, index=None)
+
+    def test_an_unreachable_store_does_not_fail_boot(self, monkeypatch, vector_settings, caplog):
+        self._run(monkeypatch, vector_settings, error=ConnectionError("qdrant down"))
+        assert "qdrant down" in caplog.text
+
+    def test_an_unknown_model_width_is_probed(self, monkeypatch, vector_settings):
+        with patch(
+            "docsgpt.vectorstore.base.build_local_embeddings", return_value=_embeddings(1024),
+        ), pytest.raises(RuntimeError):
+            self._run(monkeypatch, vector_settings, model=None, index=768)

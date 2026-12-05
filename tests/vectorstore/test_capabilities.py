@@ -55,14 +55,15 @@ class TestCapabilities:
             "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
         }
 
-    def test_qdrant_has_a_threshold_only_on_cosine(self, monkeypatch):
-        assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="Cosine")) == {
-            "stable_chunk_ids", "score_threshold",
+    def test_qdrant_matches_faiss_and_has_a_threshold_only_on_cosine(self, monkeypatch):
+        standard = {"metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling"}
+        assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="Cosine")) == standard | {
+            "score_threshold",
         }
-        assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="cosine")) == {
-            "stable_chunk_ids", "score_threshold",
+        assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="cosine")) == standard | {
+            "score_threshold",
         }
-        assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="Euclid")) == {"stable_chunk_ids"}
+        assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="Euclid")) == standard
 
     def test_qdrant_reads_the_app_settings_by_default(self, monkeypatch):
         from docsgpt.core.settings import settings
@@ -154,13 +155,19 @@ class TestIndexFiles:
 
 @pytest.mark.unit
 class TestOtherStoreHooks:
-    def test_only_pgvector_counts_chunks_by_source(self, monkeypatch):
+    def test_pgvector_and_qdrant_count_chunks_by_source(self, monkeypatch):
         from docsgpt.vectorstore import pgvector
 
         monkeypatch.setattr(pgvector, "chunk_counts_by_source", lambda: {"a": 2})
         assert PGVectorStore.chunk_counts_by_source() == {"a": 2}
-        for cls in STORES[1:]:
+        assert QdrantStore.chunk_counts_by_source is not BaseVectorStore.chunk_counts_by_source
+        for cls in (FaissStore, MilvusStore, ElasticsearchStore, MongoDBVectorStore):
             assert cls.chunk_counts_by_source() is None
+
+    def test_only_qdrant_reports_an_index_dimension_for_the_boot_check(self):
+        assert QdrantStore.index_dimension is not BaseVectorStore.index_dimension
+        for cls in (PGVectorStore, FaissStore, MilvusStore, ElasticsearchStore, MongoDBVectorStore):
+            assert cls.index_dimension() is None
 
     def test_only_pgvector_has_a_boot_schema(self):
         assert [cls for cls in STORES if cls.creates_schema_at_boot] == [PGVectorStore]
