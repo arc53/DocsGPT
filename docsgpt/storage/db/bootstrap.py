@@ -61,7 +61,8 @@ class TextIndexRebuildError(RuntimeError):
     """Text indexes the server's new C library needs rebuilt could not be rebuilt.
 
     Raised by :func:`ensure_database_ready` only for a caller that asks for sound
-    indexes (``docsgpt migrate``), before any migration runs.
+    indexes (``docsgpt migrate``): before the migrations run, or right after them
+    on a database that had no ``app_metadata`` table yet, as the check needs it.
     """
 
 
@@ -88,15 +89,18 @@ def ensure_database_ready(
         create_db: If ``True``, auto-create the database when it's
             missing. Requires the configured role to have ``CREATEDB``.
         migrate: If ``True``, run ``alembic upgrade head`` after the
-            database is reachable, and rebuild the text indexes first when
-            the server's C library changed (see
-            :func:`reindex_if_server_libc_changed`).
+            database is reachable, and rebuild the text indexes when the
+            server's C library changed (see
+            :func:`reindex_if_server_libc_changed`): first, or after the
+            migrations on a database that has no ``app_metadata`` table yet.
         logger: Optional logger to use. Defaults to this module's logger.
         require_sound_indexes: If ``True``, a text index the libc check could
-            not rebuild raises :class:`TextIndexRebuildError` before the
-            migrations run, so a migration Job fails and the schema stays where
-            the pods waiting for it expect. Off for the app's own boot, which
-            goes on and retries the rebuild at the next start.
+            not rebuild raises :class:`TextIndexRebuildError`, so a migration
+            Job fails. On a database with ``app_metadata`` that is before the
+            migrations run, and the schema stays where the pods waiting for it
+            expect; on one without it (before migration 0002) the check can
+            only run, and so raise, after the migrations. Off for the app's own
+            boot, which goes on and retries the rebuild at the next start.
 
     Raises:
         Exception: Any failure in an explicitly-enabled step is re-raised
@@ -119,8 +123,9 @@ def ensure_database_ready(
         _ensure_database_exists(uri, log)
 
     if migrate:
-        # Before the migrations, so they read sound indexes; a database too new
-        # to have app_metadata has nothing to rebuild and is recorded after.
+        # Before the migrations, so they read sound indexes. A database without
+        # app_metadata (new, or from before 0002) can't be checked until the
+        # migrations create it: it is checked, and rebuilt if need be, after them.
         checked = reindex_if_server_libc_changed(uri, log)
         _check_indexes_rebuilt(checked, require_sound_indexes)
         _run_migrations(log)
