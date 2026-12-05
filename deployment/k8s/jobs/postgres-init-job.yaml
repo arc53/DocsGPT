@@ -72,7 +72,7 @@ spec:
               exit 1
             fi
       - name: wait-for-postgres
-        image: pgvector/pgvector:0.8.6-pg16
+        image: arc53/docsgpt-postgres:16-0.8.7
         resources:
           requests:
             memory: "16Mi"
