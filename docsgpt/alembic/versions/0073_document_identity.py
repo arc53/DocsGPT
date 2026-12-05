@@ -20,11 +20,22 @@
   rows here: their documents are catalogued as they are re-indexed, or by
   the stamp pass.
 
-The one migration of the document-identity work: later tables of that work
-(wiki revisions, graph assertions and the graph's document reference) are
-added to this revision rather than to a new one.
+* Graph evidence, where the knowledge graph shares this database (the
+  default: ``PGVECTOR_CONNECTION_STRING`` unset). The graph tables are created
+  at boot by ``GraphStore.create_schema`` in the pgvector database, so this
+  only acts on graph tables that already exist here: it creates
+  ``graph_assertions`` (one row per chunk contribution to an entity or a
+  relationship; see ``docsgpt/graphrag/schema.py``) and gives every graph table
+  a ``source_id`` FK to ``sources`` with ``ON DELETE CASCADE``, deleting the
+  rows of sources that no longer exist first. A graph created later, or kept in
+  another cluster, gets the same at boot (the FK only where it shares this
+  database).
 
-Idempotent both ways; downgrade drops the table.
+The one migration of the document-identity work: later tables of that work
+(wiki revisions) are added to this revision rather than to a new one.
+
+Idempotent both ways; downgrade drops the catalog, ``graph_assertions`` and the
+graph FKs (the graph tables themselves stay).
 
 Revision ID: 0073_document_identity
 Revises: 0072_source_record
@@ -98,11 +109,42 @@ def _upgrade_source_documents() -> None:
     )
 
 
+def _graph_tables_here() -> bool:
+    """Whether the knowledge graph's tables live in this database."""
+    bind = op.get_bind()
+    return bool(bind.exec_driver_sql(
+        "SELECT to_regclass('graph_nodes') IS NOT NULL AND to_regclass('graph_edges') IS NOT NULL"
+    ).scalar())
+
+
+def _upgrade_graph_evidence() -> None:
+    """Create ``graph_assertions`` and link every graph table to its source, when the graph is here."""
+    if not _graph_tables_here():
+        return
+    from docsgpt.graphrag.schema import ASSERTIONS_DDL, SOURCE_LINKED_TABLES, link_sources_statement
+
+    for statement in ASSERTIONS_DDL:
+        op.execute(statement)
+    for table in SOURCE_LINKED_TABLES:
+        op.execute(link_sources_statement(table))
+
+
+def _downgrade_graph_evidence() -> None:
+    """Drop the graph FKs and ``graph_assertions``; the graph tables stay as boot made them."""
+    from docsgpt.graphrag.schema import SOURCE_LINKED_TABLES, unlink_sources_statement
+
+    for table in SOURCE_LINKED_TABLES:
+        op.execute(unlink_sources_statement(table))
+    op.execute("DROP TABLE IF EXISTS graph_assertions")
+
+
 def upgrade() -> None:
-    """Create the document catalog."""
+    """Create the document catalog, then the graph's evidence and source FKs."""
     _upgrade_source_documents()
+    _upgrade_graph_evidence()
 
 
 def downgrade() -> None:
-    """Drop the document catalog (its constraints and trigger go with it)."""
+    """Undo the graph evidence, then drop the document catalog (its constraints and trigger go with it)."""
+    _downgrade_graph_evidence()
     op.execute("DROP TABLE IF EXISTS source_documents")

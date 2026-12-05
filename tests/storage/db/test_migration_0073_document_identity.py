@@ -1,6 +1,7 @@
 """Migration 0073: ``source_documents`` survives an idempotent round trip and follows its source."""
 
 import importlib
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -128,3 +129,103 @@ def test_the_row_id_is_the_derived_document_id(pg_conn):
     repo = SourceDocumentsRepository(pg_conn)
     repo.upsert(source["id"], [DocumentRecord(doc_key="guide/intro.md")])
     assert repo.list_for_source(source["id"])[0]["id"] == str(document_id(source["id"], "guide/intro.md"))
+
+
+# -- graph evidence (M10b) ---------------------------------------------------
+
+# The graph tables as boot creates them, minus the vector columns: the
+# migration only reads their ``id`` and ``source_id``, and the test cluster
+# has no pgvector.
+_GRAPH_TABLES_SQL = (
+    "CREATE TABLE graph_nodes (id uuid PRIMARY KEY, source_id uuid NOT NULL, name text)",
+    "CREATE TABLE graph_edges (id uuid PRIMARY KEY, source_id uuid NOT NULL, src_node_id uuid, dst_node_id uuid)",
+    "CREATE TABLE graph_node_chunks (source_id uuid NOT NULL, node_id uuid NOT NULL, chunk_id text NOT NULL, "
+    "PRIMARY KEY (source_id, node_id, chunk_id))",
+    "CREATE TABLE graph_ingest_progress (source_id uuid NOT NULL, chunk_id text NOT NULL, status text, "
+    "PRIMARY KEY (source_id, chunk_id))",
+    "CREATE TABLE graph_pending_chunk_remaps (source_id uuid NOT NULL, old_chunk_id text NOT NULL, "
+    "new_chunk_id text NOT NULL, PRIMARY KEY (source_id, old_chunk_id))",
+)
+_GRAPH_TABLES = ("graph_nodes", "graph_edges", "graph_node_chunks", "graph_ingest_progress",
+                 "graph_pending_chunk_remaps")
+
+
+def _table_exists(conn, name: str) -> bool:
+    return conn.execute(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": name}).scalar()
+
+
+def _graph_fks(conn) -> set:
+    return set(conn.execute(text(
+        "SELECT conname FROM pg_constraint WHERE contype = 'f' AND conname LIKE 'graph_%_source_fk'"
+    )).scalars())
+
+
+def _seed_graph(conn, source_id: str) -> None:
+    node, edge = str(uuid.uuid4()), str(uuid.uuid4())
+    conn.execute(text("INSERT INTO graph_nodes (id, source_id, name) VALUES (:n, :s, 'Acme')"), {"n": node, "s": source_id})
+    conn.execute(text("INSERT INTO graph_edges (id, source_id, src_node_id, dst_node_id) VALUES (:e, :s, :n, :n)"),
+                 {"e": edge, "s": source_id, "n": node})
+    conn.execute(text("INSERT INTO graph_node_chunks VALUES (:s, :n, '1')"), {"s": source_id, "n": node})
+    conn.execute(text("INSERT INTO graph_ingest_progress VALUES (:s, '1', 'done')"), {"s": source_id})
+    conn.execute(text("INSERT INTO graph_pending_chunk_remaps VALUES (:s, '1', '2')"), {"s": source_id})
+
+
+def _graph_rows(conn, source_id: str) -> dict:
+    return {
+        table: conn.execute(text(f"SELECT count(*) FROM {table} WHERE source_id = :s"), {"s": source_id}).scalar()
+        for table in _GRAPH_TABLES
+    }
+
+
+def test_a_graph_in_the_app_database_gets_evidence_and_follows_its_sources(pg_conn):
+    """Orphan rows go before the FK is added; then a graph goes with its source, and a downgrade unlinks it."""
+    migration = importlib.import_module(MIGRATION)
+    sources = SourcesRepository(pg_conn)
+    for statement in _GRAPH_TABLES_SQL:
+        pg_conn.execute(text(statement))
+    kept = str(sources.create("graph", user_id="u")["id"])
+    orphan = str(uuid.uuid4())
+    _seed_graph(pg_conn, kept)
+    _seed_graph(pg_conn, orphan)
+
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+
+        assert _table_exists(pg_conn, "graph_assertions")
+        assert _graph_fks(pg_conn) == {f"{table}_source_fk" for table in (*_GRAPH_TABLES, "graph_assertions")}
+        assert set(_graph_rows(pg_conn, orphan).values()) == {0}
+        assert set(_graph_rows(pg_conn, kept).values()) == {1}
+
+        node = pg_conn.execute(text("SELECT id FROM graph_nodes WHERE source_id = :s"), {"s": kept}).scalar()
+        pg_conn.execute(text(
+            "INSERT INTO graph_assertions (id, source_id, chunk_id, node_id, name) "
+            "VALUES (gen_random_uuid(), :s, '1', :n, 'Acme')"
+        ), {"s": kept, "n": node})
+        savepoint = pg_conn.begin_nested()
+        with pytest.raises(IntegrityError):
+            pg_conn.execute(text("INSERT INTO graph_nodes (id, source_id) VALUES (gen_random_uuid(), :s)"),
+                            {"s": orphan})
+        savepoint.rollback()
+
+        migration.downgrade()
+        migration.downgrade()
+        assert not _table_exists(pg_conn, "graph_assertions")
+        assert _graph_fks(pg_conn) == set()
+        assert set(_graph_rows(pg_conn, kept).values()) == {1}
+
+        migration.upgrade()
+        assert sources.delete(kept, "u")
+        assert set(_graph_rows(pg_conn, kept).values()) == {0}
+        assert pg_conn.execute(text("SELECT count(*) FROM graph_assertions")).scalar() == 0
+
+
+def test_a_graph_kept_elsewhere_is_left_to_boot(pg_conn):
+    """Without graph tables in the app database the migration adds nothing graph-related."""
+    migration = importlib.import_module(MIGRATION)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        assert not _table_exists(pg_conn, "graph_assertions")
+        assert _graph_fks(pg_conn) == set()
+        migration.downgrade()
+        assert not _table_exists(pg_conn, "source_documents")
