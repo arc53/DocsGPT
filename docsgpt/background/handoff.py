@@ -24,7 +24,7 @@ import time
 import uuid
 from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from docsgpt.activity.flags import stop_requested
 from docsgpt.background import jobs, pool
@@ -239,6 +239,7 @@ def run_call(
     *,
     yield_seconds: Optional[float] = None,
     explicit: bool = False,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Outcome:
     """Run one tool call, handing it off to a background job if it outlives the yield window.
 
@@ -250,6 +251,8 @@ def run_call(
         yield_seconds: Override of the yield window; 0 hands off at once.
         explicit: The model asked for ``background=true``. A tool that can't
             detach then runs in a Celery worker from the start.
+        secrets: The turn's filled link secrets, kept in memory for a job
+            this process finishes; a Celery worker never gets them.
 
     Returns:
         The outcome; ``Outcome.value`` carries the tool's result when it was not handed off.
@@ -301,6 +304,7 @@ def run_call(
             parameters=spec.parameters,
             value=value,
             error=error,
+            secrets=secrets,
         )
         return None
 

@@ -2784,6 +2784,7 @@ class ToolExecutor:
                     tool,
                     _invoke,
                     explicit=explicit,
+                    secrets=known_secrets,
                 )
                 result = None if outcome.handed_off else outcome.value
             else:

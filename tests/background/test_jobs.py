@@ -177,6 +177,36 @@ class TestFinalize:
         view = final_view(done, max_chars=16_000, by_ref=True)
         assert view["result_ref"] == ref and "query_tool_result" in view["result"]
 
+    def test_a_filled_secret_escaped_go_style_is_not_stored_decoded(self, bg_db, conversation, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        from docsgpt.agents import tool_result_refs
+        from docsgpt.storage.local import LocalStorage
+
+        monkeypatch.setattr(tool_result_refs, "_storage", lambda: LocalStorage(base_dir=str(tmp_path)))
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        conversation_id, message_id = conversation
+        row, _ = jobs.create_job(
+            _context(conversation_id, message_id), tool_name="mcp_tool", action_name="list_orders",
+            journal_key=f"{message_id}:c1", arguments={},
+        )
+        _seed_turn(bg_db, message_id, job_id_entry=row["id"])
+        orders = [{"id": i, "total": i * 2} for i in range(2000)]
+        # Go's json.Marshal escapes &, < and >, so the call's raw-string redaction never saw the secret.
+        text = json.dumps({"t": "a&b<c>", "orders": orders}).replace("a&b<c>", "a\\u0026b\\u003cc\\u003e")
+        assert "a&b<c>" not in text
+        value = {"content": [{"type": "text", "text": text}], "isError": False}
+
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name="list_orders", parameters={}, value=value,
+            secrets={"a&b<c>": "{{secret:K}}"},
+        )
+
+        reader = SimpleNamespace(user="u1", conversation_id=str(conversation_id))
+        stored = tool_result_refs.load_result(done["result"]["result_ref"], executor=reader).data
+        assert stored["t"] == "{{secret:K}}" and stored["orders"] == orders
+        assert "a&b<c>" not in done["result"]["ref_text"]
+
     def test_a_long_result_the_guardrails_change_is_not_stored(self, bg_db, conversation, monkeypatch, tmp_path):
         from docsgpt.agents import tool_result_refs
         from docsgpt.storage.local import LocalStorage

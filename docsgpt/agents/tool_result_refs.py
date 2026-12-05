@@ -14,7 +14,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 import regex
 
@@ -439,11 +439,7 @@ def offload_result(
 
 
 def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_tokens: int) -> str:
-    """``ref_text`` within ``max_tokens``: a smaller preview, then a shorter shape.
-
-    A cap too small even for that still gets the ref and how to query it (about 200 tokens): the result is
-    stored, and without the ref the model could not read any of it.
-    """
+    """``ref_text`` shrunk toward ``max_tokens``, keeping at least the ref and how to query it."""
     text = ref_text(stored, head, preview_chars)
     if max_tokens <= 0:
         return text
@@ -475,15 +471,23 @@ def ref_text(stored: StoredResult, head: str, preview_chars: int, shape_chars: i
 
 
 def offload_job_result(
-    value: Any, *, user: str, conversation_id: str, tool: str, max_chars: int
+    value: Any,
+    *,
+    user: str,
+    conversation_id: str,
+    tool: str,
+    max_chars: int,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Optional[Offloaded]:
     """Store a finished background job's whole result for its conversation; the text later turns get instead."""
     if not enabled() or not isinstance(user, str) or not user or not conversation_id:
         return None
     from docsgpt.monitors import secret_refs
 
+    # Parsed JSON can hold a filled secret its text only had escaped (Go's ``\u0026``, a ``\/``), as in the turn.
     try:
-        value = secret_refs.redact(stored_value(value), secret_refs.exposed_values(user))
+        known = {**dict(secrets or {}), **secret_refs.exposed_values(user)}
+        value = secret_refs.redact(stored_value(value), known)
     except Exception:
         logger.warning("redacting a background job's result failed; not stored", exc_info=True)
         return None

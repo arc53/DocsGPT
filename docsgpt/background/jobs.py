@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from docsgpt.background import pool
 from docsgpt.background.context import BackgroundContext
@@ -186,6 +186,7 @@ def complete_from_tool(
     parameters: Dict[str, Any],
     value: Any = None,
     error: Optional[BaseException] = None,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Finish a job from the tool call that ran it: shape the result as the executor would.
 
@@ -196,6 +197,7 @@ def complete_from_tool(
         parameters: The resolved parameters (artifact lookups take them).
         value: The tool's return value.
         error: The exception the call raised, if it raised.
+        secrets: The turn's filled link secrets, in memory only, put back in a stored whole result.
 
     Returns:
         The finished row, or None when the job was already final.
@@ -233,6 +235,7 @@ def complete_from_tool(
             text_value, status=in_band, artifacts=artifacts, artifact_id=artifact_id, script_error=script_error
         ),
         whole=result if in_band == "completed" else None,
+        secrets=secrets,
     )
 
 
@@ -271,6 +274,7 @@ def finalize(
     deliver: bool = True,
     stale_seconds: Optional[int] = None,
     whole: Any = None,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Write a job's final state once, settle its journal row and tool-call entry, and deliver it.
 
@@ -287,12 +291,13 @@ def finalize(
         deliver: Hand the finished job to delivery (resume the conversation).
         stale_seconds: Finish only if the heartbeat is at least this old.
         whole: The call's whole result, stored behind a ref for its conversation when too long to show.
+        secrets: The turn's filled link secrets (in memory only), put back in that stored result.
 
     Returns:
         The finished row, or None when another path finished it first.
     """
     pool.release(job_id)
-    result, output_tail = _guard_final(job_id, result, output_tail, whole)
+    result, output_tail = _guard_final(job_id, result, output_tail, whole, secrets)
     try:
         with db_session() as conn:
             repo = BackgroundJobsRepository(conn)
@@ -320,7 +325,11 @@ def finalize(
 
 
 def _guard_final(
-    job_id: str, result: Optional[dict], output_tail: Optional[str], whole: Any = None
+    job_id: str,
+    result: Optional[dict],
+    output_tail: Optional[str],
+    whole: Any = None,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[dict], Optional[str]]:
     """Run the agent's tool-result guardrails on what a finishing job keeps, before it is stored.
 
@@ -335,6 +344,7 @@ def _guard_final(
         result: The result about to be stored (``text`` is scanned).
         output_tail: The last output about to be stored.
         whole: The call's whole result; scanned in place of ``text`` when it is stored behind a ref.
+        secrets: The turn's filled link secrets, put back in that stored result.
 
     Returns:
         ``(result, output_tail)`` as they may be stored.
@@ -354,7 +364,7 @@ def _guard_final(
         return result, output_tail
     whole_text = result_text(whole) if whole is not None and isinstance(result, dict) else None
     if whole_text is not None and _stores_whole(job, whole_text):
-        return _guard_whole(job, result, whole, whole_text, output_tail)
+        return _guard_whole(job, result, whole, whole_text, output_tail, secrets)
     guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
     if guarded_text != text_value:
         # A result the guardrails changed is not offered for a re-run.
@@ -377,7 +387,12 @@ def _stores_whole(job: Dict[str, Any], text: str) -> bool:
 
 
 def _guard_whole(
-    job: Dict[str, Any], result: dict, whole: Any, whole_text: str, output_tail: Optional[str]
+    job: Dict[str, Any],
+    result: dict,
+    whole: Any,
+    whole_text: str,
+    output_tail: Optional[str],
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Tuple[dict, Optional[str]]:
     """Scan a long result whole and store it behind a ref when the guardrails leave it as it is."""
     from docsgpt.agents import tool_result_refs
@@ -395,6 +410,7 @@ def _guard_whole(
             conversation_id=str(job["conversation_id"]),
             tool=str(job.get("action_name") or job.get("tool_name") or ""),
             max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS),
+            secrets=secrets,
         )
     except Exception:
         logger.exception("background job %s: storing its whole result failed", job.get("id"))
