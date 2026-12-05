@@ -20,6 +20,10 @@ def _lazy_import_pymongo():
 
 
 class MongoDBVectorStore(BaseVectorStore):
+    tier = "basic"
+    # ``update_chunk`` edits in place, keeping the id.
+    _capabilities = frozenset({"stable_chunk_ids"})
+
     def __init__(
         self,
         source_id: str = "",

@@ -44,6 +44,9 @@ class MilvusStore(BaseVectorStore):
 
     score_kind = "cosine_similarity"
 
+    tier = "basic"
+    _capabilities = frozenset({"score_threshold"})
+
     def __init__(self, source_id: str = "", embeddings_key: Optional[str] = None):
         super().__init__()
         with _without_milvus_uri_env():

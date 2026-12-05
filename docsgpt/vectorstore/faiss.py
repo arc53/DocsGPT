@@ -237,6 +237,13 @@ class FaissStore(BaseVectorStore):
     # and must not be shown as one.
     score_kind = "l2_distance"
 
+    tier = "standard"
+    # The rebuild is staged by nature: a new index file, stored whole when done.
+    # Citation lookup is in memory. No threshold: its score is a distance.
+    _capabilities = frozenset({
+        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
+    })
+
     def __init__(
         self,
         source_id: str,

@@ -2,7 +2,7 @@ import hashlib
 import logging
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import requests
 
@@ -514,6 +514,36 @@ class StagedIndexIncomplete(RuntimeError):
     """A staged rebuild holds fewer chunks than were embedded, so it doesn't replace the live index."""
 
 
+#: Store tiers (M00), most promised first. ``full`` has every feature;
+#: ``standard`` all but keyword search and GraphRAG; ``basic`` the basic contract
+#: (ingest, vector search, delete a source, list/add/delete single chunks), with
+#: the rest through the base class's fallbacks or off.
+STORE_TIERS = ("full", "standard", "basic")
+
+#: What a store can promise beyond the basic contract. App code asks these
+#: (``BaseVectorStore.capabilities``), never the store's name.
+CAPABILITIES: FrozenSet[str] = frozenset({
+    # ``update_chunks_metadata`` rewrites metadata without embedding again.
+    "metadata_rewrite",
+    # An edited chunk keeps its id (``update_chunk`` in place).
+    "stable_chunk_ids",
+    # A full rebuild never shows an empty or half-built source: it is built
+    # beside the live index and swapped in when done.
+    "staged_rebuild",
+    # ``search_with_scores`` reports cosine similarity, which a source's
+    # ``score_threshold`` applies to.
+    "score_threshold",
+    # ``keyword_search`` answers, for the hybrid retriever.
+    "keyword_search",
+    # ``get_chunk_by_key`` finds a citation's chunk without scanning the source.
+    "keyed_lookup",
+    # Graph sources and the graph tool.
+    "graphrag",
+    # The re-embed script, the orphan sweep and the boot dimension check.
+    "ops_tooling",
+})
+
+
 class BaseVectorStore(ABC):
     def __init__(self):
         pass
@@ -537,6 +567,26 @@ class BaseVectorStore(ABC):
         on stores without keyword support. Override in stores that support it.
         """
         return []
+
+    # The store's tier, one of ``STORE_TIERS``; a store that declares none is basic.
+    tier = "basic"
+
+    # What the store promises beyond the basic contract (``CAPABILITIES``),
+    # declared per store rather than inferred from its overrides.
+    _capabilities: FrozenSet[str] = frozenset()
+
+    @classmethod
+    def capabilities(cls, config: Any = None) -> FrozenSet[str]:
+        """What this store can do beyond the basic contract, as names from ``CAPABILITIES``.
+
+        Args:
+            config: The settings to judge by, for a store whose capabilities
+                depend on its configuration; the app's settings when None.
+
+        Returns:
+            The store's capabilities.
+        """
+        return cls._capabilities
 
     # What ``search_with_scores`` reports, so a caller can label the number.
     # ``cosine_similarity`` is higher-is-better in [0, 1]; ``l2_distance`` is
@@ -703,10 +753,16 @@ class BaseVectorStore(ABC):
     def supports_staged_rebuild(cls) -> bool:
         """Whether a full rebuild can embed under another id and then replace this source's chunks at once.
 
-        True for stores that override :meth:`promote_staged`. The others are
-        rebuilt in place: their old chunks are deleted when the rebuild starts.
+        True for stores with the ``staged_rebuild`` capability that stage it
+        under another id (they override :meth:`promote_staged`). FAISS has the
+        capability without a staging id: its rebuild is a new index file,
+        stored whole when it is done. The others are rebuilt in place: their
+        old chunks are deleted when the rebuild starts.
         """
-        return cls.promote_staged is not BaseVectorStore.promote_staged
+        return (
+            "staged_rebuild" in cls.capabilities()
+            and cls.promote_staged is not BaseVectorStore.promote_staged
+        )
 
     def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
         """Replace this source's chunks with the ones a rebuild embedded under ``staging_id``.

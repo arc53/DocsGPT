@@ -6,6 +6,7 @@ from docsgpt.vectorstore.document_class import Document
 
 
 class ElasticsearchStore(BaseVectorStore):
+    tier = "basic"
     _es_connection = None  # Class attribute to hold the Elasticsearch connection
 
     def __init__(self, source_id, embeddings_key, index_name=settings.ELASTIC_INDEX):

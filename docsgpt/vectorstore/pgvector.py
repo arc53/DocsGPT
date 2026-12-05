@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 from docsgpt.core.settings import settings
 from docsgpt.utils import strip_null_bytes
 from docsgpt.vectorstore import pgconn
-from docsgpt.vectorstore.base import BaseVectorStore, StagedIndexIncomplete
+from docsgpt.vectorstore.base import CAPABILITIES, BaseVectorStore, StagedIndexIncomplete
 from docsgpt.vectorstore.document_class import Document
 
 # table name -> IVFFlat ``lists`` (None when the table has no such index)
@@ -31,6 +31,10 @@ _pool_for = pgconn.pool_for
 
 
 class PGVectorStore(BaseVectorStore):
+    # The reference store: every capability (M00).
+    tier = "full"
+    _capabilities = CAPABILITIES
+
     def __init__(
         self,
         source_id: str = "",

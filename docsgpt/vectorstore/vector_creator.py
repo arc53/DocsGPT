@@ -1,3 +1,5 @@
+from typing import FrozenSet, Optional
+
 from docsgpt.vectorstore.faiss import FaissStore
 from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
 from docsgpt.vectorstore.milvus import MilvusStore
@@ -27,6 +29,30 @@ class VectorCreator:
         """Whether the ``VECTOR_STORE`` named ``type`` can swap a staged rebuild in at once; False when unknown."""
         vectorstore_class = cls.vectorstores.get((type or "").lower())
         return bool(vectorstore_class and vectorstore_class.supports_staged_rebuild())
+
+    @classmethod
+    def store_class(cls, type: str) -> type:
+        """The store class of the ``VECTOR_STORE`` named ``type``.
+
+        Raises:
+            ValueError: No store has that name.
+        """
+        vectorstore_class = cls.vectorstores.get((type or "").lower())
+        if not vectorstore_class:
+            raise ValueError(f"No vectorstore class found for type {type}")
+        return vectorstore_class
+
+    @classmethod
+    def capabilities(cls, type: str) -> FrozenSet[str]:
+        """The capabilities of the ``VECTOR_STORE`` named ``type`` (``base.CAPABILITIES``); none when unknown."""
+        vectorstore_class = cls.vectorstores.get((type or "").lower())
+        return vectorstore_class.capabilities() if vectorstore_class else frozenset()
+
+    @classmethod
+    def tier(cls, type: str) -> Optional[str]:
+        """The tier of the ``VECTOR_STORE`` named ``type`` (``base.STORE_TIERS``), or None when unknown."""
+        vectorstore_class = cls.vectorstores.get((type or "").lower())
+        return vectorstore_class.tier if vectorstore_class else None
 
     @classmethod
     def create_vectorstore(cls, type, *args, **kwargs):

@@ -1,6 +1,6 @@
 import logging
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from docsgpt.core.settings import settings
 from docsgpt.vectorstore.base import BaseVectorStore
@@ -16,6 +16,24 @@ class QdrantStore(BaseVectorStore):
     """
 
     score_kind = "cosine_similarity"
+
+    tier = "standard"
+    _capabilities = frozenset({"stable_chunk_ids"})
+
+    @classmethod
+    def capabilities(cls, config: Any = None) -> FrozenSet[str]:
+        """The declared capabilities, plus ``score_threshold`` when the collection's distance is cosine.
+
+        Args:
+            config: The settings to read ``QDRANT_DISTANCE_FUNC`` from; the app's when None.
+
+        Returns:
+            The store's capabilities.
+        """
+        distance = str(getattr(config or settings, "QDRANT_DISTANCE_FUNC", "") or "")
+        if distance.lower() == "cosine":
+            return cls._capabilities | {"score_threshold"}
+        return cls._capabilities
 
     def __init__(self, source_id: str = "", embeddings_key: Optional[str] = None):
         super().__init__()
