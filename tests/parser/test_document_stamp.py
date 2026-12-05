@@ -210,15 +210,50 @@ class TestConnector:
         assert (record.upstream_id, record.version) == ("drive-1", "v1")
         assert plan.legacy == 2
 
-    def test_confluence_keys_are_not_recoverable(self):
+    def test_a_confluence_file_takes_the_key_its_manifest_record_keeps(self):
+        files = {
+            "page:1": {"path": "Intro.html", "version": "3", "key": "cloud:77:1", "url": "https://acme/p/1"},
+            "attachment:a1": {"path": "spec.pdf", "version": "1", "key": "cloud:77:1/a1"},
+        }
         plan = plan_stamp(
             SOURCE,
             {"type": "connector:file", "remote_data": {"provider": "confluence"}},
-            [_chunk("a", source="Page.md")],
-            remote_files={**self.MANIFEST, "files": {"page:1": {"path": "Page.md", "version": "1"}}},
+            [_chunk("a", source="Intro.html", title="Intro.html"), _chunk("b", source="spec.pdf")],
+            remote_files={**self.MANIFEST, "files": files},
         )
 
-        assert plan.origin is None and plan.updates == {} and plan.legacy == 1
+        assert plan.origin == "confluence"
+        assert {cid: meta["doc_key"] for cid, meta in plan.updates.items()} == {"a": "cloud:77:1", "b": "cloud:77:1/a1"}
+        assert plan.updates["a"]["doc_id"] == str(document_id(SOURCE, "cloud:77:1"))
+        assert sorted((r.doc_key, r.upstream_id, r.url) for r in plan.records) == [
+            ("cloud:77:1", "page:1", "https://acme/p/1"), ("cloud:77:1/a1", "attachment:a1", None),
+        ]
+
+    def test_a_confluence_record_from_before_keys_were_kept_stays_legacy(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "connector:file", "remote_data": {"provider": "confluence"}},
+            [_chunk("a", source="Page.html")],
+            remote_files={**self.MANIFEST, "files": {"page:1": {"path": "Page.html", "version": "1"}}},
+        )
+
+        assert plan.origin == "confluence" and plan.updates == {} and plan.legacy == 1
+
+    def test_a_drive_record_with_a_key_of_its_own_keeps_it(self):
+        files = {"drive-1": {"path": "Team/plan.docx", "version": "v1", "key": "drive-1"}}
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "connector:file", "remote_data": {"provider": "share_point"}},
+            [_chunk("a", source="Team/plan.docx")],
+            remote_files={**self.MANIFEST, "files": files},
+        )
+
+        assert _only_update(plan)["doc_key"] == "drive-1"
+
+    def test_the_rules_version_moved_on_when_confluence_became_recoverable(self):
+        from docsgpt.parser.document_stamp import STAMP_VERSION
+
+        assert STAMP_VERSION >= 2
 
     def test_wiki_and_unknown_types_are_not_stamped(self):
         for kind in ("wiki", "something"):

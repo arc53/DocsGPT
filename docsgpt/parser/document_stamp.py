@@ -11,12 +11,15 @@ or embedding anything:
 * S3: the chunk's ``bucket`` and ``key`` (else its ``s3://`` ``source``);
 * Reddit: the chunk's ``post_id``;
 * Linear: the chunk's ``linear_id``, an issue or a document by its link (else its ``file_path``);
-* Google Drive, SharePoint: the provider id the connector manifest
-  (``sources.remote_files``) records for the chunk's ``source`` path.
+* Google Drive, SharePoint, Confluence: the key the connector manifest
+  (``sources.remote_files``) records for the chunk's ``source`` path, else
+  (Drive, SharePoint) the provider id it records it under.
 
-Confluence keys need the site and space, which no stored field holds, and a
-wiki's page chunks are written by the wiki itself: neither is stamped here. A
-chunk whose key can't be recovered stays legacy (no row, fallbacks apply).
+A Confluence record written before manifests kept keys has no ``key`` (its
+site and space are stored nowhere else): its chunks stay legacy until a sync
+reads the file again. A wiki's page chunks are written by the wiki itself and
+are not stamped here. A chunk whose key can't be recovered stays legacy (no
+row, fallbacks apply).
 
 Everything here is pure: :func:`plan_stamp` says what to write, the worker
 (``stamp_source_documents``) writes it.
@@ -49,7 +52,7 @@ from docsgpt.storage.db.document_identity import (
 #: The stamp pass's rules' version. A source is stamped once per version
 #: (``sources.metadata.documents_stamped``); bump it when a rule here starts
 #: recovering keys it could not before, so the beat visits every source again.
-STAMP_VERSION = 1
+STAMP_VERSION = 2
 
 #: Source types by how their keys are recovered.
 UPLOAD_TYPES = ("local",)
@@ -57,6 +60,8 @@ WEB_TYPES = ("website", "url", "crawler", "sitemap")
 CONNECTOR_TYPE = "connector:file"
 #: Connector providers whose manifest key is the document key (``provider_item_key``).
 ITEM_ID_PROVIDERS = ("google_drive", "share_point")
+#: Connector providers whose manifest records keep the document key (``key``) when it isn't the id.
+KEYED_PROVIDERS = ("confluence",)
 
 
 @dataclass(frozen=True)
@@ -248,9 +253,12 @@ def _linear(metadata: Mapping[str, Any]) -> Optional[Identity]:
     )
 
 
-def _connector_resolver(remote_files: Any) -> Resolver:
-    """Keys of a Drive or SharePoint source's files: the provider id its manifest records for each path.
+def _connector_resolver(remote_files: Any, by_item_id: bool = True) -> Resolver:
+    """Keys of a connector source's files, from the manifest record for each path.
 
+    A record's own ``key`` (``incremental.connector_record``: Confluence's
+    ``cloud:space:page[/attachment]``) is the key; without one, the provider id
+    it is recorded under, when ``by_item_id`` (Drive, SharePoint), else none.
     A record a sync left pending (its chunks may be at either of two paths)
     and a path two records share give no key.
     """
@@ -269,9 +277,13 @@ def _connector_resolver(remote_files: Any) -> Resolver:
         if found is None:
             return None
         item_id, record = found
-        try:
-            doc_key = provider_item_key(item_id)
-        except ValueError:
+        doc_key = _text(record.get("key"))
+        if doc_key is None and by_item_id:
+            try:
+                doc_key = provider_item_key(item_id)
+            except ValueError:
+                return None
+        if doc_key is None:
             return None
         path = normalize_relative_path(record["path"]) or None
         filename = _basename(path)
@@ -309,8 +321,8 @@ def resolver_for(
         return "web", _web
     if kind == CONNECTOR_TYPE:
         provider = _as_dict(source.get("remote_data")).get("provider")
-        if provider in ITEM_ID_PROVIDERS:
-            return str(provider), _connector_resolver(remote_files)
+        if provider in ITEM_ID_PROVIDERS or provider in KEYED_PROVIDERS:
+            return str(provider), _connector_resolver(remote_files, by_item_id=provider in ITEM_ID_PROVIDERS)
         return None, None
     resolvers = {"github": _github, "s3": _s3, "reddit": _reddit, "linear": _linear}
     if kind in resolvers:

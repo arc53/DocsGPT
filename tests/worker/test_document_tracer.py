@@ -1015,6 +1015,54 @@ class TestGoogleDriveTracer:
         assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
         assert world.rows() == {}
 
+    def test_a_move_writes_the_whole_identity_on_stamped_and_legacy_chunks(self, drive, pg_conn):
+        world, tree = drive
+        world.ingest()
+        # The handbook as a sync before identity left it: no identity on its chunks, no row.
+        for chunk in world.store.chunks.values():
+            if chunk["metadata"].get("doc_key") == "h1":
+                for field in ("doc_id", "doc_key", "path", "filename"):
+                    chunk["metadata"].pop(field)
+        SourceDocumentsRepository(pg_conn).delete_keys(SOURCE_ID, ["h1"])
+        before = world.rows()
+        tree.items["plans"] = {"name": "Plans", "mimeType": _drive_folder(), "parent": "root"}
+        tree.items["h1"].update(name="Start.html", parent="plans")
+        tree.items["n1"].update(name="rollout.md")
+        embedded = len(world.store.embedded)
+
+        result = world.sync()
+
+        assert result["files_moved"] == 2 and world.store.embedded[embedded:] == []
+        rows = world.rows()
+        assert set(rows) == {"h1", "n1", "g1"}
+        # The legacy one gains its identity and a row; its content hash was never known.
+        h1 = rows["h1"]
+        assert (h1["path"], h1["filename"], h1["title"], h1["url"], h1["upstream_id"], h1["content_hash"]) == (
+            "Team/Plans/Start.html", "Start.html", "Getting started", "https://drive/h1", "h1", None,
+        )
+        h1_chunks = [
+            c["metadata"] for c in world.store.get_chunks() if c["metadata"]["source"] == "Team/Plans/Start.html"
+        ]
+        assert h1_chunks and all(
+            (m["doc_id"], m["doc_key"], m["path"], m["filename"], m["title"]) == (
+                h1["id"], "h1", "Team/Plans/Start.html", "Start.html", "Getting started",
+            )
+            for m in h1_chunks
+        )
+        n1 = rows["n1"]
+        assert (n1["path"], n1["filename"], n1["title"]) == ("Team/rollout.md", "rollout.md", "rollout.md")
+        n1_chunks = [c["metadata"] for c in world.store.get_chunks() if c["metadata"]["doc_key"] == "n1"]
+        assert n1_chunks and all(
+            (m["source"], m["path"], m["filename"], m["title"]) == (
+                "Team/rollout.md", "Team/rollout.md", "rollout.md", "rollout.md",
+            )
+            for m in n1_chunks
+        )
+        # A move changes where the document is, not what it holds: the stamped one keeps its hash and times.
+        assert (rows["n1"]["content_hash"], rows["n1"]["indexed_at"]) == (
+            before["n1"]["content_hash"], before["n1"]["indexed_at"],
+        )
+
     def test_a_retried_sync_writes_the_same_documents(self, drive, pg_conn):
         world, tree = drive
         world.ingest()
@@ -1206,6 +1254,34 @@ class TestConfluenceTracer:
 
         assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
         assert world.rows() == {}
+
+    def test_the_stamp_pass_recovers_a_confluence_key_from_the_manifest(self, confluence, pg_conn, monkeypatch):
+        world, site = confluence
+        world.ingest()
+        # As a sync before identity left them: chunks titled by their file name, no identity, no rows.
+        for chunk in world.store.chunks.values():
+            meta = chunk["metadata"]
+            for field in ("doc_id", "doc_key", "path", "filename"):
+                meta.pop(field, None)
+            meta["title"] = meta["source"]
+        SourceDocumentsRepository(pg_conn).delete_for_source(SOURCE_ID)
+        monkeypatch.setattr(worker, "_stamp_rewrites_in_place", lambda: True)
+
+        report = worker.stamp_source_documents(SOURCE_ID)
+
+        assert report["status"] == "stamped", report
+        # The stamp pass knows no content hash for a connector file; the rest is as a sync writes it.
+        rows = world.rows()
+        assert {key: (row["path"], row["title"], row["url"], row["upstream_id"]) for key, row in rows.items()} == {
+            "test_cloud:77:11": ("Overview (11).html", "Overview (11).html", f"{site.BASE}/spaces/ENG/pages/11",
+                                 "page:11"),
+            "test_cloud:77:12": ("Overview (12).html", "Overview (12).html", None, "page:12"),
+            "test_cloud:77:11/a1": ("spec.txt", "spec.txt", f"{site.BASE}/pages/11/att/a1", "attachment:a1"),
+        }
+        # Every chunk carries the id a sync writes, so the next sync finds the same documents.
+        assert {chunk["metadata"]["doc_id"] for chunk in world.store.get_chunks()} == {
+            str(document_id(SOURCE_ID, key)) for key in rows
+        }
 
 
 @pytest.mark.unit
