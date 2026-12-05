@@ -3305,6 +3305,15 @@ class TestRemoteIncrementalSync:
 
         assert set(out) == {"other.md"}
 
+    def test_a_failed_old_address_does_not_keep_a_page_whose_own_address_is_gone(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/guide"}
+        loader.fetch_failed = {"https://x/old-guide": "503 Server Error"}
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert out == {}
+
     def test_a_page_outside_every_unfinished_site_is_not_kept_for_it(self):
         loader = FakeRemoteLoader({})
         loader.gone = {"https://x/old-guide"}
