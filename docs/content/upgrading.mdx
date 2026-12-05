@@ -285,6 +285,14 @@ the document's own title (an HTML page's `<title>`, a PDF's) where it has one, a
 otherwise; before, it was always the file name. `source` keeps the value it had. Files indexed before
 this release keep their chunks as they are until they are indexed again.
 
+Web pages, GitHub files, S3 objects, Reddit posts and Linear issues and documents get the same rows and
+fields, plus `url` where the document has a link. A page is keyed by its address, so pages at one path
+on two hosts stay two documents. A GitHub file's `title` is now its file name (its path is in `path`).
+An existing source of these kinds gains its rows and fields on its next sync, without re-embedding on
+pgvector, FAISS and Qdrant. Reddit is the exception: a post is now filed under its title and id, so two
+posts with one title stay two documents and a `/` in a title no longer makes a folder, and each post is
+embedded again once.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.
