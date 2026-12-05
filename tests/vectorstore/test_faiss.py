@@ -62,14 +62,14 @@ def _seed_docs():
 def make_store(storage):
     """Opens (or with ``docs_init`` builds) a store on ``on``, the ``storage`` fixture by default."""
 
-    def _make(on=None, source_id="src", docs_init=None):
+    def _make(on=None, source_id="src", docs_init=None, **kwargs):
         with patch(
             "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_FakeEmbeddings(),
         ), patch(
             "docsgpt.vectorstore.faiss.StorageCreator.get_storage", return_value=on or storage,
         ), patch("docsgpt.vectorstore.faiss.settings") as mock_settings:
             mock_settings.EMBEDDINGS_NAME = "test_model"
-            return FaissStore(source_id, "key", docs_init=docs_init)
+            return FaissStore(source_id, "key", docs_init=docs_init, **kwargs)
 
     return _make
 
@@ -173,6 +173,23 @@ class TestFaissPersistence:
     def test_missing_index_raises(self, make_store):
         with pytest.raises(Exception, match="Error loading FAISS index"):
             make_store(source_id="never-written")
+
+    def test_create_if_missing_starts_an_empty_index_the_first_add_stores(self, make_store):
+        store = make_store(source_id="new-wiki", create_if_missing=True)
+        assert store.get_chunks() == []
+        assert store.delete_chunks_by_source_path("p.md") == 0
+
+        store.add_chunks(["The capital of France is Paris."], [{"source": "p.md"}])
+
+        reloaded = make_store(source_id="new-wiki")
+        assert [c["metadata"]["source"] for c in reloaded.get_chunks()] == ["p.md"]
+
+    def test_create_if_missing_still_refuses_a_sidecar_without_its_index(self, make_store, tmp_path):
+        folder = tmp_path / "indexes" / "half-written"
+        folder.mkdir(parents=True)
+        (folder / "index.json").write_text("{}")
+        with pytest.raises(Exception, match="Error loading FAISS index"):
+            make_store(source_id="half-written", create_if_missing=True)
 
     def test_save_local_writes_to_path(self, populated, tmp_path):
         target = tmp_path / "exported"

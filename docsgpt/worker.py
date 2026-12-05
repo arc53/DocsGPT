@@ -8818,25 +8818,53 @@ def _locked_or_retry(
             raise
 
 
-def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
-    """The body of ``reembed_wiki_page_worker``, run holding the source's index lock."""
+def _open_wiki_store(source_id: str) -> Any:
+    """Open a wiki source's vector store, creating a FAISS index the source doesn't have yet.
+
+    A wiki made from nothing (not converted from an ingested source) has no
+    FAISS index until its first page is embedded, and opening one that isn't
+    stored raises.
+
+    Args:
+        source_id: The wiki source.
+
+    Returns:
+        The source's vector store.
+    """
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
+    extra = {"create_if_missing": True} if settings.VECTOR_STORE.lower() == "faiss" else {}
+    return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
+
+
+def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
+    """The body of ``reembed_wiki_page_worker``, run holding the source's index lock.
+
+    Everything from opening the store on runs inside the ``try``, so any
+    failure leaves the page ``failed`` rather than ``pending`` (a page that no
+    longer exists has no row to mark).
+
+    Args:
+        source: The source row.
+        path: The page path.
+        user: The source owner.
+
+    Returns:
+        The status dict ``reembed_wiki_page_worker`` returns.
+    """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
 
-    store = VectorCreator.create_vectorstore(
-        settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
-    )
-    deleted = store.delete_chunks_by_source_path(path)
-
-    with db_readonly() as conn:
-        page = WikiPagesRepository(conn).get_by_path(source_id, path)
-
-    if page is None:
-        return {"status": "deleted", "deleted": deleted}
-
     try:
+        store = _open_wiki_store(source_id)
+        deleted = store.delete_chunks_by_source_path(path)
+
+        with db_readonly() as conn:
+            page = WikiPagesRepository(conn).get_by_path(source_id, path)
+
+        if page is None:
+            return {"status": "deleted", "deleted": deleted}
+
         title = page.get("title") or path
         chunker = ChunkerCreator.create_chunker(
             cfg.chunking.strategy,

@@ -350,3 +350,65 @@ class TestReembedTakesTurns:
             worker.reembed_wiki_page_worker(task_self, source_id, "p.md", "h", "alice")
 
         repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed")
+
+
+class _ThreeDimEmbeddings:
+    """Deterministic embeddings for a real FAISS index."""
+
+    dimension = 3
+
+    def embed_query(self, query):
+        return [1.0, 0.0, 0.0]
+
+    def embed_documents(self, documents):
+        return [[1.0, 0.0, 0.0] for _ in documents]
+
+
+@pytest.mark.unit
+class TestReembedOnAFreshFaissWiki:
+    """A wiki made from nothing has no FAISS index until its first page is embedded."""
+
+    @pytest.fixture
+    def faiss_wiki(self, pg_conn, tmp_path, monkeypatch):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+        from docsgpt.storage.local import LocalStorage
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        monkeypatch.setattr(worker.settings, "VECTOR_STORE", "faiss")
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings",
+            lambda self, name, key=None: _ThreeDimEmbeddings(),
+        )
+        monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
+        _patch_chunker(monkeypatch, [Document(text="c1"), Document(text="c2")])
+        source_id = _seed_source(pg_conn)
+        WikiPagesRepository(pg_conn).upsert(source_id, "/index.md", "body", updated_via="human")
+        return source_id
+
+    def test_the_first_page_creates_the_index_and_ends_embedded(
+        self, pg_conn, patch_worker_db, task_self, held_lock, faiss_wiki,
+    ):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+        from docsgpt.vectorstore.faiss import FaissStore
+
+        result = worker.reembed_wiki_page_worker(task_self, faiss_wiki, "/index.md", "h", "alice")
+
+        assert result == {"status": "embedded", "added": 2, "deleted": 0}
+        assert WikiPagesRepository(pg_conn).get_by_path(faiss_wiki, "/index.md")["embed_status"] == "embedded"
+        stored = FaissStore(faiss_wiki, "key").get_chunks()
+        assert [c["metadata"]["source"] for c in stored] == ["/index.md", "/index.md"]
+
+    def test_a_failed_open_ends_failed_not_pending(
+        self, pg_conn, patch_worker_db, task_self, held_lock, faiss_wiki, monkeypatch,
+    ):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        def _refuse(*args, **kwargs):
+            raise RuntimeError("store unreachable")
+
+        monkeypatch.setattr("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", _refuse)
+
+        with pytest.raises(RuntimeError, match="store unreachable"):
+            worker.reembed_wiki_page_worker(task_self, faiss_wiki, "/index.md", "h", "alice")
+
+        assert WikiPagesRepository(pg_conn).get_by_path(faiss_wiki, "/index.md")["embed_status"] == "failed"

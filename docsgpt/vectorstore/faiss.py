@@ -246,6 +246,7 @@ class FaissStore(BaseVectorStore):
         ids=None,
         batch_size=None,
         skip_dimension_check: bool = False,
+        create_if_missing: bool = False,
     ):
         """Open or build one source's FAISS index.
 
@@ -262,6 +263,10 @@ class FaissStore(BaseVectorStore):
                 configured model. Only for a caller that is about to replace
                 that index, such as the re-embed script, which otherwise cannot
                 read the chunks it needs to rebuild from.
+            create_if_missing: Start empty when the source has no stored
+                index files at all (a new wiki before its first page is
+                embedded); the first add creates and stores the index. A
+                partly stored index still fails to open.
         """
         super().__init__()
         self.source_id = source_id
@@ -284,7 +289,7 @@ class FaissStore(BaseVectorStore):
                     ids=ids,
                     batch_size=batch_size,
                 )
-            else:
+            elif not (create_if_missing and self._nothing_stored()):
                 self._load_from_storage()
         except Exception as e:
             raise Exception(f"Error loading FAISS index: {str(e)}")
@@ -332,6 +337,11 @@ class FaissStore(BaseVectorStore):
                 vectors,
                 ids[start:stop] if ids else None,
             )
+
+    def _nothing_stored(self) -> bool:
+        """Whether storage holds none of this source's index files."""
+        names = (FAISS_INDEX, JSON_SIDECAR, PICKLE_SIDECAR)
+        return not any(self.storage.file_exists(f"{self.path}/{name}") for name in names)
 
     def _load_from_storage(self) -> None:
         """Load the index and a sidecar that belongs to it, preferring JSON over the pickle.
