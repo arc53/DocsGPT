@@ -3,6 +3,8 @@
 # Core runtime. Optional extras live in requirements-<extra>.txt:
 #   docling          DOC_PARSER_ENGINE=docling, docling OCR backend, read_document structured output
 #   milvus           VECTOR_STORE=milvus
+#   elasticsearch    VECTOR_STORE=elasticsearch
+#   mongodb          VECTOR_STORE=mongodb, scripts/db/backfill.py
 #   decisions-torch  docsgpt decide-server --device mps|cuda (native installs only)
 
 a2wsgi==1.10.10 \

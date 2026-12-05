@@ -167,6 +167,17 @@ milvus = [
   "pymilvus>=3.0.2,<4",
   "milvus-lite>=3.2.0,<4; sys_platform != 'win32'",
 ]
+# VECTOR_STORE=elasticsearch. Held on the 8.x client: a 9.x client only talks to
+# an Elasticsearch 9 server, while 8.x talks to 8.x servers and (through REST
+# compatibility) to 9.x ones.
+elasticsearch = [
+  "elasticsearch>=8.19.3,<9",
+]
+# VECTOR_STORE=mongodb (Atlas $vectorSearch), and scripts/db/backfill.py, which
+# copies user data out of a legacy MongoDB install.
+mongodb = [
+  "pymongo>=4.6,<5",
+]
 
 [project.scripts]
 docsgpt = "docsgpt.cli:main"

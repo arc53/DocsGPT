@@ -26,10 +26,10 @@ uses: run it with the ``DOCSGPT_HOME`` / storage settings of the install
 being migrated.
 
 This script imports ``pymongo`` directly. ``pymongo`` is not part of the
-base ``docsgpt/requirements.txt`` post-migration — install it
-directly before running::
+base ``docsgpt/requirements.txt`` post-migration; it is the ``mongodb``
+extra. Install it before running::
 
-    pip install 'pymongo>=4.6'
+    pip install -r docsgpt/requirements-mongodb.txt   # or: uv sync --extra mongodb
 
 Usage::
 
@@ -2662,10 +2662,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         from pymongo import MongoClient
     except ImportError:
-        logger.error(
-            "pymongo is not installed. Install it to run the "
-            "backfill: pip install 'pymongo>=4.6'"
-        )
+        from docsgpt.core.optional_deps import missing_message
+
+        logger.error(missing_message("pymongo", "the backfill reads the legacy MongoDB"))
         return 1
 
     mongo = MongoClient(settings.MONGO_URI)

@@ -1,5 +1,6 @@
 from typing import Iterable, List, Tuple
 
+from docsgpt.core.optional_deps import require
 from docsgpt.vectorstore.base import BaseVectorStore
 from docsgpt.core.settings import settings
 from docsgpt.vectorstore.document_class import Document
@@ -19,14 +20,14 @@ class ElasticsearchStore(BaseVectorStore):
             connection_params = {}
             if settings.ELASTIC_URL:
                 connection_params["hosts"] = [settings.ELASTIC_URL]
-                connection_params["http_auth"] = (settings.ELASTIC_USERNAME, settings.ELASTIC_PASSWORD)
+                connection_params["basic_auth"] = (settings.ELASTIC_USERNAME, settings.ELASTIC_PASSWORD)
             elif settings.ELASTIC_CLOUD_ID:
                 connection_params["cloud_id"] = settings.ELASTIC_CLOUD_ID
                 connection_params["basic_auth"] = (settings.ELASTIC_USERNAME, settings.ELASTIC_PASSWORD)
             else:
                 raise ValueError("Please provide either elasticsearch_url or cloud_id.")
 
-            import elasticsearch
+            elasticsearch = require("elasticsearch", "VECTOR_STORE=elasticsearch")
             ElasticsearchStore._es_connection = elasticsearch.Elasticsearch(**connection_params)
             
         self.docsearch = ElasticsearchStore._es_connection
@@ -39,13 +40,7 @@ class ElasticsearchStore(BaseVectorStore):
         username = None,
         password = None,
     ):
-        try:
-            import elasticsearch
-        except ImportError:
-            raise ImportError(
-                "Could not import elasticsearch python package. "
-                "Please install it with `pip install elasticsearch`."
-            )
+        elasticsearch = require("elasticsearch", "VECTOR_STORE=elasticsearch")
 
         if es_url and cloud_id:
             raise ValueError(

@@ -2,21 +2,15 @@ import logging
 from functools import cached_property
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from docsgpt.core.optional_deps import require
 from docsgpt.core.settings import settings
 from docsgpt.vectorstore.base import BaseVectorStore, InvalidChunkMetadataError
 from docsgpt.vectorstore.document_class import Document
 
 
 def _lazy_import_pymongo():
-    """Lazy import of pymongo so installations that don't use the MongoDB vectorstore don't need it."""
-    try:
-        import pymongo
-    except ImportError as exc:
-        raise ImportError(
-            "Could not import pymongo python package. "
-            "Please install it with `pip install pymongo`."
-        ) from exc
-    return pymongo
+    """Lazy import of pymongo (the ``mongodb`` extra), raising the install hint when it is absent."""
+    return require("pymongo", "VECTOR_STORE=mongodb")
 
 
 class MongoDBVectorStore(BaseVectorStore):
