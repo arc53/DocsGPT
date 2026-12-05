@@ -293,6 +293,12 @@ pgvector, FAISS and Qdrant. Reddit is the exception: a post is now filed under i
 posts with one title stay two documents and a `/` in a title no longer makes a folder, and each post is
 embedded again once.
 
+Google Drive, SharePoint and Confluence files get the same rows and fields, keyed by the provider's
+item id, so a file renamed or moved upstream stays the same document; `url` is its link in the service.
+A Confluence page is titled by its page title. Two Confluence pages or attachments with the same name
+used to overwrite each other in a source; each now keeps its own file, named with its Confluence id
+(`Overview (123456).html`). The next sync of such a source indexes the one that was lost.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.
