@@ -67,11 +67,13 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
 
     Each chunk is wrapped in a ``<document index="n">`` block with a
     ``<knowledge>`` subtag naming the source it belongs to (so a question
-    that names a source can be matched to its chunks; the name is any
-    owner's text, so it is quoted and cannot close a tag), a ``<source>`` subtag
+    that names a source can be matched to its chunks), a ``<source>`` subtag
     (when a filename/title is known) so the model can tell chunks apart and
     cite them by name, and a ``<url>`` subtag when the chunk's file has a
-    link in the service it was synced from.
+    link in the service it was synced from. All three are text someone else
+    chose (a source name, an uploaded filename, a chunk title editable through
+    the chunk API, a page address), so each is quoted (``quote_source_name``)
+    and cannot close a tag.
     """
     if not docs:
         return None
@@ -82,10 +84,12 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
         knowledge = quote_source_name(doc.get("source_name"))
         if knowledge:
             lines.append(f"<knowledge>{knowledge}</knowledge>")
+        source = quote_source_name(source)
         if source:
             lines.append(f"<source>{source}</source>")
-        if doc.get("url"):
-            lines.append(f"<url>{doc['url']}</url>")
+        url = quote_source_name(doc.get("url"))
+        if url:
+            lines.append(f"<url>{url}</url>")
         lines.append(f"<content>\n{doc.get('text', '')}\n</content>")
         lines.append("</document>")
         parts.append("\n".join(lines))
