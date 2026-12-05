@@ -287,6 +287,39 @@ class AttachmentsRepository:
         """
         return self._with_archive_members(rows, user_id, "*")
 
+    def first_conversations(self, rows: list[dict], user_id: str) -> dict[str, str]:
+        """The conversation each attachment was first sent in, for its lineage (M04).
+
+        An archive member was never sent itself: it takes its archive's
+        (``metadata.parent_attachment_id``). Only the owner's messages count.
+
+        Args:
+            rows: Attachment rows (``id``, ``metadata``).
+            user_id: Their owner.
+
+        Returns:
+            ``{attachment id: conversation id}`` for the attachments sent in a
+            conversation; one never sent (or whose messages are gone) is absent.
+        """
+        sent_as: dict[str, str] = {}
+        for row in rows:
+            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            sent_as[str(row["id"])] = str(meta.get("parent_attachment_id") or row["id"])
+        wanted = sorted({i for i in sent_as.values() if looks_like_uuid(i)})
+        if not wanted:
+            return {}
+        result = self._conn.execute(
+            text(
+                "SELECT DISTINCT ON (a.id) a.id::text AS attachment_id, m.conversation_id::text AS conversation_id "
+                "FROM unnest(CAST(:ids AS uuid[])) AS a(id) "
+                "JOIN conversation_messages m ON m.user_id = :user_id AND a.id = ANY(m.attachments) "
+                "ORDER BY a.id, m.timestamp, m.position"
+            ),
+            {"ids": wanted, "user_id": user_id},
+        )
+        first = {row.attachment_id: row.conversation_id for row in result.fetchall()}
+        return {attachment: first[sent] for attachment, sent in sent_as.items() if sent in first}
+
     def _with_archive_members(self, rows: list[dict], user_id: str, columns: str) -> list[dict]:
         """Insert each archive's member rows after it (owner-scoped, archive order, no repeats)."""
         parent_ids = [str(r["id"]) for r in rows if is_archive_row(r)]

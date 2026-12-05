@@ -347,3 +347,43 @@ class TestGetForUpdate:
             )
         ).scalar()
         assert locks >= 1
+
+
+class TestFirstConversations:
+    """M04: a promoted attachment's lineage names the conversation it was first sent in."""
+
+    def _message(self, conn, conversation, user, position, attachments, when):
+        conn.execute(
+            text(
+                "INSERT INTO conversation_messages (conversation_id, user_id, position, attachments, timestamp) "
+                "VALUES (CAST(:c AS uuid), :u, :p, CAST(:a AS uuid[]), CAST(:t AS timestamptz))"
+            ),
+            {"c": conversation, "u": user, "p": position, "a": [str(a) for a in attachments], "t": when},
+        )
+
+    def _conversation(self, conn, user="u"):
+        return str(conn.execute(
+            text("INSERT INTO conversations (user_id, name) VALUES (:u, 'chat') RETURNING id"), {"u": user},
+        ).scalar())
+
+    def test_the_first_conversation_wins_and_a_member_takes_its_archives(self, pg_conn):
+        repo = _repo(pg_conn)
+        sent = repo.create("u", "a.txt", "/a")
+        never = repo.create("u", "b.txt", "/b")
+        parent = repo.create("u", "bundle.zip", "/z", metadata={"archive": {"members": 1}})
+        member = repo.create("u", "m.txt", "/m", metadata={"parent_attachment_id": str(parent["id"])})
+        early, late = self._conversation(pg_conn), self._conversation(pg_conn)
+        self._message(pg_conn, late, "u", 0, [sent["id"]], "2024-02-01T00:00:00Z")
+        self._message(pg_conn, early, "u", 0, [sent["id"], parent["id"]], "2024-01-01T00:00:00Z")
+
+        found = repo.first_conversations([sent, never, member], "u")
+
+        assert found == {str(sent["id"]): early, str(member["id"]): early}
+
+    def test_only_the_owners_messages_count(self, pg_conn):
+        repo = _repo(pg_conn)
+        sent = repo.create("u", "a.txt", "/a")
+        other = self._conversation(pg_conn, "someone")
+        self._message(pg_conn, other, "someone", 0, [sent["id"]], "2024-01-01T00:00:00Z")
+
+        assert repo.first_conversations([sent], "u") == {}

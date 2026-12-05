@@ -6,15 +6,79 @@ hash), and its chunks' ``source`` is that stored path. Its document key is
 the path the user knows instead: the one the client sent, which the
 source's ``sync_manifest`` records (client path -> stored path), else the
 name ``file_name_map`` kept for a file (loose files only), else the stored path.
+
+Who uploaded a file, and for a promoted chat attachment which attachment and
+conversation it came from, are kept on its ``directory_structure`` entry
+(:func:`note_uploads`) and written onto its document as facts (M04,
+:func:`upload_facts`): the client sends no file times, so an upload has no
+origin dates.
 """
 
 from __future__ import annotations
 
 import json
 import posixpath
-from typing import Any, Dict, Iterable, Mapping
+from typing import Any, Dict, Iterable, Mapping, Optional
 
-from docsgpt.storage.db.document_identity import normalize_relative_path, stamp_chunk_metadata, upload_key
+from docsgpt.storage.db.document_identity import (
+    document_facts,
+    normalize_relative_path,
+    stamp_chunk_metadata,
+    upload_key,
+)
+
+#: What a ``directory_structure`` file entry keeps about where its bytes came from
+#: (flat strings, so no tree walker takes one for a folder): who uploaded them and,
+#: for a promoted chat attachment, the attachment, its conversation and its MIME type.
+UPLOAD_FACT_KEYS = ("uploaded_by", "attachment_id", "conversation_id", "attachment_media_type")
+
+
+def note_uploads(
+    entries: Mapping[str, Any], uploaded_by: Optional[str], previous: Optional[Mapping[str, Any]] = None,
+) -> None:
+    """Record on each file entry who uploaded its bytes, in place.
+
+    A file this run stored new bytes for (one ``previous`` lacks, or whose
+    ``sha256`` changed) was uploaded by ``uploaded_by``; any other keeps what
+    its previous entry recorded (:data:`UPLOAD_FACT_KEYS`), so a reingest that
+    reads it again (a chunking change) does not claim it. A file whose
+    bytes can't be told apart (no hash on either side) keeps what it had.
+
+    Args:
+        entries: The file entries by stored path, as this run built them.
+        uploaded_by: Who uploaded this run's files (the person, not a team principal).
+        previous: The entries before this run; ``None`` for a first ingest (every file is new).
+    """
+    for path, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        old = previous.get(path) if previous is not None else None
+        old = old if isinstance(old, Mapping) else None
+        new_bytes = old is None or (
+            bool(old.get("sha256")) and bool(entry.get("sha256")) and old.get("sha256") != entry.get("sha256")
+        )
+        if new_bytes:
+            if uploaded_by:
+                entry["uploaded_by"] = str(uploaded_by)
+            continue
+        for key in UPLOAD_FACT_KEYS:
+            if key in old and key not in entry:
+                entry[key] = old[key]
+
+
+def upload_facts(entry: Any) -> Dict[str, Any]:
+    """An uploaded file's document facts from its ``directory_structure`` entry (:func:`note_uploads`).
+
+    ``origin`` holds the uploader and, for a promoted attachment, its
+    attachment and conversation ids as structured lineage; the attachment's
+    recorded MIME type is the document's media type. The entry's own ``type``
+    is guessed from the file's extension, so it is not one.
+    """
+    entry = entry if isinstance(entry, Mapping) else {}
+    return document_facts(
+        media_type=entry.get("attachment_media_type"),
+        origin={key: entry.get(key) for key in ("uploaded_by", "attachment_id", "conversation_id")},
+    )
 
 
 def _as_dict(value: Any) -> dict:
@@ -132,7 +196,12 @@ def _key_or_none(path: str):
         return None
 
 
-def stamp_upload_documents(documents: Iterable[Any], source_id: Any, original_paths: Mapping[str, str]) -> None:
+def stamp_upload_documents(
+    documents: Iterable[Any],
+    source_id: Any,
+    original_paths: Mapping[str, str],
+    entries: Optional[Mapping[str, Any]] = None,
+) -> None:
     """Stamp the identity of an upload's files on their parsed documents, before they are chunked.
 
     The key and ``path`` are the file's original relative path, ``filename``
@@ -144,6 +213,8 @@ def stamp_upload_documents(documents: Iterable[Any], source_id: Any, original_pa
         documents: Parsed documents whose ``extra_info["source"]`` is their file's stored path.
         source_id: The source.
         original_paths: :func:`upload_original_paths` of the files.
+        entries: The ``directory_structure`` file entries by stored path, whose
+            upload facts (:func:`upload_facts`) go beside the identity.
     """
     for document in documents:
         metadata = getattr(document, "extra_info", None)
@@ -161,6 +232,8 @@ def stamp_upload_documents(documents: Iterable[Any], source_id: Any, original_pa
         if not isinstance(title, str) or not title.strip() or title == posixpath.basename(stored_path):
             title = filename
         stamp_chunk_metadata(metadata, source_id, doc_key, path=original, filename=filename, title=title)
+        if entries is not None:
+            metadata.update(upload_facts(entries.get(stored, entries.get(stored_path))))
 
 
 def upload_content_hashes(original_paths: Mapping[str, str], entries: Mapping[str, Any]) -> Dict[str, Any]:

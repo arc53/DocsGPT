@@ -285,14 +285,18 @@ class TestUploadTracer:
 
         worker.ingest_worker(
             task_self, "inputs", [".html", ".md", ".txt"], "tracer", BASE, "tracer", OWNER,
-            file_name_map=file_name_map, sync_manifest=manifest, source_id=SOURCE_ID,
+            file_name_map=file_name_map, sync_manifest=manifest, source_id=SOURCE_ID, actor_id="ada",
         )
 
+        # M04: each document names who uploaded its bytes (the person, not the owning principal).
+        by_ada = {"uploaded_by": "ada"}
         html = Expected(
             "гайд/введение.html", "введение.html", "Getting started", HTML, stored=html_stored, engine="html-markdown",
+            origin=by_ada,
         )
-        notes = Expected("notes/plain.md", "plain.md", "plain.md", NOTES, stored="notes/plain.md", engine="markdown")
-        chapter = Expected("chapter/one.txt", "one.txt", "one.txt", CHAPTER, engine="text")
+        notes = Expected("notes/plain.md", "plain.md", "plain.md", NOTES, stored="notes/plain.md", engine="markdown",
+                         origin=by_ada)
+        chapter = Expected("chapter/one.txt", "one.txt", "one.txt", CHAPTER, engine="text", origin=by_ada)
         first = _check_layers(pg_conn, store, SOURCE_ID, [html, notes, chapter])
 
         # Update: one file edited, one removed, one added to an existing folder as ``add`` does.
@@ -304,13 +308,16 @@ class TestUploadTracer:
             SOURCE_ID, OWNER, {"file_name_map": {**file_name_map, added_stored: "добавлено.md"}},
         )
 
-        result = worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)
+        result = worker.reingest_source_worker(task_self, SOURCE_ID, OWNER, actor_id="sam")
 
         assert result["status"] == "completed"
+        # The new bytes are sam's; the untouched file is still ada's.
         notes_edited = Expected(
             "notes/plain.md", "plain.md", "plain.md", NOTES_EDITED, stored="notes/plain.md", engine="markdown",
+            origin={"uploaded_by": "sam"},
         )
-        added = Expected("гайд/добавлено.md", "добавлено.md", "добавлено.md", ADDED, stored=added_stored)
+        added = Expected("гайд/добавлено.md", "добавлено.md", "добавлено.md", ADDED, stored=added_stored,
+                         origin={"uploaded_by": "sam"})
         second = _check_layers(pg_conn, store, SOURCE_ID, [html, notes_edited, added])
         # The edited document is the same document; the untouched one was not rewritten.
         assert second["notes/plain.md"]["id"] == first["notes/plain.md"]["id"]
@@ -1554,21 +1561,27 @@ class TestPromotedAttachmentTracer:
         storage, store = upload_world
         attached = [("Отчёт.md", NOTES, "att/1"), ("notes.md", CHAPTER, "att/2"), ("notes.md", ADDED, "att/3")]
         file_name_map, copy_files = {}, []
-        # As ``/api/sources/from_attachments`` plans the copy.
-        for name, data, upload_path in attached:
+        # As ``/api/sources/from_attachments`` plans the copy, each naming its attachment and conversation.
+        for number, (name, data, upload_path) in enumerate(attached, 1):
             storage.files[upload_path] = data
             stored = from_attachments._unique_name(from_attachments.safe_filename(name), set(file_name_map))
             file_name_map[stored] = name
-            copy_files.append({"from": upload_path, "to": f"{BASE}/{stored}"})
+            copy_files.append({"from": upload_path, "to": f"{BASE}/{stored}", "attachment_id": f"att-{number}",
+                               "conversation_id": "conv-1", "media_type": "text/markdown"})
 
         worker.ingest_worker(
             task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
             file_name_map=file_name_map, source_id=SOURCE_ID, copy_files=copy_files,
         )
 
+        def lineage(number):
+            # M04: the attachment and conversation a document came from, as structured lineage.
+            return {"attachment_id": f"att-{number}", "conversation_id": "conv-1", "uploaded_by": OWNER}
+
+        facts = {"media_type": "text/markdown"}
         _check_layers(pg_conn, store, SOURCE_ID, [
-            Expected("Отчёт.md", "Отчёт.md", "Отчёт.md", NOTES),
-            Expected("notes.md", "notes.md", "notes.md", CHAPTER),
+            Expected("Отчёт.md", "Отчёт.md", "Отчёт.md", NOTES, origin=lineage(1), facts=facts),
+            Expected("notes.md", "notes.md", "notes.md", CHAPTER, origin=lineage(2), facts=facts),
             # The second "notes.md" can't take the name the first has: it keeps the one it is stored under.
-            Expected("notes-2.md", "notes-2.md", "notes-2.md", ADDED),
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", ADDED, origin=lineage(3), facts=facts),
         ])

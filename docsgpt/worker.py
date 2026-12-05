@@ -79,7 +79,12 @@ from docsgpt.parser.connector_documents import (
     stamp_connector_chunks,
 )
 from docsgpt.parser.schema.base import Document
-from docsgpt.parser.upload_documents import stamp_upload_documents, upload_content_hashes, upload_original_paths
+from docsgpt.parser.upload_documents import (
+    note_uploads,
+    stamp_upload_documents,
+    upload_content_hashes,
+    upload_original_paths,
+)
 from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.security.zip_archive import (
     extract_zip_safely,
@@ -545,8 +550,31 @@ def _upload_documents(
         doc.extra_info.get("source") for doc in docs if isinstance(getattr(doc, "extra_info", None), dict)
     }
     paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
-    stamp_upload_documents(docs, source_id, paths)
+    stamp_upload_documents(docs, source_id, paths, entries)
     return upload_content_hashes(paths, entries)
+
+
+def _note_attachments(entries: Dict[str, dict], copy_files: Optional[List[dict]], file_path: str) -> None:
+    """Record on each promoted attachment's file entry the attachment and conversation it came from (M04).
+
+    Args:
+        entries: The file entries by stored path relative to the source (``_structure_files``).
+        copy_files: The ingest's ``copy_files``, each naming the ``attachment_id`` (and, when it was
+            sent in one, the ``conversation_id``) it copies.
+        file_path: The source's storage folder, which every ``to`` is under.
+    """
+    for planned in copy_files or []:
+        attachment_id = planned.get("attachment_id") if isinstance(planned, dict) else None
+        target = str(planned.get("to") or "") if attachment_id else ""
+        if not target.startswith(f"{file_path}/"):
+            continue
+        entry = entries.get(target[len(file_path) + 1:])
+        if not isinstance(entry, dict):
+            continue
+        entry["attachment_id"] = str(attachment_id)
+        for key, name in (("conversation_id", "conversation_id"), ("media_type", "attachment_media_type")):
+            if planned.get(key):
+                entry[name] = str(planned[key])
 
 
 def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> None:
@@ -1259,6 +1287,9 @@ def ingest_worker(
                 stored_entries.get(rel_path, {}).pop("sha256", None)
             logging.info(f"Directory structure from reader: {directory_structure}")
             file_name_map = _normalize_file_name_map(file_name_map)
+            # Who uploaded every file (the person, not a team principal); a promoted attachment's lineage.
+            note_uploads(stored_entries, actor_id or user)
+            _note_attachments(stored_entries, copy_files, file_path)
             # Each file's identity, keyed by the path it was uploaded under (not its stored name).
             content_hashes = _upload_documents(
                 raw_docs, source_uuid, directory_structure, sync_manifest, file_name_map,
@@ -1629,6 +1660,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         "token_count" in old_entry
                     ):
                         entry["token_count"] = old_entry["token_count"]
+                # The new bytes are this run's uploader's; a file read again keeps whose they were.
+                note_uploads(new_files, actor_id or user, old_files)
 
                 added_files = sorted(new_files.keys() - old_files.keys())
                 removed_files = sorted(old_files.keys() - new_files.keys())
@@ -1861,7 +1894,9 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 chunk_overlap=cfg.chunking.chunk_overlap,
                                 duplicate_headers=cfg.chunking.duplicate_headers,
                             )
-                            stamp_upload_documents(raw_docs_new, source_id, original_paths)
+                            stamp_upload_documents(
+                                raw_docs_new, source_id, original_paths, _structure_files(directory_structure),
+                            )
                             chunked_new = chunker_new.chunk(documents=raw_docs_new)
 
                             for (

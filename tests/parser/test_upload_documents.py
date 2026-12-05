@@ -3,7 +3,12 @@
 import pytest
 
 from docsgpt.parser.schema.base import Document
-from docsgpt.parser.upload_documents import stamp_upload_documents, upload_original_paths
+from docsgpt.parser.upload_documents import (
+    note_uploads,
+    stamp_upload_documents,
+    upload_facts,
+    upload_original_paths,
+)
 from docsgpt.storage.db.document_identity import document_id
 
 SOURCE = "6a1f2c3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b"
@@ -120,3 +125,44 @@ def test_content_hashes_are_keyed_by_document():
         "гайд/введение.md": "h1",
         "b.md": None,
     }
+
+
+@pytest.mark.unit
+class TestUploadFacts:
+    """M04: who uploaded a file, and a promoted attachment's lineage, kept per file across reingests."""
+
+    def test_a_first_ingest_names_its_uploader_on_every_file(self):
+        entries = {"a.md": {"sha256": "1"}, "b.md": {}}
+        note_uploads(entries, "ada")
+        assert {path: entry["uploaded_by"] for path, entry in entries.items()} == {"a.md": "ada", "b.md": "ada"}
+
+    def test_a_reingest_names_its_uploader_only_on_new_bytes(self):
+        previous = {
+            "kept.md": {"sha256": "1", "uploaded_by": "ada", "attachment_id": "att-1"},
+            "edited.md": {"sha256": "1", "uploaded_by": "ada"},
+            "unhashed.md": {"uploaded_by": "ada"},
+        }
+        entries = {"kept.md": {"sha256": "1"}, "edited.md": {"sha256": "2"}, "unhashed.md": {"sha256": "3"},
+                   "added.md": {"sha256": "4"}}
+        note_uploads(entries, "sam", previous)
+        assert {path: entry.get("uploaded_by") for path, entry in entries.items()} == {
+            "kept.md": "ada", "edited.md": "sam", "unhashed.md": "ada", "added.md": "sam",
+        }
+        # New bytes are not the attachment's any more; kept bytes keep their lineage.
+        assert entries["kept.md"]["attachment_id"] == "att-1"
+        assert "attachment_id" not in entries["edited.md"]
+
+    def test_the_facts_are_the_uploader_and_the_attachment_lineage(self):
+        entry = {"type": "text/markdown", "uploaded_by": "ada", "attachment_id": "att-1",
+                 "conversation_id": "conv-1", "attachment_media_type": "application/pdf"}
+        assert upload_facts(entry) == {
+            "media_type": "application/pdf",
+            "origin": {"uploaded_by": "ada", "attachment_id": "att-1", "conversation_id": "conv-1"},
+        }
+        # The tree's own type is guessed from the extension: no media type of the document.
+        assert upload_facts({"type": "text/markdown"}) == {}
+
+    def test_stamping_writes_the_facts_beside_the_identity(self):
+        doc = _doc("x", source="a.md", title="a.md")
+        stamp_upload_documents([doc], SOURCE, {"a.md": "a.md"}, {"a.md": {"uploaded_by": "ada"}})
+        assert doc.extra_info["origin"] == {"uploaded_by": "ada"}
