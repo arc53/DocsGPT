@@ -60,7 +60,7 @@ def _retriever(per_source=None):
 
     def _vector_ranking(source_id, query_embedding):
         retriever.vector_calls += 1
-        return [(VECTOR_ONLY, {"title": "vector"})]
+        return [(VECTOR_ONLY, {"title": "vector"}, 0.7)]
 
     retriever._vector_ranking = _vector_ranking
     return retriever
@@ -109,6 +109,52 @@ class TestPerSourceOptions:
         assert VECTOR_ONLY not in _texts(docs)
 
 
+class TestScores:
+    """Graph docs carry the cosine similarity pgvector reports, and honour the threshold."""
+
+    def test_docs_carry_their_cosine_similarity_when_asked(self):
+        store = _Store()
+        retriever = _retriever()
+        retriever.include_scores = True
+
+        docs = retriever._graph_docs_for_source(store, "src", [0.1, 0.2])
+
+        scores = {doc["text"]: doc["score"] for doc in docs}
+        assert scores[TEXTS["c-alder"]] == 0.9
+        assert scores[TEXTS["c-quill"]] == 0.2
+        assert scores[VECTOR_ONLY] == 0.7
+        assert {doc["score_kind"] for doc in docs} == {"cosine_similarity"}
+        # The passage walk already scored the chunks: no second query.
+        assert store.calls == ["chunk_similarities"]
+
+    def test_unscored_unless_asked(self):
+        docs = _retriever()._graph_docs_for_source(_Store(), "src", [0.1, 0.2])
+
+        assert all("score" not in doc for doc in docs)
+
+    def test_the_threshold_drops_graph_chunks_below_it(self):
+        store = _Store()
+        retriever = _retriever({"src": RetrievalConfig(chunks=3, score_threshold=0.5)})
+
+        docs = retriever._graph_docs_for_source(store, "src", [0.1, 0.2])
+
+        assert TEXTS["c-alder"] in _texts(docs)
+        assert TEXTS["c-quill"] not in _texts(docs)
+        assert VECTOR_ONLY in _texts(docs)
+
+    def test_the_threshold_scores_chunks_the_entity_walk_reached(self):
+        # Without the passage walk nothing scored the chunks yet.
+        store = _Store()
+        retriever = _retriever(
+            {"src": RetrievalConfig(chunks=3, score_threshold=0.5, graph={"passage_nodes": False})}
+        )
+
+        docs = retriever._graph_docs_for_source(store, "src", [0.1, 0.2])
+
+        assert store.calls == ["chunk_similarities"]
+        assert TEXTS["c-quill"] not in _texts(docs)
+
+
 class TestVectorRanking:
     """The vector half of the blend, keyed on chunk text since hits carry no id."""
 
@@ -119,11 +165,12 @@ class TestVectorRanking:
             self.searched = None
             self.closed = False
 
-        def search(self, question, k, query_vector=None):
+        def search_with_scores(self, question, k, query_vector=None, score_threshold=None):
             self.searched = (question, k, query_vector)
+            self.threshold = score_threshold
             if self.error:
                 raise self.error
-            return self.hits
+            return [(hit, 0.5) for hit in self.hits]
 
         def close(self):
             self.closed = True
@@ -157,13 +204,22 @@ class TestVectorRanking:
         ranked = retriever._vector_ranking("src", [0.1, 0.2])
 
         assert ranked == [
-            ("Alder streams to Quill.", {"title": "alder.md"}),
-            ("Quill is compacted every six hours.", {"title": "quill.md"}),
-            ("A passage without metadata.", {}),
+            ("Alder streams to Quill.", {"title": "alder.md"}, 0.5),
+            ("Quill is compacted every six hours.", {"title": "quill.md"}, 0.5),
+            ("A passage without metadata.", {}, 0.5),
         ]
         # The rephrased question and the shared query vector, with room to fuse.
         assert store.searched == ("where does Alder stream?", 20, [0.1, 0.2])
         assert store.closed
+
+    def test_the_sources_threshold_reaches_the_vector_search(self, monkeypatch):
+        store = self._VectorStore(hits=[{"text": "t", "metadata": {}}])
+        retriever = self._real_retriever(monkeypatch, store)
+        retriever.per_source_retrieval = {"src": RetrievalConfig(score_threshold=0.6)}
+
+        retriever._vector_ranking("src", [0.1])
+
+        assert store.threshold == 0.6
 
     def test_a_failed_search_ranks_nothing_and_still_closes_the_store(self, monkeypatch):
         store = self._VectorStore(error=RuntimeError("pgvector down"))
