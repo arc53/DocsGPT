@@ -227,8 +227,9 @@ class TestConvertSourceToWikiWorker:
     def test_retry_keeps_edits_made_to_the_copy(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
-        # A redelivered task adds only the pages the first run didn't write
-        # and queues only those still waiting to embed.
+        # The copy and its pages commit together, so a redelivered task that
+        # finds the copy adds nothing: a page deleted meanwhile stays deleted.
+        # It queues only the pages still waiting to embed.
         from docsgpt import worker
 
         source_id = _seed_source(pg_conn)
@@ -248,9 +249,35 @@ class TestConvertSourceToWikiWorker:
         second = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
 
         assert pages.get_by_path(copy_id, "/a.md")["content"] == "USER EDIT"
-        assert pages.get_by_path(copy_id, "/b.md")["content"] == "two."
-        assert [c.args[1] for c in delay.call_args_list] == ["/b.md"]
-        assert second["pages_created"] == 2
+        assert pages.get_by_path(copy_id, "/b.md") is None
+        delay.assert_not_called()
+        assert second["pages_created"] == 1
+
+    def test_retry_keeps_a_page_renamed_in_the_copy(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # A page renamed meanwhile is not made again at its old path.
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [_chunk("one.", source="a.md", doc_id="a1"), _chunk("two.", source="b.md", doc_id="b1")],
+        )
+        delay = _patch_reembed(monkeypatch)
+        copy_id = "11111111-2222-3333-4444-888888888888"
+        worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+        pages = WikiPagesRepository(pg_conn)
+        pages.set_embed_status(copy_id, "/a.md", "embedded")
+        renamed = pages.update_path(copy_id, "/b.md", "/c.md", updated_by="alice", updated_via="agent")
+        delay.reset_mock()
+
+        worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+
+        assert set(_pages(pg_conn, {"source_id": copy_id})) == {"/a.md", "/c.md"}
+        # The renamed page still waits to embed: it is queued at its new path.
+        assert [c.args[1] for c in delay.call_args_list] == ["/c.md"]
+        assert delay.call_args.kwargs["idempotency_key"] == wiki_reembed_key(renamed)
 
     def test_retry_queues_the_pages_still_pending(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
