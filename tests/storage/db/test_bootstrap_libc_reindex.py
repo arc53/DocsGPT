@@ -18,7 +18,7 @@ from psycopg import sql
 from sqlalchemy.engine import make_url
 
 from docsgpt.storage.db import bootstrap
-from docsgpt.storage.db.bootstrap import SERVER_LIBC_KEY, reindex_if_server_libc_changed, server_libc
+from docsgpt.storage.db.bootstrap import SERVER_LIBC_KEY, LibcCheck, reindex_if_server_libc_changed, server_libc
 
 MUSL = "PostgreSQL 16.16 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit"
 GNU = (
@@ -82,7 +82,7 @@ class TestWrittenUnderAnotherLibc:
 class TestEnsureDatabaseReady:
     """The check runs with the migrations: before them, so they read sound indexes, and after on a new DB."""
 
-    def _run(self, *, migrate=True, checked_before=True):
+    def _run(self, *, migrate=True, checked_before=bootstrap.LibcCheck.DONE):
         calls = []
         check = MagicMock(side_effect=lambda *a, **k: calls.append("libc") or checked_before)
         with (
@@ -96,10 +96,28 @@ class TestEnsureDatabaseReady:
         assert self._run() == ["libc", "migrate"]
 
     def test_a_database_without_app_metadata_is_recorded_after_the_migrations(self):
-        assert self._run(checked_before=False) == ["libc", "migrate", "libc"]
+        assert self._run(checked_before=bootstrap.LibcCheck.NOT_MIGRATED) == ["libc", "migrate", "libc"]
 
     def test_nothing_runs_when_migrations_are_managed_elsewhere(self):
         assert self._run(migrate=False) == []
+
+    def test_a_failed_rebuild_lets_the_app_boot_and_migrate(self):
+        """The app's own boot never blocks on it: the indexes are retried at the next start."""
+        assert self._run(checked_before=bootstrap.LibcCheck.FAILED) == ["libc", "migrate"]
+
+    def test_a_failed_rebuild_stops_a_strict_caller_before_the_migrations(self):
+        """``docsgpt migrate`` (the Kubernetes postgres-init Job) fails, so the schema stays put."""
+        calls = []
+        check = MagicMock(side_effect=lambda *a, **k: calls.append("libc") or bootstrap.LibcCheck.FAILED)
+        with (
+            patch.object(bootstrap, "reindex_if_server_libc_changed", check),
+            patch.object(bootstrap, "_run_migrations", side_effect=lambda *a, **k: calls.append("migrate")),
+            pytest.raises(bootstrap.TextIndexRebuildError),
+        ):
+            bootstrap.ensure_database_ready(
+                "postgresql+psycopg://u:p@h/db", create_db=False, migrate=True, require_sound_indexes=True
+            )
+        assert calls == ["libc"]
 
 
 # --- Against a real server -------------------------------------------------------------------------
@@ -190,7 +208,7 @@ class TestAgainstARealServer:
         uri, connect = scratch_db
         before = _filenodes(connect)
 
-        assert reindex_if_server_libc_changed(uri, LOG) is True
+        assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.DONE
 
         assert _recorded(connect) == "musl"
         assert _filenodes(connect) == before
@@ -233,7 +251,7 @@ class TestAgainstARealServer:
         assert _filenodes(connect)["words_word"] != before["words_word"]
         assert _recorded(connect) == "musl"
 
-    def test_an_index_that_fails_to_rebuild_leaves_the_libc_unrecorded_for_the_next_boot(
+    def test_an_index_that_fails_to_rebuild_leaves_the_new_libc_unrecorded_for_the_next_boot(
         self, scratch_db, server, caplog
     ):
         """A unique index the old order let a duplicate into cannot be rebuilt until the duplicate goes."""
@@ -246,29 +264,30 @@ class TestAgainstARealServer:
             conn.execute("UPDATE pg_index SET indpred = NULL WHERE indexrelid = 'words_unique'::regclass")
 
         with caplog.at_level(logging.INFO):
-            assert reindex_if_server_libc_changed(uri, LOG) is True
+            assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.FAILED
 
         assert _recorded(connect) == "gnu"
         assert "words_unique" in caplog.text and "REINDEX" in caplog.text
+        assert "postgres-init" in caplog.text, "the advice covers Kubernetes, where nothing restarts the Job"
 
     def test_a_database_not_migrated_yet_is_left_for_after_the_migrations(self, scratch_db, server):
         uri, connect = scratch_db
         with connect() as conn:
             conn.execute("DROP TABLE app_metadata")
 
-        assert reindex_if_server_libc_changed(uri, LOG) is False
+        assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.NOT_MIGRATED
 
     def test_an_unknown_platform_is_neither_recorded_nor_rebuilt(self, scratch_db, server):
         uri, connect = scratch_db
         server["version"] = "PostgreSQL 16.2 on aarch64-apple-darwin23.4.0, compiled by Apple clang 15"
         before = _filenodes(connect)
 
-        assert reindex_if_server_libc_changed(uri, LOG) is True
+        assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.DONE
 
         assert _recorded(connect) is None
         assert _filenodes(connect) == before
 
     def test_an_unreachable_server_never_stops_the_boot(self, caplog):
         with caplog.at_level(logging.WARNING):
-            assert reindex_if_server_libc_changed("postgresql+psycopg://u:p@127.0.0.1:1/none", LOG) is True
+            assert reindex_if_server_libc_changed("postgresql+psycopg://u:p@127.0.0.1:1/none", LOG) is LibcCheck.DONE
         assert "libc" in caplog.text

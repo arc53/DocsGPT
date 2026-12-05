@@ -223,21 +223,31 @@ def _beat(args: argparse.Namespace) -> int:
 
 
 def _migrate(args: argparse.Namespace) -> int:
-    """Create the Postgres database if asked and migrate it to head."""
+    """Create the Postgres database if asked and migrate it to head.
+
+    Exits 1 without migrating when the text indexes a new server C library needs
+    rebuilt could not be rebuilt, so a migration Job fails (and retries) rather
+    than letting the pods waiting on the schema start on indexes that miss rows.
+    """
     from docsgpt.core.settings import settings
-    from docsgpt.storage.db.bootstrap import ensure_database_ready
+    from docsgpt.storage.db.bootstrap import TextIndexRebuildError, ensure_database_ready
 
     _announce_home()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if not settings.POSTGRES_URI:
         print("POSTGRES_URI is not set; nothing to migrate.", file=sys.stderr)
         return 2
-    ensure_database_ready(
-        settings.POSTGRES_URI,
-        create_db=args.create_db,
-        migrate=True,
-        logger=logging.getLogger("docsgpt.migrate"),
-    )
+    try:
+        ensure_database_ready(
+            settings.POSTGRES_URI,
+            create_db=args.create_db,
+            migrate=True,
+            logger=logging.getLogger("docsgpt.migrate"),
+            require_sound_indexes=True,
+        )
+    except TextIndexRebuildError as exc:
+        print(f"Not migrated: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

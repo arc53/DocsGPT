@@ -309,6 +309,23 @@ class TestMigrate:
         assert ensure.call_args.kwargs["create_db"] is False
         assert ensure.call_args.kwargs["migrate"] is True
 
+    def test_requires_sound_text_indexes(self, monkeypatch):
+        ensure = MagicMock()
+        monkeypatch.setattr("docsgpt.storage.db.bootstrap.ensure_database_ready", ensure)
+        monkeypatch.setattr("docsgpt.core.settings.settings.POSTGRES_URI", "postgresql://docsgpt@localhost/docsgpt")
+        cli.main(["migrate", "--no-create"])
+        assert ensure.call_args.kwargs["require_sound_indexes"] is True
+
+    def test_a_failed_text_index_rebuild_fails_the_command(self, monkeypatch, capsys):
+        """So the Kubernetes postgres-init Job fails and retries instead of reporting success."""
+        from docsgpt.storage.db.bootstrap import TextIndexRebuildError
+
+        ensure = MagicMock(side_effect=TextIndexRebuildError("some text indexes could not be rebuilt"))
+        monkeypatch.setattr("docsgpt.storage.db.bootstrap.ensure_database_ready", ensure)
+        monkeypatch.setattr("docsgpt.core.settings.settings.POSTGRES_URI", "postgresql://docsgpt@localhost/docsgpt")
+        assert cli.main(["migrate", "--no-create"]) == 1
+        assert "could not be rebuilt" in capsys.readouterr().err
+
     def test_without_a_database_uri(self, monkeypatch, capsys):
         monkeypatch.setattr("docsgpt.core.settings.settings.POSTGRES_URI", None)
         assert cli.main(["migrate"]) == 2

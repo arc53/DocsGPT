@@ -26,6 +26,7 @@ side effects and is cheap for test collection.
 
 from __future__ import annotations
 
+import enum
 import logging
 import re
 import time
@@ -40,12 +41,32 @@ LIBC_LOCK_KEY = "docsgpt:server-libc-reindex"
 LIBC_LOCK_POLL = 0.5
 
 
+class LibcCheck(enum.Enum):
+    """What :func:`reindex_if_server_libc_changed` found."""
+
+    #: No ``app_metadata`` table yet: check again after migrating.
+    NOT_MIGRATED = "not_migrated"
+    #: Recorded, unchanged, rebuilt, or nothing to check (or the check itself could not run).
+    DONE = "done"
+    #: Some text index could not be rebuilt; lookups through it can miss rows.
+    FAILED = "failed"
+
+
+class TextIndexRebuildError(RuntimeError):
+    """Text indexes the server's new C library needs rebuilt could not be rebuilt.
+
+    Raised by :func:`ensure_database_ready` only for a caller that asks for sound
+    indexes (``docsgpt migrate``), before any migration runs.
+    """
+
+
 def ensure_database_ready(
     uri: Optional[str],
     *,
     create_db: bool,
     migrate: bool,
     logger: Optional[logging.Logger] = None,
+    require_sound_indexes: bool = False,
 ) -> None:
     """Make sure the target Postgres DB exists and is migrated to ``head``.
 
@@ -66,12 +87,19 @@ def ensure_database_ready(
             the server's C library changed (see
             :func:`reindex_if_server_libc_changed`).
         logger: Optional logger to use. Defaults to this module's logger.
+        require_sound_indexes: If ``True``, a text index the libc check could
+            not rebuild raises :class:`TextIndexRebuildError` before the
+            migrations run, so a migration Job fails and the schema stays where
+            the pods waiting for it expect. Off for the app's own boot, which
+            goes on and retries the rebuild at the next start.
 
     Raises:
         Exception: Any failure in an explicitly-enabled step is re-raised
             so the app fails fast rather than booting into a broken state.
             Missing-role / auth errors surface cleanly without a
             mis-directed auto-create attempt.
+        TextIndexRebuildError: ``require_sound_indexes`` is set and a text
+            index could not be rebuilt.
     """
     log = logger or logging.getLogger(__name__)
 
@@ -89,9 +117,27 @@ def ensure_database_ready(
         # Before the migrations, so they read sound indexes; a database too new
         # to have app_metadata has nothing to rebuild and is recorded after.
         checked = reindex_if_server_libc_changed(uri, log)
+        _check_indexes_rebuilt(checked, require_sound_indexes)
         _run_migrations(log)
-        if not checked:
-            reindex_if_server_libc_changed(uri, log)
+        if checked is LibcCheck.NOT_MIGRATED:
+            _check_indexes_rebuilt(reindex_if_server_libc_changed(uri, log), require_sound_indexes)
+
+
+def _check_indexes_rebuilt(checked: LibcCheck, required: bool) -> None:
+    """Raise when the libc check failed and the caller needs sound indexes.
+
+    Args:
+        checked: What :func:`reindex_if_server_libc_changed` returned.
+        required: Whether the caller asked for sound indexes.
+
+    Raises:
+        TextIndexRebuildError: ``required`` and the check failed.
+    """
+    if required and checked is LibcCheck.FAILED:
+        raise TextIndexRebuildError(
+            "some text indexes could not be rebuilt for the Postgres server's C library; "
+            "see the errors logged above"
+        )
 
 
 def server_libc(version: str) -> Optional[str]:
@@ -233,7 +279,7 @@ def _forget_glibc_collation_version(conn, log: logging.Logger) -> None:
         )
 
 
-def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> bool:
+def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
     """Rebuild the text indexes once when the Postgres server's C library changes.
 
     Alpine's Postgres (musl) and Debian's (glibc) sort text differently and record
@@ -247,15 +293,17 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> bool:
     glibc server.
 
     Never raises: an index that fails to rebuild is logged, the libc stays
-    unrecorded so the next boot tries again, and the boot goes on.
+    unrecorded so the next boot tries again, and the caller decides whether to
+    go on.
 
     Args:
         uri: SQLAlchemy URI of the user-data database.
         log: Logger for the outcome.
 
     Returns:
-        False when the database has no ``app_metadata`` table yet (not migrated),
-        so the caller checks again after migrating; True otherwise.
+        ``NOT_MIGRATED`` when the database has no ``app_metadata`` table yet, so
+        the caller checks again after migrating; ``FAILED`` when an index could
+        not be rebuilt; ``DONE`` otherwise, including when the check could not run.
     """
     from sqlalchemy import create_engine, text
     from sqlalchemy.pool import NullPool
@@ -266,20 +314,20 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> bool:
     try:
         with engine.connect() as conn:
             if conn.execute(text("SELECT to_regclass('public.app_metadata')")).scalar() is None:
-                return False
+                return LibcCheck.NOT_MIGRATED
             libc = server_libc(_server_version(conn))
             if libc is None:
                 log.debug("ensure_database_ready: the server is not on Linux; no libc to record.")
-                return True
+                return LibcCheck.DONE
             _hold_libc_lock(conn, log)
             repo = AppMetadataRepository(conn)
             recorded = repo.get(SERVER_LIBC_KEY)
             if recorded == libc:
-                return True
+                return LibcCheck.DONE
             if recorded is None and not _written_under_another_libc(conn, libc):
                 repo.set(SERVER_LIBC_KEY, libc)
                 log.info("ensure_database_ready: recorded the Postgres server's C library (%s).", libc)
-                return True
+                return LibcCheck.DONE
             log.warning(
                 "ensure_database_ready: the Postgres server's C library is %s, the data was written under %s; "
                 "rebuilding the indexes on text, which the two sort differently.",
@@ -290,20 +338,21 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> bool:
             if failed:
                 log.error(
                     "ensure_database_ready: %d index(es) could not be rebuilt (%s). Fix the cause logged above "
-                    "(a unique index usually holds a duplicate the old sort order let in), then restart, or "
-                    "run REINDEX DATABASE yourself. Until then lookups through them can miss rows.",
+                    "(a unique index usually holds a duplicate the old sort order let in), then restart the "
+                    "API and worker (on Kubernetes, delete and re-run the postgres-init Job), or run REINDEX "
+                    "DATABASE yourself. Until then lookups through them can miss rows.",
                     len(failed),
                     ", ".join(failed),
                 )
-                return True
+                return LibcCheck.FAILED
             if libc == "musl":
                 _forget_glibc_collation_version(conn, log)
             repo.set(SERVER_LIBC_KEY, libc)
             log.info("ensure_database_ready: text indexes rebuilt for the %s C library.", libc)
-            return True
+            return LibcCheck.DONE
     except Exception as exc:  # noqa: BLE001 — a repair step; the migrations surface real faults
         log.warning("ensure_database_ready: could not check the Postgres server's C library (libc): %s", exc)
-        return True
+        return LibcCheck.DONE
     finally:
         engine.dispose()
 
