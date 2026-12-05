@@ -645,7 +645,7 @@ class TestQdrantReembed:
         store = _store_for("src-A", client)
         store.add_texts(["The capital of France is Paris.", "Celery runs background tasks.", "x"], [{"n": 1}] * 3)
         monkeypatch.setattr(QdrantStore, "_new_client", classmethod(lambda cls: client))
-        monkeypatch.setattr(reembed, "get_token_counter", lambda: _CharacterCounter())
+        monkeypatch.setattr(reembed, "get_token_counter", _CharacterCounter)
         monkeypatch.setattr(
             reembed.VectorCreator, "create_vectorstore", lambda *args, **kwargs: _store_for(kwargs["source_id"], client),
         )
