@@ -416,3 +416,15 @@ class TestSetEmbedStatus:
         page = repo.upsert(sid, "/a.md", "one")
         assert repo.set_embed_status(sid, "/a.md", "embedded", version=page["version"]) is True
         assert repo.get_by_path(sid, "/a.md")["embed_status"] == "embedded"
+
+    def test_a_status_for_a_page_made_again_at_the_path_is_not_written(self, pg_conn):
+        # Deleted and created again, the page is at version 1 again: only its id differs.
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        first = repo.upsert(sid, "/a.md", "one")
+        repo.delete_by_path(sid, "/a.md")
+        again = repo.upsert(sid, "/a.md", "two")
+        assert again["version"] == first["version"]
+        assert repo.set_embed_status(sid, "/a.md", "embedded", version=first["version"], page_id=first["id"]) is False
+        assert repo.get_by_path(sid, "/a.md")["embed_status"] == "pending"
+        assert repo.set_embed_status(sid, "/a.md", "embedded", version=again["version"], page_id=again["id"]) is True

@@ -9028,7 +9028,9 @@ def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, don
             failed.append(page["path"])
             status = "failed"
         with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, page["path"], status, version=page.get("version"))
+            WikiPagesRepository(conn).set_embed_status(
+                source_id, page["path"], status, version=page.get("version"), page_id=page.get("id"),
+            )
     return failed
 
 
@@ -9054,9 +9056,11 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
-    # The version embedded: the status is written only while the page is
-    # still at it, so an edit made meanwhile stays pending for its own re-embed.
+    # The page and version embedded: the status is written only while the page
+    # is still that row at that version, so an edit made meanwhile stays pending
+    # for its own re-embed, and a page made again at the path is left alone.
     version = None
+    page_id = None
 
     try:
         store = _open_wiki_store(source_id)
@@ -9069,16 +9073,19 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             _record_index_totals(store, source_id, user)
             return {"status": "deleted", "deleted": deleted}
         version = page.get("version")
+        page_id = page.get("id")
 
         added = _add_wiki_page_chunks(store, cfg, path, page)
 
         with db_session() as conn:
-            marked = WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded", version=version)
+            marked = WikiPagesRepository(conn).set_embed_status(
+                source_id, path, "embedded", version=version, page_id=page_id,
+            )
             if not marked:
                 logging.info("Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id)
     except Exception:
         with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version)
+            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version, page_id=page_id)
         raise
 
     # Read now, under the lock: an earlier task may have re-embedded the wiki already.

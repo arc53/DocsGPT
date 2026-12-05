@@ -102,7 +102,7 @@ class TestReembedWikiPageWorker:
             assert metadata["title"] == "Page Title"
             assert metadata["filename"] == "guide/intro.md"
         repo.set_embed_status.assert_called_once_with(
-            source_id, "guide/intro.md", "embedded", version=None
+            source_id, "guide/intro.md", "embedded", version=None, page_id=None
         )
         assert result == {"status": "embedded", "added": 2, "deleted": 3}
 
@@ -280,7 +280,7 @@ class TestReembedWikiPageWorker:
                 task_self, source_id, "p.md", "hash-2", "alice"
             )
 
-        repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed", version=None)
+        repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed", version=None, page_id=None)
 
 
 @pytest.mark.unit
@@ -711,3 +711,38 @@ class TestAPurgeTheStoreRefuses:
         assert result["status"] == "deleted"
         assert store.texts() == []
 
+
+@pytest.mark.unit
+class TestAStaleTaskAndARecreatedPage:
+    """A page deleted and made again at the same path starts at version 1 again: its id tells them apart."""
+
+    def test_the_replacement_page_is_not_marked_with_the_old_page_s_status(
+        self, pg_conn, patch_worker_db, task_self, held_lock, monkeypatch,
+    ):
+        from docsgpt.core.settings import settings
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        source_id = _seed_source(pg_conn)
+        SourcesRepository(pg_conn).update(source_id, "alice", {"model": settings.EMBEDDINGS_NAME})
+        repo = WikiPagesRepository(pg_conn)
+        first = repo.upsert(source_id, "/p.md", "A text", updated_via="human")
+        monkeypatch.setattr(
+            "docsgpt.worker.ChunkerCreator.create_chunker",
+            staticmethod(lambda strategy, **kw: MagicMock(chunk=lambda documents: list(documents))),
+        )
+        store = _MemoryStore()
+        real_add = store.add_chunks
+
+        def _recreate_meanwhile(texts, metadatas):
+            real_add(texts, metadatas)
+            repo.delete_by_path(source_id, "/p.md")
+            repo.upsert(source_id, "/p.md", "B text", updated_via="human")
+
+        store.add_chunks = _recreate_meanwhile
+        _patch_store(monkeypatch, store)
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "h", "alice")
+
+        page = repo.get_by_path(source_id, "/p.md")
+        assert page["id"] != first["id"] and page["version"] == first["version"]
+        assert page["embed_status"] == "pending"

@@ -205,7 +205,7 @@ def test_a_wiki_page_reembed_replaces_only_that_page(
     assert sorted(c["text"] for c in chunks.values()) == ["faq", "new intro part one", "new intro part two"]
     assert faq_id in chunks
     assert all(c["metadata"]["title"] == "Intro" for c in chunks.values() if c["metadata"]["source"] == "guide/intro.md")
-    repo.set_embed_status.assert_called_once_with(wiki_source, "guide/intro.md", "embedded", version=3)
+    repo.set_embed_status.assert_called_once_with(wiki_source, "guide/intro.md", "embedded", version=3, page_id=None)
 
 
 @pytest.fixture

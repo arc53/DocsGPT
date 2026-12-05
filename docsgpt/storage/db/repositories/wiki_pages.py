@@ -291,19 +291,23 @@ class WikiPagesRepository:
         return row_to_dict(row) if row is not None else None
 
     def set_embed_status(
-        self, source_id: str, path: str, status: str, version: Optional[int] = None
+        self, source_id: str, path: str, status: str, version: Optional[int] = None,
+        page_id: Optional[str] = None,
     ) -> bool:
-        """Set a page's ``embed_status``, only while it is still at ``version`` when one is given.
+        """Set a page's ``embed_status``, only while it is still the page ``page_id`` at ``version`` when given.
 
-        The embed worker passes the version it embedded: an edit written while
-        it ran bumped the version, so that edit stays ``pending`` (its own
-        re-embed is queued) instead of being marked with the old vectors' status.
+        The embed worker passes the page and version it embedded: an edit
+        written while it ran bumped the version, so that edit stays ``pending``
+        (its own re-embed is queued) instead of being marked with the old
+        vectors' status. A page deleted and made again at the same path starts
+        at version 1 again, so only its id tells it from the page embedded.
 
         Args:
             source_id: The wiki source.
             path: The page path.
             status: ``pending``, ``embedded`` or ``failed``.
             version: The page version the status describes; ``None`` for any.
+            page_id: The page row the status describes; ``None`` for any.
 
         Returns:
             Whether a row was updated.
@@ -316,6 +320,9 @@ class WikiPagesRepository:
         if version is not None:
             sql += " AND version = :version"
             params["version"] = version
+        if page_id is not None:
+            sql += " AND id = CAST(:page_id AS uuid)"
+            params["page_id"] = str(page_id)
         result = self._conn.execute(text(sql), params)
         return result.rowcount > 0
 
