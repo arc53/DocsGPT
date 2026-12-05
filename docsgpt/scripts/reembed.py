@@ -9,8 +9,9 @@ answers rather than as an error.
 This script rebuilds the vectors from the chunk text already held in the store,
 so it never re-downloads, re-parses or re-chunks anything: no source files, no
 crawl, no docling. It works against pgvector and FAISS. With ``GRAPHRAG_ENABLED``
-it also rewrites ``graph_nodes.name_embedding``, which seeds graph traversal and
-would otherwise be left behind in the previous model's space.
+it also rewrites ``graph_nodes.name_embedding``, which seeds graph traversal,
+and ``graph_edges.fact_embedding``, which relationship seeding matches against;
+both would otherwise be left behind in the previous model's space.
 
 Usage::
 
@@ -172,57 +173,24 @@ def _graph_nodes_exist(conn) -> bool:
         cursor.close()
 
 
-def reembed_graph_nodes(store, conn, source_id: str, batch_size: int, dry_run: bool) -> int:
-    """Rewrite one source's GraphRAG node name vectors.
+def _rewrite_vectors(
+    store, conn, rows: List[Tuple[Any, str]], statement: str, batch_size: int,
+) -> int:
+    """Embed ``(id, text)`` rows in batches and write each vector with ``statement``.
 
-    ``graph_nodes.name_embedding`` is what every graph traversal starts from:
-    the retriever embeds the query and takes the nearest node names as seeds.
-    It is written once at extraction time and never revisited, so re-embedding
-    only the chunk table leaves the graph seeding against the previous model.
-    Nothing errors -- mpnet and granite-311m are both 768-dimensional, so the
-    column accepts the mismatch -- the graph just walks from the wrong nodes.
-
-    The embedded text is ``graph_nodes.name``, which is already stored, so this
-    needs no LLM re-extraction.
-
-    Args:
-        store: The pgvector store, for its embeddings client.
-        conn: Open connection to the same database.
-        source_id: Source whose nodes to re-embed.
-        batch_size: Names per embed call and per transaction.
-        dry_run: When true, count the work and change nothing.
+    Each batch commits on its own, so an interrupted run keeps what it wrote.
 
     Returns:
-        Number of node rows seen (dry run) or rewritten.
+        Number of rows rewritten.
     """
-    if not _graph_nodes_exist(conn):
-        return 0
-
-    cursor = conn.cursor()
-    try:
-        cursor.execute(
-            "SELECT id, name FROM graph_nodes "
-            "WHERE source_id = %s AND name_embedding IS NOT NULL ORDER BY id",
-            (source_id,),
-        )
-        rows = cursor.fetchall()
-    finally:
-        cursor.close()
-
-    if dry_run or not rows:
-        return len(rows)
-
     written = 0
     for batch in _batched(rows, batch_size):
-        vectors = store._embedding.embed_documents([row[1] or "" for row in batch])
+        vectors = store._embedding.embed_documents([text for _, text in batch])
         cursor = conn.cursor()
         try:
             cursor.executemany(
-                "UPDATE graph_nodes SET name_embedding = %s::vector WHERE id = %s",
-                [
-                    (str(list(vector)), row[0])
-                    for vector, row in zip(vectors, batch)
-                ],
+                statement,
+                [(str(list(vector)), row_id) for vector, (row_id, _) in zip(vectors, batch)],
             )
             conn.commit()
         except Exception:
@@ -232,6 +200,105 @@ def reembed_graph_nodes(store, conn, source_id: str, batch_size: int, dry_run: b
             cursor.close()
         written += len(batch)
     return written
+
+
+def reembed_graph_nodes(store, conn, source_id: str, batch_size: int, dry_run: bool) -> int:
+    """Rewrite one source's GraphRAG node vectors.
+
+    ``graph_nodes.name_embedding`` is what every graph traversal starts from:
+    the retriever embeds the query and takes the nearest nodes as seeds.
+    It is written once at extraction time and never revisited, so re-embedding
+    only the chunk table leaves the graph seeding against the previous model.
+    Nothing errors -- mpnet and granite-311m are both 768-dimensional, so the
+    column accepts the mismatch -- the graph just walks from the wrong nodes.
+
+    The embedded text is the one extraction embeds, ``name (type):
+    description`` (``extraction._seed_text``), built from the stored row, so
+    this needs no LLM re-extraction. A merged node's description holds every
+    chunk's text it was merged from, where extraction embedded the first.
+
+    Args:
+        store: The pgvector store, for its embeddings client.
+        conn: Open connection to the same database.
+        source_id: Source whose nodes to re-embed.
+        batch_size: Nodes per embed call and per transaction.
+        dry_run: When true, count the work and change nothing.
+
+    Returns:
+        Number of node rows seen (dry run) or rewritten.
+    """
+    if not _graph_nodes_exist(conn):
+        return 0
+    from docsgpt.graphrag.extraction import _seed_text
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT id, name, type, description FROM graph_nodes "
+            "WHERE source_id = %s AND name_embedding IS NOT NULL ORDER BY id",
+            (source_id,),
+        )
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+
+    if dry_run or not rows:
+        return len(rows)
+    texts = [
+        (row[0], _seed_text({"name": row[1], "type": row[2], "description": row[3]}) or "")
+        for row in rows
+    ]
+    return _rewrite_vectors(
+        store, conn, texts, "UPDATE graph_nodes SET name_embedding = %s::vector WHERE id = %s", batch_size,
+    )
+
+
+def reembed_graph_facts(store, conn, source_id: str, batch_size: int, dry_run: bool) -> int:
+    """Rewrite one source's GraphRAG relationship (fact) vectors.
+
+    ``graph_edges.fact_embedding`` is what relationship seeding matches a
+    question against, so it goes stale with a model change exactly as node
+    vectors do. The embedded text is the sentence extraction embeds,
+    ``source relation target: description`` (``extraction._fact_text``),
+    with the endpoint nodes' names.
+
+    Args:
+        store: The pgvector store, for its embeddings client.
+        conn: Open connection to the same database.
+        source_id: Source whose facts to re-embed.
+        batch_size: Facts per embed call and per transaction.
+        dry_run: When true, count the work and change nothing.
+
+    Returns:
+        Number of edge rows seen (dry run) or rewritten.
+    """
+    if not _graph_nodes_exist(conn):
+        return 0
+    from docsgpt.graphrag.extraction import _fact_text
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT e.id, s.name, d.name, e.type, e.description FROM graph_edges e "
+            "JOIN graph_nodes s ON s.id = e.src_node_id "
+            "JOIN graph_nodes d ON d.id = e.dst_node_id "
+            "WHERE e.source_id = %s AND e.fact_embedding IS NOT NULL ORDER BY e.id",
+            (source_id,),
+        )
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+
+    texts = [
+        (row[0], _fact_text({"source": row[1], "target": row[2], "type": row[3], "description": row[4]}))
+        for row in rows
+    ]
+    texts = [(row_id, text) for row_id, text in texts if text]
+    if dry_run or not texts:
+        return len(texts)
+    return _rewrite_vectors(
+        store, conn, texts, "UPDATE graph_edges SET fact_embedding = %s::vector WHERE id = %s", batch_size,
+    )
 
 
 def _count_source_chunks(conn, table: str, source_id: str) -> int:
@@ -356,11 +423,13 @@ def reembed_pgvector(source_id: str, batch_size: int, dry_run: bool) -> Tuple[in
         # exists to remove -- and at equal widths nothing would report it.
         if settings.GRAPHRAG_ENABLED:
             nodes = reembed_graph_nodes(store, conn, source_id, batch_size, dry_run)
-            if nodes:
+            facts = reembed_graph_facts(store, conn, source_id, batch_size, dry_run)
+            if nodes or facts:
                 logger.info(
-                    "  %s: %d graph node name(s)%s",
+                    "  %s: %d graph node(s), %d fact(s)%s",
                     source_id,
                     nodes,
+                    facts,
                     "" if dry_run else " re-embedded",
                 )
     finally:
