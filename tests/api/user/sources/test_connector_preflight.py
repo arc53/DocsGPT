@@ -78,21 +78,22 @@ def _queued():
     return MagicMock(side_effect=lambda *a, **kw: MagicMock(id=kw.get("task_id") or "task-1"))
 
 
-def _post_remote(app, pg_conn, apply, headers=None, folder_ids=("root",)):
+def _post_remote(app, pg_conn, apply, headers=None, folder_ids=("root",), retriever=None, config=None):
     from docsgpt.api.user.sources.upload import UploadRemote
 
     repo = ConnectorSessionsRepository(pg_conn)
     session = repo.upsert("u", "google_drive", status="authorized")
     repo.update(str(session["id"]), {"session_token": "tok"})
+    selection = {"session_token": "tok", "folder_ids": list(folder_ids), "recursive": True}
+    if retriever is not None:
+        selection["retriever"] = retriever
+    form = {"user": "u", "source": "google_drive", "name": "Dump", "data": json.dumps(selection)}
+    if config is not None:
+        form["config"] = json.dumps(config)
     with _upload_db(pg_conn), patch(
         "docsgpt.api.user.sources.upload.ingest_connector_task.apply_async", apply,
     ), app.test_request_context(
-        "/api/remote", method="POST", headers=headers or {},
-        data={
-            "user": "u", "source": "google_drive", "name": "Dump",
-            "data": json.dumps({"session_token": "tok", "folder_ids": list(folder_ids), "recursive": True}),
-        },
-        content_type="multipart/form-data",
+        "/api/remote", method="POST", headers=headers or {}, data=form, content_type="multipart/form-data",
     ):
         request.decoded_token = {"sub": "u"}
         return UploadRemote().post()
@@ -315,6 +316,37 @@ def _setup(app, pg_conn, apply, headers=None):
             ):
         request.decoded_token = {"sub": "alice"}
         return cid, ConnectionSetup().post(cid)
+
+
+@pytest.mark.unit
+class TestConnectorRetriever:
+    """A connector upload's ``data.retriever`` lands in the source's config, its only record now."""
+
+    def _config(self, app, pg_conn, lists, **kwargs):
+        lists(_Loader(count=1, size=10))
+        apply = _queued()
+        response = _post_remote(app, pg_conn, apply, **kwargs)
+        assert response.status_code == 200, response.get_json()
+        return apply.call_args.kwargs["kwargs"]["config"]
+
+    def test_the_selection_retriever_goes_into_the_config(self, app, pg_conn, lists):
+        config = self._config(app, pg_conn, lists, retriever="hybrid")
+        assert config["retrieval"]["retriever"] == "hybrid"
+
+    def test_it_joins_a_config_that_names_none(self, app, pg_conn, lists):
+        config = self._config(
+            app, pg_conn, lists, retriever="hybrid", config={"retrieval": {"chunks": 9}},
+        )
+        assert (config["retrieval"]["retriever"], config["retrieval"]["chunks"]) == ("hybrid", 9)
+
+    def test_a_retriever_the_config_names_wins(self, app, pg_conn, lists):
+        config = self._config(
+            app, pg_conn, lists, retriever="hybrid", config={"retrieval": {"retriever": "classic"}},
+        )
+        assert config["retrieval"]["retriever"] == "classic"
+
+    def test_without_one_nothing_is_added(self, app, pg_conn, lists):
+        assert self._config(app, pg_conn, lists) is None
 
 
 @pytest.mark.unit

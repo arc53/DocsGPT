@@ -281,6 +281,35 @@ def reingest_idempotency_key(owner: str, source_id: str, client_key: Optional[st
     return f"reingest-source:{owner}:{source_id}:{client_key or uuid.uuid4().hex}"
 
 
+def _with_connector_retriever(form) -> Any:
+    """The request's ``config``, with a connector upload's ``data.retriever`` in it when the config names none.
+
+    A connector upload sends its retriever in ``data``; the worker used to store
+    it in a column of its own, and ``config.retrieval.retriever`` is the only
+    record now. A retriever the config names wins.
+
+    Args:
+        form: The request form.
+
+    Returns:
+        The ``config`` to parse: as sent, or a dict with the retriever added.
+    """
+    raw = form.get("config")
+    if form.get("source") not in ConnectorCreator.get_supported_connectors():
+        return raw
+    try:
+        retriever = json.loads(form.get("data") or "{}").get("retriever")
+        config = (json.loads(raw) if isinstance(raw, str) else raw) if raw else {}
+    except (ValueError, AttributeError):
+        return raw  # reported by the steps that read them
+    if not isinstance(retriever, str) or not retriever.strip() or not isinstance(config, dict):
+        return raw
+    retrieval = config.get("retrieval") if isinstance(config.get("retrieval"), dict) else {}
+    if retrieval.get("retriever"):
+        return raw
+    return {**config, "retrieval": {**retrieval, "retriever": retriever.strip()}}
+
+
 def _parse_source_config(raw):
     """Strict-validate an optional ``config`` JSON blob from the request.
 
@@ -1714,9 +1743,7 @@ class UploadRemote(Resource):
         idempotency_key, key_error = _read_idempotency_key()
         if key_error is not None:
             return key_error
-        source_config, config_error = _parse_source_config(
-            request.form.get("config")
-        )
+        source_config, config_error = _parse_source_config(_with_connector_retriever(request.form))
         if config_error is not None:
             return config_error
         scoped_key = _scoped_idempotency_key(idempotency_key, user)
@@ -1861,7 +1888,6 @@ class UploadRemote(Resource):
                         "file_ids": file_ids,
                         "folder_ids": folder_ids,
                         "recursive": config.get("recursive", False),
-                        "retriever": config.get("retriever", "classic"),
                         "config": source_config,
                         "idempotency_key": scoped_key or idempotency_key,
                         "source_id": str(source_uuid),
