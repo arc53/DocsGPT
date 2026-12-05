@@ -103,3 +103,14 @@ class TestStamp:
         stamp_upload_documents(docs, SOURCE, {})
         assert docs[0].extra_info == {"title": "t"}
         assert not docs[1].extra_info
+
+
+@pytest.mark.unit
+def test_content_hashes_are_keyed_by_document():
+    from docsgpt.parser.upload_documents import upload_content_hashes
+
+    entries = {"6a0f/1b2c.md": {"sha256": "h1", "size_bytes": 3}, "b.md": {"size_bytes": 1}}
+    assert upload_content_hashes({"6a0f/1b2c.md": "гайд/введение.md"}, entries) == {
+        "гайд/введение.md": "h1",
+        "b.md": None,
+    }

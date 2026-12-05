@@ -154,3 +154,23 @@ def stamp_upload_documents(documents: Iterable[Any], source_id: Any, original_pa
         if not isinstance(title, str) or not title.strip() or title == posixpath.basename(stored_path):
             title = filename
         stamp_chunk_metadata(metadata, source_id, doc_key, path=original, filename=filename, title=title)
+
+
+def upload_content_hashes(original_paths: Mapping[str, str], entries: Mapping[str, Any]) -> Dict[str, Any]:
+    """Each upload document's content hash, by key: the SHA-256 its ``directory_structure`` entry holds.
+
+    A file stored without one (it failed to parse, or waits for OCR) has none.
+
+    Args:
+        original_paths: :func:`upload_original_paths` of the files.
+        entries: ``directory_structure`` file entries by stored path.
+
+    Returns:
+        ``{doc_key: sha256 or None}``.
+    """
+    hashes: Dict[str, Any] = {}
+    for stored, entry in entries.items():
+        key = _key_or_none(original_paths.get(stored) or normalize_relative_path(stored))
+        if key is not None and isinstance(entry, Mapping):
+            hashes[key] = entry.get("sha256")
+    return hashes

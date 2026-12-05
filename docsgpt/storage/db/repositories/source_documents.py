@@ -170,6 +170,21 @@ class SourceDocumentsRepository:
             {"source_id": str(source_id), "keys": keys},
         ).rowcount
 
+    def prune(self, source_id: Any, keep_keys: Iterable[str]) -> int:
+        """Delete every row of the source but the documents ``keep_keys`` (after the others' chunks are deleted).
+
+        Returns:
+            How many rows went.
+        """
+        keys = sorted({key for key in keep_keys if isinstance(key, str) and key})
+        return self._conn.execute(
+            text(
+                "DELETE FROM source_documents "
+                "WHERE source_id = CAST(:source_id AS uuid) AND NOT (doc_key = ANY(:keys))"
+            ),
+            {"source_id": str(source_id), "keys": keys},
+        ).rowcount
+
     def delete_ids(self, source_id: Any, doc_ids: Iterable[Any]) -> int:
         """Delete the rows of the documents ``doc_ids`` of the source; ids that are no UUID match nothing.
 

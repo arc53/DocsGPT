@@ -71,6 +71,7 @@ from docsgpt.parser.remote.website_tree import (
     tree_leaves as _tree_leaves,
 )
 from docsgpt.parser.schema.base import Document
+from docsgpt.parser.upload_documents import stamp_upload_documents, upload_content_hashes, upload_original_paths
 from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.security.zip_archive import (
     extract_zip_safely,
@@ -88,6 +89,7 @@ from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
     IngestChunkProgressRepository,
 )
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPagesRepository,
@@ -100,6 +102,7 @@ from docsgpt.quotas.payer import (
 )
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.storage.db.document_identity import DocumentRecord, records_from_chunks
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
 from docsgpt.storage.storage_creator import StorageCreator
@@ -509,6 +512,71 @@ def _unparsed_files_report(reader: Any, base_dir: str) -> Dict[str, Any]:
 
 def metadata_from_filename(title):
     return {"title": title}
+
+
+def filename_metadata(name: str) -> Dict[str, str]:
+    """An upload reader's file callback: the file's name as ``filename``, never as ``title`` (D14).
+
+    The parser's title (an HTML ``<title>``, a PDF's) is left to win; a file
+    without one is titled by its original name when its identity is stamped
+    (``stamp_upload_documents``).
+    """
+    return {"filename": name}
+
+
+def _upload_documents(
+    docs: List[Any], source_id: Any, structure: Any, sync_manifest: Any, file_name_map: Any,
+) -> Dict[str, Any]:
+    """Stamp document identity on an upload source's parsed files; returns their content hashes by key.
+
+    Args:
+        docs: The parsed documents (before chunking), ``source`` each one's stored path.
+        source_id: The source.
+        structure: The source's ``directory_structure`` as this run built it.
+        sync_manifest: The source's ``sync_manifest`` (or the one the upload built).
+        file_name_map: The source's ``file_name_map``.
+
+    Returns:
+        ``{doc_key: sha256}`` of every stored file, for the documents' catalog rows.
+    """
+    entries = _structure_files(structure)
+    sources = {
+        doc.extra_info.get("source") for doc in docs if isinstance(getattr(doc, "extra_info", None), dict)
+    }
+    paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
+    stamp_upload_documents(docs, source_id, paths)
+    return upload_content_hashes(paths, entries)
+
+
+def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> None:
+    """Make ``records`` the source's document catalog, once its whole index is stored (decision D39).
+
+    For an index written whole (a first ingest, or one delivered again): the
+    rows follow the index. Best effort: a failure leaves chunks without rows,
+    read as legacy, never a row without chunks.
+    """
+    try:
+        with db_session() as conn:
+            SourceDocumentsRepository(conn).replace_for_source(source_id, records)
+    except Exception as e:
+        logging.error(f"Error recording the documents of source {source_id}: {e}", exc_info=True)
+
+
+def _write_document_changes(source_id: str, records: List[DocumentRecord], keep_keys: Iterable[str]) -> None:
+    """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
+
+    Args:
+        source_id: The source.
+        records: The documents whose chunks this run stored.
+        keep_keys: The key of every document the index still holds; any other row goes.
+    """
+    try:
+        with db_session() as conn:
+            repo = SourceDocumentsRepository(conn)
+            repo.upsert(source_id, records)
+            repo.prune(source_id, {*keep_keys, *(record.doc_key for record in records)})
+    except Exception as e:
+        logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
 
 
 def _normalize_file_name_map(file_name_map):
@@ -1136,7 +1204,7 @@ def ingest_worker(
                 recursive=recursive,
                 required_exts=formats,
                 exclude_hidden=exclude,
-                file_metadata=metadata_from_filename,
+                file_metadata=filename_metadata,
                 parse_cache_user=user,
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
@@ -1165,18 +1233,11 @@ def ingest_worker(
                 stored_entries.get(rel_path, {}).pop("sha256", None)
             logging.info(f"Directory structure from reader: {directory_structure}")
             file_name_map = _normalize_file_name_map(file_name_map)
+            # Each file's identity, keyed by the path it was uploaded under (not its stored name).
+            content_hashes = _upload_documents(
+                raw_docs, source_uuid, directory_structure, sync_manifest, file_name_map,
+            )
             if file_name_map:
-                for doc in raw_docs:
-                    extra_info = getattr(doc, "extra_info", None)
-                    if not isinstance(extra_info, dict):
-                        continue
-                    rel_path = extra_info.get("source") or extra_info.get("file_path")
-                    display_name = _get_display_name(file_name_map, rel_path)
-                    if display_name:
-                        display_name = str(display_name)
-                        extra_info["filename"] = display_name
-                        extra_info["file_name"] = display_name
-                        extra_info["title"] = display_name
                 directory_structure = _apply_display_names_to_structure(
                     directory_structure, file_name_map
                 )
@@ -1240,6 +1301,13 @@ def ingest_worker(
             if folder_id:
                 file_data["folder_id"] = folder_id
             upload_index(vector_store_path, file_data)
+            # The index is stored whole, so its documents' rows follow it now.
+            _replace_source_documents(
+                source_id_for_events,
+                records_from_chunks(
+                    docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
+                ),
+            )
             _save_source_ocr(source_id_for_events, user, ocr_tally)
             _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
             # A file that could not be read or parsed was not indexed: without
@@ -1503,7 +1571,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 recursive=True,
                 required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
                 exclude_hidden=True,
-                file_metadata=metadata_from_filename,
+                file_metadata=filename_metadata,
             )
             # Hash the stored files without parsing them: only the added and
             # edited ones are parsed (below), and an unchanged file keeps the
@@ -1613,6 +1681,10 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     source_id,
                     settings.EMBEDDINGS_KEY,
                 )
+                # Each stored file's original relative path: its document's key.
+                original_paths = upload_original_paths(
+                    _structure_files(directory_structure), source.get("sync_manifest"), file_name_map,
+                )
 
                 self.update_state(
                     state="PROGRESS",
@@ -1653,6 +1725,11 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 unsynced: set = set()
                 # Files with a chunk that could not be deleted.
                 undeleted: set = set()
+                # Files whose chunks are known gone, and files whose new chunks this run stored:
+                # the catalog follows both once the chunk work is done (D39).
+                cleared: set = set()
+                stored_paths: set = set()
+                stored_docs: list = []
 
                 def _delete_stale(paths: set) -> None:
                     """Delete the chunks of ``paths``, counting them; a failure leaves the edited ones unsynced."""
@@ -1665,6 +1742,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         )
                         deleted += count
                         undeleted.update(missed)
+                        cleared.update(set(paths) - set(missed))
                         logging.info(f"Deleted {count} chunks of {len(paths)} removed, edited or added files")
                     except Exception as e:
                         logging.error(
@@ -1705,7 +1783,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 base_dir=temp_dir,
                                 exclude_hidden=True,
                                 errors="ignore",
-                                file_metadata=metadata_from_filename,
+                                file_metadata=filename_metadata,
                                 parse_cache_user=user,
                             )
                             try:
@@ -1757,6 +1835,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 chunk_overlap=cfg.chunking.chunk_overlap,
                                 duplicate_headers=cfg.chunking.duplicate_headers,
                             )
+                            stamp_upload_documents(raw_docs_new, source_id, original_paths)
                             chunked_new = chunker_new.chunk(documents=raw_docs_new)
 
                             for (
@@ -1806,17 +1885,10 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                         )
                                 except Exception:
                                     pass
-                                display_name = _get_display_name(
-                                    file_name_map, meta.get("source")
-                                )
-                                if display_name:
-                                    display_name = str(display_name)
-                                    meta["filename"] = display_name
-                                    meta["file_name"] = display_name
-                                    meta["title"] = display_name
-
                                 new_chunks.append((d.text, meta))
                             added = incremental.add_chunks(vector_store, new_chunks, source_id=source_id)
+                            stored_docs = list(chunked_new)
+                            stored_paths = {meta.get("source") for _, meta in new_chunks}
                             logging.info(
                                 f"Added {added} chunks from {len(files_to_embed)} new or edited files"
                             )
@@ -1857,6 +1929,21 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 new_entries = _structure_files(directory_structure)
                 for rel_path in unsynced:
                     new_entries.get(rel_path, {}).pop("sha256", None)
+
+                # The catalog, after the chunks: rows for the files stored this
+                # run; every file whose chunks went without new ones loses its row.
+                gone = cleared - stored_paths
+                _write_document_changes(
+                    source_id,
+                    records_from_chunks(
+                        stored_docs,
+                        upload_content_hashes(original_paths, new_entries),
+                        fetched_at=datetime.datetime.now(datetime.timezone.utc),
+                    ),
+                    upload_content_hashes(
+                        original_paths, {path: entry for path, entry in new_entries.items() if path not in gone},
+                    ),
+                )
 
                 # 3) Update source directory structure timestamp
                 try:

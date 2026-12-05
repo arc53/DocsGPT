@@ -129,6 +129,15 @@ class TestDeleteAndRead:
         assert _keys(repo, source) == ["b.md"]
         assert repo.delete_keys(source["id"], []) == 0
 
+    def test_prune_keeps_only_the_given_keys(self, repo, source, pg_conn):
+        other = SourcesRepository(pg_conn).create("other", user_id="u")
+        repo.upsert(other["id"], [DocumentRecord(doc_key="a.md")])
+        repo.upsert(source["id"], [DocumentRecord(doc_key=key) for key in ("a.md", "b.md", "c.md")])
+        assert repo.prune(source["id"], ["b.md", "new.md"]) == 2
+        assert _keys(repo, source) == ["b.md"]
+        assert repo.prune(source["id"], []) == 1
+        assert _keys(repo, other) == ["a.md"]
+
     def test_delete_by_id(self, repo, source):
         repo.upsert(source["id"], [DocumentRecord(doc_key=key) for key in ("a.md", "b.md")])
         assert repo.delete_ids(source["id"], [document_id(source["id"], "a.md"), "not-a-uuid"]) == 1
