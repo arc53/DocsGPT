@@ -89,6 +89,8 @@ On a GraphRAG [website source](/Sources/adding-knowledge#manage-the-pages-of-a-w
 
 Like any sync (below), that keeps the graph of every page whose text is unchanged. When the source has a graph, **Add pages** notes the cost before you add.
 
+Editing a chunk's text in the source's chunk view takes that chunk's entities and relationships out of the graph and extracts the chunk again, one LLM call. A chunk you add is extracted the same way, within the source's chunk cap.
+
 An entity that several pages mention merges their descriptions into one text, and that text can't be split by page. After you remove a page, such an entity keeps its description from that page until the next full build.
 
 ## When a source syncs
@@ -146,7 +148,7 @@ How the graph retriever walks a source's graph is set under `retrieval.graph` in
 | `passage_nodes` | **Include passages in the walk** | `true` | Adds the chunks to the graph as nodes, so a passage can be found both by matching the question and by being connected to what does. With `false` the walk covers entities only, and chunks are ranked by the scores of the entities they mention. Works best on graphs built with the current version. |
 | `blend_vector` | **Blend with vector search** | `true` | Merges the graph ranking with the source's plain vector search by reciprocal rank fusion, so a passage the graph misses is not lost. With `false` the answer gets only what the graph surfaced. |
 
-The defaults are the combination that measured best across the corpora tested. The graph retriever's results carry no per-chunk score, so `score_threshold` doesn't filter them.
+The defaults are the combination that measured best across the corpora tested. Each result's score is its chunk's cosine similarity to the question, the same scale a classic pgvector source reports, and the source's `score_threshold` drops chunks below it, whether the graph or the blended vector search found them.
 
 The config `PATCH` replaces the whole config, so send the source's current config with your change; fields you leave out go back to their defaults, and a `retrieval` object without `"retriever": "graphrag"` stops the source using the graph:
 
