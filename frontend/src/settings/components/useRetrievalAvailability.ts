@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
-import { useSelector } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 
 import modelService from '../../api/services/modelService';
 import userService from '../../api/services/userService';
 import type { Model } from '../../models/types';
-import { selectVectorStore } from '../../preferences/preferenceSlice';
+import {
+  selectVectorStore,
+  setVectorStore,
+  vectorStoreInfo,
+} from '../../preferences/preferenceSlice';
 import {
   type DecisionFeatures,
   NO_DECISION_FEATURES,
@@ -19,7 +23,8 @@ import {
  * the "Read scanned pages and images" switch), all from /api/config, and,
  * when graphrag is on, the models for its extraction-model picker. Nothing
  * is fetched until `enabled`. `storeCapabilities` is the vector store's, from
- * the config state (null until it loads).
+ * the config state (null until it loads); this fetch stores it too, so a
+ * failed boot fetch doesn't leave it unknown.
  */
 export default function useRetrievalAvailability(
   token: string | null,
@@ -31,6 +36,7 @@ export default function useRetrievalAvailability(
     useState<DecisionFeatures>(NO_DECISION_FEATURES);
   const [sourceOcr, setSourceOcr] = useState<SourceOcrMode>('off');
   const [availableModels, setAvailableModels] = useState<Model[]>([]);
+  const dispatch = useDispatch();
   const vectorStore = useSelector(selectVectorStore);
   const storeCapabilities = Array.isArray(vectorStore?.capabilities)
     ? vectorStore.capabilities
@@ -48,13 +54,14 @@ export default function useRetrievalAvailability(
           setHybridAvailable(!!config?.hybrid_available);
           setDecision(decisionFeatures(config));
           setSourceOcr(sourceOcrMode(config));
+          dispatch(setVectorStore(vectorStoreInfo(config)));
         }
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
+  }, [enabled, dispatch]);
 
   // Models back the graphrag extraction-model picker; only fetched when the
   // instance supports graphrag.
