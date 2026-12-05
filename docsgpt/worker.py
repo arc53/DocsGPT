@@ -3004,20 +3004,21 @@ def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
         row: The source's row as the sync read it.
         failed: ``{path: reason}`` of the paths this sync kept because their fetch failed.
     """
-    previous = (row.get("metadata") or {}).get(FETCH_FAILURES_KEY)
-    previous = previous if isinstance(previous, dict) else {}
-    if not failed and not previous:
-        return
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    current = {}
-    for path, reason in failed.items():
-        before = previous.get(path) if isinstance(previous.get(path), dict) else {}
-        current[path] = {
-            "failures": int(before.get("failures") or 0) + 1,
-            "error": reason[:300],
-            "since": before.get("since") or now,
-        }
     try:
+        # Legacy rows hold the metadata as JSON text.
+        previous = _json_object(row.get("metadata")).get(FETCH_FAILURES_KEY)
+        previous = previous if isinstance(previous, dict) else {}
+        if not failed and not previous:
+            return
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        current = {}
+        for path, reason in failed.items():
+            before = previous.get(path) if isinstance(previous.get(path), dict) else {}
+            current[path] = {
+                "failures": int(before.get("failures") or 0) + 1,
+                "error": reason[:300],
+                "since": before.get("since") or now,
+            }
         with db_session() as conn:
             repo = SourcesRepository(conn)
             if current:

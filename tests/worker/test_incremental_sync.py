@@ -3244,6 +3244,20 @@ class TestRemoteIncrementalSync:
         assert row["chunk_count"] == len(remote.store.chunks)
         assert row["byte_size"] == sum(len(c["text"].encode()) for c in remote.store.chunks.values())
 
+    def test_legacy_text_metadata_does_not_fail_a_saved_sync(self, remote):
+        from sqlalchemy import text
+
+        remote.sync()
+        remote.sync()
+        remote.pg.execute(
+            text("UPDATE sources SET metadata = to_jsonb(CAST(:m AS text)) WHERE id = :id"),
+            {"m": json.dumps({"x": 1}), "id": str(remote.row()["id"])},
+        )
+        remote.loader.pages["guide/p1.md"] = "changed " * 30
+
+        assert remote.sync()["files_changed"] == 1
+        assert remote.row()["remote_files"]["files"]["guide/p1.md"]["sha256"]
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()
