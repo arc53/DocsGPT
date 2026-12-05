@@ -4,8 +4,17 @@ export interface SkippedFile {
 }
 
 export interface ConvertSummary {
+  /** The wiki the conversion copied the source into; absent for a blank source enabled in place. */
+  sourceId?: string;
   pagesCreated: number;
   skipped: SkippedFile[];
+  /** Agents moved from the original to the copy. */
+  agentsMoved: number;
+}
+
+export interface ConvertOptions {
+  /** Point the owner's agents that use the original at the copy. */
+  moveAgents: boolean;
 }
 
 export type ConvertStart =
@@ -38,7 +47,11 @@ export type ConvertPoll =
   | { status: 'failed'; message?: string };
 
 interface ConvertService {
-  convertToWiki: (sourceId: string, token: string | null) => Promise<Response>;
+  convertToWiki: (
+    sourceId: string,
+    token: string | null,
+    options: ConvertOptions,
+  ) => Promise<Response>;
   getTaskStatus: (taskId: string, token: string | null) => Promise<Response>;
 }
 
@@ -46,10 +59,11 @@ export async function startWikiConversion(
   service: Pick<ConvertService, 'convertToWiki'>,
   sourceId: string,
   token: string | null,
+  options: ConvertOptions = { moveAgents: false },
 ): Promise<ConvertStart> {
   let response: Response;
   try {
-    response = await service.convertToWiki(sourceId, token);
+    response = await service.convertToWiki(sourceId, token, options);
   } catch {
     return { status: 'error' };
   }
@@ -69,8 +83,10 @@ function parseSummary(result: unknown): ConvertSummary {
   const r = (result || {}) as Record<string, unknown>;
   const skipped = Array.isArray(r.skipped) ? (r.skipped as SkippedFile[]) : [];
   return {
+    ...(typeof r.source_id === 'string' ? { sourceId: r.source_id } : {}),
     pagesCreated: Number(r.pages_created) || 0,
     skipped,
+    agentsMoved: Number(r.agents_moved) || 0,
   };
 }
 

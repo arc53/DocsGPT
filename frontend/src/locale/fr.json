@@ -5286,7 +5286,7 @@
         "convert": {
           "action": "Convertir en wiki",
           "confirm": "Convertir en wiki",
-          "costIrreversible": "Cette opération est irréversible — les pages du wiki deviennent la source de référence.",
+          "costOriginal": "L’original reste tel quel, avec ses fichiers, sa synchronisation et son graphe. Supprimez-le quand vous n’en avez plus besoin.",
           "costReparse": "Les fichiers sont réanalysés en pages modifiables. La mise en forme est simplifiée, en particulier pour les PDF.",
           "costSkipped": "Les fichiers non textuels (images, binaires) sont ignorés.",
           "done": "Terminé",
@@ -5296,9 +5296,17 @@
             "generic": "Échec de la conversion. Veuillez réessayer."
           },
           "inProgress": "Conversion des fichiers en pages wiki…",
-          "intro": "Convertissez « {{name}} » en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
-          "introGeneric": "Convertissez cette source en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "intro": "Copiez « {{name}} » dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "introGeneric": "Copiez cette source dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "moveAgents": {
+            "description": "Vos agents qui utilisent l’original utiliseront le wiki à la place. Les liens partagés et l’accès de l’équipe restent sur l’original.",
+            "label": "Déplacer les agents vers le wiki"
+          },
           "skippedHeading": "Fichiers ignorés",
+          "summaryAgents_many": "{{count}} agents déplacés",
+          "summaryAgents_one": "{{count}} agent déplacé",
+          "summaryAgents_other": "{{count}} agents déplacés",
+          "summaryCopy": "Le wiki est une nouvelle source, à côté de l’original.",
           "summaryPages_many": "{{count}} pages créées",
           "summaryPages_one": "{{count}} page créée",
           "summaryPages_other": "{{count}} pages créées",

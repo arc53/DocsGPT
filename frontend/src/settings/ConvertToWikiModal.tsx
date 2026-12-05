@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -7,6 +7,8 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { Modal, ModalActions } from '../components/ui/modal';
+import { SettingRow, SettingRows } from '../components/ui/setting-row';
+import { Switch } from '../components/ui/switch';
 import { ActiveState, Doc } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 
@@ -39,6 +41,8 @@ export default function ConvertToWikiModal({
   const [phase, setPhase] = useState<Phase>('confirm');
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<ConvertSummary | null>(null);
+  const [moveAgents, setMoveAgents] = useState(false);
+  const moveAgentsId = useId();
   const pollTimer = useRef<number | null>(null);
   const isActiveRef = useRef(true);
 
@@ -60,6 +64,7 @@ export default function ConvertToWikiModal({
       setPhase('confirm');
       setError(null);
       setSummary(null);
+      setMoveAgents(false);
     }
     return stopPolling;
   }, [modalState, document]);
@@ -103,9 +108,11 @@ export default function ConvertToWikiModal({
     if (!document?.id) return;
     setPhase('converting');
     setError(null);
-    const start = await startWikiConversion(userService, document.id, token);
+    const start = await startWikiConversion(userService, document.id, token, {
+      moveAgents,
+    });
     if (start.status === 'enabled') {
-      setSummary({ pagesCreated: 0, skipped: [] });
+      setSummary({ pagesCreated: 0, skipped: [], agentsMoved: 0 });
       setPhase('summary');
       onConverted();
       return;
@@ -179,11 +186,29 @@ export default function ConvertToWikiModal({
     >
       <div className="flex flex-col gap-5">
         {phase === 'confirm' && (
-          <ul className="text-muted-foreground list-disc space-y-1.5 pl-5 text-sm">
-            <li>{t('settings.sources.wiki.convert.costReparse')}</li>
-            <li>{t('settings.sources.wiki.convert.costSkipped')}</li>
-            <li>{t('settings.sources.wiki.convert.costIrreversible')}</li>
-          </ul>
+          <>
+            <ul className="text-muted-foreground list-disc space-y-1.5 pl-5 text-sm">
+              <li>{t('settings.sources.wiki.convert.costReparse')}</li>
+              <li>{t('settings.sources.wiki.convert.costSkipped')}</li>
+              <li>{t('settings.sources.wiki.convert.costOriginal')}</li>
+            </ul>
+            <SettingRows>
+              <SettingRow
+                htmlFor={moveAgentsId}
+                alignStart
+                label={t('settings.sources.wiki.convert.moveAgents.label')}
+                description={t(
+                  'settings.sources.wiki.convert.moveAgents.description',
+                )}
+              >
+                <Switch
+                  id={moveAgentsId}
+                  checked={moveAgents}
+                  onCheckedChange={setMoveAgents}
+                />
+              </SettingRow>
+            </SettingRows>
+          </>
         )}
 
         {phase === 'converting' && (
@@ -204,7 +229,17 @@ export default function ConvertToWikiModal({
                   t('settings.sources.wiki.convert.summarySkipped', {
                     count: summary.skipped.length,
                   }),
+                  ...(summary.agentsMoved > 0
+                    ? [
+                        t('settings.sources.wiki.convert.summaryAgents', {
+                          count: summary.agentsMoved,
+                        }),
+                      ]
+                    : []),
                 ].join(' · ')}
+                {summary.sourceId
+                  ? ` ${t('settings.sources.wiki.convert.summaryCopy')}`
+                  : ''}
               </AlertDescription>
             </Alert>
             {summary.skipped.length > 0 && (

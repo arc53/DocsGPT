@@ -439,11 +439,41 @@ class TestConvertSourceToWiki:
         assert response.status_code == 200
         assert response.json["task_id"] == "task-xyz"
         mock_convert.assert_called_once()
-        assert mock_convert.call_args.kwargs["source_id"] == sid
-        assert mock_convert.call_args.kwargs["user"] == user
-        assert mock_convert.call_args.kwargs["idempotency_key"] == (
-            f"convert-wiki:{sid}"
+        kwargs = mock_convert.call_args.kwargs
+        assert kwargs["source_id"] == sid
+        assert kwargs["user"] == user
+        # Each conversion makes its own copy, so it gets its own key: a copy
+        # deleted and made again is not answered from the first run's result.
+        copy_id = response.json["source_id"]
+        assert copy_id != sid
+        assert kwargs["copy_id"] == copy_id
+        assert kwargs["idempotency_key"] == f"convert-wiki:{sid}:{copy_id}"
+        assert kwargs["move_agents"] is False
+
+    def test_move_agents_is_passed_to_the_task(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-move"
+        src = SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file",
+            directory_structure={"a.md": {"type": "text/markdown"}},
         )
+        sid = str(src["id"])
+
+        fake_task = type("T", (), {"id": "task-xyz"})()
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.convert_source_to_wiki.delay",
+            return_value=fake_task,
+        ) as mock_convert, app.test_request_context(
+            f"/api/sources/{sid}/wiki/convert", method="POST", json={"move_agents": True},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = ConvertSourceToWiki().post(sid)
+
+        assert response.status_code == 200
+        assert mock_convert.call_args.kwargs["move_agents"] is True
 
     def test_in_progress_ingest_rejected_409(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import ConvertSourceToWiki

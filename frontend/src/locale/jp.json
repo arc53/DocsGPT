@@ -5045,7 +5045,7 @@
         "convert": {
           "action": "Wikiに変換",
           "confirm": "Wikiに変換",
-          "costIrreversible": "この操作は元に戻せません。以後はWikiページが正式な情報源になります。",
+          "costOriginal": "元のソースはファイル、同期、グラフを含めてそのまま残ります。不要になったら削除してください。",
           "costReparse": "ファイルは編集可能なページに再解析されます。特にPDFでは書式が簡略化されます。",
           "costSkipped": "テキスト以外のファイル（画像、バイナリ）はスキップされます。",
           "done": "完了",
@@ -5055,9 +5055,16 @@
             "generic": "変換に失敗しました。もう一度お試しください。"
           },
           "inProgress": "ファイルをWikiページに変換中…",
-          "intro": "「{{name}}」を、エージェントが読み書きできる編集可能なページのリビングWikiに変換します。",
-          "introGeneric": "このソースを、エージェントが読み書きできる編集可能なページのリビングWikiに変換します。",
+          "intro": "「{{name}}」を、エージェントが読み書きできる編集可能なページの新しいリビングWikiにコピーします。",
+          "introGeneric": "このソースを、エージェントが読み書きできる編集可能なページの新しいリビングWikiにコピーします。",
+          "moveAgents": {
+            "description": "元のソースを使っているあなたのエージェントは、代わりにWikiを使います。共有リンクとチームのアクセスは元のソースに残ります。",
+            "label": "エージェントをWikiに移す"
+          },
           "skippedHeading": "スキップされたファイル",
+          "summaryAgents_one": "{{count}}件のエージェントを移しました",
+          "summaryAgents_other": "{{count}}件のエージェントを移しました",
+          "summaryCopy": "Wikiは元のソースの隣にある新しいソースです。",
           "summaryPages_one": "{{count}}ページを作成しました",
           "summaryPages_other": "{{count}}ページを作成しました",
           "summarySkipped_one": "{{count}}件のファイルをスキップしました",

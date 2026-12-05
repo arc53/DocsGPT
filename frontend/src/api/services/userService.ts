@@ -233,8 +233,16 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.post(endpoints.USER.CREATE_WIKI, data, token),
-  convertToWiki: (sourceId: string, token: string | null): Promise<Response> =>
-    apiClient.post(endpoints.USER.CONVERT_TO_WIKI(sourceId), {}, token),
+  convertToWiki: (
+    sourceId: string,
+    token: string | null,
+    options: { moveAgents: boolean } = { moveAgents: false },
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.CONVERT_TO_WIKI(sourceId),
+      { move_agents: options.moveAgents },
+      token,
+    ),
   enableGraphRAG: (sourceId: string, token: string | null): Promise<Response> =>
     apiClient.post(endpoints.USER.ENABLE_GRAPHRAG(sourceId), {}, token),
   getSourceGraph: (

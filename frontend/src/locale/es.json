@@ -5286,7 +5286,7 @@
         "convert": {
           "action": "Convertir en wiki",
           "confirm": "Convertir en wiki",
-          "costIrreversible": "Esto no es reversible — las páginas de la wiki pasan a ser la fuente de verdad.",
+          "costOriginal": "El original se queda como está, con sus archivos, su sincronización y su grafo. Elimínalo cuando ya no lo necesites.",
           "costReparse": "Los archivos se vuelven a analizar como páginas editables. El formato se simplifica, especialmente en los PDF.",
           "costSkipped": "Los archivos que no son de texto (imágenes, binarios) se omiten.",
           "done": "Listo",
@@ -5296,9 +5296,17 @@
             "generic": "La conversión falló. Inténtalo de nuevo."
           },
           "inProgress": "Convirtiendo archivos en páginas de wiki…",
-          "intro": "Convierte \"{{name}}\" en una wiki viva de páginas editables que los agentes pueden leer y reescribir.",
-          "introGeneric": "Convierte esta fuente en una wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "intro": "Copia \"{{name}}\" en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "introGeneric": "Copia esta fuente en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "moveAgents": {
+            "description": "Tus agentes que usan el original usarán la wiki en su lugar. Los enlaces compartidos y el acceso del equipo se quedan en el original.",
+            "label": "Mover los agentes a la wiki"
+          },
           "skippedHeading": "Archivos omitidos",
+          "summaryAgents_many": "{{count}} agentes movidos",
+          "summaryAgents_one": "{{count}} agente movido",
+          "summaryAgents_other": "{{count}} agentes movidos",
+          "summaryCopy": "La wiki es una fuente nueva junto al original.",
           "summaryPages_many": "{{count}} páginas creadas",
           "summaryPages_one": "{{count}} página creada",
           "summaryPages_other": "{{count}} páginas creadas",

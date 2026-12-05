@@ -5111,7 +5111,7 @@
         "convert": {
           "action": "Convert to wiki",
           "confirm": "Convert to wiki",
-          "costIrreversible": "This is not reversible — the wiki pages become the source of truth.",
+          "costOriginal": "The original stays as it is, with its files, sync and graph. Delete it when you no longer need it.",
           "costReparse": "Files are re-parsed into editable pages. Formatting is simplified, especially for PDFs.",
           "costSkipped": "Non-text files (images, binaries) are skipped.",
           "done": "Done",
@@ -5121,9 +5121,16 @@
             "generic": "Conversion failed. Please try again."
           },
           "inProgress": "Converting files into wiki pages…",
-          "intro": "Convert \"{{name}}\" into a living wiki of editable pages that agents can read and rewrite.",
-          "introGeneric": "Convert this source into a living wiki of editable pages that agents can read and rewrite.",
+          "intro": "Copy \"{{name}}\" into a new living wiki of editable pages that agents can read and rewrite.",
+          "introGeneric": "Copy this source into a new living wiki of editable pages that agents can read and rewrite.",
+          "moveAgents": {
+            "description": "Your agents that use the original will use the wiki instead. Shared links and team access stay on the original.",
+            "label": "Move agents to the wiki"
+          },
           "skippedHeading": "Skipped files",
+          "summaryAgents_one": "{{count}} agent moved",
+          "summaryAgents_other": "{{count}} agents moved",
+          "summaryCopy": "The wiki is a new source next to the original.",
           "summaryPages_one": "{{count}} page created",
           "summaryPages_other": "{{count}} pages created",
           "summarySkipped_one": "{{count}} file skipped",

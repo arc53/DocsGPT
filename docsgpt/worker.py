@@ -9974,12 +9974,6 @@ def _chunk_metadata(chunk) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
-def _chunk_doc_id(chunk):
-    if isinstance(chunk, dict):
-        return chunk.get("doc_id")
-    return getattr(chunk, "doc_id", None)
-
-
 def _url_to_virtual_path(value: str) -> str:
     parts = urlsplit(value)
     path = parts.path.strip("/")
@@ -10041,42 +10035,65 @@ def _join_chunk_texts(texts: list[str]) -> str:
     return "\n\n".join(parts)
 
 
-def convert_source_to_wiki_worker(self, source_id, user, actor_id=None):
-    """Convert an ingested source into a wiki by reassembling pages from chunks.
+#: Appended to a source's name for the wiki a conversion copies it into.
+WIKI_COPY_SUFFIX = " (wiki)"
+
+
+def convert_source_to_wiki_worker(
+    self, source_id, user, actor_id=None, copy_id=None, move_agents=False,
+):
+    """Copy an ingested source into a new wiki source, reassembling pages from its chunks.
 
     Groups the source's existing vector-store chunks by their page path
-    (``metadata.source``), concatenating each group into one wiki page. This
-    works uniformly for every source type, including crawler/remote/connector
-    sources that hold no stored originals. Chunks with a missing or invalid
-    path are skipped and reported. Embedding is enqueued per page (async); the
-    source's ``config.kind`` flips to ``wiki`` only after at least one page is
-    materialized — a source with no usable chunks keeps its original kind and
-    directory structure.
+    (``metadata.source``), concatenating each group into one wiki page of a
+    new wiki source: ``"<name> (wiki)"``, filed in the original's folder, with
+    the original's settings and the graph off (``SourceConfig.wiki_enabled``).
+    This works uniformly for every source type, including crawler/remote/
+    connector sources that hold no stored originals. Chunks with a missing or
+    invalid path are skipped and reported. Embedding is enqueued per page
+    (async).
+
+    The original is left as it was: its chunks, graph and sync schedule stay,
+    and the owner deletes it when ready. A source with no usable chunks gets
+    no copy.
 
     Args:
         self: Celery task instance.
         source_id: ID of the source to convert.
-        user: Owner identifier used to load the source row.
+        user: Owner identifier used to load the source row; the copy is theirs.
         actor_id: The person who asked for the conversion. A team's source is
             owned by the team's principal, which is never a person, so its
             pages name this person (or, with none, whoever added the source).
+        copy_id: The id the copy is created under. The route picks it, so a
+            redelivered task finds the copy it already made rather than making
+            a second one. ``None`` picks a fresh one.
+        move_agents: Point the owner's agents that use the original at the
+            copy (``AgentsRepository.move_source``). Shares and team access
+            stay on the original.
 
     Returns:
-        A summary dict ``{"status": "converted", "pages_created", "skipped"}``,
-        ``{"status": "no_pages", ...}`` when nothing was reassembled, or
-        ``{"status": "already_wiki"}`` when the source is already a wiki.
+        A summary dict ``{"status": "converted", "source_id", "pages_created",
+        "skipped", "agents_moved"}``, ``{"status": "no_pages", ...}`` when
+        nothing was reassembled, or ``{"status": "already_wiki"}`` when the
+        source is already a wiki.
     """
-    # It reads every chunk and deletes them: a sync or a Website page change
-    # on the source meanwhile would be lost or half-converted.
+    # It reads every chunk: a sync or a Website page change on the source
+    # meanwhile would leave the copy half one version and half the other.
     with source_index_lock(str(source_id)):
-        return _convert_source_to_wiki(self, source_id, user, actor_id)
+        return _convert_source_to_wiki(
+            self, source_id, user, actor_id, copy_id=copy_id, move_agents=move_agents,
+        )
 
 
 def _convert_source_to_wiki(
-    self: Any, source_id: str, user: str, actor_id: Optional[str] = None
+    self: Any, source_id: str, user: str, actor_id: Optional[str] = None,
+    copy_id: Optional[str] = None, move_agents: bool = False,
 ) -> Dict[str, Any]:
     """The body of ``convert_source_to_wiki_worker``, run holding the source's index lock."""
+    from docsgpt.api.audit import record_event
+    from docsgpt.api.user.folders.service import file_new_source
     from docsgpt.api.user.tasks import reembed_wiki_page
+    from docsgpt.storage.db.repositories.folders import FolderItemsRepository
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     source_id = str(source_id)
@@ -10103,14 +10120,7 @@ def _convert_source_to_wiki(
     )
 
     grouped: dict[str, list[tuple[object, str]]] = {}
-    original_doc_ids: list[object] = []
     for chunk in store.get_chunks() or []:
-        # Track every original chunk so a skipped one (empty/no-path/invalid)
-        # is purged on convert too, not left orphaned in the vector store after
-        # the source flips to wiki. Only deleted once pages are created below.
-        doc_id = _chunk_doc_id(chunk)
-        if doc_id is not None:
-            original_doc_ids.append(doc_id)
         metadata = _chunk_metadata(chunk)
         rel_path = _chunk_page_path(metadata)
         text = _chunk_text(chunk)
@@ -10124,7 +10134,48 @@ def _convert_source_to_wiki(
             continue
         grouped.setdefault(rel_path, []).append((_chunk_order_hint(metadata), text))
 
+    if not grouped:
+        return {
+            "status": "no_pages",
+            "pages_created": 0,
+            "skipped": skipped,
+            "agents_moved": 0,
+        }
+
+    copy_id = str(copy_id or uuid.uuid4())
+    agents_moved = 0
     with db_session() as conn:
+        sources_repo = SourcesRepository(conn)
+        if sources_repo.get_any(copy_id, user) is None:
+            copy_name = f"{source.get('name') or 'Source'}{WIKI_COPY_SUFFIX}"
+            sources_repo.create(
+                copy_name,
+                source_id=copy_id,
+                user_id=user,
+                created_by=author,
+                type="wiki",
+                # A wiki is edited in place, so it never syncs: a sync would
+                # replace its pages with the remote content.
+                sync_frequency="never",
+                config=cfg.wiki_enabled(),
+                directory_structure={},
+                tokens=0,
+                language=source.get("language"),
+                model=settings.EMBEDDINGS_NAME,
+            )
+            file_new_source(
+                conn, user, copy_id, FolderItemsRepository(conn).filing(user, "source", source_id),
+            )
+            record_event(
+                conn,
+                "source.created",
+                actor=author or user,
+                source_id=copy_id,
+                name=copy_name,
+                type="wiki",
+                copied_from=source_id,
+                **({"owner": user} if author and author != user else {}),
+            )
         repo = WikiPagesRepository(conn)
         for rel_path in sorted(grouped):
             page_path = _wiki_page_path_from_rel(rel_path)
@@ -10144,7 +10195,7 @@ def _convert_source_to_wiki(
             )
             created_pages.append(
                 repo.upsert(
-                    source_id,
+                    copy_id,
                     page_path,
                     content,
                     title=title,
@@ -10152,49 +10203,25 @@ def _convert_source_to_wiki(
                     updated_via="agent",
                 )
             )
-
-    if not created_pages:
-        return {
-            "status": "no_pages",
-            "pages_created": 0,
-            "skipped": skipped,
-        }
-
-    with db_session() as conn:
-        rebuild_wiki_directory_structure(conn, source_id, user)
-
-    # One batched delete: FAISS rewrites (and uploads) the whole index once,
-    # not once per chunk. A store without a batch delete loops in the base class.
-    if original_doc_ids:
-        try:
-            deleted = store.delete_chunks(original_doc_ids)
-            if isinstance(deleted, int) and deleted < len(original_doc_ids):
-                logging.error(
-                    f"Deleted {deleted} of {len(original_doc_ids)} original chunks of {source_id}; the rest stay"
-                )
-        except Exception as exc:
-            logging.error(f"Failed deleting the original chunks of {source_id}: {exc}", exc_info=True)
+        rebuild_wiki_directory_structure(conn, copy_id, user)
+        if move_agents:
+            agents_moved = AgentsRepository(conn).move_source(user, source_id, copy_id)
 
     for page in created_pages:
         reembed_wiki_page.delay(
-            source_id,
+            copy_id,
             page["path"],
             page.get("content_hash") or "",
             user=user,
             idempotency_key=wiki_reembed_key(page),
         )
 
-    with db_session() as conn:
-        # A wiki is edited in place, so it stops syncing: a sync would
-        # replace its pages with the remote content.
-        SourcesRepository(conn).update(
-            source_id, user, {"config": cfg.wiki_enabled(), "sync_frequency": "never"}
-        )
-
     return {
         "status": "converted",
+        "source_id": copy_id,
         "pages_created": len(created_pages),
         "skipped": skipped,
+        "agents_moved": agents_moved,
     }
 
 

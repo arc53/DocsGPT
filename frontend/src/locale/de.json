@@ -5090,7 +5090,7 @@
         "convert": {
           "action": "In Wiki umwandeln",
           "confirm": "In Wiki umwandeln",
-          "costIrreversible": "Dies ist nicht umkehrbar – die Wiki-Seiten sind dann die maßgebliche Quelle.",
+          "costOriginal": "Das Original bleibt unverändert, mit seinen Dateien, seiner Synchronisierung und seinem Graphen. Lösche es, wenn du es nicht mehr brauchst.",
           "costReparse": "Dateien werden neu in bearbeitbare Seiten geparst. Die Formatierung wird vereinfacht, besonders bei PDFs.",
           "costSkipped": "Nicht-Text-Dateien (Bilder, Binärdateien) werden übersprungen.",
           "done": "Fertig",
@@ -5100,9 +5100,16 @@
             "generic": "Umwandlung fehlgeschlagen. Bitte versuche es erneut."
           },
           "inProgress": "Dateien werden in Wiki-Seiten umgewandelt…",
-          "intro": "Wandle \"{{name}}\" in ein lebendiges Wiki aus bearbeitbaren Seiten um, die Agenten lesen und umschreiben können.",
-          "introGeneric": "Wandle diese Quelle in ein lebendiges Wiki aus bearbeitbaren Seiten um, die Agenten lesen und umschreiben können.",
+          "intro": "Kopiere \"{{name}}\" in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
+          "introGeneric": "Kopiere diese Quelle in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
+          "moveAgents": {
+            "description": "Deine Agenten, die das Original nutzen, verwenden stattdessen das Wiki. Geteilte Links und Teamzugriff bleiben beim Original.",
+            "label": "Agenten in das Wiki verschieben"
+          },
           "skippedHeading": "Übersprungene Dateien",
+          "summaryAgents_one": "{{count}} Agent verschoben",
+          "summaryAgents_other": "{{count}} Agenten verschoben",
+          "summaryCopy": "Das Wiki ist eine neue Quelle neben dem Original.",
           "summaryPages_one": "{{count}} Seite erstellt",
           "summaryPages_other": "{{count}} Seiten erstellt",
           "summarySkipped_one": "{{count}} Datei übersprungen",

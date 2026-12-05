@@ -5045,7 +5045,7 @@
         "convert": {
           "action": "轉換為 Wiki",
           "confirm": "轉換為 Wiki",
-          "costIrreversible": "此操作無法復原——Wiki 頁面將成為資料的唯一來源。",
+          "costOriginal": "原來源維持不變，包括其檔案、同步與圖譜。不再需要時請將其刪除。",
           "costReparse": "檔案會重新解析為可編輯頁面。格式會被簡化，PDF 尤其明顯。",
           "costSkipped": "非文字檔案（圖片、二進位檔）將被略過。",
           "done": "完成",
@@ -5055,9 +5055,16 @@
             "generic": "轉換失敗。請再試一次。"
           },
           "inProgress": "正在將檔案轉換為 Wiki 頁面…",
-          "intro": "將「{{name}}」轉換為由可編輯頁面組成的動態 Wiki，供代理讀取與改寫。",
-          "introGeneric": "將此來源轉換為由可編輯頁面組成的動態 Wiki，供代理讀取與改寫。",
+          "intro": "將「{{name}}」複製為新的動態 Wiki，由可編輯頁面組成，供代理讀取與改寫。",
+          "introGeneric": "將此來源複製為新的動態 Wiki，由可編輯頁面組成，供代理讀取與改寫。",
+          "moveAgents": {
+            "description": "使用原來源的代理將改用此 Wiki。共用連結與團隊存取權仍保留在原來源。",
+            "label": "將代理移到 Wiki"
+          },
           "skippedHeading": "已略過的檔案",
+          "summaryAgents_one": "已移動 {{count}} 個代理",
+          "summaryAgents_other": "已移動 {{count}} 個代理",
+          "summaryCopy": "此 Wiki 是原來源旁的新來源。",
           "summaryPages_one": "已建立 {{count}} 個頁面",
           "summaryPages_other": "已建立 {{count}} 個頁面",
           "summarySkipped_one": "已略過 {{count}} 個檔案",

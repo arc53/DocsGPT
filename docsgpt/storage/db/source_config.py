@@ -347,12 +347,16 @@ class SourceConfig(BaseModel):
 
         Sets ``kind="wiki"`` and defaults ``retrieval.exposure`` to
         ``agentic_tool`` (a wiki is navigated, not bulk-prefetched), preserving
-        any non-default exposure the source already carries.
+        any non-default exposure the source already carries. A wiki has no
+        graph, so the graph retriever falls back to ``classic``; every other
+        setting is kept.
         """
         new_config = self.model_dump()
         new_config["kind"] = "wiki"
         if self.retrieval.exposure == "prefetch":
             new_config["retrieval"]["exposure"] = "agentic_tool"
+        if self.retrieval.retriever == "graphrag":
+            new_config["retrieval"]["retriever"] = "classic"
         return new_config
 
     def graph_enabled(self) -> dict:

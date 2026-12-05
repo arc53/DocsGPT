@@ -1,7 +1,9 @@
 """Tests for ``docsgpt.worker.convert_source_to_wiki_worker``.
 
 The worker reassembles wiki pages from a source's existing vector-store
-chunks (grouped by ``metadata.source``) and enqueues a per-page re-embed.
+chunks (grouped by ``metadata.source``) into a new wiki source, a copy beside
+the original, and enqueues a per-page re-embed. The original keeps its chunks,
+graph and sync.
 ``VectorCreator.create_vectorstore`` and the re-embed task are mocked so no
 real store access or embeddings run; the ``sources`` / ``wiki_pages`` rows
 are real so the assertions read them back.
@@ -47,19 +49,15 @@ def _patch_store(monkeypatch, chunks):
     return store
 
 
-def _deleted(store):
-    """The ids the convert deleted: in one ``delete_chunks`` call, never chunk by chunk."""
-    store.delete_chunk.assert_not_called()
-    if not store.delete_chunks.called:
-        return set()
-    assert store.delete_chunks.call_count == 1
-    return set(store.delete_chunks.call_args.args[0])
-
-
 def _patch_reembed(monkeypatch):
     delay = MagicMock(name="reembed_delay")
     monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page.delay", delay)
     return delay
+
+
+def _pages(pg_conn, result):
+    """The copy's pages, by path."""
+    return {p["path"]: p for p in WikiPagesRepository(pg_conn).list_for_source(result["source_id"])}
 
 
 @pytest.mark.unit
@@ -84,108 +82,42 @@ class TestConvertSourceToWikiWorker:
 
         assert result["status"] == "converted"
         assert result["pages_created"] == 2
+        copy_id = result["source_id"]
+        assert copy_id != source_id
 
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        by_path = {p["path"]: p for p in pages}
+        by_path = _pages(pg_conn, result)
         assert set(by_path) == {"/guide.md", "/notes/intro.md"}
         assert by_path["/guide.md"]["content"] == "guide part one.\n\nguide part two."
         assert by_path["/guide.md"]["title"] == "guide.md"
         assert by_path["/notes/intro.md"]["content"] == "intro body."
         assert by_path["/notes/intro.md"]["title"] == "intro.md"
+        # The original holds no pages: it stays the source it was.
+        assert WikiPagesRepository(pg_conn).list_for_source(source_id) == []
 
         assert delay.call_count == 2
         paths = {c.args[1] for c in delay.call_args_list}
         assert paths == {"/guide.md", "/notes/intro.md"}
         for call in delay.call_args_list:
-            assert call.args[0] == source_id
+            assert call.args[0] == copy_id
             assert call.kwargs["user"] == "alice"
             page = by_path[call.args[1]]
             assert call.kwargs["idempotency_key"] == (
                 f"reembed-wiki:{page['id']}:{page['version']}:{page['path']}"
             )
 
-    def test_original_chunks_deleted_after_convert(
+    def test_original_keeps_its_chunks_config_and_sync(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
         from docsgpt import worker
 
-        source_id = _seed_source(pg_conn)
+        repo = SourcesRepository(pg_conn)
+        source_id = _seed_source(pg_conn, config={"retrieval": {"chunks": 4}})
+        repo.update(source_id, "alice", {"sync_frequency": "weekly"})
+        before = repo.get_any(source_id, "alice")
         store = _patch_store(
             monkeypatch,
             [
                 _chunk("guide part one.", source="guide.md", doc_id="g1"),
-                _chunk("guide part two.", source="guide.md", doc_id="g2"),
-                _chunk("intro body.", source="notes/intro.md", doc_id="i1"),
-            ],
-        )
-        delay = _patch_reembed(monkeypatch)
-
-        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
-
-        assert result["status"] == "converted"
-        assert _deleted(store) == {"g1", "g2", "i1"}
-        assert delay.call_count == 2
-
-    def test_a_failed_delete_still_converts(
-        self, pg_conn, patch_worker_db, task_self, monkeypatch
-    ):
-        # The pages are written: a chunk left behind is logged, not a failed convert.
-        from docsgpt import worker
-
-        source_id = _seed_source(pg_conn)
-        store = _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
-        store.delete_chunks.side_effect = OSError("index save failed")
-        delay = _patch_reembed(monkeypatch)
-
-        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
-
-        assert result["status"] == "converted"
-        assert delay.call_count == 1
-
-    def test_convert_clears_the_sync_schedule(
-        self, pg_conn, patch_worker_db, task_self, monkeypatch
-    ):
-        """A wiki is edited in place; a scheduled sync would replace its pages."""
-        from docsgpt import worker
-
-        repo = SourcesRepository(pg_conn)
-        source_id = _seed_source(pg_conn)
-        repo.update(source_id, "alice", {"sync_frequency": "weekly"})
-        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
-        _patch_reembed(monkeypatch)
-
-        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
-
-        assert result["status"] == "converted"
-        assert repo.get_any(source_id, "alice")["sync_frequency"] == "never"
-
-    def test_chunk_without_doc_id_not_deleted(
-        self, pg_conn, patch_worker_db, task_self, monkeypatch
-    ):
-        from docsgpt import worker
-
-        source_id = _seed_source(pg_conn)
-        chunk = {"text": "body", "metadata": {"source": "a.md"}}
-        store = _patch_store(monkeypatch, [chunk])
-        _patch_reembed(monkeypatch)
-
-        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
-
-        assert result["status"] == "converted"
-        assert _deleted(store) == set()
-
-    def test_skipped_chunk_with_doc_id_still_deleted(
-        self, pg_conn, patch_worker_db, task_self, monkeypatch
-    ):
-        # A chunk skipped for an invalid path must still have its original
-        # vector chunk purged, not left orphaned after the source flips to wiki.
-        from docsgpt import worker
-
-        source_id = _seed_source(pg_conn)
-        store = _patch_store(
-            monkeypatch,
-            [
-                _chunk("good", source="ok.md", doc_id="ok"),
                 _chunk("bad", source="../evil.md", doc_id="evil"),
             ],
         )
@@ -193,10 +125,131 @@ class TestConvertSourceToWikiWorker:
 
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
-        assert result["pages_created"] == 1
-        assert _deleted(store) == {"ok", "evil"}
+        assert result["status"] == "converted"
+        store.delete_chunks.assert_not_called()
+        store.delete_chunk.assert_not_called()
+        after = repo.get_any(source_id, "alice")
+        assert after["config"] == before["config"]
+        assert after["sync_frequency"] == "weekly"
+        assert after["directory_structure"] == before["directory_structure"]
 
-    def test_no_pages_path_deletes_nothing(
+    def test_copy_is_a_wiki_beside_the_original(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.folders import FolderItemsRepository, FoldersRepository
+        from docsgpt.storage.db.source_config import SourceConfig
+
+        source_id = _seed_source(
+            pg_conn, config={"retrieval": {"chunks": 4, "score_threshold": 0.4}},
+        )
+        folder = FoldersRepository(pg_conn).create("alice", "Docs", resource_type="source")
+        FolderItemsRepository(pg_conn).file("alice", "source", source_id, str(folder["id"]))
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", actor_id="alice")
+
+        copy = SourcesRepository(pg_conn).get_any(result["source_id"], "alice")
+        assert copy["name"] == "doc-set (wiki)"
+        assert copy["type"] == "wiki"
+        assert copy["sync_frequency"] == "never"
+        cfg = SourceConfig.parse(copy["config"])
+        assert cfg.kind == "wiki"
+        assert cfg.retrieval.exposure == "agentic_tool"
+        # The original's settings carry over.
+        assert cfg.retrieval.chunks == 4
+        assert cfg.retrieval.score_threshold == 0.4
+        assert "/guide.md" in str(copy["directory_structure"]) or copy["directory_structure"]
+        assert FolderItemsRepository(pg_conn).filing("alice", "source", result["source_id"]) == str(folder["id"])
+
+    def test_copy_of_a_graph_source_has_graph_off(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.source_config import SourceConfig
+
+        graph_config = SourceConfig().graph_enabled()
+        source_id = _seed_source(pg_conn, config=graph_config)
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+        reset = MagicMock(name="delete_by_source")
+        monkeypatch.setattr("docsgpt.graphrag.store.GraphStore.delete_by_source", reset)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        copy = SourcesRepository(pg_conn).get_any(result["source_id"], "alice")
+        cfg = SourceConfig.parse(copy["config"])
+        assert cfg.kind == "wiki"
+        assert cfg.retrieval.retriever == "classic"
+        original = SourcesRepository(pg_conn).get_any(source_id, "alice")
+        assert SourceConfig.parse(original["config"]).kind == "graphrag"
+        reset.assert_not_called()
+
+    def test_retry_reuses_the_copy(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # A redelivered task carries the same copy id: one copy, not two.
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+        copy_id = "11111111-2222-3333-4444-555555555555"
+
+        first = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+        second = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+
+        assert first["source_id"] == second["source_id"] == copy_id
+        names = [s["name"] for s in SourcesRepository(pg_conn).list_for_user("alice")]
+        assert names.count("doc-set (wiki)") == 1
+
+    def test_moves_the_owners_agents_when_asked(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        other = _seed_source(pg_conn)
+        source_id = _seed_source(pg_conn)
+        primary = agents.create("alice", "primary", "published", source_id=source_id)
+        extra = agents.create("alice", "extra", "published", source_id=other, extra_source_ids=[source_id])
+        unrelated = agents.create("alice", "unrelated", "published", source_id=other)
+        # Another person's agent reaches the source through a share: it stays.
+        shared = agents.create("bob", "shared", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)
+
+        copy_id = result["source_id"]
+        assert result["agents_moved"] == 2
+        assert str(agents.get_any(str(primary["id"]), "alice")["source_id"]) == copy_id
+        moved_extra = agents.get_any(str(extra["id"]), "alice")
+        assert str(moved_extra["source_id"]) == other
+        assert [str(s) for s in moved_extra["extra_source_ids"]] == [copy_id]
+        assert str(agents.get_any(str(unrelated["id"]), "alice")["source_id"]) == other
+        assert str(agents.get_any(str(shared["id"]), "bob")["source_id"]) == source_id
+
+    def test_leaves_agents_alone_by_default(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        assert result["agents_moved"] == 0
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+
+    def test_no_pages_path_makes_no_copy(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
         from docsgpt import worker
@@ -208,24 +261,9 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
         assert result["status"] == "no_pages"
-        assert _deleted(store) == set()
-
-    def test_kind_flipped_and_exposure_defaulted(
-        self, pg_conn, patch_worker_db, task_self, monkeypatch
-    ):
-        from docsgpt import worker
-        from docsgpt.storage.db.source_config import SourceConfig
-
-        source_id = _seed_source(pg_conn)
-        _patch_store(monkeypatch, [_chunk("body", source="a.md")])
-        _patch_reembed(monkeypatch)
-
-        worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
-
-        refreshed = SourcesRepository(pg_conn).get_any(source_id, "alice")
-        cfg = SourceConfig.parse(refreshed.get("config"))
-        assert cfg.kind == "wiki"
-        assert cfg.retrieval.exposure == "agentic_tool"
+        store.delete_chunks.assert_not_called()
+        names = [s["name"] for s in SourcesRepository(pg_conn).list_for_user("alice")]
+        assert names == ["doc-set"]
 
     def test_preserves_non_default_exposure(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
@@ -239,10 +277,10 @@ class TestConvertSourceToWikiWorker:
         _patch_store(monkeypatch, [_chunk("body", source="a.md")])
         _patch_reembed(monkeypatch)
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
-        refreshed = SourcesRepository(pg_conn).get_any(source_id, "alice")
-        cfg = SourceConfig.parse(refreshed.get("config"))
+        copy = SourcesRepository(pg_conn).get_any(result["source_id"], "alice")
+        cfg = SourceConfig.parse(copy.get("config"))
         assert cfg.kind == "wiki"
         assert cfg.retrieval.exposure == "agentic_tool"
 
@@ -261,10 +299,9 @@ class TestConvertSourceToWikiWorker:
         )
         _patch_reembed(monkeypatch)
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        by_path = {p["path"]: p for p in pages}
+        by_path = _pages(pg_conn, result)
         assert by_path["/a.md"]["content"] == "first\n\nsecond"
 
     def test_short_overlap_not_trimmed(
@@ -282,10 +319,9 @@ class TestConvertSourceToWikiWorker:
         )
         _patch_reembed(monkeypatch)
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        by_path = {p["path"]: p for p in pages}
+        by_path = _pages(pg_conn, result)
         assert by_path["/a.md"]["content"] == "The end.\n\nThe end. More"
 
     def test_long_overlap_trimmed_between_chunks(
@@ -304,10 +340,9 @@ class TestConvertSourceToWikiWorker:
         )
         _patch_reembed(monkeypatch)
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        by_path = {p["path"]: p for p in pages}
+        by_path = _pages(pg_conn, result)
         assert by_path["/a.md"]["content"] == "head " + overlap + "\n\n tail"
 
     def test_no_chunks_leaves_kind_and_structure(
@@ -352,8 +387,7 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
         assert result["pages_created"] == 1
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        assert {p["path"] for p in pages} == {"/ok.md"}
+        assert set(_pages(pg_conn, result)) == {"/ok.md"}
         assert any(s["reason"] == "missing path" for s in result["skipped"])
 
     def test_invalid_path_chunk_skipped(
@@ -374,8 +408,7 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
         assert result["pages_created"] == 1
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        assert {p["path"] for p in pages} == {"/ok.md"}
+        assert set(_pages(pg_conn, result)) == {"/ok.md"}
         skipped = {(s["file"], s["reason"]) for s in result["skipped"]}
         assert ("../evil.md", "invalid path") in skipped
 
@@ -397,8 +430,7 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
         assert result["pages_created"] == 2
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        assert {p["path"] for p in pages} == {"/byname.md", "/bytitle.md"}
+        assert set(_pages(pg_conn, result)) == {"/byname.md", "/bytitle.md"}
 
     def test_crawler_chunk_uses_file_path_not_url(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
@@ -422,8 +454,7 @@ class TestConvertSourceToWikiWorker:
 
         assert result["status"] == "converted"
         assert result["skipped"] == []
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        assert {p["path"] for p in pages} == {"/guides/setup.md"}
+        assert set(_pages(pg_conn, result)) == {"/guides/setup.md"}
 
     def test_connector_chunks_kept_separate_by_file_name(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
@@ -443,8 +474,7 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
         assert result["pages_created"] == 2
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        assert {p["path"] for p in pages} == {"/Page A", "/Page B"}
+        assert set(_pages(pg_conn, result)) == {"/Page A", "/Page B"}
 
     def test_url_only_chunk_normalized_not_skipped(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
@@ -462,8 +492,7 @@ class TestConvertSourceToWikiWorker:
 
         assert result["status"] == "converted"
         assert result["skipped"] == []
-        pages = WikiPagesRepository(pg_conn).list_for_source(source_id)
-        assert {p["path"] for p in pages} == {"/a/b"}
+        assert set(_pages(pg_conn, result)) == {"/a/b"}
 
     def test_already_wiki_returns_early(
         self, pg_conn, patch_worker_db, task_self, monkeypatch

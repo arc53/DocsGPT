@@ -65,17 +65,21 @@ Each page edit re-embeds only that page, so a wiki needs a vector store that can
 
 ## Converting an existing source into a wiki
 
-You can turn an already-ingested source into a wiki so the agent can start maintaining it:
+You can copy an already-ingested source into a wiki so the agent can start maintaining it:
 
 ```bash
 curl -X POST https://your-docsgpt/api/sources/<source_id>/wiki/convert \
-  -H "Authorization: Bearer <token>"
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "move_agents": true }'
 ```
 
 - A **blank** source is enabled inline (no task) and immediately becomes a wiki.
-- A source **with files** runs a conversion task that reassembles its existing chunks into wiki pages; poll the returned task for a per-file summary.
+- A source **with files** is copied: a task reassembles its chunks into the pages of a new wiki source, `<name> (wiki)`, in the same folder and with the same retrieval settings. The response returns the task and the copy's `source_id`; poll the task for a per-file summary.
+- The original stays as it was: its chunks, its sync schedule and, for a [GraphRAG](/Sources/GraphRAG) source, its graph. Delete it once you no longer need it. The copy starts with GraphRAG off.
+- `move_agents` (optional, default `false`) points your agents that use the original at the copy. Agents that reach the original through a share, and the original's shares and team access, stay on the original.
 - Conversion is rejected with `409` if the source is still ingesting — wait for it to finish first.
-- Conversion stops the source's sync schedule, because a sync would replace the wiki's pages with the original content. A wiki never syncs: `/api/manage_sync` refuses a schedule for it and `/api/sync_source` and `/api/connectors/sync` refuse to sync it (`400`).
+- A wiki never syncs, because a sync would replace its pages with the original content: `/api/manage_sync` refuses a schedule for it and `/api/sync_source` and `/api/connectors/sync` refuse to sync it (`400`).
 
 <Callout type="warning">
 Switching a source to (or from) wiki mode goes only through `POST /api/sources/<id>/wiki/convert`. It cannot be done through the [config PATCH endpoint](/Sources/Per-source-configuration#editing-the-config-via-api).

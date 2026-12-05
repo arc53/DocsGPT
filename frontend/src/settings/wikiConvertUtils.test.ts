@@ -21,8 +21,24 @@ describe('startWikiConversion', () => {
 
     const result = await startWikiConversion({ convertToWiki }, 'src-1', 'tok');
 
-    expect(convertToWiki).toHaveBeenCalledWith('src-1', 'tok');
+    expect(convertToWiki).toHaveBeenCalledWith('src-1', 'tok', {
+      moveAgents: false,
+    });
     expect(result).toEqual({ status: 'enabled' });
+  });
+
+  it('asks the server to move the agents when the option is on', async () => {
+    const convertToWiki = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(200, { success: true, task_id: 't-9' }));
+
+    await startWikiConversion({ convertToWiki }, 'src-1', 'tok', {
+      moveAgents: true,
+    });
+
+    expect(convertToWiki).toHaveBeenCalledWith('src-1', 'tok', {
+      moveAgents: true,
+    });
   });
 
   it('returns the task id for a fileful source', async () => {
@@ -77,17 +93,21 @@ describe('startWikiConversion', () => {
 });
 
 describe('interpretTaskStatus', () => {
-  it('parses a SUCCESS summary (pages + skipped list)', () => {
+  it('parses a SUCCESS summary (copy, pages, skipped list, agents)', () => {
     const result = interpretTaskStatus('SUCCESS', {
       status: 'converted',
+      source_id: 'copy-1',
       pages_created: 12,
       skipped: [{ file: 'a.png', reason: 'unsupported' }],
+      agents_moved: 2,
     });
     expect(result).toEqual({
       status: 'done',
       summary: {
+        sourceId: 'copy-1',
         pagesCreated: 12,
         skipped: [{ file: 'a.png', reason: 'unsupported' }],
+        agentsMoved: 2,
       },
     });
   });
@@ -96,7 +116,7 @@ describe('interpretTaskStatus', () => {
     const result = interpretTaskStatus('SUCCESS', {});
     expect(result).toEqual({
       status: 'done',
-      summary: { pagesCreated: 0, skipped: [] },
+      summary: { pagesCreated: 0, skipped: [], agentsMoved: 0 },
     });
   });
 
@@ -124,7 +144,7 @@ describe('pollTaskOnce', () => {
     const result = await pollTaskOnce({ getTaskStatus }, 't-1', 'tok');
     expect(result).toEqual({
       status: 'done',
-      summary: { pagesCreated: 3, skipped: [] },
+      summary: { pagesCreated: 3, skipped: [], agentsMoved: 0 },
     });
   });
 

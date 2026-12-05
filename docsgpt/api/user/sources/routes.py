@@ -2241,14 +2241,19 @@ def _enable_wiki_inline(conn, doc, owner):
 class ConvertSourceToWiki(Resource):
     @api.doc(
         description="Convert an ingested source into a wiki. A blank source is "
-        "enabled inline; a source with files runs a conversion task (poll its "
-        "status for the per-file summary). Write access required (owner/editor)."
+        "enabled inline; a source with files is copied into a new wiki source "
+        "('<name> (wiki)', same folder and settings, graph off) by a task, and "
+        "the original keeps its chunks, graph and sync (poll the task for the "
+        "per-file summary; source_id names the copy). Body: move_agents (bool) "
+        "points the owner's agents that use the original at the copy. Write "
+        "access required (owner/editor)."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
+        move_agents = (request.get_json(silent=True) or {}).get("move_agents") is True
         refusal = _wiki_store_refusal()
         if refusal:
             return refusal
@@ -2316,13 +2321,17 @@ class ConvertSourceToWiki(Resource):
                 exc_info=True,
             )
             return make_response(jsonify({"success": False}), 400)
+        # Picked here so a redelivered task finds the copy it already made.
+        copy_id = str(uuid.uuid4())
         try:
             task = convert_source_to_wiki.delay(
                 source_id=resolved_source_id,
                 user=owner,
                 # The pages name the person who asked, never a team's principal.
                 actor_id=user,
-                idempotency_key=f"convert-wiki:{resolved_source_id}",
+                copy_id=copy_id,
+                move_agents=move_agents,
+                idempotency_key=f"convert-wiki:{resolved_source_id}:{copy_id}",
             )
         except Exception as err:
             current_app.logger.error(
@@ -2331,7 +2340,7 @@ class ConvertSourceToWiki(Resource):
             )
             return make_response(jsonify({"success": False}), 400)
         return make_response(
-            jsonify({"success": True, "task_id": task.id}), 200
+            jsonify({"success": True, "task_id": task.id, "source_id": copy_id}), 200
         )
 
 

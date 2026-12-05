@@ -163,23 +163,25 @@ class TestWikiPagesNameAPerson:
         source_id = self._source(pg_conn, principal, created_by="adam")
         _patch_wiki_io(monkeypatch, [{"doc_id": "g1", "text": "body", "metadata": {"source": "guide.md"}}])
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, principal, actor_id="eddie")
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, principal, actor_id="eddie")
 
-        assert self._authors(pg_conn, source_id) == {"eddie"}
+        assert self._authors(pg_conn, result["source_id"]) == {"eddie"}
+        # The copy names who made it, never the team's principal.
+        assert SourcesRepository(pg_conn).get_any(result["source_id"], principal)["created_by"] == "eddie"
 
     def test_with_no_actor_the_sources_creator(self, pg_conn, patch_worker_db, task_self, monkeypatch):
         _, principal = _team(pg_conn)
         source_id = self._source(pg_conn, principal, created_by="adam")
         _patch_wiki_io(monkeypatch, [{"doc_id": "g1", "text": "body", "metadata": {"source": "guide.md"}}])
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, principal)
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, principal)
 
-        assert self._authors(pg_conn, source_id) == {"adam"}
+        assert self._authors(pg_conn, result["source_id"]) == {"adam"}
 
     def test_a_personal_source_still_names_its_owner(self, pg_conn, patch_worker_db, task_self, monkeypatch):
         source_id = self._source(pg_conn, "sam")
         _patch_wiki_io(monkeypatch, [{"doc_id": "g1", "text": "body", "metadata": {"source": "guide.md"}}])
 
-        worker.convert_source_to_wiki_worker(task_self, source_id, "sam", actor_id="eddie")
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "sam", actor_id="eddie")
 
-        assert self._authors(pg_conn, source_id) == {"sam"}
+        assert self._authors(pg_conn, result["source_id"]) == {"sam"}
