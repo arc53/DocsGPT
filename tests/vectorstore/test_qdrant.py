@@ -575,3 +575,15 @@ class TestQdrantOperations:
         record = populated._client.retrieve(populated._collection, ids=[point_id], with_vectors=True)[0]
         assert record.vector == pytest.approx([0.0, 0.0, 1.0])
         assert populated.count_chunks() == 3
+
+    @pytest.mark.parametrize("status", ["acknowledged", "wait_timeout"])
+    def test_rewrite_not_reported_completed_raises(self, populated, status):
+        """Only a completed update is written: anything else must not let the re-embed stamp the new model."""
+        from qdrant_client.http.models import UpdateResult, UpdateStatus
+
+        point_id, _ = next(populated.chunk_text_pages(1))[0]
+        with patch.object(
+            type(populated._client), "update_vectors",
+            lambda self, **kw: UpdateResult(operation_id=1, status=UpdateStatus(status)),
+        ), pytest.raises(RuntimeError, match=status):
+            populated.replace_vectors([(point_id, [0.0, 0.0, 1.0])])

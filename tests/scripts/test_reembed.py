@@ -699,6 +699,19 @@ class TestQdrantReembed:
         assert all(r.vector == pytest.approx([0.0, 0.0, 1.0]) for r in records)
         assert {str(r.id): r.payload["metadata"] for r in records} == {k: c["metadata"] for k, c in before.items()}
 
+    def test_an_update_not_completed_fails_the_source_unstamped(self, qdrant, monkeypatch):
+        from qdrant_client.http.models import UpdateResult, UpdateStatus
+
+        _, client = qdrant
+        monkeypatch.setattr(
+            type(client), "update_vectors",
+            lambda self, **kw: UpdateResult(operation_id=1, status=UpdateStatus.WAIT_TIMEOUT),
+        )
+        stamped = []
+        monkeypatch.setattr(reembed, "record_source_model", stamped.append)
+        assert reembed.run("qdrant", ["src-A"], 64, False) == 1
+        assert stamped == []
+
     def test_refuses_a_model_of_another_width(self, qdrant):
         with patch(
             "tests.vectorstore.test_qdrant._FakeEmbeddings.embed_documents",

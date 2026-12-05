@@ -444,10 +444,17 @@ class QdrantStore(BaseVectorStore):
 
         Args:
             vectors: ``(point id, new vector)`` pairs of this source's points.
+
+        Raises:
+            RuntimeError: Qdrant did not report the update completed (``wait_timeout``, say), so the
+                script must not stamp the source with the new model.
         """
         points = [self._models.PointVectors(id=point_id, vector=list(vector)) for point_id, vector in vectors]
         if points:
-            self._client.update_vectors(collection_name=self._collection, points=points)
+            result = self._client.update_vectors(collection_name=self._collection, points=points, wait=True)
+            status = getattr(result, "status", None)
+            if status != self._models.UpdateStatus.COMPLETED:
+                raise RuntimeError(f"Qdrant vector update ended {getattr(status, 'value', status)}, not completed")
 
     def _has_unkeyed_points(self) -> bool:
         """Whether this source holds points written before points carried a chunk key."""
