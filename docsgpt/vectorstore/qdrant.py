@@ -467,9 +467,11 @@ class QdrantStore(BaseVectorStore):
     def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find this source's chunk by its text's MD5 in one filtered scroll on the indexed chunk key.
 
-        Points written before they carried a chunk key, and a miss with an
-        ``excerpt`` (a re-chunked source), fall back to the base class's scan.
-        Errors are raised, not read as "no chunk".
+        A source that still holds points written before they carried a chunk
+        key, and a miss with an ``excerpt`` (a re-chunked source), fall back
+        to the base class's scan: an older duplicate of the text may have the
+        lower id, and the first copy wins. Errors are raised, not read as "no
+        chunk".
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
@@ -486,14 +488,14 @@ class QdrantStore(BaseVectorStore):
             with_payload=True,
             with_vectors=False,
         )
-        if records:
+        if records and not self._has_unkeyed_points():
             payload = records[0].payload or {}
             return {
                 "doc_id": str(records[0].id),
                 "text": payload.get("page_content") or "",
                 "metadata": payload.get("metadata") or {},
             }
-        if not (excerpt or "").strip() and not self._has_unkeyed_points():
+        if not records and not (excerpt or "").strip() and not self._has_unkeyed_points():
             return None
         return super().get_chunk_by_key(key, excerpt)
 

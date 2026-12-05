@@ -238,7 +238,7 @@ points, finds a cited chunk through an indexed chunk key, and works with the re-
 sweep and the embedding-width check at startup (see [Vector Stores](/Deploying/Vector-Stores)). The first
 start creates a payload index on `chunk_key` in the collection; on a large collection Qdrant builds it in
 the background. Chunks stored before this release carry no key until they are re-ingested or their
-metadata changes, so opening a citation to one still scans its source. With a `QDRANT_DISTANCE_FUNC` other
+metadata changes, so opening a citation in a source that still holds one scans the source. With a `QDRANT_DISTANCE_FUNC` other
 than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `score_threshold`.
 
 #### The basic stores keep to the basic contract

@@ -387,6 +387,21 @@ class TestQdrantKeyedLookup:
 
         assert populated.get_chunk_by_key(chunk_key(chunk["text"]))["doc_id"] == chunk["doc_id"]
 
+    def test_an_older_duplicate_with_a_lower_id_wins_as_in_the_scan(self):
+        """Duplicate texts share a key; the first copy wins, whether or not it carries the key yet."""
+        from qdrant_client import QdrantClient
+
+        store = _store_for("src-L", QdrantClient(location=":memory:"))
+        text = "The capital of France is Paris."
+        store.add_texts([text, text], [{"source": "a.txt"}, {"source": "b.txt"}])
+        first = store.get_chunks()[0]  # the lowest point id
+        store._client.delete_payload(store._collection, keys=["chunk_key"], points=[first["doc_id"]])
+
+        found = store.get_chunk_by_key(chunk_key(text))
+
+        assert found["doc_id"] == first["doc_id"]
+        assert found["metadata"]["source"] == first["metadata"]["source"]
+
     def test_falls_back_to_the_excerpt(self, populated):
         found = populated.get_chunk_by_key("0" * 32, excerpt="relational DATABASE")
         assert found["text"] == "Postgres is a relational database."
