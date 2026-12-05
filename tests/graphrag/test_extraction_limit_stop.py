@@ -55,7 +55,7 @@ class _CheckpointOnlyStore(store_module.GraphStore):
         return None
 
     def apply_chunk(self, source_id, chunk_id, entities, relationships, name_embeddings,
-                    content_hash=None, extraction_key=None):
+                    content_hash=None, extraction_key=None, doc_id=None, provenance=None):
         self.mark_chunk(source_id, chunk_id, "done", content_hash=content_hash, extraction_key=extraction_key)
         return len(entities), len(relationships)
 

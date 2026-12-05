@@ -1509,3 +1509,74 @@ class TestAPageChangeExtractsOnlyItsChunks:
         assert summary["chunks_processed"] == 1
         assert summary["skipped_over_cap"] == 3
         assert sorted(c for c, s in _ProgressGraphStore.progress.items() if s == "done") == ["c0", "c1", "c2"]
+
+
+@pytest.mark.unit
+class TestEvidenceQuotes:
+    """The quote an extraction gives for a fact is kept only when the chunk says it (D32)."""
+
+    TEXT = "Acme   acquired\nGlobex in 2020. The deal closed in March."
+
+    def test_a_quote_the_chunk_contains_is_kept_whatever_its_spacing_and_case(self):
+        built = extraction_module._build_entities(
+            [{"name": "Acme", "type": "org", "evidence": "acme acquired Globex"}], self.TEXT
+        )
+        assert built[0]["evidence"] == "acme acquired Globex"
+
+    @pytest.mark.parametrize("quote", ["Acme bought Globex", "", None, 42])
+    def test_a_quote_the_chunk_does_not_contain_is_dropped(self, quote):
+        built = extraction_module._build_relationships(
+            [{"source": "Acme", "target": "Globex", "type": "acquired", "evidence": quote}], self.TEXT
+        )
+        assert built[0]["evidence"] is None
+
+    def test_a_long_quote_is_cut(self):
+        text = "word " * 200
+        built = extraction_module._build_entities([{"name": "Word", "evidence": text.strip()}], text)
+        assert len(built[0]["evidence"]) == extraction_module.MAX_EVIDENCE_CHARS
+
+    def test_the_prompt_asks_for_a_quote_and_has_a_version(self):
+        assert '"evidence"' in extraction_module._SYSTEM_PROMPT
+        assert extraction_module.EXTRACTION_PROMPT_VERSION
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
+class TestExtractionWritesAssertions:
+    def test_each_fact_records_its_chunk_document_quote_and_what_extracted_it(
+        self, monkeypatch, postgresql, stub_embedding
+    ):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id, doc_id = str(uuid.uuid4()), str(uuid.uuid4())
+        payload = _extraction_json(
+            entities=[{"name": "Acme", "type": "org", "description": "Buyer", "evidence": "Acme acquired"},
+                      {"name": "Globex", "type": "org", "description": "Target"}],
+            relationships=[{"source": "Acme", "target": "Globex", "type": "acquired", "description": "d",
+                            "evidence": "Acme acquired Globex"}],
+        )
+        llm = _StubLLM([payload])
+        _install_stub_llm(monkeypatch, llm)
+        monkeypatch.setattr(model_utils, "get_provider_from_model_id", lambda *a, **k: "openai")
+        chunk = {"doc_id": "c1", "text": "Acme acquired Globex.", "metadata": {"doc_id": doc_id}}
+        try:
+            extract_graph_for_source(source_id, "owner-1", [chunk], config=SourceConfig(), request_id="req-7")
+            conn = store._get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT name, evidence, chunk_id, doc_id::text, model, provider, prompt_version, run_id "
+                    "FROM graph_assertions WHERE source_id = %s ORDER BY edge_id IS NOT NULL, name;",
+                    (source_id,),
+                )
+                rows = cursor.fetchall()
+            conn.rollback()
+            stamp = ("c1", doc_id, "task-model", "openai", extraction_module.EXTRACTION_PROMPT_VERSION, "req-7")
+            assert rows == [
+                ("Acme", "Acme acquired", *stamp),
+                ("Globex", None, *stamp),
+                (None, "Acme acquired Globex", *stamp),
+            ]
+            assert store.lacks_evidence(source_id) is False
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
