@@ -379,6 +379,17 @@ CATALOG: tuple[Action, ...] = (
            "Run ingestion for a source again, to recover a stalled one or apply a chunking change.", {},
            {"source_id": _req(_SOURCE_ID)}),
     Action(
+        "update_source_details",
+        "PATCH",
+        "/api/sources/<string:source_id>",
+        "Rename a source or change its description. Send only the fields to change.",
+        {"source_id": _req(_SOURCE_ID)},
+        {
+            "name": _param("The new name."),
+            "description": _param("A note about what the source holds; empty clears it."),
+        },
+    ),
+    Action(
         "update_source_config",
         "PATCH",
         "/api/sources/<string:source_id>/config",

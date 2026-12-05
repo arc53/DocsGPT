@@ -4581,10 +4581,15 @@
       "chunks": "Chunks",
       "configModal": {
         "chunkingChangeHint": "Du hast eine Chunking-Einstellung geändert. Nach dem Speichern muss diese Quelle erneut indexiert werden, damit die Änderung wirkt.",
+        "description": "Beschreibung",
+        "descriptionHint": "Was diese Quelle enthält, für dich und dein Team.",
         "errors": {
+          "detailsFailed": "Name und Beschreibung konnten nicht gespeichert werden. Versuche es erneut.",
           "forbidden": "Du hast keine Berechtigung, die Konfiguration dieser Quelle zu bearbeiten.",
           "saveFailed": "Konfiguration konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
+        "name": "Name",
+        "nameRequired": "Gib einen Namen ein.",
         "prescreenInvalidHint": "Prüfe die Werte der LLM-Vorfilterung: Die abzurufenden Kandidaten müssen mindestens der Chunk-Anzahl entsprechen, und die zu behaltenden Chunks dürfen die Kandidatenzahl nicht überschreiten.",
         "reingestForOcr": "Deine Änderungen wurden gespeichert. Die ausgelassenen gescannten Seiten und Bilder werden erst bei einem erneuten Indexieren gelesen. Jetzt erneut indexieren?",
         "reingestLater": "Später",

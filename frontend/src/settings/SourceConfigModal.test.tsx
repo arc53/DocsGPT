@@ -25,12 +25,15 @@ vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
 }));
 
-const { updateSourceConfig, service } = vi.hoisted(() => {
+const { updateSourceConfig, updateSource, service } = vi.hoisted(() => {
   const updateSourceConfig = vi.fn();
+  const updateSource = vi.fn();
   return {
     updateSourceConfig,
+    updateSource,
     service: {
       updateSourceConfig,
+      updateSource,
       manageSync: vi.fn(),
       getWebsite: vi.fn(),
       saveWebsite: vi.fn(),
@@ -763,4 +766,126 @@ describe('SourceConfigModal first section, by kind', () => {
       expect(setModalState).not.toHaveBeenCalledWith('INACTIVE');
     },
   );
+});
+
+describe('SourceConfigModal name and description', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    updateSource.mockReset();
+    updateSourceConfig.mockReset();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+  });
+
+  const render = async (document: Doc, onSaved = vi.fn()) => {
+    await act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState="ACTIVE"
+          setModalState={vi.fn()}
+          document={document}
+          onReingest={vi.fn()}
+          onEnableGraphRAG={vi.fn()}
+          onSaved={onSaved}
+        />,
+      );
+    });
+    return onSaved;
+  };
+
+  const setValue = (
+    field: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) => {
+    const proto =
+      field instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const nameField = () =>
+    document.body.querySelector<HTMLInputElement>('input')!;
+  const descriptionField = () =>
+    document.body.querySelector<HTMLTextAreaElement>('textarea')!;
+  const save = () =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.sources.configModal.save',
+    )!;
+
+  it('renames and describes a source, saving only the details', async () => {
+    updateSource.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      }),
+    });
+    const onSaved = await render(doc({ description: null }));
+    await act(async () => setValue(nameField(), ' Signed contracts '));
+    await act(async () =>
+      setValue(descriptionField(), 'Every signed customer contract.'),
+    );
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledWith(
+      'src-1',
+      {
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      },
+      null,
+    );
+    expect(updateSourceConfig).not.toHaveBeenCalled();
+    expect(onSaved).toHaveBeenCalledWith({
+      name: 'Signed contracts',
+      description: 'Every signed customer contract.',
+    });
+  });
+
+  it('an empty name cannot be saved', async () => {
+    await render(doc({}));
+    await act(async () => setValue(nameField(), '   '));
+    expect(save().disabled).toBe(true);
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.nameRequired',
+    );
+  });
+
+  it('a refused save says so and keeps the modal open', async () => {
+    updateSource.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    const onSaved = await render(doc({}));
+    await act(async () => setValue(descriptionField(), 'Notes'));
+    await act(async () => save().click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.errors.detailsFailed',
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('a viewer sees the details greyed, with no Save', async () => {
+    await render(
+      doc({
+        description: 'Read me',
+        access: 'viewer',
+        allowed_actions: ['use', 'view_config'],
+      }),
+    );
+    expect(nameField().disabled).toBe(true);
+    expect(descriptionField().value).toBe('Read me');
+    expect(save()).toBeUndefined();
+  });
 });

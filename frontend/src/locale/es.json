@@ -4748,10 +4748,15 @@
       "chunks": "Fragmentos",
       "configModal": {
         "chunkingChangeHint": "Cambiaste un ajuste de fragmentación. Al guardar será necesario reindexar esta fuente para que surta efecto.",
+        "description": "Descripción",
+        "descriptionHint": "Qué contiene esta fuente, para ti y tu equipo.",
         "errors": {
+          "detailsFailed": "No se pudieron guardar el nombre y la descripción. Inténtalo de nuevo.",
           "forbidden": "No tienes permiso para editar la configuración de esta fuente.",
           "saveFailed": "No se pudo guardar la configuración. Inténtalo de nuevo."
         },
+        "name": "Nombre",
+        "nameRequired": "Escribe un nombre.",
         "prescreenInvalidHint": "Revisa los valores de la preselección con LLM: los candidatos a obtener deben ser al menos el número de fragmentos, y los fragmentos a conservar no deben superar los candidatos a obtener.",
         "reingestForOcr": "Tus cambios se guardaron. Las páginas escaneadas y las imágenes omitidas solo se leen al reindexar. ¿Reindexar ahora?",
         "reingestLater": "Más tarde",

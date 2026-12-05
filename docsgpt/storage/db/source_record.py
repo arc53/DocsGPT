@@ -142,10 +142,11 @@ def record_fields(row: dict) -> dict:
         not an operational write) and ``last_synced_at`` (the last ingest,
         sync or reingest), with ``date``, its old name, kept one release for
         widget and extension callers. None of them is a document's date.
-        ``model`` is the one that built the index (``source_model``), not
+        ``description`` is the owner's note (or None). ``model`` is the one that built the index (``source_model``), not
         the current setting.
     """
     return {
+        "description": row.get("description"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
         "last_synced_at": row.get("date"),

@@ -4748,10 +4748,15 @@
       "chunks": "Fragments",
       "configModal": {
         "chunkingChangeHint": "Vous avez modifié un paramètre de découpage. Après l’enregistrement, il faudra réindexer cette source pour qu’il prenne effet.",
+        "description": "Description",
+        "descriptionHint": "Ce que contient cette source, pour vous et votre équipe.",
         "errors": {
+          "detailsFailed": "Impossible d’enregistrer le nom et la description. Veuillez réessayer.",
           "forbidden": "Vous n’avez pas l’autorisation de modifier la configuration de cette source.",
           "saveFailed": "Échec de l’enregistrement de la configuration. Veuillez réessayer."
         },
+        "name": "Nom",
+        "nameRequired": "Saisissez un nom.",
         "prescreenInvalidHint": "Vérifiez les valeurs de la présélection par LLM : le nombre de candidats à récupérer doit être au moins égal au nombre de fragments, et le nombre de fragments à conserver ne doit pas dépasser celui des candidats.",
         "reingestForOcr": "Vos modifications ont été enregistrées. Les pages numérisées et les images ignorées ne sont lues qu’après une réindexation. Réindexer maintenant ?",
         "reingestLater": "Plus tard",

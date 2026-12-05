@@ -115,3 +115,10 @@ class TestFields:
             for rows in _both(app, pg_conn):
                 assert rows["built"]["model"] == "old-model"
                 assert rows["legacy"]["model"] == DEFAULT_LEGACY
+
+    def test_the_description_is_listed(self, app, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        src = repo.create("s", user_id=USER)
+        repo.update(str(src["id"]), USER, {"description": "What it holds"})
+        for rows in _both(app, pg_conn):
+            assert rows["s"]["description"] == "What it holds"

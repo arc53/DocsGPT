@@ -214,6 +214,13 @@ const userService = {
       token,
       idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
     ),
+  /** Renames a source or changes its description (owner or editor). */
+  updateSource: (
+    sourceId: string,
+    data: { name?: string; description?: string },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.patch(endpoints.USER.SOURCE(sourceId), data, token),
   updateSourceConfig: (
     sourceId: string,
     config: any,

@@ -4538,10 +4538,15 @@
       "chunks": "文本塊",
       "configModal": {
         "chunkingChangeHint": "您變更了分塊設定。儲存後需重新索引此來源才會生效。",
+        "description": "描述",
+        "descriptionHint": "此來源包含的內容，供你和團隊參考。",
         "errors": {
+          "detailsFailed": "無法儲存名稱和描述。請再試一次。",
           "forbidden": "您沒有編輯此來源設定的權限。",
           "saveFailed": "儲存設定失敗。請再試一次。"
         },
+        "name": "名稱",
+        "nameRequired": "請輸入名稱。",
         "prescreenInvalidHint": "請檢查 LLM 篩選數值：擷取候選數不得少於區塊數，且保留區塊數不得超過擷取候選數。",
         "reingestForOcr": "變更已儲存。先前略過的掃描頁面和圖片需重新索引後才會讀取。要立即重新索引嗎？",
         "reingestLater": "稍後",

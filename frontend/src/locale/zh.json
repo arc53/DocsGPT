@@ -4535,10 +4535,15 @@
       "chunks": "文本块",
       "configModal": {
         "chunkingChangeHint": "您更改了分块设置。保存后需要重新索引此来源才能生效。",
+        "description": "描述",
+        "descriptionHint": "此来源包含的内容，供你和团队参考。",
         "errors": {
+          "detailsFailed": "无法保存名称和描述，请重试。",
           "forbidden": "您没有权限编辑此来源的配置。",
           "saveFailed": "保存配置失败，请重试。"
         },
+        "name": "名称",
+        "nameRequired": "请输入名称。",
         "prescreenInvalidHint": "请检查 LLM 筛选参数：获取的候选数量至少应等于文本块数量，且保留的文本块数不得超过获取的候选数量。",
         "reingestForOcr": "您的更改已保存。之前略过的扫描页面和图片需重新索引后才会读取。立即重新索引？",
         "reingestLater": "稍后",

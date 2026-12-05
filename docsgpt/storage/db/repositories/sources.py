@@ -15,7 +15,7 @@ from docsgpt.storage.db.source_record import coerce_count
 
 
 _SCALAR_COLUMNS = {
-    "name", "type", "sync_frequency", "tokens", "chunk_count", "byte_size", "file_path",
+    "name", "description", "type", "sync_frequency", "tokens", "chunk_count", "byte_size", "file_path",
     "language", "model", "date",
 }
 # Counts stored as integers, whatever a writer sends (see ``coerce_count``).

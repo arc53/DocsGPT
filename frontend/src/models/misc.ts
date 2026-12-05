@@ -95,6 +95,8 @@ export type SourceConfig = {
 export type Doc = {
   id?: string;
   name: string;
+  // The owner's note about what it holds (sources API); null when none.
+  description?: string | null;
   // When its index was last built (ingest, sync or reingest); `date` is the
   // same value under its old name, kept one release. Read `lastSyncedAt`.
   date: string;

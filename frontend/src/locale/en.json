@@ -4602,10 +4602,15 @@
       "chunks": "Chunks",
       "configModal": {
         "chunkingChangeHint": "You changed a chunking setting. Saving will require re-ingesting this source for it to take effect.",
+        "description": "Description",
+        "descriptionHint": "What this source holds, for you and your team.",
         "errors": {
+          "detailsFailed": "Could not save the name and description. Try again.",
           "forbidden": "You don't have permission to edit this source's config.",
           "saveFailed": "Failed to save config. Please try again."
         },
+        "name": "Name",
+        "nameRequired": "Enter a name.",
         "prescreenInvalidHint": "Check the LLM screening values: candidates to fetch must be at least the number of chunks, and chunks to keep must not exceed candidates to fetch.",
         "reingestForOcr": "Your changes were saved. The scanned pages and images that were left out are read by a re-ingest. Re-ingest now?",
         "reingestLater": "Later",
