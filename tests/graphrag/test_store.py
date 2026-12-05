@@ -132,6 +132,7 @@ class TestGraphStoreLive:
             source_id=source_id,
             name="Ada Lovelace",
             normalized_name="ada lovelace",
+            type="Person",
             description="Wrote the first algorithm.",
         )
         assert duplicate == first
@@ -1050,6 +1051,7 @@ class TestGraphStoreParameterization:
             assert params == (sid,)
             tables.append(sql.split('"')[1])
         assert tables == [
+            "graph_assertions",
             "graph_node_chunks",
             "graph_edges",
             "graph_nodes",
@@ -1219,6 +1221,7 @@ class TestGraphStoreParameterization:
         cursor.fetchall.side_effect = [
             [(other, "Alan", "person", 2, "knows", "out", "met at a lecture", 2.0, ["c1"])],  # relationships
             [],  # chunk ids
+            [],  # aliases
         ]
 
         detail = store.get_node_detail(sid, nid)
@@ -1252,7 +1255,7 @@ class TestGraphStoreParameterization:
             (nid, "Ada", "person", "d", 1, 1),  # the node
             (1204,),  # relationships total
         ]
-        cursor.fetchall.side_effect = [[rel, rel], []]
+        cursor.fetchall.side_effect = [[rel, rel], [], []]
 
         detail = store.get_node_detail(sid, nid)
 
@@ -1274,6 +1277,7 @@ class TestGraphStoreParameterization:
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
             [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)],
+            [],
             [],
         ]
 
@@ -1426,14 +1430,16 @@ class TestGraphStoreParameterization:
         store, cursor = self._store_with_mock_conn()
         sid = str(uuid.uuid4())
         embedding = _embedding(0.1)
-        store.upsert_node(sid, "Name", "name", "type", "desc", embedding)
+        store.upsert_node(sid, "Name", "name", "Some Type", "desc", embedding)
 
         sql, params = cursor.execute.call_args.args[0], cursor.execute.call_args.args[1]
-        assert "ON CONFLICT (source_id, normalized_name) DO UPDATE" in sql
+        # Merged on the name and the type (D34), the type folded as the facets fold it.
+        assert "ON CONFLICT (source_id, normalized_name, type_key) DO UPDATE" in sql
         assert sid not in sql
         assert "name" not in [t for t in sql.split() if t == sid]
         assert params[1] == sid
-        assert params[-1] == embedding
+        assert params[-2] == embedding
+        assert params[-1] == "sometype"
 
 
 @pytest.mark.integration
@@ -1591,7 +1597,8 @@ class TestGraphReadQueries:
         cursor.execute.assert_not_called()
 
     def test_relationships_bind_the_name_as_a_pattern(self):
-        store, cursor, _ = self._store(rows=[("Alder", "streams_to", "Quill", "audit events")])
+        edge, src, dst = (str(uuid.uuid4()) for _ in range(3))
+        store, cursor, _ = self._store(rows=[("Alder", "streams_to", "Quill", "audit events", edge, src, dst)])
         sid = str(uuid.uuid4())
         name = "Quill'; DROP TABLE graph_nodes; --"
 
@@ -1602,8 +1609,10 @@ class TestGraphReadQueries:
         # Bound, and escaped: the "_" in "graph_nodes" matches literally.
         pattern = name.replace("_", "\\_")
         assert params == (sid, f"%{pattern}%", f"%{pattern}%", 500)
+        # Each relationship carries its edge's and endpoints' ids (D38).
         assert rows == [
-            {"source": "Alder", "type": "streams_to", "target": "Quill", "description": "audit events"}
+            {"id": edge, "source": "Alder", "type": "streams_to", "target": "Quill", "description": "audit events",
+             "source_node_id": src, "target_node_id": dst}
         ]
 
     def test_pages_prefer_the_entity_itself_over_a_mention(self):
@@ -1886,8 +1895,27 @@ class TestGraphSchemaIsBootOwned:
         ):
             assert f"CREATE TABLE IF NOT EXISTS {table}" in statements
         assert "name_embedding vector(8)" in statements
-        assert statements.count("CREATE INDEX IF NOT EXISTS") == 5
+        # Five graph indexes and three on the assertions.
+        assert statements.count("CREATE INDEX IF NOT EXISTS") == 8
+        assert "CREATE TABLE IF NOT EXISTS graph_assertions" in statements
+        # Nodes merge on name and type (D34).
+        assert "CREATE UNIQUE INDEX IF NOT EXISTS" in statements
+        # Not told the database holds ``sources``: no source key, no orphan sweep.
+        assert "source_fk" not in statements
         conn.commit.assert_not_called()
+
+    def test_create_schema_links_the_graph_to_its_sources_only_when_told(self):
+        conn, cursor = MagicMock(), MagicMock()
+        conn.cursor.return_value = cursor
+
+        GraphStore.create_schema(conn, dimension=8, link_sources=True)
+
+        statements = " ".join(str(c) for c in cursor.execute.call_args_list)
+        for table in ("graph_nodes", "graph_edges", "graph_node_chunks", "graph_ingest_progress",
+                      "graph_pending_chunk_remaps", "graph_assertions"):
+            assert f"ADD CONSTRAINT {table}_source_fk" in statements
+        # Orphans go before the key that would refuse them.
+        assert statements.index("DELETE FROM graph_nodes g") < statements.index("ADD CONSTRAINT graph_nodes_source_fk")
 
     def test_ensure_tables_locks_then_commits(self):
         store, cursor = self._mock_store()
@@ -2539,3 +2567,218 @@ class TestTypeKeyFoldingInPython:
 
         assert store.list_nodes("sid", type_key="org") == {"nodes": [], "total": 0}
         assert cursor.execute.call_count == 1
+
+
+class _FakeEmbeddings:
+    """Deterministic embeddings that record what they were asked to embed."""
+
+    def __init__(self):
+        self.calls = []
+
+    def embed_documents(self, texts):
+        self.calls.append(list(texts))
+        return [[float(len(text) % 5) + 1.0] + [0.0] * (TEST_EMBEDDING_DIM - 1) for text in texts]
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
+class TestGraphEvidenceLive:
+    """M10b: assertions per chunk contribution, aggregates derived from the ones that survive (D32, D34, D40)."""
+
+    @pytest.fixture
+    def embeddings(self, monkeypatch):
+        fake = _FakeEmbeddings()
+        monkeypatch.setattr("docsgpt.vectorstore.base.get_embeddings", lambda: fake)
+        return fake
+
+    @pytest.fixture
+    def store(self, postgresql, embeddings):
+        store = GraphStore(connection_string=_ephemeral_dsn(postgresql.info))
+        try:
+            store._ensure_tables()
+        except Exception as exc:
+            pytest.skip(f"pgvector extension unavailable: {exc}")
+        yield store
+        store.close()
+
+    @pytest.fixture
+    def source_id(self):
+        return str(uuid.uuid4())
+
+    PROVENANCE = {"model": "gpt-x", "provider": "openai", "prompt_version": "graph-extract-2", "run_id": "run-1"}
+
+    @staticmethod
+    def _entity(name, type_, description, evidence=None):
+        from docsgpt.graphrag.naming import normalize_entity_name
+
+        return {"name": name, "normalized_name": normalize_entity_name(name), "type": type_,
+                "description": description, "evidence": evidence}
+
+    def _acquisition(self, store, source_id, chunk_id, description, evidence=None, doc_id=None):
+        store.apply_chunk(
+            source_id, chunk_id,
+            [self._entity("Acme", "organization", f"Acme ({chunk_id})"),
+             self._entity("Globex", "organization", "A company")],
+            [{"source": "Acme", "target": "Globex", "type": "acquired", "description": description,
+              "weight": 2.0, "evidence": evidence}],
+            {}, provenance=self.PROVENANCE, doc_id=doc_id,
+        )
+
+    def _edge(self, store, source_id):
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, description, weight, source_chunk_ids, fact_embedding IS NOT NULL "
+                "FROM graph_edges WHERE source_id = %s;", (source_id,),
+            )
+            rows = cursor.fetchall()
+        conn.rollback()
+        return rows
+
+    def test_deleting_the_only_chunk_that_said_it_takes_the_claim_out_of_the_edge(
+        self, store, source_id, embeddings
+    ):
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex in 2020.", "Acme acquired Globex")
+        self._acquisition(store, source_id, "c2", "Acme owns Globex.")
+        self._acquisition(store, source_id, "c3", "Acme owns Globex.")
+
+        [(_edge_id, description, weight, chunks, _)] = self._edge(store, source_id)
+        assert description == "Acme owns Globex."  # best supported: two chunks against one
+        assert chunks == ["c1", "c2", "c3"] and weight == 2.0
+
+        store.delete_chunks(source_id, ["c2", "c3"])
+        [(_edge_id, description, _, chunks, has_vector)] = self._edge(store, source_id)
+        assert description == "Acme acquired Globex in 2020."
+        assert chunks == ["c1"]
+
+        store.delete_chunks(source_id, ["c1"])
+        assert self._edge(store, source_id) == []
+
+    def test_a_surviving_node_loses_the_deleted_chunks_text_and_its_vectors_follow(
+        self, store, source_id, embeddings
+    ):
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex in 2020.")
+        self._acquisition(store, source_id, "c2", "Acme owns Globex.")
+        acme = store.get_node_by_normalized(source_id, "acme")
+        assert "Acme (c1)" in acme["description"] and "Acme (c2)" in acme["description"]
+
+        store.delete_chunks(source_id, ["c1"])
+
+        acme = store.get_node_by_normalized(source_id, "acme")
+        assert acme["description"] == "Acme (c2)" and acme["doc_freq"] == 1
+        assert self._edge(store, source_id)[0][1] == "Acme owns Globex."
+        embedded = [text for call in embeddings.calls for text in call]
+        assert "Acme (organization): Acme (c2)" in embedded
+        assert "Acme acquired Globex: Acme owns Globex." in embedded
+
+    def test_each_contribution_is_an_assertion_with_its_provenance(self, store, source_id):
+        doc_id = str(uuid.uuid4())
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex.", "Acme acquired Globex", doc_id=doc_id)
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT chunk_id, doc_id::text, node_id IS NOT NULL, name, type, description, evidence, weight, "
+                "model, provider, prompt_version, run_id, created_at IS NOT NULL "
+                "FROM graph_assertions WHERE source_id = %s ORDER BY node_id IS NULL, name;", (source_id,),
+            )
+            rows = cursor.fetchall()
+        conn.rollback()
+        provenance = ("gpt-x", "openai", "graph-extract-2", "run-1", True)
+        assert rows == [
+            ("c1", doc_id, True, "Acme", "organization", "Acme (c1)", None, None, *provenance),
+            ("c1", doc_id, True, "Globex", "organization", "A company", None, None, *provenance),
+            ("c1", doc_id, False, None, "acquired", "Acme acquired Globex.", "Acme acquired Globex", 2.0,
+             *provenance),
+        ]
+
+    def test_one_name_with_two_types_is_two_nodes_and_other_spellings_are_aliases(self, store, source_id):
+        store.apply_chunk(source_id, "c1", [
+            self._entity("Mercury", "planet", "Closest to the sun"),
+            self._entity("Mercury", "element", "A liquid metal"),
+        ], [], {})
+        store.apply_chunk(source_id, "c2", [self._entity("MERCURY", "Planet", "Small and fast")], [], {})
+
+        planet = store.get_node_by_normalized(source_id, "mercury", type="planet")
+        element = store.get_node_by_normalized(source_id, "mercury", type="element")
+        assert planet["id"] != element["id"]
+        assert store.count_nodes(source_id) == 2
+        assert planet["doc_freq"] == 2 and element["doc_freq"] == 1
+        assert "Small and fast" in planet["description"] and "metal" not in planet["description"]
+        assert store.node_aliases(source_id, [planet["id"], element["id"]]) == {planet["id"]: ["MERCURY"]}
+
+    def test_an_endpoint_named_only_in_a_relationship_joins_the_entity_of_that_name(self, store, source_id):
+        store.apply_chunk(source_id, "c1", [self._entity("Globex", "organization", "A company")], [], {})
+        store.apply_chunk(source_id, "c2", [self._entity("Acme", "organization", "Buyer")],
+                          [{"source": "Acme", "target": "Globex", "type": "acquired", "description": "d"}], {})
+
+        assert store.count_nodes(source_id) == 2
+
+    def test_evidence_names_the_chunks_and_quotes_behind_a_node_or_an_edge(self, store, source_id):
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex.", "Acme acquired Globex")
+        self._acquisition(store, source_id, "c2", "Acme acquired Globex.")
+        [(edge_id, *_)] = self._edge(store, source_id)
+        acme = store.get_node_by_normalized(source_id, "acme")
+
+        evidence = store.evidence_for(source_id, node_ids=[acme["id"]], edge_ids=[str(edge_id)], per_item=5)
+
+        assert [item["chunk_id"] for item in evidence[acme["id"]]] == ["c1", "c2"]
+        assert evidence[str(edge_id)][0] == {"chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": None}
+        relationships = store.entity_relationships(source_id, "Acme")
+        assert relationships[0]["id"] == str(edge_id)
+        assert relationships[0]["source_node_id"] == acme["id"]
+        assert store.relations_for_chunks(source_id, ["c2", "nope"])["c2"][0]["id"] == str(edge_id)
+
+    def test_a_graph_built_without_assertions_still_answers_and_says_it_needs_a_rebuild(self, store, source_id):
+        ada = store.upsert_node(source_id, "Ada", "ada", "person", "Mathematician")
+        engine = store.upsert_node(source_id, "Engine", "engine", "machine", "A computer")
+        store.link_node_chunk(source_id, ada, "c1")
+        edge = store.add_edge(source_id, ada, engine, "designed", "Ada designed it", source_chunk_ids=["c1"])
+
+        assert store.lacks_evidence(source_id) is True
+        assert store.get_node_detail(source_id, ada)["description"] == "Mathematician"
+        assert store.entity_relationships(source_id, "Ada")[0]["id"] == edge
+        # Without assertions the citation falls back to the chunks the graph links.
+        evidence = store.evidence_for(source_id, node_ids=[ada], edge_ids=[edge])
+        assert evidence == {ada: [{"chunk_id": "c1", "evidence": None, "doc_id": None}],
+                            edge: [{"chunk_id": "c1", "evidence": None, "doc_id": None}]}
+        # A delete keeps the old text, as before (D40).
+        store.link_node_chunk(source_id, ada, "c2")
+        store.delete_chunks(source_id, ["c1"])
+        assert store.get_node_by_normalized(source_id, "ada")["description"] == "Mathematician"
+
+        other = str(uuid.uuid4())
+        self._acquisition(store, other, "c1", "Acme acquired Globex.")
+        assert store.lacks_evidence(other) is False
+        assert store.lacks_evidence(str(uuid.uuid4())) is False
+
+    def test_a_remap_moves_the_assertions_with_the_chunk(self, store, source_id):
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex.")
+        store.remap_chunks(source_id, {"c1": "c9"})
+        acme = store.get_node_by_normalized(source_id, "acme")
+        assert [item["chunk_id"] for item in store.evidence_for(source_id, node_ids=[acme["id"]])[acme["id"]]] == ["c9"]
+        store.delete_chunks(source_id, ["c9"])
+        assert store.count_nodes(source_id) == 0
+
+    def test_a_graph_in_the_app_database_goes_with_its_source(self, store, source_id):
+        """Boot links the graph tables to ``sources`` when they share a database, orphans deleted first."""
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("CREATE TABLE sources (id uuid PRIMARY KEY);")
+            cursor.execute("INSERT INTO sources (id) VALUES (%s);", (source_id,))
+        conn.commit()
+        orphan = str(uuid.uuid4())
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex.")
+        self._acquisition(store, orphan, "c1", "Acme acquired Globex.")
+        assert store.sources_linked() is False
+
+        GraphStore.create_schema(conn, dimension=TEST_EMBEDDING_DIM, link_sources=True)
+        conn.commit()
+
+        assert store.sources_linked() is True
+        assert store.count_nodes(orphan) == 0
+        assert store.count_nodes(source_id) == 2
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM sources WHERE id = %s;", (source_id,))
+        conn.commit()
+        assert store.source_ids() == []
