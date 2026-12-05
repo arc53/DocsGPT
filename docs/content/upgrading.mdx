@@ -299,6 +299,27 @@ A Confluence page is titled by its page title. Two Confluence pages or attachmen
 used to overwrite each other in a source; each now keeps its own file, named with its Confluence id
 (`Overview (123456).html`). The next sync of such a source indexes the one that was lost.
 
+#### Each document keeps its parse record, and each chunk its place
+
+A file's row now keeps its parse record in `parse`: the engine that read it and its version, a
+fingerprint of the parse settings, when it was parsed, its page count, the PDF trust check's warnings,
+and the file's OCR (`pages`, `requests`, tokens, pages failed or refused) and transcript (language,
+duration, provider) numbers. These were copied onto every chunk as `ocr_*`, `transcript_*` (the whole
+timed transcript included), `pdf_pages`, `parse_engine` and `parse_warnings`; new chunks no longer carry
+them. Word, Excel, PowerPoint, OpenDocument and EPUB files also give their row the document's own title,
+author and dates. Each new chunk carries `ordinal` (its place in its document, from 0), `char_start` and
+`char_end` (its range of the parsed text), `parent_id` (parent-child chunking) and, where the format
+says, `loc`: `page_start`/`page_end` for PDFs read through pypdfium2, pypdf or native OCR (not anydoc,
+which does not mark pages), `heading_path` for Markdown, reStructuredText, HTML and other Markdown output,
+`t_start`/`t_end` for audio, and `sheet`/`row_start`/`row_end` for spreadsheets. Chunks stored before
+keep their metadata until their file is indexed again; a sync adds none of this to a file that did not
+change, and embeds nothing for it.
+
+Three changes alter chunk text, so an affected file is embedded again the next time it is indexed: a
+Markdown or reStructuredText file with heading sections smaller than `min_tokens` (they merge now),
+a source using `classic_chunk` with a `chunk_overlap` (it is applied now), and a workbook read by the
+fallback Excel parser (every sheet is read now, not the first).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.
