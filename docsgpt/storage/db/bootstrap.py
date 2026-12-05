@@ -50,9 +50,10 @@ class LibcCheck(enum.Enum):
 
     #: No ``app_metadata`` table yet: check again after migrating.
     NOT_MIGRATED = "not_migrated"
-    #: Recorded, unchanged, rebuilt, or nothing to check (or the check itself could not run).
+    #: Recorded, unchanged, rebuilt, or nothing to check (or the server could not be reached).
     DONE = "done"
-    #: Some text index could not be rebuilt; lookups through it can miss rows.
+    #: Some text index could not be rebuilt, or the check broke off once it had reached the
+    #: database; lookups through an index left unrebuilt can miss rows.
     FAILED = "failed"
 
 
@@ -301,8 +302,9 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
     cut short is redone at the next check on whichever libc the server then has
     (rolling the image back included).
 
-    Never raises: an index that fails to rebuild is logged, the rebuild stays
-    marked unfinished so the next boot tries again, and the caller decides
+    Never raises: an index that fails to rebuild, or an error once the database
+    has been reached (a dropped connection mid-rebuild), is logged, the rebuild
+    stays marked unfinished so the next boot tries again, and the caller decides
     whether to go on.
 
     Args:
@@ -312,7 +314,8 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
     Returns:
         ``NOT_MIGRATED`` when the database has no ``app_metadata`` table yet, so
         the caller checks again after migrating; ``FAILED`` when an index could
-        not be rebuilt; ``DONE`` otherwise, including when the check could not run.
+        not be rebuilt or the check broke off after reaching ``app_metadata``;
+        ``DONE`` otherwise, including when the server could not be reached.
     """
     from sqlalchemy import create_engine, text
     from sqlalchemy.pool import NullPool
@@ -320,10 +323,12 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
     from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
 
     engine = create_engine(uri, isolation_level="AUTOCOMMIT", poolclass=NullPool, pool_pre_ping=False)
+    reached = False
     try:
         with engine.connect() as conn:
             if conn.execute(text("SELECT to_regclass('app_metadata')")).scalar() is None:
                 return LibcCheck.NOT_MIGRATED
+            reached = True
             libc = server_libc(_server_version(conn))
             if libc is None:
                 log.debug("ensure_database_ready: the server is not on Linux; no libc to record.")
@@ -368,6 +373,14 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
             log.info("ensure_database_ready: text indexes rebuilt for the %s C library.", libc)
             return LibcCheck.DONE
     except Exception as exc:  # noqa: BLE001 — a repair step; the migrations surface real faults
+        if reached:
+            # Past the probe the indexes may need rebuilding and may be half done: not sound.
+            log.error(
+                "ensure_database_ready: the check of the Postgres server's C library (libc) broke off: %s. "
+                "The indexes on text may still need rebuilding; the next check tries again.",
+                exc,
+            )
+            return LibcCheck.FAILED
         log.warning("ensure_database_ready: could not check the Postgres server's C library (libc): %s", exc)
         return LibcCheck.DONE
     finally:

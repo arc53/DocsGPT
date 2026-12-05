@@ -332,6 +332,33 @@ class TestAgainstARealServer:
         assert _recorded(connect) is None
         assert _filenodes(connect) == before
 
+    def test_a_check_that_breaks_off_after_reaching_the_database_counts_as_failed(
+        self, scratch_db, server, monkeypatch
+    ):
+        """A dropped connection mid-rebuild leaves stale indexes, so a strict caller must not migrate past it."""
+        from sqlalchemy.exc import OperationalError
+
+        uri, connect = scratch_db
+        _record(connect, "gnu")
+        before = _filenodes(connect)
+
+        def dropped(conn, log):
+            raise OperationalError("SELECT ...", {}, Exception("server closed the connection unexpectedly"))
+
+        monkeypatch.setattr(bootstrap, "_reindex_libc_collated", dropped)
+
+        assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.FAILED
+        assert _recorded(connect) == bootstrap.LIBC_REBUILDING
+        assert _filenodes(connect) == before
+
+        migrations = MagicMock()
+        with (
+            patch.object(bootstrap, "_run_migrations", migrations),
+            pytest.raises(bootstrap.TextIndexRebuildError),
+        ):
+            bootstrap.ensure_database_ready(uri, create_db=False, migrate=True, require_sound_indexes=True)
+        migrations.assert_not_called()
+
     def test_an_unreachable_server_never_stops_the_boot(self, caplog):
         with caplog.at_level(logging.WARNING):
             assert reindex_if_server_libc_changed("postgresql+psycopg://u:p@127.0.0.1:1/none", LOG) is LibcCheck.DONE
