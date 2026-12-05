@@ -11,9 +11,10 @@ from flask_restx import fields, Namespace, Resource
 from pydantic import ValidationError
 
 from docsgpt.agents.tools.path_utils import validate_tool_path
+from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
-from docsgpt.api.pat.rules import filter_listing, used_by_agent_allowlist
+from docsgpt.api.pat.rules import allowed_ids, filter_listing, missing_scope_response, used_by_agent_allowlist
 from docsgpt.api.user.tasks import (
     convert_source_to_wiki,
     extract_graph,
@@ -27,6 +28,7 @@ from docsgpt.api.user.resource_access import (
     created_by_payload,
     creator_payloads,
     delete_settings,
+    ResourceAccess,
     payload_for,
     settings_many,
     workspace_allowed_actions,
@@ -72,18 +74,20 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPageConflict,
     WikiPagesRepository,
-    _content_hash,
     rebuild_wiki_directory_structure,
+    wiki_reembed_key,
 )
 from docsgpt.storage.db import source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
+from docsgpt.storage.db.source_record import SourceOperationalState, record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
 from docsgpt.vectorstore.index_lock import SourceBusy
 from docsgpt.vectorstore.vector_creator import VectorCreator
 from docsgpt.vectorstore.staged_rebuild import discard_staged_index
 from docsgpt.workspaces.context import Workspace, WorkspaceError
+from docsgpt.workspaces.outside import team_policy
 from docsgpt.workspaces.principal import is_principal_id
 
 
@@ -120,24 +124,6 @@ _WIKI_NO_SYNC = "A wiki is edited in place and doesn't sync."
 def _sync_refusal(text: str, code: str, status: int = 400) -> Response:
     """A refused sync request: ``error_response`` with the text under ``message`` too, which older callers read."""
     return error_response(text, status, message=text, code=code)
-
-
-def _wiki_store_refusal():
-    """The 400 when the vector store can't re-embed single wiki pages (Elasticsearch), or ``None``.
-
-    A wiki page's edit re-embeds just that page; a store that can't list and
-    delete single chunks would keep the old chunks, so search would answer
-    from the page as it was. Refused before anything is written.
-
-    Returns:
-        Optional[Response]: The refusal (code ``wiki_unsupported``), or ``None``.
-    """
-    if VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        return None
-    return _sync_refusal(
-        f"Wikis need a vector store that can change single pages; the {settings.VECTOR_STORE} store can't.",
-        "wiki_unsupported",
-    )
 
 
 def _with_scheme(url: str) -> str:
@@ -373,14 +359,8 @@ def _sync_paused(row: dict) -> Optional[dict]:
 
 
 def _metadata(row: dict) -> dict:
-    """A source row's ``metadata`` as a dict (its legacy JSON text read); ``{}`` for anything else."""
-    metadata = row.get("metadata")
-    if isinstance(metadata, str):
-        try:
-            metadata = json.loads(metadata)
-        except ValueError:
-            return {}
-    return metadata if isinstance(metadata, dict) else {}
+    """A source row's operational state (``metadata``) as a dict (its legacy JSON text read); ``{}`` otherwise."""
+    return SourceOperationalState.parse(row.get("metadata")).as_dict()
 
 
 _INGEST_LIMIT_KEYS = ("state", "indexed_files", "total_files", "skipped_files", "indexed_tokens", "limit", "at")
@@ -601,14 +581,10 @@ class CombinedJson(Resource):
                 entry = {
                     "id": str(index["id"]),
                     "name": index.get("name"),
-                    "date": index.get("date"),
-                    "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
-                    "tokens": index.get("tokens", ""),
-                    "retriever": index.get("retriever", "classic"),
+                    **record_fields(index),
                     "syncFrequency": index.get("sync_frequency", ""),
                     "provider": provider,
-                    "is_nested": bool(index.get("directory_structure")),
                     "type": index.get("type", "file"),
                     # Lenient read (D7): always emit a fully-defaulted config so
                     # the frontend edit modal can pre-fill from a legacy {} row.
@@ -621,6 +597,8 @@ class CombinedJson(Resource):
                     # to this list, and a website source opens as one.
                     "website": _website_summary(index),
                     "files": _file_count(index),
+                    # No files to copy: a wiki conversion enables it in place, which its editors may do.
+                    "blank": _source_is_blank(index),
                     # As in the paginated listing (SourcesRepository.list_for_user).
                     "ingestStatus": index.get("ingest_status"),
                     "sync_paused": sync_pauses.get(str(index["id"])) or _sync_paused(index),
@@ -684,7 +662,8 @@ class PaginatedSources(Resource):
             "was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, "
             "indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) "
             "and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that "
-            "may not run, or that the source has turned off; else null). ``kind_counts`` "
+            "may not run, or that the source has turned off; else null). ``blank`` is true for a source with no "
+            "files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` "
             "counts every "
             "kind with the "
             "search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search "
@@ -695,7 +674,7 @@ class PaginatedSources(Resource):
         params={
             "page": "Page number, from 1",
             "rows": "Rows per page",
-            "sort": "date (default), name, tokens, type, created_at or updated_at",
+            "sort": "date (default; last_synced_at is the same), name, tokens, type, created_at or updated_at",
             "order": "asc or desc (default)",
             "search": "Substring of the name, case-insensitive",
             "kind": (
@@ -860,14 +839,10 @@ class PaginatedSources(Resource):
                 entry = {
                     "id": str(doc["id"]),
                     "name": doc.get("name", ""),
-                    "date": doc.get("date", ""),
-                    "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
-                    "tokens": doc.get("tokens", ""),
-                    "retriever": doc.get("retriever", "classic"),
+                    **record_fields(doc),
                     "syncFrequency": doc.get("sync_frequency", ""),
                     "provider": provider,
-                    "isNested": bool(doc.get("directory_structure")),
                     "type": doc.get("type", "file"),
                     # Lenient read (D7): always emit a fully-defaulted
                     # config so the edit modal can pre-fill, even for a
@@ -885,6 +860,8 @@ class PaginatedSources(Resource):
                     "connectionId": _connection_id(doc) if owned else None,
                     "website": _website_summary(doc),
                     "files": _file_count(doc),
+                    # No files to copy: a wiki conversion enables it in place, which its editors may do.
+                    "blank": _source_is_blank(doc),
                     # A team source's sync skipped for want of a payer: its team connection's
                     # pause, derived now, else the scheduler's flag.
                     "sync_paused": sync_pauses.get(str(doc["id"])) or _sync_paused(doc),
@@ -975,13 +952,10 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
     source_id = resolved_id
 
     try:
-        if settings.VECTOR_STORE == "faiss":
-            index_path = f"indexes/{resolved_id}"
-            # index.pkl is the legacy sidecar; index.json the current one.
-            # Older sources have only the former, so clear whichever exist.
-            for index_file in ("index.faiss", "index.json", "index.pkl"):
-                if storage.file_exists(f"{index_path}/{index_file}"):
-                    storage.delete_file(f"{index_path}/{index_file}")
+        store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+        if store_class.builds_index_files():
+            # The stored index files that exist (FAISS: older sources have only the legacy index.pkl).
+            store_class.delete_index_files(storage, resolved_id)
         else:
             vectorstore = VectorCreator.create_vectorstore(
                 settings.VECTOR_STORE,
@@ -1025,7 +999,33 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             f"Error deleting source row: {err}", exc_info=True
         )
         return False
+    _delete_source_graph(resolved_id)
     return True
+
+
+def _delete_source_graph(source_id: str) -> None:
+    """Delete a deleted source's graph rows, tombstones included. Best effort.
+
+    The graph tables have no foreign key to ``sources``; what a failure here
+    leaves behind, the orphan sweep (``cleanup_orphaned_graphs``) removes.
+
+    Args:
+        source_id: The deleted source.
+    """
+    if not graphrag_available():
+        return
+    try:
+        from docsgpt.graphrag.store import GraphStore
+
+        store = GraphStore()
+        try:
+            store.delete_by_source(source_id, keep_tombstones=False)
+        finally:
+            store.close()
+    except Exception as err:
+        current_app.logger.warning(
+            f"Could not delete the graph of deleted source {source_id}; the orphan sweep will: {err}",
+        )
 
 
 @sources_ns.route("/delete_old")
@@ -1781,8 +1781,19 @@ def _unsupported_retrieval_warnings(config) -> list:
 
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    store_cls = VectorCreator.vectorstores.get(settings.VECTOR_STORE)
-    if getattr(store_cls, "score_kind", None) != "cosine_similarity":
+    if "score_threshold" in VectorCreator.capabilities(settings.VECTOR_STORE):
+        return warnings
+    try:
+        per_index = VectorCreator.store_class(settings.VECTOR_STORE).score_threshold_per_index
+    except ValueError:
+        per_index = False
+    if per_index:
+        warnings.append(
+            f"score_threshold applies only where the configured vector store "
+            f"'{settings.VECTOR_STORE}' reports cosine similarity (an index of "
+            f"unit-length vectors); on another index it is ignored."
+        )
+    else:
         warnings.append(
             f"score_threshold is ignored by the configured vector store "
             f"'{settings.VECTOR_STORE}', which does not report cosine "
@@ -1814,8 +1825,9 @@ _wiki_page_edit_model = sources_ns.model(
     {
         "path": fields.String(required=True, description="Page path"),
         "content": fields.String(required=True, description="Markdown content"),
+        "title": fields.String(description="Page title; omitted keeps the page's current title"),
         "expected_version": fields.Integer(
-            description="Optimistic-lock version from the last read"
+            description="Optimistic-lock version from the last read; 0 creates the page only"
         ),
     },
 )
@@ -1847,9 +1859,6 @@ class CreateWikiSource(Resource):
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
-        refusal = _wiki_store_refusal()
-        if refusal:
-            return refusal
         data = request.get_json(silent=True) or {}
         missing_fields = check_required_fields(data, ["name"])
         if missing_fields:
@@ -1892,8 +1901,9 @@ class CreateWikiSource(Resource):
                     # correctly-embedded source as stale on every startup.
                     model=settings.EMBEDDINGS_NAME,
                 )
+                seed_page = None
                 if initial_content:
-                    WikiPagesRepository(conn).upsert(
+                    seed_page = WikiPagesRepository(conn).upsert(
                         source_id,
                         WIKI_INDEX_PATH,
                         initial_content,
@@ -1916,17 +1926,14 @@ class CreateWikiSource(Resource):
                 f"Error creating wiki source: {err}", exc_info=True
             )
             return make_response(jsonify({"success": False}), 400)
-        if initial_content:
+        if seed_page:
             try:
                 reembed_wiki_page.delay(
                     source_id,
                     WIKI_INDEX_PATH,
-                    _content_hash(initial_content),
+                    seed_page.get("content_hash") or "",
                     user=owner,
-                    idempotency_key=(
-                        f"reembed-wiki:{source_id}:{WIKI_INDEX_PATH}:"
-                        f"{_content_hash(initial_content)}"
-                    ),
+                    idempotency_key=wiki_reembed_key(seed_page),
                 )
             except Exception as err:
                 current_app.logger.error(
@@ -2017,16 +2024,14 @@ class WikiPage(Resource):
     @api.expect(_wiki_page_edit_model)
     @api.doc(
         description="Create or overwrite a wiki page (human edit). Write access "
-        "required; a stale expected_version returns 409."
+        "required; a stale expected_version, or one for a page deleted since, returns 409. "
+        "expected_version 0 creates the page only, and returns 409 when the path holds one."
     )
     def put(self, source_id):
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
-        refusal = _wiki_store_refusal()
-        if refusal:
-            return refusal
         data = request.get_json(silent=True) or {}
         missing_fields = check_required_fields(data, ["path", "content"])
         if missing_fields:
@@ -2037,7 +2042,28 @@ class WikiPage(Resource):
                 jsonify({"success": False, "message": "Invalid page path"}), 400
             )
         content = data["content"]
+        if not isinstance(content, str):
+            return make_response(jsonify({"success": False, "message": "content must be text"}), 400)
+        # The cap the agent's wiki tool enforces, in UTF-8 bytes.
+        size = len(content.encode("utf-8"))
+        if size > MAX_WIKI_PAGE_BYTES:
+            return make_response(
+                jsonify({
+                    "success": False,
+                    "message": f"Page too large: {size} bytes exceeds the {MAX_WIKI_PAGE_BYTES} byte limit.",
+                }),
+                413,
+            )
+        title = data.get("title")
+        if title is not None and not isinstance(title, str):
+            return make_response(jsonify({"success": False, "message": "title must be text"}), 400)
         expected_version = data.get("expected_version")
+        # 0 is create-only: the editor's save of a page deleted since it was read.
+        if expected_version is not None and (
+            not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0
+        ):
+            message = "expected_version must be a whole number, 0 to create the page only"
+            return make_response(jsonify({"success": False, "message": message}), 400)
         try:
             with db_session() as conn:
                 # Owner or team editor; writes and re-embeds run as the owner.
@@ -2052,6 +2078,7 @@ class WikiPage(Resource):
                         resolved_source_id,
                         path,
                         content,
+                        title=title,
                         updated_by=user,
                         updated_via="human",
                         expected_version=expected_version,
@@ -2079,12 +2106,9 @@ class WikiPage(Resource):
             reembed_wiki_page.delay(
                 resolved_source_id,
                 path,
-                _content_hash(content),
+                page.get("content_hash") or "",
                 user=owner,
-                idempotency_key=(
-                    f"reembed-wiki:{resolved_source_id}:{path}:"
-                    f"{_content_hash(content)}"
-                ),
+                idempotency_key=wiki_reembed_key(page),
             )
         except Exception as err:
             current_app.logger.error(
@@ -2203,21 +2227,72 @@ def _enable_wiki_inline(conn, doc, owner):
     )
 
 
+def _acts_for_owner(ra: ResourceAccess) -> bool:
+    """Whether the caller owns the source, or holds a role in the team that owns it.
+
+    Args:
+        ra: The caller's access to the source.
+
+    Returns:
+        False for someone who reaches it through a share.
+    """
+    return ra.access == "owner" or bool(ra.is_team_item and ra.team_role and not ra.via_team_id)
+
+
+def _move_agents_refusal(conn, ra: ResourceAccess):
+    """The response refusing a conversion's ``move_agents``, or None when the caller may ask for it.
+
+    The move repoints every agent of the source's owner (the team's, for a
+    team's source), so it takes what editing those agents takes: a token
+    needs ``agents:write`` and no agent allowlist (it would reach agents
+    outside it), and the caller must own the source or, for a team's source,
+    hold a team role that edits the team's agents. An editor of someone
+    else's source has no say over that person's agents.
+
+    Args:
+        conn: Open database connection.
+        ra: The caller's access to the source.
+
+    Returns:
+        The 403 response, or None.
+    """
+    refusal = missing_scope_response(request, "agents:write")
+    if refusal is not None:
+        body, status = refusal
+        return make_response(jsonify(body), status)
+    if allowed_ids(request, "agents") is not None:
+        message = "A token limited to some agents can't move every agent that uses this source."
+        return make_response(jsonify({"success": False, "message": message}), 403)
+    if ra.access == "owner":
+        return None
+    if _acts_for_owner(ra):
+        policy = team_policy(conn, ra.team_id)
+        if "edit" in workspace_allowed_actions("agent", ra.team_role, policy=policy):
+            return None
+    message = "Only the source's owner can move its agents to the wiki."
+    return make_response(jsonify({"success": False, "message": message}), 403)
+
+
 @sources_ns.route("/sources/<string:source_id>/wiki/convert")
 class ConvertSourceToWiki(Resource):
     @api.doc(
         description="Convert an ingested source into a wiki. A blank source is "
-        "enabled inline; a source with files runs a conversion task (poll its "
-        "status for the per-file summary). Write access required (owner/editor)."
+        "enabled inline; a source with files is copied into a new wiki source "
+        "('<name> (wiki)', same folder and settings, graph off) by a task, and "
+        "the original keeps its chunks, graph and sync (poll the task for the "
+        "per-file summary; source_id names the copy). Body: move_agents (bool) "
+        "points the owner's agents that use the original at the copy; it needs "
+        "the source's owner (or, for a team's source, a team role that edits "
+        "the team's agents) and, for a token, agents:write with no agent "
+        "allowlist. Write access required (owner/editor); copying a source "
+        "takes its owner, or a member of the team that owns it."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
-        refusal = _wiki_store_refusal()
-        if refusal:
-            return refusal
+        move_agents = (request.get_json(silent=True) or {}).get("move_agents") is True
         try:
             with db_session() as conn:
                 # Owner or team editor; writes and re-embeds run as the owner.
@@ -2225,6 +2300,10 @@ class ConvertSourceToWiki(Resource):
                     doc, ra = load_source(conn, source_id, user, "edit")
                 except AccessDenied as err:
                     return denied_response(err)
+                if move_agents:
+                    refusal = _move_agents_refusal(conn, ra)
+                    if refusal is not None:
+                        return refusal
                 owner = ra.owner_id
                 resolved_source_id = str(doc["id"])
                 # A mid-ingest source has an incomplete directory structure, so
@@ -2276,19 +2355,29 @@ class ConvertSourceToWiki(Resource):
                         ),
                         200,
                     )
+                # The copy is a new source of the owner's, with none of the
+                # original's shares: an editor of someone else's source could
+                # not open it. A team's copy is the team's, as the original.
+                if not _acts_for_owner(ra):
+                    message = "Only the source's owner can copy it into a wiki."
+                    return make_response(jsonify({"success": False, "message": message}), 403)
         except Exception as err:
             current_app.logger.error(
                 f"Error preparing wiki conversion for {source_id}: {err}",
                 exc_info=True,
             )
             return make_response(jsonify({"success": False}), 400)
+        # Picked here so a redelivered task finds the copy it already made.
+        copy_id = str(uuid.uuid4())
         try:
             task = convert_source_to_wiki.delay(
                 source_id=resolved_source_id,
                 user=owner,
                 # The pages name the person who asked, never a team's principal.
                 actor_id=user,
-                idempotency_key=f"convert-wiki:{resolved_source_id}",
+                copy_id=copy_id,
+                move_agents=move_agents,
+                idempotency_key=f"convert-wiki:{resolved_source_id}:{copy_id}",
             )
         except Exception as err:
             current_app.logger.error(
@@ -2297,7 +2386,7 @@ class ConvertSourceToWiki(Resource):
             )
             return make_response(jsonify({"success": False}), 400)
         return make_response(
-            jsonify({"success": True, "task_id": task.id}), 200
+            jsonify({"success": True, "task_id": task.id, "source_id": copy_id}), 200
         )
 
 
@@ -2398,19 +2487,22 @@ def _graph_overview_payload(source_id: str, limit: int) -> dict:
 
     Returns:
         dict: ``{"nodes": [...], "edges": [...], "stats": {"nodes": int,
-        "edges": int}}``.
+        "edges": int, "not_extracted": int}}``, where ``not_extracted`` is how
+        many of the source's chunks the graph does not cover (past the
+        extraction cap, failed, or still to come in a running build).
     """
     from docsgpt.graphrag.store import GraphStore
 
     store = GraphStore()
     node_count = store.count_nodes(source_id)
+    not_extracted = store.count_unextracted_chunks(source_id)
     if node_count == 0:
-        return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0}}
+        return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0, "not_extracted": not_extracted}}
     overview = store.get_graph_overview(source_id, limit)
     return {
         "nodes": overview["nodes"],
         "edges": overview["edges"],
-        "stats": {"nodes": node_count, "edges": store.count_edges(source_id)},
+        "stats": {"nodes": node_count, "edges": store.count_edges(source_id), "not_extracted": not_extracted},
     }
 
 
@@ -2434,8 +2526,10 @@ def _int_arg(name: str, default: int) -> int:
 class SourceGraph(Resource):
     @api.doc(
         description="Bounded knowledge-graph overview for a graphrag source: "
-        "top nodes by degree and the edges among them (read access: owner or "
-        "shared). Returns empty lists when no graph has been built yet."
+        "top nodes by degree and the edges among them, and stats with the whole "
+        "graph's node and edge counts and how many chunks are not extracted "
+        "(read access: owner or shared). Returns empty lists when no graph has "
+        "been built yet."
     )
     def get(self, source_id):
         decoded_token = request.decoded_token

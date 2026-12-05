@@ -351,6 +351,7 @@ export default function ConnectWizard({
   const {
     graphRAGAvailable,
     hybridAvailable,
+    storeCapabilities,
     availableModels,
     decision,
     sourceOcr,
@@ -1364,6 +1365,7 @@ export default function ConnectWizard({
         onChange={setRetrievalOptions}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
         linksAvailable={sourceHasFileLinks(connector.key)}

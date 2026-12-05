@@ -241,33 +241,31 @@ read_env_value() {
 configure_vector_store() {
     echo -e "\n${DEFAULT_FG}${BOLD}Vector Store Configuration${NC}"
     echo -e "${DEFAULT_FG}Choose your vector store:${NC}"
-    echo -e "${YELLOW}1) FAISS (default, local)${NC}"
-    echo -e "${YELLOW}2) Elasticsearch${NC}"
-    echo -e "${YELLOW}3) Qdrant${NC}"
+    echo -e "${YELLOW}1) pgvector (default: in the bundled Postgres, every feature)${NC}"
+    echo -e "${YELLOW}2) FAISS (local files; no hybrid search or GraphRAG)${NC}"
+    echo -e "${YELLOW}3) Qdrant (no hybrid search or GraphRAG)${NC}"
+    echo -e "${DEFAULT_FG}Community-supported (basic features, an optional dependency):${NC}"
     echo -e "${YELLOW}4) Milvus${NC}"
-    echo -e "${YELLOW}5) PGVector${NC}"
+    echo -e "${YELLOW}5) Elasticsearch${NC}"
+    echo -e "${YELLOW}6) MongoDB (Atlas Vector Search)${NC}"
     echo -e "${YELLOW}b) Back${NC}"
     echo
-    read -rp "$(echo -e "${DEFAULT_FG}Choose option (1-5, or b): ${NC}")" vs_choice
+    read -rp "$(echo -e "${DEFAULT_FG}Choose option (1-6, or b): ${NC}")" vs_choice
 
     case "$vs_choice" in
+        1|2|3|4|5|6) remove_env_keys VECTOR_STORE ;;
+    esac
+    case "$vs_choice" in
         1)
-            write_env VECTOR_STORE "faiss"
-            echo -e "${GREEN}Vector store set to FAISS.${NC}"
+            write_env VECTOR_STORE "pgvector"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter a pgvector connection string (leave empty to use the bundled Postgres): ${NC}")" pgvector_conn
+            remove_env_keys PGVECTOR_CONNECTION_STRING
+            [ -n "$pgvector_conn" ] && write_env PGVECTOR_CONNECTION_STRING "$pgvector_conn"
+            echo -e "${GREEN}Vector store set to pgvector.${NC}"
             ;;
         2)
-            write_env VECTOR_STORE "elasticsearch"
-            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch URL (e.g. http://localhost:9200): ${NC}")" elastic_url
-            [ -n "$elastic_url" ] && write_env ELASTIC_URL "$elastic_url"
-            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch Cloud ID (leave empty if using URL): ${NC}")" elastic_cloud_id
-            [ -n "$elastic_cloud_id" ] && write_env ELASTIC_CLOUD_ID "$elastic_cloud_id"
-            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch username (leave empty if none): ${NC}")" elastic_user
-            [ -n "$elastic_user" ] && write_env ELASTIC_USERNAME "$elastic_user"
-            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch password (leave empty if none): ${NC}")" elastic_pass
-            [ -n "$elastic_pass" ] && write_env ELASTIC_PASSWORD "$elastic_pass"
-            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch index name (default: docsgpt): ${NC}")" elastic_index
-            write_env ELASTIC_INDEX "${elastic_index:-docsgpt}"
-            echo -e "${GREEN}Vector store set to Elasticsearch.${NC}"
+            write_env VECTOR_STORE "faiss"
+            echo -e "${GREEN}Vector store set to FAISS.${NC}"
             ;;
         3)
             write_env VECTOR_STORE "qdrant"
@@ -287,22 +285,71 @@ configure_vector_store() {
             [ -n "$milvus_token" ] && write_env MILVUS_TOKEN "$milvus_token"
             read -rp "$(echo -e "${DEFAULT_FG}Enter Milvus collection name (default: docsgpt): ${NC}")" milvus_collection
             write_env MILVUS_COLLECTION_NAME "${milvus_collection:-docsgpt}"
+            use_store_extra milvus
             echo -e "${GREEN}Vector store set to Milvus.${NC}"
             ;;
         5)
-            write_env VECTOR_STORE "pgvector"
-            read -rp "$(echo -e "${DEFAULT_FG}Enter PGVector connection string (e.g. postgresql://user:pass@host:5432/db): ${NC}")" pgvector_conn
-            [ -n "$pgvector_conn" ] && write_env PGVECTOR_CONNECTION_STRING "$pgvector_conn"
-            echo -e "${GREEN}Vector store set to PGVector.${NC}"
+            write_env VECTOR_STORE "elasticsearch"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch URL (e.g. http://localhost:9200): ${NC}")" elastic_url
+            [ -n "$elastic_url" ] && write_env ELASTIC_URL "$elastic_url"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch Cloud ID (leave empty if using URL): ${NC}")" elastic_cloud_id
+            [ -n "$elastic_cloud_id" ] && write_env ELASTIC_CLOUD_ID "$elastic_cloud_id"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch username (leave empty if none): ${NC}")" elastic_user
+            [ -n "$elastic_user" ] && write_env ELASTIC_USERNAME "$elastic_user"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch password (leave empty if none): ${NC}")" elastic_pass
+            [ -n "$elastic_pass" ] && write_env ELASTIC_PASSWORD "$elastic_pass"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch index name (default: docsgpt): ${NC}")" elastic_index
+            write_env ELASTIC_INDEX "${elastic_index:-docsgpt}"
+            use_store_extra elasticsearch
+            echo -e "${GREEN}Vector store set to Elasticsearch.${NC}"
+            ;;
+        6)
+            write_env VECTOR_STORE "mongodb"
+            read -rp "$(echo -e "${DEFAULT_FG}Enter MongoDB Atlas connection string (mongodb+srv://...): ${NC}")" mongo_uri
+            [ -n "$mongo_uri" ] && write_env MONGO_URI "$mongo_uri"
+            use_store_extra mongodb
+            echo -e "${GREEN}Vector store set to MongoDB.${NC}"
             ;;
         b|B) return ;;
         *) echo -e "\n${RED}Invalid choice.${NC}" ; sleep 1 ;;
     esac
 }
 
+# A community-supported store's client is an optional extra. Locally built images get it through
+# the EXTRAS build arg; the pre-built images leave it out.
+use_store_extra() {
+    local extra="$1" extras
+    if [[ "$COMPOSE_FILE" == "$COMPOSE_FILE_LOCAL" ]]; then
+        extras=$(read_env_value EXTRAS)
+        if [[ ",${extras}," != *",${extra},"* ]]; then
+            remove_env_keys EXTRAS
+            write_env EXTRAS "${extras:+${extras},}${extra}"
+        fi
+        echo -e "${GREEN}The ${extra} extra will be built into the images (EXTRAS=$(read_env_value EXTRAS)).${NC}"
+    else
+        echo -e "${YELLOW}The pre-built images leave out the ${extra} client, so this store will not work with them.${NC}"
+        echo -e "${YELLOW}Build the images locally instead (option 5 of the main menu, then choose this store again).${NC}"
+    fi
+}
+
+# The vector store. A rerun keeps the one in the .env it overwrites, since the sources are in it,
+# and an earlier .env without VECTOR_STORE keeps FAISS, the default when unset. A new install gets
+# pgvector, which the bundled Postgres image carries.
+ensure_vector_store() {
+    if grep -q "^VECTOR_STORE=" "$ENV_FILE" 2>/dev/null; then
+        return
+    fi
+    if [ -n "$PREVIOUS_VECTOR_STORE" ]; then
+        write_env VECTOR_STORE "$PREVIOUS_VECTOR_STORE"
+    elif [ "$HAD_ENV_FILE" -eq 0 ]; then
+        write_env VECTOR_STORE "pgvector"
+    fi
+}
+
 # Embeddings configuration
 configure_embeddings() {
     echo -e "\n${DEFAULT_FG}${BOLD}Embeddings Configuration${NC}"
+    echo -e "${YELLOW}Changing the model of an install that already has sources: run python -m docsgpt.scripts.reembed to re-embed them with it (a reingest re-embeds one source). Until then, searches on them degrade and their chunks can't be edited.${NC}"
     echo -e "${DEFAULT_FG}Choose your embeddings provider:${NC}"
     echo -e "${YELLOW}1) Granite multilingual (default, local)${NC}"
     echo -e "${YELLOW}2) OpenAI Embeddings${NC}"
@@ -661,6 +708,7 @@ configure_network_access() {
 
 # Main advanced settings menu
 prompt_advanced_settings() {
+    ensure_vector_store
     ensure_internal_key
     ensure_jwt_secret_key
     ensure_encryption_key
@@ -673,7 +721,8 @@ prompt_advanced_settings() {
 
     while true; do
         echo -e "\n${DEFAULT_FG}${BOLD}Advanced Settings${NC}"
-        echo -e "${YELLOW}1) Vector Store         ${NC}${DEFAULT_FG}(default: faiss)${NC}"
+        current_store=$(read_env_value VECTOR_STORE)
+        echo -e "${YELLOW}1) Vector Store         ${NC}${DEFAULT_FG}(now: ${current_store:-faiss})${NC}"
         echo -e "${YELLOW}2) Embeddings           ${NC}${DEFAULT_FG}(default: HuggingFace local)${NC}"
         echo -e "${YELLOW}3) Authentication       ${NC}${DEFAULT_FG}(default: none)${NC}"
         echo -e "${YELLOW}4) Integrations         ${NC}${DEFAULT_FG}(Google Drive, GitHub)${NC}"
@@ -1017,6 +1066,7 @@ PREVIOUS_ENCRYPTION_KEY_PREVIOUS=""
 PREVIOUS_JWT_SECRET_KEY=""
 PREVIOUS_INTERNAL_KEY=""
 PREVIOUS_API_URL=""
+PREVIOUS_VECTOR_STORE=""
 HAD_ENV_FILE=0
 if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
     HAD_ENV_FILE=1
@@ -1028,6 +1078,8 @@ if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
     PREVIOUS_INTERNAL_KEY=$(grep "^INTERNAL_KEY=" "$ENV_FILE" | tail -n 1 | cut -d= -f2-)
     # Offered again as the public address if DocsGPT is exposed on this run too.
     PREVIOUS_API_URL=$(read_env_value API_URL)
+    # Kept: the sources are in that store.
+    PREVIOUS_VECTOR_STORE=$(read_env_value VECTOR_STORE)
     echo -e "\n${YELLOW}${BOLD}Warning:${NC}${YELLOW} An existing .env file was found with the following settings:${NC}"
     head -3 "$ENV_FILE" | while IFS= read -r line; do echo -e "${DEFAULT_FG}  $line${NC}"; done
     total_lines=$(wc -l < "$ENV_FILE")
@@ -1035,7 +1087,7 @@ if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
         echo -e "${DEFAULT_FG}  ... and $((total_lines - 3)) more lines${NC}"
     fi
     echo
-    echo -e "${DEFAULT_FG}Its INTERNAL_KEY, JWT_SECRET_KEY and ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS) are kept.${NC}"
+    echo -e "${DEFAULT_FG}Its INTERNAL_KEY, JWT_SECRET_KEY, ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS) and VECTOR_STORE are kept.${NC}"
     read -rp "$(echo -e "${YELLOW}Running setup will overwrite this file. Continue? (y/N): ${NC}")" confirm_overwrite
     if [[ ! "$confirm_overwrite" =~ ^[yY]$ ]]; then
         echo -e "${GREEN}Setup cancelled. Your .env file was not modified.${NC}"

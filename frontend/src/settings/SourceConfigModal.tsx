@@ -27,6 +27,11 @@ import {
   connectionErrorMessage,
 } from '../connectors/connectionErrors';
 import { can } from '../utils/accessUtils';
+import { lastSyncedAt } from './sourceDetails';
+import SourceDetailsFields, {
+  type SourceDetails,
+  sourceDetailsChanges,
+} from './SourceDetailsFields';
 import { canSyncSource } from './sourceKinds';
 import { useCanChangeSyncSchedule } from './sourceSyncPause';
 import WebsiteSettingsFields, {
@@ -42,6 +47,7 @@ import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
   type RetrievalOptionsValue,
+  type StoreCapabilities,
   type SourceOcrMode,
   sourceHasFileLinks,
   sourceReadsFiles,
@@ -56,6 +62,8 @@ interface SourceConfigModalProps {
   onReingest: (document: Doc) => void;
   hybridAvailable?: boolean;
   graphRAGAvailable?: boolean;
+  // The vector store's capabilities (see RetrievalOptions).
+  storeCapabilities?: StoreCapabilities;
   availableModels?: Model[];
   // The decision-model controls the operator turned on (/api/config).
   decision?: DecisionFeatures;
@@ -92,6 +100,7 @@ export default function SourceConfigModal({
   onReingest,
   hybridAvailable = false,
   graphRAGAvailable = false,
+  storeCapabilities,
   availableModels = [],
   decision = NO_DECISION_FEATURES,
   sourceOcr = 'off',
@@ -125,6 +134,18 @@ export default function SourceConfigModal({
   const savedSchedule = (document?.syncFrequency || 'never') as SyncFrequency;
   const [schedule, setSchedule] = useState<SyncFrequency>(savedSchedule);
 
+  // Its name and description, saved through PATCH /api/sources/<id>. The
+  // baseline moves on with each details save, so a retry after a later step
+  // failed compares with what the source is called now.
+  const [savedDetails, setSavedDetails] = useState<SourceDetails>(() => ({
+    name: document?.name ?? '',
+    description: document?.description ?? '',
+  }));
+  const [details, setDetails] = useState<SourceDetails>(savedDetails);
+  const detailsChanges = sourceDetailsChanges(savedDetails, details);
+  const detailsChanged = Object.keys(detailsChanges).length > 0;
+  const nameMissing = !details.name.trim();
+
   const [initial, setInitial] = useState<RetrievalOptionsValue>(() =>
     configToOptions(document?.config),
   );
@@ -146,6 +167,12 @@ export default function SourceConfigModal({
       setInitial(hydrated);
       setOptions(hydrated);
       setSchedule(savedSchedule);
+      const opened = {
+        name: document?.name ?? '',
+        description: document?.description ?? '',
+      };
+      setSavedDetails(opened);
+      setDetails(opened);
       setSaving(false);
       setError(null);
       setReingestPrompt(false);
@@ -166,6 +193,35 @@ export default function SourceConfigModal({
   const retrievalChanged =
     JSON.stringify(optionsToConfig(initial)) !==
     JSON.stringify(optionsToConfig(options));
+
+  /**
+   * Saves the name and description when they changed.
+   *
+   * @returns The source fields that changed, or null when the save failed
+   *   (the error is shown).
+   */
+  const saveDetails = async (): Promise<Partial<Doc> | null> => {
+    if (!document?.id || !detailsChanged) return {};
+    const response = await userService.updateSource(
+      document.id,
+      detailsChanges,
+      token,
+    );
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.success) {
+      setError(
+        response.status === 403
+          ? t('settings.sources.configModal.errors.forbidden')
+          : t('settings.sources.configModal.errors.detailsFailed'),
+      );
+      return null;
+    }
+    setSavedDetails({
+      name: data.name ?? details.name.trim(),
+      description: data.description ?? details.description.trim(),
+    });
+    return { name: data.name, description: data.description };
+  };
 
   /**
    * Saves the first section (the website's settings or the schedule).
@@ -226,17 +282,32 @@ export default function SourceConfigModal({
     if (!document?.id || isReadOnly) return;
     setSaving(true);
     setError(null);
+    // What has saved so far, until onSaved reports it: a later request that
+    // throws (a fetch rejected) still reports it from the catch.
+    let unreported: Partial<Doc> = {};
+    const report = (patch: Partial<Doc>) => {
+      unreported = {};
+      if (Object.keys(patch).length) onSaved?.(patch);
+    };
     try {
-      const patch = await saveFirstSection();
-      if (patch === null) return;
+      const detailsPatch = await saveDetails();
+      if (detailsPatch === null) return;
+      unreported = detailsPatch;
+      const sectionPatch = await saveFirstSection();
+      if (sectionPatch === null) {
+        report(detailsPatch);
+        return;
+      }
+      const patch = { ...detailsPatch, ...sectionPatch };
+      unreported = patch;
       if (becomesGraphRAG) {
-        if (Object.keys(patch).length) onSaved?.(patch);
+        report(patch);
         closeModal();
         onEnableGraphRAG(document);
         return;
       }
       if (!retrievalChanged) {
-        if (Object.keys(patch).length) onSaved?.(patch);
+        report(patch);
         closeModal();
         return;
       }
@@ -247,7 +318,7 @@ export default function SourceConfigModal({
       );
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.success) {
-        if (Object.keys(patch).length) onSaved?.(patch);
+        report(patch);
         if (response.status === 403) {
           setError(t('settings.sources.configModal.errors.forbidden'));
         } else {
@@ -261,7 +332,7 @@ export default function SourceConfigModal({
       // The form's stored baseline is now the saved config; settle it so a
       // follow-up edit compares against the new state.
       setInitial(options);
-      onSaved?.({
+      report({
         ...patch,
         config: { ...document.config, ...optionsToConfig(options) },
       });
@@ -273,6 +344,7 @@ export default function SourceConfigModal({
         closeModal();
       }
     } catch {
+      report(unreported);
       setError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
       setSaving(false);
@@ -287,6 +359,7 @@ export default function SourceConfigModal({
   };
 
   const hasChanges =
+    detailsChanged ||
     retrievalChanged ||
     scheduleChanged ||
     (section === 'website' && website.changed);
@@ -347,7 +420,7 @@ export default function SourceConfigModal({
       submitLabel={t('settings.sources.configModal.save')}
       onSubmit={handleSave}
       pending={saving}
-      disabled={!hasChanges || !prescreenValid}
+      disabled={!hasChanges || !prescreenValid || nameMissing}
       footerStart={section && onSyncNow ? syncNowButton : undefined}
     />
   );
@@ -389,6 +462,11 @@ export default function SourceConfigModal({
         ) : (
           <div className="flex flex-col gap-4">
             {isReadOnly && <ViewOnlyNotice />}
+            <SourceDetailsFields
+              value={details}
+              onChange={setDetails}
+              disabled={isReadOnly}
+            />
             {section === 'website' && (
               <WebsiteSettingsFields
                 settings={website.settings}
@@ -396,7 +474,7 @@ export default function SourceConfigModal({
                 reports={website.reports}
                 loadFailed={website.loadFailed}
                 onRetry={website.retry}
-                syncedAt={document?.date}
+                syncedAt={document ? lastSyncedAt(document) : undefined}
               />
             )}
             {section === 'schedule' && canChangeSchedule && (
@@ -404,7 +482,7 @@ export default function SourceConfigModal({
                 <ScheduleRow
                   value={schedule}
                   onChange={setSchedule}
-                  syncedAt={document?.date}
+                  syncedAt={document ? lastSyncedAt(document) : undefined}
                 />
               </SettingRows>
             )}
@@ -415,6 +493,7 @@ export default function SourceConfigModal({
               disabled={isReadOnly}
               hybridAvailable={hybridAvailable}
               graphRAGAvailable={graphRAGAvailable}
+              storeCapabilities={storeCapabilities}
               availableModels={availableModels}
               decision={decision}
               linksAvailable={sourceHasFileLinks(document?.provider)}

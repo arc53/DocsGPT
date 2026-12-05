@@ -4526,6 +4526,7 @@
         "busy": "このソースでは別の変更が実行中です。完了してからもう一度お試しください。",
         "delete": "チャンクを削除できませんでした",
         "load": "チャンクを読み込めませんでした",
+        "reingest": "このソースは別の埋め込みモデルでインデックス化されています。チャンクを編集するには再インデックスしてください。",
         "save": "チャンクを保存できませんでした"
       },
       "chunkPosition": "チャンク {{n}} / {{total}} · {{tokens}} トークン",
@@ -4537,10 +4538,15 @@
       "chunks": "チャンク",
       "configModal": {
         "chunkingChangeHint": "チャンク分割の設定を変更しました。保存後、反映にはこのソースの再インデックスが必要です。",
+        "description": "説明",
+        "descriptionHint": "このソースの内容（自分とチーム向け）。",
         "errors": {
+          "detailsFailed": "名前と説明を保存できませんでした。もう一度お試しください。",
           "forbidden": "このソースの設定を編集する権限がありません。",
           "saveFailed": "設定の保存に失敗しました。もう一度お試しください。"
         },
+        "name": "名前",
+        "nameRequired": "名前を入力してください。",
         "prescreenInvalidHint": "LLM による選別の値を確認してください。取得する候補数はチャンク数以上、保持するチャンク数は取得する候補数以下である必要があります。",
         "reingestForOcr": "変更を保存しました。除外されていたスキャンされたページと画像は、再インデックス時に読み取られます。今すぐ再インデックスしますか？",
         "reingestLater": "後で",
@@ -4655,6 +4661,8 @@
           "noEntities": "エンティティが見つかりません",
           "noRelationships": "このエンティティには関係がありません。",
           "nodeLoadFailed": "このエンティティを読み込めませんでした。",
+          "notExtracted_one": "{{formatted}}件のチャンクが未抽出",
+          "notExtracted_other": "{{formatted}}件のチャンクが未抽出",
           "openInFiles": "ファイルで開く",
           "otherTypes": "その他: {{types}}",
           "otherTypesMore_one": "他{{formatted}}件",
@@ -4822,6 +4830,11 @@
             "agentic_tool": "オンデマンド検索ツール",
             "prefetch": "コンテキストに事前取得"
           },
+          "needsPgvector": {
+            "both": "ハイブリッドと GraphRAG には pgvector ベクトルストアが必要です。",
+            "graphrag": "GraphRAG には pgvector ベクトルストアが必要です。",
+            "hybrid": "ハイブリッドには pgvector ベクトルストアが必要です。"
+          },
           "note": "これらの変更は即時に反映されます。再インデックスは不要です。",
           "rephraseQuery": "検索前にクエリを言い換える",
           "retriever": "リトリーバー",
@@ -4835,6 +4848,7 @@
           "showLinksHint": "引用とエージェントに、同期元サービスでの各ファイルのリンクが渡されます。リンクを開くには、そのサービスでファイルへのアクセス権が必要です。",
           "similarityThreshold": "類似度しきい値",
           "similarityThresholdHint": "リトリーバーの類似度スコアがこの値（0〜1）未満のチャンクを除外します。関連度モデルではなく、リトリーバーのスコアで絞り込みます。",
+          "similarityThresholdMaybeIgnored": "ここではスコアがコサイン類似度の場合にのみ適用されるため、効果がないことがあります。削除するには欄を空にしてください。",
           "similarityThresholdPlaceholder": "なし",
           "tag": "再インデックス不要",
           "title": "検索"
@@ -4936,6 +4950,7 @@
         "scoreKinds": {
           "cosine_similarity": "類似度",
           "l2_distance": "距離",
+          "native": "スコア",
           "rrf": "RRF"
         },
         "showLess": "折りたたむ",
@@ -4969,7 +4984,6 @@
         "badRequest": "リクエストを読み取れませんでした。ページを再読み込みしてもう一度お試しください。",
         "badSyncFrequency": "その同期スケジュールは使用できません。",
         "changeBusy": "このソースでは別の変更がまだ実行中だったため、この変更は実行されませんでした。もう一度お試しください。",
-        "chunksUnsupported": "このベクトルストアではページ単位の変更ができません。代わりにソースを同期してください。",
         "fetched": "取得日時",
         "fetchedAt": "{{when}}に取得",
         "fetches": "このソースが取得する内容",
@@ -5045,7 +5059,7 @@
         "convert": {
           "action": "Wikiに変換",
           "confirm": "Wikiに変換",
-          "costIrreversible": "この操作は元に戻せません。以後はWikiページが正式な情報源になります。",
+          "costOriginal": "元のソースはファイル、同期、グラフを含めてそのまま残ります。不要になったら削除してください。",
           "costReparse": "ファイルは編集可能なページに再解析されます。特にPDFでは書式が簡略化されます。",
           "costSkipped": "テキスト以外のファイル（画像、バイナリ）はスキップされます。",
           "done": "完了",
@@ -5055,15 +5069,26 @@
             "generic": "変換に失敗しました。もう一度お試しください。"
           },
           "inProgress": "ファイルをWikiページに変換中…",
-          "intro": "「{{name}}」を、エージェントが読み書きできる編集可能なページのリビングWikiに変換します。",
-          "introGeneric": "このソースを、エージェントが読み書きできる編集可能なページのリビングWikiに変換します。",
+          "intro": "「{{name}}」を、エージェントが読み書きできる編集可能なページの新しいリビングWikiにコピーします。",
+          "introGeneric": "このソースを、エージェントが読み書きできる編集可能なページの新しいリビングWikiにコピーします。",
+          "introInPlace": "「{{name}}」を、エージェントが読み書きできる編集可能なページのリビングWikiに変えます。同じソースのままなので、エージェントと共有はそのまま使えます。",
+          "introInPlaceGeneric": "このソースを、エージェントが読み書きできる編集可能なページのリビングWikiに変えます。同じソースのままなので、エージェントと共有はそのまま使えます。",
+          "moveAgents": {
+            "description": "元のソースを使っているあなたのエージェントは、Wikiのページのインデックス作成が終わるとWikiを使います。共有リンクとチームのアクセスは元のソースに残ります。",
+            "label": "エージェントをWikiに移す"
+          },
           "skippedHeading": "スキップされたファイル",
+          "summaryAgentsPending": "Wikiのページのインデックス作成が終わると、エージェントはWikiに移ります。",
+          "summaryAgents_one": "{{count}}件のエージェントを移しました",
+          "summaryAgents_other": "{{count}}件のエージェントを移しました",
+          "summaryCopy": "Wikiは元のソースの隣にある新しいソースです。",
           "summaryPages_one": "{{count}}ページを作成しました",
           "summaryPages_other": "{{count}}ページを作成しました",
           "summarySkipped_one": "{{count}}件のファイルをスキップしました",
           "summarySkipped_other": "{{count}}件のファイルをスキップしました",
           "title": "リビングWikiに変換"
         },
+        "deleted": "このページは開いた後に削除されました。あなたの編集内容は下にあります。保存するとページが再作成されます。",
         "edit": "編集",
         "editPlaceholder": "Markdownでページを記述…",
         "editTitle": "ページを編集",
@@ -5092,11 +5117,12 @@
           "agent": "エージェント",
           "editedBy": "{{who}}が編集",
           "human": "人間",
+          "indexing": "インデックス作成中…",
+          "notIndexed": "未インデックス",
           "unknown": "不明",
           "version": "v{{version}}",
           "you": "あなた"
         },
-        "unsupported": "このベクトルストアではページ単位の変更ができないため、Wiki を保持できません。",
         "view": "Wikiを表示"
       }
     },

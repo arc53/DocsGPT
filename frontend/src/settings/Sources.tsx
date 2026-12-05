@@ -74,7 +74,6 @@ import {
   ActiveState,
   Doc,
   DocumentsProps,
-  type KnowledgeDoc,
   type SourceListScope,
   type UsageFilter,
 } from '../models/misc';
@@ -155,6 +154,7 @@ import {
   formatTokens,
   IngestBadge,
   ingestState,
+  lastSyncedAt,
 } from './sourceDetails';
 import { SourceKindToggle } from './SourceKindFilter';
 import {
@@ -176,15 +176,16 @@ const selectEvents = (state: {
 
 /**
  * A knowledge-list source in the paginated listing's shape, so a source view
- * opened from it picks the same view as from its card: `isNested` from
- * `is_nested`, and `website` and `files` as given (absent from an older
- * backend, which then opens a website in the file view).
+ * opened from it picks the same view as from its card: `isNested`, read from
+ * `is_nested` where an older backend still names it so, and `website` and
+ * `files` as given (absent from an older backend, which then opens a website
+ * in the file view).
  */
-function asListedDoc(doc: KnowledgeDoc): Doc {
-  const { is_nested: isNested, ...rest } = doc;
+function asListedDoc(doc: Doc & { is_nested?: boolean }): Doc {
+  const { is_nested: legacyNested, ...rest } = doc;
   return {
     ...rest,
-    isNested: doc.isNested ?? isNested,
+    isNested: doc.isNested ?? legacyNested,
     website: doc.website ?? null,
     files: doc.files ?? null,
   };
@@ -1150,7 +1151,7 @@ export default function Sources({
   // its byline, a sync started elsewhere, and its page changes.
   const websiteProps = {
     syncFrequency: documentToView?.syncFrequency,
-    syncedAt: documentToView?.date,
+    syncedAt: documentToView ? lastSyncedAt(documentToView) : undefined,
     settingsVersion,
     sync: viewSync,
     onSyncSettled: settleSync,
@@ -1575,7 +1576,7 @@ export default function Sources({
               connection={viewConnection}
               canSync={canSyncSource(documentToView)}
               syncFrequency={documentToView.syncFrequency}
-              syncedAt={documentToView.date}
+              syncedAt={lastSyncedAt(documentToView)}
             />
           ) : (
             <FileTree {...treeProps} />

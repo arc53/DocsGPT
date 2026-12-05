@@ -207,7 +207,6 @@ def _seed_source_for_reingest(pg_conn, *, user_id: str, name: str = "doc-set"):
         name,
         user_id=user_id,
         type="local",
-        retriever="classic",
         file_path=f"inputs/{user_id}/{name}",
         directory_structure={
             "stale.txt": {
@@ -309,7 +308,6 @@ class TestReingestSourceWorkerPublishes:
             "stable-set",
             user_id="alice",
             type="local",
-            retriever="classic",
             file_path="inputs/alice/stable-set",
             directory_structure=same_structure,
         )

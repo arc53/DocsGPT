@@ -850,14 +850,14 @@ class SimpleDirectoryReader(BaseReader):
         if parser_metadata:
             base_metadata.update(parser_metadata)
 
+        # The path within the input folder; a file outside one is named by
+        # its file name, never by its absolute path (a worker temp directory).
+        base_metadata['source'] = input_file.name
         if hasattr(self, 'input_dir'):
             try:
-                relative_path = str(input_file.relative_to(self.input_dir))
-                base_metadata['source'] = relative_path
+                base_metadata['source'] = str(input_file.relative_to(self.input_dir))
             except ValueError:
-                base_metadata['source'] = str(input_file)
-        else:
-            base_metadata['source'] = str(input_file)
+                pass
 
         if self.file_metadata is not None:
             custom_metadata = self.file_metadata(input_file.name)

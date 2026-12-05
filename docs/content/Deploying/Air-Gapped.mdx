@@ -41,12 +41,12 @@ On a machine with internet access, pull the images and save them to one file:
 TAG=<version>   # the release you deploy, e.g. 1.2.0; avoid latest in a mirror
 docker pull arc53/docsgpt:$TAG
 docker pull redis:6-alpine
-docker pull postgres:16-alpine
+docker pull arc53/docsgpt-postgres:16-0.8.7
 docker save -o docsgpt-images.tar \
-  arc53/docsgpt:$TAG redis:6-alpine postgres:16-alpine
+  arc53/docsgpt:$TAG redis:6-alpine arc53/docsgpt-postgres:16-0.8.7
 ```
 
-The backend image serves the web UI too, so the standalone stack needs no frontend image. Add `arc53/docsgpt-fe:$TAG` only if you run the checkout Compose files, which use it.
+`arc53/docsgpt-postgres` is `postgres:16-alpine` with the pgvector extension; take the tag from the `postgres` service of the Compose file you copy. The backend image serves the web UI too, so the standalone stack needs no frontend image. Add `arc53/docsgpt-fe:$TAG` only if you run the checkout Compose files, which use it.
 
 Copy `docsgpt-images.tar` and the [standalone Compose file](/Deploying/Docker-Deploying#quickest-setup-pre-built-images-no-checkout) into the air-gapped network, then load the images (or push them to your internal registry):
 
@@ -64,7 +64,7 @@ The [Kubernetes manifests](/Deploying/Kubernetes-Deploying) pin every image. The
 
 ```text
 arc53/docsgpt:1.2.0
-pgvector/pgvector:0.8.6-pg16
+arc53/docsgpt-postgres:16-0.8.7
 redis:7.4-alpine
 ```
 

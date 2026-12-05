@@ -4569,6 +4569,7 @@
         "busy": "Gerade läuft eine andere Änderung an dieser Quelle. Versuche es erneut, sobald sie fertig ist.",
         "delete": "Der Chunk konnte nicht gelöscht werden",
         "load": "Die Chunks konnten nicht geladen werden",
+        "reingest": "Diese Quelle wurde mit einem anderen Embedding-Modell indexiert. Indexiere sie neu, um ihre Chunks zu bearbeiten.",
         "save": "Der Chunk konnte nicht gespeichert werden"
       },
       "chunkPosition": "Chunk {{n}} von {{total}} · {{tokens}} Tokens",
@@ -4580,10 +4581,15 @@
       "chunks": "Chunks",
       "configModal": {
         "chunkingChangeHint": "Du hast eine Chunking-Einstellung geändert. Nach dem Speichern muss diese Quelle erneut indexiert werden, damit die Änderung wirkt.",
+        "description": "Beschreibung",
+        "descriptionHint": "Was diese Quelle enthält, für dich und dein Team.",
         "errors": {
+          "detailsFailed": "Name und Beschreibung konnten nicht gespeichert werden. Versuche es erneut.",
           "forbidden": "Du hast keine Berechtigung, die Konfiguration dieser Quelle zu bearbeiten.",
           "saveFailed": "Konfiguration konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
+        "name": "Name",
+        "nameRequired": "Gib einen Namen ein.",
         "prescreenInvalidHint": "Prüfe die Werte der LLM-Vorfilterung: Die abzurufenden Kandidaten müssen mindestens der Chunk-Anzahl entsprechen, und die zu behaltenden Chunks dürfen die Kandidatenzahl nicht überschreiten.",
         "reingestForOcr": "Deine Änderungen wurden gespeichert. Die ausgelassenen gescannten Seiten und Bilder werden erst bei einem erneuten Indexieren gelesen. Jetzt erneut indexieren?",
         "reingestLater": "Später",
@@ -4698,6 +4704,8 @@
           "noEntities": "Keine Entitäten gefunden",
           "noRelationships": "Keine Beziehungen für diese Entität.",
           "nodeLoadFailed": "Diese Entität konnte nicht geladen werden.",
+          "notExtracted_one": "{{formatted}} Chunk nicht extrahiert",
+          "notExtracted_other": "{{formatted}} Chunks nicht extrahiert",
           "openInFiles": "In Dateien öffnen",
           "otherTypes": "Sonstige: {{types}}",
           "otherTypesMore_one": "{{formatted}} weitere",
@@ -4865,6 +4873,11 @@
             "agentic_tool": "Suchwerkzeug auf Abruf",
             "prefetch": "Vorab in den Kontext laden"
           },
+          "needsPgvector": {
+            "both": "Hybrid und GraphRAG brauchen den Vektorspeicher pgvector.",
+            "graphrag": "GraphRAG braucht den Vektorspeicher pgvector.",
+            "hybrid": "Hybrid braucht den Vektorspeicher pgvector."
+          },
           "note": "Diese Änderungen wirken sofort, kein erneutes Indexieren nötig.",
           "rephraseQuery": "Anfrage vor der Suche umformulieren",
           "retriever": "Retriever",
@@ -4878,6 +4891,7 @@
           "showLinksHint": "Quellenangaben und der Agent erhalten den Link jeder Datei in dem Dienst, aus dem sie synchronisiert wurde. Zum Öffnen braucht man dort weiterhin Zugriff auf die Datei.",
           "similarityThreshold": "Ähnlichkeitsschwelle",
           "similarityThresholdHint": "Verwirft Chunks, deren Ähnlichkeitswert vom Retriever unter diesem Wert (0–1) liegt. Gefiltert wird nach dem Wert des Retrievers, nicht nach dem Relevanzmodell.",
+          "similarityThresholdMaybeIgnored": "Hier gilt er nur, wo die Werte Kosinus-Ähnlichkeiten sind, und wirkt daher vielleicht gar nicht. Leere das Feld, um ihn zu entfernen.",
           "similarityThresholdPlaceholder": "Keiner",
           "tag": "kein erneutes Indexieren",
           "title": "Abruf"
@@ -4980,6 +4994,7 @@
         "scoreKinds": {
           "cosine_similarity": "Ähnlichkeit",
           "l2_distance": "Distanz",
+          "native": "Score",
           "rrf": "RRF"
         },
         "showLess": "Weniger anzeigen",
@@ -5013,7 +5028,6 @@
         "badRequest": "Die Anfrage konnte nicht gelesen werden. Lade die Seite neu und versuche es erneut.",
         "badSyncFrequency": "Dieser Synchronisierungsplan ist nicht verfügbar.",
         "changeBusy": "Eine andere Änderung an dieser Quelle lief noch, daher wurde diese nicht ausgeführt. Versuche es erneut.",
-        "chunksUnsupported": "Dieser Vektorspeicher kann keine einzelnen Seiten ändern. Synchronisiere stattdessen die Quelle.",
         "fetched": "Abgerufen",
         "fetchedAt": "abgerufen {{when}}",
         "fetches": "Was diese Quelle abruft",
@@ -5090,7 +5104,7 @@
         "convert": {
           "action": "In Wiki umwandeln",
           "confirm": "In Wiki umwandeln",
-          "costIrreversible": "Dies ist nicht umkehrbar – die Wiki-Seiten sind dann die maßgebliche Quelle.",
+          "costOriginal": "Das Original bleibt unverändert, mit seinen Dateien, seiner Synchronisierung und seinem Graphen. Lösche es, wenn du es nicht mehr brauchst.",
           "costReparse": "Dateien werden neu in bearbeitbare Seiten geparst. Die Formatierung wird vereinfacht, besonders bei PDFs.",
           "costSkipped": "Nicht-Text-Dateien (Bilder, Binärdateien) werden übersprungen.",
           "done": "Fertig",
@@ -5100,15 +5114,26 @@
             "generic": "Umwandlung fehlgeschlagen. Bitte versuche es erneut."
           },
           "inProgress": "Dateien werden in Wiki-Seiten umgewandelt…",
-          "intro": "Wandle \"{{name}}\" in ein lebendiges Wiki aus bearbeitbaren Seiten um, die Agenten lesen und umschreiben können.",
-          "introGeneric": "Wandle diese Quelle in ein lebendiges Wiki aus bearbeitbaren Seiten um, die Agenten lesen und umschreiben können.",
+          "intro": "Kopiere \"{{name}}\" in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
+          "introGeneric": "Kopiere diese Quelle in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
+          "introInPlace": "Mache \"{{name}}\" zu einem lebendigen Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können. Es bleibt dieselbe Quelle, Agenten und Freigaben bleiben erhalten.",
+          "introInPlaceGeneric": "Mache diese Quelle zu einem lebendigen Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können. Es bleibt dieselbe Quelle, Agenten und Freigaben bleiben erhalten.",
+          "moveAgents": {
+            "description": "Deine Agenten, die das Original nutzen, verwenden das Wiki, sobald seine Seiten indexiert sind. Geteilte Links und Teamzugriff bleiben beim Original.",
+            "label": "Agenten in das Wiki verschieben"
+          },
           "skippedHeading": "Übersprungene Dateien",
+          "summaryAgentsPending": "Die Agenten wechseln zum Wiki, sobald seine Seiten indexiert sind.",
+          "summaryAgents_one": "{{count}} Agent verschoben",
+          "summaryAgents_other": "{{count}} Agenten verschoben",
+          "summaryCopy": "Das Wiki ist eine neue Quelle neben dem Original.",
           "summaryPages_one": "{{count}} Seite erstellt",
           "summaryPages_other": "{{count}} Seiten erstellt",
           "summarySkipped_one": "{{count}} Datei übersprungen",
           "summarySkipped_other": "{{count}} Dateien übersprungen",
           "title": "In ein lebendiges Wiki umwandeln"
         },
+        "deleted": "Diese Seite wurde seit dem Öffnen gelöscht. Deine Änderungen stehen unten – speichere, um sie neu anzulegen.",
         "edit": "Bearbeiten",
         "editPlaceholder": "Schreibe die Seite in Markdown…",
         "editTitle": "Seite bearbeiten",
@@ -5137,11 +5162,12 @@
           "agent": "Agent",
           "editedBy": "Bearbeitet von {{who}}",
           "human": "Mensch",
+          "indexing": "Wird indexiert…",
+          "notIndexed": "Nicht indexiert",
           "unknown": "unbekannt",
           "version": "v{{version}}",
           "you": "dir"
         },
-        "unsupported": "Dieser Vektorspeicher kann keine einzelnen Seiten ändern und daher kein Wiki aufnehmen.",
         "view": "Wiki anzeigen"
       }
     },

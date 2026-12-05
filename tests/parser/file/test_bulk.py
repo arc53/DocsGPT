@@ -956,3 +956,16 @@ def test_a_workbook_without_its_reader_is_skipped_by_name(tmp_path, monkeypatch,
     assert sorted(doc.text for doc in docs) == ["first file", "second file"]
     assert [Path(p).name for p, _ in reader.failed_files] == ["budget.xlsx"]
     assert "python-calamine" in reader.failed_files[0][1]
+
+
+def test_a_file_outside_any_input_dir_is_sourced_by_its_name_not_its_absolute_path(tmp_path):
+    from docsgpt.parser.file.bulk import SimpleDirectoryReader
+
+    path = tmp_path / "upload" / "notes.md"
+    path.parent.mkdir()
+    path.write_text("# Notes\n\nSome text.")
+
+    # Metadata is returned only with a ``file_metadata`` callable, as the ingest passes one.
+    docs = SimpleDirectoryReader(input_files=[str(path)], file_metadata=lambda name: {}).load_data()
+
+    assert docs and {doc.extra_info["source"] for doc in docs} == {"notes.md"}

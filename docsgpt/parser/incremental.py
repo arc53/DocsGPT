@@ -1156,22 +1156,36 @@ def add_chunks(
 
         return undo
 
+    def check(ids: Any, part_texts: List[str], part_metas: List[dict]) -> None:
+        # A short write is not retried (some of it may be in); what it left at
+        # its paths goes, so the batch is not in at all.
+        try:
+            _check_added(ids, store.rows_for(part_texts))
+        except RuntimeError:
+            try:
+                undo_strays(part_metas)()
+            except Exception:  # noqa: BLE001 - the short write is the error to report
+                logging.error("Could not delete what a short write left", exc_info=True)
+            raise
+
     if type(store).add_chunks is not BaseVectorStore.add_chunks:
-        _check_added(_with_retries(lambda: store.add_chunks(texts, metas), undo_strays(metas)), len(texts))
+        check(_with_retries(lambda: store.add_chunks(texts, metas), undo_strays(metas)), texts, metas)
         return len(texts)
     size = max(1, int(batch or _resolve_batch_size()))
     for start in range(0, len(texts), size):
         part_texts, part_metas = texts[start:start + size], metas[start:start + size]
         ids = _with_retries(lambda: store.add_texts(part_texts, metadatas=part_metas), undo_strays(part_metas))
-        _check_added(ids, len(part_texts))
+        check(ids, part_texts, part_metas)
         confirmed.update(str(cid) for cid in (ids or []))
     return len(texts)
 
 
 def _check_added(ids: Any, expected: int) -> None:
-    """Raise when a store says it added fewer chunks than it was given (not retried: some may be in).
+    """Raise when a store returns other than one id per row it should have written.
 
-    A store that returns no list says nothing either way.
+    ``expected`` is :meth:`BaseVectorStore.rows_for`: one per chunk, more on
+    a store that writes a long text as several rows. A store that returns no
+    list says nothing either way.
     """
     if isinstance(ids, (list, tuple)) and len(ids) != expected:
         raise RuntimeError(f"The vector store added {len(ids)} of {expected} chunks")

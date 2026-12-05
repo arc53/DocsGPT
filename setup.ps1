@@ -362,34 +362,29 @@ function Configure-VectorStore {
     Write-Host ""
     Write-ColorText "Vector Store Configuration" -ForegroundColor "White" -Bold
     Write-ColorText "Choose your vector store:" -ForegroundColor "White"
-    Write-ColorText "1) FAISS (default, local)" -ForegroundColor "Yellow"
-    Write-ColorText "2) Elasticsearch" -ForegroundColor "Yellow"
-    Write-ColorText "3) Qdrant" -ForegroundColor "Yellow"
+    Write-ColorText "1) pgvector (default: in the bundled Postgres, every feature)" -ForegroundColor "Yellow"
+    Write-ColorText "2) FAISS (local files; no hybrid search or GraphRAG)" -ForegroundColor "Yellow"
+    Write-ColorText "3) Qdrant (no hybrid search or GraphRAG)" -ForegroundColor "Yellow"
+    Write-ColorText "Community-supported (basic features, an optional dependency):" -ForegroundColor "White"
     Write-ColorText "4) Milvus" -ForegroundColor "Yellow"
-    Write-ColorText "5) PGVector" -ForegroundColor "Yellow"
+    Write-ColorText "5) Elasticsearch" -ForegroundColor "Yellow"
+    Write-ColorText "6) MongoDB (Atlas Vector Search)" -ForegroundColor "Yellow"
     Write-ColorText "b) Back" -ForegroundColor "Yellow"
     Write-Host ""
-    $vs_choice = Read-Host "Choose option (1-5, or b)"
+    $vs_choice = Read-Host "Choose option (1-6, or b)"
 
+    if (@("1", "2", "3", "4", "5", "6") -contains $vs_choice) { Remove-EnvKeys @("VECTOR_STORE") }
     switch ($vs_choice) {
         "1" {
-            Write-EnvValue VECTOR_STORE "faiss"
-            Write-ColorText "Vector store set to FAISS." -ForegroundColor "Green"
+            Write-EnvValue VECTOR_STORE "pgvector"
+            $pgvector_conn = Read-Host "Enter a pgvector connection string (leave empty to use the bundled Postgres)"
+            Remove-EnvKeys @("PGVECTOR_CONNECTION_STRING")
+            if ($pgvector_conn) { Write-EnvValue PGVECTOR_CONNECTION_STRING "$pgvector_conn" }
+            Write-ColorText "Vector store set to pgvector." -ForegroundColor "Green"
         }
         "2" {
-            Write-EnvValue VECTOR_STORE "elasticsearch"
-            $elastic_url = Read-Host "Enter Elasticsearch URL (e.g. http://localhost:9200)"
-            if ($elastic_url) { Write-EnvValue ELASTIC_URL "$elastic_url" }
-            $elastic_cloud_id = Read-Host "Enter Elasticsearch Cloud ID (leave empty if using URL)"
-            if ($elastic_cloud_id) { Write-EnvValue ELASTIC_CLOUD_ID "$elastic_cloud_id" }
-            $elastic_user = Read-Host "Enter Elasticsearch username (leave empty if none)"
-            if ($elastic_user) { Write-EnvValue ELASTIC_USERNAME "$elastic_user" }
-            $elastic_pass = Read-Host "Enter Elasticsearch password (leave empty if none)"
-            if ($elastic_pass) { Write-EnvValue ELASTIC_PASSWORD "$elastic_pass" }
-            $elastic_index = Read-Host "Enter Elasticsearch index name (default: docsgpt)"
-            if ([string]::IsNullOrEmpty($elastic_index)) { $elastic_index = "docsgpt" }
-            Write-EnvValue ELASTIC_INDEX "$elastic_index"
-            Write-ColorText "Vector store set to Elasticsearch." -ForegroundColor "Green"
+            Write-EnvValue VECTOR_STORE "faiss"
+            Write-ColorText "Vector store set to FAISS." -ForegroundColor "Green"
         }
         "3" {
             Write-EnvValue VECTOR_STORE "qdrant"
@@ -412,13 +407,31 @@ function Configure-VectorStore {
             $milvus_collection = Read-Host "Enter Milvus collection name (default: docsgpt)"
             if ([string]::IsNullOrEmpty($milvus_collection)) { $milvus_collection = "docsgpt" }
             Write-EnvValue MILVUS_COLLECTION_NAME "$milvus_collection"
+            Use-StoreExtra "milvus"
             Write-ColorText "Vector store set to Milvus." -ForegroundColor "Green"
         }
         "5" {
-            Write-EnvValue VECTOR_STORE "pgvector"
-            $pgvector_conn = Read-Host "Enter PGVector connection string (e.g. postgresql://user:pass@host:5432/db)"
-            if ($pgvector_conn) { Write-EnvValue PGVECTOR_CONNECTION_STRING "$pgvector_conn" }
-            Write-ColorText "Vector store set to PGVector." -ForegroundColor "Green"
+            Write-EnvValue VECTOR_STORE "elasticsearch"
+            $elastic_url = Read-Host "Enter Elasticsearch URL (e.g. http://localhost:9200)"
+            if ($elastic_url) { Write-EnvValue ELASTIC_URL "$elastic_url" }
+            $elastic_cloud_id = Read-Host "Enter Elasticsearch Cloud ID (leave empty if using URL)"
+            if ($elastic_cloud_id) { Write-EnvValue ELASTIC_CLOUD_ID "$elastic_cloud_id" }
+            $elastic_user = Read-Host "Enter Elasticsearch username (leave empty if none)"
+            if ($elastic_user) { Write-EnvValue ELASTIC_USERNAME "$elastic_user" }
+            $elastic_pass = Read-Host "Enter Elasticsearch password (leave empty if none)"
+            if ($elastic_pass) { Write-EnvValue ELASTIC_PASSWORD "$elastic_pass" }
+            $elastic_index = Read-Host "Enter Elasticsearch index name (default: docsgpt)"
+            if ([string]::IsNullOrEmpty($elastic_index)) { $elastic_index = "docsgpt" }
+            Write-EnvValue ELASTIC_INDEX "$elastic_index"
+            Use-StoreExtra "elasticsearch"
+            Write-ColorText "Vector store set to Elasticsearch." -ForegroundColor "Green"
+        }
+        "6" {
+            Write-EnvValue VECTOR_STORE "mongodb"
+            $mongo_uri = Read-Host "Enter MongoDB Atlas connection string (mongodb+srv://...)"
+            if ($mongo_uri) { Write-EnvValue MONGO_URI "$mongo_uri" }
+            Use-StoreExtra "mongodb"
+            Write-ColorText "Vector store set to MongoDB." -ForegroundColor "Green"
         }
         {$_ -eq "b" -or $_ -eq "B"} { return }
         default {
@@ -429,10 +442,42 @@ function Configure-VectorStore {
     }
 }
 
+# A community-supported store's client is an optional extra. Locally built images get it through
+# the EXTRAS build arg; the pre-built images leave it out.
+function Use-StoreExtra {
+    param([string]$Extra)
+    if ($COMPOSE_FILE -eq $COMPOSE_FILE_LOCAL) {
+        $extras = ConvertFrom-EnvValue (Get-PreviousEnvValue "EXTRAS")
+        if ((",$extras,") -notlike "*,$Extra,*") {
+            Remove-EnvKeys @("EXTRAS")
+            $extras = if ([string]::IsNullOrEmpty($extras)) { $Extra } else { "$extras,$Extra" }
+            Write-EnvValue EXTRAS $extras
+        }
+        Write-ColorText "The $Extra extra will be built into the images (EXTRAS=$extras)." -ForegroundColor "Green"
+    } else {
+        Write-ColorText "The pre-built images leave out the $Extra client, so this store will not work with them." -ForegroundColor "Yellow"
+        Write-ColorText "Build the images locally instead (option 5 of the main menu, then choose this store again)." -ForegroundColor "Yellow"
+    }
+}
+
+# The vector store. A rerun keeps the one in the .env it overwrites, since the sources are in it,
+# and an earlier .env without VECTOR_STORE keeps FAISS, the default when unset. A new install gets
+# pgvector, which the bundled Postgres image carries.
+function Ensure-VectorStore {
+    $content = if (Test-Path $ENV_FILE) { Get-Content $ENV_FILE -Raw } else { "" }
+    if ($content -match "(?m)^VECTOR_STORE=") { return }
+    if (-not [string]::IsNullOrEmpty($script:PREVIOUS_VECTOR_STORE)) {
+        Write-EnvRaw VECTOR_STORE $script:PREVIOUS_VECTOR_STORE
+    } elseif (-not $script:HAD_ENV_FILE) {
+        Write-EnvValue VECTOR_STORE "pgvector"
+    }
+}
+
 # Embeddings configuration
 function Configure-Embeddings {
     Write-Host ""
     Write-ColorText "Embeddings Configuration" -ForegroundColor "White" -Bold
+    Write-ColorText "Changing the model of an install that already has sources: run python -m docsgpt.scripts.reembed to re-embed them with it (a reingest re-embeds one source). Until then, searches on them degrade and their chunks can't be edited." -ForegroundColor "Yellow"
     Write-ColorText "Choose your embeddings provider:" -ForegroundColor "White"
     Write-ColorText "1) Granite multilingual (default, local)" -ForegroundColor "Yellow"
     Write-ColorText "2) OpenAI Embeddings" -ForegroundColor "Yellow"
@@ -816,6 +861,7 @@ function Configure-NetworkAccess {
 
 # Main advanced settings menu
 function Prompt-AdvancedSettings {
+    Ensure-VectorStore
     Ensure-InternalKey
     Ensure-JwtSecretKey
     Ensure-EncryptionKey
@@ -829,7 +875,9 @@ function Prompt-AdvancedSettings {
     while ($true) {
         Write-Host ""
         Write-ColorText "Advanced Settings" -ForegroundColor "White" -Bold
-        Write-ColorText "1) Vector Store         (default: faiss)" -ForegroundColor "Yellow"
+        $current_store = ConvertFrom-EnvValue (Get-PreviousEnvValue "VECTOR_STORE")
+        if ([string]::IsNullOrEmpty($current_store)) { $current_store = "faiss" }
+        Write-ColorText "1) Vector Store         (now: $current_store)" -ForegroundColor "Yellow"
         Write-ColorText "2) Embeddings           (default: HuggingFace local)" -ForegroundColor "Yellow"
         Write-ColorText "3) Authentication       (default: none)" -ForegroundColor "Yellow"
         Write-ColorText "4) Integrations         (Google Drive, GitHub)" -ForegroundColor "Yellow"
@@ -1327,6 +1375,7 @@ $script:PREVIOUS_ENCRYPTION_KEY_PREVIOUS = ""
 $script:PREVIOUS_JWT_SECRET_KEY = ""
 $script:PREVIOUS_INTERNAL_KEY = ""
 $script:PREVIOUS_API_URL = ""
+$script:PREVIOUS_VECTOR_STORE = ""
 $script:HAD_ENV_FILE = $false
 if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
     $script:HAD_ENV_FILE = $true
@@ -1338,6 +1387,8 @@ if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
     $script:PREVIOUS_INTERNAL_KEY = Get-PreviousEnvValue "INTERNAL_KEY"
     # Offered again as the public address if DocsGPT is exposed on this run too.
     $script:PREVIOUS_API_URL = ConvertFrom-EnvValue (Get-PreviousEnvValue "API_URL")
+    # Kept: the sources are in that store.
+    $script:PREVIOUS_VECTOR_STORE = Get-PreviousEnvValue "VECTOR_STORE"
     Write-Host ""
     Write-ColorText "Warning: An existing .env file was found with the following settings:" -ForegroundColor "Yellow" -Bold
     $envLines = Get-Content $ENV_FILE
@@ -1346,7 +1397,7 @@ if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
         Write-Host "  ... and $($envLines.Count - 3) more lines"
     }
     Write-Host ""
-    Write-ColorText "Its INTERNAL_KEY, JWT_SECRET_KEY and ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS) are kept." -ForegroundColor "White"
+    Write-ColorText "Its INTERNAL_KEY, JWT_SECRET_KEY, ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS) and VECTOR_STORE are kept." -ForegroundColor "White"
     $confirm_overwrite = Read-Host "Running setup will overwrite this file. Continue? (y/N)"
     if ($confirm_overwrite -ne "y" -and $confirm_overwrite -ne "Y") {
         Write-ColorText "Setup cancelled. Your .env file was not modified." -ForegroundColor "Green"

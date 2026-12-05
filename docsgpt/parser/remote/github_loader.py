@@ -13,7 +13,7 @@ import urllib3
 
 from docsgpt.core.settings import settings
 from docsgpt.parser.ingest_limits import check_file_count
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import BaseRemote, fetch_failure
 from docsgpt.parser.schema.base import Document
 
 logger = logging.getLogger(__name__)
@@ -177,6 +177,9 @@ class GitHubLoader(BaseRemote):
         """
         self._user_token = access_token
         self._use_token(access_token or settings.GITHUB_ACCESS_TOKEN)
+        # ``{path: reason}`` of the files the last load could not fetch (not
+        # those GitHub says are gone): a sync keeps their indexed chunks.
+        self.fetch_failed: Dict[str, str] = {}
 
     def _use_token(self, token: Optional[str]) -> None:
         """Send ``token`` (or nothing) on every following request."""
@@ -650,6 +653,7 @@ class GitHubLoader(BaseRemote):
                 and the repository is not public.
             GitHubTokenRejected: GitHub refused the connection's token.
         """
+        self.fetch_failed = {}
         repo_url, token = self._parse_inputs(inputs)
         if token:
             self._user_token = token
@@ -691,6 +695,9 @@ class GitHubLoader(BaseRemote):
             except Exception as e:
                 # One unreadable file must not sink the whole repo ingest.
                 logger.warning("Skipping %s: %s", file_path, e)
+                reason = fetch_failure(e)
+                if reason:
+                    self.fetch_failed[file_path] = reason
                 return file_path, None
 
         max_workers = min(self._max_workers(), len(files)) or 1

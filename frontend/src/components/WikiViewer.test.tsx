@@ -387,6 +387,80 @@ describe('WikiViewer', () => {
     expect(editor()?.value).toBe('My edit');
   });
 
+  it('says the page was deleted, keeps the draft, and saves it again as a new page', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true);
+    await openEditor();
+    service.getWikiPage.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, message: 'Page not found' }),
+    });
+    await typeDraft('My edit');
+    await save();
+    expect(sheet()).not.toBeNull();
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.getAttribute('data-variant')).toBe('warning');
+    expect(alert?.textContent).toContain('settings.sources.wiki.deleted');
+    expect(editor()?.value).toBe('My edit');
+    expect(service.updateWikiPage.mock.calls[0][1].expected_version).toBe(1);
+    // The page has no version now; neither the stamp nor the drawer shows one.
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.wiki.stamp.version',
+    );
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { path: 'company/meeting-types.md', version: 1 } }),
+    );
+    await save();
+    // 0 asks to create the page only, never to replace one.
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(0);
+    expect(sheet()).toBeNull();
+  });
+
+  it('reloads a page recreated after it was deleted, rather than overwriting it', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true);
+    await openEditor();
+    service.getWikiPage.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, message: 'Page not found' }),
+    });
+    await typeDraft('My edit');
+    await save();
+    // Someone recreated the page meanwhile: the create-only save conflicts.
+    service.getWikiPage.mockResolvedValueOnce(
+      ok({
+        page: {
+          path: 'company/meeting-types.md',
+          content: 'Their page',
+          version: 1,
+        },
+      }),
+    );
+    await save();
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(0);
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.textContent).toContain('settings.sources.wiki.conflict');
+    expect(editor()?.value).toBe('My edit');
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { path: 'company/meeting-types.md', version: 2 } }),
+    );
+    await save();
+    // The next save is checked against the page that is there now.
+    expect(service.updateWikiPage.mock.calls[2][1].expected_version).toBe(1);
+  });
+
   it('shows a destructive Alert in the drawer when the save is forbidden', async () => {
     service.updateWikiPage.mockResolvedValue({
       ok: false,
@@ -401,27 +475,6 @@ describe('WikiViewer', () => {
     const alert = sheet()!.querySelector('[data-slot="alert"]');
     expect(alert?.getAttribute('data-variant')).toBe('destructive');
     expect(alert?.textContent).toContain('settings.sources.wiki.forbidden');
-    expect(editor()?.value).toBe('My edit');
-  });
-
-  it("says in the UI's words when the vector store can't change wiki pages", async () => {
-    service.updateWikiPage.mockResolvedValue({
-      ok: false,
-      status: 400,
-      json: async () => ({
-        success: false,
-        code: 'wiki_unsupported',
-        message: 'Wikis need a vector store that can change single pages.',
-      }),
-    });
-    await render(true);
-    await openEditor();
-    await typeDraft('My edit');
-    await save();
-    const alert = sheet()!.querySelector('[data-slot="alert"]');
-    expect(alert?.getAttribute('data-variant')).toBe('destructive');
-    expect(alert?.textContent).toContain('settings.sources.wiki.unsupported');
-    expect(alert?.textContent).not.toContain('Wikis need');
     expect(editor()?.value).toBe('My edit');
   });
 
@@ -471,6 +524,107 @@ describe('WikiViewer', () => {
       ),
     ).not.toBeNull();
     spy.mockRestore();
+  });
+
+  it("shows a page's index status in its stamp", async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({
+        page: {
+          path,
+          content: 'Body text',
+          version: 2,
+          embed_status: 'pending',
+        },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      'settings.sources.wiki.stamp.indexing',
+    );
+  });
+
+  describe('while the page is indexing', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const tick = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+
+    const pageAt = (status: string, content = 'Body text') =>
+      ok({
+        page: {
+          path: 'company/meeting-types.md',
+          content,
+          version: 2,
+          embed_status: status,
+        },
+      });
+
+    it('clears the indexing stamp once the page is embedded', async () => {
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockResolvedValue(pageAt('embedded'));
+      await render();
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await tick(3000);
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await tick(3000);
+      expect(container.textContent).not.toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      const calls = service.getWikiPage.mock.calls.length;
+      await tick(30000);
+      expect(service.getWikiPage.mock.calls.length).toBe(calls);
+    });
+
+    it('refreshes the status after a save without touching the open editor', async () => {
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('embedded'))
+        .mockResolvedValue(pageAt('embedded', 'Somebody else'));
+      service.updateWikiPage.mockResolvedValue(
+        pageAt('pending', '# Hello\n\nNew body'),
+      );
+      await render(true);
+      await openEditor();
+      await typeDraft('# Hello\n\nNew body');
+      await save();
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await openEditor();
+      await typeDraft('Half-written');
+      await tick(3000);
+      expect(container.textContent).not.toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      // Only the status merged: the text shown and the draft stay.
+      expect(container.textContent).toContain('New body');
+      expect(container.textContent).not.toContain('Somebody else');
+      expect(editor()?.value).toBe('Half-written');
+    });
+
+    it('stops polling when the page is closed', async () => {
+      service.getWikiPage.mockResolvedValue(pageAt('pending'));
+      await render();
+      const calls = service.getWikiPage.mock.calls.length;
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await tick(30000);
+      expect(service.getWikiPage.mock.calls.length).toBe(calls);
+    });
   });
 
   // Bug: a failed page switch kept the previous page's "Edited by · vN".

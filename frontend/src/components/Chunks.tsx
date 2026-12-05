@@ -29,6 +29,7 @@ import {
   abbreviateCount,
   chunkPreviewText,
   formatChunkTokens,
+  chunkSaveError,
   isSourceBusy,
   type LinkedChunk,
 } from './chunkUtils';
@@ -140,7 +141,7 @@ interface ChunksProps {
 type SheetMode = 'edit' | 'add';
 
 /** Why a save failed: the source was busy (a page change or sync), or else. */
-type SaveError = 'busy' | 'failed' | null;
+type SaveError = 'busy' | 'reingest' | 'failed' | null;
 
 /** A delete the source turned away while a page change or sync held it. */
 class SourceBusy extends Error {}
@@ -542,7 +543,7 @@ const Chunks: React.FC<ChunksProps> = ({
         token,
       );
       if (!response.ok) {
-        setSaveError((await isSourceBusy(response)) ? 'busy' : 'failed');
+        setSaveError(await chunkSaveError(response));
         return;
       }
       closeSheet();
@@ -579,7 +580,7 @@ const Chunks: React.FC<ChunksProps> = ({
         token,
       );
       if (!response.ok) {
-        setSaveError((await isSourceBusy(response)) ? 'busy' : 'failed');
+        setSaveError(await chunkSaveError(response));
         return;
       }
       const data = await response.json().catch(() => ({}));
@@ -1063,9 +1064,11 @@ const Chunks: React.FC<ChunksProps> = ({
               <AlertDescription>
                 {saveError === 'busy'
                   ? t('settings.sources.chunkErrors.busy')
-                  : editing
-                    ? t('settings.sources.chunkErrors.save')
-                    : t('settings.sources.chunkErrors.add')}
+                  : saveError === 'reingest'
+                    ? t('settings.sources.chunkErrors.reingest')
+                    : editing
+                      ? t('settings.sources.chunkErrors.save')
+                      : t('settings.sources.chunkErrors.add')}
               </AlertDescription>
             </Alert>
           ) : undefined

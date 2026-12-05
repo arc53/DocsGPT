@@ -18,7 +18,8 @@ import pytest
 from docsgpt.retriever.graph_rag import GraphRAGRetriever
 from docsgpt.vectorstore import pgconn
 
-pytestmark = pytest.mark.integration
+# Each test commits (the extension, the schema, its rows) through connections of its own.
+pytestmark = [pytest.mark.integration, pytest.mark.fresh_db, pytest.mark.usefixtures("requires_pgvector")]
 
 STUB_DIM = 8
 

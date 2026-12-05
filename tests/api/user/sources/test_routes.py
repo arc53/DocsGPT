@@ -127,6 +127,22 @@ class TestCombinedJson:
         assert rows["flat"]["website"] is None
         assert rows["flat"]["files"] is None
 
+    def test_a_source_with_no_files_says_it_is_blank(self, app, pg_conn):
+        # A blank source converts to a wiki in place, which an editor of a shared one may do.
+        from docsgpt.api.user.sources.routes import CombinedJson
+
+        user = "u-list-blank"
+        _seed_source(pg_conn, user, name="filled", directory_structure={"a.md": {"type": "text/markdown"}})
+        _seed_source(pg_conn, user, name="blank", type="local")
+
+        with _patch_db(pg_conn), app.test_request_context("/api/sources"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = CombinedJson().get()
+
+        rows = {row["name"]: row for row in response.json}
+        assert (rows["filled"]["blank"], rows["blank"]["blank"]) == (False, True)
+
     def test_returns_empty_list_when_user_has_no_sources(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import CombinedJson
 
@@ -208,6 +224,8 @@ class TestPaginatedSources:
         by_name = {d["name"]: d for d in response.json["paginated"]}
         assert by_name["bucket"]["files"] == 2
         assert by_name["flat"]["files"] is None
+        # A blank source converts to a wiki in place, which an editor of a shared one may do.
+        assert (by_name["bucket"]["blank"], by_name["flat"]["blank"]) == (False, True)
 
     def test_search_filter(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import PaginatedSources
@@ -545,6 +563,65 @@ class TestDeleteOldIndexes:
             response = DeleteOldIndexes().get()
         assert response.status_code == 200
         assert discarded == [str(src["id"])]
+
+    @pytest.mark.parametrize("graph_fails", [False, True])
+    def test_deleting_a_source_deletes_its_graph(self, app, pg_conn, graph_fails):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        user = "u-del-graph"
+        src = _seed_source(pg_conn, user, name="graph-src")
+        fake_storage = MagicMock()
+        fake_storage.is_directory.return_value = False
+        graph = MagicMock()
+        if graph_fails:
+            graph.delete_by_source.side_effect = RuntimeError("graph db down")
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "pgvector",
+        ), patch(
+            "docsgpt.api.user.sources.routes.settings.GRAPHRAG_ENABLED", True,
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), patch(
+            "docsgpt.api.user.sources.routes.discard_staged_index",
+        ), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=graph,
+        ), app.test_request_context(
+            f"/api/delete_old?source_id={src['id']}"
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DeleteOldIndexes().get()
+
+        # A graph that could not be deleted is left to the orphan sweep; the source still goes.
+        assert response.status_code == 200
+        graph.delete_by_source.assert_called_once_with(str(src["id"]), keep_tombstones=False)
+
+    def test_a_source_without_graphrag_touches_no_graph(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        user = "u-del-nograph"
+        src = _seed_source(pg_conn, user, name="plain-src")
+        fake_storage = MagicMock()
+        fake_storage.is_directory.return_value = False
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), patch("docsgpt.graphrag.store.GraphStore") as graph_store, app.test_request_context(
+            f"/api/delete_old?source_id={src['id']}"
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DeleteOldIndexes().get()
+
+        assert response.status_code == 200
+        graph_store.assert_not_called()
 
     def test_deletes_faiss_source(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import DeleteOldIndexes
@@ -1694,6 +1771,26 @@ class TestSourceConfigResource:
             response = SourceConfigResource().patch(str(src["id"]))
         assert response.status_code == 400
 
+    def test_an_unknown_retriever_is_refused(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceConfigResource
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-unknown"
+        src = _seed_source(pg_conn, user, name="cfg-unknown", type="file")
+
+        with _patch_db(pg_conn), app.test_request_context(
+            f"/api/sources/{src['id']}/config",
+            method="PATCH",
+            json={"retrieval": {"retriever": "bogus"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceConfigResource().patch(str(src["id"]))
+        assert response.status_code == 400
+        assert response.json["message"] == "Unknown retriever 'bogus'."
+        got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)
+        assert (got.get("config") or {}).get("retrieval", {}).get("retriever", "classic") == "classic"
+
     def test_owner_updates_retrieval_no_reingest(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceConfigResource
         from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -1752,7 +1849,8 @@ class TestSourceConfigResource:
             response = SourceConfigResource().patch(str(src["id"]))
         assert response.status_code == 200 and response.json["requires_reingest"] is False
         got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]
-        assert got["chunking"]["max_tokens"] == 800 and got["graph"]["gleanings"] == 1
+        # The retired ``gleanings`` key goes; the rest of the saved config stays.
+        assert got["chunking"]["max_tokens"] == 800 and "gleanings" not in got["graph"]
         assert got["retrieval"]["reranker"] == reranker
 
     def _patch(self, app, pg_conn, src, user, body):

@@ -6,8 +6,7 @@ Turns a source's chunks into the per-source knowledge graph held by
 are added between resolved endpoints, and chunk links are recorded so retrieval
 can join ``graph_node_chunks`` back to the retrievable chunk ids.
 
-Cost controls: gleanings off (exactly one ``.gen()`` per chunk), a hard
-chunk cap, a resumable ``graph_ingest_progress`` checkpoint (an idempotent retry
+Cost controls: exactly one ``.gen()`` per chunk, a hard chunk cap, a resumable ``graph_ingest_progress`` checkpoint (an idempotent retry
 never re-bills), and concat-merge of entity descriptions (no LLM summary pass).
 
 The extraction LLM is built through ``create_stateless_llm`` and tagged
@@ -23,7 +22,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from docsgpt import tracing
 from docsgpt.core.model_utils import get_task_model_id
@@ -111,25 +110,58 @@ def _resolve_extraction_model(config: SourceConfig, user: Optional[str]) -> str:
     return model_id
 
 
-def extraction_fingerprint(config: SourceConfig) -> str:
-    """What a source's chunks were extracted with: its extraction settings and the embeddings model.
+def extraction_fingerprint(config: SourceConfig, model_id: Optional[str]) -> str:
+    """What a chunk was extracted with: the model that ran, the source's override and the embeddings model.
 
-    A sync keeps a chunk's graph only when this matches. It covers the
-    source's own extraction settings, not the instance's default extraction
-    model: changing the task model or ``GRAPHRAG_EXTRACTION_MODEL`` must not
-    rebuild every graph at its next sync (an explicit rebuild does that). The
-    embeddings model is included because
-    node and fact embeddings come from it, and a kept chunk would keep vectors
-    retrieval no longer compares against.
+    Stored on each ``done`` checkpoint row. ``model`` is the model the run
+    resolved (``_resolve_extraction_model``), which is what the graph came
+    from; ``override`` is the source's own ``graph.extraction_model`` (usually
+    None). A sync compares the key with ``fingerprint_matches``.
+
+    Args:
+        config: The source's parsed config.
+        model_id: The resolved extraction model.
+
+    Returns:
+        A JSON object with sorted keys.
     """
     return json.dumps(
         {
-            "model": config.graph.extraction_model,
-            "gleanings": config.graph.gleanings,
+            "model": model_id,
+            "override": config.graph.extraction_model,
             "embeddings": settings.EMBEDDINGS_NAME,
         },
         sort_keys=True,
     )
+
+
+def fingerprint_matches(stored: Optional[str], config: SourceConfig) -> bool:
+    """Whether a chunk extracted under ``stored`` may keep its graph through a sync.
+
+    It may when the source's extraction override and the embeddings model
+    are the ones it was extracted with. The resolved model is recorded but not
+    compared: changing the task model or ``GRAPHRAG_EXTRACTION_MODEL`` must not
+    rebuild every graph at its next sync (an explicit rebuild does that). The
+    embeddings model is compared because node and fact embeddings come from
+    it, and a kept chunk would keep vectors retrieval no longer compares
+    against. A key written before ``override`` existed held the override in
+    ``model`` (and an unused ``gleanings``), and is read that way.
+
+    Args:
+        stored: The checkpoint row's ``extraction_key``.
+        config: The source's parsed config now.
+
+    Returns:
+        False for a missing or unreadable key.
+    """
+    try:
+        key = json.loads(stored) if stored else None
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(key, dict):
+        return False
+    override = key["override"] if "override" in key else key.get("model")
+    return override == config.graph.extraction_model and key.get("embeddings") == settings.EMBEDDINGS_NAME
 
 
 def content_hash(text: str) -> str:
@@ -203,7 +235,7 @@ def _parse_extraction(raw: Any) -> Optional[Dict[str, List[Dict[str, Any]]]]:
 def _extract_chunk(
     llm, text: str, chunk_id: Optional[str] = None
 ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-    """Run exactly one extraction call for a chunk (gleanings off).
+    """Run exactly one extraction call for a chunk.
 
     Both failure modes name the chunk: an unparseable response used to return
     ``None`` silently, so a graph could come back short with nothing in the
@@ -282,7 +314,9 @@ def extract_graph_for_source(
         progress_cb: Optional callback invoked after each processed chunk with
             ``{current, total, nodes, edges}`` for progress reporting.
         chunk_ids: For a page change, the ids of the chunks it stored; the
-            other pending chunks are left as they are. ``None`` for a build.
+            other pending chunks are left as they are. One of them already
+            ``done`` from other text is reset and extracted again
+            (``_reset_stale_chunks``). ``None`` for a build.
         payer: The person every extraction call bills (``billed_to``), when
             not the owner: whoever added the knowledge, since a team's
             principal never pays. The calls are a ``knowledge`` run in the
@@ -301,6 +335,48 @@ def extract_graph_for_source(
     limits = RunLimits.start(payer, bucket="direct")
     with billed_to(payer, request_id, kind="knowledge", team_id=team_of_principal(user), limits=limits):
         return _build_graph(source_id, user, chunks, **kwargs)
+
+
+def _reset_stale_chunks(
+    store: Any, source_id: str, chunks: List[Tuple[Dict[str, Any], str]], chunk_ids: List[str],
+) -> Set[str]:
+    """Make a page change's chunks pending again where they are ``done`` from other text.
+
+    A chunk edit clears the chunk's checkpoint (``GraphStore.reset_chunks``)
+    and queues its own extraction, but a build already running (holding the
+    lock this run waits on) read the old text: it writes the old entities and
+    marks the chunk ``done`` with the old text's hash. Skipped as done, the
+    edit would never reach the graph. Such a chunk is reset again here --
+    its old facts out, its checkpoint cleared -- so this run extracts it from
+    what the store holds now. The same repairs an edit whose reset failed. A
+    row with no hash (written before rows carried one) is left as it is.
+
+    Args:
+        store: The source's graph store.
+        source_id: The source.
+        chunks: ``(chunk, chunk id)`` pairs of what the store holds now.
+        chunk_ids: The page change's chunk ids.
+
+    Returns:
+        The ids reset, now pending; empty when none were stale or the reset failed.
+    """
+    wanted = {str(cid) for cid in chunk_ids}
+    try:
+        done = {
+            str(row["chunk_id"]): row["content_hash"]
+            for row in store.checkpoint(source_id)
+            if row["status"] == "done" and row["content_hash"] and str(row["chunk_id"]) in wanted
+        }
+        stale = [
+            str(cid) for chunk, cid in chunks
+            if str(cid) in done and done[str(cid)] != content_hash(_chunk_text(chunk))
+        ]
+        if stale:
+            store.reset_chunks(source_id, stale)
+    except Exception as exc:  # noqa: BLE001 - the chunk keeps its old graph until the next edit or build
+        logger.warning("Could not reset stale graph chunks of source %s: %s", source_id, exc)
+        return set()
+    return set(stale)
 
 
 def _build_graph(
@@ -326,6 +402,8 @@ def _build_graph(
     all_chunk_ids = [cid for _, cid in valid]
 
     pending_ids = set(store.pending_chunks(source_id, all_chunk_ids))
+    if chunk_ids is not None:
+        pending_ids |= _reset_stale_chunks(store, source_id, valid, chunk_ids)
     pending = [(c, cid) for c, cid in valid if cid in pending_ids]
 
     # The cap is the source's, so the chunks it has extracted already count:
@@ -343,7 +421,7 @@ def _build_graph(
     embedding = get_embeddings()
 
     model_id = _resolve_extraction_model(config, user)
-    fingerprint = extraction_fingerprint(config)
+    fingerprint = extraction_fingerprint(config, model_id)
     # Built here first so a misconfigured model fails the run before any
     # chunk is touched; this instance serves the calling thread.
     thread_llm = threading.local()
@@ -501,6 +579,12 @@ def _build_graph(
         store.set_node_degrees(source_id)
     except Exception as exc:
         logger.warning("set_node_degrees failed for source %s: %s", source_id, exc)
+    try:
+        # Each chunk recounts its own nodes; this corrects a graph written
+        # while ``doc_freq`` was a counter that only grew.
+        store.recount_doc_freq(source_id)
+    except Exception as exc:
+        logger.warning("recount_doc_freq failed for source %s: %s", source_id, exc)
 
     # Upserts are writes, not nodes: one entity seen in ten chunks is ten
     # upserts and a single node, so the old count overstated every graph whose
@@ -540,7 +624,7 @@ def sync_graph_to_chunks(
     text's chunk ids are returned for ``extract_graph_for_source(chunk_ids=)``.
 
     A graph built before content hashes were recorded, or under another
-    extraction config (``extraction_fingerprint``), is reset and ``None`` is
+    extraction config (``fingerprint_matches``), is reset and ``None`` is
     returned: the caller extracts the whole source. A redelivered sync finds
     the chunks it already carried over under their new ids and keeps them.
 
@@ -557,10 +641,9 @@ def sync_graph_to_chunks(
     from docsgpt.graphrag.store import GraphStore
 
     store = GraphStore()
-    fingerprint = extraction_fingerprint(config)
     rows = store.checkpoint(source_id)
     done = [row for row in rows if row["status"] == "done"]
-    if any(row["content_hash"] is None or row["extraction_key"] != fingerprint for row in done):
+    if any(row["content_hash"] is None or not fingerprint_matches(row["extraction_key"], config) for row in done):
         logger.info("Graph of source %s has no content hashes for this config; rebuilding it.", source_id)
         store.delete_by_source(source_id)
         return None

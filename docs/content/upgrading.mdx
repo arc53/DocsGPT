@@ -137,7 +137,7 @@ kubectl rollout status deployment/docsgpt-api
 kubectl rollout status deployment/docsgpt-worker
 ```
 
-A finished Job can't be changed, so delete it before `apply` to let the new image run its migrations. The new API and worker pods wait for them, and the old pods keep serving until then. See [Kubernetes: Upgrading](/Deploying/Kubernetes-Deploying#upgrading).
+A finished Job can't be changed, so delete it before `apply` to let the new image run its migrations. The new API and worker pods wait for them, and the old pods keep serving until then. See [Kubernetes: Upgrading](/Deploying/Kubernetes-Deploying#upgrading). Upgrading from 1.2.0 or earlier to 1.3.0 changes the Postgres image and needs other steps: see [its note](#the-bundled-postgres-runs-our-own-image).
 
 ## Migrations
 
@@ -167,6 +167,113 @@ docker compose run --rm backend alembic -c docsgpt/alembic.ini downgrade <revisi
 ## Upgrade notes
 
 Newest first. Each note says what an existing deployment has to do.
+
+### Upgrading to 1.3.0
+
+These apply to the release after 1.2.0.
+
+#### The bundled Postgres runs our own image
+
+The Compose files and the Kubernetes manifests now run `arc53/docsgpt-postgres:16-0.8.7` (also at
+`ghcr.io/arc53/docsgpt-postgres`): the official `postgres:16-alpine` image with the pgvector extension,
+rebuilt every week so Postgres minor releases and Alpine fixes arrive without a DocsGPT release. Pull it
+with the rest of the stack.
+
+- **Compose** (`docker-compose-standalone.yaml`, `docker-compose-hub.yaml`, `docker-compose.yaml`,
+  `docker-compose-dev.yaml`, and `docsgpt up`): the base is the same Alpine image as before, so an existing
+  volume keeps its text sort order and needs nothing. The stack's Postgres can now hold vectors; your
+  install keeps the store it uses (see below).
+- **Kubernetes**: since 1.0.0 the manifests ran the Debian `pgvector/pgvector` image, which sorts text
+  differently from Alpine. The first `postgres-init` Job on the new image notices the change and rebuilds the
+  database's text indexes once (the log says `rebuilding the indexes on text`); the vector indexes are left
+  alone. Pods that are already running don't wait for the Job, and between the Postgres restart and the
+  rebuild they would read and write through indexes in the wrong order. So stop the API and the worker
+  first, and start them again once the Job has finished, instead of following the usual
+  [Kubernetes](#kubernetes) steps:
+
+  ```bash
+  kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
+  kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s
+  kubectl apply -f deployment/k8s/docsgpt-secrets.yaml -f deployment/k8s/deployments/postgres-deploy.yaml
+  kubectl rollout status deployment/postgres
+  kubectl delete job postgres-init --ignore-not-found
+  kubectl apply -f deployment/k8s/jobs/postgres-init-job.yaml
+  kubectl wait --for=condition=complete job/postgres-init --timeout=600s
+  kubectl apply -k deployment/k8s/
+  kubectl rollout status deployment/docsgpt-api
+  kubectl rollout status deployment/docsgpt-worker
+  ```
+
+  `kubectl scale` returns before the pods have stopped, so the first `kubectl wait` holds the Postgres
+  restart until the last of them has exited. `kubectl apply -k` starts the API and the worker again at the
+  replica counts in the manifests; scale them back to your own if you run more. If an index can't be
+  rebuilt, the Job fails without migrating and its log says which (`could not be rebuilt`): usually a unique
+  index that holds a duplicate the old sort order let in. Remove the duplicate row, then run the Job again
+  (the `delete job`, `apply` and `wait --for=condition=complete` lines above) and wait for it to complete
+  before going on.
+
+DocsGPT now records the server's C library (`musl` on Alpine, `gnu` on Debian, Ubuntu and most managed
+services) in the database each time it migrates, and rebuilds the text indexes whenever it changes, in
+either direction. A database migrated with `AUTO_MIGRATE` off and no `docsgpt migrate` is not checked.
+
+The first check has nothing to compare with. On an Alpine server it rebuilds when the database was created
+under glibc or already has pgvector, which covers the Kubernetes case above (an Alpine image of your own
+with pgvector gets one rebuild it did not need, which is harmless); otherwise it only records the library.
+So if you moved a data directory from an Alpine server to a Debian one yourself before this release,
+rebuild the indexes once by hand:
+
+```bash
+docker compose exec postgres psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
+kubectl exec deploy/postgres -- psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
+```
+
+A database kept in a separate cluster through `PGVECTOR_CONNECTION_STRING` is not checked either; the
+same command applies to it.
+
+#### New installs store vectors in pgvector
+
+`setup.sh`, `setup.ps1`, `docsgpt up` on a new database, `.env-template` and the standalone `.env` example
+now set `VECTOR_STORE=pgvector`, so a new install gets hybrid search, GraphRAG and the other features that
+need pgvector. The default when `VECTOR_STORE` is unset stays `faiss`, and none of the Compose files sets
+it, so an existing install keeps its store. Rerunning `setup.sh` or `setup.ps1` keeps the `VECTOR_STORE` of
+the `.env` it replaces, and leaves it unset when that `.env` had none.
+
+The setup scripts list pgvector, FAISS and Qdrant first, then Milvus, Elasticsearch and MongoDB as
+community-supported. Choosing one of those three with locally built images adds its extra to `EXTRAS`
+(`milvus`, `elasticsearch` or `mongodb`); the pre-built images leave those clients out.
+
+#### Saved FAISS thresholds start filtering
+
+FAISS now reports cosine similarity, and applies a source's `score_threshold`, for an index whose vectors are
+all unit length, which the bundled local models and OpenAI's produce. Before, it reported L2 distance and
+ignored the threshold. A threshold saved on a FAISS source is left as it is, so it starts dropping results
+the first time the source's index reports cosine; that is checked once when an index saved before this release
+opens, and recorded at the next save. If **Test retrieval** shows a source returning fewer chunks than
+before, lower or clear its **Similarity threshold** through the API (the source settings don't show it on
+FAISS, as it depends on the index). An index of other vectors keeps reporting distance and ignoring the threshold.
+
+The FAISS sidecar (`index.json`) now writes a metadata value JSON has no type for, a date for one, as a
+string (ISO 8601 for dates) instead of failing the save.
+
+#### Qdrant reaches the standard tier
+
+Qdrant now changes chunk metadata without embedding again, rebuilds a synced source beside its live
+points, finds a cited chunk through an indexed chunk key, and works with the re-embed script, the orphan
+sweep and the embedding-width check at startup (see [Vector Stores](/Deploying/Vector-Stores)). The first
+start creates a payload index on `chunk_key` in the collection; on a large collection Qdrant builds it in
+the background. Chunks stored before this release carry no key until they are re-ingested or their
+metadata changes, so opening a citation in a source that still holds one scans the source. With a `QDRANT_DISTANCE_FUNC` other
+than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `score_threshold`.
+
+#### The basic stores keep to the basic contract
+
+- **MongoDB and Elasticsearch** no longer edit a chunk in place: an edited chunk gets a new id.
+- **MongoDB** no longer applies `score_threshold` and reports its own score (`vectorSearchScore`), labelled
+  as such. It refuses metadata keys with a dot, a leading `$` or a reserved name when a chunk is added.
+- **Elasticsearch** searches by plain kNN and returns its own score; the text-match blend is gone.
+- **The Elasticsearch and MongoDB clients** are now the `elasticsearch` and `mongodb` extras, like `milvus`.
+  Without the extra, the store fails at its first use with the install command. Install it with
+  `uv sync --extra elasticsearch` (or `mongodb`), or build the image with `EXTRAS=elasticsearch`.
 
 ### Upgrading to 1.2.0
 

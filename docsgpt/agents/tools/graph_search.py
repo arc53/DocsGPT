@@ -300,6 +300,31 @@ def sources_have_graph(source: Dict) -> bool:
         return False
 
 
+def _graph_source_scope(retriever_config: Dict) -> Dict:
+    """The run's search ``source`` narrowed to the sources set to graph retrieval.
+
+    ``retriever_config["sources"]`` carries each source's retrieval config;
+    one whose retriever is not ``graphrag`` (a wiki copied from a graph
+    source, a source switched back to classic) is left out even if graph rows
+    of it remain. A source the list does not describe is kept, so a run
+    without per-source detail is scoped as before.
+    """
+    source = retriever_config.get("source") or {}
+    active = source.get("active_docs") or []
+    if isinstance(active, str):
+        active = [active]
+    retrievers = {}
+    for entry in retriever_config.get("sources") or []:
+        retrieval = entry.get("retrieval") if isinstance(entry, dict) else None
+        name = retrieval.get("retriever") if isinstance(retrieval, dict) else getattr(retrieval, "retriever", None)
+        if entry.get("id"):
+            retrievers[str(entry["id"])] = name
+    if not retrievers:
+        return source
+    kept = [a for a in active if retrievers.get(str(a), "graphrag") == "graphrag"]
+    return {**source, "active_docs": kept}
+
+
 def add_graph_search_tool(tools_dict: Dict, retriever_config: Dict) -> None:
     """Add the graph tool when the agent's search-tool sources include a graph.
 
@@ -307,11 +332,13 @@ def add_graph_search_tool(tools_dict: Dict, retriever_config: Dict) -> None:
     sources the agent may *search* — the ones a source owner exposed as a
     search tool, or every source for an agentic/research agent — so the graph
     tool follows that same per-source exposure choice. A graph source left at
-    ``prefetch`` in a classic agent is used for ranking only.
+    ``prefetch`` in a classic agent is used for ranking only. Only sources set
+    to graph retrieval count (``_graph_source_scope``), and of those only
+    ones with nodes.
     """
     if not graphrag_available():
         return
-    source = retriever_config.get("source") or {}
+    source = _graph_source_scope(retriever_config)
     if not source.get("active_docs") or not sources_have_graph(source):
         return
 

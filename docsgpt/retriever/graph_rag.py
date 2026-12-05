@@ -50,6 +50,9 @@ SUBGRAPH_HOPS = 1
 PASSAGE_NODE_WEIGHT = 0.05
 FACT_SEED_FACTS = 5
 RRF_K = 60
+#: What a graph doc's ``score`` is: the chunk's cosine similarity to the
+#: query, the scale pgvector reports and ``score_threshold`` is compared on.
+SCORE_KIND = "cosine_similarity"
 
 # PageRank damping per ranking mode — each is the value that mode was measured
 # at. Lower keeps mass nearer the seeds; with passages in the walk 0.5 measured
@@ -193,6 +196,7 @@ class GraphRAGRetriever(BaseRetriever):
     base_chunks = None
     candidate_k = None
     candidate_tokens = None
+    include_scores = False
 
     def __init__(
         self,
@@ -212,9 +216,10 @@ class GraphRAGRetriever(BaseRetriever):
         request_id=None,
         include_scores=False,
     ):
-        # Graph docs are ranked by PPR, which yields no per-chunk similarity, so
-        # they stay unscored; the flag only matters to the classic fallback,
-        # which retrieves the sources that have no graph.
+        # Graph docs are ranked by PPR, but each is scored with its chunk's
+        # cosine similarity to the query (``SCORE_KIND``), as pgvector scores
+        # the classic fallback's.
+        self.include_scores = include_scores
         self._classic = ClassicRAG(
             source=source,
             chat_history=chat_history,
@@ -317,7 +322,7 @@ class GraphRAGRetriever(BaseRetriever):
         return ranked[: max(1, candidates)]
 
     def _rank_chunks_with_passages(
-        self, store, source_id, subgraph, seeds, query_embedding
+        self, store, source_id, subgraph, seeds, query_embedding, similarities_out=None,
     ) -> List[str]:
         """Rank chunks by walking a graph that contains the chunks themselves.
 
@@ -335,6 +340,9 @@ class GraphRAGRetriever(BaseRetriever):
         bare-name seeds (0.73 -> 0.57 on one corpus). Graphs are now always
         built with the richer seed text; one built before that change should be
         rebuilt before this is relied on.
+
+        ``similarities_out``, when given, receives every candidate's cosine
+        similarity, so the caller scores the result without a second query.
         """
         node_ids = [node["id"] for node in subgraph.get("nodes", [])]
         chunk_links = store.get_chunk_ids_for_nodes(source_id, node_ids)
@@ -346,6 +354,8 @@ class GraphRAGRetriever(BaseRetriever):
         similarities = store.chunk_similarities(
             source_id, candidate_ids, query_embedding
         )
+        if similarities_out is not None:
+            similarities_out.update(similarities)
         # Normalised so the passage share is a fixed fraction of the restart
         # mass rather than whatever absolute cosine this embedding model emits.
         scores = [similarities.get(c, 0.0) for c in candidate_ids]
@@ -406,13 +416,21 @@ class GraphRAGRetriever(BaseRetriever):
         base = self.base_chunks if self.base_chunks is not None else self.chunks
         return max(1, base // max(1, len(self.vectorstores)))
 
+    def _score_threshold(self, source_id) -> float | None:
+        """This source's cosine-similarity floor, or ``None`` for none."""
+        cfg = (getattr(self, "per_source_retrieval", None) or {}).get(source_id)
+        value = cfg.get("score_threshold") if isinstance(cfg, dict) else getattr(cfg, "score_threshold", None)
+        return None if value is None else float(value)
+
     def _vector_ranking(self, source_id, query_embedding: List[float]) -> List[tuple]:
-        """The source's own vector ranking, as ``(text, metadata)`` in score order.
+        """The source's own vector ranking, as ``(text, metadata, score)`` in score order.
 
         Used only by the hybrid path. Vector hits carry no row id, so the fused
         ranking is keyed on the chunk text itself — the one identifier both
         rankings share — and the metadata travels with it so a hit the graph
-        never surfaced can still be emitted as a document.
+        never surfaced can still be emitted as a document. ``score`` is the
+        hit's cosine similarity, and the source's ``score_threshold`` drops
+        the hits below it, as it does on a classic source.
         """
         from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -421,10 +439,11 @@ class GraphRAGRetriever(BaseRetriever):
             store = VectorCreator.create_vectorstore(
                 settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
             )
-            hits = store.search(
+            hits = store.search_with_scores(
                 self._classic._get_rephrased_question(),
                 k=max(self.chunks * 4, 20),
                 query_vector=query_embedding,
+                score_threshold=self._score_threshold(source_id),
             )
         except Exception as e:
             logging.error(
@@ -439,14 +458,14 @@ class GraphRAGRetriever(BaseRetriever):
                 except Exception as e:
                     logging.debug("Error closing hybrid vector store: %s", e)
         ranked = []
-        for hit in hits:
+        for hit, score in hits:
             text = getattr(hit, "page_content", None)
             metadata = getattr(hit, "metadata", None)
             if text is None and isinstance(hit, dict):
                 text = hit.get("text") or hit.get("page_content")
                 metadata = hit.get("metadata")
             if text:
-                ranked.append((text, metadata or {}))
+                ranked.append((text, metadata or {}, score))
         return ranked
 
     @staticmethod
@@ -537,10 +556,12 @@ class GraphRAGRetriever(BaseRetriever):
         }
 
         options = self._graph_options(source_id)
+        threshold = self._score_threshold(source_id)
         subgraph = store.get_subgraph(source_id, seed_ids, hops=SUBGRAPH_HOPS)
+        similarities: Dict[str, float] = {}
         if options.passage_nodes:
             chunk_ids = self._rank_chunks_with_passages(
-                store, source_id, subgraph, seeds, query_embedding
+                store, source_id, subgraph, seeds, query_embedding, similarities_out=similarities,
             )
         else:
             node_scores = self._ppr_scores(subgraph, seeds)
@@ -550,18 +571,30 @@ class GraphRAGRetriever(BaseRetriever):
         if not chunk_ids:
             return []
 
+        # Each chunk's cosine similarity to the query: what a doc's score
+        # reports and what the source's threshold is compared against. The
+        # passage walk has already read it for every chunk it ranked.
+        unscored = [c for c in chunk_ids if c not in similarities]
+        if unscored and (self.include_scores or threshold is not None):
+            similarities.update(store.chunk_similarities(source_id, unscored, query_embedding))
+        if threshold is not None:
+            # A chunk whose score could not be read is kept, not judged.
+            chunk_ids = [c for c in chunk_ids if similarities.get(c) is None or similarities[c] >= threshold]
+            if not chunk_ids:
+                return []
+
         chunk_data = store.get_chunk_texts(source_id, chunk_ids)
 
-        # ``(text, metadata)`` in rank order. Chunk ids stop being the currency
-        # here: a hit contributed by the vector ranking has no graph chunk id,
-        # and keying on ids is what made an earlier version of this fusion able
-        # only to reorder the graph's own candidates.
+        # ``(text, metadata, score)`` in rank order. Chunk ids stop being the
+        # currency here: a hit contributed by the vector ranking has no graph
+        # chunk id, and keying on ids is what made an earlier version of this
+        # fusion able only to reorder the graph's own candidates.
         candidates: List[tuple] = []
         for chunk_id in chunk_ids:
             chunk = chunk_data.get(chunk_id)
             text = chunk.get("text") if chunk else None
             if text:
-                candidates.append((text, chunk.get("metadata")))
+                candidates.append((text, chunk.get("metadata"), similarities.get(chunk_id)))
 
         if options.blend_vector:
             # The graph ranks by how much PPR mass landed on a chunk's
@@ -573,15 +606,15 @@ class GraphRAGRetriever(BaseRetriever):
             # missed entirely.
             vector_hits = self._vector_ranking(source_id, query_embedding)
             if vector_hits:
-                metadata_by_text = {text: meta for text, meta in candidates}
-                for text, meta in vector_hits:
-                    metadata_by_text.setdefault(text, meta)
+                by_text = {text: (meta, score) for text, meta, score in candidates}
+                for text, meta, score in vector_hits:
+                    by_text.setdefault(text, (meta, score))
                 fused = self._rrf_order(
-                    [[t for t, _ in candidates], [t for t, _ in vector_hits]],
+                    [[t for t, _, _ in candidates], [t for t, _, _ in vector_hits]],
                     RRF_K,
                 )
                 candidates = [
-                    (text, metadata_by_text.get(text))
+                    (text, *by_text[text])
                     for text in sorted(fused, key=lambda t: fused[t], reverse=True)
                 ]
 
@@ -600,7 +633,7 @@ class GraphRAGRetriever(BaseRetriever):
         # Tracks parent windows already added so sibling children produced by the
         # parent_child chunking strategy don't repeat the same passage.
         seen_parents: set = set()
-        for text, metadata in candidates:
+        for text, metadata, score in candidates:
             in_selection = selected < source_top_k and cumulative_tokens < token_budget
             in_pool = pooled and len(docs) < pool_k and pool_tokens < pool_budget
             if not in_selection and not in_pool:
@@ -630,6 +663,9 @@ class GraphRAGRetriever(BaseRetriever):
             doc = {"text": effective_text, **labels, **attribution}
             if effective_text != text:
                 doc["matched_text"] = text
+            if self.include_scores:
+                doc["score"] = score
+                doc["score_kind"] = SCORE_KIND
             if pooled:
                 doc["_base"] = selected_candidate
                 pool_tokens += doc_tokens

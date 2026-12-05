@@ -44,7 +44,6 @@ from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
 from docsgpt.parser.ingest_limits import (
-    ListingEstimate,
     TokenBudget,
     budget_order,
     check_file_count,
@@ -92,8 +91,9 @@ from docsgpt.storage.db.repositories.ingest_chunk_progress import (
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiPagesRepository,
-    _content_hash,
     rebuild_wiki_directory_structure,
+    wiki_reembed_key,
+    wiki_tree_path,
 )
 from docsgpt.quotas.payer import (
     agent_payer_and_team, billed_to, carried_agent_id, carried_billing, current_run_billing, payer_for,
@@ -101,6 +101,7 @@ from docsgpt.quotas.payer import (
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 from docsgpt.workspaces.roles import role_at_least, team_role_for
@@ -244,11 +245,14 @@ def graph_extraction_key(source_id, updated_at) -> str:
 
 
 def _source_updated_at(source) -> str:
-    """Return the source's ``updated_at`` (falling back to ``date``) as a string."""
+    """Return the source's ``updated_at`` and ``date`` (its last index build) as one string.
+
+    ``updated_at`` no longer moves for a write to ``date`` alone (migration
+    0072), so a reingest that changed no other column is told apart by ``date``.
+    """
     if not source:
         return ""
-    stamp = source.get("updated_at") or source.get("date")
-    return str(stamp) if stamp is not None else ""
+    return "|".join(str(stamp) for stamp in (source.get("updated_at"), source.get("date")) if stamp)
 
 
 def _reset_graph_for_source(source_id) -> None:
@@ -882,52 +886,34 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
 
     Raises:
         requests.RequestException: The call failed or answered an HTTP error.
-        FileNotFoundError: A FAISS index file is missing.
+        FileNotFoundError: An index file the store builds is missing.
     """
-    files = None
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    files: Dict[str, Any] = {}
     try:
         headers = {}
         if settings.INTERNAL_KEY:
             headers["X-Internal-Key"] = settings.INTERNAL_KEY
 
-        if settings.VECTOR_STORE == "faiss":
-            faiss_path = full_path + "/index.faiss"
-            pkl_path = full_path + "/index.pkl"
-
-            if not os.path.exists(faiss_path):
-                logging.error(f"FAISS index file not found: {faiss_path}")
-                raise FileNotFoundError(f"FAISS index file not found: {faiss_path}")
-
-            if not os.path.exists(pkl_path):
-                logging.error(f"FAISS pickle file not found: {pkl_path}")
-                raise FileNotFoundError(f"FAISS pickle file not found: {pkl_path}")
-
-            files = {
-                "file_faiss": open(faiss_path, "rb"),
-                "file_pkl": open(pkl_path, "rb"),
-            }
-            response = requests.post(
-                urljoin(_worker_api_url(), "/api/upload_index"),
-                files=files,
-                data=file_data,
-                headers=headers,
-                timeout=100,
-            )
-        else:
-            response = requests.post(
-                urljoin(_worker_api_url(), "/api/upload_index"),
-                data=file_data,
-                headers=headers,
-                timeout=100,
-            )
+        # A store that builds its index as local files (FAISS) sends them along;
+        # the others wrote theirs as they embedded.
+        for field, path in VectorCreator.store_class(settings.VECTOR_STORE).index_files(full_path).items():
+            files[field] = open(path, "rb")
+        response = requests.post(
+            urljoin(_worker_api_url(), "/api/upload_index"),
+            data=file_data,
+            headers=headers,
+            timeout=100,
+            **({"files": files} if files else {}),
+        )
         response.raise_for_status()
     except (requests.RequestException, FileNotFoundError) as e:
         logging.error(f"Error uploading index: {e}")
         raise
     finally:
-        if settings.VECTOR_STORE == "faiss" and files is not None:
-            for file in files.values():
-                file.close()
+        for file in files.values():
+            file.close()
     try:
         answer = response.json()
     except ValueError:
@@ -953,23 +939,24 @@ def _drop_refused_sync_vectors(reason: str, source_id: str) -> None:
     """Clear what a refused sync wrote to the vector store for a source deleted while it ran.
 
     A sync that rebuilds in place wipes and re-fills the source's chunks before
-    it uploads; on a store other than FAISS they are already written under the
-    source's id, and the delete that ran meanwhile has already cleared it, so
-    nothing else would. (A staged rebuild wrote under its staging id, which the
-    sync drops itself: ``discard_staged_index``.)
-    FAISS keeps the index in the sync's scratch directory, which the API never
-    saved. A source that became a wiki keeps its chunks: they may already be
-    the wiki's pages. Best effort: a failure is logged.
+    it uploads; on a store that writes as it embeds they are already written
+    under the source's id, and the delete that ran meanwhile has already
+    cleared it, so nothing else would. (A staged rebuild wrote under its
+    staging id, which the sync drops itself: ``discard_staged_index``.)
+    A store that builds index files (FAISS) keeps them in the sync's scratch
+    directory, which the API never saved. A source that became a wiki keeps
+    its chunks: they may already be the wiki's pages. Best effort: a failure
+    is logged.
 
     Args:
         reason: The API's refusal.
         source_id: The source.
     """
-    if reason != "gone" or settings.VECTOR_STORE == "faiss":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if reason != "gone" or VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files():
         return
     try:
-        from docsgpt.vectorstore.vector_creator import VectorCreator
-
         VectorCreator.create_vectorstore(
             settings.VECTOR_STORE, source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY,
         ).delete_index()
@@ -1238,7 +1225,7 @@ def ingest_worker(
                 "file": filename,
                 "user": user,
                 "tokens": tokens,
-                "retriever": retriever,
+                **chunk_totals(docs),
                 "id": source_id_for_events,
                 "type": "local",
                 "file_path": file_path,
@@ -1311,6 +1298,45 @@ _REINGEST_NO_FILES = "This source keeps no files to re-ingest; sync it to rebuil
 _REINGEST_WIKI = "This source is a wiki now; its pages are edited in place and it isn't re-ingested"
 
 
+def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[int]:
+    """Re-embed a source built by another embedding model with the configured one, and record the model.
+
+    A reingest reads only the files that changed, and their chunks must not sit
+    beside another model's vectors (see ``_can_edit_index_in_place``). So the
+    source's stored chunks are re-embedded first, as ``docsgpt reembed`` does:
+    their ids, chunk edits and graph vectors stay.
+
+    Args:
+        source: The source's row, read under its index lock.
+        user: The source's owner.
+
+    Returns:
+        How many chunks were re-embedded, or ``None`` when the source already has the configured model.
+
+    Raises:
+        ReembedError: The vector store can't re-embed a source, or can't hold the model's width.
+    """
+    from docsgpt.scripts import reembed
+    from docsgpt.storage.db.source_record import same_model, source_model
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    built_with = source_model(source)
+    if same_model(built_with, settings.EMBEDDINGS_NAME):
+        return None
+    store_type = (settings.VECTOR_STORE or "").lower()
+    if "ops_tooling" not in VectorCreator.capabilities(store_type):
+        raise reembed.ReembedError(
+            f"This source was indexed with {built_with}, and the current embedding model is "
+            f"{settings.EMBEDDINGS_NAME}. The {store_type} vector store can't re-embed it: "
+            "delete the source and add its files again"
+        )
+    _seen, written = reembed.reembed_source(store_type, str(source["id"]))
+    with db_session() as conn:
+        SourcesRepository(conn).update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+    logging.info("Re-embedded %d chunk(s) of source %s with %s", written, source["id"], settings.EMBEDDINGS_NAME)
+    return written
+
+
 def reingest_source_worker(self, source_id, user, actor_id=None):
     """
     Re-ingestion worker that handles incremental updates by:
@@ -1339,6 +1365,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         ``completed`` (carrying ``chunks_added`` / ``chunks_deleted``),
         or ``failed``. v1 limitation; revisit if reingest gains a
         progress-driven UI.
+
+        A source built by another embedding model than the configured one
+        has its stored chunks re-embedded with it first, and the model
+        recorded (``_reembed_for_current_model``), so its new chunks never sit
+        beside another model's vectors; a vector store that can't re-embed it
+        refuses the run (``reason`` ``model``).
 
         A source that keeps no files (a Website, crawler or connector
         source) or is a wiki is refused with a ``failed`` event (``reason``
@@ -1437,6 +1469,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         if _is_wiki_config(source.get("config")):
             # Converted while this waited: the wiki's pages are the source now.
             return _not_run("wiki", _REINGEST_WIKI)
+        from docsgpt.scripts.reembed import ReembedError
+
+        try:
+            reembedded = _reembed_for_current_model(source, user)
+        except ReembedError as err:
+            return _not_run("model", str(err))
         # Re-chunk with the source's persisted config (classic defaults
         # when absent/empty), keeping reingest consistent with ingest.
         cfg = SourceConfig.parse(source.get("config"))
@@ -1551,6 +1589,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             "no_changes": True,
                             "chunks_added": 0,
                             "chunks_deleted": 0,
+                            "reembedded": reembedded or 0,
                         },
                         scope={"kind": "source", "id": source_id},
                     )
@@ -1565,6 +1604,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         # sync left them; a client keeps no "up to date"
                         # record of its own otherwise.
                         "index_current": index_current,
+                        # Chunks re-embedded because the source had another model.
+                        "reembedded": reembedded or 0,
                     }
 
                 vector_store = VectorCreator.create_vectorstore(
@@ -1660,6 +1701,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             files_read = True
                             reader_new = SimpleDirectoryReader(
                                 input_files=added_local_files,
+                                # Each chunk's ``source`` is its path in the source (docs/notes.md), not its name.
+                                base_dir=temp_dir,
                                 exclude_hidden=True,
                                 errors="ignore",
                                 file_metadata=metadata_from_filename,
@@ -1834,6 +1877,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 "directory_structure": directory_structure,
                                 "date": now,
                                 "tokens": total_tokens,
+                                **store_totals(vector_store),
                             },
                         )
                         if rechunk and not inner_warnings:
@@ -1859,6 +1903,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "operation": "reingest",
                     "chunks_added": added,
                     "chunks_deleted": deleted,
+                    "reembedded": reembedded or 0,
                     "tokens": int(total_tokens) if "total_tokens" in locals() else 0,
                 }
                 if inner_warnings or read_notes:
@@ -1882,6 +1927,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "modified_files": modified_files,
                     "chunks_added": added,
                     "chunks_deleted": deleted,
+                    "reembedded": reembedded or 0,
                     "index_current": index_current,
                 }
             except Exception as e:
@@ -2837,7 +2883,7 @@ def remote_worker(
             "name": name_job,
             "user": user,
             "tokens": tokens,
-            "retriever": retriever,
+            **chunk_totals(docs),
             "id": source_id_for_events,
             "type": loader,
             "remote_data": remote_data_serialized,
@@ -2869,6 +2915,9 @@ def remote_worker(
                 )
         if folder_id and operation_mode != "sync":
             file_data["folder_id"] = folder_id
+        if staged:
+            # The model and totals wait for the swap (_publish_swapped_index).
+            file_data["staged"] = "1"
         refused = _upload_refusal(upload_index(full_path, file_data))
         if refused:
             if staged:
@@ -2877,6 +2926,9 @@ def remote_worker(
             return _skip_refused_sync(self, user, source_id_for_events, name_job, loader, refused, actor_id)
         if staged:
             promote_staged_index(source_id_for_events, staged, embedded)
+            if not _publish_swapped_index(source_id_for_events, file_data):
+                # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
+                content_files = None
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -2955,6 +3007,99 @@ def remote_worker(
 # remote sources rebuild their index once on their next sync.
 _REMOTE_INGEST_VERSION = 1
 
+# ``sources.metadata`` key holding, per path of a remote source, how many syncs
+# in a row could not fetch it while its earlier chunks were kept.
+FETCH_FAILURES_KEY = "fetch_failures"
+
+
+def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
+    """``{path: reason}`` of the indexed files a remote load could not fetch.
+
+    A loader reports a file it could not fetch by its path (GitHub) or a page
+    by its address (``fetch_failed``; a 404 or 410 is no failure), and a site
+    whose pages it could not all list by the site's ``accepts``
+    (``incomplete_scopes``); a page whose own address answered 404 or 410
+    (``gone``) is not kept for its site, nor for an old address of its that
+    failed. An address is matched to its path through the source's tree, whose
+    page leaves keep the address they were fetched from and the ones that led there.
+
+    Args:
+        remote_loader: The loader, after its load.
+        indexed: The paths the source has indexed.
+        tree: The source's ``directory_structure`` before this sync.
+
+    Returns:
+        The failed paths among ``indexed``, with why.
+    """
+    failed = getattr(remote_loader, "fetch_failed", None)
+    failed = failed if isinstance(failed, dict) else {}
+    scopes = getattr(remote_loader, "incomplete_scopes", None)
+    scopes = [scope for scope in scopes if callable(scope)] if isinstance(scopes, list) else []
+    if not failed and not scopes:
+        return {}
+    gone = getattr(remote_loader, "gone", None)
+    gone = {_web_page_key(str(address)) for address in gone} if isinstance(gone, (set, list, tuple)) else set()
+    indexed = set(indexed)
+    out = {str(key): str(reason) for key, reason in failed.items() if key in indexed}
+    by_address: Dict[str, str] = {}
+    gone_paths = set()
+    for path, leaf in incremental.structure_files(tree).items():
+        if path not in indexed or not leaf.get("url"):
+            continue
+        addresses = [leaf["url"], *_page_aliases(leaf["url"], leaf)]
+        keys = [_web_page_key(address) for address in addresses]
+        for page_key in keys:
+            by_address.setdefault(page_key, path)
+        # Only the page's own address answering 404 or 410 shows it is gone; an old
+        # address that once redirected to it can go while the page stays.
+        if keys[0] in gone:
+            gone_paths.add(path)
+        if path in out or keys[0] in gone:
+            continue
+        if any(scope(address) for scope in scopes for address in addresses):
+            out[path] = "The site's pages could not all be listed"
+    for key, reason in failed.items():
+        path = by_address.get(_web_page_key(str(key)))
+        # An old address failing doesn't bring back a page whose own address is gone.
+        if path and path not in gone_paths:
+            out[path] = str(reason)
+    return out
+
+
+def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
+    """Count, per path, the syncs in a row that could not fetch it (``metadata.fetch_failures``).
+
+    A path fetched again, or confirmed gone, loses its count. Best effort:
+    the sync has already been saved.
+
+    Args:
+        row: The source's row as the sync read it.
+        failed: ``{path: reason}`` of the paths this sync kept because their fetch failed.
+    """
+    try:
+        # Legacy rows hold the metadata as JSON text.
+        previous = _json_object(row.get("metadata")).get(FETCH_FAILURES_KEY)
+        previous = previous if isinstance(previous, dict) else {}
+        if not failed and not previous:
+            return
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        current = {}
+        for path, reason in failed.items():
+            before = previous.get(path) if isinstance(previous.get(path), dict) else {}
+            current[path] = {
+                "failures": int(before.get("failures") or 0) + 1,
+                "error": reason[:300],
+                "since": before.get("since") or now,
+            }
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if current:
+                repo.set_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY, current)
+            else:
+                repo.remove_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY)
+    except Exception as err:  # noqa: BLE001 - the sync itself is saved
+        logging.warning(f"Could not record the failed fetches of source {row.get('id')}: {err}")
+
 
 def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
     """A remote ingest's chunks grouped by the file they came from, with a hash of each file's chunks.
@@ -2994,15 +3139,17 @@ def _discard_orphan_index(source_id: str) -> None:
     """Remove the index a sync wrote for a source deleted while it ran.
 
     The delete cleared the source's vectors before this sync added its own;
-    a store other than FAISS is cleared by ``_skip_refused_sync``, while a
-    FAISS index the sync saved again to storage is removed here. Best effort.
+    a store that writes as it embeds is cleared by ``_skip_refused_sync``,
+    while index files the sync saved again to storage (FAISS) are removed
+    here. Best effort.
     """
-    if settings.VECTOR_STORE != "faiss":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    if not store_class.builds_index_files():
         return
     try:
-        from docsgpt.vectorstore.faiss import delete_stored_index
-
-        delete_stored_index(StorageCreator.get_storage(), f"indexes/{source_id}")
+        store_class.delete_index_files(StorageCreator.get_storage(), source_id)
     except Exception as err:  # noqa: BLE001 - the sync's outcome is already decided
         logging.warning(f"Could not remove the index of deleted source {source_id}: {err}")
 
@@ -3057,18 +3204,35 @@ def _sync_remote_changes(
     # Files the loader left out because OCR was refused for this load (an S3
     # scan with no text without it) are still there: their chunks, record and
     # tree entry stay as they are, and the next load with OCR reads them again.
+    # So are files whose fetch failed (D1): only a sync that finds one gone
+    # removes it.
     refused = getattr(remote_loader, "ocr_refused", None)
+    refused = refused if isinstance(refused, dict) else {}
+    unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
+    if not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None):
+        # A load of nothing that reports no failure, nor any page gone (a
+        # listing that came back empty, say), is no proof every file is gone:
+        # they are kept as failed.
+        logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
+        unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+    # A file whose fetch failed is kept with its record as it is, a pending one
+    # (no hash: a sync died part way through it) included, so a later sync
+    # that reads it redoes it.
     kept = {
         path: record for path, record in manifest.items()
-        if isinstance(refused, dict) and path in refused and path not in content_files and record.get("sha256")
+        if path not in content_files
+        and ((path in refused and record.get("sha256")) or path in unfetched)
     }
+    fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
     plan = incremental.plan_content_sync(
         manifest,
         {
             **{path: group["sha256"] for path, group in content_files.items()},
-            **{path: record["sha256"] for path, record in kept.items()},
+            # Only those with a hash: one without counts as changed, and has no content to write.
+            **{path: record["sha256"] for path, record in kept.items() if record.get("sha256")},
         },
     )
+    plan.removed = [path for path in plan.removed if path not in kept]
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest("content", key, {**_content_manifest(content_files), **kept})
     if kept:
@@ -3111,10 +3275,19 @@ def _sync_remote_changes(
                 if str(doc.page_content or "").strip()
             ],
         )
+        fields.update(store_totals(store))
+    elif row.get("chunk_count") is None or row.get("byte_size") is None:
+        # Nothing changed, but the totals were never counted (or were lost): count them now.
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+            fields.update(store_totals(store))
+        except Exception as err:  # noqa: BLE001 - the counts are a convenience; nothing else changes
+            logging.warning(f"Could not count the chunks of source {source_id}: {err}")
     if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields):
         if not plan.empty:
             _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
+    _record_fetch_failures(row, fetch_failed)
     if connection_id:
         _link_source_to_connection(source_id, str(connection_id))
     website_fields = {}
@@ -3128,6 +3301,8 @@ def _sync_remote_changes(
         "files_removed": len(plan.removed),
         "chunks_added": added,
         "chunks_deleted": deleted,
+        # Kept with their earlier chunks: their fetch failed (D1).
+        **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "
@@ -3979,7 +4154,7 @@ def sync_worker(self, now: Optional[datetime.datetime] = None) -> Dict[str, int]
         with db_readonly() as conn:
             result = conn.execute(
                 sql_text(
-                    "SELECT id, name, user_id, type, remote_data, retriever, connection_id, metadata, config, "
+                    "SELECT id, name, user_id, type, remote_data, connection_id, metadata, config, "
                     "created_by, sync_frequency FROM sources WHERE id = ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"ids": [item.source_id for item in batch]},
@@ -6477,21 +6652,50 @@ def _save_source_sync_state(
         return True
 
 
+def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
+    """Write a staged rebuild's model, totals and tree onto its source, once the rebuild is swapped in.
+
+    A staged sync's upload leaves them out (``staged``): written before the
+    swap, a swap that failed would leave the row describing an index that
+    never went live, and a page edit would then add vectors of the new model
+    beside the old ones (:func:`_can_edit_index_in_place`). Best effort: the
+    index is live already. A caller that gets ``False`` stores no manifest or
+    fingerprint, so the next sync rebuilds and writes them again rather than
+    find nothing changed and keep the old totals.
+
+    Args:
+        source_id: The source.
+        file_data: The form its upload sent.
+
+    Returns:
+        Whether the row was written.
+    """
+    fields: Dict[str, Any] = {
+        "model": settings.EMBEDDINGS_NAME,
+        "tokens": file_data["tokens"],
+        "directory_structure": json.loads(file_data["directory_structure"]),
+    }
+    for total in ("chunk_count", "byte_size"):
+        if file_data.get(total) is not None:
+            fields[total] = file_data[total]
+    try:
+        _save_source_sync_state(source_id, fields=fields)
+    except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
+        logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
+        return False
+    return True
+
+
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
     """Whether a sync may change a source's index file by file rather than rebuild it.
 
-    Not when the vector store can't list, add and delete single chunks
-    (``supports_chunk_edits``), and not when the index was embedded with
-    another model than the one configured now: new chunks would sit beside
-    vectors of another model.
+    Every store lists, adds and deletes single chunks; not when the index was
+    embedded with another model than the one configured now: new chunks would
+    sit beside vectors of another model.
 
     Args:
         row: The source's row.
     """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
-
-    if not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        return False
     model = row.get("model")
     return not model or model == settings.EMBEDDINGS_NAME
 
@@ -6769,41 +6973,6 @@ def _listing_of(loader: Any, selection: Dict[str, Any]) -> Optional[SelectionLis
     if not _lists_selection(loader):
         return None
     return loader.list_selection(selection)
-
-
-def _save_listing_facts(
-    source_id: str, user: str, estimate: Optional[ListingEstimate], listing: Optional[SelectionListing],
-) -> None:
-    """Record what a listing says about its source: its size estimate, and what its filter left out.
-
-    ``metadata.estimate`` lets whoever shows the source say "about N tokens",
-    also for a sync the estimate stopped. ``metadata.listing_skipped`` is
-    ``{reason: count, "at": ...}`` for the folders and files the listing
-    filter skipped (``excluded_dir``, ``excluded_type``, ``file_too_big``),
-    removed when it skipped none. Best effort: a source that isn't there yet,
-    or a write that fails, costs only the stored numbers.
-
-    Args:
-        source_id: The source.
-        user: Its owner.
-        estimate: The estimate made from the listing, or ``None`` to leave the stored one.
-        listing: The listing, or ``None`` when the connector can't list.
-    """
-    if listing is None:
-        return
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    skipped = _listing_skipped(listing).get("skipped")
-    try:
-        with db_session() as conn:
-            repo = SourcesRepository(conn)
-            if estimate is not None:
-                repo.set_metadata_key(str(source_id), user, "estimate", {**estimate.to_dict(), "at": now})
-            if skipped:
-                repo.set_metadata_key(str(source_id), user, "listing_skipped", {**skipped, "at": now})
-            else:
-                repo.remove_metadata_key(str(source_id), user, "listing_skipped")
-    except Exception:  # noqa: BLE001 - the ingest itself is not affected
-        logging.warning("Could not store what the listing of source %s says", source_id, exc_info=True)
 
 
 #: Files fetched at a time when a token budget may end the read early: what is
@@ -7703,7 +7872,10 @@ def _apply_connector_plan(
         remote_files=incremental.build_manifest("connector", key, new_manifest, skipped=new_skipped),
         failed_files=new_failed,
         fingerprint=fingerprint,
-        fields={"directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now},
+        fields={
+            "directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now,
+            **store_totals(store),
+        },
     ):
         _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, job_name, source_type, "gone", actor_id)
@@ -7792,7 +7964,7 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
 
         row = conn.execute(
             sql_text(
-                "SELECT id, name, user_id, remote_data, retriever, sync_frequency, config, connection_id, metadata "
+                "SELECT id, name, user_id, remote_data, sync_frequency, config, connection_id, metadata "
                 "FROM sources WHERE id = CAST(:id AS uuid)"
             ),
             {"id": str(source_id)},
@@ -8078,7 +8250,6 @@ def _ingest_connector(
                 else None
             )
             if operation_mode == "sync" and doc_id:
-                _save_listing_facts(source_id_for_events, user, estimate, listing)
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
                     source_id=source_id_for_events, loader=remote_loader, selection=api_source_config,
@@ -8480,7 +8651,7 @@ def _ingest_connector(
                 "user": user,
                 "name": job_name,
                 "tokens": tokens,
-                "retriever": retriever,
+                **chunk_totals(docs),
                 "id": source_id_for_events,
                 "type": "connector:file",
                 "remote_data": json.dumps(remote_data),
@@ -8517,28 +8688,34 @@ def _ingest_connector(
 
             if folder_id and operation_mode != "sync":
                 file_data["folder_id"] = folder_id
+            if staged:
+                # The model and totals wait for the swap, as the fingerprint does.
+                file_data["staged"] = "1"
             refused = _upload_refusal(upload_index(vector_store_path, file_data))
             if refused:
                 if staged:
                     discard_staged_index(source_id_for_events)
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
+            recorded = True
             if staged:
                 promote_staged_index(source_id_for_events, staged, embedded)
+                recorded = _publish_swapped_index(source_id_for_events, file_data)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":
-                # A new source's row exists only now; a sync stored these earlier.
-                _save_listing_facts(source_id_for_events, user, estimate, listing)
+                # A new source's row exists only now; a sync stored its totals earlier.
                 _save_source_ocr(source_id_for_events, user, ocr_tally)
             if listing is not None:
                 # Partial while files are left out as over the limit; cleared when everything fits.
                 _save_ingest_limit(source_id_for_events, user, limit_state, actor_id)
             _save_ocr_skipped(source_id_for_events, user, ocr_state, actor_id)
             try:
-                _save_source_sync_state(
-                    source_id_for_events, remote_files=remote_files, failed_files=failed_files,
-                    **({"fingerprint": sync_fingerprint} if listing is not None or staged else {}),
-                )
+                # Neither manifest nor fingerprint for an index the row doesn't describe: the next sync rebuilds.
+                if recorded:
+                    _save_source_sync_state(
+                        source_id_for_events, remote_files=remote_files, failed_files=failed_files,
+                        **({"fingerprint": sync_fingerprint} if listing is not None or staged else {}),
+                    )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
 
@@ -8746,7 +8923,10 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
     Targeted delete of the page's existing chunks runs first, so a deleted
     page becomes a pure purge and an edited page is re-embedded cleanly. The
     chunk metadata shape matches the reingest path (``source``/``title``/
-    ``filename``) so retrieval and future targeted deletes line up.
+    ``filename``/``file_path``, each the page's tree path without the leading
+    slash, as ``directory_structure`` keys it) so path lookups line up, and names
+    the page revision embedded (``page_id``/``version``/``content_hash``).
+    The page is marked ``embedded`` only while it is still at that version.
 
     The work holds the source's index lock (``source_index_lock``): pages
     re-embedded at once (a wiki conversion queues one task per page) would
@@ -8818,72 +8998,241 @@ def _locked_or_retry(
             raise
 
 
-def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
-    """The body of ``reembed_wiki_page_worker``, run holding the source's index lock."""
+def _open_wiki_store(source_id: str) -> Any:
+    """Open a wiki source's vector store, creating a FAISS index the source doesn't have yet.
+
+    A wiki made from nothing (not converted from an ingested source) has no
+    index files until its first page is embedded (FAISS), and opening an index
+    that isn't stored raises.
+
+    Args:
+        source_id: The wiki source.
+
+    Returns:
+        The source's vector store.
+    """
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
+    store_cls = VectorCreator.store_class(settings.VECTOR_STORE)
+    extra = {"create_if_missing": True} if store_cls.builds_index_files() else {}
+    return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
+
+
+def _purge_wiki_page_chunks(store: Any, path: str) -> int:
+    """Delete the chunks of the page at ``path``, under either path form; returns how many went.
+
+    Chunks embedded before they named the page by its tree path carry the
+    leading slash, so both forms go. A delete the store logs and doesn't
+    count (MongoDB, Qdrant, Milvus, Elasticsearch) raises rather than leave
+    the old text searchable: the page is then not re-embedded, and the task
+    runs again.
+
+    Args:
+        store: The wiki's vector store.
+        path: The page path.
+
+    Returns:
+        The number of chunks deleted.
+
+    Raises:
+        RuntimeError: Some of the page's chunks are still stored.
+    """
+    tree_path = wiki_tree_path(path)
+    paths = [tree_path, f"/{tree_path}"]
+    stale = store.chunk_ids_by_source_paths(paths)
+    if not stale:
+        return 0
+    _delete_chunks_checked(store, stale, lambda: store.chunk_ids_by_source_paths(paths))
+    return len(stale)
+
+
+def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[str, Any]) -> int:
+    """Chunk a page and add its chunks to the store in one call; returns how many were added.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config (its chunking settings).
+        path: The page path.
+        page: The page row.
+
+    Returns:
+        The number of chunks added.
+    """
+    tree_path = wiki_tree_path(path)
+    title = page.get("title") or tree_path
+    chunker = ChunkerCreator.create_chunker(
+        cfg.chunking.strategy,
+        chunking_strategy=cfg.chunking.strategy,
+        max_tokens=cfg.chunking.max_tokens,
+        min_tokens=cfg.chunking.min_tokens,
+        chunk_overlap=cfg.chunking.chunk_overlap,
+        duplicate_headers=cfg.chunking.duplicate_headers,
+    )
+    chunks = chunker.chunk(
+        documents=[
+            Document(
+                text=page["content"],
+                extra_info={
+                    "source": tree_path,
+                    "title": title,
+                    "filename": tree_path,
+                    "file_path": tree_path,
+                },
+            )
+        ]
+    )
+
+    texts, metadatas = [], []
+    for chunk in chunks:
+        # Start from what the chunker produced -- ``token_count`` above
+        # all, which the source viewer reads per chunk -- and let the
+        # page's own identity win over anything stale it inherited.
+        metadata = dict(chunk.extra_info or {})
+        metadata.update({"source": tree_path, "title": title, "filename": tree_path, "file_path": tree_path})
+        # Which page and revision the chunk was cut from.
+        metadata.update(
+            {
+                "page_id": str(page["id"]) if page.get("id") is not None else None,
+                "version": page.get("version"),
+                "content_hash": page.get("content_hash"),
+            }
+        )
+        texts.append(chunk.text)
+        metadatas.append(metadata)
+    # One call for the page: FAISS saves the whole index on every add.
+    if texts:
+        store.add_chunks(texts, metadatas)
+    return len(texts)
+
+
+def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, done_path: str) -> List[str]:
+    """Re-embed every page of a wiki but ``done_path``, each marked at the version it embedded.
+
+    A failed page is marked ``failed`` and the rest still run.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config.
+        source_id: The wiki source.
+        done_path: The page this run already embedded.
+
+    Returns:
+        The paths of the pages that failed.
+    """
+    with db_readonly() as conn:
+        pages = WikiPagesRepository(conn).list_for_source(source_id)
+    failed = []
+    for page in pages:
+        if page["path"] == done_path:
+            continue
+        status = "embedded"
+        try:
+            _purge_wiki_page_chunks(store, page["path"])
+            _add_wiki_page_chunks(store, cfg, page["path"], page)
+        except Exception:
+            logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
+            failed.append(page["path"])
+            status = "failed"
+        with db_session() as conn:
+            WikiPagesRepository(conn).set_embed_status(
+                source_id, page["path"], status, version=page.get("version"), page_id=page.get("id"),
+            )
+    return failed
+
+
+def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
+    """The body of ``reembed_wiki_page_worker``, run holding the source's index lock.
+
+    Everything from opening the store on runs inside the ``try``, so any
+    failure leaves the page ``failed`` rather than ``pending`` (a page that no
+    longer exists has no row to mark).
+
+    A wiki whose stored ``model`` is not the configured one re-embeds every
+    page here (D8): the pages are the source of truth, so nothing needs
+    re-ingesting, and the source names the new model only once every page
+    embedded with it. Until then the task fails, so its retry rebuilds again.
+
+    Args:
+        source: The source row.
+        path: The page path.
+        user: The source owner.
+
+    Returns:
+        The status dict ``reembed_wiki_page_worker`` returns.
+
+    Raises:
+        RuntimeError: Another page of the wiki failed to re-embed with the
+            configured model, or a page's old chunks could not be deleted.
+    """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
-
-    store = VectorCreator.create_vectorstore(
-        settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
-    )
-    deleted = store.delete_chunks_by_source_path(path)
-
-    with db_readonly() as conn:
-        page = WikiPagesRepository(conn).get_by_path(source_id, path)
-
-    if page is None:
-        return {"status": "deleted", "deleted": deleted}
+    # The page and version embedded: the status is written only while the page
+    # is still that row at that version, so an edit made meanwhile stays pending
+    # for its own re-embed, and a page made again at the path is left alone.
+    version = None
+    page_id = None
 
     try:
-        title = page.get("title") or path
-        chunker = ChunkerCreator.create_chunker(
-            cfg.chunking.strategy,
-            chunking_strategy=cfg.chunking.strategy,
-            max_tokens=cfg.chunking.max_tokens,
-            min_tokens=cfg.chunking.min_tokens,
-            chunk_overlap=cfg.chunking.chunk_overlap,
-            duplicate_headers=cfg.chunking.duplicate_headers,
-        )
-        chunks = chunker.chunk(
-            documents=[
-                Document(
-                    text=page["content"],
-                    extra_info={
-                        "source": path,
-                        "title": title,
-                        "filename": path,
-                    },
+        store = _open_wiki_store(source_id)
+        deleted = _purge_wiki_page_chunks(store, path)
+
+        with db_readonly() as conn:
+            page = WikiPagesRepository(conn).get_by_path(source_id, path)
+
+        if page is None:
+            _record_index_totals(store, source_id, user)
+        else:
+            version = page.get("version")
+            page_id = page.get("id")
+
+            added = _add_wiki_page_chunks(store, cfg, path, page)
+
+            with db_session() as conn:
+                marked = WikiPagesRepository(conn).set_embed_status(
+                    source_id, path, "embedded", version=version, page_id=page_id,
                 )
-            ]
-        )
-
-        added = 0
-        for chunk in chunks:
-            # Start from what the chunker produced -- ``token_count`` above
-            # all, which the source viewer reads per chunk -- and let the
-            # page's own identity win over anything stale it inherited.
-            metadata = dict(chunk.extra_info or {})
-            metadata.update({"source": path, "title": title, "filename": path})
-            store.add_chunk(chunk.text, metadata=metadata)
-            added += 1
-
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded")
-            # These chunks were just embedded with the configured model, so the
-            # source now names it. Wiki sources created before this was recorded
-            # carry NULL, which the boot mismatch check reads as the legacy
-            # model and reports as stale; stamping here heals them on the next
-            # page edit.
-            SourcesRepository(conn).update(
-                source_id, user, {"model": settings.EMBEDDINGS_NAME}
-            )
+                if not marked:
+                    logging.info(
+                        "Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id,
+                    )
     except Exception:
         with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed")
+            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version, page_id=page_id)
         raise
 
+    if page is None:
+        # The page a converted wiki's agent move waited for may be the one deleted.
+        _finish_wiki_agent_move(source_id, user)
+        return {"status": "deleted", "deleted": deleted}
+
+    # Read now, under the lock: an earlier task may have re-embedded the wiki already.
+    with db_readonly() as conn:
+        current = SourcesRepository(conn).get_any(source_id, user) or {}
+    from docsgpt.storage.db.source_record import same_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+    stored_model = current.get("model")
+    # A wiki created before the model was recorded carries NULL: its vectors
+    # are the legacy model's, as the boot mismatch check reads it. An alias
+    # names the same model, so it needs no rebuild.
+    rebuild = not same_model(stored_model or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
+    failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else []
+    if not failed and (rebuild or stored_model is None):
+        # Every page now carries the configured model's vectors; stamping a
+        # NULL also heals it.
+        with db_session() as conn:
+            SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
+
+    _record_index_totals(store, source_id, user)
+    if failed:
+        # A failed page lost its old chunks and isn't searchable. The source
+        # keeps its old model, so the task's retry rebuilds the wiki again.
+        raise RuntimeError(
+            f"Wiki {source_id} keeps model {stored_model}: {len(failed)} page(s) failed to re-embed "
+            f"with {settings.EMBEDDINGS_NAME}"
+        )
+    # A converted wiki's agents move once its last page has embedded.
+    _finish_wiki_agent_move(source_id, user)
     return {"status": "embedded", "added": added, "deleted": deleted}
 
 
@@ -9242,6 +9591,25 @@ def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, An
     return fields
 
 
+def _record_index_totals(store: Any, source_id: str, user: str) -> None:
+    """Store the chunk totals of the index as it is now, best effort (a page change is already written).
+
+    An index that can't be listed stores unknown (NULL) totals, as :func:`store_totals` returns them: the
+    totals from before the change no longer hold.
+
+    Args:
+        store: The source's vector store.
+        source_id: The source.
+        user: Its owner.
+    """
+    totals = store_totals(store)
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).update(source_id, user, totals)
+    except Exception:  # noqa: BLE001 - only the totals lag; the next change or sync counts again
+        logging.warning("Could not store the chunk totals of source %s", source_id, exc_info=True)
+
+
 def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> None:
     """Delete a page change's old or new chunks, logging rather than raising.
 
@@ -9321,6 +9689,7 @@ def _save_page_changes(
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
+    _record_index_totals(store, source_id, user)
     return kept, paths
 
 
@@ -9493,7 +9862,7 @@ def _remove_web_pages(
             if (_web_page_key(leaf["url"]) in removed_keys if leaf.get("url") else path in legacy_paths)
         ]
         remove_pages(tree, stale)
-        repo.update(source_id, user, _tree_fields(row, tree))
+        repo.update(source_id, user, {**_tree_fields(row, tree), **store_totals(store)})
     return {"pages": len(found), "paths": [path for path, _url in found]}
 
 
@@ -9527,12 +9896,27 @@ def _sync_instead_of_overfilling(
     adds_pages = any(_web_page_key(page_url) not in tree_held for page_url in urls)
     if not adds_pages or held["count"] <= cap:
         return None
+    logging.info(
+        "website_pages add on %s: %s pages held past the cap of %s; syncing instead", source["id"], held["count"], cap,
+    )
+    return _queue_website_sync(source, config, user, actor_id)
+
+
+def _queue_website_sync(source: Dict[str, Any], config: Dict[str, Any], user: str, actor_id: Optional[str]) -> str:
+    """Queue a sync of a Website source in place of a page change.
+
+    Args:
+        source: The source row, read under the index lock.
+        config: Its Website config.
+        user: Its owner.
+        actor_id: The user who asked for the change, told about the sync too.
+
+    Returns:
+        The queued sync's task id.
+    """
     from docsgpt.api.user.tasks import sync_source
 
     source_id = str(source["id"])
-    logging.info(
-        "website_pages add on %s: %s pages held past the cap of %s; syncing instead", source_id, held["count"], cap,
-    )
     task = sync_source.delay(
         source_data=config,
         job_name=source.get("name", ""),
@@ -9550,14 +9934,8 @@ def _website_to_change(source_id: str, user: str) -> Dict[str, Any]:
     """Read a Website source under its index lock, refusing a page change it can't take.
 
     Raises:
-        ValueError: The store can't change single pages, or the source is gone or a wiki.
+        ValueError: The source is gone or a wiki.
     """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
-
-    if not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        raise ValueError(
-            f"The {settings.VECTOR_STORE} vector store can't change single pages; sync the source instead"
-        )
     with db_readonly() as conn:
         source = SourcesRepository(conn).get_any(source_id, user)
     if not source:
@@ -9617,8 +9995,10 @@ def website_pages_worker(
         ``{"status": "ok", "pages": n, "paths": [...]}`` (``paths``: the tree
         paths written or removed), plus ``failed_pages`` (the addresses that
         gave no page) when an add fetched only some; or ``{"status": "ok",
-        "pages": 0, "mode": "sync", "sync_task_id": ...}`` when the added pages
-        no longer fit within ``WEB_MAX_PAGES`` and a sync was queued instead.
+        "pages": 0, "mode": "sync", "sync_task_id": ...}`` when a sync was
+        queued instead: the added pages no longer fit within ``WEB_MAX_PAGES``,
+        or the index was embedded with another model than the one configured
+        now (new chunks would sit beside its vectors).
         The completed event carries the same fields.
 
     Raises:
@@ -9691,7 +10071,9 @@ def _run_website_pages(
 
     Returns:
         The completed event's fields: ``{"pages", "paths", "failed_pages"?}``,
-        or ``{"pages": 0, "mode": "sync", "sync_task_id"}``.
+        or ``{"pages": 0, "mode": "sync", "sync_task_id"}`` when a sync was
+        queued instead: the pages no longer fit, or the index was embedded
+        with another model than the one configured now.
 
     Raises:
         ValueError: As ``website_pages_worker``.
@@ -9713,6 +10095,13 @@ def _run_website_pages(
         if not urls:
             logging.info("website_pages add on %s: every page left the config before the run", source_id)
             return {"pages": 0, "paths": []}
+    if not _can_edit_index_in_place(source):
+        # Embedded with another model than the one configured now: new chunks
+        # would sit beside its vectors, so a sync re-embeds the whole source.
+        logging.info("website_pages %s on %s: the index has another embedding model; syncing instead",
+                     operation, source_id)
+        return {"pages": 0, "mode": "sync", "sync_task_id": _queue_website_sync(source, config, user, actor_id)}
+    if operation == "add":
         sync_task_id = _sync_instead_of_overfilling(source, config, structure, urls, user, actor_id)
         if sync_task_id is not None:
             return {"pages": 0, "mode": "sync", "sync_task_id": sync_task_id}
@@ -9854,12 +10243,6 @@ def _chunk_metadata(chunk) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
-def _chunk_doc_id(chunk):
-    if isinstance(chunk, dict):
-        return chunk.get("doc_id")
-    return getattr(chunk, "doc_id", None)
-
-
 def _url_to_virtual_path(value: str) -> str:
     parts = urlsplit(value)
     path = parts.path.strip("/")
@@ -9921,45 +10304,85 @@ def _join_chunk_texts(texts: list[str]) -> str:
     return "\n\n".join(parts)
 
 
-def convert_source_to_wiki_worker(self, source_id, user, actor_id=None):
-    """Convert an ingested source into a wiki by reassembling pages from chunks.
+#: Appended to a source's name for the wiki a conversion copies it into.
+WIKI_COPY_SUFFIX = " (wiki)"
+
+#: The ``sources.metadata`` key of a wiki copy whose agents move once its pages embedded.
+AGENTS_MOVE_PENDING = "agents_move_pending"
+
+
+def convert_source_to_wiki_worker(
+    self, source_id, user, actor_id=None, copy_id=None, move_agents=False,
+):
+    """Copy an ingested source into a new wiki source, reassembling pages from its chunks.
 
     Groups the source's existing vector-store chunks by their page path
-    (``metadata.source``), concatenating each group into one wiki page. This
-    works uniformly for every source type, including crawler/remote/connector
-    sources that hold no stored originals. Chunks with a missing or invalid
-    path are skipped and reported. Embedding is enqueued per page (async); the
-    source's ``config.kind`` flips to ``wiki`` only after at least one page is
-    materialized — a source with no usable chunks keeps its original kind and
-    directory structure.
+    (``metadata.source``), concatenating each group into one wiki page of a
+    new wiki source: ``"<name> (wiki)"``, filed in the original's folder, with
+    the original's settings and the graph off (``SourceConfig.wiki_enabled``).
+    This works uniformly for every source type, including crawler/remote/
+    connector sources that hold no stored originals. Chunks with a missing or
+    invalid path are skipped and reported. Embedding is enqueued per page
+    (async).
+
+    The original is left as it was: its chunks, graph and sync schedule stay,
+    and the owner deletes it when ready. A source with no usable chunks gets
+    no copy.
 
     Args:
         self: Celery task instance.
         source_id: ID of the source to convert.
-        user: Owner identifier used to load the source row.
+        user: Owner identifier used to load the source row; the copy is theirs.
         actor_id: The person who asked for the conversion. A team's source is
             owned by the team's principal, which is never a person, so its
             pages name this person (or, with none, whoever added the source).
+        copy_id: The id the copy is created under. The route picks it, so a
+            redelivered task finds the copy it already made rather than making
+            a second one, and leaves its pages as they are (a page edited,
+            renamed or deleted meanwhile stays so), queueing only those still
+            waiting to embed. ``None`` picks a fresh one.
+        move_agents: Point the owner's agents that use the original at the
+            copy (``AgentsRepository.move_source``), those ``actor_id`` may
+            edit only (``_move_agents_to_copy``), once every page of the copy
+            has embedded (``_move_wiki_agents_if_embedded``); a page that
+            fails keeps them on the original until it embeds or is deleted.
+            Shares and team access stay on the original.
 
     Returns:
-        A summary dict ``{"status": "converted", "pages_created", "skipped"}``,
-        ``{"status": "no_pages", ...}`` when nothing was reassembled, or
-        ``{"status": "already_wiki"}`` when the source is already a wiki.
+        A summary dict ``{"status": "converted", "source_id", "pages_created",
+        "skipped", "agents_moved", "agents_move_pending"}`` (the move waits
+        for the pages while ``agents_move_pending``), ``{"status": "no_pages", ...}`` when
+        nothing was reassembled, or ``{"status": "already_wiki"}`` when the
+        source is already a wiki.
     """
-    # It reads every chunk and deletes them: a sync or a Website page change
-    # on the source meanwhile would be lost or half-converted.
+    # It reads every chunk: a sync or a Website page change on the source
+    # meanwhile would leave the copy half one version and half the other.
     with source_index_lock(str(source_id)):
-        return _convert_source_to_wiki(self, source_id, user, actor_id)
+        return _convert_source_to_wiki(
+            self, source_id, user, actor_id, copy_id=copy_id, move_agents=move_agents,
+        )
 
 
 def _convert_source_to_wiki(
-    self: Any, source_id: str, user: str, actor_id: Optional[str] = None
+    self: Any, source_id: str, user: str, actor_id: Optional[str] = None,
+    copy_id: Optional[str] = None, move_agents: bool = False,
 ) -> Dict[str, Any]:
     """The body of ``convert_source_to_wiki_worker``, run holding the source's index lock."""
-    from docsgpt.api.user.tasks import reembed_wiki_page
+    from docsgpt.api.audit import record_event
+    from docsgpt.api.user.folders.service import file_new_source
+    from docsgpt.storage.db.repositories.folders import FolderItemsRepository
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     source_id = str(source_id)
+
+    if copy_id:
+        # A redelivered task finishes the copy it already made (below) without
+        # reading the original, which may have lost its chunks or been deleted since.
+        with db_readonly() as conn:
+            made = SourcesRepository(conn).get_any(str(copy_id), user) is not None
+            kept = WikiPagesRepository(conn).list_for_source(str(copy_id)) if made else []
+        if made:
+            return _queue_wiki_copy_pages(str(copy_id), user, [], kept, [])
 
     with db_readonly() as conn:
         source = SourcesRepository(conn).get_any(source_id, user)
@@ -9975,7 +10398,9 @@ def _convert_source_to_wiki(
 
     file_name_map = _normalize_file_name_map(source.get("file_name_map"))
 
-    created_pages: list[tuple[str, str]] = []
+    created_pages: list[dict] = []
+    # Pages a redelivered task found already in the copy, kept as they are.
+    kept_pages: list[dict] = []
     skipped: list[dict] = []
 
     store = VectorCreator.create_vectorstore(
@@ -9983,14 +10408,7 @@ def _convert_source_to_wiki(
     )
 
     grouped: dict[str, list[tuple[object, str]]] = {}
-    original_doc_ids: list[object] = []
     for chunk in store.get_chunks() or []:
-        # Track every original chunk so a skipped one (empty/no-path/invalid)
-        # is purged on convert too, not left orphaned in the vector store after
-        # the source flips to wiki. Only deleted once pages are created below.
-        doc_id = _chunk_doc_id(chunk)
-        if doc_id is not None:
-            original_doc_ids.append(doc_id)
         metadata = _chunk_metadata(chunk)
         rel_path = _chunk_page_path(metadata)
         text = _chunk_text(chunk)
@@ -10004,77 +10422,244 @@ def _convert_source_to_wiki(
             continue
         grouped.setdefault(rel_path, []).append((_chunk_order_hint(metadata), text))
 
-    with db_session() as conn:
-        repo = WikiPagesRepository(conn)
-        for rel_path in sorted(grouped):
-            page_path = _wiki_page_path_from_rel(rel_path)
-            entries = grouped[rel_path]
-            if any(hint is not None for hint, _ in entries):
-                entries = sorted(
-                    enumerate(entries),
-                    key=lambda item: (
-                        item[1][0] if item[1][0] is not None else float("inf"),
-                        item[0],
-                    ),
-                )
-                entries = [entry for _, entry in entries]
-            content = _join_chunk_texts([text for _, text in entries])
-            title = _get_display_name(file_name_map, rel_path) or os.path.basename(
-                rel_path
-            )
-            repo.upsert(
-                source_id,
-                page_path,
-                content,
-                title=title,
-                updated_by=author,
-                updated_via="agent",
-            )
-            created_pages.append((page_path, _content_hash(content)))
-
-    if not created_pages:
+    if not grouped:
         return {
             "status": "no_pages",
             "pages_created": 0,
             "skipped": skipped,
+            "agents_moved": 0,
         }
 
+    copy_id = str(copy_id or uuid.uuid4())
     with db_session() as conn:
-        rebuild_wiki_directory_structure(conn, source_id, user)
-
-    # One batched delete: FAISS rewrites (and uploads) the whole index once,
-    # not once per chunk. A store without a batch delete loops in the base class.
-    if original_doc_ids:
-        try:
-            deleted = store.delete_chunks(original_doc_ids)
-            if isinstance(deleted, int) and deleted < len(original_doc_ids):
-                logging.error(
-                    f"Deleted {deleted} of {len(original_doc_ids)} original chunks of {source_id}; the rest stay"
+        sources_repo = SourcesRepository(conn)
+        repo = WikiPagesRepository(conn)
+        # The copy and its pages commit together, so a redelivered task that
+        # finds the copy finds every page the first run wrote, as its owner
+        # has kept them since: it writes none (a page edited, renamed or
+        # deleted meanwhile stays so) and queues only those still waiting to
+        # embed.
+        if sources_repo.get_any(copy_id, user) is not None:
+            kept_pages = repo.list_for_source(copy_id)
+        else:
+            copy_name = f"{source.get('name') or 'Source'}{WIKI_COPY_SUFFIX}"
+            sources_repo.create(
+                copy_name,
+                source_id=copy_id,
+                user_id=user,
+                created_by=author,
+                type="wiki",
+                # A wiki is edited in place, so it never syncs: a sync would
+                # replace its pages with the remote content.
+                sync_frequency="never",
+                config=cfg.wiki_enabled(),
+                directory_structure={},
+                tokens=0,
+                model=settings.EMBEDDINGS_NAME,
+                # The agents move once the copy can answer for them: when
+                # its last page has embedded (_finish_wiki_agent_move).
+                metadata=(
+                    {AGENTS_MOVE_PENDING: {"from": source_id, "actor": actor_id}} if move_agents else None
+                ),
+            )
+            file_new_source(
+                conn, user, copy_id, FolderItemsRepository(conn).filing(user, "source", source_id),
+            )
+            record_event(
+                conn,
+                "source.created",
+                actor=author or user,
+                source_id=copy_id,
+                name=copy_name,
+                type="wiki",
+                copied_from=source_id,
+                **({"owner": user} if author and author != user else {}),
+            )
+            for rel_path in sorted(grouped):
+                page_path = _wiki_page_path_from_rel(rel_path)
+                entries = grouped[rel_path]
+                if any(hint is not None for hint, _ in entries):
+                    entries = sorted(
+                        enumerate(entries),
+                        key=lambda item: (
+                            item[1][0] if item[1][0] is not None else float("inf"),
+                            item[0],
+                        ),
+                    )
+                    entries = [entry for _, entry in entries]
+                content = _join_chunk_texts([text for _, text in entries])
+                title = _get_display_name(file_name_map, rel_path) or os.path.basename(
+                    rel_path
                 )
-        except Exception as exc:
-            logging.error(f"Failed deleting the original chunks of {source_id}: {exc}", exc_info=True)
+                created_pages.append(
+                    repo.upsert(
+                        copy_id,
+                        page_path,
+                        content,
+                        title=title,
+                        updated_by=author,
+                        updated_via="agent",
+                    )
+                )
+            rebuild_wiki_directory_structure(conn, copy_id, user)
 
-    for page_path, content_hash in created_pages:
+    return _queue_wiki_copy_pages(copy_id, user, created_pages, kept_pages, skipped)
+
+
+def _queue_wiki_copy_pages(
+    copy_id: str, user: str, created_pages: List[Dict[str, Any]], kept_pages: List[Dict[str, Any]],
+    skipped: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Queue a wiki copy's pages to embed, and move its agents if every page has embedded already.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+        created_pages: The pages this run wrote; each is queued.
+        kept_pages: The pages a redelivered task found in the copy; those still pending are queued.
+        skipped: The chunks left out, and why.
+
+    Returns:
+        ``convert_source_to_wiki_worker``'s ``converted`` summary.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    for page in created_pages + [page for page in kept_pages if page.get("embed_status") == "pending"]:
         reembed_wiki_page.delay(
-            source_id,
-            page_path,
-            content_hash,
+            copy_id,
+            page["path"],
+            page.get("content_hash") or "",
             user=user,
-            idempotency_key=f"reembed-wiki:{source_id}:{page_path}:{content_hash}",
+            idempotency_key=wiki_reembed_key(page),
         )
-
-    with db_session() as conn:
-        # A wiki is edited in place, so it stops syncing: a sync would
-        # replace its pages with the remote content.
-        SourcesRepository(conn).update(
-            source_id, user, {"config": cfg.wiki_enabled(), "sync_frequency": "never"}
-        )
+    # A redelivered task may find every page embedded already.
+    agents_moved, move_pending = _finish_wiki_agent_move(copy_id, user)
 
     return {
         "status": "converted",
-        "pages_created": len(created_pages),
+        "source_id": copy_id,
+        # A redelivered task counts the copy's pages as it found them.
+        "pages_created": len(created_pages) + len(kept_pages),
         "skipped": skipped,
+        "agents_moved": agents_moved,
+        "agents_move_pending": move_pending,
     }
+
+
+def _move_agents_to_copy(conn: Any, owner: str, actor_id: Optional[str], old_source_id: str, copy_id: str) -> int:
+    """Point the owner's agents that use the original at the wiki copy, those the actor may edit only.
+
+    The route lets only the source's owner, or a team member who edits the
+    team's agents, ask for the move; this checks each agent again as the
+    person who asked, so an agent they can't edit keeps the original.
+
+    Args:
+        conn: Open database connection (the copy's write transaction).
+        owner: The agents' owner (the team's principal for a team's source).
+        actor_id: The person who asked; None or the owner moves every agent.
+        old_source_id: The original source.
+        copy_id: The wiki copy.
+
+    Returns:
+        How many agents moved.
+    """
+    from docsgpt.api.user.resource_access import resolve
+
+    agents = AgentsRepository(conn)
+    if not actor_id or actor_id == owner:
+        return agents.move_source(owner, old_source_id, copy_id)
+    editable = []
+    for agent_id in agents.ids_using_source(owner, old_source_id):
+        access = resolve(conn, "agent", agent_id, actor_id)
+        if access is not None and access.can("edit"):
+            editable.append(agent_id)
+    return agents.move_source(owner, old_source_id, copy_id, agent_ids=editable)
+
+
+def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:
+    """Move the agents a conversion asked to move, once every page of the wiki copy has embedded.
+
+    The conversion records the move on the copy (``agents_move_pending``)
+    instead of making it, since the copy's pages embed after it. Until every
+    page is ``embedded`` the agents stay on the original, which still answers
+    for them; a page that failed holds the move until it embeds or is
+    deleted, and a copy left with no pages holds it until one embeds. So
+    does a model rebuild of the copy, until it names the configured model. The
+    record goes in the same transaction as the move, under the copy's row
+    lock, so the move happens once.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``(agents moved, whether a move still waits)``.
+
+    Raises:
+        Exception: The move's transaction failed; the record stays.
+    """
+    from docsgpt.storage.db.source_record import same_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+    with db_session() as conn:
+        sources = SourcesRepository(conn)
+        row = sources.get_for_update(copy_id, user)
+        pending = SourceOperationalState.parse(row.get("metadata")).agents_move_pending if row else None
+        if not isinstance(pending, dict):
+            return 0, False
+        pages, unembedded = WikiPagesRepository(conn).embed_counts(copy_id)
+        # A rebuild keeps each page embedded with the old model's chunks until
+        # every page has embedded with the configured one, and names it then.
+        rebuilding = not same_model(row.get("model") or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
+        if unembedded or not pages or rebuilding:
+            return 0, True
+        moved = _move_agents_to_copy(conn, user, pending.get("actor"), str(pending.get("from") or ""), copy_id)
+        sources.remove_metadata_key(copy_id, user, AGENTS_MOVE_PENDING)
+    return moved, False
+
+
+def _finish_wiki_agent_move(copy_id: str, user: str) -> Tuple[int, bool]:
+    """Move a wiki copy's agents if its pages have embedded (``_move_wiki_agents_if_embedded``).
+
+    Each page embed or purge of the copy, and the conversion, calls this. A
+    failed move is logged and queued as ``finish_wiki_agent_move``, which
+    retries it, so it doesn't wait for another page to change.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``(agents moved, whether a move still waits)``.
+    """
+    try:
+        return _move_wiki_agents_if_embedded(copy_id, user)
+    except Exception:
+        logging.exception("Moving the agents to wiki copy %s failed; a task tries again", copy_id)
+    from docsgpt.api.user.tasks import finish_wiki_agent_move
+
+    finish_wiki_agent_move.delay(copy_id, user)
+    return 0, True
+
+
+def finish_wiki_agent_move_worker(copy_id: str, user: str) -> Dict[str, Any]:
+    """The body of ``finish_wiki_agent_move``: retry a wiki copy's agent move that failed.
+
+    A move already made, or one no longer recorded, is a no-op, so a
+    redelivered task does nothing.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``{"agents_moved", "agents_move_pending"}``.
+
+    Raises:
+        Exception: The move failed again; the task's autoretry runs it later.
+    """
+    moved, pending = _move_wiki_agents_if_embedded(str(copy_id), user)
+    return {"agents_moved": moved, "agents_move_pending": pending}
 
 
 def extract_graph_worker(self, source_id, user, chunk_ids=None, sync=False, actor_id=None):

@@ -4735,6 +4735,7 @@
         "busy": "Hay otro cambio en curso en esta fuente. Inténtalo de nuevo cuando termine.",
         "delete": "No se pudo eliminar el fragmento",
         "load": "No se pudieron cargar los fragmentos",
+        "reingest": "Esta fuente se indexó con otro modelo de embeddings. Vuelve a indexarla para editar sus fragmentos.",
         "save": "No se pudo guardar el fragmento"
       },
       "chunkPosition": "Fragmento {{n}} de {{total}} · {{tokens}} tokens",
@@ -4747,10 +4748,15 @@
       "chunks": "Fragmentos",
       "configModal": {
         "chunkingChangeHint": "Cambiaste un ajuste de fragmentación. Al guardar será necesario reindexar esta fuente para que surta efecto.",
+        "description": "Descripción",
+        "descriptionHint": "Qué contiene esta fuente, para ti y tu equipo.",
         "errors": {
+          "detailsFailed": "No se pudieron guardar el nombre y la descripción. Inténtalo de nuevo.",
           "forbidden": "No tienes permiso para editar la configuración de esta fuente.",
           "saveFailed": "No se pudo guardar la configuración. Inténtalo de nuevo."
         },
+        "name": "Nombre",
+        "nameRequired": "Escribe un nombre.",
         "prescreenInvalidHint": "Revisa los valores de la preselección con LLM: los candidatos a obtener deben ser al menos el número de fragmentos, y los fragmentos a conservar no deben superar los candidatos a obtener.",
         "reingestForOcr": "Tus cambios se guardaron. Las páginas escaneadas y las imágenes omitidas solo se leen al reindexar. ¿Reindexar ahora?",
         "reingestLater": "Más tarde",
@@ -4874,6 +4880,9 @@
           "noEntities": "No se encontraron entidades",
           "noRelationships": "Esta entidad no tiene relaciones.",
           "nodeLoadFailed": "No se pudo cargar esta entidad.",
+          "notExtracted_many": "{{formatted}} fragmentos sin extraer",
+          "notExtracted_one": "{{formatted}} fragmento sin extraer",
+          "notExtracted_other": "{{formatted}} fragmentos sin extraer",
           "openInFiles": "Abrir en Archivos",
           "otherTypes": "Otros: {{types}}",
           "otherTypesMore_many": "{{formatted}} más",
@@ -5046,6 +5055,11 @@
             "agentic_tool": "Herramienta de búsqueda bajo demanda",
             "prefetch": "Precargar en el contexto"
           },
+          "needsPgvector": {
+            "both": "Híbrido y GraphRAG necesitan el almacén vectorial pgvector.",
+            "graphrag": "GraphRAG necesita el almacén vectorial pgvector.",
+            "hybrid": "Híbrido necesita el almacén vectorial pgvector."
+          },
           "note": "Estos cambios surten efecto de inmediato, sin necesidad de reindexar.",
           "rephraseQuery": "Reformular la consulta antes de buscar",
           "retriever": "Recuperador",
@@ -5059,6 +5073,7 @@
           "showLinksHint": "Las citas y el agente reciben el enlace de cada archivo en el servicio desde el que se sincronizó. Para abrirlo sigue haciendo falta acceso al archivo allí.",
           "similarityThreshold": "Umbral de similitud",
           "similarityThresholdHint": "Descarta los fragmentos cuya puntuación de similitud del recuperador sea inferior a este valor (0–1). Filtra por la puntuación del recuperador, no por el modelo de relevancia.",
+          "similarityThresholdMaybeIgnored": "Aquí solo se aplica donde las puntuaciones son de similitud coseno, así que puede no tener efecto. Vacía el campo para quitarlo.",
           "similarityThresholdPlaceholder": "Ninguno",
           "tag": "sin reindexar",
           "title": "Recuperación"
@@ -5165,6 +5180,7 @@
         "scoreKinds": {
           "cosine_similarity": "similitud",
           "l2_distance": "distancia",
+          "native": "puntuación",
           "rrf": "RRF"
         },
         "showLess": "Mostrar menos",
@@ -5199,7 +5215,6 @@
         "badRequest": "No se pudo leer la solicitud. Recarga la página e inténtalo de nuevo.",
         "badSyncFrequency": "Esa frecuencia de sincronización no está disponible.",
         "changeBusy": "Otro cambio en esta fuente seguía en curso, así que este no se aplicó. Inténtalo de nuevo.",
-        "chunksUnsupported": "Este almacén vectorial no puede cambiar páginas sueltas. Sincroniza la fuente en su lugar.",
         "fetched": "Obtenida",
         "fetchedAt": "obtenida {{when}}",
         "fetches": "Qué obtiene esta fuente",
@@ -5286,7 +5301,7 @@
         "convert": {
           "action": "Convertir en wiki",
           "confirm": "Convertir en wiki",
-          "costIrreversible": "Esto no es reversible — las páginas de la wiki pasan a ser la fuente de verdad.",
+          "costOriginal": "El original se queda como está, con sus archivos, su sincronización y su grafo. Elimínalo cuando ya no lo necesites.",
           "costReparse": "Los archivos se vuelven a analizar como páginas editables. El formato se simplifica, especialmente en los PDF.",
           "costSkipped": "Los archivos que no son de texto (imágenes, binarios) se omiten.",
           "done": "Listo",
@@ -5296,9 +5311,20 @@
             "generic": "La conversión falló. Inténtalo de nuevo."
           },
           "inProgress": "Convirtiendo archivos en páginas de wiki…",
-          "intro": "Convierte \"{{name}}\" en una wiki viva de páginas editables que los agentes pueden leer y reescribir.",
-          "introGeneric": "Convierte esta fuente en una wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "intro": "Copia \"{{name}}\" en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "introGeneric": "Copia esta fuente en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "introInPlace": "Convierte \"{{name}}\" en una wiki viva de páginas editables que los agentes pueden leer y reescribir. Sigue siendo la misma fuente, así que sus agentes y lo compartido se mantienen.",
+          "introInPlaceGeneric": "Convierte esta fuente en una wiki viva de páginas editables que los agentes pueden leer y reescribir. Sigue siendo la misma fuente, así que sus agentes y lo compartido se mantienen.",
+          "moveAgents": {
+            "description": "Tus agentes que usan el original usarán la wiki en cuanto sus páginas estén indexadas. Los enlaces compartidos y el acceso del equipo se quedan en el original.",
+            "label": "Mover los agentes a la wiki"
+          },
           "skippedHeading": "Archivos omitidos",
+          "summaryAgentsPending": "Los agentes pasarán a la wiki en cuanto sus páginas estén indexadas.",
+          "summaryAgents_many": "{{count}} agentes movidos",
+          "summaryAgents_one": "{{count}} agente movido",
+          "summaryAgents_other": "{{count}} agentes movidos",
+          "summaryCopy": "La wiki es una fuente nueva junto al original.",
           "summaryPages_many": "{{count}} páginas creadas",
           "summaryPages_one": "{{count}} página creada",
           "summaryPages_other": "{{count}} páginas creadas",
@@ -5307,6 +5333,7 @@
           "summarySkipped_other": "{{count}} archivos omitidos",
           "title": "Convertir en una wiki viva"
         },
+        "deleted": "Esta página se eliminó desde que la abriste. Tus ediciones están abajo — guarda para volver a crearla.",
         "edit": "Editar",
         "editPlaceholder": "Escribe la página en Markdown…",
         "editTitle": "Editar página",
@@ -5335,11 +5362,12 @@
           "agent": "agente",
           "editedBy": "Editado por {{who}}",
           "human": "humano",
+          "indexing": "Indexando…",
+          "notIndexed": "Sin indexar",
           "unknown": "desconocido",
           "version": "v{{version}}",
           "you": "tú"
         },
-        "unsupported": "Este almacén vectorial no puede cambiar páginas sueltas, así que no admite wikis.",
         "view": "Ver wiki"
       }
     },

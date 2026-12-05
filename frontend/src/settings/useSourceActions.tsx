@@ -46,6 +46,7 @@ import {
 import TestRetrievalModal from './TestRetrievalModal';
 import { usedBySentence } from './UsedByAgents';
 import WikiSettingsModal from './WikiSettingsModal';
+import { canCopyToWiki } from './wikiConvertUtils';
 
 /** Where a source's menu shows: its card in the grid, or its opened view. */
 export type SourceMenuPlace = 'card' | 'view';
@@ -124,6 +125,7 @@ export function useSourceActions({
   const {
     graphRAGAvailable,
     hybridAvailable,
+    storeCapabilities,
     availableModels,
     decision,
     sourceOcr,
@@ -305,6 +307,8 @@ export function useSourceActions({
       doc.id &&
       !wiki &&
       canEdit &&
+      // A blank source becomes a wiki in place; any other is copied.
+      (canCopyToWiki(doc) || doc.blank) &&
       doc.ingestStatus !== 'processing' &&
       doc.ingestStatus !== 'failed'
     ) {
@@ -430,6 +434,7 @@ export function useSourceActions({
         onReingest={(doc) => void reingest(doc)}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
         sourceOcr={sourceOcr}
@@ -445,6 +450,7 @@ export function useSourceActions({
         document={toTest}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
         // The open source and the list both show the saved config.

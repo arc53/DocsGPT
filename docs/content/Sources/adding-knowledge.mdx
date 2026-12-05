@@ -134,7 +134,7 @@ Pages are changed one source at a time. While a sync of the source runs, added, 
 
 On a [GraphRAG](/Sources/GraphRAG#when-pages-change) source, the knowledge graph follows these changes: added and refreshed pages are extracted into it, and removed pages leave it.
 
-On the Elasticsearch vector store, a page's chunks can't be changed on their own. **Refresh page** and **Remove from source** are refused there, and **Add pages** rebuilds the source like a sync. To drop a page you added by its address, remove it from the list in **Settings** and click **Sync now**.
+**Refresh page** and **Remove from source** change only that page's chunks, on every vector store (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
 
 **Settings**, in the source's menu, shows what a website source fetches and what it skips, above its retrieval and chunking settings. There you can remove an address or a site from the list, **Restore** a skipped address, switch **Keep links in page text**, change **Keep up to date**, or click **Sync now**. Changes to the list apply at the next sync.
 
@@ -189,7 +189,7 @@ Each source on the Knowledge page has a menu. Which items appear depends on the 
 - **Sync now** appears for sources that are fetched again: websites, GitHub repositories and connector content. A sync replaces the content, so it can overwrite chunk edits.
 - **Settings** opens one dialog for the source. A website source starts with its pages and schedule (see [Manage the pages of a website source](#manage-the-pages-of-a-website-source)); a GitHub or connector source starts with **Keep up to date**, its sync schedule. Then come the retrieval and chunking settings. Retrieval changes apply on the next question. Chunking changes apply only after the source is re-ingested; for a website, GitHub or connector source, **Reingest** runs a sync, which fetches the pages or files again with the new settings. A connector source whose account was disconnected can't be reingested until the account is connected again. See [Per-source configuration](/Sources/Per-source-configuration).
 - **Test retrieval** runs a question against the source and shows which chunks come back.
-- **Convert to wiki** turns the source into editable wiki pages. This can't be undone, and it stops the source's sync schedule: a wiki doesn't sync.
+- **Convert to wiki** copies the source into a new wiki of editable pages, `<name> (wiki)`, beside it. The original keeps its files, sync schedule and graph until you delete it; the dialog can move your agents to the wiki, which they start using once its pages are indexed. Only the source's owner, or for a team's source a team member who can edit it, sees this item. A wiki doesn't sync.
 - **Share** shares a personal source with a team or a teammate, or shows who can use a team's source. See [Teams and sharing](/Using/teams-and-sharing) and [Team workspaces](/Using/team-workspaces).
 - **Move to folder** files the source in one of your folders. See [Move a source into a folder](#move-a-source-into-a-folder).
 - **Delete** removes the source and its index. While a sync or a page change runs on the source, it waits a few seconds, then is refused with the same message; delete it once the change is done.
@@ -205,6 +205,8 @@ Two cases re-embed every file once:
 - **A chunking change.** After you change the chunking settings, the next reingest rebuilds the chunks of every file.
 - **A source ingested before content hashes were stored.** Its first reingest re-embeds every file and stores their hashes. Later ones re-embed only what changed.
 
+After the embedding model changes (`EMBEDDINGS_NAME`), a reingest also re-embeds every stored chunk of the source with the new model, chunks you edited included, before it reads the files that changed. See [Embeddings](/Models/embeddings#a-matching-dimension-is-not-a-matching-model).
+
 ### What a sync re-embeds
 
 A sync of a connector source (Google Drive, SharePoint and OneDrive, Confluence) lists the selection without downloading it and compares each file's version with what the last sync indexed. Only new and edited files are downloaded and embedded; a renamed or moved file keeps its chunks, and a file that left the selection loses them. A file that could not be read is retried on its own by the next syncs; see [Google Drive sync](/Sources/Connectors/google-drive#sync).
@@ -213,7 +215,7 @@ A sync of a GitHub repository, a crawled site, an S3 bucket or another remote so
 
 Both rebuild the whole index once after a chunking change. A change to retrieval settings applies on the next question and doesn't make a sync rebuild anything.
 
-While a sync rebuilds the whole index, the source keeps answering from its previous index until the new one is complete, and a rebuild that fails leaves the previous index in place. This holds on pgvector, which builds the new index beside the old one and swaps it in, and on FAISS. On MongoDB, Qdrant, Milvus and Elasticsearch a rebuild still clears the source's chunks first, so searches return part of the source until the rebuild finishes.
+While a sync rebuilds the whole index, the source keeps answering from its previous index until the new one is complete, and a rebuild that fails leaves the previous index in place. This holds on pgvector, which builds the new index beside the old one and swaps it in, on FAISS, and on Qdrant, which embeds beside the live points and then moves them in. On Qdrant, for the moment between moving the new points in and deleting the old ones, a search can find both the old and the new chunks, and if deleting the old points fails, both sets stay until the next rebuild. On MongoDB, Milvus and Elasticsearch a rebuild still clears the source's chunks first, so searches return part of the source until the rebuild finishes; see [Vector Stores](/Deploying/Vector-Stores#capabilities).
 
 A scheduled sync of a source that another change is still running on is skipped, and the next scheduled sync picks the source up. A sync you start with **Sync now** waits for that change instead, as described in [Manage the pages of a website source](#manage-the-pages-of-a-website-source).
 

@@ -1,10 +1,44 @@
 import logging
+import time
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from docsgpt.core.settings import settings
-from docsgpt.vectorstore.base import BaseVectorStore
+from docsgpt.retriever.labels import chunk_key
+from docsgpt.vectorstore.base import BaseVectorStore, StagedIndexIncomplete
 from docsgpt.vectorstore.document_class import Document
+
+#: Top-level payload key holding the chunk key (the text's MD5,
+#: ``retriever.labels.chunk_key``), indexed so a citation finds its chunk in
+#: one filtered scroll. Outside ``metadata``, so a metadata rewrite keeps it.
+CHUNK_KEY_FIELD = "chunk_key"
+
+#: Top-level payload key a staged rebuild's promote marks its points with, so
+#: the live points it replaces are told from the ones it moved in.
+REBUILD_FIELD = "rebuild"
+
+#: Tries at deleting the replaced points when a staged rebuild is promoted.
+PROMOTE_DELETE_ATTEMPTS = 5
+
+#: Seconds before the first retry of that delete; doubled for each next one.
+PROMOTE_DELETE_BACKOFF = 0.5
+
+#: Most source ids one count of chunks by source returns.
+_FACET_LIMIT = 1_000_000
+
+
+def _vector_size(client: Any, collection: str) -> Optional[int]:
+    """The (single, unnamed) vector size of ``collection``, or None when it doesn't exist or has named vectors."""
+    if not client.collection_exists(collection):
+        return None
+    size = getattr(client.get_collection(collection).config.params.vectors, "size", None)
+    return int(size) if size else None
+
+
+def _reports_cosine(config: Any = None) -> bool:
+    """Whether the collection's distance is cosine, the scale ``score_threshold`` applies to."""
+    distance = str(getattr(config or settings, "QDRANT_DISTANCE_FUNC", "") or "")
+    return distance.lower() == "cosine"
 
 
 class QdrantStore(BaseVectorStore):
@@ -15,27 +49,100 @@ class QdrantStore(BaseVectorStore):
     hold many sources.
     """
 
+    # Cosine similarity on a ``Cosine`` collection; an instance on another
+    # distance reports Qdrant's own score as ``native`` (set in ``__init__``).
     score_kind = "cosine_similarity"
+
+    tier = "standard"
+    # Everything FAISS has (M00); no keyword search or GraphRAG (S7, S9).
+    _capabilities = frozenset({
+        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
+    })
+
+    @classmethod
+    def capabilities(cls, config: Any = None) -> FrozenSet[str]:
+        """The declared capabilities, plus ``score_threshold`` when the collection's distance is cosine.
+
+        Args:
+            config: The settings to read ``QDRANT_DISTANCE_FUNC`` from; the app's when None.
+
+        Returns:
+            The store's capabilities.
+        """
+        if _reports_cosine(config):
+            return cls._capabilities | {"score_threshold"}
+        return cls._capabilities
+
+    @classmethod
+    def _new_client(cls) -> Any:
+        """A client for the configured Qdrant (``_client_kwargs``)."""
+        from qdrant_client import QdrantClient
+
+        return QdrantClient(**cls._client_kwargs())
+
+    @classmethod
+    def chunk_counts_by_source(cls) -> Optional[Dict[str, int]]:
+        """Every source id in the collection with its point count, from one facet over the indexed source id.
+
+        Returns:
+            ``{source_id: point count}``; empty when the collection doesn't exist yet.
+        """
+        client = cls._new_client()
+        try:
+            collection = settings.QDRANT_COLLECTION_NAME
+            if not client.collection_exists(collection):
+                return {}
+            hits = client.facet(collection, key="metadata.source_id", limit=_FACET_LIMIT, exact=True).hits
+            return {str(hit.value): int(hit.count) for hit in hits}
+        finally:
+            client.close()
+
+    @classmethod
+    def index_dimension(cls) -> Optional[int]:
+        """The vector size of the configured collection, or None when it doesn't exist yet.
+
+        Raises:
+            Exception: Qdrant can't be reached.
+        """
+        client = cls._new_client()
+        try:
+            return _vector_size(client, settings.QDRANT_COLLECTION_NAME)
+        finally:
+            client.close()
+
+    def collection_dimension(self) -> Optional[int]:
+        """The vector size of this store's collection, or None when it doesn't exist."""
+        return _vector_size(self._client, self._collection)
 
     def __init__(self, source_id: str = "", embeddings_key: Optional[str] = None):
         super().__init__()
-        from qdrant_client import QdrantClient, models
+        from qdrant_client import models
 
         self._models = models
         self._source_id = str(source_id).replace("docsgpt/indexes/", "").rstrip("/")
         self._collection = settings.QDRANT_COLLECTION_NAME
         self._embeddings = self._get_embeddings(settings.EMBEDDINGS_NAME, embeddings_key)
+        self._cosine = _reports_cosine(settings)
+        self.score_kind = "cosine_similarity" if self._cosine else "native"
 
-        self._filter = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="metadata.source_id",
-                    match=models.MatchValue(value=self._source_id),
-                )
-            ]
-        )
-        self._client = QdrantClient(**self._client_kwargs())
+        self._filter = self._source_filter(self._source_id)
+        self._client = self._new_client()
         self._ensure_collection()
+
+    def _source_filter(self, source_id: str, *conditions: Any, must_not: Sequence[Any] = ()) -> Any:
+        """A filter on ``source_id``'s points, with any further conditions."""
+        models = self._models
+        return models.Filter(
+            must=[
+                models.FieldCondition(key="metadata.source_id", match=models.MatchValue(value=source_id)),
+                *conditions,
+            ],
+            must_not=list(must_not) or None,
+        )
+
+    def _field_is(self, key: str, value: str) -> Any:
+        """A condition that payload field ``key`` equals ``value``."""
+        return self._models.FieldCondition(key=key, match=self._models.MatchValue(value=value))
 
     @staticmethod
     def _client_kwargs() -> Dict[str, Any]:
@@ -70,7 +177,11 @@ class QdrantStore(BaseVectorStore):
         return dimension
 
     def _ensure_collection(self) -> None:
-        """Create the collection and the source_id payload index if missing."""
+        """Create the collection and its payload indexes (source id, chunk key) if missing.
+
+        Adding an index to a live collection is safe, but on a large one
+        Qdrant takes a while to build it; reads work meanwhile.
+        """
         models = self._models
         try:
             if not self._client.collection_exists(self._collection):
@@ -81,22 +192,32 @@ class QdrantStore(BaseVectorStore):
                         distance=models.Distance[settings.QDRANT_DISTANCE_FUNC.upper()],
                     ),
                 )
-            self._client.create_payload_index(
-                collection_name=self._collection,
-                field_name="metadata.source_id",
-                field_schema=models.PayloadSchemaType.KEYWORD,
-            )
+            for field in ("metadata.source_id", CHUNK_KEY_FIELD):
+                self._client.create_payload_index(
+                    collection_name=self._collection,
+                    field_name=field,
+                    field_schema=models.PayloadSchemaType.KEYWORD,
+                )
         except Exception as e:
             # A concurrent worker may have created either object first.
             if "already exists" not in str(e).lower():
                 logging.warning("Qdrant collection setup: %s", e)
 
+    def _payload(self, text: str, metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """A point's payload: the text, its chunk key, and the metadata stamped with this source's id."""
+        return {
+            "page_content": text,
+            CHUNK_KEY_FIELD: chunk_key(text),
+            "metadata": {**dict(metadata or {}), "source_id": self._source_id},
+        }
+
     @staticmethod
-    def _to_document(payload: Dict[str, Any]) -> Document:
+    def _to_document(payload: Dict[str, Any], point_id: Any = None) -> Document:
         payload = payload or {}
         return Document(
             page_content=payload.get("page_content", ""),
             metadata=payload.get("metadata") or {},
+            doc_id=None if point_id is None else str(point_id),
         )
 
     def search(self, question: str, k: int = 2, *args, **kwargs) -> List[Document]:
@@ -112,7 +233,11 @@ class QdrantStore(BaseVectorStore):
         query_vector: Optional[List[float]] = None,
         **kwargs,
     ) -> List[Tuple[Document, float]]:
-        """Search, pairing each hit with its cosine similarity.
+        """Search, pairing each hit (carrying its point id) with its score.
+
+        The score is the cosine similarity on a ``Cosine`` collection, which
+        ``score_threshold`` applies to. On another distance it is Qdrant's own
+        score (``score_kind`` ``native``) and the threshold is not applied.
 
         Args:
             query_vector: Precomputed embedding of ``question``; when given the
@@ -126,9 +251,9 @@ class QdrantStore(BaseVectorStore):
             query_filter=self._filter,
             limit=k,
             with_payload=True,
-            score_threshold=score_threshold,
+            score_threshold=score_threshold if self._cosine else None,
         ).points
-        return [(self._to_document(hit.payload), hit.score) for hit in hits]
+        return [(self._to_document(hit.payload, hit.id), hit.score) for hit in hits]
 
     def add_texts(
         self,
@@ -147,15 +272,9 @@ class QdrantStore(BaseVectorStore):
         points, ids = [], []
         for text, metadata, vector in zip(texts, metadatas, vectors):
             point_id = str(uuid.uuid4())
-            payload_metadata = dict(metadata or {})
-            payload_metadata["source_id"] = self._source_id
             ids.append(point_id)
             points.append(
-                self._models.PointStruct(
-                    id=point_id,
-                    vector=vector,
-                    payload={"page_content": text, "metadata": payload_metadata},
-                )
+                self._models.PointStruct(id=point_id, vector=vector, payload=self._payload(text, metadata))
             )
         self._client.upsert(collection_name=self._collection, points=points)
         return ids
@@ -170,6 +289,97 @@ class QdrantStore(BaseVectorStore):
             collection_name=self._collection,
             points_selector=self._models.FilterSelector(filter=self._filter),
         )
+
+    def count_chunks(self) -> int:
+        """How many points this source holds (an exact count)."""
+        return int(self._client.count(self._collection, count_filter=self._filter, exact=True).count)
+
+    def purge_index(self, batch_size: int = 1000) -> int:
+        """Delete every point of this source in one filtered delete, returning how many there were.
+
+        Args:
+            batch_size: Unused: Qdrant deletes by filter server-side.
+
+        Returns:
+            The number of points counted just before the delete.
+        """
+        count = self.count_chunks()
+        if count:
+            self.delete_index()
+        return count
+
+    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+        """Replace this source's points with the ones a rebuild embedded under ``staging_id`` (S8).
+
+        Two calls, so a reader never finds the source empty: first the staged
+        points are marked with a token of this promote and moved to this
+        source's id (one batch, in order); for a moment a search finds both
+        sets. Then this source's points without that token, the old ones, are
+        deleted; that delete is retried, since the old points stay searchable
+        beside the new ones until it succeeds. A promote that still fails
+        leaves both sets; the next one deletes every point it didn't move in.
+
+        Args:
+            staging_id: The id the rebuild embedded under.
+            expected: How many points the rebuild embedded; a staging id
+                holding another number changes nothing.
+
+        Returns:
+            The number of points moved in.
+
+        Raises:
+            StagedIndexIncomplete: The staging id holds another number of points than ``expected``.
+            ValueError: ``staging_id`` is this source's own id.
+            Exception: The delete kept failing; both sets stay.
+        """
+        staging_id = str(staging_id)
+        if staging_id == self._source_id:
+            raise ValueError("A staged index needs an id of its own")
+        models = self._models
+        staged = self._source_filter(staging_id)
+        if expected is not None:
+            held = int(self._client.count(self._collection, count_filter=staged, exact=True).count)
+            if held != int(expected):
+                raise StagedIndexIncomplete(
+                    f"staged index {staging_id} holds {held} of {expected} chunks; the live one is kept"
+                )
+        token = uuid.uuid4().hex
+        self._client.batch_update_points(
+            collection_name=self._collection,
+            update_operations=[
+                models.SetPayloadOperation(set_payload=models.SetPayload(payload={REBUILD_FIELD: token}, filter=staged)),
+                models.SetPayloadOperation(
+                    set_payload=models.SetPayload(
+                        payload={"source_id": self._source_id},
+                        key="metadata",
+                        filter=self._source_filter(staging_id, self._field_is(REBUILD_FIELD, token)),
+                    )
+                ),
+            ],
+        )
+        moved = int(
+            self._client.count(
+                self._collection,
+                count_filter=self._source_filter(self._source_id, self._field_is(REBUILD_FIELD, token)),
+                exact=True,
+            ).count
+        )
+        replaced = models.FilterSelector(
+            filter=self._source_filter(self._source_id, must_not=[self._field_is(REBUILD_FIELD, token)]),
+        )
+        for attempt in range(1, PROMOTE_DELETE_ATTEMPTS + 1):
+            try:
+                self._client.delete(collection_name=self._collection, points_selector=replaced)
+                break
+            except Exception as err:
+                if attempt == PROMOTE_DELETE_ATTEMPTS:
+                    raise
+                logging.warning(
+                    "Could not delete the replaced points of source %s (attempt %d): %s",
+                    self._source_id, attempt, err,
+                )
+                time.sleep(PROMOTE_DELETE_BACKOFF * 2 ** (attempt - 1))
+        return moved
 
     def get_chunks(self) -> List[Dict[str, Any]]:
         """Return every chunk stored for this source."""
@@ -204,6 +414,132 @@ class QdrantStore(BaseVectorStore):
             if offset is None:
                 break
         return chunks
+
+    def chunk_text_pages(self, size: int) -> Iterator[List[Tuple[str, str]]]:
+        """This source's ``(point id, text)`` pairs, ``size`` at a time, in point id order.
+
+        Args:
+            size: Points per page.
+
+        Yields:
+            One page of pairs.
+        """
+        offset = None
+        while True:
+            records, offset = self._client.scroll(
+                collection_name=self._collection,
+                scroll_filter=self._filter,
+                limit=max(1, int(size)),
+                with_payload=["page_content"],
+                with_vectors=False,
+                offset=offset,
+            )
+            if records:
+                yield [(str(record.id), (record.payload or {}).get("page_content") or "") for record in records]
+            if offset is None:
+                return
+
+    def replace_vectors(self, vectors: Iterable[Tuple[str, List[float]]]) -> None:
+        """Overwrite some of this source's points' vectors, keeping their payloads (the re-embed script).
+
+        Args:
+            vectors: ``(point id, new vector)`` pairs of this source's points.
+
+        Raises:
+            RuntimeError: Qdrant did not report the update completed (``wait_timeout``, say), so the
+                script must not stamp the source with the new model.
+        """
+        points = [self._models.PointVectors(id=point_id, vector=list(vector)) for point_id, vector in vectors]
+        if points:
+            result = self._client.update_vectors(collection_name=self._collection, points=points, wait=True)
+            status = getattr(result, "status", None)
+            if status != self._models.UpdateStatus.COMPLETED:
+                raise RuntimeError(f"Qdrant vector update ended {getattr(status, 'value', status)}, not completed")
+
+    def _has_unkeyed_points(self) -> bool:
+        """Whether this source holds points written before points carried a chunk key."""
+        models = self._models
+        unkeyed = self._source_filter(
+            self._source_id, models.IsEmptyCondition(is_empty=models.PayloadField(key=CHUNK_KEY_FIELD)),
+        )
+        return bool(self._client.count(self._collection, count_filter=unkeyed, exact=True).count)
+
+    def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Find this source's chunk by its text's MD5 in one filtered scroll on the indexed chunk key.
+
+        A source that still holds points written before they carried a chunk
+        key, and a miss with an ``excerpt`` (a re-chunked source), fall back
+        to the base class's scan: an older duplicate of the text may have the
+        lower id, and the first copy wins. Errors are raised, not read as "no
+        chunk".
+
+        Args:
+            key: The chunk key, 32 lowercase hex characters.
+            excerpt: Text to fall back on, matched case-insensitively.
+
+        Returns:
+            ``{"doc_id", "text", "metadata"}`` for the lowest point id with
+            that key, or ``None``.
+        """
+        records, _ = self._client.scroll(
+            collection_name=self._collection,
+            scroll_filter=self._source_filter(self._source_id, self._field_is(CHUNK_KEY_FIELD, key)),
+            limit=1,
+            with_payload=True,
+            with_vectors=False,
+        )
+        if records and not self._has_unkeyed_points():
+            payload = records[0].payload or {}
+            return {
+                "doc_id": str(records[0].id),
+                "text": payload.get("page_content") or "",
+                "metadata": payload.get("metadata") or {},
+            }
+        if not records and not (excerpt or "").strip() and not self._has_unkeyed_points():
+            return None
+        return super().get_chunk_by_key(key, excerpt)
+
+    def update_chunks_metadata(self, updates: Dict[str, Dict[str, Any]]) -> int:
+        """Replace several chunks' metadata in one batch through ``set_payload``; no vector is touched.
+
+        Each point's chunk key is set from its stored text too, so a point
+        written before points carried one gains it.
+
+        Args:
+            updates: ``{chunk id: complete new metadata}``; ``source_id`` is
+                stamped on each as :meth:`add_texts` does. Other sources' and
+                missing ids are skipped.
+
+        Returns:
+            How many of this source's points were updated.
+        """
+        ids = list(dict.fromkeys(str(chunk_id) for chunk_id in updates))
+        if not ids:
+            return 0
+        models = self._models
+        records = self._own_records(ids)
+        if not records:
+            return 0
+        by_id = {str(chunk_id): metadata for chunk_id, metadata in updates.items()}
+        operations = []
+        for record in records:
+            payload = self._payload((record.payload or {}).get("page_content") or "", by_id[str(record.id)])
+            del payload["page_content"]
+            operations.append(
+                models.SetPayloadOperation(set_payload=models.SetPayload(payload=payload, points=[record.id]))
+            )
+        self._client.batch_update_points(collection_name=self._collection, update_operations=operations)
+        return len(operations)
+
+    def _own_records(self, ids: List[str]) -> List[Any]:
+        """The records among ``ids`` that are this source's points, with payloads (a client error raises)."""
+        records = self._client.retrieve(
+            collection_name=self._collection, ids=ids, with_payload=True, with_vectors=False,
+        )
+        return [
+            record for record in records
+            if ((record.payload or {}).get("metadata") or {}).get("source_id") == self._source_id
+        ]
 
     def add_chunk(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> str:
         """Add one chunk and return its id."""
@@ -240,17 +576,9 @@ class QdrantStore(BaseVectorStore):
             raise KeyError(f"Chunk {chunk_id} not found for source {self._source_id}")
 
         vector = self._embeddings.embed_documents([text])[0]
-        payload_metadata = dict(metadata or {})
-        payload_metadata["source_id"] = self._source_id
         self._client.upsert(
             collection_name=self._collection,
-            points=[
-                self._models.PointStruct(
-                    id=chunk_id,
-                    vector=vector,
-                    payload={"page_content": text, "metadata": payload_metadata},
-                )
-            ],
+            points=[self._models.PointStruct(id=chunk_id, vector=vector, payload=self._payload(text, metadata))],
         )
         return chunk_id
 

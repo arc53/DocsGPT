@@ -17,7 +17,8 @@ from docsgpt.storage.db.bootstrap import ensure_vector_schema
 from docsgpt.vectorstore import pgvector as pgvector_module
 from docsgpt.vectorstore.pgvector import PGVectorStore
 
-pytestmark = pytest.mark.integration
+# Each test commits (the extension, the schema, its rows) through connections of its own.
+pytestmark = [pytest.mark.integration, pytest.mark.fresh_db, pytest.mark.usefixtures("requires_pgvector")]
 
 STUB_DIM = 8
 
@@ -342,7 +343,6 @@ class TestPooling:
         assert stats["pool_available"] == stats["pool_size"]
 
 
-@pytest.mark.fresh_db
 class TestStagedRebuildLive:
     """A staged rebuild on a real pgvector table: the swap is one transaction readers never see half of."""
 

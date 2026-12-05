@@ -1667,6 +1667,80 @@ def _check_analytics(env: Mapping[str, str], broker_url: Optional[str]) -> Check
     return Check("analytics", "ok", f"on; {held}")
 
 
+# Settings that ask the vector store for a capability (vectorstore/base.py CAPABILITIES): name -> capability.
+STORE_CAPABILITY_SETTINGS = {"GRAPHRAG_ENABLED": "graphrag"}
+
+
+def _store_client_missing(name: str, docker: bool) -> Optional[str]:
+    """Why the services can't reach the store's client library, or None when they can (or it needs none).
+
+    Importing a store class never imports its client (the store asks for it on first use), so a store that loads
+    proves nothing. Natively the services run in this Python, so the client is looked for here; in Docker they
+    run the image ``DOCSGPT_IMAGE_TAG`` names, which this cannot look inside. The published images carry no store
+    client, and ``EXTRAS`` in the settings changes nothing there (only a build reads it), so it is not consulted.
+
+    Args:
+        name: The ``VECTOR_STORE`` name.
+        docker: Whether the services run in this stack's containers.
+
+    Returns:
+        What is missing and how to add it, or None.
+    """
+    from docsgpt.core import optional_deps
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    extra = VectorCreator.extras.get(name)
+    if not extra:
+        return None
+    if docker:
+        return (f"the published DocsGPT images leave out its client ({', '.join(optional_deps.EXTRAS[extra])}), "
+                f"so the services can't reach it unless DOCSGPT_IMAGE_TAG names an image built with "
+                f"--build-arg EXTRAS={extra}")
+    missing = [module for module in optional_deps.EXTRAS[extra] if not optional_deps.is_available(module)]
+    return optional_deps.missing_message(missing[0]) if missing else None
+
+
+def _check_vector_store(env: Mapping[str, str], docker: bool = False) -> Check:
+    """The vector store, its tier, and any capability the settings ask for that the store lacks; never a failure.
+
+    ``GRAPHRAG_ENABLED`` on FAISS or Qdrant, for example: GraphRAG needs a store with the ``graphrag`` capability
+    (pgvector), so it stays off whatever the setting says. A store whose client library is missing (pymongo,
+    pymilvus or elasticsearch, each an optional extra) is a warning too, with the command that installs it.
+
+    Args:
+        env: The stack's settings file.
+        docker: Whether the services run in this stack's containers rather than this Python.
+    """
+    try:
+        with _service_environment(env):
+            from docsgpt.core.settings import Settings
+
+            _forget_shell_settings(env)
+            settings = Settings(_env_file=None)
+    except Exception as exc:  # noqa: BLE001 - the model check reports settings that do not load
+        return Check("store", "warn", f"the settings do not load: {_first_error(exc)}")
+    name = settings.VECTOR_STORE
+    try:
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        store_class = VectorCreator.store_class(name)
+        capabilities = store_class.capabilities(settings)
+    except Exception as exc:  # noqa: BLE001 - a store whose package is missing is reported, not raised
+        return Check("store", "warn", f"{name} cannot be loaded: {_first_error(exc)}")
+    detail = f"{name} ({store_class.tier} tier)"
+    client = _store_client_missing(name, docker)
+    if client:
+        detail = f"{detail}; {client}"
+    missing = [
+        f"{setting} is on, but {name} has no {capability}"
+        for setting, capability in STORE_CAPABILITY_SETTINGS.items()
+        if getattr(settings, setting, False) and capability not in capabilities
+    ]
+    if missing:
+        return Check("store", "warn", f"{detail}; {'; '.join(missing)}, so it stays off (needs pgvector)")
+    return Check("store", "warn" if client else "ok", detail)
+
+
 def doctor(args, context: Optional[Context] = None) -> int:
     """Check what DocsGPT needs on this machine, and say what is missing."""
     from docsgpt.core import paths
@@ -1703,6 +1777,7 @@ def doctor(args, context: Optional[Context] = None) -> int:
         _check_model(env),
         _check_decisions(env, docker),
         _check_analytics(env, redis_urls.get("broker")),
+        _check_vector_store(env, docker),
     ]
 
     # The one command that exists to explain a broken setup must not fall over on one.

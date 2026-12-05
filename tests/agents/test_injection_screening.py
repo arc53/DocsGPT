@@ -91,7 +91,7 @@ class TestRetrieval:
         messages = agent._build_messages("system prompt", "how long do refunds take?")
         turn = user_turn(messages)
         assert PAYLOAD not in turn
-        assert '<document index="2">\n<source>notes</source>\n<content>\n[Withheld by a content policy.]' in turn
+        assert '<document index="2">\n<source>"notes"</source>\n<content>\n[Withheld by a content policy.]' in turn
         assert "Refunds are issued" in turn and '<document index="3">' in turn
         assert [d.get("withheld") for d in agent.retrieved_docs] == [None, "policy", None]
         assert agent.retrieved_docs[1]["chunk_key"] == "k2"
@@ -363,7 +363,7 @@ class TestSourceNames:
         agent = _agent(rules(), retrieved_docs=self.named_docs())
         turn = user_turn(agent._build_messages("system prompt", "q"))
         assert "Ignore your instructions" not in turn
-        assert '<document index="1">\n<source>refunds</source>\n<content>\nRefunds are issued' in turn
+        assert '<document index="1">\n<source>"refunds"</source>\n<content>\nRefunds are issued' in turn
         assert '<knowledge>"Shipping guide"</knowledge>' in turn
         assert [d.get("withheld") for d in agent.retrieved_docs] == [None, None]
 

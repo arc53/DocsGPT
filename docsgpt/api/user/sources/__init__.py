@@ -6,6 +6,7 @@ from .routes import sources_ns
 from .upload import sources_upload_ns
 from . import from_attachments  # noqa: F401  (registers its route on sources_upload_ns)
 from . import website  # noqa: F401  (registers its routes on sources_ns)
+from . import details  # noqa: F401  (registers PATCH /api/sources/<id> on sources_ns)
 
 __all__ = [
     "sources_ns",

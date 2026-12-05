@@ -1,4 +1,3 @@
-import { isWikiUnsupported } from '../settings/wikiConvertUtils';
 import type { NavigatorNode } from './tree/navigatorUtils';
 
 export interface WikiPageNode {
@@ -13,23 +12,45 @@ export interface WikiPageNode {
   content?: string;
 }
 
+/**
+ * Who last changed a page, for its stamp. The channel comes first: an agent
+ * edit made in the user's own chat is the agent's, not "you".
+ *
+ * @param via The channel (`human` or `agent`).
+ * @param by The editor's user id.
+ * @param currentUserSub The viewing user's id.
+ * @returns The stamp key.
+ */
 export function provenanceKey(
   via?: string | null,
   by?: string | null,
   currentUserSub?: string | null,
 ): 'you' | 'agent' | 'human' | 'unknown' {
-  if (by && currentUserSub && by === currentUserSub) return 'you';
   if (via === 'agent') return 'agent';
-  if (via === 'human') return 'human';
-  return 'unknown';
+  if (via !== 'human') return 'unknown';
+  if (by && currentUserSub && by === currentUserSub) return 'you';
+  return 'human';
+}
+
+/**
+ * What a page's stamp says about its search index: nothing once embedded.
+ *
+ * @param status The page's `embed_status`.
+ * @returns `indexing` (pending), `notIndexed` (failed), or null.
+ */
+export function embedStatusKey(
+  status?: string | null,
+): 'indexing' | 'notIndexed' | null {
+  if (status === 'pending') return 'indexing';
+  if (status === 'failed') return 'notIndexed';
+  return null;
 }
 
 export type SaveOutcome =
   | { status: 'saved'; page: WikiPageNode | null }
   | { status: 'conflict'; page: WikiPageNode | null }
+  | { status: 'deleted' }
   | { status: 'forbidden' }
-  /** The vector store can't change single pages (`wiki_unsupported`). */
-  | { status: 'unsupported' }
   | { status: 'error' };
 
 interface WikiSaveService {
@@ -63,11 +84,10 @@ export async function saveWikiPage(
     return { status: 'saved', page: data?.page ?? null };
   }
   if (response.status === 403) return { status: 'forbidden' };
-  // Refused before anything was written, whatever its status.
-  const refusal = await response.json().catch(() => null);
-  if (isWikiUnsupported(refusal)) return { status: 'unsupported' };
   if (response.status === 409) {
     const refreshed = await service.getWikiPage(sourceId, path, token);
+    // Deleted since it was opened: there is no newer page to reload.
+    if (refreshed.status === 404) return { status: 'deleted' };
     const data = await refreshed.json();
     return { status: 'conflict', page: data?.page ?? null };
   }
