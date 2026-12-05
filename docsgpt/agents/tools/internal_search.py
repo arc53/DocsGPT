@@ -1,5 +1,8 @@
 import json
 import logging
+import ntpath
+import posixpath
+import re
 from typing import Dict, List, Optional
 
 from docsgpt.agents.citations import register_citation
@@ -35,6 +38,30 @@ def _in_path(docs: List[Dict], path_filter: str) -> List[Dict]:
         or path_lower in d.get("filename", "").lower()
         or path_lower in d.get("title", "").lower()
     ]
+
+
+# An absolute path: POSIX, a Windows drive, or a UNC share.
+_ABSOLUTE_PATH = re.compile(r"^(/|[A-Za-z]:[\\/]|\\\\)")
+
+
+def _shown_source(source: Optional[str], filename: str) -> str:
+    """A hit's ``source`` as the tool shows it: never an absolute path.
+
+    A file the reader could not place under its input folder was stored with
+    its absolute path, which is the worker's temp directory; the file name
+    stands in for it.
+
+    Args:
+        source: The chunk's ``source`` metadata.
+        filename: The chunk's file name, when known.
+
+    Returns:
+        The source to show, ``Unknown`` when there is none.
+    """
+    source = str(source or "") or "Unknown"
+    if not _ABSOLUTE_PATH.match(source):
+        return source
+    return filename or (ntpath if "\\" in source else posixpath).basename(source) or "Unknown"
 
 
 class InternalSearchTool(Tool):
@@ -243,8 +270,8 @@ class InternalSearchTool(Tool):
         for i, doc in enumerate(docs, 1):
             title = doc.get("title", "Untitled")
             text = doc.get("text", "")
-            source = doc.get("source", "Unknown")
             filename = doc.get("filename", "")
+            source = _shown_source(doc.get("source"), filename)
             header = filename or title
             number = register_citation(registry, doc) or i
             link = f", url: {doc['url']}" if doc.get("url") else ""
