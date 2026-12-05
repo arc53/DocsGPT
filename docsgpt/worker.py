@@ -3134,20 +3134,31 @@ def _sync_remote_changes(
     # So are files whose fetch failed (D1): only a sync that finds one gone
     # removes it.
     refused = getattr(remote_loader, "ocr_refused", None)
+    refused = refused if isinstance(refused, dict) else {}
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
+    if not content_files and not unfetched and manifest:
+        # A load of nothing that reports no failure (a listing that came back
+        # empty, say) is no proof every file is gone: they are kept as failed.
+        logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
+        unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+    # A file whose fetch failed is kept with its record as it is, a pending one
+    # (no hash: a sync died part way through it) included, so a later sync
+    # that reads it redoes it.
     kept = {
         path: record for path, record in manifest.items()
-        if path not in content_files and record.get("sha256")
-        and ((isinstance(refused, dict) and path in refused) or path in unfetched)
+        if path not in content_files
+        and ((path in refused and record.get("sha256")) or path in unfetched)
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
     plan = incremental.plan_content_sync(
         manifest,
         {
             **{path: group["sha256"] for path, group in content_files.items()},
-            **{path: record["sha256"] for path, record in kept.items()},
+            # Only those with a hash: one without counts as changed, and has no content to write.
+            **{path: record["sha256"] for path, record in kept.items() if record.get("sha256")},
         },
     )
+    plan.removed = [path for path in plan.removed if path not in kept]
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest("content", key, {**_content_manifest(content_files), **kept})
     if kept:

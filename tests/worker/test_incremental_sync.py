@@ -3191,6 +3191,43 @@ class TestRemoteIncrementalSync:
         after = remote.store.by_source()
         assert "guide/p3.md" in after and "guide/p2.md" not in after
 
+    def test_a_load_that_returns_nothing_and_reports_no_failure_keeps_every_page(self, remote):
+        remote.sync()
+        remote.sync()
+        before = remote.store.by_source()
+        remote.loader.pages.clear()
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (0, 4)
+        assert remote.store.by_source() == before
+        assert set(remote.row()["remote_files"]["files"]) == set(before)
+
+    def test_a_pending_page_whose_fetch_fails_keeps_its_chunks_and_no_hash(self, remote):
+        remote.sync()
+        remote.sync()
+        before = remote.store.by_source()
+        # A sync that died after marking p2 pending (no hash), before touching the index.
+        remote.loader.pages["guide/p2.md"] = "edited page two " * 30
+        remote.store.listing_broken = True
+        with pytest.raises(Exception):
+            remote.sync()
+        remote.store.listing_broken = False
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"]["sha256"] is None
+        page = remote.loader.pages.pop("guide/p2.md")
+        remote.loader.fetch_failed = {"https://x/guide/p2.md": "503 Server Error"}
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (0, 1)
+        assert remote.store.by_source()["guide/p2.md"] == before["guide/p2.md"]
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"]["sha256"] is None
+        # Read again: its new text replaces the old.
+        remote.loader.pages["guide/p2.md"] = page
+        remote.loader.fetch_failed = {}
+        assert remote.sync()["files_changed"] == 1
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"]["sha256"]
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()
