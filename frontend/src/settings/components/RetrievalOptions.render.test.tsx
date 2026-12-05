@@ -195,6 +195,34 @@ describe('RetrievalOptions disclosure', () => {
     expect(input.max).toBe('4096');
     expect(container.textContent).toContain('chunking.maxTokensHint');
   });
+
+  it("follows the vector store's capabilities", () => {
+    const render = (storeCapabilities?: string[] | null) =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={vi.fn()}
+            alwaysOpen
+            storeCapabilities={storeCapabilities}
+          />,
+        );
+      });
+    const threshold = () =>
+      container.querySelector('#retrieval-score-threshold');
+
+    render(['keyed_lookup']);
+    expect(threshold()).toBeNull();
+    expect(container.textContent).toContain('retrieval.needsPgvector.both');
+
+    render(['score_threshold', 'keyword_search', 'graphrag']);
+    expect(threshold()).not.toBeNull();
+    expect(container.textContent).not.toContain('retrieval.needsPgvector');
+
+    render(null);
+    expect(threshold()).not.toBeNull();
+    expect(container.textContent).not.toContain('retrieval.needsPgvector');
+  });
 });
 
 describe('RetrievalOptions relevance controls', () => {

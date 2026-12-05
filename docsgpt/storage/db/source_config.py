@@ -136,27 +136,31 @@ class GraphConfig(BaseModel):
     ``extraction_model`` None uses ``GRAPHRAG_EXTRACTION_MODEL``, else the
     source owner's task model (``get_task_model_id``); ``max_chunks`` None
     falls back to the ``GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`` setting.
-    ``gleanings`` is off by default (cost control).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     extraction_model: Optional[str] = None  # None → GRAPHRAG_EXTRACTION_MODEL, else the owner's task model
     max_chunks: Optional[int] = None  # None → GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION
-    gleanings: int = 0  # extra extraction passes per chunk
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_gleanings(cls, data):
+        """Accept and drop ``gleanings``, which was in the schema and never used.
+
+        The config forbids keys it does not know, so a stored config or an
+        older client still carrying it would otherwise fail validation (and
+        ``SourceConfig.parse`` fall back to all defaults).
+        """
+        if isinstance(data, dict) and "gleanings" in data:
+            data = {key: value for key, value in data.items() if key != "gleanings"}
+        return data
 
     @field_validator("max_chunks")
     @classmethod
     def _positive_max_chunks(cls, value: Optional[int]) -> Optional[int]:
         if value is not None and value < 1:
             raise ValueError("must be >= 1")
-        return value
-
-    @field_validator("gleanings")
-    @classmethod
-    def _non_negative_gleanings(cls, value: int) -> int:
-        if value < 0:
-            raise ValueError("must be >= 0")
         return value
 
 
@@ -252,7 +256,7 @@ class RetrievalConfig(BaseModel):
     retriever: str = "classic"  # RetrieverCreator key
     exposure: str = "prefetch"  # prefetch | agentic_tool (D11)
     chunks: int = 6  # final top-k
-    score_threshold: Optional[float] = None  # pgvector/mongo/qdrant/milvus honor it; others ignore
+    score_threshold: Optional[float] = None  # applied where the store reports cosine (score_kind)
     rephrase_query: bool = True  # toggle ClassicRAG._rephrase_query side-call
     show_links: bool = True  # synced sources: citations and the agent get each file's link in its service
     reranker: Optional[dict] = None  # None = relevance off; else RerankerConfig dict
@@ -347,12 +351,16 @@ class SourceConfig(BaseModel):
 
         Sets ``kind="wiki"`` and defaults ``retrieval.exposure`` to
         ``agentic_tool`` (a wiki is navigated, not bulk-prefetched), preserving
-        any non-default exposure the source already carries.
+        any non-default exposure the source already carries. A wiki has no
+        graph, so the graph retriever falls back to ``classic``; every other
+        setting is kept.
         """
         new_config = self.model_dump()
         new_config["kind"] = "wiki"
         if self.retrieval.exposure == "prefetch":
             new_config["retrieval"]["exposure"] = "agentic_tool"
+        if self.retrieval.retriever == "graphrag":
+            new_config["retrieval"]["retriever"] = "classic"
         return new_config
 
     def graph_enabled(self) -> dict:

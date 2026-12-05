@@ -1054,37 +1054,6 @@ describe('Upload source-type tiles', () => {
     );
   });
 
-  it("says in the UI's words when the vector store can't hold a wiki", async () => {
-    createWiki.mockResolvedValue({
-      ok: false,
-      status: 400,
-      json: async () => ({
-        success: false,
-        code: 'wiki_unsupported',
-        message:
-          "Wikis need a vector store that can change single pages; the elasticsearch store can't.",
-      }),
-    });
-    const dispatch = vi.spyOn(fakeStore, 'dispatch');
-    try {
-      await openType('wiki');
-      await typeInto(nameInput(), 'Handbook');
-      await act(async () => trainButton().click());
-      expect(createWiki).toHaveBeenCalled();
-      const failed = dispatch.mock.calls
-        .map(
-          ([action]) =>
-            action as { payload?: { updates?: Record<string, unknown> } },
-        )
-        .find((action) => action.payload?.updates?.status === 'failed');
-      expect(failed?.payload?.updates?.errorMessage).toBe(
-        'settings.sources.wiki.unsupported',
-      );
-    } finally {
-      dispatch.mockRestore();
-    }
-  });
-
   it('marks the name required without a native required (no browser tooltip)', async () => {
     await openType('wiki');
     const name = nameInput();

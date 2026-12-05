@@ -294,6 +294,39 @@ class AgentsRepository:
             {"wf": workflow_id},
         )
 
+    def move_source(self, user_id: str, old_source_id: str, new_source_id: str) -> int:
+        """Point one owner's agents at ``new_source_id`` wherever they use ``old_source_id``.
+
+        Both the primary ``source_id`` and ``extra_source_ids`` move. Only the
+        owner's own agents change: another person's agent reaching the source
+        through a share keeps it.
+
+        Args:
+            user_id: The agents' owner (a team's principal for team agents).
+            old_source_id: The source the agents use now.
+            new_source_id: The source they use instead.
+
+        Returns:
+            How many agents changed.
+        """
+        if not (looks_like_uuid(old_source_id) and looks_like_uuid(new_source_id)):
+            return 0
+        result = self._conn.execute(
+            text(
+                """
+                UPDATE agents SET
+                    source_id = CASE WHEN source_id = CAST(:old AS uuid)
+                                     THEN CAST(:new AS uuid) ELSE source_id END,
+                    extra_source_ids = array_replace(extra_source_ids, CAST(:old AS uuid), CAST(:new AS uuid)),
+                    updated_at = now()
+                WHERE user_id = :user_id
+                  AND (source_id = CAST(:old AS uuid) OR CAST(:old AS uuid) = ANY(extra_source_ids))
+                """
+            ),
+            {"user_id": user_id, "old": str(old_source_id), "new": str(new_source_id)},
+        )
+        return int(result.rowcount or 0)
+
     def get_by_id(self, agent_id: str) -> Optional[dict]:
         """Fetch an agent by id with NO ownership scoping.
 

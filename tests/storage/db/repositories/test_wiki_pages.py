@@ -107,6 +107,42 @@ class TestVersionBump:
         assert v2["content_hash"] != v1["content_hash"]
 
 
+
+class TestTitle:
+    def test_a_body_write_without_a_title_keeps_the_title(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "v1", title="Setup guide")
+        page = repo.upsert(sid, "/a.md", "v2")
+        assert page["content"] == "v2"
+        assert page["title"] == "Setup guide"
+
+    def test_a_versioned_body_write_without_a_title_keeps_the_title(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        v1 = repo.upsert(sid, "/a.md", "v1", title="Setup guide")
+        page = repo.upsert(sid, "/a.md", "v2", expected_version=v1["version"])
+        assert page["title"] == "Setup guide"
+
+    def test_a_title_only_change_is_saved(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "same", title="Old")
+        repo.set_embed_status(sid, "/a.md", "embedded")
+        page = repo.upsert(sid, "/a.md", "same", title="New")
+        assert page["title"] == "New"
+        assert page["version"] == 2
+        # The title is in every chunk's metadata, so the page re-embeds.
+        assert page["embed_status"] == "pending"
+
+    def test_the_same_body_and_title_is_still_a_no_op(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "same", title="T")
+        assert repo.upsert(sid, "/a.md", "same", title="T")["version"] == 1
+        assert repo.upsert(sid, "/a.md", "same")["version"] == 1
+
+
 class TestListByPrefix:
     def test_lists_matching_prefix(self, pg_conn):
         repo = _repo(pg_conn)
@@ -152,21 +188,43 @@ class TestUpdatePath:
         sid = _make_source(pg_conn)
         repo.upsert(sid, "/old.md", "content")
         moved = repo.update_path(sid, "/old.md", "/new.md")
-        assert moved is True
+        assert moved["path"] == "/new.md"
         assert repo.get_by_path(sid, "/old.md") is None
         assert repo.get_by_path(sid, "/new.md")["content"] == "content"
 
-    def test_rename_nonexistent_returns_false(self, pg_conn):
+    def test_rename_bumps_the_version_and_resets_the_status(self, pg_conn):
+        # The re-embed of the new path keys on the version: without a bump it
+        # would carry the last write's key and be skipped as already done.
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
-        assert repo.update_path(sid, "/nope.md", "/new.md") is False
+        page = repo.upsert(sid, "/old.md", "content")
+        repo.set_embed_status(sid, "/old.md", "embedded")
+
+        moved = repo.update_path(sid, "/old.md", "/new.md")
+
+        assert moved["version"] == page["version"] + 1
+        assert moved["id"] == page["id"]
+        assert repo.get_by_path(sid, "/new.md")["embed_status"] == "pending"
+
+    def test_a_rename_records_who_made_it_and_how(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/old.md", "x", updated_by="alice", updated_via="human")
+        moved = repo.update_path(sid, "/old.md", "/new.md", updated_by="bob", updated_via="agent")
+        assert moved["updated_by"] == "bob"
+        assert moved["updated_via"] == "agent"
+
+    def test_rename_nonexistent_returns_none(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        assert repo.update_path(sid, "/nope.md", "/new.md") is None
 
     def test_rename_rejects_existing_target(self, pg_conn):
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
         repo.upsert(sid, "/a.md", "a")
         repo.upsert(sid, "/b.md", "b")
-        assert repo.update_path(sid, "/a.md", "/b.md") is False
+        assert repo.update_path(sid, "/a.md", "/b.md") is None
         # Both pages survive untouched.
         assert repo.get_by_path(sid, "/a.md")["content"] == "a"
         assert repo.get_by_path(sid, "/b.md")["content"] == "b"
@@ -244,6 +302,41 @@ class TestDirectoryStructure:
         assert tree["docs"]["setup.md"]["token_count"] == 3
         assert tree["readme.md"]["size_bytes"] == 1
 
+    def test_a_leaf_names_the_page_title_version_time_and_channel(self):
+        from datetime import datetime, timezone
+
+        when = datetime(2026, 12, 5, 10, 30, tzinfo=timezone.utc)
+        pages = [
+            {
+                "path": "/docs/setup.md",
+                "content": "hello",
+                "token_count": 3,
+                "title": "Setup",
+                "version": 4,
+                "updated_at": when,
+                "updated_via": "agent",
+            },
+        ]
+        leaf = build_wiki_directory_structure(pages)["docs"]["setup.md"]
+        assert leaf["title"] == "Setup"
+        assert leaf["version"] == 4
+        assert leaf["updated_at"] == when.isoformat()
+        assert leaf["updated_via"] == "agent"
+
+    def test_a_rebuilt_tree_is_json(self, pg_conn):
+        import json
+
+        repo = _repo(pg_conn)
+        owner = "rebuild-json-user"
+        sid = str(SourcesRepository(pg_conn).create("json-src", user_id=owner, type="wiki")["id"])
+        repo.upsert(sid, "/a.md", "a", title="A", updated_via="human")
+        tree = rebuild_wiki_directory_structure(pg_conn, sid, owner)
+        json.dumps(tree)
+        stored = SourcesRepository(pg_conn).get(sid, owner)["directory_structure"]
+        assert stored["a.md"]["title"] == "A"
+        assert stored["a.md"]["version"] == 1
+        assert stored["a.md"]["updated_via"] == "human"
+
     def test_rebuild_writes_to_source(self, pg_conn):
         repo = _repo(pg_conn)
         sid = str(
@@ -307,3 +400,19 @@ class TestSetEmbedStatus:
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
         assert repo.set_embed_status(sid, "/nope.md", "embedded") is False
+
+    def test_a_status_for_an_older_version_is_not_written(self, pg_conn):
+        # An embed that read version 1 must not mark version 2 embedded.
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        v1 = repo.upsert(sid, "/a.md", "one")
+        repo.upsert(sid, "/a.md", "two")
+        assert repo.set_embed_status(sid, "/a.md", "embedded", version=v1["version"]) is False
+        assert repo.get_by_path(sid, "/a.md")["embed_status"] == "pending"
+
+    def test_a_status_for_the_current_version_is_written(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one")
+        assert repo.set_embed_status(sid, "/a.md", "embedded", version=page["version"]) is True
+        assert repo.get_by_path(sid, "/a.md")["embed_status"] == "embedded"

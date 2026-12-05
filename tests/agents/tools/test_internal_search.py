@@ -172,6 +172,36 @@ class TestInternalSearchToolSearch:
         assert "[1] q1.pdf (source: Reports/q1.pdf, url: https://drive.google.com/file/d/f1/view)" in result
         assert "[2] b.md (source: docs/b.md)\n" in result
 
+    @pytest.mark.parametrize("source, filename, shown", [
+        ("/tmp/tmpab12cd/uploads/report.pdf", "report.pdf", "report.pdf"),
+        ("/var/folders/x/T/tmpq/notes.md", "", "notes.md"),
+        ("C:\\Users\\worker\\AppData\\Local\\Temp\\tmp1\\plan.docx", "", "plan.docx"),
+    ])
+    def test_an_absolute_worker_path_is_never_shown(self, source, filename, shown):
+        # A source path the reader could not make relative is the worker's temp path.
+        tool = _make_tool()
+        mock_retriever = Mock()
+        mock_retriever.search.return_value = [
+            {"text": "Body", "title": shown, "source": source, "filename": filename},
+        ]
+        tool._retriever = mock_retriever
+
+        result = tool.execute_action("search", query="q")
+
+        assert f"(source: {shown})\n" in result
+        assert "tmp" not in result and "Temp" not in result
+
+    def test_a_wiki_page_path_is_shown_whole(self):
+        # A wiki chunk's source and filename are both its page path.
+        tool = _make_tool()
+        mock_retriever = Mock()
+        mock_retriever.search.return_value = [
+            {"text": "Body", "title": "Intro", "source": "/guide/intro.md", "filename": "/guide/intro.md"},
+        ]
+        tool._retriever = mock_retriever
+
+        assert "(source: /guide/intro.md)\n" in tool.execute_action("search", query="q")
+
     def test_search_names_the_knowledge_a_hit_came_from(self):
         tool = _make_tool()
         mock_retriever = Mock()

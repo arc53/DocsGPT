@@ -144,6 +144,50 @@ class TestEnsureVectorSchemaDimensionCheck:
         assert "test-model" in message
         conn.close.assert_called_once()
 
+    @pytest.mark.parametrize("table, column", [("graph_nodes", "name_embedding"), ("graph_edges", "fact_embedding")])
+    def test_raises_when_a_graph_table_width_disagrees_with_the_model(
+        self, vector_settings, monkeypatch, table, column
+    ):
+        # The graph's node and fact vectors come from the same model: a
+        # mismatched table would seed every graph walk from garbage.
+        monkeypatch.setattr(vector_settings, "GRAPHRAG_ENABLED", True, raising=False)
+        widths = {("documents", "embedding"): 1536, (table, column): 768}
+
+        def _width(conn, table_name="documents", vector_column="embedding"):
+            return widths.get((table_name, vector_column), 1536)
+
+        conn = MagicMock()
+        with patch("psycopg.connect", return_value=conn), patch(
+            "docsgpt.vectorstore.model_registry.dimension_for", return_value=1536,
+        ), patch("docsgpt.vectorstore.pgvector.PGVectorStore.create_schema"), patch(
+            "docsgpt.graphrag.store.GraphStore.create_schema"
+        ), patch(
+            "docsgpt.vectorstore.pgvector.PGVectorStore.table_dimension", side_effect=_width,
+        ):
+            with pytest.raises(RuntimeError) as excinfo:
+                ensure_vector_schema()
+
+        message = str(excinfo.value)
+        assert table in message and "768" in message and "1536" in message
+        conn.close.assert_called_once()
+
+    def test_graph_tables_are_not_checked_with_graphrag_off(self, vector_settings):
+        seen = []
+
+        def _width(conn, table_name="documents", vector_column="embedding"):
+            seen.append(table_name)
+            return 768
+
+        conn = MagicMock()
+        with patch("psycopg.connect", return_value=conn), patch(
+            "docsgpt.vectorstore.model_registry.dimension_for", return_value=768,
+        ), patch("docsgpt.vectorstore.pgvector.PGVectorStore.create_schema"), patch(
+            "docsgpt.vectorstore.pgvector.PGVectorStore.table_dimension", side_effect=_width,
+        ):
+            ensure_vector_schema()
+
+        assert seen == ["documents"]
+
     def test_skips_the_check_when_the_embeddings_expose_no_dimension(
         self, vector_settings
     ):
@@ -388,3 +432,40 @@ class TestBootLoadedModelIsReleased:
         )
         assert retained, "a RemoteEmbeddings holds no model and is what the "\
             "process goes on to use"
+
+
+@pytest.mark.unit
+class TestSharedIndexDimension:
+    """A store with one shared index of fixed width (Qdrant) is checked against the model at boot too."""
+
+    def _run(self, monkeypatch, vector_settings, *, model=768, index=768, error=None):
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        monkeypatch.setattr(vector_settings, "VECTOR_STORE", "qdrant", raising=False)
+        width = MagicMock(return_value=index, side_effect=error)
+        with patch("psycopg.connect") as connect, patch(
+            "docsgpt.vectorstore.model_registry.dimension_for", return_value=model,
+        ), patch.object(QdrantStore, "index_dimension", width):
+            ensure_vector_schema()
+        connect.assert_not_called()
+        return width
+
+    def test_a_matching_collection_passes(self, monkeypatch, vector_settings):
+        assert self._run(monkeypatch, vector_settings).call_count == 1
+
+    def test_a_collection_of_another_width_raises(self, monkeypatch, vector_settings):
+        with pytest.raises(RuntimeError, match="1024"):
+            self._run(monkeypatch, vector_settings, index=1024)
+
+    def test_no_collection_yet_passes(self, monkeypatch, vector_settings):
+        self._run(monkeypatch, vector_settings, index=None)
+
+    def test_an_unreachable_store_does_not_fail_boot(self, monkeypatch, vector_settings, caplog):
+        self._run(monkeypatch, vector_settings, error=ConnectionError("qdrant down"))
+        assert "qdrant down" in caplog.text
+
+    def test_an_unknown_model_width_is_probed(self, monkeypatch, vector_settings):
+        with patch(
+            "docsgpt.vectorstore.base.build_local_embeddings", return_value=_embeddings(1024),
+        ), pytest.raises(RuntimeError):
+            self._run(monkeypatch, vector_settings, model=None, index=768)

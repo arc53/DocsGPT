@@ -362,20 +362,30 @@ export default function GraphSourceView({
         }
         byline={
           stats
-            ? t('settings.sources.graphrag.view.stats', {
-                entities: t('settings.sources.graphrag.view.entityCount', {
-                  count: stats.nodes,
-                  formatted: formatCount(stats.nodes),
+            ? [
+                t('settings.sources.graphrag.view.stats', {
+                  entities: t('settings.sources.graphrag.view.entityCount', {
+                    count: stats.nodes,
+                    formatted: formatCount(stats.nodes),
+                  }),
+                  relationships: t(
+                    'settings.sources.graphrag.view.relationshipCount',
+                    {
+                      count: stats.edges,
+                      formatted: formatCount(stats.edges),
+                    },
+                  ),
+                  interpolation: { escapeValue: false },
                 }),
-                relationships: t(
-                  'settings.sources.graphrag.view.relationshipCount',
-                  {
-                    count: stats.edges,
-                    formatted: formatCount(stats.edges),
-                  },
-                ),
-                interpolation: { escapeValue: false },
-              })
+                ...(stats.not_extracted
+                  ? [
+                      t('settings.sources.graphrag.view.notExtracted', {
+                        count: stats.not_extracted,
+                        formatted: formatCount(stats.not_extracted),
+                      }),
+                    ]
+                  : []),
+              ].join(' · ')
             : undefined
         }
         actions={

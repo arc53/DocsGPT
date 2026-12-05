@@ -51,6 +51,16 @@ MAX_NODE_RELATIONSHIPS = 300
 
 PGVECTOR_SOURCE_COLUMN = "source_id"
 
+# Every table holding a source's graph rows.
+_GRAPH_TABLES = (
+    "graph_node_chunks",
+    "graph_edges",
+    "graph_nodes",
+    "graph_pending_chunk_remaps",
+    "graph_ingest_progress",
+)
+
+
 def graph_type_key(type_value: Optional[str]) -> str:
     """Return the grouping key for a node type.
 
@@ -399,8 +409,12 @@ class GraphStore:
             # every chunk under a new id and carries the graph over by content
             # (``sync_graph_to_chunks``). Rows written before these existed
             # stay NULL, and such a graph is rebuilt once on its next sync.
+            # ``deleted_at``: when a chunk became a ``deleted`` tombstone, so the
+            # orphan sweep can prune old ones (``prune_tombstones``).
             _add_missing_columns(
-                cursor, "graph_ingest_progress", {"content_hash": "TEXT", "extraction_key": "TEXT"}
+                cursor,
+                "graph_ingest_progress",
+                {"content_hash": "TEXT", "extraction_key": "TEXT", "deleted_at": "TIMESTAMPTZ"},
             )
 
             cursor.execute(
@@ -480,9 +494,10 @@ class GraphStore:
     ) -> str:
         """Upsert a node on an open cursor (no commit). Returns the node id.
 
-        On conflict the description is concatenated (de-duped), ``doc_freq`` is
-        incremented, the type is refreshed if previously empty, and the
-        embedding is refreshed when provided.
+        On conflict the description is concatenated (de-duped), the type is
+        refreshed if previously empty, and the embedding is refreshed when
+        provided. ``doc_freq`` is not touched here: it is the node's linked
+        chunk count, recounted where links change (``_recount_doc_freq``).
         """
         node_id = str(uuid.uuid4())
         cursor.execute(
@@ -490,7 +505,7 @@ class GraphStore:
             INSERT INTO graph_nodes
                 (id, source_id, name, normalized_name, type, description,
                  doc_freq, name_embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, 1, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, 0, %s)
             ON CONFLICT (source_id, normalized_name) DO UPDATE SET
                 description = CASE
                     WHEN EXCLUDED.description IS NULL
@@ -507,7 +522,6 @@ class GraphStore:
                     ELSE graph_nodes.type
                 END,
                 name = COALESCE(graph_nodes.name, EXCLUDED.name),
-                doc_freq = graph_nodes.doc_freq + 1,
                 name_embedding = COALESCE(
                     EXCLUDED.name_embedding, graph_nodes.name_embedding
                 )
@@ -536,9 +550,10 @@ class GraphStore:
     ) -> str:
         """Insert a node or merge into the existing one for ``(source_id, normalized_name)``.
 
-        On conflict the description is concatenated (de-duped), ``doc_freq`` is
-        incremented, the type is refreshed if previously empty, and the
-        embedding is refreshed when provided. Returns the node id either way.
+        On conflict the description is concatenated (de-duped), the type is
+        refreshed if previously empty, and the embedding is refreshed when
+        provided. Returns the node id either way. ``doc_freq`` follows the
+        node's chunk links (``link_node_chunk``), not its upserts.
         """
         self._ensure_tables_once()
         conn = self._get_connection()
@@ -705,12 +720,62 @@ class GraphStore:
             (source_id, node_id, str(chunk_id)),
         )
 
+    @staticmethod
+    def _recount_doc_freq(cursor, source_id: str, node_ids: Optional[List[str]] = None) -> None:
+        """Set ``doc_freq`` to each node's linked chunk count, on an open cursor (no commit).
+
+        ``doc_freq`` is how many chunks name the entity: it feeds the
+        retriever's IDF and the "mentions" count. Counting the links rather
+        than bumping a counter keeps it true however often a node is upserted
+        (as a relationship endpoint, twice in one chunk, in a replay).
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            node_ids: The nodes to recount; ``None`` for every node of the source.
+        """
+        recount = """
+            UPDATE graph_nodes n
+            SET doc_freq = (
+                SELECT count(*) FROM graph_node_chunks c
+                WHERE c.source_id = n.source_id AND c.node_id = n.id
+            )
+            WHERE n.source_id = %s
+        """
+        if node_ids is None:
+            cursor.execute(recount + ";", (source_id,))
+            return
+        ids = [str(node_id) for node_id in node_ids if node_id]
+        if ids:
+            cursor.execute(recount + " AND n.id = ANY(%s::uuid[]);", (source_id, ids))
+
+    def recount_doc_freq(self, source_id: str) -> None:
+        """Set every node's ``doc_freq`` of a source to its linked chunk count.
+
+        Run at the end of each build, so a graph written while ``doc_freq``
+        was a counter (it only grew) is corrected by its next build.
+        """
+        self._ensure_tables_once()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            self._recount_doc_freq(cursor, source_id)
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            logging.error(f"Error recounting doc_freq: {e}")
+            raise
+        finally:
+            cursor.close()
+
     def link_node_chunk(self, source_id: str, node_id: str, chunk_id: str):
+        """Link a node to a chunk and recount the node's ``doc_freq``."""
         self._ensure_tables_once()
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
             self._link_node_chunk(cursor, source_id, node_id, chunk_id)
+            self._recount_doc_freq(cursor, source_id, [node_id])
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -758,8 +823,8 @@ class GraphStore:
             edges_added = 0
             try:
                 # ``commit()`` can report connection loss *after* the server
-                # committed, and the retry then replays this write: doc_freq
-                # would be bumped twice and a second logical edge inserted
+                # committed, and the retry then replays this write: the
+                # description would be merged twice and a second logical edge inserted
                 # (graph_edges has no uniqueness constraint). The progress row
                 # below is written in this transaction, so a replay sees it —
                 # and so does an overlapping build, once the source lock makes
@@ -817,6 +882,7 @@ class GraphStore:
                     if created:
                         edges_added += 1
 
+                self._recount_doc_freq(cursor, source_id, list(node_ids.values()))
                 cursor.execute(
                     """
                     INSERT INTO graph_ingest_progress (source_id, chunk_id, status, content_hash, extraction_key)
@@ -929,6 +995,46 @@ class GraphStore:
             logging.error(f"Error counting nodes: {e}")
             if strict:
                 raise
+            return 0
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def count_unextracted_chunks(self, source_id: str) -> int:
+        """How many of a source's chunks are not in its graph.
+
+        A chunk counts until its checkpoint is ``done``: one past the
+        source's extraction cap (``max_chunks``), one whose extraction failed,
+        and one still waiting in a running build. The chunks are read from the
+        co-located pgvector table, as :meth:`get_chunk_texts` reads them.
+
+        Args:
+            source_id: The source.
+
+        Returns:
+            int: The count; 0 when the read fails.
+        """
+        table, _text_col, _metadata_col, source_col = _pgvector_identifiers()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                sql.SQL(
+                    """
+                    SELECT count(*) FROM {table} d
+                    WHERE d.{source} = %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM graph_ingest_progress p
+                          WHERE p.source_id = %s AND p.chunk_id = d.id::text AND p.status = 'done'
+                      );
+                    """
+                ).format(table=_identifier(table), source=_identifier(source_col)),
+                (source_id, source_id),
+            )
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:
+            logging.error(f"Error counting unextracted chunks: {e}")
             return 0
         finally:
             cursor.close()
@@ -1352,11 +1458,15 @@ class GraphStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
+            # Chunk ids are pgvector's serial ids as text: ordering by length
+            # first puts them in numeric (ingest) order, so a capped read is
+            # always the same, earliest chunks.
             cursor.execute(
                 """
                 SELECT node_id, chunk_id
                 FROM graph_node_chunks
-                WHERE source_id = %s AND node_id = ANY(%s);
+                WHERE source_id = %s AND node_id = ANY(%s)
+                ORDER BY node_id, length(chunk_id), chunk_id;
                 """,
                 (source_id, [str(n) for n in node_ids]),
             )
@@ -1644,9 +1754,11 @@ class GraphStore:
         """A node's full record, its relationships and a bounded list of its chunks.
 
         Chunk texts are read from the co-located pgvector table; at most
-        ``max_chunks`` are returned so a hub node never streams an unbounded
-        payload. ``relationships`` holds every edge touching the node in either
-        direction (self-loops skipped), joined to the other endpoint, strongest
+        ``max_chunks`` are returned, earliest first, so a hub node never
+        streams an unbounded payload, and ``chunks_total`` says how many there
+        are. ``relationships`` holds every edge touching the node in either
+        direction (self-loops skipped), joined to the other endpoint, with the
+        edge's description, weight and the chunks it came from, strongest
         neighbour first and capped at ``MAX_NODE_RELATIONSHIPS``;
         ``relationships_total`` is how many such edges there are, so a capped
         list can say what it leaves out.
@@ -1658,9 +1770,10 @@ class GraphStore:
 
         Returns:
             dict | None: ``{id, name, type, description, degree, doc_freq,
-            relationships: [{id, name, type, degree, edge_type, direction}],
-            relationships_total, chunks: [{chunk_id, text, metadata}]}``; ``None`` when the node does
-            not belong to the source or the read fails.
+            relationships: [{id, name, type, degree, edge_type, direction,
+            edge_description, edge_weight, edge_chunk_ids}], relationships_total,
+            chunks: [{chunk_id, text, metadata}], chunks_total}``; ``None`` when
+            the node does not belong to the source or the read fails.
         """
         conn = self._get_connection()
         try:
@@ -1697,9 +1810,11 @@ class GraphStore:
                 else len(relationships)
             )
 
-            chunk_ids = self.get_chunk_ids_for_nodes(source_id, [node_id]).get(
+            all_chunk_ids = self.get_chunk_ids_for_nodes(source_id, [node_id]).get(
                 str(node_id), []
-            )[: max(0, int(max_chunks))]
+            )
+            node["chunks_total"] = len(all_chunk_ids)
+            chunk_ids = all_chunk_ids[: max(0, int(max_chunks))]
             texts = (
                 self.get_chunk_texts(source_id, chunk_ids) if chunk_ids else {}
             )
@@ -1729,8 +1844,10 @@ class GraphStore:
             node_id: The node whose relationships to read.
 
         Returns:
-            list: ``[{id, name, type, degree, edge_type, direction}]`` where
-            ``direction`` is ``"out"`` when the node is the edge's source,
+            list: ``[{id, name, type, degree, edge_type, direction,
+            edge_description, edge_weight, edge_chunk_ids}]`` where
+            ``direction`` is ``"out"`` when the node is the edge's source and
+            ``edge_chunk_ids`` are the chunks the edge was extracted from,
             ordered by neighbour degree descending, neighbour id, edge type.
             Empty when the read fails (the transaction is rolled back).
         """
@@ -1739,7 +1856,8 @@ class GraphStore:
             cursor.execute(
                 """
                 SELECT o.id, o.name, o.type, o.degree, e.type,
-                       CASE WHEN e.src_node_id = %s THEN 'out' ELSE 'in' END AS direction
+                       CASE WHEN e.src_node_id = %s THEN 'out' ELSE 'in' END AS direction,
+                       e.description, e.weight, e.source_chunk_ids
                 FROM graph_edges e
                 JOIN graph_nodes o
                   ON o.id = CASE WHEN e.src_node_id = %s
@@ -1764,6 +1882,9 @@ class GraphStore:
                     "degree": row[3],
                     "edge_type": row[4],
                     "direction": row[5],
+                    "edge_description": row[6],
+                    "edge_weight": row[7],
+                    "edge_chunk_ids": [str(c) for c in row[8]] if isinstance(row[8], list) else [],
                 }
                 for row in cursor.fetchall()
             ]
@@ -2071,12 +2192,99 @@ class GraphStore:
             (old_ids, new_ids, source_id),
         )
 
+    @staticmethod
+    def _take_out_chunks(cursor, source_id: str, ids: List[str]) -> Dict[str, int]:
+        """Remove chunks' contributions from a source's graph on an open cursor (no commit).
+
+        The chunks' node links go (``doc_freq`` is recounted from the links
+        left), the chunk ids leave every edge (an edge left with none goes), a
+        touched node with no link and no edge left goes, and degrees are
+        recounted. The caller holds the
+        source lock and decides what becomes of the chunks' checkpoint rows.
+
+        Returns:
+            ``{"nodes": n, "edges": n}``: how many nodes and edges were deleted.
+        """
+        cursor.execute(
+            """
+            DELETE FROM graph_node_chunks
+            WHERE source_id = %s AND chunk_id = ANY(%s)
+            RETURNING node_id;
+            """,
+            (source_id, ids),
+        )
+        touched = {str(row[0]) for row in cursor.fetchall()}
+        GraphStore._recount_doc_freq(cursor, source_id, list(touched))
+        cursor.execute(
+            """
+            UPDATE graph_edges
+            SET source_chunk_ids = (
+                SELECT COALESCE(jsonb_agg(t.v ORDER BY t.ord), '[]'::jsonb)
+                FROM jsonb_array_elements(source_chunk_ids)
+                     WITH ORDINALITY AS t(v, ord)
+                WHERE NOT (t.v #>> '{}' = ANY(%s))
+            )
+            WHERE source_id = %s
+              AND jsonb_typeof(source_chunk_ids) = 'array'
+              AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(source_chunk_ids) AS s(v)
+                  WHERE s.v #>> '{}' = ANY(%s)
+              )
+            RETURNING id;
+            """,
+            (ids, source_id, ids),
+        )
+        stripped = [str(row[0]) for row in cursor.fetchall()]
+        cursor.execute(
+            """
+            DELETE FROM graph_edges
+            WHERE source_id = %s AND id = ANY(%s::uuid[])
+              AND source_chunk_ids = '[]'::jsonb
+            RETURNING src_node_id, dst_node_id;
+            """,
+            (source_id, stripped),
+        )
+        deleted_edges = cursor.fetchall()
+        endpoints = {str(node) for row in deleted_edges for node in row if node is not None}
+        candidates = list(touched | endpoints)
+        cursor.execute(
+            """
+            DELETE FROM graph_nodes n
+            WHERE n.source_id = %s AND n.id = ANY(%s::uuid[])
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_node_chunks c
+                  WHERE c.source_id = n.source_id AND c.node_id = n.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_edges e
+                  WHERE e.source_id = n.source_id
+                    AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
+              )
+            RETURNING n.id;
+            """,
+            (source_id, candidates),
+        )
+        nodes_deleted = len(cursor.fetchall())
+        cursor.execute(
+            """
+            UPDATE graph_nodes n
+            SET degree = (
+                SELECT count(*) FROM graph_edges e
+                WHERE e.source_id = n.source_id
+                  AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
+            )
+            WHERE n.source_id = %s AND n.id = ANY(%s::uuid[]);
+            """,
+            (source_id, list(endpoints)),
+        )
+        return {"nodes": nodes_deleted, "edges": len(deleted_edges)}
+
     def delete_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
         """Take deleted chunks' contributions out of a source's graph, with no LLM call.
 
         For a page removed or replaced on its own, so the rest of the graph
         stays and only new chunks need extracting. In one transaction the
-        chunks' node links go (lowering ``doc_freq``), the chunk ids leave
+        chunks' node links go (``doc_freq`` follows them), the chunk ids leave
         every edge (an edge left with none goes), a touched node with no link
         and no edge left goes, and degrees are recounted. A merged node's
         description keeps the deleted chunks' text; only a rebuild clears it.
@@ -2107,106 +2315,70 @@ class GraphStore:
             try:
                 # Not in the middle of a build's chunk, nor of another delete.
                 _lock_source(cursor, source_id)
-                cursor.execute(
-                    """
-                    UPDATE graph_nodes n
-                    SET doc_freq = GREATEST(COALESCE(n.doc_freq, 0) - links.cnt, 0)
-                    FROM (
-                        SELECT node_id, count(*) AS cnt
-                        FROM graph_node_chunks
-                        WHERE source_id = %s AND chunk_id = ANY(%s)
-                        GROUP BY node_id
-                    ) links
-                    WHERE n.source_id = %s AND n.id = links.node_id;
-                    """,
-                    (source_id, ids, source_id),
-                )
-                cursor.execute(
-                    """
-                    DELETE FROM graph_node_chunks
-                    WHERE source_id = %s AND chunk_id = ANY(%s)
-                    RETURNING node_id;
-                    """,
-                    (source_id, ids),
-                )
-                touched = {str(row[0]) for row in cursor.fetchall()}
-                cursor.execute(
-                    """
-                    UPDATE graph_edges
-                    SET source_chunk_ids = (
-                        SELECT COALESCE(jsonb_agg(t.v ORDER BY t.ord), '[]'::jsonb)
-                        FROM jsonb_array_elements(source_chunk_ids)
-                             WITH ORDINALITY AS t(v, ord)
-                        WHERE NOT (t.v #>> '{}' = ANY(%s))
-                    )
-                    WHERE source_id = %s
-                      AND jsonb_typeof(source_chunk_ids) = 'array'
-                      AND EXISTS (
-                          SELECT 1 FROM jsonb_array_elements(source_chunk_ids) AS s(v)
-                          WHERE s.v #>> '{}' = ANY(%s)
-                      )
-                    RETURNING id;
-                    """,
-                    (ids, source_id, ids),
-                )
-                stripped = [str(row[0]) for row in cursor.fetchall()]
-                cursor.execute(
-                    """
-                    DELETE FROM graph_edges
-                    WHERE source_id = %s AND id = ANY(%s::uuid[])
-                      AND source_chunk_ids = '[]'::jsonb
-                    RETURNING src_node_id, dst_node_id;
-                    """,
-                    (source_id, stripped),
-                )
-                deleted_edges = cursor.fetchall()
-                endpoints = {str(node) for row in deleted_edges for node in row if node is not None}
-                candidates = list(touched | endpoints)
-                cursor.execute(
-                    """
-                    DELETE FROM graph_nodes n
-                    WHERE n.source_id = %s AND n.id = ANY(%s::uuid[])
-                      AND NOT EXISTS (
-                          SELECT 1 FROM graph_node_chunks c
-                          WHERE c.source_id = n.source_id AND c.node_id = n.id
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1 FROM graph_edges e
-                          WHERE e.source_id = n.source_id
-                            AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
-                      )
-                    RETURNING n.id;
-                    """,
-                    (source_id, candidates),
-                )
-                nodes_deleted = len(cursor.fetchall())
-                cursor.execute(
-                    """
-                    UPDATE graph_nodes n
-                    SET degree = (
-                        SELECT count(*) FROM graph_edges e
-                        WHERE e.source_id = n.source_id
-                          AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
-                    )
-                    WHERE n.source_id = %s AND n.id = ANY(%s::uuid[]);
-                    """,
-                    (source_id, list(endpoints)),
-                )
+                result = self._take_out_chunks(cursor, source_id, ids)
                 # A tombstone per chunk rather than no row: a build that listed
                 # the chunks before they were deleted skips them in apply_chunk.
                 cursor.execute(
                     """
-                    INSERT INTO graph_ingest_progress (source_id, chunk_id, status)
-                    SELECT CAST(%s AS uuid), chunk_id, 'deleted' FROM unnest(%s::text[]) AS t(chunk_id)
-                    ON CONFLICT (source_id, chunk_id) DO UPDATE SET status = 'deleted';
+                    INSERT INTO graph_ingest_progress (source_id, chunk_id, status, deleted_at)
+                    SELECT CAST(%s AS uuid), chunk_id, 'deleted', now() FROM unnest(%s::text[]) AS t(chunk_id)
+                    ON CONFLICT (source_id, chunk_id) DO UPDATE SET status = 'deleted', deleted_at = now();
                     """,
                     (source_id, ids),
                 )
                 conn.commit()
-                return {"nodes": nodes_deleted, "edges": len(deleted_edges)}
+                return result
             except Exception as e:
                 _safe_rollback(conn)
                 logging.error(f"Error deleting graph chunks: {e}")
+                raise
+            finally:
+                cursor.close()
+
+        return self._write_with_reconnect(_write)
+
+    def reset_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
+        """Take changed chunks' contributions out of the graph and make them pending again.
+
+        For a chunk whose text was edited in place: its entities and
+        relationships come out as ``delete_chunks`` takes them out, but its
+        checkpoint row is cleared rather than tombstoned, so the next
+        extraction of the chunk (``extract_graph_for_source(chunk_ids=)``)
+        writes it again from the new text. A ``deleted`` tombstone is kept.
+
+        Args:
+            source_id: The source.
+            chunk_ids: Ids of the changed chunks.
+
+        Returns:
+            ``{"nodes": n, "edges": n}``: how many nodes and edges were deleted.
+
+        Raises:
+            Exception: The underlying write failure, after a rollback.
+        """
+        ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids or []))
+        if not ids:
+            return {"nodes": 0, "edges": 0}
+        self._ensure_tables_once()
+
+        def _write(conn):
+            cursor = conn.cursor()
+            try:
+                _lock_source(cursor, source_id)
+                result = self._take_out_chunks(cursor, source_id, ids)
+                cursor.execute(
+                    """
+                    DELETE FROM graph_ingest_progress
+                    WHERE source_id = %s AND chunk_id = ANY(%s)
+                      AND status IS DISTINCT FROM 'deleted';
+                    """,
+                    (source_id, ids),
+                )
+                conn.commit()
+                return result
+            except Exception as e:
+                _safe_rollback(conn)
+                logging.error(f"Error resetting graph chunks: {e}")
                 raise
             finally:
                 cursor.close()
@@ -2279,13 +2451,19 @@ class GraphStore:
             cursor.close()
             conn.rollback()
 
-    def delete_by_source(self, source_id: str):
+    def delete_by_source(self, source_id: str, keep_tombstones: bool = True):
         """Remove every graph row for a source (no FK cascade across clusters).
 
-        The ``deleted`` tombstones stay: an extraction that listed a chunk
-        before a page change deleted it may still be running past the reset,
-        and must not write the chunk back. Chunk ids are never reused, so a
-        tombstone never hides a chunk of the rebuilt index.
+        By default the ``deleted`` tombstones stay: an extraction that listed
+        a chunk before a page change deleted it may still be running past the
+        reset, and must not write the chunk back. Chunk ids are never reused,
+        so a tombstone never hides a chunk of the rebuilt index.
+
+        Args:
+            source_id: The source.
+            keep_tombstones: False when the source itself is gone: its
+                tombstones go too. Whatever a build still running writes
+                afterwards is an orphan the sweep removes.
         """
         self._ensure_tables_once()
         conn = self._get_connection()
@@ -2302,7 +2480,8 @@ class GraphStore:
                 ("graph_pending_chunk_remaps", every_row),
                 (
                     "graph_ingest_progress",
-                    "DELETE FROM {} WHERE source_id = %s AND status IS DISTINCT FROM 'deleted';",
+                    every_row if not keep_tombstones
+                    else "DELETE FROM {} WHERE source_id = %s AND status IS DISTINCT FROM 'deleted';",
                 ),
             ):
                 cursor.execute(
@@ -2316,6 +2495,65 @@ class GraphStore:
             raise
         finally:
             cursor.close()
+
+    def source_ids(self) -> List[str]:
+        """Every source id that has a row in any graph table, tombstones included.
+
+        Returns:
+            The ids, as strings.
+        """
+        self._ensure_tables_once()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                sql.SQL(" UNION ").join(
+                    sql.SQL("SELECT DISTINCT source_id FROM {}").format(sql.Identifier(table))
+                    for table in _GRAPH_TABLES
+                )
+            )
+            return [str(row[0]) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def prune_tombstones(self, older_than_days: int) -> int:
+        """Delete ``deleted`` tombstones older than ``older_than_days``.
+
+        A tombstone only has to outlive a build that listed its chunk before
+        the chunk was deleted. One written before ``deleted_at`` was recorded
+        has no age: it is stamped now and pruned once it is old enough.
+
+        Args:
+            older_than_days: How old a tombstone must be to go.
+
+        Returns:
+            How many were deleted.
+        """
+        self._ensure_tables_once()
+
+        def _write(conn):
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "UPDATE graph_ingest_progress SET deleted_at = now() "
+                    "WHERE status = 'deleted' AND deleted_at IS NULL;"
+                )
+                cursor.execute(
+                    "DELETE FROM graph_ingest_progress "
+                    "WHERE status = 'deleted' AND deleted_at < now() - make_interval(days => %s);",
+                    (int(older_than_days),),
+                )
+                deleted = cursor.rowcount
+                conn.commit()
+                return deleted
+            except Exception:
+                _safe_rollback(conn)
+                raise
+            finally:
+                cursor.close()
+
+        return self._write_with_reconnect(_write)
 
     def close(self) -> None:
         """Release this store's connection: back to the pool, or closed outright.

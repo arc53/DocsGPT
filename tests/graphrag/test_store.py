@@ -72,6 +72,8 @@ def _embedding(seed: float) -> list:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestGraphStoreLive:
     @pytest.fixture
     def store(self, postgresql):
@@ -118,7 +120,11 @@ class TestGraphStoreLive:
         node = store.get_node_by_normalized(source_id, "ada lovelace")
         assert node is not None
         assert node["id"] == first
-        assert node["doc_freq"] == 2
+        # ``doc_freq`` counts linked chunks, not upserts: none are linked yet.
+        assert node["doc_freq"] == 0
+        store.link_node_chunk(source_id, first, "chunk-1")
+        store.link_node_chunk(source_id, first, "chunk-1")
+        assert store.get_node_by_normalized(source_id, "ada lovelace")["doc_freq"] == 1
         assert "mathematician" in node["description"]
         assert "first algorithm" in node["description"]
 
@@ -412,6 +418,7 @@ class TestGraphStoreLive:
             "acme": store.upsert_node(source_id, "Acme_Corp", "acme_corp", "org"),
             "sure": store.upsert_node(source_id, "100%_Sure", "100%_sure"),
         }
+        store.link_node_chunk(source_id, ids["ada"], "chunk-1")
         # Degrees: ada 3, alan 2, acme 2, grace 1, babbage 0, sure 0.
         store.add_edge(source_id, ids["ada"], ids["alan"], "knows")
         store.add_edge(source_id, ids["ada"], ids["acme"], "works_at")
@@ -508,12 +515,14 @@ class TestGraphStoreLive:
         assert by_id[ids["alan"]] == {
             "id": ids["alan"], "name": "Alan Turing", "type": "Person",
             "degree": 2, "edge_type": "knows", "direction": "out",
+            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [],
         }
         assert by_id[ids["acme"]]["edge_type"] == "works_at"
         assert by_id[ids["acme"]]["direction"] == "out"
         assert rels[2] == {
             "id": ids["grace"], "name": "Grace Hopper", "type": "PERSON",
             "degree": 1, "edge_type": "cites", "direction": "in",
+            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [],
         }
 
         assert detail["relationships_total"] == 3
@@ -521,6 +530,32 @@ class TestGraphStoreLive:
         lonely = store.get_node_detail(source_id, ids["babbage"])
         assert lonely["relationships"] == []
         assert lonely["relationships_total"] == 0
+
+    def test_node_detail_carries_each_edges_description_weight_and_chunks(self, store, source_id):
+        ada = store.upsert_node(source_id, "Ada", "ada")
+        engine = store.upsert_node(source_id, "Engine", "engine")
+        store.add_edge(
+            source_id, ada, engine, "designed", description="Ada wrote its first program.",
+            weight=7.5, source_chunk_ids=["4", "9"],
+        )
+
+        [rel] = store.get_node_detail(source_id, ada)["relationships"]
+
+        assert rel["edge_description"] == "Ada wrote its first program."
+        assert rel["edge_weight"] == 7.5
+        assert rel["edge_chunk_ids"] == ["4", "9"]
+
+    def test_node_detail_lists_chunks_in_order_and_counts_them(self, store, source_id):
+        node = store.upsert_node(source_id, "Ada", "ada")
+        for chunk_id in ("10", "2", "1", "33"):
+            store.link_node_chunk(source_id, node, chunk_id)
+
+        detail = store.get_node_detail(source_id, node, max_chunks=3)
+
+        # Chunk ids are pgvector's serial ids as text: numeric order, the
+        # order they were ingested in, not text order ("10" < "2").
+        assert [c["chunk_id"] for c in detail["chunks"]] == ["1", "2", "10"]
+        assert detail["chunks_total"] == 4
 
     def test_node_detail_counts_every_relationship_past_the_cap(
         self, store, source_id, monkeypatch
@@ -654,6 +689,46 @@ class TestGraphStoreLive:
         assert store.get_node_by_normalized(other, "bob") is not None
         assert store.get_progress(other) == {"c2": "done"}
 
+    def test_doc_freq_is_the_linked_chunk_count_through_add_and_delete_cycles(self, store, source_id):
+        # An endpoint upsert, an entity named twice in one chunk and a replayed
+        # delete each used to move doc_freq away from the chunks that name it.
+        def doc_freq(name):
+            node = store.get_node_by_normalized(source_id, name)
+            return None if node is None else node["doc_freq"]
+
+        def linked(name):
+            node = store.get_node_by_normalized(source_id, name)
+            return len(store.get_chunk_ids_for_nodes(source_id, [node["id"]]).get(node["id"], []))
+
+        self._apply(store, source_id, "c1", ["ada", "ada"], [("ada", "engine")])
+        self._apply(store, source_id, "c2", ["ada", "bob"], [("bob", "engine")])
+        self._apply(store, source_id, "c3", ["bob"], [("bob", "ada")])
+        assert doc_freq("ada") == linked("ada") == 2
+        assert doc_freq("bob") == linked("bob") == 2
+        # Engine is only ever a relationship endpoint: no chunk names it as an entity.
+        assert doc_freq("engine") == 0
+
+        store.delete_chunks(source_id, ["c2"])
+        store.delete_chunks(source_id, ["c2"])
+        assert doc_freq("ada") == linked("ada") == 1
+        assert doc_freq("bob") == linked("bob") == 1
+
+        store.reset_chunks(source_id, ["c3"])
+        self._apply(store, source_id, "c3", ["bob", "ada"], [])
+        assert doc_freq("ada") == linked("ada") == 2
+        assert doc_freq("bob") == linked("bob") == 1
+
+    def test_recount_doc_freq_heals_a_drifted_graph(self, store, source_id):
+        self._apply(store, source_id, "c1", ["ada"], [])
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("UPDATE graph_nodes SET doc_freq = 9 WHERE source_id = %s;", (source_id,))
+        conn.commit()
+
+        store.recount_doc_freq(source_id)
+
+        assert store.get_node_by_normalized(source_id, "ada")["doc_freq"] == 1
+
     def test_delete_chunks_keeps_an_endpoint_another_chunk_relates(self, store, source_id):
         # Engine has no chunk link of its own: c1 and c2 each relate a
         # different entity to it.
@@ -675,6 +750,22 @@ class TestGraphStoreLive:
         assert store.delete_chunks(source_id, ["c2"]) == {"nodes": 0, "edges": 0}
         assert store.get_node_by_normalized(source_id, "ada")["doc_freq"] == 1
         assert store.delete_chunks(source_id, []) == {"nodes": 0, "edges": 0}
+
+    def test_reset_chunks_makes_an_edited_chunk_pending_again(self, store, source_id):
+        self._apply(store, source_id, "c1", ["ada", "carol"], [("ada", "carol")])
+        self._apply(store, source_id, "c2", ["ada", "bob"], [("ada", "bob")])
+
+        store.reset_chunks(source_id, ["c2"])
+
+        assert store.get_node_by_normalized(source_id, "bob") is None
+        assert store.get_node_by_normalized(source_id, "ada")["doc_freq"] == 1
+        assert self._edges(store, source_id) == [("ada", "carol", ["c1"])]
+        assert store.get_progress(source_id) == {"c1": "done"}
+        assert store.pending_chunks(source_id, ["c1", "c2"]) == ["c2"]
+        # The next extraction of the chunk writes its new text.
+        self._apply(store, source_id, "c2", ["ada", "dan"], [("ada", "dan")])
+        assert store.get_node_by_normalized(source_id, "dan") is not None
+        assert store.get_progress(source_id) == {"c1": "done", "c2": "done"}
 
     def test_a_deleted_chunk_is_never_written_back(self, store, source_id):
         # A build that snapshotted the chunk before a page removal deleted it.
@@ -790,6 +881,55 @@ class TestGraphStoreLive:
         assert store.count_nodes(keep) == 1
         assert store.get_progress(keep) == {"kc": "done"}
 
+    def test_deleting_a_source_s_graph_leaves_no_row_not_even_a_tombstone(self, store):
+        drop = str(uuid.uuid4())
+        node = store.upsert_node(drop, "D", "d")
+        store.add_edge(drop, node, node, "self")
+        store.link_node_chunk(drop, node, "c1")
+        store.mark_chunk(drop, "c1", "done")
+        store.delete_chunks(drop, ["c2"])
+        store.record_pending_chunk_remaps(drop, {"c1": "c9"})
+
+        store.delete_by_source(drop, keep_tombstones=False)
+
+        assert drop not in store.source_ids()
+        assert store.get_progress(drop) == {}
+
+    def test_source_ids_lists_every_source_with_a_graph_row(self, store):
+        with_node, with_tombstone = str(uuid.uuid4()), str(uuid.uuid4())
+        store.upsert_node(with_node, "N", "n")
+        store.delete_chunks(with_tombstone, ["c1"])
+
+        assert {with_node, with_tombstone} <= set(store.source_ids())
+
+    def test_tombstones_are_pruned_once_older_than_the_window(self, store, source_id):
+        store.mark_chunk(source_id, "live", "done")
+        store.delete_chunks(source_id, ["old", "new"])
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE graph_ingest_progress SET deleted_at = now() - interval '31 days' WHERE chunk_id = 'old';"
+            )
+            # A tombstone written before deleted_at existed: its age is unknown.
+            cursor.execute(
+                "INSERT INTO graph_ingest_progress (source_id, chunk_id, status) VALUES (%s, 'legacy', 'deleted');",
+                (source_id,),
+            )
+        conn.commit()
+
+        assert store.prune_tombstones(older_than_days=30) >= 1
+        assert store.get_progress(source_id) == {"live": "done", "new": "deleted", "legacy": "deleted"}
+
+        # The legacy tombstone was stamped by the first prune, so it ages from then.
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE graph_ingest_progress SET deleted_at = deleted_at - interval '31 days' WHERE source_id = %s;",
+                (source_id,),
+            )
+        conn.commit()
+        assert store.prune_tombstones(older_than_days=30) >= 2
+        assert store.get_progress(source_id) == {"live": "done"}
+
 
 @pytest.mark.unit
 class TestGraphStoreParameterization:
@@ -826,6 +966,20 @@ class TestGraphStoreParameterization:
         first_sql, first_params = cursor.execute.call_args_list[0].args
         assert "pg_advisory_xact_lock(hashtext(%s))" in first_sql
         assert first_params == (f"graphrag:source:{sid}",)
+
+    def test_a_full_delete_takes_the_tombstones_too(self):
+        store, cursor = self._store_with_mock_conn()
+        sid = str(uuid.uuid4())
+
+        store.delete_by_source(sid)
+        kept = [str(call.args[0]) for call in cursor.execute.call_args_list]
+        cursor.execute.reset_mock()
+        store.delete_by_source(sid, keep_tombstones=False)
+        full = [str(call.args[0]) for call in cursor.execute.call_args_list]
+
+        assert any("'deleted'" in statement for statement in kept)
+        assert not any("'deleted'" in statement for statement in full)
+        assert sum("graph_ingest_progress" in statement for statement in full) == 1
 
     def test_pending_remaps_are_journaled_before_the_graph_update(self):
         store, cursor = self._store_with_mock_conn()
@@ -1063,7 +1217,7 @@ class TestGraphStoreParameterization:
         other = str(uuid.uuid4())
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
-            [(other, "Alan", "person", 2, "knows", "out")],  # relationships
+            [(other, "Alan", "person", 2, "knows", "out", "met at a lecture", 2.0, ["c1"])],  # relationships
             [],  # chunk ids
         ]
 
@@ -1071,7 +1225,8 @@ class TestGraphStoreParameterization:
 
         assert detail["relationships"] == [
             {"id": other, "name": "Alan", "type": "person", "degree": 2,
-             "edge_type": "knows", "direction": "out"},
+             "edge_type": "knows", "direction": "out",
+             "edge_description": "met at a lecture", "edge_weight": 2.0, "edge_chunk_ids": ["c1"]},
         ]
         rel_call = next(
             c for c in cursor.execute.call_args_list if "direction" in c.args[0]
@@ -1092,7 +1247,7 @@ class TestGraphStoreParameterization:
         monkeypatch.setattr(store_module, "MAX_NODE_RELATIONSHIPS", 2)
         sid = str(uuid.uuid4())
         nid = str(uuid.uuid4())
-        rel = (str(uuid.uuid4()), "Alan", "person", 2, "knows", "out")
+        rel = (str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)
         cursor.fetchone.side_effect = [
             (nid, "Ada", "person", "d", 1, 1),  # the node
             (1204,),  # relationships total
@@ -1118,7 +1273,7 @@ class TestGraphStoreParameterization:
         nid = str(uuid.uuid4())
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
-            [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out")],
+            [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)],
             [],
         ]
 
@@ -1184,6 +1339,28 @@ class TestGraphStoreParameterization:
         assert "DELETE FROM" not in sql.upper() and "'deleted'" in sql
         assert params == ("sid", ["c-1", "c-2"])
 
+    def test_reset_chunks_clears_the_checkpoint_instead_of_a_tombstone(self):
+        # An edited chunk must be extracted again, so it may not be tombstoned.
+        store, cursor = self._store_with_mock_conn()
+        store._write_with_reconnect = lambda write: write(store._connection)
+
+        store.reset_chunks("sid", ["c-1", "c-1"])
+
+        calls = cursor.execute.call_args_list
+        assert "pg_advisory_xact_lock" in calls[0].args[0]
+        assert any("DELETE FROM graph_node_chunks" in c.args[0] for c in calls)
+        progress = [c.args for c in calls if "graph_ingest_progress" in c.args[0]]
+        [(sql, params)] = progress
+        assert "DELETE FROM graph_ingest_progress" in sql and "'deleted'" in sql
+        assert params == ("sid", ["c-1"])
+        store._connection.commit.assert_called_once()
+
+    def test_reset_chunks_without_ids_touches_nothing(self):
+        store, cursor = self._store_with_mock_conn()
+
+        assert store.reset_chunks("sid", []) == {"nodes": 0, "edges": 0}
+        cursor.execute.assert_not_called()
+
     @pytest.mark.parametrize("status", ["done", "deleted"])
     def test_apply_chunk_skips_a_done_or_deleted_chunk(self, status):
         store, cursor = self._store_with_mock_conn()
@@ -1234,6 +1411,17 @@ class TestGraphStoreParameterization:
         # The aborted transaction is rolled back before the chunk read reuses it.
         assert conn.rollback.call_count >= 2
 
+    def test_count_unextracted_chunks_binds_the_source_and_survives_a_failure(self):
+        store, cursor = self._store_with_mock_conn()
+        cursor.fetchone.return_value = (7,)
+
+        assert store.count_unextracted_chunks("sid") == 7
+        sql, params = cursor.execute.call_args.args
+        assert "sid" not in str(sql) and params == ("sid", "sid")
+
+        cursor.execute.side_effect = RuntimeError("no documents table")
+        assert store.count_unextracted_chunks("sid") == 0
+
     def test_upsert_node_binds_all_values(self):
         store, cursor = self._store_with_mock_conn()
         sid = str(uuid.uuid4())
@@ -1249,6 +1437,8 @@ class TestGraphStoreParameterization:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestEntityPagesLive:
     """``entity_pages`` against a real pgvector-shaped table.
 
@@ -1306,6 +1496,26 @@ class TestEntityPagesLive:
         assert [page["text"] for page in pages] == ["Quill is a write-ahead store."]
         assert pages[0]["metadata"] == {"title": "quill.md"}
 
+
+    def test_count_unextracted_chunks_counts_the_chunks_with_no_done_checkpoint(self, store):
+        source_id = str(uuid.uuid4())
+        conn = store._get_connection()
+        cursor = conn.cursor()
+        ids = []
+        for text in ("a", "b", "c", "d"):
+            cursor.execute(
+                "INSERT INTO documents (text, metadata, source_id) VALUES (%s, %s, %s) RETURNING id;",
+                (text, Jsonb({}), source_id),
+            )
+            ids.append(str(cursor.fetchone()[0]))
+        conn.commit()
+        cursor.close()
+        store.mark_chunk(source_id, ids[0], "done")
+        store.mark_chunk(source_id, ids[1], "failed")
+
+        # One done; one failed and two past the cap (no row) are not extracted.
+        assert store.count_unextracted_chunks(source_id) == 3
+        assert store.count_unextracted_chunks(str(uuid.uuid4())) == 0
 
     def test_two_chunks_with_identical_text_collapse_into_one_page(self, store):
         """Deliberate: the caller gets at most four pages to hand a model, and a
@@ -2024,6 +2234,8 @@ class TestCountNodesFailureModes:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestApplyChunkIsReplaySafe:
     """A retry after an ambiguous commit must not apply a chunk twice.
 

@@ -541,8 +541,8 @@ and `AUTO_VECTOR_SCHEMA` set to `false`, migrations gated by CI/CD).
   `MONGO_URI` is **opt-in**. It is only consulted when you select the
   MongoDB Atlas vector-store backend (`VECTOR_STORE=mongodb`) or when
   running the one-shot `scripts/db/backfill.py` migration from a legacy
-  Mongo-based install. Installing the optional Mongo client libraries
-  requires `pip install 'pymongo>=4.6'`. See
+  Mongo-based install. The Mongo client library is the `mongodb` extra
+  (`pip install -r docsgpt/requirements-mongodb.txt`, or `uv sync --extra mongodb`). See
   [PostgreSQL for User Data](/Deploying/Postgres-Migration) for the
   migration path.
 </Callout>

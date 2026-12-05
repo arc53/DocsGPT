@@ -301,6 +301,8 @@ class TestSeedText:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestExtractionLive:
     @pytest.fixture
     def store(self, monkeypatch, postgresql):
@@ -742,6 +744,50 @@ class TestExtractionTokenUsage:
 
 
 @pytest.mark.unit
+class TestExtractionFingerprint:
+    """What a chunk was extracted with: the resolved model, kept for the record."""
+
+    def test_records_the_resolved_model_not_the_unset_override(self, monkeypatch):
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+
+        key = json.loads(extraction_module.extraction_fingerprint(SourceConfig(), "task-model"))
+
+        assert key == {"model": "task-model", "override": None, "embeddings": "emb-a"}
+
+    def test_matches_whatever_the_instance_resolved_to(self, monkeypatch):
+        # A changed task model must not rebuild every graph at its next sync.
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+        stored = extraction_module.extraction_fingerprint(SourceConfig(), "model-a")
+
+        assert extraction_module.fingerprint_matches(stored, SourceConfig())
+
+    def test_a_changed_override_or_embeddings_model_does_not_match(self, monkeypatch):
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+        stored = extraction_module.extraction_fingerprint(SourceConfig(), "model-a")
+        pinned = SourceConfig.model_validate({"graph": {"extraction_model": "other"}})
+
+        assert not extraction_module.fingerprint_matches(stored, pinned)
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-b")
+        assert not extraction_module.fingerprint_matches(stored, SourceConfig())
+
+    def test_a_key_written_before_the_resolved_model_still_matches(self, monkeypatch):
+        # Its ``model`` was the override and it carried ``gleanings``: keeping
+        # such graphs is what lets this change ship without rebuilding them.
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+        legacy = json.dumps({"model": None, "gleanings": 0, "embeddings": "emb-a"}, sort_keys=True)
+        legacy_pinned = json.dumps({"model": "pinned", "gleanings": 0, "embeddings": "emb-a"}, sort_keys=True)
+        pinned = SourceConfig.model_validate({"graph": {"extraction_model": "pinned"}})
+
+        assert extraction_module.fingerprint_matches(legacy, SourceConfig())
+        assert extraction_module.fingerprint_matches(legacy_pinned, pinned)
+        assert not extraction_module.fingerprint_matches(legacy, pinned)
+
+    @pytest.mark.parametrize("stored", [None, "", "not json", "[]"])
+    def test_an_unreadable_key_does_not_match(self, stored):
+        assert not extraction_module.fingerprint_matches(stored, SourceConfig())
+
+
+@pytest.mark.unit
 class TestModelResolution:
     def test_per_source_override_wins(self, monkeypatch):
         monkeypatch.setattr(
@@ -1144,6 +1190,8 @@ class TestFailedChunksAreRetried:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestSummaryNodeCount:
     """``nodes`` must describe the graph, not the number of upserts."""
 

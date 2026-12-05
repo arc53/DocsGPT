@@ -245,10 +245,15 @@ def reembed_wiki_page(
 
 @celery.task(**DURABLE_TASK)
 @with_idempotency(task_name="convert_source_to_wiki")
-def convert_source_to_wiki(self, source_id, user, idempotency_key=None, actor_id=None):
+def convert_source_to_wiki(
+    self, source_id, user, idempotency_key=None, actor_id=None, copy_id=None, move_agents=False,
+):
+    """Copy a source into a new wiki source (``convert_source_to_wiki_worker``)."""
     from docsgpt.worker import convert_source_to_wiki_worker
 
-    resp = convert_source_to_wiki_worker(self, source_id, user, actor_id=actor_id)
+    resp = convert_source_to_wiki_worker(
+        self, source_id, user, actor_id=actor_id, copy_id=copy_id, move_agents=bool(move_agents),
+    )
     return resp
 
 
@@ -1201,6 +1206,14 @@ def cleanup_orphaned_ingests(self):
     from docsgpt.api.user.ingest_orphans import sweep_orphaned_ingests
 
     return sweep_orphaned_ingests()
+
+
+@celery.task(bind=True, acks_late=False)
+def cleanup_orphaned_graphs(self):
+    """Delete the graph rows of deleted sources and chunk tombstones older than 30 days."""
+    from docsgpt.graphrag.sweep import sweep_orphaned_graphs
+
+    return sweep_orphaned_graphs()
 
 
 @celery.task(bind=True, acks_late=False)

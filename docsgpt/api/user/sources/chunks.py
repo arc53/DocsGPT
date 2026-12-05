@@ -18,6 +18,7 @@ from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import same_model, source_model
 from docsgpt.utils import check_required_fields, num_tokens_from_string
 from docsgpt.vectorstore.base import InvalidChunkMetadataError, ParentClearError
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -31,6 +32,10 @@ INJECTION_REVIEW_MAX = 1000
 _CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
 
 _BUSY_NOTE = " 409 (code source_busy) while a sync or page change on the source runs."
+_MODEL_NOTE = (
+    " 409 (code embedding_model_mismatch, with source_model and current_model) when the source was indexed "
+    "with another embedding model: re-ingest it to edit its chunks."
+)
 
 
 def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
@@ -54,6 +59,59 @@ def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
     with db_readonly() as conn:
         doc, _ra = load_source(conn, doc_id, user, action)
     return doc
+
+
+#: The code of a chunk write refused because the source's index was built by another embedding model.
+MODEL_MISMATCH = "embedding_model_mismatch"
+
+
+def _model_refusal(doc: dict):
+    """The 409 for a chunk add or edit on a source built by another embedding model, or ``None``.
+
+    A chunk embedded with the current model in an index built by another
+    would mix two vector spaces in one index, and the source's model can't
+    be assumed loadable after a switch: the source has to be re-ingested.
+    A delete embeds nothing and is not refused; a wiki page edit takes its
+    own route.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        Optional[Response]: The refusal (code ``embedding_model_mismatch``), or ``None``.
+    """
+    built_with = source_model(doc)
+    if same_model(built_with, settings.EMBEDDINGS_NAME):
+        return None
+    return error_response(
+        f"This source was indexed with {built_with}, and the current embedding model is "
+        f"{settings.EMBEDDINGS_NAME}. Re-ingest it to edit its chunks.",
+        409,
+        code=MODEL_MISMATCH,
+        source_model=built_with,
+        current_model=settings.EMBEDDINGS_NAME,
+    )
+
+
+def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
+    """Move the source's index totals by one chunk write, best effort.
+
+    Args:
+        doc: The source row.
+        text_added: Text the write put in the index.
+        text_removed: Text it took out.
+        chunks: Chunks added (negative: removed).
+    """
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).adjust_counts(
+                str(doc["id"]),
+                tokens=num_tokens_from_string(text_added) - num_tokens_from_string(text_removed),
+                chunks=chunks,
+                byte_size=len(text_added.encode("utf-8")) - len(text_removed.encode("utf-8")),
+            )
+    except Exception as err:  # noqa: BLE001 - the chunk is written; only its totals lag
+        current_app.logger.warning(f"Could not update the counts of source {doc.get('id')}: {err}")
 
 
 def _remap_graph_chunk(doc: dict, old_chunk_id: str, new_chunk_id: str) -> None:
@@ -250,13 +308,14 @@ class GetChunks(Resource):
 
             filtered_chunks = []
             for chunk in chunks:
-                metadata = chunk.get("metadata", {})
+                # A stored null (metadata, title or text) reads as empty.
+                metadata = chunk.get("metadata") or {}
 
                 if path and not _chunk_matches_path(metadata, path):
                     continue
                 if search_term:
-                    text_match = search_term in chunk.get("text", "").lower()
-                    title_match = search_term in metadata.get("title", "").lower()
+                    text_match = search_term in str(chunk.get("text") or "").lower()
+                    title_match = search_term in str(metadata.get("title") or "").lower()
 
                     if not (text_match or title_match):
                         continue
@@ -312,7 +371,7 @@ def _citation_source(doc: dict, access: dict) -> dict:
         access: ``ResourceAccess.payload()`` for the caller.
 
     Returns:
-        dict: ``id``, ``name``, ``type``, ``kind``, ``date``, ``retriever``,
+        dict: ``id``, ``name``, ``type``, ``kind``, ``last_synced_at`` (``date``, its old name), ``retriever``,
         ``isNested``, ``access`` and ``allowed_actions``.
     """
     kind = "wiki" if doc.get("type") == "wiki" else SourceConfig.parse(doc.get("config")).kind
@@ -322,7 +381,8 @@ def _citation_source(doc: dict, access: dict) -> dict:
         "type": doc.get("type") or "file",
         "kind": kind,
         "date": doc.get("date", ""),
-        "retriever": doc.get("retriever") or "classic",
+        "last_synced_at": doc.get("date"),
+        "retriever": SourceConfig.parse(doc.get("config")).retrieval.retriever,
         "isNested": bool(doc.get("directory_structure")),
         **access,
     }
@@ -419,7 +479,7 @@ class AddChunk(Resource):
         )
     )
     @api.doc(
-        description="Adds a new chunk to the document." + _BUSY_NOTE,
+        description="Adds a new chunk to the document." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -433,9 +493,11 @@ class AddChunk(Resource):
             return missing_fields
         doc_id = data.get("id")
         text = data.get("text")
-        metadata = data.get("metadata", {})
-        token_count = num_tokens_from_string(text)
-        metadata["token_count"] = token_count
+        # ``"metadata": null`` reads as none given.
+        metadata = data.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            return make_response(jsonify({"success": False, "message": "metadata must be an object"}), 400)
+        metadata = {**metadata, "token_count": num_tokens_from_string(text)}
 
         try:
             doc = _resolve_source(doc_id, user, "edit")
@@ -444,16 +506,24 @@ class AddChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
+        refusal = _model_refusal(doc)
+        if refusal is not None:
+            return refusal
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
                 chunk_id = store.add_chunk(text, metadata)
+                _adjust_counts(doc, text_added=text, chunks=1)
+                _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
                 jsonify({"message": "Chunk added successfully", "chunk_id": chunk_id}),
                 201,
             )
         except SourceBusy:
             return error_response(SOURCE_BUSY, 409, code="source_busy")
+        except InvalidChunkMetadataError as meta_error:
+            current_app.logger.warning("Rejected metadata for a new chunk: %s", meta_error)
+            return make_response(jsonify({"error": "Invalid metadata"}), 400)
         except Exception as e:
             current_app.logger.error(f"Error adding chunk: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 500)
@@ -508,6 +578,7 @@ class DeleteChunk(Resource):
                     # cleanup fails after this point, a retry sees no vector
                     # row and retries the idempotent graph cleanup below.
                     if deleted:
+                        _adjust_counts(doc, text_removed=target.get("text") or "", chunks=-1)
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -551,7 +622,7 @@ class UpdateChunk(Resource):
         )
     )
     @api.doc(
-        description="Updates an existing chunk in the document." + _BUSY_NOTE,
+        description="Updates an existing chunk in the document." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def put(self):
         decoded_token = request.decoded_token
@@ -580,9 +651,12 @@ class UpdateChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
+        refusal = _model_refusal(doc)
+        if refusal is not None:
+            return refusal
         try:
             with edit_lock(str(doc["id"])):
-                return _update_chunk(doc, chunk_id, text, metadata)
+                return _update_chunk(doc, chunk_id, text, metadata, actor_id=user)
         except SourceBusy:
             return error_response(SOURCE_BUSY, 409, code="source_busy")
         except Exception as e:
@@ -590,14 +664,20 @@ class UpdateChunk(Resource):
             return make_response(jsonify({"success": False}), 500)
 
 
-def _update_chunk(doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict]):
+def _update_chunk(
+    doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict], actor_id: Optional[str] = None,
+):
     """Change one chunk's text and metadata; the caller holds the source's index lock.
+
+    A changed text on a graph source has the chunk's graph extracted again
+    (``_reextract_graph_chunk``).
 
     Args:
         doc: The source row.
         chunk_id: The chunk.
         text: Its new text, or ``None`` to keep it.
         metadata: Fields merged into its metadata, or ``None``.
+        actor_id: Who made the edit; the re-extraction bills them.
 
     Returns:
         Response: 200 with the chunk's (possibly new) id, 404 when it is
@@ -637,8 +717,12 @@ def _update_chunk(doc: dict, chunk_id: str, text: Optional[str], metadata: Optio
             # edited chunk unchanged so no stale parent can expose removed text.
             _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
+        if text_changed:
+            _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
         if new_chunk_id != chunk_id:
             _remap_graph_chunk(doc, chunk_id, new_chunk_id)
+        if text_changed:
+            _reextract_graph_chunk(doc, str(new_chunk_id), new_text, actor_id)
         return make_response(
             jsonify(
                 {
@@ -725,6 +809,52 @@ def _resolve_remapped_id(chunk_id: str, remaps: Dict[str, str]) -> str:
         seen.add(chunk_id)
         chunk_id = remaps[chunk_id]
     return chunk_id
+
+
+def _reextract_graph_chunk(
+    doc: Dict, chunk_id: str, text: str, actor_id: Optional[str], reset: bool = True,
+) -> None:
+    """Have a graph source's changed or added chunk extracted again, on its own.
+
+    An edited chunk's entities and relationships come out of the graph first
+    and its checkpoint is cleared (``GraphStore.reset_chunks``), so the chunk
+    is pending again; then ``extract_graph`` is queued for that chunk only. A
+    merged node's description keeps the old text until a rebuild, as with any
+    chunk deletion. A no-op for any other source, or when GraphRAG is
+    unavailable. Never raises: the chunk change stands and the graph catches
+    up at the next build.
+
+    Args:
+        doc: The source row.
+        chunk_id: The chunk's id as the store now holds it.
+        text: Its text, which keys the extraction run.
+        actor_id: Who changed it; the extraction bills them.
+        reset: Clear the chunk's graph first (an edit); ``False`` for a new chunk.
+    """
+    if SourceConfig.parse(doc.get("config")).kind != "graphrag":
+        return
+    from docsgpt.graphrag import graphrag_available
+
+    if not graphrag_available():
+        return
+    source_id = str(doc["id"])
+    try:
+        if reset:
+            from docsgpt.graphrag.store import GraphStore
+
+            GraphStore().reset_chunks(source_id, [chunk_id])
+        from docsgpt.api.user.tasks import extract_graph
+        from docsgpt.graphrag.extraction import content_hash
+
+        extract_graph.delay(
+            source_id,
+            str(doc["user_id"]),
+            idempotency_key=f"extract-graph:{source_id}:chunk:{chunk_id}:{content_hash(text)}",
+            chunk_ids=[chunk_id],
+            **({"actor_id": str(actor_id)} if actor_id else {}),
+        )
+    except Exception as err:  # noqa: BLE001 - the chunk change is saved; the graph catches up later
+        current_app.logger.warning(f"Could not re-extract the graph of chunk {chunk_id} of {source_id}: {err}")
 
 
 def _delete_graph_chunk(doc: Dict, chunk_id: str) -> None:

@@ -1667,6 +1667,46 @@ def _check_analytics(env: Mapping[str, str], broker_url: Optional[str]) -> Check
     return Check("analytics", "ok", f"on; {held}")
 
 
+# Settings that ask the vector store for a capability (vectorstore/base.py CAPABILITIES): name -> capability.
+STORE_CAPABILITY_SETTINGS = {"GRAPHRAG_ENABLED": "graphrag"}
+
+
+def _check_vector_store(env: Mapping[str, str]) -> Check:
+    """The vector store, its tier, and any capability the settings ask for that the store lacks; never a failure.
+
+    ``GRAPHRAG_ENABLED`` on FAISS or Qdrant, for example: GraphRAG needs a store with the ``graphrag`` capability
+    (pgvector), so it stays off whatever the setting says.
+
+    Args:
+        env: The stack's settings file.
+    """
+    try:
+        with _service_environment(env):
+            from docsgpt.core.settings import Settings
+
+            _forget_shell_settings(env)
+            settings = Settings(_env_file=None)
+    except Exception as exc:  # noqa: BLE001 - the model check reports settings that do not load
+        return Check("store", "warn", f"the settings do not load: {_first_error(exc)}")
+    name = settings.VECTOR_STORE
+    try:
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        store_class = VectorCreator.store_class(name)
+        capabilities = store_class.capabilities(settings)
+    except Exception as exc:  # noqa: BLE001 - a store whose package is missing is reported, not raised
+        return Check("store", "warn", f"{name} cannot be loaded: {_first_error(exc)}")
+    detail = f"{name} ({store_class.tier} tier)"
+    missing = [
+        f"{setting} is on, but {name} has no {capability}"
+        for setting, capability in STORE_CAPABILITY_SETTINGS.items()
+        if getattr(settings, setting, False) and capability not in capabilities
+    ]
+    if missing:
+        return Check("store", "warn", f"{detail}; {'; '.join(missing)}, so it stays off (needs pgvector)")
+    return Check("store", "ok", detail)
+
+
 def doctor(args, context: Optional[Context] = None) -> int:
     """Check what DocsGPT needs on this machine, and say what is missing."""
     from docsgpt.core import paths
@@ -1703,6 +1743,7 @@ def doctor(args, context: Optional[Context] = None) -> int:
         _check_model(env),
         _check_decisions(env, docker),
         _check_analytics(env, redis_urls.get("broker")),
+        _check_vector_store(env),
     ]
 
     # The one command that exists to explain a broken setup must not fall over on one.

@@ -3,7 +3,7 @@ import hashlib
 import os
 import re
 from abc import abstractmethod
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from docsgpt.parser.schema.base import Document
@@ -223,6 +223,29 @@ def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
             for doc in pages[page]:
                 doc.extra_info["file_path"] = new_path
     return documents
+
+
+# HTTP statuses that say a page or file is gone, not out of reach for now.
+GONE_STATUSES = frozenset({404, 410})
+
+
+def fetch_failure(error: BaseException) -> Optional[str]:
+    """Why a page or file could not be fetched, or ``None`` when the error says it is gone.
+
+    A loader that leaves a path out records the failure in its
+    ``fetch_failed``, so a sync keeps the path's indexed chunks instead of
+    reading it as removed; a 404 or 410 confirms the removal.
+
+    Args:
+        error: What the fetch raised.
+
+    Returns:
+        A short reason, or ``None`` for a 404 or 410.
+    """
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) in GONE_STATUSES:
+        return None
+    return (str(error) or type(error).__name__)[:300]
 
 
 class BaseRemote:

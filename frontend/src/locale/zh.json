@@ -4523,6 +4523,7 @@
         "busy": "此来源的另一项更改正在进行。请在其完成后重试。",
         "delete": "无法删除文本块",
         "load": "无法加载文本块",
+        "reingest": "此来源由其他嵌入模型建立索引。请重新索引后再编辑其分块。",
         "save": "无法保存文本块"
       },
       "chunkPosition": "第 {{n}} 个文本块，共 {{total}} 个 · {{tokens}} 个令牌",
@@ -4534,10 +4535,15 @@
       "chunks": "文本块",
       "configModal": {
         "chunkingChangeHint": "您更改了分块设置。保存后需要重新索引此来源才能生效。",
+        "description": "描述",
+        "descriptionHint": "此来源包含的内容，供你和团队参考。",
         "errors": {
+          "detailsFailed": "无法保存名称和描述，请重试。",
           "forbidden": "您没有权限编辑此来源的配置。",
           "saveFailed": "保存配置失败，请重试。"
         },
+        "name": "名称",
+        "nameRequired": "请输入名称。",
         "prescreenInvalidHint": "请检查 LLM 筛选参数：获取的候选数量至少应等于文本块数量，且保留的文本块数不得超过获取的候选数量。",
         "reingestForOcr": "您的更改已保存。之前略过的扫描页面和图片需重新索引后才会读取。立即重新索引？",
         "reingestLater": "稍后",
@@ -4652,6 +4658,8 @@
           "noEntities": "未找到实体",
           "noRelationships": "此实体没有关系。",
           "nodeLoadFailed": "无法加载此实体。",
+          "notExtracted_one": "{{formatted}} 个分块未提取",
+          "notExtracted_other": "{{formatted}} 个分块未提取",
           "openInFiles": "在文件中打开",
           "otherTypes": "其他：{{types}}",
           "otherTypesMore_one": "另外 {{formatted}} 个",
@@ -4819,6 +4827,11 @@
             "agentic_tool": "按需搜索工具",
             "prefetch": "预取到上下文"
           },
+          "needsPgvector": {
+            "both": "混合检索和 GraphRAG 需要 pgvector 向量存储。",
+            "graphrag": "GraphRAG 需要 pgvector 向量存储。",
+            "hybrid": "混合检索需要 pgvector 向量存储。"
+          },
           "note": "这些更改立即生效，无需重新索引。",
           "rephraseQuery": "搜索前改写查询",
           "retriever": "检索器",
@@ -4933,6 +4946,7 @@
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距离",
+          "native": "分数",
           "rrf": "RRF"
         },
         "showLess": "收起",
@@ -4966,7 +4980,6 @@
         "badRequest": "无法读取该请求。请重新加载页面后再试。",
         "badSyncFrequency": "该同步计划不可用。",
         "changeBusy": "此来源的另一项更改仍在进行，因此本次更改未执行。请重试。",
-        "chunksUnsupported": "此向量存储无法单独更改网页。请改为同步此来源。",
         "fetched": "获取时间",
         "fetchedAt": "{{when}}获取",
         "fetches": "此来源获取的内容",
@@ -5042,7 +5055,7 @@
         "convert": {
           "action": "转换为 Wiki",
           "confirm": "转换为 Wiki",
-          "costIrreversible": "此操作不可逆——Wiki 页面将成为内容的唯一来源。",
+          "costOriginal": "原来源保持不变，包括其文件、同步和图谱。不再需要时请将其删除。",
           "costReparse": "文件将被重新解析为可编辑页面。格式会被简化，PDF 尤其明显。",
           "costSkipped": "非文本文件（图片、二进制文件）将被跳过。",
           "done": "完成",
@@ -5052,9 +5065,16 @@
             "generic": "转换失败，请重试。"
           },
           "inProgress": "正在将文件转换为 Wiki 页面…",
-          "intro": "将“{{name}}”转换为由可编辑页面组成的动态 Wiki，智能体可以读取和重写这些页面。",
-          "introGeneric": "将此来源转换为由可编辑页面组成的动态 Wiki，智能体可以读取和重写这些页面。",
+          "intro": "将“{{name}}”复制为一个新的动态 Wiki，由可编辑页面组成，智能体可以读取和重写这些页面。",
+          "introGeneric": "将此来源复制为一个新的动态 Wiki，由可编辑页面组成，智能体可以读取和重写这些页面。",
+          "moveAgents": {
+            "description": "使用原来源的智能体将改用此 Wiki。共享链接和团队访问权限仍保留在原来源上。",
+            "label": "将智能体移到 Wiki"
+          },
           "skippedHeading": "已跳过的文件",
+          "summaryAgents_one": "已移动 {{count}} 个智能体",
+          "summaryAgents_other": "已移动 {{count}} 个智能体",
+          "summaryCopy": "此 Wiki 是原来源旁边的一个新来源。",
           "summaryPages_one": "已创建 {{count}} 个页面",
           "summaryPages_other": "已创建 {{count}} 个页面",
           "summarySkipped_one": "已跳过 {{count}} 个文件",
@@ -5089,11 +5109,12 @@
           "agent": "智能体",
           "editedBy": "由{{who}}编辑",
           "human": "人工",
+          "indexing": "正在索引…",
+          "notIndexed": "未索引",
           "unknown": "未知",
           "version": "v{{version}}",
           "you": "您"
         },
-        "unsupported": "此向量存储无法单独更改页面，因此无法承载 Wiki。",
         "view": "查看 Wiki"
       }
     },

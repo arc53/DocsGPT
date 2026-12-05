@@ -21,32 +21,11 @@ def _store(source_id="src-A"):
 
 @pytest.mark.unit
 class TestMilvusChunkDeletesStayInTheirSource:
-    def test_clear_parent_text_preserves_vectors_and_scopes_source(self):
-        store = _store()
-        store._client.query.return_value = [
-            {
-                "id": "x1",
-                "text": "child",
-                "vector": [0.1, 0.2],
-                "source_id": "src-A",
-                "metadata": {"source_id": "src-A", "parent_text": "parent"},
-            }
-        ]
+    def test_parent_clears_go_through_the_base_fallback(self):
+        from docsgpt.vectorstore.base import BaseVectorStore
+        from docsgpt.vectorstore.milvus import MilvusStore
 
-        updated = store.clear_parent_text(["x1"])
-
-        assert updated == [("x1", "x1")]
-        assert store._client.query.call_args.kwargs["filter"] == 'id in ["x1"] and source_id == "src-A"'
-        store._client.upsert.assert_called_once_with(
-            collection_name="c",
-            data=[{
-                "id": "x1",
-                "text": "child",
-                "vector": [0.1, 0.2],
-                "source_id": "src-A",
-                "metadata": {"source_id": "src-A"},
-            }],
-        )
+        assert MilvusStore.clear_parent_text is BaseVectorStore.clear_parent_text
 
     def test_delete_chunk_is_filtered_on_the_source(self):
         store = _store()
@@ -102,3 +81,44 @@ class TestMilvusChunkDeletesStayInTheirSource:
         # The chunk the update added to this source was taken out again.
         [inserted] = store._client.insert.call_args.kwargs["data"]
         assert store._client.query.call_args_list[-1].kwargs["filter"].startswith(f'id in ["{inserted["id"]}"]')
+
+
+@pytest.mark.unit
+class TestMilvusExpressionsAndFieldCap:
+    def test_filter_escapes_backslashes_and_quotes(self):
+        store = _store(source_id='a\\b"c')
+        assert store._filter == 'source_id == "a\\\\b\\"c"'
+
+    def test_text_over_the_field_cap_is_split_across_rows(self):
+        from docsgpt.vectorstore.milvus import TEXT_MAX_BYTES
+
+        store = _store()
+        store._embeddings = MagicMock()
+        store._embeddings.embed_documents.side_effect = lambda texts: [[0.1, 0.2] for _ in texts]
+        long_text = "é" * (TEXT_MAX_BYTES // 2) + "tail" + "x" * 10
+
+        ids = store.add_texts(["short", long_text], [{"source": "a.md"}, {"source": "b.md"}])
+
+        rows = store._client.insert.call_args.kwargs["data"]
+        assert len(ids) == len(rows) == 3
+        assert [row["text"] for row in rows[1:]] == [
+            "é" * (TEXT_MAX_BYTES // 2) + "t"[: TEXT_MAX_BYTES % 2],
+            long_text[TEXT_MAX_BYTES // 2 + TEXT_MAX_BYTES % 2:],
+        ]
+        assert "".join(row["text"] for row in rows[1:]) == long_text
+        assert all(len(row["text"].encode("utf-8")) <= TEXT_MAX_BYTES for row in rows)
+        assert [row["metadata"]["source"] for row in rows] == ["a.md", "b.md", "b.md"]
+        # Each piece is embedded on its own.
+        assert store._embeddings.embed_documents.call_args.args[0] == [row["text"] for row in rows]
+
+    def test_a_single_chunk_over_the_cap_is_refused_before_any_write(self):
+        from docsgpt.vectorstore.milvus import TEXT_MAX_BYTES
+
+        store = _store()
+        store._embeddings = MagicMock()
+
+        with pytest.raises(ValueError, match="65,535"):
+            store.add_chunk("x" * (TEXT_MAX_BYTES + 1), {})
+
+        store._embeddings.embed_documents.assert_not_called()
+        store._client.insert.assert_not_called()

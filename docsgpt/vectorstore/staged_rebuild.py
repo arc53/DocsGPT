@@ -4,7 +4,8 @@ A sync that can't edit a source's index file by file rebuilds it whole. In
 place, that deletes the source's chunks first and embeds the new ones under
 the same id, so for the hours a large source takes, a search finds part of it
 or nothing. Where the vector store can swap one id's chunks for another's in
-one step (``BaseVectorStore.supports_staged_rebuild``: pgvector), the rebuild
+one step (``BaseVectorStore.supports_staged_rebuild``: pgvector in one
+transaction, Qdrant in two calls that show both sets for a moment), the rebuild
 embeds under a staging id instead (:func:`staging_id`), and the source's
 chunks are replaced only once every new one is stored
 (:func:`promote_staged_index`). Until then searches read the old index; a
@@ -17,7 +18,7 @@ them too (:func:`discard_staged_index`).
 
 Other stores keep the in-place rebuild: FAISS needs nothing more (a rebuild
 writes a new index file, stored whole when it is done), while MongoDB,
-Qdrant, Milvus and Elasticsearch can't move chunks to another id in one step.
+Milvus and Elasticsearch (the basic tier) rebuild in place.
 """
 
 from __future__ import annotations

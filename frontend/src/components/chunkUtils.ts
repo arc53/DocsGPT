@@ -28,6 +28,24 @@ export async function isSourceBusy(response: Response): Promise<boolean> {
   return data?.code === 'source_busy';
 }
 
+/**
+ * Why a chunk add or edit was refused: `busy` (409 `source_busy`, try again
+ * later), `reingest` (409 `embedding_model_mismatch`: the source was indexed
+ * with another embedding model, so it has to be re-ingested before its chunks
+ * can change) or `failed`.
+ *
+ * @param response The refused response; its body is read.
+ */
+export async function chunkSaveError(
+  response: Response,
+): Promise<'busy' | 'reingest' | 'failed'> {
+  if (response.status !== 409) return 'failed';
+  const data = await response.json().catch(() => null);
+  if (data?.code === 'source_busy') return 'busy';
+  if (data?.code === 'embedding_model_mismatch') return 'reingest';
+  return 'failed';
+}
+
 /** What a chunk card shows when the token count is genuinely unknown. */
 export const UNKNOWN_TOKEN_COUNT = '-';
 

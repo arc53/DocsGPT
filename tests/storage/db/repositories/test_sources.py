@@ -31,20 +31,30 @@ class TestCreate:
 
 
 class TestCreateConnectorFields:
-    def test_persists_sync_and_retriever(self, pg_conn):
+    def test_persists_sync_fields(self, pg_conn):
         repo = _repo(pg_conn)
         doc = repo.create(
             "connector-src",
             user_id="u",
-            retriever="classic",
             sync_frequency="daily",
             tokens="1234",
             file_path="/var/lib/docsgpt/u/src",
         )
-        assert doc["retriever"] == "classic"
+        # The retriever lives in config.retrieval only.
+        assert "retriever" not in doc and "credential_mode" not in doc
         assert doc["sync_frequency"] == "daily"
-        assert doc["tokens"] == "1234"
+        # A count sent as text (a worker's form field) is stored as a number.
+        assert doc["tokens"] == 1234
         assert doc["file_path"] == "/var/lib/docsgpt/u/src"
+
+    def test_a_count_that_is_not_a_number_is_stored_as_unknown(self, pg_conn):
+        repo = _repo(pg_conn)
+        doc = repo.create("s", user_id="u", tokens="about 5k")
+        assert doc["tokens"] is None
+        repo.update(str(doc["id"]), "u", {"tokens": "77.4"})
+        assert repo.get(str(doc["id"]), "u")["tokens"] == 77
+        repo.update(str(doc["id"]), "u", {"tokens": -3})
+        assert repo.get(str(doc["id"]), "u")["tokens"] is None
 
     def test_remote_data_accepts_dict(self, pg_conn):
         repo = _repo(pg_conn)
@@ -212,6 +222,17 @@ class TestListForUser:
         results = repo.list_for_user("u", sort_field="name", sort_order="asc")
         assert [r["name"] for r in results] == ["alpha", "bravo", "charlie"]
 
+    def test_sort_by_tokens_is_numeric_with_uncounted_last(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.create("big", user_id="u", tokens=1200)
+        repo.create("small", user_id="u", tokens="999")
+        repo.create("uncounted", user_id="u")
+        repo.create("tiny", user_id="u", tokens=5)
+        desc = repo.list_for_user("u", sort_field="tokens", sort_order="desc")
+        asc = repo.list_for_user("u", sort_field="tokens", sort_order="asc")
+        assert [r["name"] for r in desc] == ["big", "small", "tiny", "uncounted"]
+        assert [r["name"] for r in asc] == ["tiny", "small", "big", "uncounted"]
+
     def test_stable_order_with_id_tiebreaker(self, pg_conn):
         """Rows with identical sort keys still paginate deterministically."""
         repo = _repo(pg_conn)
@@ -258,7 +279,7 @@ class TestBriefListing:
         assert [r["id"] for r in rows] == [r["id"] for r in repo.list_for_user("u")]
         by_id = {r["id"]: r for r in rows}
         assert set(by_id[str(done["id"])]) == {"id", "user_id", "name", "type", "tokens", "ingest_status"}
-        assert by_id[str(done["id"])]["ingest_status"] is None and by_id[str(done["id"])]["tokens"] == "1200"
+        assert by_id[str(done["id"])]["ingest_status"] is None and by_id[str(done["id"])]["tokens"] == 1200
         assert by_id[str(busy["id"])] == {"id": str(busy["id"]), "user_id": "u", "name": "busy", "type": "url",
                                           "tokens": None, "ingest_status": "processing"}
         assert repo.list_brief([]) == []
@@ -355,12 +376,13 @@ class TestUpdate:
         fetched = repo.get(created["id"], "u")
         assert fetched["metadata"] == {"a": 2, "b": 3}
 
-    def test_updates_retriever_and_sync_frequency(self, pg_conn):
+    def test_updates_sync_frequency_and_ignores_a_retriever_field(self, pg_conn):
         repo = _repo(pg_conn)
-        created = repo.create("s", user_id="u", retriever="classic", sync_frequency="never")
+        created = repo.create("s", user_id="u", sync_frequency="never")
+        # A worker's form still names a retriever; the config is its only record.
         repo.update(created["id"], "u", {"retriever": "hybrid", "sync_frequency": "weekly"})
         fetched = repo.get(created["id"], "u")
-        assert fetched["retriever"] == "hybrid"
+        assert "retriever" not in fetched
         assert fetched["sync_frequency"] == "weekly"
 
     def test_updates_remote_data_from_string(self, pg_conn):
@@ -500,3 +522,84 @@ class TestClearSyncIndexed:
         repo.clear_sync_indexed("not-a-uuid")
 
         assert repo.get(str(src["id"]), "u")["sync_manifest"] is None
+
+
+class TestCounts:
+    def test_update_stores_the_index_totals(self, pg_conn):
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u")
+        repo.update(str(src["id"]), "u", {"tokens": 30, "chunk_count": "3", "byte_size": 120})
+        row = repo.get(str(src["id"]), "u")
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (30, 3, 120)
+
+    def test_adjust_moves_counted_totals_and_never_below_zero(self, pg_conn):
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u", tokens=30)
+        repo.update(str(src["id"]), "u", {"chunk_count": 3, "byte_size": 120})
+        assert repo.adjust_counts(str(src["id"]), tokens=5, chunks=1, byte_size=20)
+        row = repo.get(str(src["id"]), "u")
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (35, 4, 140)
+        repo.adjust_counts(str(src["id"]), tokens=-100, chunks=-1, byte_size=-20)
+        row = repo.get(str(src["id"]), "u")
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (0, 3, 120)
+
+    def test_adjust_leaves_an_uncounted_total_unknown(self, pg_conn):
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u", tokens=10)
+        repo.adjust_counts(str(src["id"]), tokens=2, chunks=1, byte_size=4)
+        row = repo.get(str(src["id"]), "u")
+        # One chunk more than an unknown number is still unknown.
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (12, None, None)
+        assert repo.adjust_counts("not-a-uuid", chunks=1) is False
+
+
+class TestUpdatedAt:
+    """``updated_at`` moves for a change to the source, not for operational writes."""
+
+    _OLD = "2020-01-01T00:00:00+00:00"
+
+    def _aged(self, pg_conn) -> tuple:
+        from sqlalchemy import text
+
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u")
+        pg_conn.execute(
+            text("UPDATE sources SET updated_at = CAST(:old AS timestamptz) WHERE id = CAST(:id AS uuid)"),
+            {"old": self._OLD, "id": str(src["id"])},
+        )
+        return repo, str(src["id"])
+
+    def _year(self, repo, source_id) -> int:
+        return int(str(repo.get(source_id, "u")["updated_at"])[:4])
+
+    def test_operational_writes_keep_it(self, pg_conn):
+        import datetime
+
+        repo, sid = self._aged(pg_conn)
+        repo.set_metadata_key(sid, "u", "sync_failures", {"count": 1})
+        repo.remove_metadata_key(sid, "u", "sync_failures")
+        repo.move_sync_slot(sid, "2026-01-01T00:00:00Z", None)
+        repo.review_injection(sid, "a" * 64, True, 10)
+        repo.update(sid, "u", {"date": datetime.datetime.now(datetime.timezone.utc), "metadata": {"ocr": {}}})
+        assert self._year(repo, sid) == 2020
+
+    def test_a_change_to_the_source_moves_it(self, pg_conn):
+        repo, sid = self._aged(pg_conn)
+        repo.update(sid, "u", {"name": "renamed"})
+        assert self._year(repo, sid) > 2020
+
+    def test_a_settings_write_moves_it_even_when_nothing_differs(self, pg_conn):
+        # Re-enabling GraphRAG writes the same config; the extraction key needs a new date.
+        repo, sid = self._aged(pg_conn)
+        config = repo.get(sid, "u")["config"]
+        repo.update(sid, "u", {"config": config})
+        assert self._year(repo, sid) > 2020
+
+    def test_last_synced_at_sorts_like_date(self, pg_conn):
+        import datetime
+
+        repo = _repo(pg_conn)
+        repo.create("older", user_id="u", date=datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc))
+        repo.create("newer", user_id="u", date=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc))
+        rows = repo.list_for_user("u", sort_field="last_synced_at", sort_order="asc")
+        assert [r["name"] for r in rows] == ["older", "newer"]

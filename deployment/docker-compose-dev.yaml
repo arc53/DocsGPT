@@ -31,7 +31,10 @@ services:
       - "127.0.0.1:6379:6379"
 
   postgres:
-    image: postgres:16-alpine
+    # postgres:16-alpine with the pgvector extension (deployment/postgres), so
+    # VECTOR_STORE=pgvector works; the same Alpine base as before, so an existing
+    # volume keeps its text sort order.
+    image: arc53/docsgpt-postgres:16-0.8.7
     environment:
       - POSTGRES_USER=docsgpt
       - POSTGRES_PASSWORD=docsgpt

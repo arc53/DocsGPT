@@ -2269,10 +2269,6 @@ openapi-pydantic==0.6.0 \
     --hash=sha256:11f3ac6ad41521fc156381ec587246b0c0ecea523bd9565ed74d3e7fac9d91cd \
     --hash=sha256:8bd6d548a250da37db96f461bcd52b3468e8834ad7d6db14b00a6b2ebbd163a3
     # via fastmcp-slim
-openapi3-parser==2.0.0 \
-    --hash=sha256:3ad834fbc5dd1d63f50424a0fcf9b73bf69fac6cd060e42399b79221daa9042c \
-    --hash=sha256:9b3f2b7a8d91acf6afef231479339538578bb9421fb425ecf049bd2494e27395
-    # via docsgpt
 opencv-python-headless==5.0.0.93 \
     --hash=sha256:030ca5e0837a2963ab36ef896baa9767eb8d2b83353fb28af5a521e40dd8756f \
     --hash=sha256:09a872a157c1376ab922a69bbf22f9a95bcc7b658a9d8b436a60212b02b2eeb4 \
@@ -3041,7 +3037,7 @@ pyclipper==1.4.0 \
     --hash=sha256:f2a50c22c3a78cb4e48347ecf06930f61ce98cf9252f2e292aa025471e9d75b1 \
     --hash=sha256:f3672dbafbb458f1b96e1ee3e610d174acb5ace5bd2ed5d1252603bb797f2fc6
     # via rapidocr
-pycparser==3.12 ; implementation_name == 'pypy' or (implementation_name != 'PyPy' and implementation_name != 'pypy' and platform_python_implementation != 'PyPy') \
+pycparser==3.12 ; (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy') or (implementation_name == 'pypy' and platform_python_implementation == 'PyPy') \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
     --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
     # via cffi
@@ -3068,7 +3064,6 @@ pydantic==2.14.3 \
     #   mcp-types
     #   openai
     #   openapi-pydantic
-    #   openapi3-parser
     #   pydantic-settings
     #   qdrant-client
 pydantic-core==2.50.4 \
@@ -3652,7 +3647,6 @@ pyyaml==6.0.3 \
     #   huggingface-hub
     #   jsonschema-path
     #   omegaconf
-    #   openapi3-parser
     #   rapidocr
     #   transformers
     #   uvicorn
@@ -3725,7 +3719,6 @@ referencing==0.37.0 \
     #   jsonschema
     #   jsonschema-path
     #   jsonschema-specifications
-    #   openapi3-parser
 regex==2026.11.9 \
     --hash=sha256:022c80076ecb4a1e967c6ff9feeecfdfc364183281667056d1953cd345b0b9a8 \
     --hash=sha256:04e1c78cba5e3edd5400e9d7319a3036f652faa599bfabbf888fec584a9a4772 \

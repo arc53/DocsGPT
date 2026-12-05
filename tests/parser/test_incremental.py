@@ -54,7 +54,7 @@ class TestSettingsKey:
     def test_graph_extraction_settings_do_not_change_it(self):
         # A graph is carried over by chunk content after any sync, full or not.
         base = {"kind": "graphrag", "chunking": {"max_tokens": 1000}}
-        edited = {**base, "graph": {"extraction_model": "other", "gleanings": 2, "max_chunks": 10}}
+        edited = {**base, "graph": {"extraction_model": "other", "max_chunks": 10}}
         assert incremental.settings_key(base, 1) == incremental.settings_key(edited, 1)
 
     def test_kind_and_embeddings_change_it(self):

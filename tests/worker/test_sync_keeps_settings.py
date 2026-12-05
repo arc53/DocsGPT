@@ -44,6 +44,8 @@ class TestSyncWrite:
         # Chunked with the stored config, but never written back from the snapshot.
         assert "config" not in sent
         assert json.loads(sent["directory_structure"])["guide.md"]["token_count"] >= 1
+        # The index's totals go with it: one chunk of "page body".
+        assert (sent["chunk_count"], sent["byte_size"]) == (1, len("page body"))
 
     def test_a_syncs_events_carry_its_task_id(
         self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, published,
@@ -126,6 +128,12 @@ class TestUploadIndexForASync:
             **extra,
         }
 
+    def test_stores_the_index_totals_it_counted(self, pg_conn):
+        src = self._seed(pg_conn)
+        _post(pg_conn, self._form(src, chunk_count="4", byte_size="2048"))
+        row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (50, 4, 2048)
+
     def test_keeps_the_rows_current_settings(self, pg_conn):
         src = self._seed(pg_conn)
         response = _post(pg_conn, self._form(src))
@@ -133,7 +141,9 @@ class TestUploadIndexForASync:
         assert response.json == {"status": "ok"}
         row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
         assert row["directory_structure"] == {"guide.md": {"token_count": 50}}
-        assert row["tokens"] == "50"
+        assert row["tokens"] == 50
+        # A form without the other totals (an older worker) leaves them as they were.
+        assert (row["chunk_count"], row["byte_size"]) == (None, None)
         assert row["name"] == "Renamed meanwhile"
         assert row["type"] == "website"
         assert row["sync_frequency"] == "monthly"

@@ -28,6 +28,7 @@ import { Skeleton } from './ui/skeleton';
 import {
   WikiPageNode,
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
   provenanceKey,
   saveWikiPage,
@@ -48,7 +49,7 @@ interface WikiViewerProps {
 }
 
 type EditError = {
-  kind: 'conflict' | 'forbidden' | 'unsupported' | 'failed';
+  kind: 'conflict' | 'forbidden' | 'failed';
 } | null;
 
 /** Bars in the reader body while a page loads. */
@@ -234,9 +235,6 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         case 'forbidden':
           setEditError({ kind: 'forbidden' });
           break;
-        case 'unsupported':
-          setEditError({ kind: 'unsupported' });
-          break;
         default:
           setEditError({ kind: 'failed' });
       }
@@ -262,6 +260,8 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         t('settings.sources.wiki.stamp.version', { version: page.version }),
       );
     }
+    const indexed = embedStatusKey(page.embed_status);
+    if (indexed) parts.push(t(`settings.sources.wiki.stamp.${indexed}`));
     return parts.join(' · ');
   };
 
@@ -292,9 +292,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         <AlertDescription>
           {editError.kind === 'forbidden'
             ? t('settings.sources.wiki.forbidden')
-            : editError.kind === 'unsupported'
-              ? t('settings.sources.wiki.unsupported')
-              : t('settings.sources.wiki.saveFailed')}
+            : t('settings.sources.wiki.saveFailed')}
         </AlertDescription>
       </Alert>
     );

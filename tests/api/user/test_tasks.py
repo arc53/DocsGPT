@@ -132,8 +132,23 @@ class TestConvertSourceToWikiTask:
 
         result = convert_source_to_wiki("source123", "user1")
 
-        mock_worker.assert_called_once_with(ANY, "source123", "user1", actor_id=None)
+        mock_worker.assert_called_once_with(
+            ANY, "source123", "user1", actor_id=None, copy_id=None, move_agents=False,
+        )
         assert result == {"status": "converted"}
+
+    @pytest.mark.unit
+    @patch("docsgpt.worker.convert_source_to_wiki_worker")
+    def test_passes_the_copy_id_and_agent_move(self, mock_worker):
+        from docsgpt.api.user.tasks import convert_source_to_wiki
+
+        mock_worker.return_value = {"status": "converted"}
+
+        convert_source_to_wiki("source123", "user1", copy_id="c1", move_agents=True)
+
+        mock_worker.assert_called_once_with(
+            ANY, "source123", "user1", actor_id=None, copy_id="c1", move_agents=True,
+        )
 
 
 class TestExtractGraphTask:
@@ -1384,6 +1399,15 @@ class TestReconciliationTaskShape:
         assert {k: v for k, v in result.items() if k != "skipped"} == (
             reconciliation.zero_summary()
         )
+
+
+class TestCleanupOrphanedGraphs:
+    @pytest.mark.unit
+    def test_runs_the_sweep(self):
+        from docsgpt.api.user.tasks import cleanup_orphaned_graphs
+
+        with patch("docsgpt.graphrag.sweep.sweep_orphaned_graphs", return_value={"sources_deleted": 1}):
+            assert cleanup_orphaned_graphs.run() == {"sources_deleted": 1}
 
 
 class TestCleanupOrphanedIngests:

@@ -312,6 +312,24 @@ def postgresql(request, postgresql_proc, _shared_database):
         )
 
 
+@pytest.fixture(scope="session")
+def _cluster_has_pgvector(postgresql_proc) -> bool:
+    """Whether the test cluster's Postgres has the pgvector extension to install (CI adds it)."""
+    with _connect(postgresql_proc, "postgres") as conn:
+        row = conn.execute("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')").fetchone()
+        return bool(row[0])
+
+
+@pytest.fixture()
+def requires_pgvector(_cluster_has_pgvector) -> None:
+    """Skip a test that needs pgvector before a database is cloned for it, when the cluster has none.
+
+    Use it as ``@pytest.mark.usefixtures("requires_pgvector")``, which runs it ahead of ``postgresql``.
+    """
+    if not _cluster_has_pgvector:
+        pytest.skip("pgvector extension unavailable on the test cluster")
+
+
 def _sqlalchemy_url(pg_conn_info) -> str:
     return (
         "postgresql+psycopg://"

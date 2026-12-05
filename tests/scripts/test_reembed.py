@@ -20,7 +20,7 @@ class _CharacterCounter:
         return [text[i : i + max_tokens] for i in range(0, len(text), max_tokens)]
 
 
-def paginating_cursor(chunk_rows, *, graph_rows=(), graph_table=("graph_nodes",)):
+def paginating_cursor(chunk_rows, *, graph_rows=(), fact_rows=(), graph_table=("graph_nodes",)):
     """A cursor answering the reads ``reembed_pgvector`` issues, from memory.
 
     The chunk read is paginated by keyset, so a cursor that returns the same
@@ -29,14 +29,15 @@ def paginating_cursor(chunk_rows, *, graph_rows=(), graph_table=("graph_nodes",)
 
     Args:
         chunk_rows: ``(id, text)`` rows for the source's chunk table.
-        graph_rows: ``(id, name)`` rows for ``graph_nodes``.
+        graph_rows: ``(id, name, type, description)`` rows for ``graph_nodes``.
+        fact_rows: ``(id, source, target, type, description)`` rows for ``graph_edges``.
         graph_table: What ``to_regclass`` reports; ``(None,)`` for absent.
 
     Returns:
         ``(cursor, tables)``, where ``tables["chunks"]`` and
         ``tables["graph"]`` can be reassigned to change what is served.
     """
-    tables = {"chunks": list(chunk_rows), "graph": list(graph_rows)}
+    tables = {"chunks": list(chunk_rows), "graph": list(graph_rows), "facts": list(fact_rows)}
     pending = {"rows": []}
     cursor = MagicMock()
 
@@ -44,6 +45,8 @@ def paginating_cursor(chunk_rows, *, graph_rows=(), graph_table=("graph_nodes",)
         text = str(query)
         if "to_regclass" in text:
             pending["rows"] = [graph_table]
+        elif "FROM graph_edges" in text:
+            pending["rows"] = list(tables["facts"])
         elif "FROM graph_nodes" in text:
             pending["rows"] = list(tables["graph"])
         elif "count(*)" in text:
@@ -68,13 +71,16 @@ class TestCLI:
         assert args.batch_size == reembed.DEFAULT_BATCH_SIZE
 
     def test_unsupported_store_exits_without_touching_anything(self):
-        with patch.object(reembed.settings, "VECTOR_STORE", "qdrant", create=True):
+        with patch.object(reembed.settings, "VECTOR_STORE", "milvus", create=True):
             with patch.object(reembed, "run") as run:
                 assert reembed.main([]) == 2
         run.assert_not_called()
 
-    def test_supported_stores_are_pgvector_and_faiss(self):
-        assert set(reembed.SUPPORTED_STORES) == {"pgvector", "faiss"}
+    def test_a_store_without_ops_tooling_has_no_routine(self):
+        for store in ("pgvector", "faiss", "qdrant"):
+            assert reembed._routines(store)
+        with pytest.raises(reembed.ReembedError):
+            reembed._routines("milvus")
 
     def test_sources_are_split_and_trimmed(self):
         with patch.object(reembed.settings, "VECTOR_STORE", "faiss", create=True):
@@ -419,22 +425,24 @@ class TestGraphNodeReembedding:
         cursor = MagicMock()
         cursor.fetchone.return_value = ("graph_nodes",)
         cursor.fetchall.return_value = [
-            ("n1", "Alpha"),
-            ("n2", "Beta"),
-            ("n3", "Gamma"),
+            ("n1", "Alpha", "service", "Streams events."),
+            ("n2", "Beta", None, None),
+            ("n3", "Gamma", "store", None),
         ]
         conn = MagicMock()
         conn.cursor.return_value = cursor
         return store, conn, cursor
 
-    def test_rewrites_every_node_name(self, graph):
+    def test_rewrites_every_node_from_its_seed_text(self, graph):
+        # Extraction embeds ``name (type): description``, not the bare name;
+        # a re-embed from the name alone would seed walks from other vectors.
         store, conn, cursor = graph
         written = reembed.reembed_graph_nodes(
             store, conn, "s1", batch_size=64, dry_run=False
         )
         assert written == 3
         store._embedding.embed_documents.assert_called_once_with(
-            ["Alpha", "Beta", "Gamma"]
+            ["Alpha (service): Streams events.", "Beta", "Gamma (store)"]
         )
         statement = cursor.executemany.call_args.args[0]
         assert "graph_nodes" in statement and "name_embedding" in statement
@@ -481,11 +489,42 @@ class TestGraphNodeReembedding:
             reembed.reembed_pgvector("s1", batch_size=64, dry_run=False)
         assert self._graph_statements(cursor)
 
+    def test_rewrites_every_fact_from_its_sentence(self):
+        store = MagicMock()
+        store._embedding.embed_documents.side_effect = lambda texts: [[0.5] * 4 for _ in texts]
+        cursor = MagicMock()
+        cursor.fetchone.return_value = ("graph_nodes",)
+        cursor.fetchall.return_value = [
+            ("e1", "Quill", "Alder", "streams_to", "over Kafka"),
+            ("e2", "Quill", "Birch", None, None),
+        ]
+        conn = MagicMock()
+        conn.cursor.return_value = cursor
+
+        written = reembed.reembed_graph_facts(store, conn, "s1", batch_size=64, dry_run=False)
+
+        assert written == 2
+        store._embedding.embed_documents.assert_called_once_with(
+            ["Quill streams_to Alder: over Kafka", "Quill related to Birch"]
+        )
+        statement = cursor.executemany.call_args.args[0]
+        assert "graph_edges" in statement and "fact_embedding" in statement
+        conn.commit.assert_called()
+
+    def test_pgvector_run_reembeds_the_facts_when_enabled(self):
+        store, conn, cursor = self._pgvector_mocks()
+        with patch.object(
+            reembed.VectorCreator, "create_vectorstore", return_value=store
+        ), patch.object(reembed.settings, "GRAPHRAG_ENABLED", True):
+            reembed.reembed_pgvector("s1", batch_size=64, dry_run=False)
+        assert [c for c in cursor.executemany.call_args_list if "graph_edges" in str(c.args[0])]
+
     @staticmethod
     def _pgvector_mocks():
         cursor, _ = paginating_cursor(
             [(1, "alpha"), (2, "beta")],
-            graph_rows=[("n1", "Alpha"), ("n2", "Beta")],
+            graph_rows=[("n1", "Alpha", None, None), ("n2", "Beta", None, None)],
+            fact_rows=[("e1", "Alpha", "Beta", "knows", None)],
         )
         store = MagicMock()
         store._table_name = "documents"
@@ -587,6 +626,57 @@ class TestThePinIsResolved:
     def test_an_unsupported_store_still_resolved_the_pin_first(self):
         with patch(
             "docsgpt.storage.db.embeddings_pin.resolve_embeddings_pin"
-        ) as pin, patch.object(reembed.settings, "VECTOR_STORE", "qdrant", create=True):
+        ) as pin, patch.object(reembed.settings, "VECTOR_STORE", "milvus", create=True):
             assert reembed.main([]) == 2
         pin.assert_called_once()
+
+
+class TestQdrantReembed:
+    """Qdrant's vectors are rewritten in place from the point text, payloads untouched."""
+
+    @pytest.fixture
+    def qdrant(self, monkeypatch):
+        from qdrant_client import QdrantClient
+
+        from docsgpt.vectorstore.qdrant import QdrantStore
+        from tests.vectorstore.test_qdrant import _store_for
+
+        client = QdrantClient(location=":memory:")
+        store = _store_for("src-A", client)
+        store.add_texts(["The capital of France is Paris.", "Celery runs background tasks.", "x"], [{"n": 1}] * 3)
+        monkeypatch.setattr(QdrantStore, "_new_client", classmethod(lambda cls: client))
+        monkeypatch.setattr(reembed, "get_token_counter", lambda: _CharacterCounter())
+        monkeypatch.setattr(
+            reembed.VectorCreator, "create_vectorstore", lambda *args, **kwargs: _store_for(kwargs["source_id"], client),
+        )
+        return store, client
+
+    def test_lists_the_sources_in_the_collection(self, qdrant):
+        with patch("docsgpt.vectorstore.qdrant.settings") as mock_settings:
+            mock_settings.QDRANT_COLLECTION_NAME = "test_collection"
+            assert reembed.list_source_ids("qdrant") == ["src-A"]
+
+    def test_dry_run_counts_and_writes_nothing(self, qdrant):
+        store, _ = qdrant
+        embed = MagicMock()
+        store._embeddings.embed_documents = embed
+        assert reembed.reembed_qdrant("src-A", 2, True) == (3, 0)
+
+    def test_rewrites_every_vector_and_keeps_payloads(self, qdrant):
+        store, client = qdrant
+        before = {c["doc_id"]: c for c in store.get_chunks()}
+        with patch(
+            "tests.vectorstore.test_qdrant._FakeEmbeddings.embed_documents",
+            lambda self, texts: [[0.0, 0.0, 1.0] for _ in texts],
+        ):
+            assert reembed.reembed_qdrant("src-A", 2, False) == (3, 3)
+        records = client.retrieve(store._collection, ids=list(before), with_vectors=True, with_payload=True)
+        assert all(r.vector == pytest.approx([0.0, 0.0, 1.0]) for r in records)
+        assert {str(r.id): r.payload["metadata"] for r in records} == {k: c["metadata"] for k, c in before.items()}
+
+    def test_refuses_a_model_of_another_width(self, qdrant):
+        with patch(
+            "tests.vectorstore.test_qdrant._FakeEmbeddings.embed_documents",
+            lambda self, texts: [[0.0] * 4 for _ in texts],
+        ), pytest.raises(reembed.ReembedError, match="QDRANT_COLLECTION_NAME"):
+            reembed.reembed_qdrant("src-A", 2, False)

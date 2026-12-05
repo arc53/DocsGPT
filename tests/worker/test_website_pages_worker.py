@@ -452,7 +452,9 @@ class TestRemovePages:
         assert "b.md" in trees_at_delete[0]["guide"]
         row = _source_row(pg_conn, two_pages)
         assert row["directory_structure"] == {"a.md": _leaf("https://docs.x.io/a", 40)}
-        assert row["tokens"] == "40"
+        assert row["tokens"] == 40
+        # The chunk totals are what the index holds now: page A's two chunks.
+        assert (row["chunk_count"], row["byte_size"]) == (2, len("old A one") + len("old A two"))
         assert pipeline["events"].kinds() == ["source.ingest.queued", "source.ingest.completed"]
         assert all(payload["task_id"] == "remove-1" for _, payload in pipeline["events"])
         assert pipeline["events"][-1][1]["operation"] == "remove_pages"
@@ -489,7 +491,7 @@ class TestRemovePages:
         assert pipeline["store"].texts_for("https://docs.x.io/guide/b") == ["B one"]
         row = _source_row(pg_conn, two_pages)
         assert "b.md" in row["directory_structure"]["guide"]
-        assert row["tokens"] == "49"
+        assert row["tokens"] == 49
         assert pipeline["events"][-1][0] == "source.ingest.failed"
 
     def test_a_page_added_meanwhile_is_kept(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
@@ -509,7 +511,7 @@ class TestRemovePages:
 
         row = _source_row(pg_conn, two_pages)
         assert sorted(row["directory_structure"]) == ["a.md", "c.md"]
-        assert row["tokens"] == "43"
+        assert row["tokens"] == 43
 
     def test_a_busy_source_says_so_in_the_failed_event(
         self, pg_conn, patch_worker_db, task_self, two_pages, pipeline, busy_lock,
@@ -1192,20 +1194,6 @@ class TestThePageCount:
         run(task_self, source, "add", urls=["https://docs.x.io/b"])
 
         assert "website" not in (_source_row(pg_conn, source)["metadata"] or {})
-
-
-@pytest.mark.unit
-class TestAStoreWithoutChunkEdits:
-    def test_fails_clearly_instead_of_reporting_success(
-        self, pg_conn, patch_worker_db, task_self, source, pipeline, monkeypatch,
-    ):
-        monkeypatch.setattr("docsgpt.worker.settings.VECTOR_STORE", "elasticsearch")
-        pipeline["pages"]["https://docs.x.io/b"] = "B"
-        with pytest.raises(ValueError, match="sync"):
-            run(task_self, source, "add", urls=["https://docs.x.io/b"])
-
-        assert pipeline["fetch_calls"] == []
-        assert pipeline["events"][-1][0] == "source.ingest.failed"
 
 
 @pytest.mark.unit

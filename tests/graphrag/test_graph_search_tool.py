@@ -222,6 +222,52 @@ class TestWiring:
         assert tools[GRAPH_TOOL_ID]["config"]["source"] == SOURCE
 
 
+    def test_offered_for_the_graph_sources_only(self, monkeypatch):
+        # A source whose retrieval is not graph (a wiki copy of a graph source,
+        # a source switched back to classic) is not searched as a graph, even
+        # when graph rows of it are still around.
+        from docsgpt.storage.db.source_config import RetrievalConfig
+
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        checked = []
+        monkeypatch.setattr(
+            "docsgpt.agents.tools.graph_search.sources_have_graph",
+            lambda source: checked.append(source) or True,
+        )
+        tools: dict = {}
+
+        add_graph_search_tool(
+            tools,
+            {
+                "source": {"active_docs": ["graph-src", "wiki-src"]},
+                "sources": [
+                    {"id": "graph-src", "retrieval": RetrievalConfig(retriever="graphrag")},
+                    {"id": "wiki-src", "retrieval": RetrievalConfig()},
+                ],
+            },
+        )
+
+        assert checked == [{"active_docs": ["graph-src"]}]
+        assert tools[GRAPH_TOOL_ID]["config"]["source"] == {"active_docs": ["graph-src"]}
+
+    def test_not_offered_when_no_source_is_a_graph_source(self, monkeypatch):
+        from docsgpt.storage.db.source_config import RetrievalConfig
+
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(
+            "docsgpt.agents.tools.graph_search.sources_have_graph",
+            lambda source: pytest.fail("must not count nodes"),
+        )
+        tools: dict = {}
+
+        add_graph_search_tool(
+            tools,
+            {"source": {"active_docs": ["wiki-src"]}, "sources": [{"id": "wiki-src", "retrieval": RetrievalConfig()}]},
+        )
+
+        assert tools == {}
+
+
 class TestPlumbing:
     def test_a_single_source_id_and_empty_entries_are_accepted(self):
         tool = GraphSearchTool({"source": {"active_docs": "src-1"}})

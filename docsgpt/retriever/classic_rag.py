@@ -200,10 +200,11 @@ class ClassicRAG(BaseRetriever):
             candidate_k: The source's share of a rerank pool, passed only when
                 there is one; the fetch is raised to it.
         """
-        # ``score_threshold`` is honoured by the cosine-similarity stores
-        # (pgvector, mongodb, qdrant, milvus) and safely ignored by stores
-        # whose ``search`` swallows kwargs (faiss, elasticsearch). The candidate count is
-        # clamped to a ceiling to bound memory/latency.
+        # ``score_threshold`` is honoured where the store reports cosine
+        # similarity (pgvector, milvus, qdrant on ``Cosine``, a faiss index of
+        # unit vectors) and ignored by the others (native-score elasticsearch
+        # and mongodb). The candidate count is clamped to a ceiling to bound
+        # memory/latency.
         k = min(max(src_k * 2, 20, candidate_k or 0), 500)
         search_kwargs = {"k": k}
         if score_threshold is not None:

@@ -15,7 +15,8 @@ from docsgpt.scripts import reembed
 from docsgpt.vectorstore import pgvector as pgvector_module
 from docsgpt.vectorstore.pgvector import PGVectorStore
 
-pytestmark = pytest.mark.integration
+# Each test commits (the extension, the schema, its rows) through connections of its own.
+pytestmark = [pytest.mark.integration, pytest.mark.fresh_db, pytest.mark.usefixtures("requires_pgvector")]
 
 DIM = 8
 
@@ -111,7 +112,9 @@ def _as_list(vector):
 
 
 def _vectors(dsn, source_id):
-    store = PGVectorStore(source_id=source_id, connection_string=dsn)
+    # A stub model: constructing the store must not load (or download) the real one.
+    with patch("docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_Embeddings(0.0)):
+        store = PGVectorStore(source_id=source_id, connection_string=dsn)
     conn = store._get_connection()
     cursor = conn.cursor()
     try:
@@ -188,7 +191,9 @@ class TestReembedPgvectorLive:
     def test_source_discovery_lists_every_source(self, live_dsn):
         _seed(live_dsn, "src-f", TEXTS, _Embeddings(1.0))
         _seed(live_dsn, "src-g", TEXTS, _Embeddings(1.0))
-        assert reembed.list_source_ids("pgvector") == ["src-f", "src-g"]
+        # Listing builds a store, which would otherwise load the configured model.
+        with patch("docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_Embeddings(0.0)):
+            assert reembed.list_source_ids("pgvector") == ["src-f", "src-g"]
 
 
 GRAPH_SOURCE = "11111111-2222-3333-4444-555555555555"
@@ -261,6 +266,47 @@ class TestGraphNodeReembedLive:
         assert all(v[0] == pytest.approx(9.0) for _, v in after), (
             "graph node names must move with the chunk vectors"
         )
+
+    def test_facts_are_re_embedded(self, live_dsn, monkeypatch):
+        from docsgpt.core import settings as settings_module
+
+        monkeypatch.setattr(
+            settings_module.settings, "GRAPHRAG_ENABLED", True, raising=False
+        )
+        _seed(live_dsn, GRAPH_SOURCE, TEXTS, _Embeddings(1.0))
+        _seed_graph_node(live_dsn, GRAPH_SOURCE, "Alpha", 1.0)
+        _seed_graph_node(live_dsn, GRAPH_SOURCE, "Beta", 1.0)
+        store = PGVectorStore(source_id=GRAPH_SOURCE, connection_string=live_dsn)
+        conn = store._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "INSERT INTO graph_edges (id, source_id, src_node_id, dst_node_id, type, fact_embedding) "
+                "SELECT gen_random_uuid(), %s, a.id, b.id, 'knows', %s::vector "
+                "FROM graph_nodes a, graph_nodes b WHERE a.name = 'Alpha' AND b.name = 'Beta' "
+                "AND a.source_id = %s AND b.source_id = %s",
+                (GRAPH_SOURCE, str([1.0] + [0.0] * (DIM - 1)), GRAPH_SOURCE, GRAPH_SOURCE),
+            )
+            conn.commit()
+        finally:
+            cursor.close()
+            store.close()
+
+        with patch(
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings",
+            return_value=_Embeddings(9.0),
+        ):
+            reembed.reembed_pgvector(GRAPH_SOURCE, batch_size=64, dry_run=False)
+
+        store = PGVectorStore(source_id=GRAPH_SOURCE, connection_string=live_dsn)
+        cursor = store._get_connection().cursor()
+        try:
+            cursor.execute("SELECT fact_embedding FROM graph_edges WHERE source_id = %s", (GRAPH_SOURCE,))
+            vectors = [_as_list(row[0]) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+            store.close()
+        assert vectors and all(v[0] == pytest.approx(9.0) for v in vectors)
 
     def test_graph_is_left_alone_when_graphrag_is_off(self, live_dsn, monkeypatch):
         from docsgpt.core import settings as settings_module

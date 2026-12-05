@@ -2,7 +2,7 @@ import hashlib
 import logging
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import requests
 
@@ -514,12 +514,41 @@ class StagedIndexIncomplete(RuntimeError):
     """A staged rebuild holds fewer chunks than were embedded, so it doesn't replace the live index."""
 
 
+#: Store tiers (M00), most promised first. ``full`` has every feature;
+#: ``standard`` all but keyword search and GraphRAG; ``basic`` the basic contract
+#: (ingest, vector search, delete a source, list/add/delete single chunks), with
+#: the rest through the base class's fallbacks or off.
+STORE_TIERS = ("full", "standard", "basic")
+
+#: What a store can promise beyond the basic contract. App code asks these
+#: (``BaseVectorStore.capabilities``), never the store's name.
+CAPABILITIES: FrozenSet[str] = frozenset({
+    # ``update_chunks_metadata`` rewrites metadata without embedding again.
+    "metadata_rewrite",
+    # An edited chunk keeps its id (``update_chunk`` in place).
+    "stable_chunk_ids",
+    # A full rebuild never shows an empty or half-built source: it is built
+    # beside the live index and swapped in when done.
+    "staged_rebuild",
+    # ``search_with_scores`` reports cosine similarity, which a source's
+    # ``score_threshold`` applies to.
+    "score_threshold",
+    # ``keyword_search`` answers, for the hybrid retriever.
+    "keyword_search",
+    # ``get_chunk_by_key`` finds a citation's chunk without scanning the source.
+    "keyed_lookup",
+    # Graph sources and the graph tool.
+    "graphrag",
+    # The re-embed script, the orphan sweep and the boot dimension check.
+    "ops_tooling",
+})
+
+
 class BaseVectorStore(ABC):
     def __init__(self):
         pass
 
-    @abstractmethod
-    def search(self, *args, **kwargs):
+    def search(self, question, k=2, *args, **kwargs):
         """Search for similar documents/chunks in the vectorstore.
 
         Implementations accept an optional ``query_vector`` kwarg: the query
@@ -527,8 +556,16 @@ class BaseVectorStore(ABC):
         instead of once per store. A store that cannot use it must still swallow
         the kwarg (every signature here ends in ``**kwargs``) and embed the
         question itself.
+
+        The default returns the documents of :meth:`search_with_scores`, so a
+        store implements one of the two.
+
+        Raises:
+            NotImplementedError: The store implements neither.
         """
-        pass
+        if type(self).search_with_scores is BaseVectorStore.search_with_scores:
+            raise NotImplementedError(f"{type(self).__name__} implements neither search nor search_with_scores")
+        return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
 
     def keyword_search(self, question, k=10):
         """Keyword/full-text search.
@@ -537,6 +574,111 @@ class BaseVectorStore(ABC):
         on stores without keyword support. Override in stores that support it.
         """
         return []
+
+    # The store's tier, one of ``STORE_TIERS``; a store that declares none is basic.
+    tier = "basic"
+
+    # What the store promises beyond the basic contract (``CAPABILITIES``),
+    # declared per store rather than inferred from its overrides.
+    _capabilities: FrozenSet[str] = frozenset()
+
+    @classmethod
+    def capabilities(cls, config: Any = None) -> FrozenSet[str]:
+        """What this store can do beyond the basic contract, as names from ``CAPABILITIES``.
+
+        Args:
+            config: The settings to judge by, for a store whose capabilities
+                depend on its configuration; the app's settings when None.
+
+        Returns:
+            The store's capabilities.
+        """
+        return cls._capabilities
+
+    # Form fields of the files a build leaves in its scratch directory, for a
+    # store that builds a source's index as local files the API stores whole
+    # when the build ends (FAISS). Such a build writes nothing anyone else
+    # reads until then, so it can't resume after its task dies and a refused
+    # upload leaves nothing behind. Empty for a store that writes to its index
+    # as it embeds.
+    index_file_fields: Tuple[str, ...] = ()
+
+    # Whether the app creates this store's schema at boot and checks its
+    # dimension there (``storage.db.bootstrap.ensure_vector_schema``).
+    creates_schema_at_boot = False
+
+    @classmethod
+    def builds_index_files(cls) -> bool:
+        """Whether a build of this store is local files that the API stores whole (see ``index_file_fields``)."""
+        return bool(cls.index_file_fields)
+
+    @classmethod
+    def index_files(cls, directory: str) -> Dict[str, str]:
+        """The files of an index built in ``directory``, by upload field; none for a store that writes in place.
+
+        Args:
+            directory: The build's scratch directory.
+
+        Returns:
+            ``{field: local path}``, with a key per ``index_file_fields``.
+
+        Raises:
+            FileNotFoundError: One of the files is missing.
+        """
+        return {}
+
+    @classmethod
+    def store_index_files(cls, storage: Any, source_id: str, payloads: Dict[str, bytes]) -> None:
+        """Store the index files a worker uploaded for ``source_id``; nothing to do for a store that writes in place.
+
+        Args:
+            storage: The storage backend.
+            source_id: The source the index belongs to.
+            payloads: The uploaded files' bytes, by ``index_file_fields`` field.
+
+        Raises:
+            ValueError: The files are not an index of this store; nothing was stored.
+        """
+
+    @classmethod
+    def delete_index_files(cls, storage: Any, source_id: str) -> None:
+        """Delete the index files stored for ``source_id``; nothing for a store that keeps none.
+
+        Args:
+            storage: The storage backend.
+            source_id: The source.
+        """
+
+    @classmethod
+    def chunk_counts_by_source(cls) -> Optional[Dict[str, int]]:
+        """Every source id in the store with its chunk count, or None when the store can't count cheaply.
+
+        Returns:
+            ``{source_id: chunk count}``, or None.
+        """
+        return None
+
+    @classmethod
+    def index_dimension(cls) -> Optional[int]:
+        """The vector width of the store's shared index, for the boot dimension check; None when unknown.
+
+        For a store that keeps every source in one collection of a fixed
+        width that the app doesn't create at boot (Qdrant). pgvector's table
+        is checked where it is created (``creates_schema_at_boot``), FAISS's
+        per-source index when it is opened.
+
+        Returns:
+            The width, or None (no such index, or none yet).
+
+        Raises:
+            Exception: The store can't be reached.
+        """
+        return None
+
+    # Whether ``score_threshold`` holds for some of the store's indexes and
+    # not others (FAISS: an index of unit vectors reports cosine), so the
+    # store can't declare the capability but applies it where it can.
+    score_threshold_per_index = False
 
     # What ``search_with_scores`` reports, so a caller can label the number.
     # ``cosine_similarity`` is higher-is-better in [0, 1]; ``l2_distance`` is
@@ -584,16 +726,33 @@ class BaseVectorStore(ABC):
         pass
 
     def get_chunks(self, *args, **kwargs):
-        """Get all chunks from the vectorstore"""
-        pass
+        """Every chunk of this source, ``[]`` when the store fails (logged).
+
+        The default reads :meth:`_scan_chunks` when the store overrides it,
+        so a store implements the unguarded listing once; it returns ``None``
+        for a store that can list neither way.
+        """
+        if type(self)._scan_chunks is BaseVectorStore._scan_chunks:
+            return None
+        try:
+            return self._scan_chunks()
+        except Exception as e:
+            logging.error("Error getting chunks: %s", e, exc_info=True)
+            return []
 
     def add_chunk(self, text, metadata=None, *args, **kwargs):
         """Add a single chunk to the vectorstore"""
         pass
 
     def delete_chunk(self, chunk_id, *args, **kwargs):
-        """Delete a specific chunk from the vectorstore"""
-        pass
+        """Delete one of this source's chunks, True when it went.
+
+        The default goes through :meth:`delete_chunks` when the store
+        overrides it, and does nothing otherwise.
+        """
+        if type(self).delete_chunks is BaseVectorStore.delete_chunks:
+            return None
+        return self.delete_chunks([chunk_id]) == 1
 
     def update_chunk(self, chunk_id: str, text: str, metadata: dict) -> str:
         """Replace a chunk's text and metadata, returning the id it is now under.
@@ -703,10 +862,16 @@ class BaseVectorStore(ABC):
     def supports_staged_rebuild(cls) -> bool:
         """Whether a full rebuild can embed under another id and then replace this source's chunks at once.
 
-        True for stores that override :meth:`promote_staged`. The others are
-        rebuilt in place: their old chunks are deleted when the rebuild starts.
+        True for stores with the ``staged_rebuild`` capability that stage it
+        under another id (they override :meth:`promote_staged`). FAISS has the
+        capability without a staging id: its rebuild is a new index file,
+        stored whole when it is done. The others are rebuilt in place: their
+        old chunks are deleted when the rebuild starts.
         """
-        return cls.promote_staged is not BaseVectorStore.promote_staged
+        return (
+            "staged_rebuild" in cls.capabilities()
+            and cls.promote_staged is not BaseVectorStore.promote_staged
+        )
 
     def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
         """Replace this source's chunks with the ones a rebuild embedded under ``staging_id``.
@@ -728,14 +893,6 @@ class BaseVectorStore(ABC):
             NotImplementedError: The store cannot swap a staged index in.
         """
         raise NotImplementedError(f"{type(self).__name__} cannot swap in a staged index")
-
-    @classmethod
-    def supports_chunk_edits(cls) -> bool:
-        """Whether the store overrides ``add_chunk``, ``get_chunks`` and ``delete_chunk`` (the base ones do nothing)."""
-        return all(
-            getattr(cls, name) is not getattr(BaseVectorStore, name)
-            for name in ("add_chunk", "get_chunks", "delete_chunk")
-        )
 
     def delete_chunks_by_source_path(self, path: str) -> int:
         """Delete every chunk whose ``metadata.source`` equals ``path``; returns how many were deleted.

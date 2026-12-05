@@ -4590,6 +4590,7 @@
         "busy": "Another change to this source is running. Try again once it’s done.",
         "delete": "Could not delete the chunk",
         "load": "Could not load the chunks",
+        "reingest": "This source was indexed with a different embedding model. Re-ingest it to edit its chunks.",
         "save": "Could not save the chunk"
       },
       "chunkPosition": "Chunk {{n}} of {{total}} · {{tokens}} tokens",
@@ -4601,10 +4602,15 @@
       "chunks": "Chunks",
       "configModal": {
         "chunkingChangeHint": "You changed a chunking setting. Saving will require re-ingesting this source for it to take effect.",
+        "description": "Description",
+        "descriptionHint": "What this source holds, for you and your team.",
         "errors": {
+          "detailsFailed": "Could not save the name and description. Try again.",
           "forbidden": "You don't have permission to edit this source's config.",
           "saveFailed": "Failed to save config. Please try again."
         },
+        "name": "Name",
+        "nameRequired": "Enter a name.",
         "prescreenInvalidHint": "Check the LLM screening values: candidates to fetch must be at least the number of chunks, and chunks to keep must not exceed candidates to fetch.",
         "reingestForOcr": "Your changes were saved. The scanned pages and images that were left out are read by a re-ingest. Re-ingest now?",
         "reingestLater": "Later",
@@ -4719,6 +4725,8 @@
           "noEntities": "No entities found",
           "noRelationships": "No relationships for this entity.",
           "nodeLoadFailed": "Couldn't load this entity.",
+          "notExtracted_one": "{{formatted}} chunk not extracted",
+          "notExtracted_other": "{{formatted}} chunks not extracted",
           "openInFiles": "Open in Files",
           "otherTypes": "Other: {{types}}",
           "otherTypesMore_one": "{{formatted}} more",
@@ -4886,6 +4894,11 @@
             "agentic_tool": "On-demand search tool",
             "prefetch": "Pre-fetch into context"
           },
+          "needsPgvector": {
+            "both": "Hybrid and GraphRAG need the pgvector vector store.",
+            "graphrag": "GraphRAG needs the pgvector vector store.",
+            "hybrid": "Hybrid needs the pgvector vector store."
+          },
           "note": "These changes take effect immediately, no re-ingest needed.",
           "rephraseQuery": "Rephrase query before search",
           "retriever": "Retriever",
@@ -5001,6 +5014,7 @@
         "scoreKinds": {
           "cosine_similarity": "similarity",
           "l2_distance": "distance",
+          "native": "score",
           "rrf": "RRF"
         },
         "showLess": "Show less",
@@ -5034,7 +5048,6 @@
         "badRequest": "The request couldn’t be read. Reload the page and try again.",
         "badSyncFrequency": "That sync schedule isn’t available.",
         "changeBusy": "Another change to this source was still running, so this one didn’t run. Try again.",
-        "chunksUnsupported": "This vector store can’t change single pages. Sync the source instead.",
         "fetched": "Fetched",
         "fetchedAt": "fetched {{when}}",
         "fetches": "What this source fetches",
@@ -5111,7 +5124,7 @@
         "convert": {
           "action": "Convert to wiki",
           "confirm": "Convert to wiki",
-          "costIrreversible": "This is not reversible — the wiki pages become the source of truth.",
+          "costOriginal": "The original stays as it is, with its files, sync and graph. Delete it when you no longer need it.",
           "costReparse": "Files are re-parsed into editable pages. Formatting is simplified, especially for PDFs.",
           "costSkipped": "Non-text files (images, binaries) are skipped.",
           "done": "Done",
@@ -5121,9 +5134,16 @@
             "generic": "Conversion failed. Please try again."
           },
           "inProgress": "Converting files into wiki pages…",
-          "intro": "Convert \"{{name}}\" into a living wiki of editable pages that agents can read and rewrite.",
-          "introGeneric": "Convert this source into a living wiki of editable pages that agents can read and rewrite.",
+          "intro": "Copy \"{{name}}\" into a new living wiki of editable pages that agents can read and rewrite.",
+          "introGeneric": "Copy this source into a new living wiki of editable pages that agents can read and rewrite.",
+          "moveAgents": {
+            "description": "Your agents that use the original will use the wiki instead. Shared links and team access stay on the original.",
+            "label": "Move agents to the wiki"
+          },
           "skippedHeading": "Skipped files",
+          "summaryAgents_one": "{{count}} agent moved",
+          "summaryAgents_other": "{{count}} agents moved",
+          "summaryCopy": "The wiki is a new source next to the original.",
           "summaryPages_one": "{{count}} page created",
           "summaryPages_other": "{{count}} pages created",
           "summarySkipped_one": "{{count}} file skipped",
@@ -5158,11 +5178,12 @@
           "agent": "agent",
           "editedBy": "Edited by {{who}}",
           "human": "human",
+          "indexing": "Indexing…",
+          "notIndexed": "Not indexed",
           "unknown": "unknown",
           "version": "v{{version}}",
           "you": "you"
         },
-        "unsupported": "This vector store can’t change single pages, so it can’t hold a wiki.",
         "view": "View wiki"
       }
     },
