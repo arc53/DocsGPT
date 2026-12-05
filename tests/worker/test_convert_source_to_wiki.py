@@ -1063,3 +1063,62 @@ class TestConvertTakesTurns:
 
         assert worker.convert_source_to_wiki_worker(task_self, source_id, "alice")["status"] == "converted"
         assert held_lock == [source_id, "reading", "released"]
+
+
+@pytest.mark.unit
+class TestConversionProvenance:
+    """D31: a converted page is the conversion's, and keeps the documents it was made from."""
+
+    def test_a_converted_page_lists_its_origin_documents_and_keeps_chunk_order(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from sqlalchemy import text
+
+        from docsgpt import worker
+        from docsgpt.storage.db.document_identity import DocumentRecord, document_id, stamp_chunk_metadata
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPageRevisionsRepository
+
+        source_id = _seed_source(pg_conn)
+        key = "https://docs.example.com/guide"
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [
+            DocumentRecord(doc_key=key, path="guide.md", url=key, upstream_id="page-42"),
+        ])
+
+        def stamped(text, ordinal):
+            meta = stamp_chunk_metadata(
+                {"ordinal": ordinal}, source_id, key, path="guide.md", filename="guide.md", title="Guide", url=key,
+            )
+            return {"doc_id": f"c{ordinal}", "text": text, "metadata": meta}
+
+        _patch_store(monkeypatch, [
+            stamped("second", 1), stamped("first", 0), stamped("third", 2),
+            # A legacy chunk: what its fields say of where it came from.
+            _chunk("legacy body", source="https://old.example.com/notes", file_path="notes.md"),
+        ])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", actor_id="alice")
+
+        pages = _pages(pg_conn, result)
+        guide = pages["/guide.md"]
+        assert guide["content"] == "first\n\nsecond\n\nthird"
+        assert guide["origin_documents"] == [{
+            "source_id": source_id,
+            "doc_id": str(document_id(source_id, key)),
+            "doc_key": key,
+            "path": "guide.md",
+            "title": "Guide",
+            "url": key,
+            "upstream_id": "page-42",
+        }]
+        assert pages["/notes.md"]["origin_documents"] == [{
+            "source_id": source_id, "path": "notes.md", "url": "https://old.example.com/notes",
+        }]
+        assert (guide["updated_via"], guide["updated_by"], guide["created_by"]) == ("conversion", "alice", "alice")
+        [revision] = WikiPageRevisionsRepository(pg_conn).list_for_page(str(guide["id"]))
+        assert (revision["action"], revision["channel"]) == ("create", "conversion")
+        # The copy's source.created event covers the pages: none per page.
+        assert pg_conn.execute(
+            text("SELECT count(*) FROM auth_events WHERE event LIKE 'source.wiki_page_%'")
+        ).scalar() == 0

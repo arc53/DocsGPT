@@ -105,6 +105,7 @@ from docsgpt.storage.db.repositories.ingest_chunk_progress import (
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
+    WikiEdit,
     WikiPagesRepository,
     rebuild_wiki_directory_structure,
     wiki_reembed_key,
@@ -10733,6 +10734,37 @@ def _chunk_order_hint(metadata):
     return None
 
 
+def _origin_document(source_id: str, metadata: Dict[str, Any], rows: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Where a wiki copy's page came from (D31): the original document as its first chunk and catalog row name it.
+
+    A stamped chunk gives its ``doc_id``, ``doc_key``, ``path``, ``title`` and
+    ``url``; the source's catalog row adds what the chunk lacks (``upstream_id``
+    above all). A legacy chunk gives its path and its address, when it has one.
+    Unknown fields are left out.
+
+    Args:
+        source_id: The original source.
+        metadata: The page's first chunk's metadata.
+        rows: The original's catalog rows by id (``source_documents``).
+
+    Returns:
+        One ``origin_documents`` entry.
+    """
+    origin: Dict[str, Any] = {"source_id": source_id}
+    doc_id = metadata.get("doc_id")
+    row = rows.get(str(doc_id)) if doc_id else None
+    if doc_id:
+        for field in ("doc_id", "doc_key", "path", "title", "url", "upstream_id"):
+            origin[field] = metadata.get(field) or (row or {}).get(field)
+    else:
+        origin["path"] = metadata.get("file_path") or metadata.get("path") or metadata.get("filename")
+        address = next(
+            (value for value in (metadata.get("url"), metadata.get("source")) if _url_identity(value)), None,
+        )
+        origin["url"] = address
+    return {key: str(value) for key, value in origin.items() if value}
+
+
 MIN_CHUNK_OVERLAP_TRIM = 32
 
 
@@ -10867,6 +10899,8 @@ def _convert_source_to_wiki(
     # One page per original document (``_chunk_page_key``), at the path of its first chunk.
     grouped: dict[str, list[tuple[object, str]]] = {}
     page_paths: dict[str, str] = {}
+    # Each page's first chunk's metadata: where the page came from (D31).
+    page_origins: dict[str, Dict[str, Any]] = {}
     for position, chunk in enumerate(store.get_chunks() or []):
         metadata = _chunk_metadata(chunk)
         rel_path = _chunk_page_path(metadata)
@@ -10881,6 +10915,7 @@ def _convert_source_to_wiki(
             continue
         key = _chunk_page_key(metadata, position)
         page_paths.setdefault(key, rel_path)
+        page_origins.setdefault(key, metadata)
         grouped.setdefault(key, []).append((_chunk_order_hint(metadata), text))
 
     if not grouped:
@@ -10903,6 +10938,9 @@ def _convert_source_to_wiki(
         if sources_repo.get_any(copy_id, user) is not None:
             kept_pages = repo.list_for_source(copy_id)
         else:
+            catalog = {str(row["id"]): row for row in SourceDocumentsRepository(conn).list_for_source(source_id)}
+            # The pages are the conversion's (D31), naming who asked for it.
+            conversion = WikiEdit(actor=author, channel="conversion")
             copy_name = f"{source.get('name') or 'Source'}{WIKI_COPY_SUFFIX}"
             sources_repo.create(
                 copy_name,
@@ -10958,8 +10996,8 @@ def _convert_source_to_wiki(
                         page_path,
                         content,
                         title=title,
-                        updated_by=author,
-                        updated_via="agent",
+                        edit=conversion,
+                        origin_documents=[_origin_document(source_id, page_origins[key], catalog)],
                     )
                 )
             rebuild_wiki_directory_structure(conn, copy_id, user)
