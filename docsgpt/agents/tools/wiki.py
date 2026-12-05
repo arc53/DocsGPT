@@ -6,6 +6,8 @@ from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.path_utils import validate_tool_path
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
+    OUTSIDE_CHANNELS,
+    WikiEdit,
     WikiPageConflict,
     WikiPagesRepository,
     iso_time,
@@ -20,6 +22,9 @@ logger = logging.getLogger(__name__)
 WIKI_TOOL_ID = "wiki"
 
 WIKI_UPDATED_VIA_AGENT = "agent"
+
+#: An outside run's channel when its config names none.
+WIKI_UPDATED_VIA_API_KEY = "api_key"
 
 MAX_WIKI_PAGE_BYTES = 1_000_000
 
@@ -51,6 +56,14 @@ class WikiTool(Tool):
         # An API-key or widget run (it acts as the agent's owner): it writes
         # only while the wiki's owner allows such edits.
         self.outside_caller: bool = bool(config.get("outside_caller"))
+        # Who the write is labelled as (D30): an outside run is the API key
+        # or the widget, never the owner it acts as.
+        channel = config.get("channel")
+        if channel not in (WIKI_UPDATED_VIA_AGENT, *OUTSIDE_CHANNELS):
+            channel = None
+        if self.outside_caller and channel not in OUTSIDE_CHANNELS:
+            channel = WIKI_UPDATED_VIA_API_KEY
+        self.channel: str = channel or WIKI_UPDATED_VIA_AGENT
         decoded_token = config.get("decoded_token") or {}
         self.updated_by: Optional[str] = (
             (decoded_token.get("sub") if decoded_token else None)
@@ -277,6 +290,25 @@ class WikiTool(Tool):
                 },
             },
         ]
+
+    def _edit(self) -> WikiEdit:
+        """Who this write is and how (D30): the run's channel, agent, conversation and message.
+
+        The conversation and message are read from the config at write time:
+        the executor refreshes them on a tool it cached from an earlier turn.
+        An API-key or widget run names no person (it acts as the owner but
+        isn't them).
+
+        Returns:
+            The write's attribution.
+        """
+        return WikiEdit(
+            actor=None if self.channel in OUTSIDE_CHANNELS else self.updated_by,
+            channel=self.channel,
+            agent_id=self.config.get("agent_id"),
+            conversation_id=self.config.get("conversation_id"),
+            message_id=self.config.get("message_id"),
+        )
 
     def _write_denied(self) -> Optional[str]:
         """Re-check the caller's live ``edit`` right before a write.
@@ -572,8 +604,7 @@ class WikiTool(Tool):
                     self.source_id,
                     validated_path,
                     content,
-                    updated_by=self.updated_by,
-                    updated_via=WIKI_UPDATED_VIA_AGENT,
+                    edit=self._edit(),
                     expected_version=self._base_version(validated_path, version, existing),
                     expected_id=self._row_id(existing),
                 )
@@ -615,8 +646,7 @@ class WikiTool(Tool):
                     self.source_id,
                     validated_path,
                     updated,
-                    updated_by=self.updated_by,
-                    updated_via=WIKI_UPDATED_VIA_AGENT,
+                    edit=self._edit(),
                     expected_version=self._base_version(validated_path, version, page),
                     expected_id=self._row_id(page),
                 )
@@ -654,8 +684,7 @@ class WikiTool(Tool):
                     self.source_id,
                     validated_path,
                     updated,
-                    updated_by=self.updated_by,
-                    updated_via=WIKI_UPDATED_VIA_AGENT,
+                    edit=self._edit(),
                     expected_version=self._base_version(validated_path, version, page),
                     expected_id=self._row_id(page),
                 )
@@ -676,7 +705,7 @@ class WikiTool(Tool):
             with db_session() as conn:
                 repo = WikiPagesRepository(conn)
                 pages = repo.list_by_prefix(self.source_id, validated_path)
-                deleted = repo.delete_by_prefix(self.source_id, validated_path)
+                deleted = repo.delete_by_prefix(self.source_id, validated_path, edit=self._edit())
             if deleted == 0:
                 return f"Error: Directory not found: {validated_path}"
             for page in pages:
@@ -689,7 +718,7 @@ class WikiTool(Tool):
             page = repo.get_by_path(self.source_id, validated_path)
             if page is None:
                 return f"Error: Page not found: {validated_path}"
-            repo.delete_by_path(self.source_id, validated_path)
+            repo.delete_by_path(self.source_id, validated_path, edit=self._edit())
         self._seen_versions.pop(validated_path, None)
         self._purge(validated_path)
         self._rebuild_directory_structure()
@@ -715,8 +744,7 @@ class WikiTool(Tool):
                 self.source_id,
                 validated_old,
                 validated_new,
-                updated_by=self.updated_by,
-                updated_via=WIKI_UPDATED_VIA_AGENT,
+                edit=self._edit(),
             )
             if moved is None:
                 return f"Error: Could not rename {validated_old}."
@@ -792,15 +820,23 @@ def build_wiki_tool_config(
     decoded_token: Optional[Dict] = None,
     user: Optional[str] = None,
     outside_caller: bool = False,
+    channel: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Build the config dict passed to the injected WikiTool."""
-    return {
+    """Build the config dict passed to the injected WikiTool.
+
+    ``channel`` labels the run's writes (``agent``, ``api_key`` or
+    ``widget``); ``None`` lets the tool pick from ``outside_caller``.
+    """
+    config = {
         "source_id": source_id,
         "source_owner_id": source_owner_id,
         "decoded_token": decoded_token,
         "user": user,
         "outside_caller": bool(outside_caller),
     }
+    if channel:
+        config["channel"] = channel
+    return config
 
 
 def add_wiki_tool(tools_dict: Dict, config: Dict) -> None:
@@ -827,6 +863,7 @@ def add_wiki_tool(tools_dict: Dict, config: Dict) -> None:
         decoded_token=config.get("decoded_token"),
         user=config.get("user"),
         outside_caller=bool(config.get("outside_caller")),
+        channel=config.get("channel"),
     )
     tools_dict[WIKI_TOOL_ID] = entry
 
@@ -862,6 +899,8 @@ def apply_resume_caller_rules(
         config = {}
         entry["config"] = config
     config["outside_caller"] = True
+    if config.get("channel") not in OUTSIDE_CHANNELS:
+        config["channel"] = WIKI_UPDATED_VIA_API_KEY
     allowed = False
     source_id = config.get("source_id")
     if source_id:
