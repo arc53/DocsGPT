@@ -1,8 +1,10 @@
 import functools
+import json
 import logging
 import os
+from collections import Counter
 from dataclasses import replace
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
@@ -10,6 +12,7 @@ from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthErr
 from docsgpt.parser.connectors.confluence.auth import ConfluenceAuth
 from docsgpt.parser.connectors.listing_filter import ListingFilter, listed_size
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import confluence_key
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,38 @@ def _version_number(item: Dict[str, Any]) -> Optional[str]:
     """A page's or attachment's ``version.number`` as a string; ``None`` when Confluence gave none."""
     number = (item.get("version") or {}).get("number") if isinstance(item.get("version"), dict) else None
     return str(number) if number is not None else None
+
+
+def _selection_key(config: Dict[str, Any]) -> str:
+    """A selection's identity, to tell whether a listing was made for it."""
+    return json.dumps(
+        {key: config.get(key) for key in ("file_ids", "folder_ids")}, sort_keys=True, default=str,
+    )
+
+
+def _distinct_paths(entries: List[FileEntry]) -> List[FileEntry]:
+    """One entry per item, each at a path no other item of the listing has.
+
+    Pages and attachments all land at the top of the download directory, so
+    two that share a name would overwrite each other (finding 1). An item
+    listed twice (a picked page that is also in a picked space) is kept once,
+    at its later place; items whose names match, case aside as on a
+    case-insensitive disk, each take their Confluence id before the
+    extension: ``Overview (123456).html``. A sanitized name never has
+    brackets, so that name is no other item's.
+    """
+    by_id: Dict[str, FileEntry] = {}
+    for entry in entries:
+        by_id.pop(entry.id, None)
+        by_id[entry.id] = entry
+    names = Counter(entry.path.casefold() for entry in by_id.values())
+    distinct = []
+    for entry in by_id.values():
+        if names[entry.path.casefold()] > 1:
+            stem, extension = os.path.splitext(entry.path)
+            entry = replace(entry, path=f"{stem} ({entry.id.split(':', 1)[-1]}){extension}")
+        distinct.append(entry)
+    return distinct
 
 
 def _retry_on_auth_failure(func):
@@ -105,11 +140,11 @@ class ConfluenceLoader(BaseConnectorLoader):
         self.next_page_token = None
         # The site's web address (``https://acme.atlassian.net/wiki``), from the first response that names it.
         self._site_base: Optional[str] = None
-        # Downloaded file's local path → its web UI link, relative to the site.
-        self._file_links: Dict[str, str] = {}
         # The last listed selection: entries by id, and each attachment's download link.
         self._listed: Dict[str, FileEntry] = {}
         self._listed_downloads: Dict[str, str] = {}
+        # The selection the last listing was made for, and that listing, for a download of the same selection.
+        self._listing: Optional[Tuple[str, SelectionListing]] = None
         # What a listing or a download leaves out of the attachments; each walk starts a new one.
         self._filter = ListingFilter.from_settings()
 
@@ -139,40 +174,42 @@ class ConfluenceLoader(BaseConnectorLoader):
 
         return self._list_spaces(limit, page_token, search_query)
 
-    @_retry_on_auth_failure
     def download_to_directory(self, local_dir: str, source_config: dict = None) -> dict:
-        config = source_config or getattr(self, "config", {})
-        file_ids = config.get("file_ids", [])
-        folder_ids = config.get("folder_ids", [])
-        files_downloaded = 0
-        self._file_links = {}
-        self._filter = ListingFilter.from_settings()
+        """Download every page and attachment of the selection, each to the path its listing gives it.
 
+        The selection is listed (or the listing of it just made is reused) and
+        downloaded as listed, so the files are exactly the listing's: two items
+        that share a name keep two files (``_distinct_paths``).
+
+        Args:
+            local_dir: Directory to write into; nothing is written outside it.
+            source_config: ``file_ids`` (pages) and ``folder_ids`` (spaces); the loader's ``config`` when ``None``.
+
+        Returns:
+            ``files_downloaded``, ``files_failed``, ``failures``, ``file_ids``
+            (path → id), ``file_urls`` (path → web link), ``files_skipped`` and
+            ``skipped`` (what the listing filter left out), ``directory_path``,
+            ``empty_result``, ``source_type`` and ``config_used``.
+
+        Raises:
+            ConnectorAuthError: Confluence rejects the connection's sign-in even after a refresh.
+        """
+        config = source_config or getattr(self, "config", {}) or {}
         os.makedirs(local_dir, exist_ok=True)
-
-        if isinstance(file_ids, str):
-            file_ids = [file_ids]
-        if isinstance(folder_ids, str):
-            folder_ids = [folder_ids]
-
-        for page_id in file_ids:
-            if self._download_page(page_id, local_dir):
-                files_downloaded += 1
-            files_downloaded += self._download_page_attachments(page_id, local_dir)
-
-        for space_id in folder_ids:
-            files_downloaded += self._download_space(space_id, local_dir)
-
+        listed = self._listing
+        listing = listed[1] if listed is not None and listed[0] == _selection_key(config) else None
+        if listing is None:
+            listing = self.list_selection(config)
+        result = self.download_files(local_dir, [entry.id for entry in listing.entries])
         return {
-            "files_downloaded": files_downloaded,
+            **result,
             # Attachments the listing filter left out: an excluded type, or over the size cap.
-            "files_skipped": self._filter.total,
-            "skipped": self._filter.counts(),
+            "files_skipped": sum(listing.skipped.values()),
+            "skipped": dict(listing.skipped),
             "directory_path": local_dir,
-            "empty_result": files_downloaded == 0,
+            "empty_result": result["files_downloaded"] == 0,
             "source_type": "confluence",
             "config_used": config,
-            "file_urls": self._file_urls(local_dir),
         }
 
     def _get_json(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -182,21 +219,41 @@ class ConfluenceLoader(BaseConnectorLoader):
         self._note_site(data.get("_links") if isinstance(data, dict) else None)
         return data if isinstance(data, dict) else {}
 
-    def _list_page(self, page: Dict[str, Any], entries: List[FileEntry], links: Dict[str, str]) -> bool:
+    def _document_key(self, space_id: Any, page_id: Any, attachment_id: Any = None) -> Optional[str]:
+        """A page's or attachment's document key, ``cloud:space:page[/attachment]``; ``None`` without a space."""
+        try:
+            return confluence_key(self.cloud_id, space_id, page_id, attachment_id)
+        except ValueError:
+            return None
+
+    def _list_page(
+        self, page: Dict[str, Any], entries: List[FileEntry], links: Dict[str, str], space_id: Optional[str] = None,
+    ) -> bool:
         """Add a page and its supported attachments to ``entries``; False when its attachments can't be listed.
 
         An attachment lists its ``fileSize`` and ``mediaType``, so one the
         listing filter leaves out (an excluded type, a size over the cap) is
         counted in ``self._filter`` and not listed. A page lists neither.
+        Each entry carries its document key, and a page its title.
+
+        Args:
+            page: The page as Confluence lists it.
+            entries: The listing's entries; appended to.
+            links: Each entry's web link by id; added to.
+            space_id: The space the page was listed from, for a page that does not name its own.
         """
         # Outside the ``except`` below: a deadline ends the whole listing.
         self._check_listing_deadline()
         page_id = str(page.get("id"))
+        space = page.get("spaceId") or space_id
         page_links = page.get("_links") if isinstance(page.get("_links"), dict) else {}
+        title = page.get("title")
         entries.append(FileEntry(
             id=f"page:{page_id}",
             path=_page_file_name(page.get("title", page_id)),
             version=_version_number(page),
+            key=self._document_key(space, page_id),
+            title=str(title) if title else None,
         ))
         if page_links.get("webui"):
             links[f"page:{page_id}"] = str(page_links["webui"])
@@ -222,6 +279,7 @@ class ConfluenceLoader(BaseConnectorLoader):
                         version=_version_number(att),
                         size=listed_size(att.get("fileSize")),
                         mime_type=att.get("mediaType") or None,
+                        key=self._document_key(space, page_id, att.get("id")),
                     ))
                     self._listed_downloads[entry_id] = str(att_links["download"])
                     if att_links.get("webui"):
@@ -242,9 +300,9 @@ class ConfluenceLoader(BaseConnectorLoader):
     def list_selection(self, source_config: Dict[str, Any]) -> SelectionListing:
         """List the selected pages and their attachments, each versioned by its ``version.number``.
 
-        Paths match :meth:`download_to_directory`: every page and attachment
-        sits at the top of the directory, and of two that share a name the
-        later one is kept, as the download overwrites the earlier.
+        Every page and attachment sits at the top of the directory, which
+        :meth:`download_to_directory` downloads as listed; items that share a
+        name each take their id in it (``_distinct_paths``).
         """
         config = source_config or {}
         file_ids = config.get("file_ids") or []
@@ -295,7 +353,7 @@ class ConfluenceLoader(BaseConnectorLoader):
                     unread += 1
                     break
                 for page in data.get("results", []):
-                    unread += 0 if self._list_page(page, entries, links) else 1
+                    unread += 0 if self._list_page(page, entries, links, space_id=str(space_id)) else 1
                 cursor = self._extract_cursor(data.get("_links", {}).get("next"))
                 if not cursor:
                     break
@@ -303,16 +361,17 @@ class ConfluenceLoader(BaseConnectorLoader):
         base = self._site_base
         if base is None and any(not link.startswith(absolute) for link in links.values()):
             base = self._fetch_site_base()
-        resolved = {}
+        resolved = []
         for entry in entries:
             link = links.get(entry.id)
             if link and not link.startswith(absolute):
                 link = f"{base.rstrip('/')}/{link.lstrip('/')}" if base else None
-            resolved[entry.path] = replace(entry, url=link)
+            resolved.append(replace(entry, url=link))
         listing = SelectionListing(
-            entries=list(resolved.values()), complete=not unread, unread=unread, skipped=self._filter.counts(),
-        ).deduplicated()
+            entries=_distinct_paths(resolved), complete=not unread, unread=unread, skipped=self._filter.counts(),
+        )
         self._listed = listing.by_id()
+        self._listing = (_selection_key(config), listing)
         return listing
 
     def _authorized_get(self, url: str, **kwargs: Any) -> requests.Response:
@@ -399,12 +458,6 @@ class ConfluenceLoader(BaseConnectorLoader):
         if not self._site_base and isinstance(links, dict) and links.get("base"):
             self._site_base = str(links["base"])
 
-    def _note_link(self, path: str, links: Any) -> None:
-        """Remember the web UI link of the file written at ``path``."""
-        webui = links.get("webui") if isinstance(links, dict) else None
-        if webui:
-            self._file_links[path] = str(webui)
-
     def _fetch_site_base(self) -> Optional[str]:
         """Read the site's web address from a one-item space listing; ``None`` when it cannot."""
         try:
@@ -416,20 +469,6 @@ class ConfluenceLoader(BaseConnectorLoader):
         except Exception as e:
             logger.warning("Could not read the Confluence site address: %s", e)
             return None
-
-    def _file_urls(self, local_dir: str) -> Dict[str, str]:
-        """Each downloaded file's web link, keyed by its path under ``local_dir``."""
-        absolute = ("https://", "http://")
-        base = self._site_base
-        if base is None and any(not webui.startswith(absolute) for webui in self._file_links.values()):
-            base = self._fetch_site_base()
-        urls = {}
-        for path, webui in self._file_links.items():
-            if webui.startswith(absolute):
-                urls[os.path.relpath(path, local_dir)] = webui
-            elif base:
-                urls[os.path.relpath(path, local_dir)] = f"{base.rstrip('/')}/{webui.lstrip('/')}"
-        return urls
 
     def _list_spaces(
         self, limit: int, cursor: Optional[str], search_query: Optional[str]
@@ -576,122 +615,6 @@ class ConfluenceLoader(BaseConnectorLoader):
                 "cloud_id": self.cloud_id,
             },
         )
-
-    def _download_page(self, page_id: str, local_dir: str) -> bool:
-        try:
-            response = requests.get(
-                f"{self.base_url}/pages/{page_id}",
-                headers=self._headers(),
-                params={"body-format": "storage"},
-                timeout=30,
-            )
-            response.raise_for_status()
-            page = response.json()
-
-            title = page.get("title", page_id)
-            body = page.get("body", {}).get("storage", {}).get("value", "")
-
-            file_path = os.path.join(local_dir, _page_file_name(title))
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(body)
-
-            self._note_site(page.get("_links"))
-            self._note_link(file_path, page.get("_links"))
-            return True
-        except Exception as e:
-            logger.error("Error downloading page %s: %s", page_id, e)
-            return False
-
-    def _download_page_attachments(self, page_id: str, local_dir: str) -> int:
-        downloaded = 0
-        try:
-            cursor = None
-            while True:
-                params: Dict[str, Any] = {"limit": 100}
-                if cursor:
-                    params["cursor"] = cursor
-
-                response = requests.get(
-                    f"{self.base_url}/pages/{page_id}/attachments",
-                    headers=self._headers(),
-                    params=params,
-                    timeout=30,
-                )
-                response.raise_for_status()
-                data = response.json()
-                self._note_site(data.get("_links"))
-
-                for att in data.get("results", []):
-                    media_type = att.get("mediaType", "")
-                    if self._filter.skips_file(att.get("title"), media_type, att.get("fileSize")):
-                        continue
-                    if media_type not in SUPPORTED_ATTACHMENT_TYPES:
-                        continue
-
-                    download_link = att.get("_links", {}).get("download")
-                    if not download_link:
-                        continue
-
-                    raw_name = att.get("title", att.get("id", "attachment"))
-                    file_name = _attachment_file_name(raw_name)
-                    file_path = os.path.join(local_dir, file_name)
-
-                    url = f"{self.download_base}{download_link}"
-                    file_resp = requests.get(
-                        url, headers=self._headers(), timeout=60, stream=True
-                    )
-                    file_resp.raise_for_status()
-
-                    with open(file_path, "wb") as f:
-                        for chunk in file_resp.iter_content(chunk_size=8192):
-                            f.write(chunk)
-
-                    self._note_link(file_path, att.get("_links"))
-                    downloaded += 1
-
-                next_link = data.get("_links", {}).get("next")
-                cursor = self._extract_cursor(next_link)
-                if not cursor:
-                    break
-
-        except Exception as e:
-            logger.error("Error downloading attachments for page %s: %s", page_id, e)
-        return downloaded
-
-    def _download_space(self, space_id: str, local_dir: str) -> int:
-        downloaded = 0
-        cursor = None
-        while True:
-            params: Dict[str, Any] = {"limit": 250}
-            if cursor:
-                params["cursor"] = cursor
-
-            try:
-                response = requests.get(
-                    f"{self.base_url}/spaces/{space_id}/pages",
-                    headers=self._headers(),
-                    params=params,
-                    timeout=30,
-                )
-                response.raise_for_status()
-                data = response.json()
-            except Exception as e:
-                logger.error("Error listing pages in space %s: %s", space_id, e)
-                break
-            self._note_site(data.get("_links"))
-
-            for page in data.get("results", []):
-                page_id = page.get("id")
-                if self._download_page(str(page_id), local_dir):
-                    downloaded += 1
-                downloaded += self._download_page_attachments(str(page_id), local_dir)
-
-            next_link = data.get("_links", {}).get("next")
-            cursor = self._extract_cursor(next_link)
-            if not cursor:
-                break
-
-        return downloaded
 
     @staticmethod
     def _extract_cursor(next_link: Optional[str]) -> Optional[str]:

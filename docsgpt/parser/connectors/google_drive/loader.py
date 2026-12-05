@@ -810,7 +810,8 @@ class GoogleDriveLoader(BaseConnectorLoader):
 
         Entries carry the listed ``size`` (none for native Docs, Sheets and
         Slides, see ``_listed_bytes``) and ``mimeType``; ``skipped`` counts what
-        the listing filter left out.
+        the listing filter left out. A native Doc, Sheet or Slides file, saved
+        under its name plus the export's extension, is titled by its name.
         """
         walked, complete = self._walk_cached(source_config)
         return SelectionListing(
@@ -823,6 +824,7 @@ class GoogleDriveLoader(BaseConnectorLoader):
                     url=meta.get('webViewLink'),
                     size=_listed_bytes(meta),
                     mime_type=meta.get('mimeType'),
+                    title=(meta.get('name') or None) if meta.get('mimeType') in self.EXPORT_FORMATS else None,
                 )
                 for meta, parts, _ in walked
             ],

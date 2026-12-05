@@ -35,6 +35,13 @@ class FileEntry:
             page, or a native Google Doc, Sheet or Slides file (Drive lists
             its storage size, not the size of the export that is downloaded).
         mime_type: The MIME type the provider lists, or ``None``.
+        key: The file's document key (D11, ``docsgpt.storage.db.document_identity``)
+            when it is not the provider id itself: a Confluence page's
+            ``cloud:space:page``. ``None`` keys the file by ``id``
+            (``docsgpt.parser.connector_documents.connector_key``).
+        title: The file's title as the provider shows it, when that is not its
+            file name: a Confluence page's title, a native Google Doc's name.
+            ``None`` titles it by the parser's title, else its file name.
     """
 
     id: str
@@ -43,6 +50,8 @@ class FileEntry:
     url: Optional[str] = None
     size: Optional[int] = None
     mime_type: Optional[str] = None
+    key: Optional[str] = None
+    title: Optional[str] = None
 
 
 @dataclass
