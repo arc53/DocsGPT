@@ -44,6 +44,17 @@ def _dsn(info) -> str:
 
 
 @pytest.fixture(autouse=True)
+def _stub_model():
+    """A stub model for every store a test builds: none may load (or download) the real one.
+
+    The tests' own ``patch`` blocks nest inside this one, so they still decide
+    the seed and replacement embeddings.
+    """
+    with patch("docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_Embeddings(0.0)):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _close_pools():
     """Never leak a pool into another test; the DSN dies with the test DB."""
     yield
@@ -112,9 +123,7 @@ def _as_list(vector):
 
 
 def _vectors(dsn, source_id):
-    # A stub model: constructing the store must not load (or download) the real one.
-    with patch("docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_Embeddings(0.0)):
-        store = PGVectorStore(source_id=source_id, connection_string=dsn)
+    store = PGVectorStore(source_id=source_id, connection_string=dsn)
     conn = store._get_connection()
     cursor = conn.cursor()
     try:
@@ -191,9 +200,7 @@ class TestReembedPgvectorLive:
     def test_source_discovery_lists_every_source(self, live_dsn):
         _seed(live_dsn, "src-f", TEXTS, _Embeddings(1.0))
         _seed(live_dsn, "src-g", TEXTS, _Embeddings(1.0))
-        # Listing builds a store, which would otherwise load the configured model.
-        with patch("docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_Embeddings(0.0)):
-            assert reembed.list_source_ids("pgvector") == ["src-f", "src-g"]
+        assert reembed.list_source_ids("pgvector") == ["src-f", "src-g"]
 
 
 GRAPH_SOURCE = "11111111-2222-3333-4444-555555555555"
