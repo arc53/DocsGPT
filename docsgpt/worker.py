@@ -2859,6 +2859,9 @@ def remote_worker(
                 )
         if folder_id and operation_mode != "sync":
             file_data["folder_id"] = folder_id
+        if staged:
+            # The model and totals wait for the swap (_publish_swapped_index).
+            file_data["staged"] = "1"
         refused = _upload_refusal(upload_index(full_path, file_data))
         if refused:
             if staged:
@@ -2867,6 +2870,7 @@ def remote_worker(
             return _skip_refused_sync(self, user, source_id_for_events, name_job, loader, refused, actor_id)
         if staged:
             promote_staged_index(source_id_for_events, staged, embedded)
+            _publish_swapped_index(source_id_for_events, file_data)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -6586,6 +6590,34 @@ def _save_source_sync_state(
         return True
 
 
+def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> None:
+    """Write a staged rebuild's model, totals and tree onto its source, once the rebuild is swapped in.
+
+    A staged sync's upload leaves them out (``staged``): written before the
+    swap, a swap that failed would leave the row describing an index that
+    never went live, and a page edit would then add vectors of the new model
+    beside the old ones (:func:`_can_edit_index_in_place`). Best effort: the
+    index is live already, and a row still on the old model only makes the
+    next edit a full sync.
+
+    Args:
+        source_id: The source.
+        file_data: The form its upload sent.
+    """
+    fields: Dict[str, Any] = {
+        "model": settings.EMBEDDINGS_NAME,
+        "tokens": file_data["tokens"],
+        "directory_structure": json.loads(file_data["directory_structure"]),
+    }
+    for total in ("chunk_count", "byte_size"):
+        if file_data.get(total) is not None:
+            fields[total] = file_data[total]
+    try:
+        _save_source_sync_state(source_id, fields=fields)
+    except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
+        logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
+
+
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
     """Whether a sync may change a source's index file by file rather than rebuild it.
 
@@ -8588,6 +8620,9 @@ def _ingest_connector(
 
             if folder_id and operation_mode != "sync":
                 file_data["folder_id"] = folder_id
+            if staged:
+                # The model and totals wait for the swap, as the fingerprint does.
+                file_data["staged"] = "1"
             refused = _upload_refusal(upload_index(vector_store_path, file_data))
             if refused:
                 if staged:
@@ -8595,6 +8630,7 @@ def _ingest_connector(
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
             if staged:
                 promote_staged_index(source_id_for_events, staged, embedded)
+                _publish_swapped_index(source_id_for_events, file_data)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":

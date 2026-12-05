@@ -3680,6 +3680,53 @@ class TableView(MemoryStore):
         return len(staged)
 
 
+def _upload_through_the_api(pg_conn, monkeypatch) -> None:
+    """Send the worker's uploads to the real ``/api/upload_index`` route, on the test's database."""
+    from contextlib import contextmanager
+
+    from flask import Flask
+
+    from docsgpt.api.internal import routes
+
+    @contextmanager
+    def _session():
+        yield pg_conn
+
+    app = Flask(__name__)
+    app.register_blueprint(routes.internal)
+    monkeypatch.setattr(routes, "db_session", _session)
+    monkeypatch.setattr(routes.StorageCreator, "get_storage", staticmethod(lambda: MagicMock()))
+    monkeypatch.setattr(worker.settings, "INTERNAL_KEY", "k")
+
+    def _upload(full_path, file_data):
+        form = {key: str(value) for key, value in file_data.items() if value is not None}
+        with app.test_client() as client:
+            return client.post("/api/upload_index", headers={"X-Internal-Key": "k"}, data=form).json
+
+    monkeypatch.setattr(worker, "upload_index", _upload)
+
+
+def _an_index_of_another_model(pg_conn, source_id: str, live: int) -> Dict[str, Any]:
+    """Mark a source's live index as embedded with an old model, with its totals; returns them."""
+    fields = {
+        "model": "old-model", "tokens": 7, "chunk_count": live, "byte_size": 9,
+        "directory_structure": {"old.md": {"type": "md", "size_bytes": 9, "token_count": 7}},
+    }
+    SourcesRepository(pg_conn).update(source_id, "dave", fields)
+    return fields
+
+
+def _described(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: row[key] for key in ("model", "tokens", "chunk_count", "byte_size", "directory_structure")}
+
+
+def _promote_fails(monkeypatch) -> None:
+    def _fails(source_id, staged_id, expected):
+        raise RuntimeError("deadlock")
+
+    monkeypatch.setattr(worker, "promote_staged_index", _fails)
+
+
 @pytest.fixture
 def staged(harness, monkeypatch):
     """The connector harness on a store that stages full rebuilds (pgvector), with the live index seeded."""
@@ -3880,6 +3927,32 @@ class TestStagedFullRebuild:
         assert staged.sync()["status"] == "unchanged"
         unlisted.download_to_directory.assert_not_called()
 
+    def test_a_failed_swap_leaves_the_row_describing_the_live_index(self, staged, monkeypatch):
+        _upload_through_the_api(staged.pg, monkeypatch)
+        before = _an_index_of_another_model(staged.pg, staged.source_id, live=1)
+        _promote_fails(monkeypatch)
+
+        with pytest.raises(RuntimeError, match="deadlock"):
+            staged.sync()
+
+        row = staged.row()
+        assert staged.table.texts(staged.source_id) == ["old chunk"]
+        assert _described(row) == before
+        # So a page edit still rebuilds rather than add new-model vectors beside the old ones.
+        assert not worker._can_edit_index_in_place(row)
+
+    def test_a_swapped_in_index_gets_its_model_and_totals(self, staged, monkeypatch):
+        _upload_through_the_api(staged.pg, monkeypatch)
+        _an_index_of_another_model(staged.pg, staged.source_id, live=1)
+
+        assert staged.sync()["status"] == "complete"
+
+        row = staged.row()
+        live = staged.table.texts(staged.source_id)
+        assert row["model"] == worker.settings.EMBEDDINGS_NAME and worker._can_edit_index_in_place(row)
+        assert (row["chunk_count"], row["byte_size"]) == (len(live), sum(len(t.encode()) for t in live))
+        assert row["tokens"] > 7 and "old.md" not in row["directory_structure"]
+
     def test_a_store_that_cannot_swap_rebuilds_in_place(self, staged, monkeypatch):
         monkeypatch.setattr(worker.settings, "VECTOR_STORE", "milvus")
 
@@ -3947,6 +4020,31 @@ class TestStagedRemoteRebuild:
 
         assert staged_remote.table.texts(staged_remote.source_id) == ["old page"]
         assert staged_remote.table.texts(staged_remote.staging) == []
+
+    def test_a_failed_swap_leaves_the_row_describing_the_live_index(self, staged_remote, monkeypatch):
+        _upload_through_the_api(staged_remote.pg, monkeypatch)
+        before = _an_index_of_another_model(staged_remote.pg, staged_remote.source_id, live=1)
+        _promote_fails(monkeypatch)
+
+        with pytest.raises(RuntimeError, match="deadlock"):
+            staged_remote.sync()
+
+        row = staged_remote.row()
+        assert staged_remote.table.texts(staged_remote.source_id) == ["old page"]
+        assert _described(row) == before
+        assert not worker._can_edit_index_in_place(row)
+
+    def test_a_swapped_in_index_gets_its_model_and_totals(self, staged_remote, monkeypatch):
+        _upload_through_the_api(staged_remote.pg, monkeypatch)
+        _an_index_of_another_model(staged_remote.pg, staged_remote.source_id, live=1)
+
+        staged_remote.sync()
+
+        row = staged_remote.row()
+        live = staged_remote.table.texts(staged_remote.source_id)
+        assert row["model"] == worker.settings.EMBEDDINGS_NAME and worker._can_edit_index_in_place(row)
+        assert (row["chunk_count"], row["byte_size"]) == (len(live), sum(len(t.encode()) for t in live))
+        assert row["tokens"] > 7 and set(row["directory_structure"]) == {"guide"}
 
     def test_a_first_ingest_is_never_staged(self, staged_remote, task_self, tmp_path):
         worker.remote_worker(

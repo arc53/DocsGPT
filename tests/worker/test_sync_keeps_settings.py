@@ -134,6 +134,18 @@ class TestUploadIndexForASync:
         row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
         assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (50, 4, 2048)
 
+    def test_a_staged_sync_leaves_the_model_and_totals_to_the_swap(self, pg_conn):
+        src = self._seed(pg_conn, model="old-model", chunk_count=1, byte_size=10)
+
+        response = _post(pg_conn, self._form(src, chunk_count="4", byte_size="2048", staged="1"))
+
+        assert response.json == {"status": "ok"}
+        row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
+        # The rebuilt index is not live yet: the row still describes the one that is.
+        assert row["model"] == "old-model"
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (1, 1, 10)
+        assert row["directory_structure"] == {"old.md": {"token_count": 1}}
+
     def test_keeps_the_rows_current_settings(self, pg_conn):
         src = self._seed(pg_conn)
         response = _post(pg_conn, self._form(src))

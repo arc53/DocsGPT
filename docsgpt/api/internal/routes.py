@@ -32,6 +32,9 @@ internal = Blueprint("internal", __name__)
 _SYNC_FIELDS = ("date", "model", "tokens", "chunk_count", "byte_size", "directory_structure")
 # The index totals a worker sends besides ``tokens``; an older worker sends neither.
 _TOTAL_FIELDS = ("chunk_count", "byte_size")
+# What describes a rebuilt index. A staged sync's write leaves them out: its
+# index is not live until the worker swaps it in, and the worker writes them then.
+_INDEX_FIELDS = ("model", "tokens", "chunk_count", "byte_size", "directory_structure")
 
 
 @internal.before_request
@@ -70,6 +73,8 @@ def upload_index_files():
     stored with them. An unreadable pickle answers 400 and stores nothing.
     A new source is filed in the ``folder_id`` its upload asked for, in the
     write that creates it; a source that exists already keeps its filing.
+    A sync marked ``staged`` writes neither the model nor the index's totals
+    and tree: they describe an index the worker swaps in only after this.
     """
     if "user" not in request.form:
         return {"status": "no user"}
@@ -195,6 +200,8 @@ def upload_index_files():
             # queued; name, type, remote_data, schedule and config may have
             # changed since, so a sync writes only what it rebuilt.
             update_fields = {key: update_fields[key] for key in _SYNC_FIELDS if key in update_fields}
+            if request.form.get("staged"):
+                update_fields = {key: value for key, value in update_fields.items() if key not in _INDEX_FIELDS}
             fingerprint = request.form.get("sync_fingerprint")
             stored_remote = existing.get("remote_data")
             if fingerprint is not None and isinstance(stored_remote, dict):
