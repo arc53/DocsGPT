@@ -133,6 +133,9 @@ export type Doc = {
   website?: { hosts: string[]; pages: number } | null;
   // How many files the source's tree holds; null for a flat source.
   files?: number | null;
+  // No files: converting it to a wiki turns it into one in place rather
+  // than copying it, which its editors may do (sources API).
+  blank?: boolean;
   // Files a connector source's last sync couldn't read (download or parse);
   // left out of its index until a sync reads them (sources API).
   filesFailed?: number;

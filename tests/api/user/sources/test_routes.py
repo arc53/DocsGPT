@@ -127,6 +127,22 @@ class TestCombinedJson:
         assert rows["flat"]["website"] is None
         assert rows["flat"]["files"] is None
 
+    def test_a_source_with_no_files_says_it_is_blank(self, app, pg_conn):
+        # A blank source converts to a wiki in place, which an editor of a shared one may do.
+        from docsgpt.api.user.sources.routes import CombinedJson
+
+        user = "u-list-blank"
+        _seed_source(pg_conn, user, name="filled", directory_structure={"a.md": {"type": "text/markdown"}})
+        _seed_source(pg_conn, user, name="blank", type="local")
+
+        with _patch_db(pg_conn), app.test_request_context("/api/sources"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = CombinedJson().get()
+
+        rows = {row["name"]: row for row in response.json}
+        assert (rows["filled"]["blank"], rows["blank"]["blank"]) == (False, True)
+
     def test_returns_empty_list_when_user_has_no_sources(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import CombinedJson
 
@@ -208,6 +224,8 @@ class TestPaginatedSources:
         by_name = {d["name"]: d for d in response.json["paginated"]}
         assert by_name["bucket"]["files"] == 2
         assert by_name["flat"]["files"] is None
+        # A blank source converts to a wiki in place, which an editor of a shared one may do.
+        assert (by_name["bucket"]["blank"], by_name["flat"]["blank"]) == (False, True)
 
     def test_search_filter(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import PaginatedSources

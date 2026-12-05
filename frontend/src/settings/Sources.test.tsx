@@ -466,6 +466,20 @@ describe('Sources access', () => {
       [VIEW, EDIT_CONFIG, TEST],
       false,
     ],
+    // A blank source is turned into a wiki in place, not copied, which its
+    // editors may do.
+    [
+      'editor of a blank source: converts it in place',
+      {
+        access: 'editor',
+        ownership: 'team',
+        team_access: 'editor',
+        allowed_actions: EDITOR,
+        blank: true,
+      },
+      [VIEW, EDIT_CONFIG, TEST, CONVERT],
+      false,
+    ],
     [
       'editor with editors_can_share / editors_can_delete',
       {

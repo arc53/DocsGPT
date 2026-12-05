@@ -307,7 +307,8 @@ export function useSourceActions({
       doc.id &&
       !wiki &&
       canEdit &&
-      canCopyToWiki(doc) &&
+      // A blank source becomes a wiki in place; any other is copied.
+      (canCopyToWiki(doc) || doc.blank) &&
       doc.ingestStatus !== 'processing' &&
       doc.ingestStatus !== 'failed'
     ) {

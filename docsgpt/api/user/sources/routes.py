@@ -597,6 +597,8 @@ class CombinedJson(Resource):
                     # to this list, and a website source opens as one.
                     "website": _website_summary(index),
                     "files": _file_count(index),
+                    # No files to copy: a wiki conversion enables it in place, which its editors may do.
+                    "blank": _source_is_blank(index),
                     # As in the paginated listing (SourcesRepository.list_for_user).
                     "ingestStatus": index.get("ingest_status"),
                     "sync_paused": sync_pauses.get(str(index["id"])) or _sync_paused(index),
@@ -660,7 +662,8 @@ class PaginatedSources(Resource):
             "was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, "
             "indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) "
             "and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that "
-            "may not run, or that the source has turned off; else null). ``kind_counts`` "
+            "may not run, or that the source has turned off; else null). ``blank`` is true for a source with no "
+            "files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` "
             "counts every "
             "kind with the "
             "search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search "
@@ -857,6 +860,8 @@ class PaginatedSources(Resource):
                     "connectionId": _connection_id(doc) if owned else None,
                     "website": _website_summary(doc),
                     "files": _file_count(doc),
+                    # No files to copy: a wiki conversion enables it in place, which its editors may do.
+                    "blank": _source_is_blank(doc),
                     # A team source's sync skipped for want of a payer: its team connection's
                     # pause, derived now, else the scheduler's flag.
                     "sync_paused": sync_pauses.get(str(doc["id"])) or _sync_paused(doc),
