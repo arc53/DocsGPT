@@ -35,6 +35,10 @@ from typing import Any, Optional
 #: ``app_metadata`` key holding the C library (``musl`` or ``gnu``) of the server
 #: that last booted against this database.
 SERVER_LIBC_KEY = "postgres_server_libc"
+#: Stored under :data:`SERVER_LIBC_KEY` while a rebuild runs and after one fails:
+#: some indexes may be in one libc's order and some in the other's, so the next
+#: check rebuilds them whatever the server's libc.
+LIBC_REBUILDING = "rebuilding"
 #: Advisory lock serialising the libc check between processes that boot together.
 LIBC_LOCK_KEY = "docsgpt:server-libc-reindex"
 #: Seconds between attempts to take that lock.
@@ -292,9 +296,14 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
     recorded, unless :func:`_written_under_another_libc` says the data came from a
     glibc server.
 
-    Never raises: an index that fails to rebuild is logged, the libc stays
-    unrecorded so the next boot tries again, and the caller decides whether to
-    go on.
+    :data:`LIBC_REBUILDING` is recorded before the first ``REINDEX`` and replaced
+    by the libc only once every index is rebuilt, so a rebuild that failed or was
+    cut short is redone at the next check on whichever libc the server then has
+    (rolling the image back included).
+
+    Never raises: an index that fails to rebuild is logged, the rebuild stays
+    marked unfinished so the next boot tries again, and the caller decides
+    whether to go on.
 
     Args:
         uri: SQLAlchemy URI of the user-data database.
@@ -328,12 +337,20 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
                 repo.set(SERVER_LIBC_KEY, libc)
                 log.info("ensure_database_ready: recorded the Postgres server's C library (%s).", libc)
                 return LibcCheck.DONE
-            log.warning(
-                "ensure_database_ready: the Postgres server's C library is %s, the data was written under %s; "
-                "rebuilding the indexes on text, which the two sort differently.",
-                libc,
-                recorded or "another one",
-            )
+            if recorded == LIBC_REBUILDING:
+                log.warning(
+                    "ensure_database_ready: an earlier rebuild of the indexes on text did not finish; "
+                    "rebuilding them for the %s C library.",
+                    libc,
+                )
+            else:
+                log.warning(
+                    "ensure_database_ready: the Postgres server's C library is %s, the data was written under %s; "
+                    "rebuilding the indexes on text, which the two sort differently.",
+                    libc,
+                    recorded or "another one",
+                )
+            repo.set(SERVER_LIBC_KEY, LIBC_REBUILDING)
             failed = _reindex_libc_collated(conn, log)
             if failed:
                 log.error(

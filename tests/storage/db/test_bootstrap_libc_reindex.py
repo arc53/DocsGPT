@@ -190,6 +190,15 @@ def _record(connect, value: str) -> None:
         conn.execute("INSERT INTO app_metadata (key, value) VALUES (%s, %s)", (SERVER_LIBC_KEY, value))
 
 
+def _plant_duplicate(connect) -> None:
+    """A unique index holding a duplicate, as one the old sort order let a duplicate into would."""
+    with connect() as conn:
+        conn.execute("INSERT INTO words VALUES ('a', 1), ('a', 2)")
+        # Built while the duplicate is hidden by its predicate, then the predicate is widened.
+        conn.execute("CREATE UNIQUE INDEX words_unique ON words (word) WHERE n = 1")
+        conn.execute("UPDATE pg_index SET indpred = NULL WHERE indexrelid = 'words_unique'::regclass")
+
+
 @pytest.fixture
 def server(monkeypatch):
     """Pretend the server reports ``version()`` as the test sets it.
@@ -251,24 +260,45 @@ class TestAgainstARealServer:
         assert _filenodes(connect)["words_word"] != before["words_word"]
         assert _recorded(connect) == "musl"
 
-    def test_an_index_that_fails_to_rebuild_leaves_the_new_libc_unrecorded_for_the_next_boot(
+    def test_an_index_that_fails_to_rebuild_leaves_the_rebuild_marked_unfinished_for_the_next_boot(
         self, scratch_db, server, caplog
     ):
         """A unique index the old order let a duplicate into cannot be rebuilt until the duplicate goes."""
         uri, connect = scratch_db
         _record(connect, "gnu")
-        with connect() as conn:
-            conn.execute("INSERT INTO words VALUES ('a', 1), ('a', 2)")
-            # Built while the duplicate is hidden by its predicate, then the predicate is widened.
-            conn.execute("CREATE UNIQUE INDEX words_unique ON words (word) WHERE n = 1")
-            conn.execute("UPDATE pg_index SET indpred = NULL WHERE indexrelid = 'words_unique'::regclass")
+        _plant_duplicate(connect)
 
         with caplog.at_level(logging.INFO):
             assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.FAILED
 
-        assert _recorded(connect) == "gnu"
+        assert _recorded(connect) == bootstrap.LIBC_REBUILDING
         assert "words_unique" in caplog.text and "REINDEX" in caplog.text
         assert "postgres-init" in caplog.text, "the advice covers Kubernetes, where nothing restarts the Job"
+
+    @pytest.mark.parametrize("now", [MUSL, GNU])
+    def test_an_unfinished_rebuild_is_redone_on_any_libc(self, scratch_db, server, now):
+        """Rolling the image back after a partial rebuild leaves indexes in the other order: rebuild them."""
+        uri, connect = scratch_db
+        _record(connect, bootstrap.LIBC_REBUILDING)
+        server["version"] = now
+        before = _filenodes(connect)
+
+        assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.DONE
+
+        assert _filenodes(connect)["words_word"] != before["words_word"]
+        assert _recorded(connect) == server_libc(now)
+
+    def test_a_partial_rebuild_rolled_back_to_glibc_is_rebuilt_there(self, scratch_db, server):
+        uri, connect = scratch_db
+        _record(connect, "gnu")
+        _plant_duplicate(connect)
+        reindex_if_server_libc_changed(uri, LOG)  # musl: words_word rebuilt, words_unique fails
+        mid = _filenodes(connect)
+
+        server["version"] = GNU
+        reindex_if_server_libc_changed(uri, LOG)
+
+        assert _filenodes(connect)["words_word"] != mid["words_word"], "rebuilt back in glibc order"
 
     def test_a_database_not_migrated_yet_is_left_for_after_the_migrations(self, scratch_db, server):
         uri, connect = scratch_db
