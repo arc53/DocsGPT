@@ -322,7 +322,7 @@ def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> LibcCheck:
     engine = create_engine(uri, isolation_level="AUTOCOMMIT", poolclass=NullPool, pool_pre_ping=False)
     try:
         with engine.connect() as conn:
-            if conn.execute(text("SELECT to_regclass('public.app_metadata')")).scalar() is None:
+            if conn.execute(text("SELECT to_regclass('app_metadata')")).scalar() is None:
                 return LibcCheck.NOT_MIGRATED
             libc = server_libc(_server_version(conn))
             if libc is None:

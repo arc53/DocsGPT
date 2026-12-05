@@ -307,6 +307,21 @@ class TestAgainstARealServer:
 
         assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.NOT_MIGRATED
 
+    def test_app_metadata_is_found_through_the_search_path(self, scratch_db, server):
+        """As Alembic and AppMetadataRepository find it, in whichever schema the URI's search_path names."""
+        uri, connect = scratch_db
+        with connect() as conn:
+            conn.execute("CREATE SCHEMA app")
+            conn.execute("ALTER TABLE public.app_metadata SET SCHEMA app")
+        app_uri = make_url(uri).update_query_dict({"options": "-csearch_path=app"}).render_as_string(
+            hide_password=False
+        )
+
+        assert reindex_if_server_libc_changed(app_uri, LOG) is LibcCheck.DONE
+
+        with connect() as conn:
+            assert conn.execute("SELECT value FROM app.app_metadata WHERE key = %s", (SERVER_LIBC_KEY,)).fetchone()
+
     def test_an_unknown_platform_is_neither_recorded_nor_rebuilt(self, scratch_db, server):
         uri, connect = scratch_db
         server["version"] = "PostgreSQL 16.2 on aarch64-apple-darwin23.4.0, compiled by Apple clang 15"
