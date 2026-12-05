@@ -98,7 +98,7 @@ export const sourceDetailLine = (
       ? [connectionLabel(t, connection, doc.files), schedule]
       : [
           schedule ?? (synced ? formatDate(synced) : null),
-          doc.tokens
+          doc.tokens != null
             ? t('settings.sources.tokenCount', {
                 tokens: formatTokens(+doc.tokens),
               })

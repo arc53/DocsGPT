@@ -105,6 +105,10 @@ describe('sourceDetailLine', () => {
   it('leaves out what it does not know', () => {
     expect(sourceDetailLine(t, doc({ date: '', tokens: null }))).toBe('');
   });
+
+  it('shows a counted zero, unlike an unknown count', () => {
+    expect(sourceDetailLine(t, doc({ date: '', tokens: 0 }))).toBe('0 tokens');
+  });
 });
 
 describe('sourceCardLine', () => {
