@@ -878,11 +878,43 @@ def stable_keys_tag() -> str:
     return hashlib.sha256(json.dumps(sorted(STABLE_METADATA_KEYS)).encode("utf-8")).hexdigest()[:16]
 
 
+#: Volatile on purpose (M04): a value that moves while the document does not must never rewrite
+#: it. Web pages keep their ``ETag`` / ``Last-Modified`` as ``http_etag`` / ``http_last_modified``
+#: (a deploy changes them for every page), Reddit its ``post_score`` / ``post_num_comments``.
+#: A document whose stable values embed an upstream revision that moves on its own (a GitHub commit in
+#: its permalink) names it in ``revision`` (``document_identity.REVISION_FIELD``, itself volatile):
+#: :func:`stable_metadata` reads those values with the revision replaced by :data:`REVISION_MARK`.
+REVISION_MARK = "{revision}"
+_MIN_REVISION_CHARS = 7
+
+
+def _without_revision(value: Any, revision: str) -> Any:
+    """``value`` with every occurrence of ``revision`` in its strings replaced by :data:`REVISION_MARK`."""
+    if isinstance(value, str):
+        return value.replace(revision, REVISION_MARK)
+    if isinstance(value, dict):
+        return {key: _without_revision(item, revision) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_revision(item, revision) for item in value]
+    return value
+
+
 def stable_metadata(metadata: Any) -> Dict[str, Any]:
-    """The stable keys of a chunk's metadata (:data:`STABLE_METADATA_KEYS`); a null value reads as absent."""
+    """The stable keys of a chunk's metadata (:data:`STABLE_METADATA_KEYS`), as the change hash reads them.
+
+    A null value reads as absent. When the chunk names the revision its links
+    are pinned to (``revision``, at least 7 characters), every occurrence of
+    it reads as :data:`REVISION_MARK`, so a new revision alone changes nothing.
+    """
+    from docsgpt.storage.db.document_identity import REVISION_FIELD
+
     if not isinstance(metadata, dict):
         return {}
-    return {key: metadata[key] for key in STABLE_METADATA_KEYS if metadata.get(key) is not None}
+    stable = {key: metadata[key] for key in STABLE_METADATA_KEYS if metadata.get(key) is not None}
+    revision = metadata.get(REVISION_FIELD)
+    if isinstance(revision, str) and len(revision) >= _MIN_REVISION_CHARS:
+        stable = _without_revision(stable, revision)
+    return stable
 
 
 def _stored_text(text: Any) -> str:

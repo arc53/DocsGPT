@@ -18,7 +18,7 @@ from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote, fetch_failure
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
-from docsgpt.storage.db.document_identity import document_facts, github_key
+from docsgpt.storage.db.document_identity import REVISION_FIELD, document_facts, github_key
 
 logger = logging.getLogger(__name__)
 
@@ -763,19 +763,20 @@ class GitHubLoader(BaseRemote):
         return documents
 
     def _facts(self, branch: str, file_path: str) -> Dict[str, Any]:
-        """What the load's responses said about one file (M04): its blob id, the commit, branch and licence.
+        """What the load's responses said about one file (M04): its blob id, branch, licence and the commit.
 
-        Only what the load already read; nothing is requested per file (the
-        last commit that touched a file would cost one request each, so it
-        is not kept).
+        The commit is the file's ``revision`` (``document_identity.REVISION_FIELD``):
+        its link is pinned to it, and a new commit that leaves the file's blob
+        alone changes nothing the sync compares, so the file keeps its older
+        permalink (same content). Only what the load already read; nothing is
+        requested per file (the last commit that touched a file would cost one
+        request each, so it is not kept).
         """
-        return {
-            "commit": self.commit,
-            **document_facts(
-                version=self.blob_shas.get(file_path),
-                origin={"commit": self.commit, "branch": branch, "license": self.license},
-            ),
-        }
+        return document_facts(
+            version=self.blob_shas.get(file_path),
+            origin={"branch": branch, "license": self.license},
+            revision=self.commit,
+        )
 
     @staticmethod
     def _document(
@@ -785,19 +786,19 @@ class GitHubLoader(BaseRemote):
 
         No title: a file has none upstream, so it is titled by its file name
         when its identity is stamped (``stamp_remote_documents``). Its link
-        points at the commit the load read (``facts["commit"]``), so it shows
-        the indexed text however the branch moves on; at the branch when the
-        commit is unknown (the per-file path).
+        points at the commit the load read (the facts' ``revision``), so it
+        shows the indexed text however the branch moves on; at the branch when
+        the commit is unknown (the per-file path).
 
         Args:
             repo_name: ``owner/name``.
             branch: The branch read.
             file_path: The file's repository path.
             text: Its text.
-            facts: ``{"commit": sha or None, **document_facts(...)}`` (:meth:`_facts`).
+            facts: The file's ``document_facts`` (:meth:`_facts`).
         """
         facts = dict(facts or {})
-        ref = facts.pop("commit", None) or branch
+        ref = facts.get(REVISION_FIELD) or branch
         url = f"https://github.com/{repo_name}/blob/{ref}/{file_path}"
         owner, _, repo = repo_name.partition("/")
         return Document(

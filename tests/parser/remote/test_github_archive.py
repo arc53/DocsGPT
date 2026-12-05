@@ -82,7 +82,9 @@ class TestArchiveIngest:
             "doc_key": "owner/repo:src/app.py",
             "url": "https://github.com/owner/repo/blob/0123abc/src/app.py",
             "version": git_blob_sha(b"print('hi')"),
-            "origin": {"commit": "0123abc", "branch": "main"},
+            "origin": {"branch": "main"},
+            # The commit the link is pinned to: volatile, out of the change hash (``revision``).
+            "revision": "0123abc",
         }
 
     def test_the_commit_is_the_pax_headers_full_id_and_the_licence_the_repositorys(self, monkeypatch):
@@ -105,7 +107,8 @@ class TestArchiveIngest:
 
         assert doc.extra_info["url"] == f"https://github.com/owner/repo/blob/{commit}/docs/guide.md"
         assert doc.extra_info["version"] == git_blob_sha(b"guide")
-        assert doc.extra_info["origin"] == {"commit": commit, "branch": "trunk", "license": "Apache-2.0"}
+        assert doc.extra_info["origin"] == {"branch": "trunk", "license": "Apache-2.0"}
+        assert doc.extra_info["revision"] == commit
 
     def test_a_licence_github_cannot_name_is_kept_by_its_name(self):
         from docsgpt.parser.remote.github_loader import _license_name

@@ -617,15 +617,33 @@ class TestWebsiteTracer:
 
         remote_world.check([Expected(
             SETUP_URL, "setup.md", "Setup guide", None, url=SETUP_URL, stored=SETUP_URL, path="guide/setup.md",
-            facts={
-                "version": '"v7"', "media_type": "text/html", "author": "Ada Lovelace",
-                "origin_created_at": "2024-01-02T03:04:05+00:00", "origin_modified_at": "2024-03-05T10:00:00+00:00",
-            },
-            origin={"canonical_url": SETUP_URL, "language": "en", "last_modified": headers["Last-Modified"]},
+            facts={"media_type": "text/html", "author": "Ada Lovelace",
+                   "origin_created_at": "2024-01-02T03:04:05+00:00"},
+            origin={"canonical_url": SETUP_URL, "language": "en"},
         )])
         row = remote_world.rows()[SETUP_URL]
-        # Ours, not upstream's: the fetch time is never an origin date.
-        assert row["fetched_at"] is not None and row["fetched_at"] != row["origin_modified_at"]
+        # Ours, not upstream's: the fetch time is never an origin date, nor is a response header.
+        assert row["fetched_at"] is not None and row["origin_modified_at"] is None and row["version"] is None
+        for chunk in remote_world.store().get_chunks():
+            meta = chunk["metadata"]
+            assert (meta["http_etag"], meta["http_last_modified"]) == ('"v7"', headers["Last-Modified"])
+
+    def test_a_resync_where_only_the_validators_moved_rewrites_nothing(self, remote_world, fake_web):
+        """A deploy moves ETag and Last-Modified for a page whose text did not change: volatile, so nothing happens."""
+        sites = {SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents.") + (
+            {"ETag": '"v1"', "Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"},
+        )}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL))
+        held = {cid: dict(chunk) for cid, chunk in remote_world.store().chunks.items()}
+        remote_world.embedded.clear()
+
+        sites[SETUP_URL] = sites[SETUP_URL][:2] + ({"ETag": '"v2"', "Last-Modified": "Wed, 06 Mar 2024 10:00:00 GMT"},)
+        result = remote_world.sync("website", _site(SETUP_URL))
+
+        assert remote_world.embedded == []
+        assert result.get("files_metadata_updated", 0) == 0 and result.get("files_changed", 0) == 0
+        assert remote_world.store().chunks == held
 
     def test_an_existing_page_gains_its_facts_on_its_next_sync_without_embedding(
         self, remote_world, fake_web, monkeypatch,
@@ -650,7 +668,7 @@ class TestWebsiteTracer:
         assert sorted(remote_world.store().chunks) == held
         remote_world.check([Expected(
             SETUP_URL, "setup.md", "Setup guide", None, url=SETUP_URL, stored=SETUP_URL, path="guide/setup.md",
-            facts={"version": '"v1"', "media_type": "text/html"},
+            facts={"media_type": "text/html"},
         )])
 
     def test_two_hosts_serving_one_path_are_two_documents(self, remote_world, fake_web):
@@ -701,7 +719,7 @@ def _gh(path: str, content: bytes) -> Expected:
     name = path.rsplit("/", 1)[-1]
     return Expected(
         f"acme/handbook:{path}", name, name, content.strip(), url=_blob(path), stored=_blob(path), path=path,
-        facts={"version": git_blob_sha(content)}, origin={"commit": GITHUB_COMMIT, "branch": "main"},
+        facts={"version": git_blob_sha(content)}, origin={"branch": "main"},
     )
 
 
@@ -728,6 +746,28 @@ class TestGitHubTracer:
         assert second[key]["id"] == first[key]["id"]
 
         remote_world.delete()
+
+    def test_a_commit_that_touches_one_file_rewrites_no_other(self, remote_world, github_repo, monkeypatch):
+        """The links pin the commit, but a new commit leaves an unchanged file alone: its older permalink holds."""
+        from tests.parser.remote import test_github_archive
+
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        remote_world.ingest("github", GITHUB_REPO)
+        readme = {cid: dict(chunk) for cid, chunk in remote_world.store().chunks.items()
+                  if chunk["metadata"]["path"] == "README.md"}
+        remote_world.embedded.clear()
+
+        # The next commit edits the guide only.
+        monkeypatch.setattr(test_github_archive, "PREFIX", "owner-repo-4567def")
+        github_repo["docs/guide.md"] = NOTES_EDITED
+        result = remote_world.sync("github", GITHUB_REPO)
+
+        assert (result["files_changed"], result.get("files_metadata_updated", 0)) == (1, 0)
+        assert {cid: chunk for cid, chunk in remote_world.store().chunks.items() if cid in readme} == readme
+        guide = [c for c in remote_world.store().get_chunks() if c["metadata"]["path"] == "docs/guide.md"]
+        new_link = "https://github.com/Acme/Handbook/blob/4567def/docs/guide.md"
+        assert guide and all(chunk["metadata"]["url"] == new_link for chunk in guide)
+        assert remote_world.rows()["acme/handbook:docs/guide.md"]["url"] == new_link
 
     def test_an_existing_source_gains_its_identity_on_its_next_sync_without_embedding(
         self, remote_world, github_repo, monkeypatch,

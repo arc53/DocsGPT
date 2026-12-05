@@ -809,25 +809,22 @@ class TestPageFacts:
         )
 
         meta = doc.extra_info
-        assert meta["version"] == 'W/"abc123"'
         assert meta["media_type"] == "text/html"
         assert meta["author"] == "Ada Lovelace"
         assert meta["origin_created_at"] == "2024-01-02T03:04:05+00:00"
-        # The page's own modified time wins over the header's.
         assert meta["origin_modified_at"] == "2024-03-04T04:06:07+00:00"
-        assert meta["origin"] == {
-            "last_modified": "Tue, 05 Mar 2024 10:00:00 GMT",
-            "canonical_url": "https://docs.example.com/guide/setup-v2",
-            "language": "en-GB",
-        }
-        assert "fetched_at" not in meta
+        assert meta["origin"] == {"canonical_url": "https://docs.example.com/guide/setup-v2", "language": "en-GB"}
+        # The response's validators are kept, volatile: a deploy moves them for unchanged pages.
+        assert (meta["http_etag"], meta["http_last_modified"]) == ('W/"abc123"', "Tue, 05 Mar 2024 10:00:00 GMT")
+        assert "version" not in meta and "fetched_at" not in meta
 
-    def test_without_its_own_dates_a_page_is_modified_when_its_header_says(self):
+    def test_the_header_is_no_origin_date(self):
+        """``Last-Modified`` moves on a deploy whatever the page says, so it never becomes the page's date."""
         doc = page_document(
             _page(f"<main>{ARTICLE}</main>").encode(), "text/html", URL,
             headers={"Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"},
         )
-        assert doc.extra_info["origin_modified_at"] == "2024-03-05T10:00:00+00:00"
+        assert "origin_modified_at" not in doc.extra_info
         assert "origin_created_at" not in doc.extra_info and "author" not in doc.extra_info
 
     def test_an_author_given_as_an_address_is_no_name_and_a_non_web_canonical_is_dropped(self):
@@ -841,4 +838,4 @@ class TestPageFacts:
 
     def test_plain_text_keeps_the_response_facts(self):
         doc = page_document(b"# Notes\nplain", "text/markdown", URL, headers={"ETag": '"v1"'})
-        assert (doc.extra_info["version"], doc.extra_info["media_type"]) == ('"v1"', "text/markdown")
+        assert (doc.extra_info["http_etag"], doc.extra_info["media_type"]) == ('"v1"', "text/markdown")

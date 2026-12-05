@@ -242,6 +242,11 @@ FACT_FIELDS = ("upstream_id", "media_type", "version", "origin_created_at", "ori
 #: its own (a score, a comment count) goes in a key of its own, outside it.
 ORIGIN_FIELD = "origin"
 _DATE_FIELDS = ("origin_created_at", "origin_modified_at")
+#: The chunk key of the upstream revision a document's links are pinned to (a GitHub commit), when the
+#: revision moves without the document changing. Volatile, and the change hash reads every stable value
+#: with the revision taken out (``incremental.stable_metadata``): a new commit that leaves a file alone
+#: rewrites nothing, and the file keeps its older permalink, which shows the same content.
+REVISION_FIELD = "revision"
 
 
 def _clean_text(value: Any) -> Optional[str]:
@@ -313,6 +318,7 @@ def document_facts(
     origin_modified_at: Any = None,
     author: Any = None,
     origin: Optional[Mapping[str, Any]] = None,
+    revision: Any = None,
 ) -> Dict[str, Any]:
     """What upstream says about a document, as the chunk metadata that carries it (M04).
 
@@ -333,6 +339,7 @@ def document_facts(
         origin_modified_at: When upstream says it last changed.
         author: Its author's name, as upstream gives it.
         origin: Origin-specific stable facts (:data:`ORIGIN_FIELD`), JSON values.
+        revision: The upstream revision the document's links pin (:data:`REVISION_FIELD`).
 
     Returns:
         ``{field: value}`` for each known fact; dates as ISO 8601 UTC strings.
@@ -354,6 +361,9 @@ def document_facts(
     extras = _clean_origin(origin) if isinstance(origin, Mapping) else None
     if extras:
         facts[ORIGIN_FIELD] = extras
+    pinned = _clean_text(revision)
+    if pinned:
+        facts[REVISION_FIELD] = pinned
     return facts
 
 

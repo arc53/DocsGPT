@@ -298,6 +298,25 @@ class TestFileHashes:
         for key in ("post_score", "post_num_comments", "fetched_at"):
             assert key not in incremental.STABLE_METADATA_KEYS
 
+    def test_a_new_revision_alone_changes_neither_hash(self):
+        """A GitHub file whose blob is unchanged keeps its hashes when only the pinned commit moved."""
+        def meta(commit):
+            url = f"https://github.com/o/r/blob/{commit}/a.md"
+            return {"url": url, "source": url, "version": "blob1", "revision": commit}
+
+        assert incremental.file_hashes(["x"], [meta("a" * 40)]) == incremental.file_hashes(["x"], [meta("b" * 40)])
+        changed = {**meta("b" * 40), "version": "blob2"}
+        assert incremental.file_hashes(["x"], [meta("a" * 40)])["meta_sha"] != incremental.file_hashes(
+            ["x"], [changed])["meta_sha"]
+
+    def test_a_short_revision_is_not_taken_out(self):
+        assert incremental.stable_metadata({"title": "abc", "revision": "abc"}) == {"title": "abc"}
+
+    def test_web_validators_are_volatile(self):
+        meta = {"title": "Page", "url": "https://x/p", "http_etag": '"1"', "http_last_modified": "Mon"}
+        assert incremental.file_hashes(["x"], [meta]) == incremental.file_hashes(
+            ["x"], [{**meta, "http_etag": '"2"', "http_last_modified": "Tue"}])
+
     def test_a_null_value_reads_as_absent(self):
         assert incremental.file_hashes(["x"], [{"title": None}]) == incremental.file_hashes(["x"], [{}])
 

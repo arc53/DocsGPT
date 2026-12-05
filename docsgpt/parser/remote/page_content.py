@@ -1180,32 +1180,33 @@ def _without_nul(text: str) -> str:
 def _page_facts(
     content_type: Optional[str], headers: Optional[Any], page: Optional[PageContent] = None,
 ) -> Dict[str, Any]:
-    """What the response and the page say about the page (M04, ``document_facts``), from the one fetch.
+    """What the response and the page say about the page (M04), from the one fetch.
 
-    ``version`` is the ``ETag``; the modified time is the page's own
-    (``article:modified_time``...), else the ``Last-Modified`` header; the
-    published time and author are the page's ``<meta>``. ``origin`` keeps the
-    ``Last-Modified`` header as given, the canonical address and the
-    language. Upstream's dates only: the fetch time is not one of them.
+    The stable facts (``document_facts``) are what the page says of itself:
+    its ``<meta>`` author and published and modified times, its canonical
+    address and language, and its media type. The response's ``ETag`` and
+    ``Last-Modified`` are kept as ``http_etag`` / ``http_last_modified``,
+    which are volatile: a deploy changes them for every page whose text did
+    not change, and that must not rewrite them. The fetch time is not an
+    origin date.
     """
     def header(name: str) -> Optional[str]:
         value = headers.get(name) if headers is not None else None
         return _without_nul(_header_text(value)).strip() or None if isinstance(value, str) else None
 
-    last_modified = header("Last-Modified")
     language = _without_nul(page.language or "").strip() if page is not None else ""
-    return document_facts(
+    facts = document_facts(
         media_type=_media_type(content_type) or None,
-        version=header("ETag"),
         origin_created_at=page.published if page is not None else None,
-        origin_modified_at=(page.modified if page is not None else None) or last_modified,
+        origin_modified_at=page.modified if page is not None else None,
         author=page.author if page is not None else None,
-        origin={
-            "last_modified": last_modified,
-            "canonical_url": page.canonical if page is not None else None,
-            "language": language,
-        },
+        origin={"canonical_url": page.canonical if page is not None else None, "language": language},
     )
+    for key, name in (("http_etag", "ETag"), ("http_last_modified", "Last-Modified")):
+        value = header(name)
+        if value:
+            facts[key] = value
+    return facts
 
 
 def page_document(
@@ -1228,7 +1229,7 @@ def page_document(
         explicit: The page was added by its address, not found by a crawl or
             sitemap; JSON is then kept as text too.
         headers: The response's headers, for its ``ETag`` and ``Last-Modified``
-            (``_page_facts``); nothing else is fetched for them.
+            (``_page_facts``, volatile); nothing else is fetched for them.
 
     Returns:
         The document, or ``None`` for a binary response (a PDF or image a
