@@ -409,7 +409,10 @@ class WikiTool(Tool):
         files = []
         for page in pages:
             page_path = page["path"]
-            self._saw(page)
+            # A listing shows no content: it sets the version a write checks
+            # only for a page this run hasn't read, never moves one it has.
+            if page_path not in self._seen_versions:
+                self._saw(page)
             if page_path.startswith(search_path):
                 relative = page_path[len(search_path):]
                 if relative:

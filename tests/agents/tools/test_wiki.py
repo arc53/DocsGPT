@@ -961,6 +961,19 @@ class TestTheAgentWritesAtTheVersionItRead:
         assert "changed since it was read" in result
         assert self._content(pg_conn, source_id, "/a.md") == "three"
 
+    def test_a_listing_keeps_the_version_of_a_page_read_before(self, pg_wiki, pg_conn):
+        # The listing shows no content, so it doesn't stand for having read the new text.
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "one")
+        tool.execute_action("wiki_view", path="/docs/a.md")
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "two")
+        tool.execute_action("wiki_view", path="/docs/")
+
+        result = tool.execute_action("wiki_create", path="/docs/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/docs/a.md") == "two"
+
     def test_insert_after_a_human_edit_conflicts(self, pg_wiki, pg_conn):
         tool, source_id = pg_wiki
         self._human_edit(pg_conn, source_id, "/a.md", "one")
