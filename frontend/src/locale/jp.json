@@ -1568,6 +1568,7 @@
       "preview": "アーティファクトのプレビュー",
       "restore": "復元",
       "restoreFailed": "復元に失敗しました",
+      "scrollToPrompt": "プロンプトへ移動",
       "todo": {
         "done": "{{count}} 件完了",
         "empty": "ToDo はまだありません",

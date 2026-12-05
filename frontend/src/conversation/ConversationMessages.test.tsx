@@ -85,12 +85,26 @@ vi.mock('./AddToKnowledgeAction', () => ({
 // The scroller's own props, to read whether it may follow the bottom.
 const scroller = vi.hoisted(() => ({
   autoScroll: [] as (boolean | undefined)[],
+  scrolls: [] as [string, unknown][],
 }));
 vi.mock('../components/ui/message-scroller', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../components/ui/message-scroller')>();
   return {
     ...actual,
+    useMessageScroller: () => {
+      const api = actual.useMessageScroller();
+      return {
+        ...api,
+        scrollToMessage: (
+          messageId: string,
+          options?: Parameters<typeof api.scrollToMessage>[1],
+        ) => {
+          scroller.scrolls.push([messageId, options]);
+          return api.scrollToMessage(messageId, options);
+        },
+      };
+    },
     MessageScrollerProvider: (
       props: React.ComponentProps<typeof actual.MessageScrollerProvider>,
     ) => {
@@ -343,6 +357,215 @@ describe('ConversationMessages', () => {
     renderEmpty(false);
     expect(container.querySelector('[data-testid="hero"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+  });
+
+  it('jumps to a prompt through the message scroller', () => {
+    scroller.scrolls.length = 0;
+    const register = vi.fn();
+    act(() => {
+      root.render(
+        <ConversationMessages
+          handleQuestion={() => undefined}
+          handleQuestionSubmission={() => undefined}
+          queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+          status="idle"
+          registerPromptJump={register}
+        />,
+      );
+    });
+
+    const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+    act(() => jump(0));
+
+    expect(scroller.scrolls).toHaveLength(1);
+    expect(scroller.scrolls[0][0]).toBe('q-0');
+    expect(scroller.scrolls[0][1]).toMatchObject({ align: 'start' });
+  });
+
+  it('keeps a jumped-to prompt in view when the viewport resizes', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+            status="idle"
+            registerPromptJump={register}
+          />,
+        );
+      });
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      const resized = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+
+      resized();
+      // The narrower layout moved the prompt, so it is measured again.
+      expect(scroller.scrolls).toHaveLength(2);
+      expect(scroller.scrolls[1][0]).toBe('q-0');
+      expect(scroller.scrolls[1][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      // A scroll gesture hands the view back to the reader.
+      act(() => {
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
+        );
+      });
+      resized();
+      expect(scroller.scrolls).toHaveLength(2);
+
+      // A native scrollbar drag starts with a pointer down on the viewport,
+      // which must release the target too.
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(3);
+      act(() => {
+        viewport.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true }),
+        );
+      });
+      resized();
+      expect(scroller.scrolls).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the jumped-to prompt at the top after the chat reflows', async () => {
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true })),
+    );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
+      frames.push(frame);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const flush = () =>
+      act(async () => {
+        await Promise.resolve();
+        for (let pass = 0; pass < 10 && frames.length > 0; pass += 1)
+          for (const frame of frames.splice(0)) frame(0);
+      });
+    let viewport: HTMLElement | null = null;
+    const layout = (
+      offset: number,
+    ): Record<string, { top: number; height: number }> => ({
+      'q-0': { top: 1000 + offset, height: 120 },
+      'q-1': { top: 1300 + offset, height: 120 },
+      'q-2': { top: 1500 + offset, height: 120 },
+    });
+    let positions = layout(0);
+    const box = (top: number, height: number) =>
+      ({ top, bottom: top + height, height }) as DOMRect;
+    const geometry = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const position = positions[this.dataset.messageId ?? ''];
+        if (position) {
+          const scrollTop = viewport?.scrollTop ?? 0;
+          return box(position.top - scrollTop, position.height);
+        }
+        if (this.dataset.slot === 'message-scroller-viewport')
+          return box(0, 400);
+        if (this.dataset.slot === 'message-scroller-content')
+          return box(-(viewport?.scrollTop ?? 0), 2000);
+        return box(0, 0);
+      });
+    try {
+      const register = vi.fn();
+      const render = (queries: { prompt: string }[]) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={queries}
+              status="idle"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render([{ prompt: 'first' }, { prompt: 'second' }]);
+      viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      await flush();
+
+      render([{ prompt: 'first' }, { prompt: 'second' }, { prompt: 'third' }]);
+      await flush();
+      expect(positions['q-2'].top - viewport.scrollTop).toBe(64);
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      await flush();
+      expect(viewport.scrollTop).toBe(1000);
+
+      // A narrower panel wraps the text, so the prompt sits lower than before.
+      positions = layout(200);
+      act(() => {
+        for (const observer of observers.filter((o) => o.el === viewport))
+          observer.cb([], observer as unknown as ResizeObserver);
+      });
+      await flush();
+      expect(viewport.scrollTop).toBe(1200);
+    } finally {
+      geometry.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('collapses the pin spacer once it has scrolled below the fold', () => {

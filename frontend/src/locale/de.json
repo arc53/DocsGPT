@@ -1577,6 +1577,7 @@
       "preview": "Artefaktvorschau",
       "restore": "Wiederherstellen",
       "restoreFailed": "Wiederherstellung fehlgeschlagen",
+      "scrollToPrompt": "Zum Prompt scrollen",
       "todo": {
         "done": "{{count}} erledigt",
         "empty": "Noch keine Aufgaben",

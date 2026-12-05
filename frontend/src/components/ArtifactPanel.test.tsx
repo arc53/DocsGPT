@@ -262,4 +262,107 @@ describe('ArtifactPanel', () => {
     expect(card.getAttribute('data-variant')).toBe('filled');
     expect(card.getAttribute('data-padding')).toBe('sm');
   });
+
+  it('scrolls to the prompt that produced the version it shows', async () => {
+    documentMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        artifact: {
+          id: 'a1',
+          kind: 'document',
+          title: 'QBR',
+          current_version: 2,
+          versions: [
+            { version: 1, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+            { version: 2, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+          ],
+        },
+      }),
+    });
+    const promptIndexForVersion = vi.fn().mockReturnValue(3);
+    const onScrollToPrompt = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <ArtifactPanel
+            artifactId="a1"
+            version={2}
+            conversationId="c1"
+            promptIndexForVersion={promptIndexForVersion}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+    });
+
+    expect(promptIndexForVersion).toHaveBeenCalledWith('a1', 2);
+    const scroll = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'components.artifact.scrollToPrompt',
+    );
+    expect(scroll).toBeDefined();
+    await act(async () => scroll!.click());
+    expect(onScrollToPrompt).toHaveBeenCalledWith(3);
+  });
+
+  it('steps a full-width panel back before scrolling to the prompt', async () => {
+    localStorage.setItem('docsgpt-side-panel:artifact', 'full');
+    documentMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        artifact: {
+          id: 'a1',
+          kind: 'document',
+          title: 'QBR',
+          current_version: 1,
+          versions: [
+            { version: 1, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+          ],
+        },
+      }),
+    });
+    const onScrollToPrompt = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SidePanel
+          variant="docked"
+          expandable="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel
+            artifactId="a1"
+            version={1}
+            conversationId="c1"
+            promptIndexForVersion={() => 2}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+    });
+
+    const aside = container.querySelector<HTMLElement>(
+      '[data-slot="side-panel"]',
+    )!;
+    expect(aside.dataset.width).toBe('full');
+    const scroll = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'components.artifact.scrollToPrompt',
+    );
+    vi.useFakeTimers();
+    try {
+      await act(async () => scroll!.click());
+      expect(aside.dataset.width).toBe('half');
+      // The jump waits for the page beside the panel to have its new width,
+      // so the prompt is measured in the layout it lands in.
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(onScrollToPrompt).toHaveBeenCalledWith(2);
+    } finally {
+      vi.useRealTimers();
+    }
+    localStorage.removeItem('docsgpt-side-panel:artifact');
+  });
 });

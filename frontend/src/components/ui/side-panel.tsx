@@ -87,7 +87,17 @@ type SidePanelContextValue = {
   inDialog: boolean;
   close: () => void;
   titleId: string;
-  expand: { width: SidePanelWidth; next: () => void } | null;
+  expand: {
+    width: SidePanelWidth;
+    next: () => void;
+    /**
+     * Steps a full-width panel back to half, leaving narrower ones alone,
+     * and runs `onSettled` once it has stopped moving (straight away when
+     * there is no width change): a caller that measures the page beside it
+     * must do so in its final layout.
+     */
+    shrink: (onSettled?: () => void) => void;
+  } | null;
 };
 
 const SidePanelContext = React.createContext<SidePanelContextValue | null>(
@@ -100,6 +110,11 @@ function useSidePanel() {
     throw new Error('PanelHeader must be used inside a SidePanel');
   }
   return context;
+}
+
+/** The enclosing panel's context, or null where a panel does not host it. */
+function useOptionalSidePanel() {
+  return React.useContext(SidePanelContext);
 }
 
 type SidePanelBaseProps = {
@@ -220,6 +235,21 @@ function SidePanel({
       return { ...current, width: nextWidth };
     });
   }, [atLeast]);
+  const shrink = React.useCallback(
+    (onSettled?: () => void) => {
+      if (width !== 'full' || !expandable) {
+        onSettled?.();
+        return;
+      }
+      writeWidth(expandable, 'half');
+      setState((current) =>
+        current.width === 'full' ? { ...current, width: 'half' } : current,
+      );
+      if (!onSettled) return;
+      window.setTimeout(onSettled, prefersReducedMotion() ? 0 : DOCKED_MS);
+    },
+    [width, expandable],
+  );
 
   // A docked panel stays mounted while it shrinks out, showing what it held
   // when it closed (callers often drop the content with the open flag).
@@ -293,9 +323,9 @@ function SidePanel({
       inDialog: dialog,
       close,
       titleId,
-      expand: !dialog && expandable ? { width, next } : null,
+      expand: !dialog && expandable ? { width, next, shrink } : null,
     }),
-    [dialog, close, titleId, expandable, width, next],
+    [dialog, close, titleId, expandable, width, next, shrink],
   );
 
   if (dialog) {
@@ -509,5 +539,5 @@ function PanelFooter({ className, ...props }: React.ComponentProps<'div'>) {
   );
 }
 
-export { SidePanel, PanelHeader, PanelBody, PanelFooter };
+export { SidePanel, PanelHeader, PanelBody, PanelFooter, useOptionalSidePanel };
 export type { SidePanelProps, SidePanelSize, SidePanelWidth };

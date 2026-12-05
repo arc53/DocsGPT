@@ -217,11 +217,14 @@ export default function DocumentArtifactView({
   artifact,
   initialVersion,
   onRefresh,
+  onVersionChange,
 }: {
   artifact: DocumentArtifact;
   /** The version to show first (a card's); the current one when unset or gone. */
   initialVersion?: number;
   onRefresh: () => void;
+  /** The version now showing, for a caller that acts on it. */
+  onVersionChange?: (version: number) => void;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -238,6 +241,10 @@ export default function DocumentArtifactView({
   const [downloading, setDownloading] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    onVersionChange?.(selectedVersion);
+  }, [onVersionChange, selectedVersion]);
 
   // Guards async setState after the sidebar closes mid-request (the download /
   // restore promises can resolve after unmount), mirroring the sidebar's
