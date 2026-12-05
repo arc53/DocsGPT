@@ -301,6 +301,8 @@ class TestSeedText:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestExtractionLive:
     @pytest.fixture
     def store(self, monkeypatch, postgresql):
@@ -1188,6 +1190,8 @@ class TestFailedChunksAreRetried:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestSummaryNodeCount:
     """``nodes`` must describe the graph, not the number of upserts."""
 

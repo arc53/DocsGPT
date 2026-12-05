@@ -124,9 +124,14 @@ def scratch_db(postgresql_proc):
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     try:
         with connect(name) as conn:
+            # An explicit libc collation, or the database default when that is one (musl clusters
+            # import no named locales, but initdb still gives the database en_US.utf8).
             collation = conn.execute(
                 "SELECT collname FROM pg_collation WHERE collprovider = 'c' "
                 "AND collcollate NOT IN ('C', 'POSIX') ORDER BY collname LIMIT 1"
+            ).fetchone() or conn.execute(
+                "SELECT 'default' FROM pg_database WHERE datname = current_database() "
+                "AND datcollate NOT IN ('C', 'POSIX')"
             ).fetchone()
             if collation is None:
                 pytest.skip("the test cluster has no libc collation other than C")

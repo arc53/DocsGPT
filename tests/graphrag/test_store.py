@@ -72,6 +72,8 @@ def _embedding(seed: float) -> list:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestGraphStoreLive:
     @pytest.fixture
     def store(self, postgresql):
@@ -1435,6 +1437,8 @@ class TestGraphStoreParameterization:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestEntityPagesLive:
     """``entity_pages`` against a real pgvector-shaped table.
 
@@ -2230,6 +2234,8 @@ class TestCountNodesFailureModes:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestApplyChunkIsReplaySafe:
     """A retry after an ambiguous commit must not apply a chunk twice.
 
