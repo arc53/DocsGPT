@@ -461,15 +461,18 @@ class WikiTool(Tool):
             return f"Error: Page not found: {path}"
         content = str(page["content"])
         if view_range and len(view_range) == 2:
+            # Every error below shows nothing, so the version read before still stands.
             lines = content.split("\n")
-            start, end = view_range
-            start_idx = max(0, start - 1)
-            end_idx = min(len(lines), end)
-            if start_idx >= len(lines):
-                # Nothing shown: the version read before still stands.
+            try:
+                start, end = (int(bound) for bound in view_range)
+            except (TypeError, ValueError):
+                start, end = 0, 0
+            if start < 1 or end < start:
+                return "Error: view_range must be [start_line, end_line], 1-indexed, with start_line <= end_line."
+            if start > len(lines):
                 return f"Error: Line range out of bounds. Page has {len(lines)} lines."
+            selected = lines[start - 1:min(len(lines), end)]
             self._saw(page)
-            selected = lines[start_idx:end_idx]
             numbered = [f"{i}: {line}" for i, line in enumerate(selected, start=start)]
             return self._fence_page(path, "\n".join(numbered), page)
         self._saw(page)

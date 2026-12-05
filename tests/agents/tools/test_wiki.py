@@ -961,6 +961,43 @@ class TestTheAgentWritesAtTheVersionItRead:
         assert "changed since it was read" in result
         assert self._content(pg_conn, source_id, "/a.md") == "three"
 
+    @pytest.mark.parametrize("view_range", [[2, 1], [0, 0], [1, 0], [0, 2], [1, -1], [-2, -1], ["a", 1]])
+    def test_a_range_that_shows_no_lines_keeps_the_version_read_before(self, pg_wiki, pg_conn, view_range):
+        # Bug: a reversed or empty range showed nothing yet recorded the new version,
+        # so a write without a version overwrote the human's edit.
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "human line1\nhuman line2")
+
+        error = tool.execute_action("wiki_view", path="/a.md", view_range=view_range)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert error.startswith("Error: ")
+        assert "<wiki_page" not in error
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human line1\nhuman line2"
+
+    def test_a_one_line_range_refreshes_the_version(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "human line1\nhuman line2")
+
+        view = tool.execute_action("wiki_view", path="/a.md", view_range=[2, 2])
+
+        assert "2: human line2" in view
+        assert 'version="2"' in view
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+    def test_a_range_past_the_end_shows_up_to_the_last_line(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one\ntwo\nthree")
+
+        view = tool.execute_action("wiki_view", path="/a.md", view_range=[2, 99])
+
+        assert "2: two\n3: three\n</wiki_page>" in view
+
     def test_a_listing_keeps_the_version_of_a_page_read_before(self, pg_wiki, pg_conn):
         # The listing shows no content, so it doesn't stand for having read the new text.
         tool, source_id = pg_wiki
