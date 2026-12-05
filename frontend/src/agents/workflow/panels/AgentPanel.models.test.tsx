@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { type Node } from 'reactflow';
 
 import type { Model } from '../../../models/types';
@@ -92,21 +93,23 @@ describe('AgentPanel model picker', () => {
   const groupLabels = (modelsFromOwner?: boolean, models = MODELS) => {
     act(() => {
       root.render(
-        <AgentPanel
-          node={node}
-          onUpdate={vi.fn()}
-          nodes={[node]}
-          edges={[]}
-          availableModels={models}
-          modelsFromOwner={modelsFromOwner}
-          availableTools={[]}
-          documentOptions={[]}
-          jsonSchemaText=""
-          jsonSchemaError={null}
-          modelSupportsStructuredOutput
-          onJsonSchemaChange={vi.fn()}
-          onReloadTools={vi.fn(async () => [])}
-        />,
+        <MemoryRouter>
+          <AgentPanel
+            node={node}
+            onUpdate={vi.fn()}
+            nodes={[node]}
+            edges={[]}
+            availableModels={models}
+            modelsFromOwner={modelsFromOwner}
+            availableTools={[]}
+            documentOptions={[]}
+            jsonSchemaText=""
+            jsonSchemaError={null}
+            modelSupportsStructuredOutput
+            onJsonSchemaChange={vi.fn()}
+            onReloadTools={vi.fn(async () => [])}
+          />
+        </MemoryRouter>,
       );
     });
     return Array.from(
@@ -137,6 +140,15 @@ describe('AgentPanel model picker', () => {
     ).map((group) => group.textContent);
     expect(groups[0]).not.toContain('Ops model');
     expect(groups[1]).toContain('Ops model');
+  });
+
+  // The agent form names a model alone, without its provider.
+  it('lists each model by its name, without the provider', () => {
+    groupLabels();
+    const items = Array.from(
+      container.querySelectorAll('[data-testid="group"] [data-testid="item"]'),
+    ).map((item) => item.textContent);
+    expect(items).toEqual(['GPT A', 'Llama']);
   });
 
   it("names a team editor's custom models as the owner's", () => {

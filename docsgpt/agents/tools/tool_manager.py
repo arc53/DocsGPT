@@ -2,8 +2,19 @@ import importlib
 import inspect
 import os
 import pkgutil
+from typing import Optional, Type
 
 from docsgpt.agents.tools.base import Tool
+
+
+def tool_class(tool_name: str) -> Optional[Type[Tool]]:
+    """The Tool class run for ``tool_name``: the one its module defines, else the first one it imports."""
+    module = importlib.import_module(f"docsgpt.agents.tools.{tool_name}")
+    found = [
+        obj for _name, obj in inspect.getmembers(module, inspect.isclass) if issubclass(obj, Tool) and obj is not Tool
+    ]
+    own = [obj for obj in found if obj.__module__ == getattr(module, "__name__", None)]
+    return (own or found or [None])[0]
 
 
 class ToolManager:
@@ -17,37 +28,34 @@ class ToolManager:
         for finder, name, ispkg in pkgutil.iter_modules([tools_dir]):
             if name == "base" or name.startswith("__"):
                 continue
-            module = importlib.import_module(f"docsgpt.agents.tools.{name}")
-            for member_name, obj in inspect.getmembers(module, inspect.isclass):
-                if issubclass(obj, Tool) and obj is not Tool and not obj.internal:
-                    tool_config = self.config.get(name, {})
-                    self.tools[name] = obj(tool_config)
+            obj = tool_class(name)
+            if obj is not None and not obj.internal:
+                self.tools[name] = obj(self.config.get(name, {}))
 
     def load_tool(self, tool_name, tool_config, user_id=None):
         self.config[tool_name] = tool_config
-        module = importlib.import_module(f"docsgpt.agents.tools.{tool_name}")
-        for member_name, obj in inspect.getmembers(module, inspect.isclass):
-            if issubclass(obj, Tool) and obj is not Tool:
-                if (
-                    tool_name
-                    in {
-                        "mcp_tool",
-                        "notes",
-                        "memory",
-                        "todo_list",
-                        "scheduler",
-                        "remote_device",
-                        "code_executor",
-                        "artifact_generator",
-                        "read_document",
-                        "check_job",
-                        "monitor",
-                    }
-                    and user_id
-                ):
-                    return obj(tool_config, user_id)
-                else:
-                    return obj(tool_config)
+        obj = tool_class(tool_name)
+        if obj is None:
+            return None
+        if (
+            tool_name
+            in {
+                "mcp_tool",
+                "notes",
+                "memory",
+                "todo_list",
+                "scheduler",
+                "remote_device",
+                "code_executor",
+                "artifact_generator",
+                "read_document",
+                "check_job",
+                "monitor",
+            }
+            and user_id
+        ):
+            return obj(tool_config, user_id)
+        return obj(tool_config)
 
     def execute_action(self, tool_name, action_name, user_id=None, **kwargs):
         if tool_name not in self.tools:

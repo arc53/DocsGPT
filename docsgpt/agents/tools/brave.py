@@ -2,6 +2,7 @@ import logging
 
 import requests
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,63 @@ class BraveSearchTool(Tool):
                 "status_code": response.status_code,
                 "message": f"Image search failed with status code: {response.status_code}.",
             }
+
+    action_contracts = {
+        "brave_web_search": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "HTTP status of the Brave API call."),
+                    "results": obj(
+                        {
+                            "web": obj(
+                                {
+                                    "results": arr(
+                                        obj(
+                                            {
+                                                "title": scalar("string"),
+                                                "url": scalar("string"),
+                                                "description": scalar("string", "Snippet."),
+                                            }
+                                        )
+                                    )
+                                }
+                            )
+                        },
+                        description="Brave's web search response as its API returns it; only on success.",
+                    ),
+                    "message": scalar("string"),
+                },
+                required=["status_code", "message"],
+            ),
+            read_only=True,
+        ),
+        "brave_image_search": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "HTTP status of the Brave API call."),
+                    "results": obj(
+                        {
+                            "results": arr(
+                                obj(
+                                    {
+                                        "title": scalar("string"),
+                                        "url": scalar("string", "The page the image is on."),
+                                        "source": scalar("string"),
+                                        "thumbnail": obj({"src": scalar("string")}),
+                                        "properties": obj({"url": scalar("string", "The image itself.")}),
+                                    }
+                                )
+                            )
+                        },
+                        description="Brave's image search response as its API returns it; only on success.",
+                    ),
+                    "message": scalar("string"),
+                },
+                required=["status_code", "message"],
+            ),
+            read_only=True,
+        ),
+    }
 
     def get_actions_metadata(self):
         return [

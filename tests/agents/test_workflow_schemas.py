@@ -106,6 +106,7 @@ class TestAgentNodeConfig:
         assert c.agent_type == AgentType.CLASSIC
         assert c.llm_name is None
         assert c.system_prompt == "You are a helpful assistant."
+        assert c.prompt_id is None
         assert c.prompt_template == ""
         assert c.output_variable is None
         assert c.stream_to_user is True

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findFreePosition } from './workflowHelpers';
+import { findFreePosition, panToReveal } from './workflowHelpers';
 
 const box = (id: string, x: number, y: number, width = 200, height = 60) => ({
   id,
@@ -35,5 +35,47 @@ describe('findFreePosition', () => {
       y: 10,
     });
     expect(spot.y).toBeGreaterThan(10);
+  });
+});
+
+describe('panToReveal', () => {
+  const node = { x: 600, y: 100, width: 200, height: 60 };
+  const viewport = { x: 0, y: 0, zoom: 1 };
+
+  it('leaves the canvas alone while the node is in view', () => {
+    expect(
+      panToReveal(viewport, node, { width: 1000, height: 600 }),
+    ).toBeNull();
+  });
+
+  it('pans the node into the middle of what the panel left uncovered', () => {
+    // The panel took the canvas down to 700px: the node's right edge (800)
+    // is under it.
+    expect(panToReveal(viewport, node, { width: 700, height: 600 })).toEqual({
+      x: 350 - 700,
+      y: 0,
+      zoom: 1,
+    });
+  });
+
+  it('keeps the zoom and works in screen pixels', () => {
+    // At zoom 2 the node sits at 1200..1600 on screen.
+    expect(
+      panToReveal({ x: 0, y: 0, zoom: 2 }, node, { width: 1000, height: 600 }),
+    ).toEqual({ x: 500 - 1400, y: 0, zoom: 2 });
+  });
+
+  it('moves only along the axis the node is out of view on', () => {
+    expect(
+      // Panned up so the node's top is 50px above the canvas.
+      panToReveal({ x: 0, y: -150, zoom: 1 }, node, {
+        width: 1000,
+        height: 600,
+      }),
+    ).toEqual({ x: 0, y: 300 - 130, zoom: 1 });
+  });
+
+  it('does nothing while the panel covers the whole canvas', () => {
+    expect(panToReveal(viewport, node, { width: 0, height: 600 })).toBeNull();
   });
 });

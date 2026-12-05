@@ -249,19 +249,23 @@ _PROMPT_PRESETS_WITHOUT_ROW = ("reduce",)
 _LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
 
 
-def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None) -> Any:
-    """``prompt_id`` if ``principal`` (or the agent's sponsor) may use it, else ``"default"``.
+def authorized_prompt_id(
+    prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None, *, holder_type: str = "agent"
+) -> Any:
+    """``prompt_id`` if ``principal`` (or the holder's sponsor) may use it, else ``"default"``.
 
     Presets pass through. A custom prompt must be owned by ``principal`` or
     reach them through a team grant with ``use`` (checked live). On an agent
     run, a prompt the owner can't use still renders while the editor who
-    attached it (its sponsor) qualifies. A revoked, deleted or foreign prompt
-    falls back to the default prompt.
+    attached it (its sponsor) qualifies; a workflow step's prompt is checked
+    the same way against the workflow row. A revoked, deleted or foreign
+    prompt falls back to the default prompt.
 
     Args:
         prompt_id: The configured prompt (preset name, UUID or legacy id).
-        principal: The agent owner for an agent run, else the caller.
-        agent: The agent row on an agent run, for its ``resource_sponsors``.
+        principal: The holder's owner for an agent or workflow run, else the caller.
+        agent: The holder row (an agent, or a workflow for a step), for its ``resource_sponsors``.
+        holder_type: ``agent`` or ``workflow``: what ``agent`` is.
 
     Returns:
         The prompt id to render.
@@ -282,14 +286,14 @@ def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Option
     holder = {**agent, "user_id": principal} if agent and agent.get("id") else {"user_id": principal}
     try:
         with db_readonly() as conn:
-            access = ref_access(conn, "agent", holder, "prompt", pid) if principal else None
+            access = ref_access(conn, holder_type, holder, "prompt", pid) if principal else None
     except Exception:
         logger.exception("Prompt access check failed for %s", pid)
         access = None
     if access is not None and access.principal:
         return prompt_id
     log_stopped(
-        "agent" if agent else "chat", holder, "prompt", pid,
+        holder_type if agent else "chat", holder, "prompt", pid,
         access.reason if access is not None else REASON_OWNER_LOST_ACCESS,
     )
     return "default"
@@ -3161,6 +3165,10 @@ class StreamProcessor:
         tool_executor.questions_asked = bool(agent_config.get("questions_asked")) or any(
             is_awaiting_answer(call) for call in pending_tool_calls or []
         )
+        # The script calls the paused turn made still count against its allowance.
+        saved_script_calls = agent_config.get("script_calls")
+        if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
+            tool_executor.script_calls = saved_script_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
@@ -3219,8 +3227,14 @@ class StreamProcessor:
         # A resumed turn is still the same turn: rebuild it with the guardrails
         # config captured at pause, floor already applied.
         saved_guardrails = agent_config.get("guardrails")
+        resumed_config: Dict[str, Any] = {}
         if saved_guardrails:
-            agent_kwargs["agent_config"] = {"guardrails": saved_guardrails}
+            resumed_config["guardrails"] = saved_guardrails
+        # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
+        if isinstance(agent_config.get("tool_script"), dict):
+            resumed_config["tool_script"] = agent_config["tool_script"]
+        if resumed_config:
+            agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.
         agent_kwargs["context_window_limit"] = agent_config.get("context_window_limit")
         agent_kwargs["request_id"] = agent_config.get("request_id")
@@ -3547,6 +3561,8 @@ class StreamProcessor:
             "agent_id": self.agent_id,
             "user_api_key": self.agent_config["user_api_key"],
             "prompt": rendered_prompt,
+            # Tool search keeps the actions the agent's own template names listed.
+            "prompt_template": None if override_used else raw_prompt,
             "chat_history": self.history,
             "retrieved_docs": self.retrieved_docs,
             "prompt_embeds_documents": (

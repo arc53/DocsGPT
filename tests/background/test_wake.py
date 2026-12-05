@@ -177,6 +177,18 @@ class TestJobFiles:
         assert "shown under your reply" in body and "A1) do" not in body and "artifact:" not in body
 
 
+def test_a_result_stored_whole_is_named_by_its_ref():
+    ref = "res-20261205-0123456789ab"
+    job = {
+        "id": "j1", "tool_name": "mcp_tool", "action_name": "list_orders", "status": "completed",
+        "result": {"text": "[...]", "status": "completed", "result_ref": ref, "ref_text": f"stored as ref {ref}"},
+    }
+    event = wake.job_event(job)
+    assert f"stored as ref {ref}, which query_tool_result reads" in event["body"]
+    assert event["payload"]["result"] == f"stored as ref {ref}"
+    assert "query_tool_result" not in wake.job_event({**job, "result": {"text": "ok"}})["body"]
+
+
 _RETRY_LINE = "This failed on a bug in the script you wrote"
 
 

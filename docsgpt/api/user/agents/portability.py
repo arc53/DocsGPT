@@ -832,8 +832,42 @@ def _strip_shadowed_ref_keys(config: dict) -> None:
     import they would store a hand-edited file's raw ids verbatim.
     """
     if isinstance(config.get("config"), dict):
-        for key in ("tools", "sources", "folders", "model_id"):
+        for key in ("tools", "sources", "folders", "model_id", "prompt_id"):
             config.pop(key, None)
+
+
+def _prompt_key(index: int) -> str:
+    """The portable key a workflow node uses for the ``index``-th entry of ``spec.prompts``."""
+    return f"prompt-{index}"
+
+
+def _serialize_node_prompts(conn, prompt_ids: list[str], user: str) -> tuple[list, dict[str, str]]:
+    """The ``spec.prompts`` section for the saved prompts a workflow's nodes name, and each id's key.
+
+    Each prompt the owner can read travels as ``{key, name, content}``, like a
+    classic agent's prompt; one they can't (deleted, or someone else's) has no
+    entry, and its nodes are written with the ``default`` preset, as the run
+    falls back to it.
+
+    Args:
+        conn: Open database connection.
+        prompt_ids: The prompt UUIDs the nodes name, each once.
+        user: The workflow's owner.
+
+    Returns:
+        ``(section, key_by_id)``: the entries, and ``prompt-N`` by lower-case prompt id.
+    """
+    repo = PromptsRepository(conn)
+    section: list = []
+    key_by_id: dict[str, str] = {}
+    for prompt_id in prompt_ids:
+        row = repo.get(prompt_id, user)
+        if not row:
+            continue
+        key = _prompt_key(len(section))
+        key_by_id[prompt_id.lower()] = key
+        section.append({"key": key, "name": row.get("name") or "", "content": row.get("content") or ""})
+    return section, key_by_id
 
 
 def _serialize_workflow(
@@ -841,24 +875,25 @@ def _serialize_workflow(
 ):
     """Build the portable ``spec.workflow`` block plus its reference sections.
 
-    Agent nodes hold raw tool/source/folder/model ids; those are collected
-    (deduped, in first-appearance order) into the same top-level ``tools`` /
-    ``sources`` / ``model`` sections a classic export uses, and the node
-    configs are rewritten to portable keys: ``tool-N``, the source's name, a
-    folder entry's ``folder-N`` key (two folders may share a name), a custom
-    model's display name. ``exporter`` decides how much of each folder leaves
-    (see :func:`_serialize_folders`); it defaults to ``user``.
-    ``model_endpoints`` is as in :func:`serialize_agent`. Returns
-    ``(workflow_block, tools, sources, model)``; the block is None when the
-    agent has no resolvable workflow.
+    Agent nodes hold raw tool/source/folder/model/prompt ids; those are
+    collected (deduped, in first-appearance order) into the same top-level
+    ``tools`` / ``sources`` / ``model`` sections a classic export uses, plus
+    ``prompts`` for the nodes' saved prompts, and the node configs are
+    rewritten to portable keys: ``tool-N``, the source's name, a folder
+    entry's ``folder-N`` key (two folders may share a name), a custom model's
+    display name, ``prompt-N`` (a preset keeps its name). ``exporter`` decides
+    how much of each folder leaves (see :func:`_serialize_folders`); it
+    defaults to ``user``. ``model_endpoints`` is as in :func:`serialize_agent`.
+    Returns ``(workflow_block, tools, sources, model, prompts)``; the block is
+    None when the agent has no resolvable workflow.
     """
     empty_model = {"default": "", "available": []}
     workflow_id = agent.get("workflow_id")
     if not workflow_id:
-        return None, [], [], empty_model
+        return None, [], [], empty_model, []
     row = WorkflowsRepository(conn).get(str(workflow_id), user)
     if row is None:
-        return None, [], [], empty_model
+        return None, [], [], empty_model, []
     # Lazy import, same as _apply_workflow — keeps route modules decoupled at load.
     from docsgpt.api.user.workflows.routes import get_workflow_graph_version
 
@@ -871,10 +906,14 @@ def _serialize_workflow(
     source_ids: list[str] = []
     folder_ids: list[str] = []
     model_ids: list[str] = []
+    prompt_ids: list[str] = []
     for n in node_rows:
         if n.get("node_type") != "agent":
             continue
         cfg = _effective_node_config(n.get("config") or {})
+        pid = cfg.get("prompt_id")
+        if isinstance(pid, str) and looks_like_uuid(pid) and pid.lower() not in prompt_ids:
+            prompt_ids.append(pid.lower())
         for tid in cfg.get("tools") or []:
             if str(tid) and str(tid) not in tool_ids:
                 tool_ids.append(str(tid))
@@ -918,6 +957,7 @@ def _serialize_workflow(
             model_name_by_id[str(entry.get("ref") or "")] = entry.get("display_name") or ""
         elif isinstance(entry, str):
             model_name_by_id[entry] = entry
+    prompts, prompt_key_by_id = _serialize_node_prompts(conn, prompt_ids, user)
 
     # ``parse_agent_yaml`` bounds these sections at import (DoS cap), so a
     # graph referencing more would export a file that import then rejects —
@@ -926,10 +966,11 @@ def _serialize_workflow(
         len(tools) > MAX_LIST_ITEMS
         or len(sources) > MAX_LIST_ITEMS
         or len(model["available"]) > MAX_LIST_ITEMS
+        or len(prompts) > MAX_LIST_ITEMS
     ):
         raise AgentExportError(
             "This workflow references more than "
-            f"{MAX_LIST_ITEMS} tools, sources, or models and cannot be exported"
+            f"{MAX_LIST_ITEMS} tools, sources, models or prompts and cannot be exported"
         )
 
     # Pass 2: emit nodes/edges with agent node configs rewritten to the
@@ -959,6 +1000,10 @@ def _serialize_workflow(
                 ]
             if cfg.get("model_id"):
                 cfg["model_id"] = model_name_by_id.get(str(cfg["model_id"]))
+            pid = cfg.get("prompt_id")
+            if isinstance(pid, str) and looks_like_uuid(pid):
+                # A prompt the owner can't read runs as the default preset, so it travels as one.
+                cfg["prompt_id"] = prompt_key_by_id.get(pid.lower(), "default")
             _strip_shadowed_ref_keys(config)
         elif n.get("node_type") == "ask_person":
             # The people an Ask a Person step names are this workspace's users: their ids stay here, and
@@ -992,7 +1037,7 @@ def _serialize_workflow(
     }
     if row.get("retry_defaults"):
         block["retry_defaults"] = row["retry_defaults"]
-    return block, tools, sources, model
+    return block, tools, sources, model, prompts
 
 
 _ORIGIN_FIELDS = ("restrict_origins", "allowed_origins")
@@ -1111,7 +1156,7 @@ def serialize_agent(
         # A workflow agent's behavior lives in its graph: the agent-level
         # prompt/source/tool/model slots are unused, so the top-level sections
         # instead carry the references collected from the graph's agent nodes.
-        workflow_block, tools, sources, model = _serialize_workflow(
+        workflow_block, tools, sources, model, node_prompts = _serialize_workflow(
             conn, agent, user, exporter, model_endpoints=model_endpoints
         )
         prompt = "default"
@@ -1146,6 +1191,9 @@ def serialize_agent(
     }
     if is_workflow:
         spec["workflow"] = workflow_block
+        if node_prompts:
+            # The saved prompts the graph's steps run, keyed ``prompt-N`` in their configs.
+            spec["prompts"] = node_prompts
     return {
         "apiVersion": API_VERSION,
         "kind": KIND,
@@ -1235,7 +1283,7 @@ def parse_agent_yaml(text: str) -> dict:
         spec["starters"] = normalize_starters(spec.get("starters"))
     except StartersError as exc:
         raise AgentImportError(f"spec.starters: {exc}") from exc
-    for key in ("sources", "tools"):
+    for key in ("sources", "tools", "prompts"):
         value = spec.get(key)
         if isinstance(value, list) and len(value) > MAX_LIST_ITEMS:
             raise AgentImportError(f"Too many {key} (max {MAX_LIST_ITEMS})")
@@ -1382,7 +1430,8 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
     Returns:
         dict: ``target``, ``sources`` (folder entries also carry ``key``,
         ``path``, ``path_key`` and ``target_path``), ``tools``, ``prompt``,
-        ``models``, ``workflow``, ``warnings`` and ``workspace``.
+        ``prompts`` (a workflow's step prompts: ``[{key, name, status}]``,
+        ``reuse`` or ``create``), ``models``, ``workflow``, ``warnings`` and ``workspace``.
     """
     ws = workspace or _personal_workspace(user)
     owner = ws.owner_id
@@ -1484,6 +1533,11 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
         prompt = {"status": "preset", "name": prompt_spec}
     else:
         prompt = {"status": "default"}
+    prompts_repo = PromptsRepository(conn)
+    node_prompts = [
+        {"key": key, "name": name, "status": "reuse" if prompts_repo.find(owner, name, content) else "create"}
+        for key, name, content in _node_prompt_entries(spec)
+    ]
 
     customs = UserCustomModelsRepository(conn).list_for_user(owner)
     available_models = (spec.get("model") or {}).get("available") or []
@@ -1539,6 +1593,7 @@ def plan_import(conn, user: str, doc: dict, *, workspace: Optional[Workspace] = 
         "sources": sources,
         "tools": tools,
         "prompt": prompt,
+        "prompts": node_prompts,
         "models": models,
         "workflow": workflow_plan,
         "warnings": warnings,
@@ -1562,7 +1617,7 @@ def _prompt_spec(spec: dict) -> Optional[tuple[str, str]]:
 def _editable_prompt(
     conn, owner: str, agent_id: Optional[str], name: str, *, for_update: bool = False
 ) -> Optional[dict]:
-    """The updated agent's own prompt, when the file keeps its name and no other agent uses it.
+    """The updated agent's own prompt, when the file keeps its name and no other agent or workflow step uses it.
 
     Re-applying an edited file then changes that prompt in place, as an edit in the UI would, instead
     of leaving the old text behind as another prompt with the same name on every apply.
@@ -1572,10 +1627,11 @@ def _editable_prompt(
         owner: The workspace's owner.
         agent_id: The agent the file updates; None when it creates one.
         name: The file's prompt name.
-        for_update: Lock the prompt before counting its agents, for a caller that then edits it.
-            Pointing an agent at a prompt takes a key-share lock on it through the foreign key,
-            which this lock waits for and then blocks, so the count stays true until the edit
-            commits.
+        for_update: Lock the prompt before counting its agents and workflow steps, for a caller that
+            then edits it. Pointing an agent at a prompt takes a key-share lock on it through the
+            foreign key, and an import reusing it for a workflow step locks it outright
+            (:func:`_apply_node_prompts`); this lock waits for either and then blocks both, so the
+            count stays true until the edit commits.
 
     Returns:
         The prompt row, or None.
@@ -1591,6 +1647,8 @@ def _editable_prompt(
     if row is None or row.get("name") != name:
         return None
     if agents.count_by_prompt(prompt_id, exclude_agent_id=agent_id):
+        return None
+    if WorkflowNodesRepository(conn).count_by_prompt(prompt_id):
         return None
     return row
 
@@ -1631,6 +1689,54 @@ def _apply_prompt(
     # A team's prompt names who added it: the trigger fills that in for a person only.
     row = row or repo.create(user, name, content, created_by=created_by)
     return str(row["id"])
+
+
+def _node_prompt_entries(spec: dict) -> list[tuple[str, str, str]]:
+    """A workflow file's step prompts (``spec.prompts``) as ``(key, name, content)``, malformed entries skipped.
+
+    Args:
+        spec: The document's ``spec``.
+
+    Returns:
+        list: One tuple per entry with a key, in file order.
+    """
+    if (spec.get("agent_type") or "") != "workflow" or not isinstance(spec.get("prompts"), list):
+        return []
+    entries = []
+    for entry in spec["prompts"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str) or not entry["key"]:
+            continue
+        name = entry.get("name") if isinstance(entry.get("name"), str) else ""
+        content = entry.get("content") if isinstance(entry.get("content"), str) else ""
+        entries.append((entry["key"], name or "Imported prompt", content))
+    return entries
+
+
+def _apply_node_prompts(conn, user: str, spec: dict, created_by: Optional[str] = None) -> dict[str, str]:
+    """The workspace's prompt for each of a workflow file's step prompts, made when missing.
+
+    Matched like a classic agent's prompt, by name and content among the
+    workspace owner's prompts, so the same file applied twice reuses them.
+
+    Args:
+        conn: Open database connection.
+        user: The workspace's owner (the importer, or the team's principal).
+        spec: The document's ``spec``.
+        created_by: The person importing, recorded on a prompt made here.
+
+    Returns:
+        dict: Prompt id by the file's ``prompt-N`` key.
+    """
+    repo = PromptsRepository(conn)
+    ids: dict[str, str] = {}
+    for key, name, content in _node_prompt_entries(spec):
+        # Locked until the steps naming it are written, as in _apply_prompt: an import editing
+        # it in place waits, then counts those steps and leaves it alone.
+        row = repo.find(user, name, content, for_update=True) or repo.create(
+            user, name, content, created_by=created_by
+        )
+        ids[key] = str(row["id"])
+    return ids
 
 
 def _apply_sources(conn, user: str, spec: dict, resolution: dict, warnings: list):
@@ -2186,16 +2292,19 @@ def _rewrite_node_refs(
     model_ids_by_name: dict,
     warnings: list,
     folder_ids_by_name: Optional[dict] = None,
+    prompt_ids_by_key: Optional[dict] = None,
 ) -> None:
     """Resolve an agent node's portable references back to the importer's ids.
 
     Export writes ``tool-N`` keys / source names / ``folder-N`` keys (an
-    older file names its folders) / model display names, and a
-    hand-edited file may also carry raw ids — those are accepted only when
-    they are a builtin synthetic id or ownership-check against ``user``, the
-    workspace's owner (IDOR guard). Anything unresolvable is dropped with a
-    warning so the graph imports degraded rather than pointing at foreign
-    resources. A node keeps only a custom model the workspace's owner owns.
+    older file names its folders) / model display names / ``prompt-N`` keys
+    (a preset by its name), and a hand-edited file may also carry raw ids —
+    those are accepted only when they are a builtin synthetic id or
+    ownership-check against ``user``, the workspace's owner (IDOR guard).
+    Anything unresolvable is dropped with a warning so the graph imports
+    degraded rather than pointing at foreign resources (a step without its
+    prompt runs its own text). A node keeps only a custom model the
+    workspace's owner owns.
     """
     tools_repo = UserToolsRepository(conn)
     sources_repo = SourcesRepository(conn)
@@ -2254,6 +2363,20 @@ def _rewrite_node_refs(
                 warnings.append(f"Workflow node folder '{ref}' not resolved; removed")
         cfg["folders"] = list(dict.fromkeys(resolved_folders))
 
+    raw_prompt = cfg.get("prompt_id")
+    if raw_prompt:
+        raw_prompt = str(raw_prompt)
+        prompt_ids_by_key = prompt_ids_by_key or {}
+        if raw_prompt in prompt_ids_by_key:
+            cfg["prompt_id"] = prompt_ids_by_key[raw_prompt]
+        elif raw_prompt in ("default", *STORED_PROMPT_PRESETS):
+            cfg["prompt_id"] = raw_prompt
+        elif looks_like_uuid(raw_prompt) and PromptsRepository(conn).get(raw_prompt, user):
+            cfg["prompt_id"] = raw_prompt
+        else:
+            warnings.append(f"Workflow node prompt '{raw_prompt}' not resolved; removed")
+            cfg["prompt_id"] = None
+
     raw_model = cfg.get("model_id")
     if raw_model:
         raw_model = str(raw_model)
@@ -2281,6 +2404,7 @@ def _apply_workflow(
     folder_ids_by_name: Optional[dict] = None,
     created_by: Optional[str] = None,
     personal: bool = False,
+    prompt_ids_by_key: Optional[dict] = None,
 ):
     """Write the imported graph for ``user`` (the workspace's owner); returns the workflow id, None, or the sentinel.
 
@@ -2336,6 +2460,7 @@ def _apply_workflow(
                 model_ids_by_name,
                 warnings,
                 folder_ids_by_name,
+                prompt_ids_by_key,
             )
             _strip_shadowed_ref_keys(config)
         elif node.get("type") == "ask_person":
@@ -2657,6 +2782,9 @@ def apply_import(
             folder_ids_by_name,
             created_by=created_by,
             personal=not ws.is_team,
+            prompt_ids_by_key=(
+                _apply_node_prompts(conn, owner, spec, created_by) if isinstance(spec.get("workflow"), dict) else {}
+            ),
         )
         # A published workflow agent with no graph can't run — the create and
         # update routes both reject that state, so import must not install it

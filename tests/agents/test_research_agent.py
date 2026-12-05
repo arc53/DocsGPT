@@ -1715,6 +1715,7 @@ class TestExecuteStepToolsWithRefinement:
     ):
         """A huge result is cut to TOOL_RESULT_MAX_TOKENS before it enters the step's messages."""
         monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 30, raising=False)
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REFS_ENABLED", False, raising=False)
         agent = ResearchAgent(**agent_base_params)
 
         from docsgpt.llm.handlers.base import ToolCall

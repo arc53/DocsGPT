@@ -21,6 +21,7 @@ from docsgpt.api.user.agents.portability import (
     serialize_agent,
 )
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.prompts import PromptsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.user_custom_models import (
     UserCustomModelsRepository,
@@ -41,7 +42,7 @@ def _graph(conn, workflow_row):
     return nodes, edges
 
 
-def _seed_workflow_agent(conn, user, *, tool_id=None, source_id=None, model_id=None):
+def _seed_workflow_agent(conn, user, *, tool_id=None, source_id=None, model_id=None, prompt_id=None):
     """Workflow agent with a start → agent → end graph referencing real resources."""
     agent_cfg = {
         "agent_type": "classic",
@@ -50,6 +51,8 @@ def _seed_workflow_agent(conn, user, *, tool_id=None, source_id=None, model_id=N
         "sources": [s for s in [source_id] if s],
         "model_id": model_id,
     }
+    if prompt_id is not None:
+        agent_cfg["prompt_id"] = prompt_id
     wf = WorkflowsRepository(conn).create(user, "Pipeline", description="wd")
     wf_id = str(wf["id"])
     nodes = WorkflowNodesRepository(conn).bulk_create(
@@ -742,3 +745,94 @@ def test_an_ask_person_step_imported_into_a_team_forgets_the_people_it_names(pg_
     result = apply_import(pg_conn, EDITOR, _ask_doc(dict(PEOPLE)), workspace=ws)
 
     assert _stored_ask(pg_conn, principal, result["agent_id"]) == {"mode": "roles", "role": "admin", "people": []}
+
+
+def _agent_node(conn, user, workflow_id):
+    wf_row = WorkflowsRepository(conn).get(str(workflow_id), user)
+    nodes, _ = _graph(conn, wf_row)
+    return next(n for n in nodes if n["node_id"] == "agent-1")
+
+
+def test_export_bundles_a_steps_saved_prompt(pg_conn):
+    user = "u_wf_prompt_export"
+    prompt = PromptsRepository(pg_conn).create(user, "Triage", "Sort {{ agent.topic }} tickets.")
+    agent, _ = _seed_workflow_agent(pg_conn, user, prompt_id=str(prompt["id"]))
+
+    spec = serialize_agent(pg_conn, agent, user)["spec"]
+
+    assert spec["prompts"] == [{"key": "prompt-0", "name": "Triage", "content": "Sort {{ agent.topic }} tickets."}]
+    node = next(n for n in spec["workflow"]["nodes"] if n["id"] == "agent-1")
+    assert node["config"]["prompt_id"] == "prompt-0"
+    assert str(prompt["id"]) not in agent_to_yaml(spec["workflow"])
+    # The agent's own prompt slot stays unused for a workflow agent.
+    assert spec["prompt"] == "default"
+
+
+def test_export_keeps_a_preset_by_name(pg_conn):
+    user = "u_wf_prompt_preset"
+    agent, _ = _seed_workflow_agent(pg_conn, user, prompt_id="creative")
+    spec = serialize_agent(pg_conn, agent, user)["spec"]
+    node = next(n for n in spec["workflow"]["nodes"] if n["id"] == "agent-1")
+    assert node["config"]["prompt_id"] == "creative"
+    assert "prompts" not in spec
+
+
+def test_export_turns_a_prompt_the_owner_cant_read_into_the_default(pg_conn):
+    user = "u_wf_prompt_foreign"
+    foreign = PromptsRepository(pg_conn).create("someone_else", "Theirs", "secret text")
+    agent, _ = _seed_workflow_agent(pg_conn, user, prompt_id=str(foreign["id"]))
+    spec = serialize_agent(pg_conn, agent, user)["spec"]
+    node = next(n for n in spec["workflow"]["nodes"] if n["id"] == "agent-1")
+    assert node["config"]["prompt_id"] == "default"
+    assert "secret text" not in agent_to_yaml(spec)
+
+
+def test_round_trip_reuses_the_steps_prompt(pg_conn):
+    user = "u_wf_prompt_round"
+    prompt = PromptsRepository(pg_conn).create(user, "Triage", "Sort tickets.")
+    agent, wf = _seed_workflow_agent(pg_conn, user, prompt_id=str(prompt["id"]))
+    doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, user)))
+
+    assert plan_import(pg_conn, user, doc)["prompts"] == [{"key": "prompt-0", "name": "Triage", "status": "reuse"}]
+    apply_import(pg_conn, user, doc)
+
+    assert _agent_node(pg_conn, user, wf["id"])["config"]["prompt_id"] == str(prompt["id"])
+    assert len(PromptsRepository(pg_conn).list_for_user(user)) == 1
+
+
+def test_import_into_another_account_creates_the_steps_prompt(pg_conn):
+    owner = "u_wf_prompt_owner"
+    prompt = PromptsRepository(pg_conn).create(owner, "Triage", "Sort tickets.")
+    agent, _ = _seed_workflow_agent(pg_conn, owner, prompt_id=str(prompt["id"]))
+    doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, owner)))
+
+    importer = "u_wf_prompt_importer"
+    assert plan_import(pg_conn, importer, doc)["prompts"] == [
+        {"key": "prompt-0", "name": "Triage", "status": "create"},
+    ]
+    result = apply_import(pg_conn, importer, doc)
+
+    created = AgentsRepository(pg_conn).get(result["agent_id"], importer)
+    mine = PromptsRepository(pg_conn).list_for_user(importer)
+    assert [(p["name"], p["content"]) for p in mine] == [("Triage", "Sort tickets.")]
+    assert _agent_node(pg_conn, importer, created["workflow_id"])["config"]["prompt_id"] == str(mine[0]["id"])
+
+
+def test_import_keeps_presets_and_drops_foreign_prompt_ids(pg_conn):
+    importer = "u_wf_prompt_hand_edited"
+    foreign = PromptsRepository(pg_conn).create("someone_else", "Theirs", "secret")
+    doc = _unfinished_doc(slug="prompt-refs")
+    doc["spec"]["workflow"]["nodes"] = [
+        {"id": "a", "type": "agent", "config": {"prompt_id": "strict"}},
+        {"id": "b", "type": "agent", "config": {"prompt_id": str(foreign["id"])}},
+        {"id": "c", "type": "agent", "config": {"prompt_id": "prompt-7"}},
+    ]
+    result = apply_import(pg_conn, importer, doc)
+
+    created = AgentsRepository(pg_conn).get(result["agent_id"], importer)
+    nodes, _ = _graph(pg_conn, WorkflowsRepository(pg_conn).get(str(created["workflow_id"]), importer))
+    by_id = {n["node_id"]: n["config"] for n in nodes}
+    assert by_id["a"]["prompt_id"] == "strict"
+    assert by_id["b"].get("prompt_id") is None
+    assert by_id["c"].get("prompt_id") is None
+    assert sum("prompt" in w and "not resolved" in w for w in result["warnings"]) == 2

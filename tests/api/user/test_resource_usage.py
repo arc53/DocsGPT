@@ -143,7 +143,7 @@ class TestVisibility:
         tid = str(_tool(pg_conn)["id"])
         _agent(pg_conn, BOB, "bob private", tools=[tid])
         usage = used_by_many(pg_conn, ALICE, "tool", [tid], deletable_ids=[tid])[tid]
-        assert usage == {"agents": [], "others": 1}
+        assert usage == {"agents": [], "others": 1, "others_workflows": 0}
         assert is_in_use(usage)
 
     def test_agent_allowlist_hides_agents_outside_it(self, pg_conn):
@@ -192,7 +192,7 @@ class TestDeletable:
         _agent(pg_conn, BOB, "bob private", source_id=sid)
         # Alice may delete Bob's source (an editor with editors_can_delete on): she is told it is used.
         usage = used_by_many(pg_conn, ALICE, "source", [sid], deletable_ids=[sid])[sid]
-        assert usage == {"agents": [], "others": 1}
+        assert usage == {"agents": [], "others": 1, "others_workflows": 0}
         assert used_by_many(pg_conn, ALICE, "source", [sid], deletable_ids=[])[sid] == EMPTY_USAGE
 
 
@@ -287,6 +287,51 @@ class TestPrompts:
         _share(pg_conn, "agent", agent["id"], BOB, ALICE)
         usage = used_by_many(pg_conn, ALICE, "prompt", ["default"], deletable_ids=[])
         assert _names(usage["default"]) == ["bob shared"]
+
+    def test_workflow_steps_naming_a_saved_prompt_count(self, pg_conn):
+        pid = str(PromptsRepository(pg_conn).create(ALICE, "P", "content")["id"])
+        flow = _workflow_agent(pg_conn, ALICE, "flow", {1: {"prompt_id": pid.upper()}}, current=1)
+        _workflow_agent(pg_conn, ALICE, "nested", {1: {"config": {"prompt_id": pid}}}, current=1)
+        # Only the current graph version counts.
+        _workflow_agent(pg_conn, ALICE, "old", {1: {"prompt_id": pid}, 2: {"system_prompt": "x"}}, current=2)
+        # A teammate's workflow is counted in ``others`` for a prompt Alice may delete.
+        _workflow_agent(pg_conn, BOB, "bob flow", {1: {"prompt_id": pid}}, current=1)
+        _agent(pg_conn, ALICE, "classic", prompt_id=pid)
+        usage = used_by_many(pg_conn, ALICE, "prompt", [pid], deletable_ids=[pid])
+        assert _names(usage[pid]) == ["classic", "flow", "nested"]
+        assert usage[pid]["others"] == 1
+        assert usage[pid]["others_workflows"] == 1
+        assert next(a for a in usage[pid]["agents"] if a["name"] == "flow") == {
+            "id": str(flow["id"]), "name": "flow", "agent_type": "workflow", "can_edit": True, "status": "published",
+        }
+        assert is_in_use(usage[pid])
+
+    def test_hidden_uses_say_how_many_are_workflows(self, pg_conn):
+        pid = str(PromptsRepository(pg_conn).create(ALICE, "P", "content")["id"])
+        # Bob's agents are hidden from Alice, who may delete the prompt: both are counted, workflows apart.
+        _workflow_agent(pg_conn, BOB, "bob flow", {1: {"prompt_id": pid}}, current=1)
+        _agent(pg_conn, BOB, "bob classic", prompt_id=pid)
+        usage = used_by_many(pg_conn, ALICE, "prompt", [pid], deletable_ids=[pid])[pid]
+        assert usage == {"agents": [], "others": 2, "others_workflows": 1}
+
+    def test_workflow_steps_naming_a_preset_count_where_visible(self, pg_conn):
+        _workflow_agent(pg_conn, ALICE, "flow", {1: {"prompt_id": "strict"}}, current=1)
+        _workflow_agent(pg_conn, BOB, "bob flow", {1: {"prompt_id": "strict"}}, current=1)
+        # A step without ``prompt_id`` runs its own text, not the default preset.
+        _workflow_agent(pg_conn, ALICE, "inline", {1: {"system_prompt": "x"}}, current=1)
+        usage = used_by_many(pg_conn, ALICE, "prompt", ["strict", "default"], deletable_ids=[])
+        assert _names(usage["strict"]) == ["flow"]
+        assert usage["strict"]["others"] == 0
+        assert usage["default"] == EMPTY_USAGE
+
+    def test_a_workflow_naming_the_prompt_twice_is_listed_once(self, pg_conn):
+        pid = str(PromptsRepository(pg_conn).create(ALICE, "P", "content")["id"])
+        agent = _workflow_agent(pg_conn, ALICE, "flow", {1: {"prompt_id": pid}}, current=1)
+        WorkflowNodesRepository(pg_conn).create(
+            str(agent["workflow_id"]), 1, "agent-2", "agent", config={"prompt_id": pid},
+        )
+        usage = used_by_many(pg_conn, ALICE, "prompt", [pid], deletable_ids=[pid])
+        assert _names(usage[pid]) == ["flow"]
 
 
 class TestBounded:

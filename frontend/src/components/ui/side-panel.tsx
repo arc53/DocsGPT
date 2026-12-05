@@ -20,6 +20,19 @@ const NEXT_WIDTH: Record<SidePanelWidth, SidePanelWidth> = {
   full: 'compact',
 };
 
+const WIDTH_RANK: Record<SidePanelWidth, number> = {
+  compact: 0,
+  half: 1,
+  full: 2,
+};
+
+/** The wider of a remembered width and a floor (`atLeast`). */
+const widest = (
+  width: SidePanelWidth,
+  floor: SidePanelWidth | undefined,
+): SidePanelWidth =>
+  floor && WIDTH_RANK[floor] > WIDTH_RANK[width] ? floor : width;
+
 // The panel grows its width from the host's right edge and shrinks back on
 // close, so the page beside it narrows with it, like the sidebar. Never a
 // transform: a panel translated off the edge overflows the host, and the
@@ -144,6 +157,7 @@ type SidePanelProps = SidePanelBaseProps &
          */
         size?: SidePanelSize;
         expandable?: never;
+        atLeast?: never;
       }
     | {
         variant: 'docked';
@@ -155,6 +169,12 @@ type SidePanelProps = SidePanelBaseProps &
          * width per surface.
          */
         expandable?: string;
+        /**
+         * While set, an expandable panel is at least this wide, without
+         * changing the width it remembers: a second level that needs room
+         * (a workflow step's prompt). Expand steps on from the width shown.
+         */
+        atLeast?: SidePanelWidth;
       }
   );
 
@@ -187,6 +207,7 @@ function SidePanel({
   variant = 'modal',
   size = 'default',
   expandable,
+  atLeast,
   className,
   children,
   onOpenAutoFocus,
@@ -204,15 +225,16 @@ function SidePanel({
   if (state.surface !== expandable) {
     setState({ surface: expandable, width: readWidth(expandable) });
   }
-  const width = state.width;
+  // The width shown: the remembered one, widened to `atLeast` while set.
+  const width = widest(state.width, atLeast);
   const close = React.useCallback(() => onOpenChange(false), [onOpenChange]);
   const next = React.useCallback(() => {
     setState((current) => {
-      const nextWidth = NEXT_WIDTH[current.width];
+      const nextWidth = NEXT_WIDTH[widest(current.width, atLeast)];
       if (current.surface) writeWidth(current.surface, nextWidth);
       return { ...current, width: nextWidth };
     });
-  }, []);
+  }, [atLeast]);
   const shrink = React.useCallback(
     (onSettled?: () => void) => {
       if (width !== 'full' || !expandable) {

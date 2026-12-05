@@ -124,8 +124,9 @@ class TestFullList:
         assert rows[library["file"]]["used_by"] == {
             "agents": [{"id": str(agent["id"]), "name": "Helper", "agent_type": "classic", "can_edit": True, "status": "published"}],
             "others": 0,
+            "others_workflows": 0,
         }
-        assert rows[library["web"]]["used_by"] == {"agents": [], "others": 1}
+        assert rows[library["web"]]["used_by"] == {"agents": [], "others": 1, "others_workflows": 0}
         assert rows[library["shared"]]["used_by"]["agents"][0]["name"] == "Helper"
         assert rows[library["file"]]["ingestStatus"] == "processing"
         assert rows[library["shared"]]["ingestStatus"] == "failed"
@@ -148,7 +149,7 @@ class TestPaginatedFilters:
         assert data["total"] == 9
         assert data["kind_counts"] == {"all": 9, "files": 4, "websites": 2, "synced": 2, "wikis": 1, "shared": 1}
         assert data["usage_counts"] == {"all": 9, "in_use": 0, "unused": 9}
-        assert all(row["used_by"] == {"agents": [], "others": 0} for row in data["paginated"])
+        assert all(row["used_by"] == {"agents": [], "others": 0, "others_workflows": 0} for row in data["paginated"])
 
     @pytest.mark.parametrize(
         "kind, expected",
@@ -222,9 +223,9 @@ class TestEditorWhoMayDelete:
             rows = {r["id"]: r for r in _get(app, pg_conn, CombinedJson, "/api/sources").json}
             return rows[bobs_source]["used_by"]
 
-        assert _used_by() == {"agents": [], "others": 0}
+        assert _used_by() == {"agents": [], "others": 0, "others_workflows": 0}
         self._allow_delete(pg_conn, bobs_source)
-        assert _used_by() == {"agents": [], "others": 1}
+        assert _used_by() == {"agents": [], "others": 1, "others_workflows": 0}
 
     def test_paginated_and_usage_filter(self, app, pg_conn, bobs_source):
         from docsgpt.api.user.sources.routes import PaginatedSources
