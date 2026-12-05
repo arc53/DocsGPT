@@ -705,13 +705,13 @@ class WikiPageRevisionsRepository:
         )
 
     def get(self, source_id: str, revision_id: str) -> Optional[dict]:
-        """One revision of the wiki, with its content, or ``None``."""
+        """One revision of the wiki, with its content and its agent's name (``agent_name``), or ``None``."""
         if not looks_like_uuid(revision_id):
             return None
         row = self._conn.execute(
             text(
-                "SELECT * FROM wiki_page_revisions "
-                "WHERE id = CAST(:id AS uuid) AND source_id = CAST(:source_id AS uuid)"
+                f"SELECT {_columns(True)} {_FROM} "
+                "WHERE r.id = CAST(:id AS uuid) AND r.source_id = CAST(:source_id AS uuid)"
             ),
             {"id": str(revision_id), "source_id": source_id},
         ).fetchone()
@@ -725,13 +725,12 @@ class WikiPageRevisionsRepository:
             content: Include each revision's text (a listing leaves it out).
 
         Returns:
-            The revisions.
+            The revisions, each with its agent's name (``agent_name``).
         """
-        columns = "*" if content else _LISTED_COLUMNS
         rows = self._conn.execute(
             text(
-                f"SELECT {columns} FROM wiki_page_revisions WHERE page_id = CAST(:page_id AS uuid) "
-                "ORDER BY version DESC"
+                f"SELECT {_columns(content)} {_FROM} WHERE r.page_id = CAST(:page_id AS uuid) "
+                "ORDER BY r.version DESC"
             ),
             {"page_id": str(page_id)},
         ).fetchall()
@@ -748,18 +747,17 @@ class WikiPageRevisionsRepository:
         Returns:
             The revisions, each naming its ``page_id``.
         """
-        columns = "*" if content else _LISTED_COLUMNS
         rows = self._conn.execute(
             text(
                 f"""
-                SELECT {columns} FROM wiki_page_revisions
-                WHERE source_id = CAST(:source_id AS uuid) AND page_id IN (
+                SELECT {_columns(content)} {_FROM}
+                WHERE r.source_id = CAST(:source_id AS uuid) AND r.page_id IN (
                     SELECT page_id FROM wiki_page_revisions
                     WHERE source_id = CAST(:source_id AS uuid) AND path = :path
                     UNION
                     SELECT id FROM wiki_pages WHERE source_id = CAST(:source_id AS uuid) AND path = :path
                 )
-                ORDER BY created_at DESC, version DESC
+                ORDER BY r.created_at DESC, r.version DESC
                 """
             ),
             {"source_id": source_id, "path": path},
@@ -801,11 +799,18 @@ class WikiPageRevisionsRepository:
         return {str(row[0]): {"id": str(row[1]), "name": row[2]} for row in rows}
 
 
-#: A revision as a listing shows it: everything but the text.
+#: A revision's columns but its text, as a listing shows it; reads add ``r.content``.
 _LISTED_COLUMNS = (
-    "id, page_id, source_id, path, version, action, title, content_hash, actor, channel, agent_id, "
-    "conversation_id, message_id, restored_from, created_at"
+    "r.id, r.page_id, r.source_id, r.path, r.version, r.action, r.title, r.content_hash, r.actor, r.channel, "
+    "r.agent_id, r.conversation_id, r.message_id, r.restored_from, r.created_at, agents.name AS agent_name"
 )
+
+#: Revisions with the name of the agent that wrote each (none once the agent is deleted).
+_FROM = "FROM wiki_page_revisions r LEFT JOIN agents ON agents.id = r.agent_id"
+
+
+def _columns(content: bool) -> str:
+    return f"{_LISTED_COLUMNS}, r.content" if content else _LISTED_COLUMNS
 
 
 def wiki_tree_path(path: str) -> str:

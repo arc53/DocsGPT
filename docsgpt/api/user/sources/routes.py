@@ -72,8 +72,11 @@ from docsgpt.storage.db.repositories.ingest_chunk_progress import (
 )
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
+    WikiEdit,
     WikiPageConflict,
+    WikiPageRevisionsRepository,
     WikiPagesRepository,
+    iso_time,
     rebuild_wiki_directory_structure,
     wiki_reembed_key,
 )
@@ -1802,22 +1805,52 @@ def _unsupported_retrieval_warnings(config) -> list:
     return warnings
 
 
-def _wiki_page_node(page):
+def _wiki_page_node(page, agents=None):
+    """A page as the API shows it.
+
+    ``updated_agent`` is the agent whose run made the last write (``{"id",
+    "name"}``), so an API-key or widget edit reads as that agent's, not the
+    owner's (D30); ``origin_documents`` are a converted page's originals (D31).
+
+    Args:
+        page: The page row.
+        agents: ``WikiPageRevisionsRepository.last_agents`` for the pages shown.
+
+    Returns:
+        The node.
+    """
     return {
+        "id": str(page["id"]) if page.get("id") is not None else None,
         "path": page.get("path"),
         "title": page.get("title"),
         "token_count": page.get("token_count") or 0,
         "version": page.get("version"),
         "embed_status": page.get("embed_status"),
+        "created_by": page.get("created_by"),
         "updated_by": page.get("updated_by"),
         "updated_via": page.get("updated_via"),
-        "updated_at": (
-            page["updated_at"].isoformat()
-            if page.get("updated_at") is not None
-            and hasattr(page["updated_at"], "isoformat")
-            else page.get("updated_at")
-        ),
+        "updated_agent": (agents or {}).get(str(page.get("id"))),
+        "updated_at": iso_time(page.get("updated_at")),
+        "origin_documents": page.get("origin_documents") or [],
     }
+
+
+def _wiki_revision_node(revision):
+    """A page revision as the API shows it: its text only when read on its own."""
+    node = {
+        key: revision.get(key)
+        for key in (
+            "id", "page_id", "path", "version", "action", "title", "content_hash", "actor", "channel",
+            "conversation_id", "message_id", "restored_from",
+        )
+    }
+    node["agent"] = (
+        {"id": revision["agent_id"], "name": revision.get("agent_name")} if revision.get("agent_id") else None
+    )
+    node["created_at"] = iso_time(revision.get("created_at"))
+    if "content" in revision:
+        node["content"] = revision["content"]
+    return node
 
 
 _wiki_page_edit_model = sources_ns.model(
@@ -1907,8 +1940,7 @@ class CreateWikiSource(Resource):
                         source_id,
                         WIKI_INDEX_PATH,
                         initial_content,
-                        updated_by=user,
-                        updated_via="human",
+                        edit=WikiEdit(actor=user, channel="human"),
                     )
                     rebuild_wiki_directory_structure(conn, source_id, owner)
                 file_new_source(conn, owner, source_id, folder_id)
@@ -1962,6 +1994,7 @@ class WikiPages(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 pages = WikiPagesRepository(conn).list_for_source(str(doc["id"]))
+                agents = WikiPageRevisionsRepository(conn).last_agents(page["id"] for page in pages)
                 directory_structure = doc.get("directory_structure") or {}
         except Exception as err:
             current_app.logger.error(
@@ -1972,7 +2005,7 @@ class WikiPages(Resource):
             jsonify(
                 {
                     "success": True,
-                    "pages": [_wiki_page_node(p) for p in pages],
+                    "pages": [_wiki_page_node(p, agents) for p in pages],
                     "directory_structure": directory_structure,
                 }
             ),
@@ -2008,6 +2041,7 @@ class WikiPage(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 page = WikiPagesRepository(conn).get_by_path(str(doc["id"]), path)
+                agents = WikiPageRevisionsRepository(conn).last_agents([page["id"]]) if page else {}
         except Exception as err:
             current_app.logger.error(
                 f"Error fetching wiki page for {source_id}: {err}", exc_info=True
@@ -2017,7 +2051,7 @@ class WikiPage(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Page not found"}), 404
             )
-        node = _wiki_page_node(page)
+        node = _wiki_page_node(page, agents)
         node["content"] = page.get("content") or ""
         return make_response(jsonify({"success": True, "page": node}), 200)
 
@@ -2079,9 +2113,8 @@ class WikiPage(Resource):
                         path,
                         content,
                         title=title,
-                        updated_by=user,
-                        updated_via="human",
                         expected_version=expected_version,
+                        edit=WikiEdit(actor=user, channel="human"),
                     )
                 except WikiPageConflict:
                     return make_response(
@@ -2118,6 +2151,140 @@ class WikiPage(Resource):
         return make_response(
             jsonify({"success": True, "page": _wiki_page_node(page)}), 200
         )
+
+
+_PAGE_CHANGED = "Page changed since you loaded it. Reload and reapply your edit."
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/revisions")
+class WikiRevisions(Resource):
+    @api.doc(
+        description="A wiki page's history, newest first, without the text (read access). Pass the page's "
+        "path (every page that was at it, deleted ones included) or its page_id. Each revision names "
+        "its action, version, actor, channel (human, agent, api_key, widget, conversion) and agent.",
+        params={"path": "Page path (e.g. /index.md)", "page_id": "Page id"},
+    )
+    def get(self, source_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        page_id = request.args.get("page_id")
+        raw_path = request.args.get("path")
+        path = validate_tool_path(raw_path) if raw_path else None
+        if not page_id and (not path or path == "/" or path.endswith("/")):
+            return make_response(
+                jsonify({"success": False, "message": "A page path or page_id is required"}), 400
+            )
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, _ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                revisions_repo = WikiPageRevisionsRepository(conn)
+                if page_id:
+                    revisions = [
+                        revision for revision in revisions_repo.list_for_page(page_id, content=False)
+                        if revision.get("source_id") == str(doc["id"])
+                    ]
+                else:
+                    revisions = revisions_repo.list_for_path(str(doc["id"]), path, content=False)
+        except Exception as err:
+            current_app.logger.error(f"Error listing wiki revisions for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        return make_response(
+            jsonify({"success": True, "revisions": [_wiki_revision_node(r) for r in revisions]}), 200
+        )
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/revisions/<string:revision_id>")
+class WikiRevision(Resource):
+    @api.doc(description="One revision of a wiki page, with its text (read access).")
+    def get(self, source_id, revision_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, _ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                revision = WikiPageRevisionsRepository(conn).get(str(doc["id"]), revision_id)
+        except Exception as err:
+            current_app.logger.error(f"Error reading wiki revision for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        if revision is None:
+            return make_response(jsonify({"success": False, "message": "Revision not found"}), 404)
+        return make_response(jsonify({"success": True, "revision": _wiki_revision_node(revision)}), 200)
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore")
+class WikiRevisionRestore(Resource):
+    @api.expect(
+        sources_ns.model(
+            "WikiRevisionRestoreModel",
+            {
+                "expected_version": fields.Integer(
+                    description="The live page's version from the last read; a stale one returns 409"
+                ),
+            },
+        )
+    )
+    @api.doc(
+        description="Restore a page to a revision's text and title: a new human write (write access). "
+        "A tombstone restores the deleted page under its id and path; 409 when another page holds that "
+        "path now, or expected_version is stale."
+    )
+    def post(self, source_id, revision_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        data = request.get_json(silent=True) or {}
+        expected_version = data.get("expected_version")
+        if expected_version is not None and (
+            not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 1
+        ):
+            return make_response(
+                jsonify({"success": False, "message": "expected_version must be a positive whole number"}), 400
+            )
+        try:
+            with db_session() as conn:
+                try:
+                    doc, ra = load_source(conn, source_id, user, "edit")
+                except AccessDenied as err:
+                    return denied_response(err)
+                owner = ra.owner_id
+                resolved_source_id = str(doc["id"])
+                try:
+                    page = WikiPagesRepository(conn).restore(
+                        resolved_source_id,
+                        revision_id,
+                        WikiEdit(actor=user, channel="human"),
+                        expected_version=expected_version,
+                    )
+                except LookupError:
+                    return make_response(jsonify({"success": False, "message": "Revision not found"}), 404)
+                except WikiPageConflict:
+                    return make_response(jsonify({"success": False, "message": _PAGE_CHANGED}), 409)
+                rebuild_wiki_directory_structure(conn, resolved_source_id, owner)
+        except Exception as err:
+            current_app.logger.error(f"Error restoring wiki revision for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        try:
+            reembed_wiki_page.delay(
+                resolved_source_id,
+                page["path"],
+                page.get("content_hash") or "",
+                user=owner,
+                idempotency_key=wiki_reembed_key(page),
+            )
+        except Exception as err:
+            current_app.logger.error(f"Error enqueuing wiki re-embed for {source_id}: {err}", exc_info=True)
+        return make_response(jsonify({"success": True, "page": _wiki_page_node(page)}), 200)
 
 
 def _wiki_settings_body(doc: dict, ra) -> dict:
