@@ -2085,6 +2085,105 @@ class GraphStore:
             (old_ids, new_ids, source_id),
         )
 
+    @staticmethod
+    def _take_out_chunks(cursor, source_id: str, ids: List[str]) -> Dict[str, int]:
+        """Remove chunks' contributions from a source's graph on an open cursor (no commit).
+
+        The chunks' node links go (lowering ``doc_freq``), the chunk ids leave
+        every edge (an edge left with none goes), a touched node with no link
+        and no edge left goes, and degrees are recounted. The caller holds the
+        source lock and decides what becomes of the chunks' checkpoint rows.
+
+        Returns:
+            ``{"nodes": n, "edges": n}``: how many nodes and edges were deleted.
+        """
+        cursor.execute(
+            """
+            UPDATE graph_nodes n
+            SET doc_freq = GREATEST(COALESCE(n.doc_freq, 0) - links.cnt, 0)
+            FROM (
+                SELECT node_id, count(*) AS cnt
+                FROM graph_node_chunks
+                WHERE source_id = %s AND chunk_id = ANY(%s)
+                GROUP BY node_id
+            ) links
+            WHERE n.source_id = %s AND n.id = links.node_id;
+            """,
+            (source_id, ids, source_id),
+        )
+        cursor.execute(
+            """
+            DELETE FROM graph_node_chunks
+            WHERE source_id = %s AND chunk_id = ANY(%s)
+            RETURNING node_id;
+            """,
+            (source_id, ids),
+        )
+        touched = {str(row[0]) for row in cursor.fetchall()}
+        cursor.execute(
+            """
+            UPDATE graph_edges
+            SET source_chunk_ids = (
+                SELECT COALESCE(jsonb_agg(t.v ORDER BY t.ord), '[]'::jsonb)
+                FROM jsonb_array_elements(source_chunk_ids)
+                     WITH ORDINALITY AS t(v, ord)
+                WHERE NOT (t.v #>> '{}' = ANY(%s))
+            )
+            WHERE source_id = %s
+              AND jsonb_typeof(source_chunk_ids) = 'array'
+              AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(source_chunk_ids) AS s(v)
+                  WHERE s.v #>> '{}' = ANY(%s)
+              )
+            RETURNING id;
+            """,
+            (ids, source_id, ids),
+        )
+        stripped = [str(row[0]) for row in cursor.fetchall()]
+        cursor.execute(
+            """
+            DELETE FROM graph_edges
+            WHERE source_id = %s AND id = ANY(%s::uuid[])
+              AND source_chunk_ids = '[]'::jsonb
+            RETURNING src_node_id, dst_node_id;
+            """,
+            (source_id, stripped),
+        )
+        deleted_edges = cursor.fetchall()
+        endpoints = {str(node) for row in deleted_edges for node in row if node is not None}
+        candidates = list(touched | endpoints)
+        cursor.execute(
+            """
+            DELETE FROM graph_nodes n
+            WHERE n.source_id = %s AND n.id = ANY(%s::uuid[])
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_node_chunks c
+                  WHERE c.source_id = n.source_id AND c.node_id = n.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_edges e
+                  WHERE e.source_id = n.source_id
+                    AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
+              )
+            RETURNING n.id;
+            """,
+            (source_id, candidates),
+        )
+        nodes_deleted = len(cursor.fetchall())
+        cursor.execute(
+            """
+            UPDATE graph_nodes n
+            SET degree = (
+                SELECT count(*) FROM graph_edges e
+                WHERE e.source_id = n.source_id
+                  AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
+            )
+            WHERE n.source_id = %s AND n.id = ANY(%s::uuid[]);
+            """,
+            (source_id, list(endpoints)),
+        )
+        return {"nodes": nodes_deleted, "edges": len(deleted_edges)}
+
     def delete_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
         """Take deleted chunks' contributions out of a source's graph, with no LLM call.
 
@@ -2121,91 +2220,7 @@ class GraphStore:
             try:
                 # Not in the middle of a build's chunk, nor of another delete.
                 _lock_source(cursor, source_id)
-                cursor.execute(
-                    """
-                    UPDATE graph_nodes n
-                    SET doc_freq = GREATEST(COALESCE(n.doc_freq, 0) - links.cnt, 0)
-                    FROM (
-                        SELECT node_id, count(*) AS cnt
-                        FROM graph_node_chunks
-                        WHERE source_id = %s AND chunk_id = ANY(%s)
-                        GROUP BY node_id
-                    ) links
-                    WHERE n.source_id = %s AND n.id = links.node_id;
-                    """,
-                    (source_id, ids, source_id),
-                )
-                cursor.execute(
-                    """
-                    DELETE FROM graph_node_chunks
-                    WHERE source_id = %s AND chunk_id = ANY(%s)
-                    RETURNING node_id;
-                    """,
-                    (source_id, ids),
-                )
-                touched = {str(row[0]) for row in cursor.fetchall()}
-                cursor.execute(
-                    """
-                    UPDATE graph_edges
-                    SET source_chunk_ids = (
-                        SELECT COALESCE(jsonb_agg(t.v ORDER BY t.ord), '[]'::jsonb)
-                        FROM jsonb_array_elements(source_chunk_ids)
-                             WITH ORDINALITY AS t(v, ord)
-                        WHERE NOT (t.v #>> '{}' = ANY(%s))
-                    )
-                    WHERE source_id = %s
-                      AND jsonb_typeof(source_chunk_ids) = 'array'
-                      AND EXISTS (
-                          SELECT 1 FROM jsonb_array_elements(source_chunk_ids) AS s(v)
-                          WHERE s.v #>> '{}' = ANY(%s)
-                      )
-                    RETURNING id;
-                    """,
-                    (ids, source_id, ids),
-                )
-                stripped = [str(row[0]) for row in cursor.fetchall()]
-                cursor.execute(
-                    """
-                    DELETE FROM graph_edges
-                    WHERE source_id = %s AND id = ANY(%s::uuid[])
-                      AND source_chunk_ids = '[]'::jsonb
-                    RETURNING src_node_id, dst_node_id;
-                    """,
-                    (source_id, stripped),
-                )
-                deleted_edges = cursor.fetchall()
-                endpoints = {str(node) for row in deleted_edges for node in row if node is not None}
-                candidates = list(touched | endpoints)
-                cursor.execute(
-                    """
-                    DELETE FROM graph_nodes n
-                    WHERE n.source_id = %s AND n.id = ANY(%s::uuid[])
-                      AND NOT EXISTS (
-                          SELECT 1 FROM graph_node_chunks c
-                          WHERE c.source_id = n.source_id AND c.node_id = n.id
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1 FROM graph_edges e
-                          WHERE e.source_id = n.source_id
-                            AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
-                      )
-                    RETURNING n.id;
-                    """,
-                    (source_id, candidates),
-                )
-                nodes_deleted = len(cursor.fetchall())
-                cursor.execute(
-                    """
-                    UPDATE graph_nodes n
-                    SET degree = (
-                        SELECT count(*) FROM graph_edges e
-                        WHERE e.source_id = n.source_id
-                          AND (e.src_node_id = n.id OR e.dst_node_id = n.id)
-                    )
-                    WHERE n.source_id = %s AND n.id = ANY(%s::uuid[]);
-                    """,
-                    (source_id, list(endpoints)),
-                )
+                result = self._take_out_chunks(cursor, source_id, ids)
                 # A tombstone per chunk rather than no row: a build that listed
                 # the chunks before they were deleted skips them in apply_chunk.
                 cursor.execute(
@@ -2217,10 +2232,58 @@ class GraphStore:
                     (source_id, ids),
                 )
                 conn.commit()
-                return {"nodes": nodes_deleted, "edges": len(deleted_edges)}
+                return result
             except Exception as e:
                 _safe_rollback(conn)
                 logging.error(f"Error deleting graph chunks: {e}")
+                raise
+            finally:
+                cursor.close()
+
+        return self._write_with_reconnect(_write)
+
+    def reset_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
+        """Take changed chunks' contributions out of the graph and make them pending again.
+
+        For a chunk whose text was edited in place: its entities and
+        relationships come out as ``delete_chunks`` takes them out, but its
+        checkpoint row is cleared rather than tombstoned, so the next
+        extraction of the chunk (``extract_graph_for_source(chunk_ids=)``)
+        writes it again from the new text. A ``deleted`` tombstone is kept.
+
+        Args:
+            source_id: The source.
+            chunk_ids: Ids of the changed chunks.
+
+        Returns:
+            ``{"nodes": n, "edges": n}``: how many nodes and edges were deleted.
+
+        Raises:
+            Exception: The underlying write failure, after a rollback.
+        """
+        ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids or []))
+        if not ids:
+            return {"nodes": 0, "edges": 0}
+        self._ensure_tables_once()
+
+        def _write(conn):
+            cursor = conn.cursor()
+            try:
+                _lock_source(cursor, source_id)
+                result = self._take_out_chunks(cursor, source_id, ids)
+                cursor.execute(
+                    """
+                    DELETE FROM graph_ingest_progress
+                    WHERE source_id = %s AND chunk_id = ANY(%s)
+                      AND status IS DISTINCT FROM 'deleted';
+                    """,
+                    (source_id, ids),
+                )
+                conn.commit()
+                return result
+            except Exception as e:
+                _safe_rollback(conn)
+                logging.error(f"Error resetting graph chunks: {e}")
                 raise
             finally:
                 cursor.close()

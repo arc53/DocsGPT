@@ -676,6 +676,22 @@ class TestGraphStoreLive:
         assert store.get_node_by_normalized(source_id, "ada")["doc_freq"] == 1
         assert store.delete_chunks(source_id, []) == {"nodes": 0, "edges": 0}
 
+    def test_reset_chunks_makes_an_edited_chunk_pending_again(self, store, source_id):
+        self._apply(store, source_id, "c1", ["ada", "carol"], [("ada", "carol")])
+        self._apply(store, source_id, "c2", ["ada", "bob"], [("ada", "bob")])
+
+        store.reset_chunks(source_id, ["c2"])
+
+        assert store.get_node_by_normalized(source_id, "bob") is None
+        assert store.get_node_by_normalized(source_id, "ada")["doc_freq"] == 1
+        assert self._edges(store, source_id) == [("ada", "carol", ["c1"])]
+        assert store.get_progress(source_id) == {"c1": "done"}
+        assert store.pending_chunks(source_id, ["c1", "c2"]) == ["c2"]
+        # The next extraction of the chunk writes its new text.
+        self._apply(store, source_id, "c2", ["ada", "dan"], [("ada", "dan")])
+        assert store.get_node_by_normalized(source_id, "dan") is not None
+        assert store.get_progress(source_id) == {"c1": "done", "c2": "done"}
+
     def test_a_deleted_chunk_is_never_written_back(self, store, source_id):
         # A build that snapshotted the chunk before a page removal deleted it.
         self._apply(store, source_id, "c1", ["ada"], [])
@@ -1246,6 +1262,28 @@ class TestGraphStoreParameterization:
         [(sql, params)] = progress
         assert "DELETE FROM" not in sql.upper() and "'deleted'" in sql
         assert params == ("sid", ["c-1", "c-2"])
+
+    def test_reset_chunks_clears_the_checkpoint_instead_of_a_tombstone(self):
+        # An edited chunk must be extracted again, so it may not be tombstoned.
+        store, cursor = self._store_with_mock_conn()
+        store._write_with_reconnect = lambda write: write(store._connection)
+
+        store.reset_chunks("sid", ["c-1", "c-1"])
+
+        calls = cursor.execute.call_args_list
+        assert "pg_advisory_xact_lock" in calls[0].args[0]
+        assert any("DELETE FROM graph_node_chunks" in c.args[0] for c in calls)
+        progress = [c.args for c in calls if "graph_ingest_progress" in c.args[0]]
+        [(sql, params)] = progress
+        assert "DELETE FROM graph_ingest_progress" in sql and "'deleted'" in sql
+        assert params == ("sid", ["c-1"])
+        store._connection.commit.assert_called_once()
+
+    def test_reset_chunks_without_ids_touches_nothing(self):
+        store, cursor = self._store_with_mock_conn()
+
+        assert store.reset_chunks("sid", []) == {"nodes": 0, "edges": 0}
+        cursor.execute.assert_not_called()
 
     @pytest.mark.parametrize("status", ["done", "deleted"])
     def test_apply_chunk_skips_a_done_or_deleted_chunk(self, status):

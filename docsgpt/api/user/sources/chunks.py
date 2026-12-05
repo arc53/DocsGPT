@@ -451,6 +451,7 @@ class AddChunk(Resource):
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
                 chunk_id = store.add_chunk(text, metadata)
+                _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
                 jsonify({"message": "Chunk added successfully", "chunk_id": chunk_id}),
                 201,
@@ -585,7 +586,7 @@ class UpdateChunk(Resource):
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
         try:
             with edit_lock(str(doc["id"])):
-                return _update_chunk(doc, chunk_id, text, metadata)
+                return _update_chunk(doc, chunk_id, text, metadata, actor_id=user)
         except SourceBusy:
             return error_response(SOURCE_BUSY, 409, code="source_busy")
         except Exception as e:
@@ -593,14 +594,20 @@ class UpdateChunk(Resource):
             return make_response(jsonify({"success": False}), 500)
 
 
-def _update_chunk(doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict]):
+def _update_chunk(
+    doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict], actor_id: Optional[str] = None,
+):
     """Change one chunk's text and metadata; the caller holds the source's index lock.
+
+    A changed text on a graph source has the chunk's graph extracted again
+    (``_reextract_graph_chunk``).
 
     Args:
         doc: The source row.
         chunk_id: The chunk.
         text: Its new text, or ``None`` to keep it.
         metadata: Fields merged into its metadata, or ``None``.
+        actor_id: Who made the edit; the re-extraction bills them.
 
     Returns:
         Response: 200 with the chunk's (possibly new) id, 404 when it is
@@ -642,6 +649,8 @@ def _update_chunk(doc: dict, chunk_id: str, text: Optional[str], metadata: Optio
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
         if new_chunk_id != chunk_id:
             _remap_graph_chunk(doc, chunk_id, new_chunk_id)
+        if text_changed:
+            _reextract_graph_chunk(doc, str(new_chunk_id), new_text, actor_id)
         return make_response(
             jsonify(
                 {
@@ -728,6 +737,52 @@ def _resolve_remapped_id(chunk_id: str, remaps: Dict[str, str]) -> str:
         seen.add(chunk_id)
         chunk_id = remaps[chunk_id]
     return chunk_id
+
+
+def _reextract_graph_chunk(
+    doc: Dict, chunk_id: str, text: str, actor_id: Optional[str], reset: bool = True,
+) -> None:
+    """Have a graph source's changed or added chunk extracted again, on its own.
+
+    An edited chunk's entities and relationships come out of the graph first
+    and its checkpoint is cleared (``GraphStore.reset_chunks``), so the chunk
+    is pending again; then ``extract_graph`` is queued for that chunk only. A
+    merged node's description keeps the old text until a rebuild, as with any
+    chunk deletion. A no-op for any other source, or when GraphRAG is
+    unavailable. Never raises: the chunk change stands and the graph catches
+    up at the next build.
+
+    Args:
+        doc: The source row.
+        chunk_id: The chunk's id as the store now holds it.
+        text: Its text, which keys the extraction run.
+        actor_id: Who changed it; the extraction bills them.
+        reset: Clear the chunk's graph first (an edit); ``False`` for a new chunk.
+    """
+    if SourceConfig.parse(doc.get("config")).kind != "graphrag":
+        return
+    from docsgpt.graphrag import graphrag_available
+
+    if not graphrag_available():
+        return
+    source_id = str(doc["id"])
+    try:
+        if reset:
+            from docsgpt.graphrag.store import GraphStore
+
+            GraphStore().reset_chunks(source_id, [chunk_id])
+        from docsgpt.api.user.tasks import extract_graph
+        from docsgpt.graphrag.extraction import content_hash
+
+        extract_graph.delay(
+            source_id,
+            str(doc["user_id"]),
+            idempotency_key=f"extract-graph:{source_id}:chunk:{chunk_id}:{content_hash(text)}",
+            chunk_ids=[chunk_id],
+            **({"actor_id": str(actor_id)} if actor_id else {}),
+        )
+    except Exception as err:  # noqa: BLE001 - the chunk change is saved; the graph catches up later
+        current_app.logger.warning(f"Could not re-extract the graph of chunk {chunk_id} of {source_id}: {err}")
 
 
 def _delete_graph_chunk(doc: Dict, chunk_id: str) -> None:

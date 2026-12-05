@@ -1508,6 +1508,132 @@ class TestUpdateChunkGraphLinks:
         graph_store.record_pending_chunk_remaps.assert_not_called()
 
 
+class TestChunkTextReextractsTheGraph:
+    """A graph source's edited or added chunk is extracted again, on its own."""
+
+    @pytest.fixture(autouse=True)
+    def _graphs_on(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+
+    def _graph_source(self, pg_conn, user):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.source_config import SourceConfig
+
+        return SourcesRepository(pg_conn).create(
+            "g", user_id=user, config=SourceConfig.parse({}).graph_enabled()
+        )
+
+    def _put(self, app, pg_conn, src, user, graph_store, body, new_id="chunk-1"):
+        from docsgpt.api.user.sources.chunks import UpdateChunk
+
+        fake_store = MagicMock()
+        fake_store.get_chunks.return_value = [{"doc_id": "chunk-1", "text": "old", "metadata": {}}]
+        fake_store.update_chunk.return_value = new_id
+        delay = MagicMock(name="extract_graph_delay")
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), patch("docsgpt.graphrag.store.GraphStore", return_value=graph_store), patch(
+            "docsgpt.api.user.tasks.extract_graph.delay", delay,
+        ), app.test_request_context(
+            "/api/update_chunk", method="PUT", json={"id": str(src["id"]), "chunk_id": "chunk-1", **body},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return UpdateChunk().put(), delay
+
+    def test_a_text_edit_resets_the_chunk_and_extracts_it(self, app, pg_conn):
+        user = "u-reextract"
+        src = self._graph_source(pg_conn, user)
+        graph_store = MagicMock()
+        graph_store.apply_pending_chunk_remaps.return_value = {}
+
+        response, delay = self._put(app, pg_conn, src, user, graph_store, {"text": "new"})
+
+        assert response.status_code == 200
+        graph_store.reset_chunks.assert_called_once_with(str(src["id"]), ["chunk-1"])
+        delay.assert_called_once()
+        args, kwargs = delay.call_args
+        assert args == (str(src["id"]), user)
+        assert kwargs["chunk_ids"] == ["chunk-1"]
+        assert kwargs["actor_id"] == user
+        assert kwargs["idempotency_key"].startswith(f"extract-graph:{src['id']}:chunk:chunk-1:")
+
+    def test_a_re_ided_edit_extracts_the_new_id(self, app, pg_conn):
+        user = "u-reextract-reid"
+        src = self._graph_source(pg_conn, user)
+        graph_store = MagicMock()
+        graph_store.apply_pending_chunk_remaps.return_value = {}
+
+        response, delay = self._put(app, pg_conn, src, user, graph_store, {"text": "new"}, new_id="chunk-2")
+
+        assert response.status_code == 200
+        graph_store.reset_chunks.assert_called_once_with(str(src["id"]), ["chunk-2"])
+        assert delay.call_args.kwargs["chunk_ids"] == ["chunk-2"]
+
+    def test_a_metadata_edit_leaves_the_graph(self, app, pg_conn):
+        user = "u-reextract-meta"
+        src = self._graph_source(pg_conn, user)
+        graph_store = MagicMock()
+        graph_store.apply_pending_chunk_remaps.return_value = {}
+
+        response, delay = self._put(app, pg_conn, src, user, graph_store, {"metadata": {"title": "t"}})
+
+        assert response.status_code == 200
+        graph_store.reset_chunks.assert_not_called()
+        delay.assert_not_called()
+
+    def test_a_classic_source_extracts_nothing(self, app, pg_conn):
+        user = "u-reextract-classic"
+        src = _seed_source(pg_conn, user=user)
+        graph_store = MagicMock()
+
+        response, delay = self._put(app, pg_conn, src, user, graph_store, {"text": "new"})
+
+        assert response.status_code == 200
+        graph_store.reset_chunks.assert_not_called()
+        delay.assert_not_called()
+
+    def test_a_graph_failure_does_not_fail_the_edit(self, app, pg_conn):
+        # The text is saved; the graph catches up at the next build.
+        user = "u-reextract-fail"
+        src = self._graph_source(pg_conn, user)
+        graph_store = MagicMock()
+        graph_store.apply_pending_chunk_remaps.return_value = {}
+        graph_store.reset_chunks.side_effect = RuntimeError("graph down")
+
+        response, delay = self._put(app, pg_conn, src, user, graph_store, {"text": "new"})
+
+        assert response.status_code == 200
+        delay.assert_not_called()
+
+    def test_an_added_chunk_is_extracted(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        user = "u-reextract-add"
+        src = self._graph_source(pg_conn, user)
+        fake_store = MagicMock()
+        fake_store.add_chunk.return_value = "chunk-9"
+        graph_store = MagicMock()
+        delay = MagicMock(name="extract_graph_delay")
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), patch("docsgpt.graphrag.store.GraphStore", return_value=graph_store), patch(
+            "docsgpt.api.user.tasks.extract_graph.delay", delay,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "fresh"},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 201
+        graph_store.reset_chunks.assert_not_called()
+        assert delay.call_args.kwargs["chunk_ids"] == ["chunk-9"]
+
+
 KEY = "0123456789abcdef" * 2
 
 
