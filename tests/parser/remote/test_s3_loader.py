@@ -1004,3 +1004,9 @@ class TestObjectFactsAndParserMetadata:
         assert facts == {
             "version": '"abc"', "origin_modified_at": "2024-01-02T00:00:00+00:00", "origin": {"size": 12},
         }
+
+    def test_user_metadata_is_kept_as_name_value_pairs(self):
+        from docsgpt.parser.remote.s3_loader import object_facts
+
+        facts = object_facts({"Metadata": {"team": "ops", "author": "ada"}})
+        assert facts["origin"]["metadata"] == [{"name": "author", "value": "ada"}, {"name": "team", "value": "ops"}]

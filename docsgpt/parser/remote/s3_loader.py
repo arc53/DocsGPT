@@ -66,7 +66,7 @@ def object_facts(response: Dict[str, Any]) -> Dict[str, Any]:
     ``version`` is its ``ETag``; its ``LastModified`` is when it last changed;
     its ``ContentType`` is its media type unless S3 only defaulted one;
     ``origin`` keeps its ``VersionId`` (a versioned bucket), size and user
-    metadata. Read from the response the load already has: nothing is requested.
+    metadata (:func:`_user_metadata`). Read from the response the load already has: nothing is requested.
     """
     content_type = response.get("ContentType")
     version_id = response.get("VersionId")
@@ -78,9 +78,21 @@ def object_facts(response: Dict[str, Any]) -> Dict[str, Any]:
         origin={
             "version_id": version_id if version_id != "null" else None,
             "size": size if isinstance(size, int) and not isinstance(size, bool) else None,
-            "metadata": response.get("Metadata") if isinstance(response.get("Metadata"), dict) else None,
+            "metadata": _user_metadata(response.get("Metadata")),
         },
     )
+
+
+def _user_metadata(metadata: Any) -> Optional[List[Dict[str, str]]]:
+    """An object's user metadata as ``[{"name", "value"}]`` sorted by name.
+
+    A list of pairs rather than an object keyed by the user's own names, so a
+    store that maps every metadata key to a field (Elasticsearch) gains two
+    fields, not one per name anyone ever used.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    return [{"name": str(name), "value": str(value)} for name, value in sorted(metadata.items())]
 
 
 # Plain-text suffixes the loader reads directly (no document parser).

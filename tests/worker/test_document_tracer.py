@@ -850,7 +850,8 @@ class TestS3Tracer:
             address, "q1.pdf", "q1.pdf", None, stored=address, path="reports/q1.pdf",
             facts={"version": '"e1"', "media_type": "application/pdf",
                    "origin_modified_at": "2024-01-02T03:04:05+00:00"},
-            origin={"version_id": "v-9", "size": len(pdf), "metadata": {"department": "finance"}},
+            origin={"version_id": "v-9", "size": len(pdf),
+                    "metadata": [{"name": "department", "value": "finance"}]},
         )])
         for chunk in remote_world.store().get_chunks():
             assert (chunk["metadata"]["parse_engine"], chunk["metadata"]["pdf_pages"]) == ("pdf-engine", 1)
