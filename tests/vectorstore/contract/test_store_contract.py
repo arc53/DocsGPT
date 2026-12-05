@@ -185,6 +185,32 @@ class TestStandardAndFull:
         assert _carries(listed[ids[1]]["metadata"], {"source": "moved.txt"})
         assert listed[ids[0]]["text"] == "Rewrite me."
 
+    def test_the_stamp_pass_embeds_nothing(self, backend, embeddings):
+        """D12: identity stamped onto an existing upload's chunks costs no embedding where the store rewrites."""
+        from docsgpt.parser import incremental
+        from docsgpt.parser.document_stamp import plan_stamp
+        from docsgpt.storage.db.document_identity import document_id
+
+        _requires(backend, "metadata_rewrite")
+        source_id = "0b6c1f0e-5a51-4a3e-9d55-7f0f3c9a1a11"
+        backend.make(source_id).add_chunks(
+            ["Guide one.", "Guide two.", "Notes."],
+            [{"source": "f3/guide.md", "title": "guide.md"}] * 2 + [{"source": "notes.md"}],
+        )
+        store = backend.make(source_id)
+        before = embeddings.documents_embedded
+        source = {"type": "local", "sync_manifest": {"files": {"Справка/guide.md": {"path": "f3/guide.md"}}}}
+
+        plan = plan_stamp(source_id, source, store._scan_chunks())
+        assert incremental.rewrite_chunks_metadata(store, plan.updates) == 3
+
+        assert embeddings.documents_embedded == before
+        listed = {chunk["text"]: chunk["metadata"] for chunk in _chunks(backend.make(source_id)).values()}
+        assert listed["Guide two."]["doc_id"] == str(document_id(source_id, "Справка/guide.md"))
+        assert listed["Notes."]["path"] == "notes.md"
+        assert {record.doc_key for record in plan.records} == {"Справка/guide.md", "notes.md"}
+        assert plan_stamp(source_id, source, backend.make(source_id)._scan_chunks()).updates == {}
+
     def test_an_edit_keeps_the_chunk_id(self, backend):
         _requires(backend, "stable_chunk_ids")
         store = backend.make("src")
