@@ -494,9 +494,10 @@ class GraphStore:
     ) -> str:
         """Upsert a node on an open cursor (no commit). Returns the node id.
 
-        On conflict the description is concatenated (de-duped), ``doc_freq`` is
-        incremented, the type is refreshed if previously empty, and the
-        embedding is refreshed when provided.
+        On conflict the description is concatenated (de-duped), the type is
+        refreshed if previously empty, and the embedding is refreshed when
+        provided. ``doc_freq`` is not touched here: it is the node's linked
+        chunk count, recounted where links change (``_recount_doc_freq``).
         """
         node_id = str(uuid.uuid4())
         cursor.execute(
@@ -504,7 +505,7 @@ class GraphStore:
             INSERT INTO graph_nodes
                 (id, source_id, name, normalized_name, type, description,
                  doc_freq, name_embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, 1, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, 0, %s)
             ON CONFLICT (source_id, normalized_name) DO UPDATE SET
                 description = CASE
                     WHEN EXCLUDED.description IS NULL
@@ -521,7 +522,6 @@ class GraphStore:
                     ELSE graph_nodes.type
                 END,
                 name = COALESCE(graph_nodes.name, EXCLUDED.name),
-                doc_freq = graph_nodes.doc_freq + 1,
                 name_embedding = COALESCE(
                     EXCLUDED.name_embedding, graph_nodes.name_embedding
                 )
@@ -550,9 +550,10 @@ class GraphStore:
     ) -> str:
         """Insert a node or merge into the existing one for ``(source_id, normalized_name)``.
 
-        On conflict the description is concatenated (de-duped), ``doc_freq`` is
-        incremented, the type is refreshed if previously empty, and the
-        embedding is refreshed when provided. Returns the node id either way.
+        On conflict the description is concatenated (de-duped), the type is
+        refreshed if previously empty, and the embedding is refreshed when
+        provided. Returns the node id either way. ``doc_freq`` follows the
+        node's chunk links (``link_node_chunk``), not its upserts.
         """
         self._ensure_tables_once()
         conn = self._get_connection()
@@ -719,12 +720,62 @@ class GraphStore:
             (source_id, node_id, str(chunk_id)),
         )
 
+    @staticmethod
+    def _recount_doc_freq(cursor, source_id: str, node_ids: Optional[List[str]] = None) -> None:
+        """Set ``doc_freq`` to each node's linked chunk count, on an open cursor (no commit).
+
+        ``doc_freq`` is how many chunks name the entity: it feeds the
+        retriever's IDF and the "mentions" count. Counting the links rather
+        than bumping a counter keeps it true however often a node is upserted
+        (as a relationship endpoint, twice in one chunk, in a replay).
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            node_ids: The nodes to recount; ``None`` for every node of the source.
+        """
+        recount = """
+            UPDATE graph_nodes n
+            SET doc_freq = (
+                SELECT count(*) FROM graph_node_chunks c
+                WHERE c.source_id = n.source_id AND c.node_id = n.id
+            )
+            WHERE n.source_id = %s
+        """
+        if node_ids is None:
+            cursor.execute(recount + ";", (source_id,))
+            return
+        ids = [str(node_id) for node_id in node_ids if node_id]
+        if ids:
+            cursor.execute(recount + " AND n.id = ANY(%s::uuid[]);", (source_id, ids))
+
+    def recount_doc_freq(self, source_id: str) -> None:
+        """Set every node's ``doc_freq`` of a source to its linked chunk count.
+
+        Run at the end of each build, so a graph written while ``doc_freq``
+        was a counter (it only grew) is corrected by its next build.
+        """
+        self._ensure_tables_once()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            self._recount_doc_freq(cursor, source_id)
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            logging.error(f"Error recounting doc_freq: {e}")
+            raise
+        finally:
+            cursor.close()
+
     def link_node_chunk(self, source_id: str, node_id: str, chunk_id: str):
+        """Link a node to a chunk and recount the node's ``doc_freq``."""
         self._ensure_tables_once()
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
             self._link_node_chunk(cursor, source_id, node_id, chunk_id)
+            self._recount_doc_freq(cursor, source_id, [node_id])
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -772,8 +823,8 @@ class GraphStore:
             edges_added = 0
             try:
                 # ``commit()`` can report connection loss *after* the server
-                # committed, and the retry then replays this write: doc_freq
-                # would be bumped twice and a second logical edge inserted
+                # committed, and the retry then replays this write: the
+                # description would be merged twice and a second logical edge inserted
                 # (graph_edges has no uniqueness constraint). The progress row
                 # below is written in this transaction, so a replay sees it —
                 # and so does an overlapping build, once the source lock makes
@@ -831,6 +882,7 @@ class GraphStore:
                     if created:
                         edges_added += 1
 
+                self._recount_doc_freq(cursor, source_id, list(node_ids.values()))
                 cursor.execute(
                     """
                     INSERT INTO graph_ingest_progress (source_id, chunk_id, status, content_hash, extraction_key)
@@ -2089,28 +2141,15 @@ class GraphStore:
     def _take_out_chunks(cursor, source_id: str, ids: List[str]) -> Dict[str, int]:
         """Remove chunks' contributions from a source's graph on an open cursor (no commit).
 
-        The chunks' node links go (lowering ``doc_freq``), the chunk ids leave
-        every edge (an edge left with none goes), a touched node with no link
-        and no edge left goes, and degrees are recounted. The caller holds the
+        The chunks' node links go (``doc_freq`` is recounted from the links
+        left), the chunk ids leave every edge (an edge left with none goes), a
+        touched node with no link and no edge left goes, and degrees are
+        recounted. The caller holds the
         source lock and decides what becomes of the chunks' checkpoint rows.
 
         Returns:
             ``{"nodes": n, "edges": n}``: how many nodes and edges were deleted.
         """
-        cursor.execute(
-            """
-            UPDATE graph_nodes n
-            SET doc_freq = GREATEST(COALESCE(n.doc_freq, 0) - links.cnt, 0)
-            FROM (
-                SELECT node_id, count(*) AS cnt
-                FROM graph_node_chunks
-                WHERE source_id = %s AND chunk_id = ANY(%s)
-                GROUP BY node_id
-            ) links
-            WHERE n.source_id = %s AND n.id = links.node_id;
-            """,
-            (source_id, ids, source_id),
-        )
         cursor.execute(
             """
             DELETE FROM graph_node_chunks
@@ -2120,6 +2159,7 @@ class GraphStore:
             (source_id, ids),
         )
         touched = {str(row[0]) for row in cursor.fetchall()}
+        GraphStore._recount_doc_freq(cursor, source_id, list(touched))
         cursor.execute(
             """
             UPDATE graph_edges
@@ -2189,7 +2229,7 @@ class GraphStore:
 
         For a page removed or replaced on its own, so the rest of the graph
         stays and only new chunks need extracting. In one transaction the
-        chunks' node links go (lowering ``doc_freq``), the chunk ids leave
+        chunks' node links go (``doc_freq`` follows them), the chunk ids leave
         every edge (an edge left with none goes), a touched node with no link
         and no edge left goes, and degrees are recounted. A merged node's
         description keeps the deleted chunks' text; only a rebuild clears it.

@@ -118,7 +118,11 @@ class TestGraphStoreLive:
         node = store.get_node_by_normalized(source_id, "ada lovelace")
         assert node is not None
         assert node["id"] == first
-        assert node["doc_freq"] == 2
+        # ``doc_freq`` counts linked chunks, not upserts: none are linked yet.
+        assert node["doc_freq"] == 0
+        store.link_node_chunk(source_id, first, "chunk-1")
+        store.link_node_chunk(source_id, first, "chunk-1")
+        assert store.get_node_by_normalized(source_id, "ada lovelace")["doc_freq"] == 1
         assert "mathematician" in node["description"]
         assert "first algorithm" in node["description"]
 
@@ -412,6 +416,7 @@ class TestGraphStoreLive:
             "acme": store.upsert_node(source_id, "Acme_Corp", "acme_corp", "org"),
             "sure": store.upsert_node(source_id, "100%_Sure", "100%_sure"),
         }
+        store.link_node_chunk(source_id, ids["ada"], "chunk-1")
         # Degrees: ada 3, alan 2, acme 2, grace 1, babbage 0, sure 0.
         store.add_edge(source_id, ids["ada"], ids["alan"], "knows")
         store.add_edge(source_id, ids["ada"], ids["acme"], "works_at")
@@ -653,6 +658,46 @@ class TestGraphStoreLive:
         # Another source's chunk of the same id is untouched.
         assert store.get_node_by_normalized(other, "bob") is not None
         assert store.get_progress(other) == {"c2": "done"}
+
+    def test_doc_freq_is_the_linked_chunk_count_through_add_and_delete_cycles(self, store, source_id):
+        # An endpoint upsert, an entity named twice in one chunk and a replayed
+        # delete each used to move doc_freq away from the chunks that name it.
+        def doc_freq(name):
+            node = store.get_node_by_normalized(source_id, name)
+            return None if node is None else node["doc_freq"]
+
+        def linked(name):
+            node = store.get_node_by_normalized(source_id, name)
+            return len(store.get_chunk_ids_for_nodes(source_id, [node["id"]]).get(node["id"], []))
+
+        self._apply(store, source_id, "c1", ["ada", "ada"], [("ada", "engine")])
+        self._apply(store, source_id, "c2", ["ada", "bob"], [("bob", "engine")])
+        self._apply(store, source_id, "c3", ["bob"], [("bob", "ada")])
+        assert doc_freq("ada") == linked("ada") == 2
+        assert doc_freq("bob") == linked("bob") == 2
+        # Engine is only ever a relationship endpoint: no chunk names it as an entity.
+        assert doc_freq("engine") == 0
+
+        store.delete_chunks(source_id, ["c2"])
+        store.delete_chunks(source_id, ["c2"])
+        assert doc_freq("ada") == linked("ada") == 1
+        assert doc_freq("bob") == linked("bob") == 1
+
+        store.reset_chunks(source_id, ["c3"])
+        self._apply(store, source_id, "c3", ["bob", "ada"], [])
+        assert doc_freq("ada") == linked("ada") == 2
+        assert doc_freq("bob") == linked("bob") == 1
+
+    def test_recount_doc_freq_heals_a_drifted_graph(self, store, source_id):
+        self._apply(store, source_id, "c1", ["ada"], [])
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("UPDATE graph_nodes SET doc_freq = 9 WHERE source_id = %s;", (source_id,))
+        conn.commit()
+
+        store.recount_doc_freq(source_id)
+
+        assert store.get_node_by_normalized(source_id, "ada")["doc_freq"] == 1
 
     def test_delete_chunks_keeps_an_endpoint_another_chunk_relates(self, store, source_id):
         # Engine has no chunk link of its own: c1 and c2 each relate a

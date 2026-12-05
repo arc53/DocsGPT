@@ -501,6 +501,12 @@ def _build_graph(
         store.set_node_degrees(source_id)
     except Exception as exc:
         logger.warning("set_node_degrees failed for source %s: %s", source_id, exc)
+    try:
+        # Each chunk recounts its own nodes; this corrects a graph written
+        # while ``doc_freq`` was a counter that only grew.
+        store.recount_doc_freq(source_id)
+    except Exception as exc:
+        logger.warning("recount_doc_freq failed for source %s: %s", source_id, exc)
 
     # Upserts are writes, not nodes: one entity seen in ten chunks is ten
     # upserts and a single node, so the old count overstated every graph whose
