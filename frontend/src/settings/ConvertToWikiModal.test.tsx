@@ -5,7 +5,7 @@ vi.mock('react-redux', () => ({
   useSelector: (selector: (state: unknown) => unknown) =>
     selector({ preference: { token: 'token' } }),
 }));
-const t = vi.fn((key: string) => key);
+const t = vi.fn<(key: string, options?: unknown) => string>((key) => key);
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (...args: [string, unknown?]) => t(...args),
