@@ -178,7 +178,9 @@ class TestConvertSourceToWikiWorker:
         # The original's settings carry over.
         assert cfg.retrieval.chunks == 4
         assert cfg.retrieval.score_threshold == 0.4
-        assert "/guide.md" in str(copy["directory_structure"]) or copy["directory_structure"]
+        # The tree keys a page by its path without the leading slash.
+        assert set(copy["directory_structure"]) == {"guide.md"}
+        assert copy["directory_structure"]["guide.md"]["type"] == "text/markdown"
         assert FolderItemsRepository(pg_conn).filing("alice", "source", result["source_id"]) == str(folder["id"])
 
     def test_copy_of_a_graph_source_has_graph_off(
