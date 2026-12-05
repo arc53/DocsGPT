@@ -18,13 +18,93 @@ logger = logging.getLogger(__name__)
 # Cap the agent tool-call loop. Without this an LLM that keeps
 # requesting more tool calls (preview models, sparse tool results,
 # under-specified prompts) can chain searches indefinitely and the
-# stream never finalises. 25 mirrors Dify's default.
+# stream never finalises. 25 mirrors Dify's default; the cap in force
+# is ``settings.MAX_TOOL_ITERATIONS``, which defaults to this.
 MAX_TOOL_ITERATIONS = 25
 _FINALIZE_INSTRUCTION = (
-    f"You have made {MAX_TOOL_ITERATIONS} tool calls. Provide a final "
+    "You have reached the tool call limit. Provide a final "
     "response to the user based on what you have, without making any "
     "additional tool calls."
 )
+# Loop detection: a round of tool calls repeating the previous one, or a
+# cycle of up to ``_LOOP_MAX_CYCLE`` rounds, ``_LOOP_REPEATS`` times in a row.
+_LOOP_REPEATS = 3
+_LOOP_MAX_CYCLE = 3
+_LOOP_WARNING = (
+    "You are repeating the same tool calls with the same arguments. Do "
+    "not call them again: try a different approach, or answer the user "
+    "with what you have."
+)
+
+
+def _max_tool_iterations() -> int:
+    """The tool-call rounds one turn may run, from ``settings.MAX_TOOL_ITERATIONS``."""
+    from docsgpt.core.settings import settings
+
+    return int(settings.MAX_TOOL_ITERATIONS)
+
+
+class ToolLoopDetector:
+    """Spots a turn whose tool rounds repeat: the same calls with the same arguments, or a short cycle of them.
+
+    ``record`` returns ``"warn"`` the first time a loop is seen, ``"stop"`` when the
+    loop is still going on a later round, and ``None`` otherwise.
+    """
+
+    def __init__(self):
+        self.rounds: List[tuple] = []
+        self.warned = False
+        self.stopped = False
+
+    @staticmethod
+    def _signature(call: "ToolCall") -> tuple:
+        args = call.arguments
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except ValueError:
+                pass
+        try:
+            args_key = json.dumps(args, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            args_key = repr(args)
+        return (call.name, args_key)
+
+    def _cycle(self) -> Optional[int]:
+        for period in range(1, _LOOP_MAX_CYCLE + 1):
+            span = period * _LOOP_REPEATS
+            if len(self.rounds) < span:
+                break
+            tail = self.rounds[-span:]
+            if all(tail[i] == tail[i + period] for i in range(span - period)):
+                return period
+        return None
+
+    def record(self, calls: Iterable["ToolCall"]) -> Optional[str]:
+        """Add one round's calls and say whether the turn is looping.
+
+        Args:
+            calls: The tool calls the model made this round.
+
+        Returns:
+            ``"warn"``, ``"stop"`` or None.
+        """
+        self.rounds.append(tuple(sorted(self._signature(c) for c in calls)))
+        period = self._cycle()
+        if period is None:
+            return None
+        action = "stop" if self.warned else "warn"
+        self.warned = True
+        self.stopped = action == "stop"
+        logger.warning(
+            "agent tool loop detected (cycle of %d round(s) repeated %d times, round %d, tools %s); %s",
+            period,
+            _LOOP_REPEATS,
+            len(self.rounds),
+            sorted({name for round_ in self.rounds[-period:] for name, _ in round_}),
+            "warning the model" if action == "warn" else "forcing finalize",
+        )
+        return action
 
 
 def _bound_tool_response_for_llm(tool_response: Any) -> Any:
@@ -440,6 +520,8 @@ class LLMHandler(ABC):
     def __init__(self):
         self.llm_calls = []
         self.tool_calls = []
+        # The streaming turn's loop detector; reset when a turn starts.
+        self._tool_loop = ToolLoopDetector()
         # Cache of provider-name -> handler used by ``_parse_for_response``
         # to parse chunks from a model that a cross-provider fallback
         # swapped in underneath this handler.
@@ -2166,11 +2248,15 @@ class LLMHandler(ABC):
         self.llm_calls.append(build_stack_data(agent.llm))
 
         iteration = 0
+        max_iterations = _max_tool_iterations()
+        loop_detector = ToolLoopDetector()
         while parsed.requires_tool_call:
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
+            # Known before the tools run, so a round that ends the loop keeps its results whole.
+            loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
-            self._final_tool_round = iteration >= MAX_TOOL_ITERATIONS
+            self._final_tool_round = iteration >= max_iterations or loop == "stop"
             tool_handler_gen = self.handle_tool_calls(
                 agent,
                 parsed.tool_calls,
@@ -2216,12 +2302,14 @@ class LLMHandler(ABC):
             # of the role.
             # Past the context limit the turn wraps up too, as the streaming
             # loop does: the tools it skipped would only be asked for again.
+            # So does a loop that went on after the model was warned of it.
             limit_reached = getattr(agent, "context_limit_reached", False) is True
-            if iteration >= MAX_TOOL_ITERATIONS or limit_reached:
-                logger.warning(
-                    "agent tool loop %s; forcing finalize",
-                    "reached the context limit" if limit_reached else f"hit cap ({MAX_TOOL_ITERATIONS})",
-                )
+            if iteration >= max_iterations or limit_reached or loop == "stop":
+                if loop != "stop":
+                    logger.warning(
+                        "agent tool loop %s; forcing finalize",
+                        "reached the context limit" if limit_reached else f"hit cap ({max_iterations})",
+                    )
                 messages.append(
                     {"role": "user", "content": _FINALIZE_INSTRUCTION},
                 )
@@ -2236,6 +2324,8 @@ class LLMHandler(ABC):
                 parsed = self._parse_for_response(agent, response)
                 self.llm_calls.append(build_stack_data(agent.llm))
                 break
+            if loop == "warn":
+                messages.append({"role": "user", "content": _LOOP_WARNING})
 
             # ``agent.model_id`` is the registry id (a UUID for BYOM
             # records). Use the LLM's own model_id, which LLMCreator
@@ -2278,6 +2368,9 @@ class LLMHandler(ABC):
         Yields:
             Streaming response chunks
         """
+        if _iteration == 0 and not _answer_recovered:
+            self._tool_loop = ToolLoopDetector()
+        max_iterations = _max_tool_iterations()
         buffer = ""
         tool_calls = {}
         reasoning_buffer = ""
@@ -2393,11 +2486,12 @@ class LLMHandler(ABC):
                 # forced ``tools=None`` (with an accompanying "no more
                 # tools" user-turn instruction), the recovery must not reopen
                 # tools, or the model could run one extra tool call past
-                # the cap. ``_iteration >= MAX_TOOL_ITERATIONS`` catches
-                # the finalize round.
+                # the cap. ``_iteration >= max_iterations`` catches
+                # the finalize round, ``stopped`` one forced by a loop.
                 recovery_tools = (
                     None
-                    if _iteration >= MAX_TOOL_ITERATIONS
+                    if _iteration >= max_iterations
+                    or self._tool_loop.stopped
                     or getattr(agent, "context_limit_reached", False)
                     else agent.tools
                 )
@@ -2430,10 +2524,12 @@ class LLMHandler(ABC):
                 )
             return
 
-        self._final_tool_round = _iteration + 1 >= MAX_TOOL_ITERATIONS
+        round_calls = list(tool_calls.values())
+        loop = self._tool_loop.record(round_calls)
+        self._final_tool_round = _iteration + 1 >= max_iterations or loop == "stop"
         tool_handler_gen = self.handle_tool_calls(
             agent,
-            list(tool_calls.values()),
+            round_calls,
             tools_dict,
             messages,
             reasoning_content=reasoning_buffer,
@@ -2468,7 +2564,7 @@ class LLMHandler(ABC):
             return
 
         next_iteration = _iteration + 1
-        cap_reached = next_iteration >= MAX_TOOL_ITERATIONS
+        cap_reached = next_iteration >= max_iterations or self._tool_loop.stopped
 
         # Check if context limit was reached during tool execution.
         # Injected as a USER turn, not a trailing system message — see the
@@ -2492,13 +2588,16 @@ class LLMHandler(ABC):
             # primary and the answer came from the fallback. Probed
             # 2026-08-20: qwen accepts the identical text as a user turn.
             # ``tools=None`` below enforces the cap regardless of role.
-            logger.warning(
-                "agent tool loop hit cap (%d); forcing finalize",
-                MAX_TOOL_ITERATIONS,
-            )
+            if loop != "stop":
+                logger.warning(
+                    "agent tool loop hit cap (%d); forcing finalize",
+                    max_iterations,
+                )
             messages.append(
                 {"role": "user", "content": _FINALIZE_INSTRUCTION},
             )
+        elif loop == "warn":
+            messages.append({"role": "user", "content": _LOOP_WARNING})
 
         # Hard pre-send gate: tool results appended this round may have
         # pushed the payload past the model's window — shrink or refuse
