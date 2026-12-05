@@ -131,6 +131,8 @@ class TestGitHubLoaderLoadData:
             "source": "https://github.com/owner/repo/blob/main/README.md",
             "doc_key": "owner/repo:README.md",
             "url": "https://github.com/owner/repo/blob/main/README.md",
+            # No tarball, so no commit: the link stays on the branch.
+            "origin": {"branch": "main"},
         }
         assert docs[1].text == "content for src/main.py"
         assert docs[1].extra_info == {
@@ -138,6 +140,7 @@ class TestGitHubLoaderLoadData:
             "source": "https://github.com/owner/repo/blob/main/src/main.py",
             "doc_key": "owner/repo:src/main.py",
             "url": "https://github.com/owner/repo/blob/main/src/main.py",
+            "origin": {"branch": "main"},
         }
 
 
@@ -837,3 +840,35 @@ class TestGitHubLoaderFileCap:
         with pytest.raises(IngestTooLarge):
             loader.load_data("https://github.com/owner/repo")
         fetch.assert_not_called()
+
+
+@pytest.mark.unit
+class TestGitHubLoaderFacts:
+    def test_the_per_file_path_keeps_each_files_blob_id_from_the_tree_and_contents(self, monkeypatch):
+        """M04: the tree and contents responses name each blob; no request is made for it."""
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        tree = MagicMock(status_code=200)
+        tree.json.return_value = {"tree": [
+            {"type": "blob", "path": "a.md", "size": 3, "sha": "a" * 40},
+            {"type": "blob", "path": "b.md", "size": 3, "sha": "b" * 40},
+        ]}
+        contents = {
+            "a.md": {"encoding": "base64", "content": "YWFh", "sha": "a" * 40},
+            "b.md": {"encoding": "base64", "content": "YmJi", "sha": "c" * 40},
+        }
+
+        def request(url, max_retries=3):
+            if "/git/trees/" in url:
+                return tree
+            response = MagicMock(status_code=200)
+            response.json.return_value = contents[url.rsplit("/", 1)[-1]]
+            return response
+
+        monkeypatch.setattr(loader, "_make_request", request)
+        monkeypatch.setattr(loader, "_read_archive", lambda repo, branch: None)
+
+        docs = loader.load_data("owner/repo")
+
+        # The contents response read last wins: it names the bytes that were indexed.
+        assert [d.extra_info.get("version") for d in docs] == ["a" * 40, "c" * 40]

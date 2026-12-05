@@ -662,8 +662,12 @@ class TestWebsiteTracer:
 GITHUB_REPO = "https://github.com/Acme/Handbook"
 
 
+# The commit the faked tarball holds: its top folder ends with it (``owner-repo-0123abc``).
+GITHUB_COMMIT = "0123abc"
+
+
 def _blob(path: str) -> str:
-    return f"https://github.com/Acme/Handbook/blob/main/{path}"
+    return f"https://github.com/Acme/Handbook/blob/{GITHUB_COMMIT}/{path}"
 
 
 @pytest.fixture
@@ -682,9 +686,14 @@ def github_repo(monkeypatch):
 
 
 def _gh(path: str, content: bytes) -> Expected:
-    """A GitHub file's expected document: its text as loaded is the file's, stripped."""
+    """A GitHub file's expected document: its text as loaded is the file's, stripped; pinned to the commit read."""
+    from docsgpt.parser.remote.github_loader import git_blob_sha
+
     name = path.rsplit("/", 1)[-1]
-    return Expected(f"acme/handbook:{path}", name, name, content.strip(), url=_blob(path), stored=_blob(path), path=path)
+    return Expected(
+        f"acme/handbook:{path}", name, name, content.strip(), url=_blob(path), stored=_blob(path), path=path,
+        facts={"version": git_blob_sha(content)}, origin={"commit": GITHUB_COMMIT, "branch": "main"},
+    )
 
 
 @pytest.mark.unit
@@ -695,6 +704,9 @@ class TestGitHubTracer:
         github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
         remote_world.ingest("github", GITHUB_REPO)
         first = remote_world.check([_gh("README.md", NOTES), _gh("docs/guide.md", CHAPTER)])
+
+        # The chunk links to the commit it was read at, not to the branch that moves on.
+        assert all("/blob/main/" not in chunk["metadata"]["url"] for chunk in remote_world.store().get_chunks())
 
         github_repo.pop("README.md")
         github_repo["docs/guide.md"] = NOTES_EDITED
@@ -714,8 +726,8 @@ class TestGitHubTracer:
         """``doc_id``/``doc_key`` are stable metadata (M06a): a source indexed before them is rewritten in place."""
         from docsgpt.parser.remote.github_loader import GitHubLoader
 
-        def _before(repo_name, branch, file_path, text):
-            # The loader's documents before identity: titled by their path, no key.
+        def _before(repo_name, branch, file_path, text, facts=None):
+            # The loader's documents before identity: titled by their path, no key, no upstream facts.
             return Document(text=text, doc_id=file_path, extra_info={
                 "title": file_path, "source": f"https://github.com/{repo_name}/blob/{branch}/{file_path}",
             })
