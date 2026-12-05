@@ -1631,6 +1631,24 @@ class TestChunkTextReextractsTheGraph:
         assert response.status_code == 200
         delay.assert_not_called()
 
+    def test_each_change_gets_its_own_extraction_key_even_back_to_earlier_text(self, app):
+        # add A, edit to B, edit back to A: the revert resets the chunk's graph,
+        # so its extraction must not be answered by the first run's cached key.
+        from docsgpt.api.user.sources import chunks
+
+        doc = {"id": "11111111-1111-1111-1111-111111111111", "user_id": "u", "config": {"kind": "graphrag"}}
+        delay = MagicMock(name="extract_graph_delay")
+        with app.app_context(), patch("docsgpt.graphrag.graphrag_available", return_value=True), patch(
+            "docsgpt.graphrag.store.GraphStore",
+        ), patch("docsgpt.api.user.tasks.extract_graph.delay", delay):
+            chunks._reextract_graph_chunk(doc, "c1", "text A", "u", reset=False)
+            chunks._reextract_graph_chunk(doc, "c1", "text B", "u")
+            chunks._reextract_graph_chunk(doc, "c1", "text A", "u")
+
+        keys = [c.kwargs["idempotency_key"] for c in delay.call_args_list]
+        assert len(set(keys)) == 3
+        assert all(key.startswith(f"extract-graph:{doc['id']}:chunk:c1:") for key in keys)
+
     def test_an_added_chunk_is_extracted(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk
 

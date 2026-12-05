@@ -2,6 +2,7 @@
 
 import math
 import re
+import uuid
 from typing import Any, Dict, List, Optional
 
 from flask import current_app, jsonify, make_response, request
@@ -827,7 +828,7 @@ def _reextract_graph_chunk(
     Args:
         doc: The source row.
         chunk_id: The chunk's id as the store now holds it.
-        text: Its text, which keys the extraction run.
+        text: Its text (unused: the run reads the chunk from the store).
         actor_id: Who changed it; the extraction bills them.
         reset: Clear the chunk's graph first (an edit); ``False`` for a new chunk.
     """
@@ -844,12 +845,14 @@ def _reextract_graph_chunk(
 
             GraphStore().reset_chunks(source_id, [chunk_id])
         from docsgpt.api.user.tasks import extract_graph
-        from docsgpt.graphrag.extraction import content_hash
 
+        # One key per change, carried in the message so a redelivery keeps it.
+        # Keyed by the text, an edit back to earlier text would reuse a cached
+        # completed run (24 h) after the reset above cleared that chunk's graph.
         extract_graph.delay(
             source_id,
             str(doc["user_id"]),
-            idempotency_key=f"extract-graph:{source_id}:chunk:{chunk_id}:{content_hash(text)}",
+            idempotency_key=f"extract-graph:{source_id}:chunk:{chunk_id}:{uuid.uuid4().hex}",
             chunk_ids=[chunk_id],
             **({"actor_id": str(actor_id)} if actor_id else {}),
         )
