@@ -97,6 +97,7 @@ def test_load_data_accepts_list_input_and_adds_scheme():
     assert [doc.text for doc in docs] == ["No links here"]
     assert docs[0].extra_info == {
             "source": "http://example.com", "file_path": "index.md", "doc_key": "http://example.com/", "url": "http://example.com", "requested_urls": [],
+            "media_type": "text/html",
         }
 
 

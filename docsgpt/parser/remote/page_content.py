@@ -34,7 +34,7 @@ from docsgpt.parser.remote.base import normalize_page_url, url_to_virtual_path
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.security.safe_url import pinned_fetch_bytes
-from docsgpt.storage.db.document_identity import url_key
+from docsgpt.storage.db.document_identity import document_facts, url_key
 
 logger = logging.getLogger(__name__)
 
@@ -618,11 +618,76 @@ _ASIDE_LINK_SHARE = 0.6
 
 @dataclass
 class PageContent:
-    """A page's main content and what the citation needs about it."""
+    """A page's main content and what the citation needs about it.
+
+    ``author``, ``published``, ``modified`` and ``canonical`` are what the
+    page's own ``<meta>`` and ``<link rel=canonical>`` say, as written (best
+    effort; ``None`` when it says nothing).
+    """
 
     text: str
     title: Optional[str]
     language: Optional[str]
+    author: Optional[str] = None
+    published: Optional[str] = None
+    modified: Optional[str] = None
+    canonical: Optional[str] = None
+
+
+# ``<meta>`` names (``name``, ``property`` or ``itemprop``, lower-case) that
+# give a page's author and dates, most specific first.
+_AUTHOR_META = ("author", "article:author", "dc.creator", "dcterms.creator", "citation_author")
+_PUBLISHED_META = (
+    "article:published_time", "datepublished", "dcterms.created", "dc.date", "date", "citation_publication_date",
+)
+_MODIFIED_META = ("article:modified_time", "og:updated_time", "datemodified", "dcterms.modified", "last-modified")
+
+
+def _page_meta(soup: BeautifulSoup, base_url: str) -> Dict[str, Optional[str]]:
+    """The author, dates and canonical address a page states about itself.
+
+    Reads ``<meta name|property|itemprop=... content=...>`` (first of each
+    name wins) and the first ``<link rel=canonical>``, resolved against the
+    page's address and kept only when it is an ``http(s)`` address. An author
+    given as an address (``article:author`` may name a profile page) is no name
+    and is skipped. Nothing is fetched.
+    """
+    named: Dict[str, str] = {}
+    for tag in soup.find_all("meta"):
+        content = tag.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        for attribute in ("name", "property", "itemprop"):
+            name = tag.get(attribute)
+            if isinstance(name, str) and name.strip():
+                named.setdefault(name.strip().lower(), _without_nul(content).strip())
+
+    def first(names: Sequence[str], skip_addresses: bool = False) -> Optional[str]:
+        for name in names:
+            value = named.get(name)
+            if value and not (skip_addresses and value.lower().startswith(("http://", "https://"))):
+                return value
+        return None
+
+    canonical = None
+    for link in soup.find_all("link", href=True):
+        rel = link.get("rel")
+        rels = rel if isinstance(rel, list) else str(rel or "").split()
+        if "canonical" not in (r.lower() for r in rels):
+            continue
+        try:
+            address = urljoin(base_url, str(link["href"]).strip())
+        except ValueError:
+            break
+        if urlsplit(address).scheme in ("http", "https"):
+            canonical = _without_nul(address)
+        break
+    return {
+        "author": first(_AUTHOR_META, skip_addresses=True),
+        "published": first(_PUBLISHED_META),
+        "modified": first(_MODIFIED_META),
+        "canonical": canonical,
+    }
 
 
 class _LinkConverter(WhitespacePreservingConverter):
@@ -955,6 +1020,7 @@ def _extract(soup: BeautifulSoup, url: str, keep_links: bool, plain_when_too_dee
     title = _page_title(soup)
     language = (soup.html.get("lang") if soup.html else None) or None
     base_url = link_base(soup, url)
+    stated = _page_meta(soup, url)
     root = _pick_root(soup)
     title = title or _first_heading(root)
     # Measured once the chrome is gone: a long menu beside a short article
@@ -972,7 +1038,7 @@ def _extract(soup: BeautifulSoup, url: str, keep_links: bool, plain_when_too_dee
     if len(markdown) < _MIN_EXTRACT_SHARE * len(plain):
         logger.info(f"Page extract of {url} is near-empty ({len(markdown)} of {len(plain)} chars); keeping plain text")
         markdown = re.sub(r"\n{3,}", "\n\n", plain)
-    return PageContent(text=markdown, title=title or None, language=language)
+    return PageContent(text=markdown, title=title or None, language=language, **stated)
 
 
 # Text a page address may serve instead of HTML (llms.txt, a raw README), kept
@@ -1111,6 +1177,37 @@ def _without_nul(text: str) -> str:
     return text.replace("\x00", "")
 
 
+def _page_facts(
+    content_type: Optional[str], headers: Optional[Any], page: Optional[PageContent] = None,
+) -> Dict[str, Any]:
+    """What the response and the page say about the page (M04, ``document_facts``), from the one fetch.
+
+    ``version`` is the ``ETag``; the modified time is the page's own
+    (``article:modified_time``...), else the ``Last-Modified`` header; the
+    published time and author are the page's ``<meta>``. ``origin`` keeps the
+    ``Last-Modified`` header as given, the canonical address and the
+    language. Upstream's dates only: the fetch time is not one of them.
+    """
+    def header(name: str) -> Optional[str]:
+        value = headers.get(name) if headers is not None else None
+        return _without_nul(_header_text(value)).strip() or None if isinstance(value, str) else None
+
+    last_modified = header("Last-Modified")
+    language = _without_nul(page.language or "").strip() if page is not None else ""
+    return document_facts(
+        media_type=_media_type(content_type) or None,
+        version=header("ETag"),
+        origin_created_at=page.published if page is not None else None,
+        origin_modified_at=(page.modified if page is not None else None) or last_modified,
+        author=page.author if page is not None else None,
+        origin={
+            "last_modified": last_modified,
+            "canonical_url": page.canonical if page is not None else None,
+            "language": language,
+        },
+    )
+
+
 def page_document(
     body: Union[str, bytes],
     content_type: Optional[str],
@@ -1118,6 +1215,7 @@ def page_document(
     include_host: bool = False,
     keep_links: bool = False,
     explicit: bool = False,
+    headers: Optional[Any] = None,
 ) -> Optional[Document]:
     """Build the ingest ``Document`` for a fetched page.
 
@@ -1129,6 +1227,8 @@ def page_document(
         keep_links: Keep the URL of links inside sentences.
         explicit: The page was added by its address, not found by a crawl or
             sitemap; JSON is then kept as text too.
+        headers: The response's headers, for its ``ETag`` and ``Last-Modified``
+            (``_page_facts``); nothing else is fetched for them.
 
     Returns:
         The document, or ``None`` for a binary response (a PDF or image a
@@ -1151,6 +1251,7 @@ def page_document(
             metadata["title"] = title
         metadata["file_path"] = url_to_virtual_path(url, include_host)
         metadata.update(remote_identity(url_key, url, url=url))
+        metadata.update(_page_facts(content_type, headers))
         return Document(text, extra_info=metadata)
     page = extract_page(body, url, keep_links=keep_links, encoding=header_charset(content_type))
     text = _without_nul(page.text)
@@ -1168,4 +1269,5 @@ def page_document(
     metadata["file_path"] = url_to_virtual_path(url, include_host)
     # The page's identity is its normalised address: two hosts serving one path are two documents.
     metadata.update(remote_identity(url_key, url, url=url))
+    metadata.update(_page_facts(content_type, headers, page))
     return Document(text, extra_info=metadata)

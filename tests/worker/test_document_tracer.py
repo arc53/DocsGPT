@@ -119,6 +119,9 @@ class Expected:
     defaults to the key (an upload's key is its path). ``stored`` is the
     legacy ``source`` every chunk keeps. ``upstream_id`` is checked when given. ``engine`` is the parse
     record's engine for a document read by a file parser (``None``: not checked).
+    ``facts`` are upstream facts (M04, ``document_facts``) the row and every
+    chunk must hold, dates as ISO strings; ``origin`` the items every chunk's
+    ``origin`` object must hold.
     """
 
     doc_key: str
@@ -130,6 +133,17 @@ class Expected:
     path: Optional[str] = None
     upstream_id: Optional[str] = None
     engine: Optional[str] = None
+    facts: Optional[Dict[str, str]] = None
+    origin: Optional[Dict[str, object]] = None
+
+
+def _row_value(value):
+    """A catalog value as a chunk carries it: a time as its ISO string in UTC."""
+    import datetime
+
+    if isinstance(value, str) and re.match(r"\d{4}-\d\d-\d\dT", value):
+        value = datetime.datetime.fromisoformat(value)
+    return value.astimezone(datetime.timezone.utc).isoformat() if hasattr(value, "astimezone") else value
 
 
 def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expected]) -> Dict[str, dict]:
@@ -152,6 +166,8 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
             assert row["content_hash"] == _sha(doc.content)
         if doc.upstream_id is not None:
             assert row["upstream_id"] == doc.upstream_id
+        for name, value in (doc.facts or {}).items():
+            assert _row_value(row[name]) == value, f"{doc.doc_key}: row {name}"
         assert row["indexed_at"] is not None
         if doc.engine is not None:
             assert row["parse"]["engine"] == doc.engine
@@ -165,6 +181,10 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
             )
             if doc.stored is not None:
                 assert meta["source"] == doc.stored
+            for name, value in (doc.facts or {}).items():
+                assert meta.get(name) == value, f"{doc.doc_key}: chunk {name}"
+            for name, value in (doc.origin or {}).items():
+                assert (meta.get("origin") or {}).get(name) == value, f"{doc.doc_key}: chunk origin {name}"
             label = labels_from_metadata(meta, chunk["text"], source_id)
             assert (label["title"], label["filename"]) == (doc.title, doc.filename)
             # The citation keys on the document (D26), and a filter on the path finds it (D28).
@@ -572,6 +592,57 @@ class TestWebsiteTracer:
         remote_world.check([setup, faq])
 
         remote_world.delete()
+
+    def test_a_page_keeps_what_its_response_and_its_meta_say(self, remote_world, fake_web):
+        """M04: ETag, Last-Modified, ``<meta>`` author and dates, language and canonical address, from the one fetch."""
+        head = (
+            "<html lang='en'><head><title>Setup guide</title><meta name='author' content='Ada Lovelace'>"
+            "<meta property='article:published_time' content='2024-01-02T03:04:05Z'>"
+            "<link rel='canonical' href='https://docs.example.com/guide/setup'></head>"
+        )
+        body = f"{head}<body><main><p>Install the agent, then point it at your documents.</p></main></body></html>"
+        headers = {"ETag": '"v7"', "Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"}
+        fake_web({SETUP_URL: ("text/html; charset=utf-8", body, headers)})
+
+        remote_world.ingest("website", _site(SETUP_URL))
+
+        remote_world.check([Expected(
+            SETUP_URL, "setup.md", "Setup guide", None, url=SETUP_URL, stored=SETUP_URL, path="guide/setup.md",
+            facts={
+                "version": '"v7"', "media_type": "text/html", "author": "Ada Lovelace",
+                "origin_created_at": "2024-01-02T03:04:05+00:00", "origin_modified_at": "2024-03-05T10:00:00+00:00",
+            },
+            origin={"canonical_url": SETUP_URL, "language": "en", "last_modified": headers["Last-Modified"]},
+        )])
+        row = remote_world.rows()[SETUP_URL]
+        # Ours, not upstream's: the fetch time is never an origin date.
+        assert row["fetched_at"] is not None and row["fetched_at"] != row["origin_modified_at"]
+
+    def test_an_existing_page_gains_its_facts_on_its_next_sync_without_embedding(
+        self, remote_world, fake_web, monkeypatch,
+    ):
+        """The facts are stable metadata (M06a): a page indexed before them is rewritten in place, 0 embeds."""
+        from docsgpt.parser.remote import page_content
+
+        fake_web({SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents.") + (
+            {"ETag": '"v1"'},
+        )})
+        with monkeypatch.context() as before:
+            before.setattr(page_content, "_page_facts", lambda *args, **kwargs: {})
+            remote_world.ingest("website", _site(SETUP_URL))
+        assert "version" not in remote_world.store().get_chunks()[0]["metadata"]
+        held = sorted(remote_world.store().chunks)
+        remote_world.embedded.clear()
+
+        result = remote_world.sync("website", _site(SETUP_URL))
+
+        assert remote_world.embedded == []
+        assert (result["files_metadata_updated"], result["files_changed"]) == (1, 0)
+        assert sorted(remote_world.store().chunks) == held
+        remote_world.check([Expected(
+            SETUP_URL, "setup.md", "Setup guide", None, url=SETUP_URL, stored=SETUP_URL, path="guide/setup.md",
+            facts={"version": '"v1"', "media_type": "text/html"},
+        )])
 
     def test_two_hosts_serving_one_path_are_two_documents(self, remote_world, fake_web):
         """Finding 1: ``a.example/docs/setup`` and ``b.example/docs/setup`` (both titled "Overview") never merge."""

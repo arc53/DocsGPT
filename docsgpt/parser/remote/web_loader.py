@@ -96,6 +96,7 @@ class WebLoader(BaseRemote):
                     keep_links=self.keep_links,
                     # Each address was asked for: JSON there is wanted text.
                     explicit=True,
+                    headers=response.headers,
                 )
                 if document is not None:
                     # The worker matches the tree entry by any address that led to it.

@@ -99,6 +99,8 @@ class TestWebLoaderLoadData:
             "doc_key": "https://example.com/",
             "url": "https://example.com",
             "requested_urls": [],
+            "media_type": "text/html",
+            "origin": {"language": "en"},
         }
         mock_fetch.assert_called_once_with(
             "https://example.com", timeout=30, budget=None
@@ -122,9 +124,11 @@ class TestWebLoaderLoadData:
         # Two hosts would both map to index.md, so the host prefixes the path.
         assert result[0].extra_info == {
             "source": "https://site1.com", "file_path": "site1.com/index.md", "doc_key": "https://site1.com/", "url": "https://site1.com", "requested_urls": [],
+            "media_type": "text/html",
         }
         assert result[1].extra_info == {
             "source": "https://site2.com", "file_path": "site2.com/index.md", "doc_key": "https://site2.com/", "url": "https://site2.com", "requested_urls": [],
+            "media_type": "text/html",
         }
 
         assert mock_fetch.call_count == 2
@@ -175,6 +179,7 @@ class TestWebLoaderLoadData:
         assert result[0].text == "Bare body"
         assert result[0].extra_info == {
             "source": "https://example.com", "file_path": "index.md", "doc_key": "https://example.com/", "url": "https://example.com", "requested_urls": [],
+            "media_type": "text/html",
         }
 
     @patch("docsgpt.parser.remote.web_loader.validate_url", side_effect=_mock_validate_url)
@@ -234,6 +239,7 @@ class TestWebLoaderErrorHandling:
         assert result[0].text == "Success content"
         assert result[0].extra_info == {
             "source": "https://good-url.com", "file_path": "good-url.com/index.md", "doc_key": "https://good-url.com/", "url": "https://good-url.com", "requested_urls": [],
+            "media_type": "text/html",
         }
 
         mock_logging.error.assert_called_once()

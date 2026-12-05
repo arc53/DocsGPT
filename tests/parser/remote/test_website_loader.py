@@ -86,7 +86,8 @@ class FakeWeb:
         if isinstance(self.sites[url], BaseException):
             # A fetch that raises: a timeout, a name that does not resolve.
             raise self.sites[url]
-        content_type, body = self.sites[url]
+        # A page may carry its response headers third: (content type, body, headers).
+        content_type, body, *more = self.sites[url]
         if isinstance(content_type, int):
             # A redirect: (status, Location).
             response.status_code = content_type
@@ -99,6 +100,7 @@ class FakeWeb:
             content = content[:max_bytes]
         response.status_code = 200
         response.headers["Content-Type"] = content_type
+        response.headers.update(more[0] if more else {})
         return content, response
 
 

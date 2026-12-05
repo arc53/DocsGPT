@@ -183,6 +183,7 @@ class TestLoadPages:
         assert docs[0].extra_info == {
             "source": "https://example.com/page1", "file_path": "page1.md", "doc_key": "https://example.com/page1",
             "url": "https://example.com/page1", "requested_urls": [],
+            "media_type": "text/html",
         }
 
     @pytest.mark.parametrize("limit, loaded", [(2, 2), (None, 5)])
@@ -219,6 +220,7 @@ class TestLoadPages:
         assert [d.extra_info for d in docs] == [
             {
             "source": "https://example.com/good", "file_path": "good.md", "doc_key": "https://example.com/good", "url": "https://example.com/good", "requested_urls": [],
+            "media_type": "text/html",
         }
         ]
         mock_fetch.assert_called_once()

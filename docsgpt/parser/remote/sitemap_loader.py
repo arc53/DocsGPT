@@ -342,6 +342,7 @@ class SitemapLoader:
                     page_url,
                     include_host=include_host,
                     keep_links=self.keep_links,
+                    headers=response.headers,
                 )
                 if document is not None:
                     # The worker matches the tree entry by any address that led to it.
