@@ -784,7 +784,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
-    def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ("wiki",)) -> list[str]:
+    def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ()) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 
         ``metadata[key]`` is ``{"version", "done", "at"}``. Sources never

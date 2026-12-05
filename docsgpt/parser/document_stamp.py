@@ -15,10 +15,12 @@ or embedding anything:
   (``sources.remote_files``) records for the chunk's ``source`` path, else
   (Drive, SharePoint) the provider id it records it under.
 
+* wiki: the page id each page chunk carries (``page_id``), its tree path from
+  ``file_path`` (else ``source``, leading slash dropped), its version and hash.
+
 A Confluence record written before manifests kept keys has no ``key`` (its
 site and space are stored nowhere else): its chunks stay legacy until a sync
-reads the file again. A wiki's page chunks are written by the wiki itself and
-are not stamped here. A chunk whose key can't be recovered stays legacy (no
+reads the file again. A chunk whose key can't be recovered stays legacy (no
 row, fallbacks apply).
 
 Everything here is pure: :func:`plan_stamp` says what to write, the worker
@@ -47,6 +49,7 @@ from docsgpt.storage.db.document_identity import (
     stamp_chunk_metadata,
     upload_key,
     url_key,
+    wiki_page_key,
 )
 
 #: The stamp pass's rules' version. A source is stamped once per version
@@ -253,6 +256,29 @@ def _linear(metadata: Mapping[str, Any]) -> Optional[Identity]:
     )
 
 
+def _wiki(metadata: Mapping[str, Any]) -> Optional[Identity]:
+    """A wiki page chunk's identity: its page id; ``None`` for a chunk that names no page."""
+    try:
+        key = wiki_page_key(metadata.get("page_id"))
+    except (TypeError, ValueError):
+        return None
+    path = normalize_relative_path(metadata.get("file_path") or metadata.get("source") or "") or None
+    filename = _basename(path)
+    title = _text(metadata.get("title"))
+    if title is None or path is not None and title.lstrip("/") == path:
+        # An untitled page was titled by its tree path.
+        title = filename
+    version = metadata.get("version")
+    return Identity(
+        doc_key=key,
+        path=path,
+        filename=filename,
+        title=title,
+        version=str(version) if version not in (None, "") else None,
+        content_hash=_text(metadata.get("content_hash")),
+    )
+
+
 def _connector_resolver(remote_files: Any, by_item_id: bool = True) -> Resolver:
     """Keys of a connector source's files, from the manifest record for each path.
 
@@ -315,6 +341,8 @@ def resolver_for(
         ``(origin, resolver)``; ``(None, None)`` when the source's keys can't be recovered.
     """
     kind = str(source.get("type") or "").lower()
+    if kind == "wiki" or _as_dict(source.get("config")).get("kind") == "wiki":
+        return "wiki", _wiki
     if kind in UPLOAD_TYPES:
         return "upload", _upload_resolver(chunks, source, structure_files or {})
     if kind in WEB_TYPES:

@@ -11516,7 +11516,7 @@ def stamp_source_documents(
     FAISS, Qdrant). On another store the source is skipped and its chunks keep
     the legacy fallbacks until a sync or re-ingest writes them. Then each
     document whose chunks carry identity and that has no row gets one. A
-    second run writes nothing. Wikis are skipped: their pages write their own chunks.
+    second run writes nothing. A wiki's page chunks are keyed by their page id.
 
     Args:
         source_id: The source.
@@ -11527,7 +11527,7 @@ def stamp_source_documents(
     Returns:
         ``{"source_id", "status", ...}``: ``status`` is ``stamped`` (with the
         chunk and document counts), ``dry_run``, ``skipped`` (with a
-        ``reason``: ``store_reembeds``, ``not_found``, ``wiki``, ``busy``) or
+        ``reason``: ``store_reembeds``, ``not_found``, ``busy``) or
         ``failed`` (with the ``error``; the source is marked so the beat tries
         the others first).
     """
@@ -11540,8 +11540,6 @@ def stamp_source_documents(
         remote_files = sources.get_remote_files(str(source_id)) if row else None
     if row is None:
         return {**report, "status": "skipped", "reason": "not_found"}
-    if row.get("type") == "wiki" or SourceConfig.parse(row.get("config")).kind == "wiki":
-        return {**report, "status": "skipped", "reason": "wiki"}
     try:
         with source_index_lock(str(row["id"]), wait_seconds=wait_seconds):
             return {**report, **_stamp_source(row, remote_files, dry_run)}

@@ -255,7 +255,38 @@ class TestConnector:
 
         assert STAMP_VERSION >= 2
 
-    def test_wiki_and_unknown_types_are_not_stamped(self):
-        for kind in ("wiki", "something"):
-            plan = plan_stamp(SOURCE, {"type": kind}, [_chunk("a", source="a.md", page_id=SOURCE)])
-            assert plan.origin is None and plan.updates == {}
+    def test_unknown_types_are_not_stamped(self):
+        plan = plan_stamp(SOURCE, {"type": "something"}, [_chunk("a", source="a.md", page_id=SOURCE)])
+        assert plan.origin is None and plan.updates == {}
+
+
+PAGE = "5f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b"
+
+
+@pytest.mark.unit
+class TestWiki:
+    def test_a_page_chunk_is_keyed_by_its_page_id(self):
+        plan = plan_stamp(SOURCE, {"type": "wiki"}, [
+            _chunk("c1", source="docs/a.md", file_path="docs/a.md", filename="docs/a.md", title="Alpha",
+                   page_id=PAGE, version=3, content_hash="h3"),
+            # Embedded before the tree path form: the leading slash goes.
+            _chunk("c2", source="/docs/a.md", title="Alpha", page_id=PAGE, version=3, content_hash="h3"),
+        ])
+        assert plan.origin == "wiki"
+        meta = plan.updates["c1"]
+        assert (meta["doc_key"], meta["doc_id"]) == (PAGE, str(document_id(SOURCE, PAGE)))
+        assert (meta["path"], meta["filename"], meta["title"]) == ("docs/a.md", "a.md", "Alpha")
+        assert plan.updates["c2"]["path"] == "docs/a.md"
+        [record] = plan.records
+        assert (record.doc_key, record.path, record.version, record.content_hash) == (PAGE, "docs/a.md", "3", "h3")
+
+    def test_an_untitled_pages_title_is_its_file_name(self):
+        # Untitled pages were titled by their tree path.
+        plan = plan_stamp(SOURCE, {"type": "wiki"}, [_chunk("c1", source="docs/a.md", title="docs/a.md", page_id=PAGE)])
+        assert _only_update(plan)["title"] == "a.md"
+
+    def test_a_chunk_without_a_page_stays_legacy(self):
+        plan = plan_stamp(SOURCE, {"type": "wiki", "config": {"kind": "wiki"}}, [
+            _chunk("c1", source="a.md"), _chunk("c2", source="b.md", page_id="not-a-uuid"),
+        ])
+        assert plan.updates == {} and plan.legacy == 2

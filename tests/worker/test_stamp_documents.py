@@ -280,11 +280,24 @@ class TestStampSkips:
         create.assert_not_called()
         assert _mark(pg_conn, source_id) is None
 
-    def test_a_wiki_is_skipped(self, pg_conn, patch_worker_db, monkeypatch):
-        monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
-        wiki = SourcesRepository(pg_conn).create("w", user_id="alice", type="wiki", config={"kind": "wiki"})
+    def test_a_wikis_pages_are_stamped_by_page_id(self, faiss_store, pg_conn, patch_worker_db):
+        """M09b: wiki pages are documents; chunks embedded before that get their page's identity and a row."""
+        wiki = str(SourcesRepository(pg_conn).create("w", user_id="alice", type="wiki", config={"kind": "wiki"})["id"])
+        page = "5f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b"
+        built = faiss_store(wiki, [
+            ("Alpha body.", {"source": "docs/a.md", "file_path": "docs/a.md", "filename": "docs/a.md",
+                             "title": "Alpha", "page_id": page, "version": 2, "content_hash": "h2"}),
+        ])
 
-        assert worker.stamp_source_documents(str(wiki["id"]))["reason"] == "wiki"
+        report = worker.stamp_source_documents(wiki)
+
+        assert (report["status"], report["origin"], report["documents_added"]) == ("stamped", "wiki", 1)
+        assert built.embedded() == 0
+        [row] = SourceDocumentsRepository(pg_conn).list_for_source(wiki)
+        assert (row["id"], row["path"], row["title"], row["version"]) == (
+            str(document_id(wiki, page)), "docs/a.md", "Alpha", "2",
+        )
+        assert _stamped_by_source(built.open())["docs/a.md"]["doc_id"] == row["id"]
 
     def test_a_busy_source_is_left_for_later(self, pg_conn, patch_worker_db, busy_lock, monkeypatch):
         monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
@@ -309,11 +322,11 @@ class TestPendingSources:
         older = _upload_source(pg_conn)
         repo.set_metadata_key(older, "alice", "documents_stamped", {"version": STAMP_VERSION - 1, "done": True})
         fresh = _upload_source(pg_conn)
-        repo.create("w", user_id="alice", type="wiki")
+        wiki = str(repo.create("w", user_id="alice", type="wiki")["id"])
 
-        # The rows share one transaction's created_at here, so the two never finished come in either order.
+        # The rows share one transaction's created_at here, so the three never finished come in any order.
         pending = repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10)
-        assert set(pending[:2]) == {older, fresh} and pending[2:] == [failed]
+        assert set(pending[:3]) == {older, fresh, wiki} and pending[3:] == [failed]
         assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 1) == pending[:1]
 
         visited = []
