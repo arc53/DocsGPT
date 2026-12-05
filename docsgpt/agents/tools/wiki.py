@@ -679,7 +679,13 @@ class WikiTool(Tool):
                 return f"Error: Page not found: {validated_old}"
             if repo.get_by_path(self.source_id, validated_new) is not None:
                 return f"Error: Page already exists at {validated_new}."
-            moved = repo.update_path(self.source_id, validated_old, validated_new)
+            moved = repo.update_path(
+                self.source_id,
+                validated_old,
+                validated_new,
+                updated_by=self.updated_by,
+                updated_via=WIKI_UPDATED_VIA_AGENT,
+            )
             if moved is None:
                 return f"Error: Could not rename {validated_old}."
         self._seen_versions.pop(validated_old, None)

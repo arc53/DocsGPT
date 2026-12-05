@@ -206,6 +206,14 @@ class TestUpdatePath:
         assert moved["id"] == page["id"]
         assert repo.get_by_path(sid, "/new.md")["embed_status"] == "pending"
 
+    def test_a_rename_records_who_made_it_and_how(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/old.md", "x", updated_by="alice", updated_via="human")
+        moved = repo.update_path(sid, "/old.md", "/new.md", updated_by="bob", updated_via="agent")
+        assert moved["updated_by"] == "bob"
+        assert moved["updated_via"] == "agent"
+
     def test_rename_nonexistent_returns_none(self, pg_conn):
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)

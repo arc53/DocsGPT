@@ -118,7 +118,7 @@ class _FakeWikiRepo:
             del self._store[k]
         return len(keys)
 
-    def update_path(self, source_id, old_path, new_path):
+    def update_path(self, source_id, old_path, new_path, updated_by=None, updated_via=None):
         if (source_id, new_path) in self._store:
             return None
         row = self._store.pop((source_id, old_path), None)
@@ -1018,3 +1018,15 @@ class TestTheAgentWritesAtTheVersionItRead:
             prop = actions[name]["parameters"]["properties"]["version"]
             assert prop["type"] == "integer"
             assert "version" not in actions[name]["parameters"]["required"]
+
+    def test_a_rename_is_recorded_as_the_agent_s_write(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        WikiPagesRepository(pg_conn).upsert(source_id, "/old.md", "x", updated_by="human-sub", updated_via="human")
+
+        assert "Renamed" in tool.execute_action("wiki_rename", old_path="/old.md", new_path="/new.md")
+
+        page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/new.md")
+        assert page["updated_via"] == "agent"
+        assert page["updated_by"] == tool.updated_by

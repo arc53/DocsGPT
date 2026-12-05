@@ -243,16 +243,26 @@ class WikiPagesRepository:
         )
         return result.rowcount
 
-    def update_path(self, source_id: str, old_path: str, new_path: str) -> Optional[dict]:
+    def update_path(
+        self,
+        source_id: str,
+        old_path: str,
+        new_path: str,
+        updated_by: Optional[str] = None,
+        updated_via: Optional[str] = None,
+    ) -> Optional[dict]:
         """Move a page, bumping its ``version`` and resetting ``embed_status`` to ``pending``.
 
         The page is indexed under its path, so a move is a change the index
-        has to catch up with, and the re-embed is keyed on the version.
+        has to catch up with, and the re-embed is keyed on the version. A
+        move is a write: it records who made it and through which channel.
 
         Args:
             source_id: The wiki source.
             old_path: The page's current path.
             new_path: Where it moves.
+            updated_by: Who moved it; ``None`` keeps the last editor.
+            updated_via: The channel (``human`` or ``agent``); ``None`` keeps it.
 
         Returns:
             The moved row, or ``None`` when there is no page at ``old_path``
@@ -263,11 +273,19 @@ class WikiPagesRepository:
         result = self._conn.execute(
             text(
                 "UPDATE wiki_pages SET path = :new_path, version = version + 1, "
-                "embed_status = 'pending', updated_at = now() "
+                "embed_status = 'pending', updated_at = now(), "
+                "updated_by = COALESCE(CAST(:updated_by AS text), updated_by), "
+                "updated_via = COALESCE(CAST(:updated_via AS text), updated_via) "
                 "WHERE source_id = CAST(:source_id AS uuid) AND path = :old_path "
                 "RETURNING *"
             ),
-            {"source_id": source_id, "old_path": old_path, "new_path": new_path},
+            {
+                "source_id": source_id,
+                "old_path": old_path,
+                "new_path": new_path,
+                "updated_by": updated_by,
+                "updated_via": updated_via,
+            },
         )
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
