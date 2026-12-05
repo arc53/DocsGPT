@@ -645,8 +645,9 @@ class FaissStore(BaseVectorStore):
         """Same search as :meth:`search`, pairing each hit (carrying its chunk id) with its score.
 
         On an index of unit vectors the score is the cosine similarity,
-        ``1 - d²/2`` from the squared L2 distance the flat index returns, and
-        hits below ``score_threshold`` are dropped. On any other index it is
+        ``1 - d²/2`` from the squared L2 distance the flat index returns for
+        the query scaled to length 1 (a zero query scores 0), and hits below
+        ``score_threshold`` are dropped. On any other index it is
         the L2 distance (``score_kind`` says which) and the threshold is not
         applied: no cosine is known to compare it with.
 
@@ -663,6 +664,14 @@ class FaissStore(BaseVectorStore):
         if query_vector is None:
             query_vector = self.embeddings.embed_query(question)
         vector = np.array([query_vector], dtype=np.float32)
+        zero_query = False
+        if self._unit:
+            # 1 - d²/2 is the cosine only for a unit query too.
+            norm = float(np.linalg.norm(vector))
+            if norm > 0:
+                vector = vector / norm
+            else:
+                zero_query = True
         distances, rows = self.index.search(vector, min(k, self.index.ntotal))
 
         results = []
@@ -676,7 +685,7 @@ class FaissStore(BaseVectorStore):
             if not self._unit:
                 results.append((document, float(distance)))
                 continue
-            score = 1.0 - float(distance) / 2.0
+            score = 0.0 if zero_query else 1.0 - float(distance) / 2.0
             if score_threshold is not None and score < float(score_threshold):
                 continue
             results.append((document, score))

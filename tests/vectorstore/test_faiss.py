@@ -1022,6 +1022,29 @@ class TestFaissScores:
             "The capital of France is Paris.",
         ]
 
+    def test_a_query_of_any_length_reports_its_cosine(self, populated):
+        """The query is normalised before the search, so ``1 - d²/2`` is the cosine for it too."""
+        scaled = populated.search_with_scores("x", k=3, query_vector=[2.0, 0.0, 0.0])
+        assert [s for _, s in scaled] == pytest.approx([1.0, 0.0, 0.0], abs=1e-5)
+        tilted = populated.search_with_scores("x", k=1, query_vector=[3.0, 4.0, 0.0])
+        assert tilted[0][1] == pytest.approx(0.8, abs=1e-5)
+
+        kept = populated.search("x", k=3, score_threshold=0.6, query_vector=[2.0, 0.0, 0.0])
+        assert [d.page_content for d in kept] == ["The capital of France is Paris."]
+        kept = populated.search("x", k=3, score_threshold=0.5, query_vector=[3.0, 4.0, 0.0])
+        assert [d.page_content for d in kept] == ["Postgres is a relational database.", "The capital of France is Paris."]
+        assert populated.search("x", k=3, score_threshold=0.9, query_vector=[3.0, 4.0, 0.0]) == []
+
+    def test_a_zero_query_scores_zero(self, populated):
+        scored = populated.search_with_scores("x", k=3, query_vector=[0.0, 0.0, 0.0])
+        assert [s for _, s in scored] == [0.0, 0.0, 0.0]
+        assert populated.search("x", k=3, score_threshold=0.1, query_vector=[0.0, 0.0, 0.0]) == []
+
+    def test_a_query_on_an_unnormalised_index_is_not_normalised(self, make_store):
+        store = make_store(docs_init=_norm_docs())
+        scored = store.search_with_scores("x", k=1, query_vector=[2.0, 0.0, 0.0])
+        assert scored[0][1] == pytest.approx(1.0, abs=1e-5)  # L2² from [1, 0, 0]
+
     def test_hits_carry_their_chunk_id(self, populated):
         ids = {c["text"]: c["doc_id"] for c in populated.get_chunks()}
         for doc, _ in populated.search_with_scores("Paris", k=3):
