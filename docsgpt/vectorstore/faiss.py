@@ -308,7 +308,7 @@ class FaissStore(BaseVectorStore):
     # holds per index (unit vectors), which the store applies on its own,
     # while the UI can only know the store.
     _capabilities = frozenset({
-        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
+        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search",
     })
 
     # A worker builds the index in its scratch directory and uploads these two
@@ -656,10 +656,18 @@ class FaissStore(BaseVectorStore):
                 an index of unit vectors.
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+            doc_ids: Search only these documents' chunks (``filtered_search``,
+                D28), exactly: the flat index searches just their rows.
         """
         score_threshold = kwargs.pop("score_threshold", None)
+        doc_ids = kwargs.pop("doc_ids", None)
         if self.index is None or self.index.ntotal == 0:
             return []
+        rows_in = None
+        if doc_ids is not None:
+            rows_in = self._rows_of_documents(doc_ids)
+            if not rows_in:
+                return []
 
         if query_vector is None:
             query_vector = self.embeddings.embed_query(question)
@@ -672,7 +680,10 @@ class FaissStore(BaseVectorStore):
                 vector = vector / norm
             else:
                 zero_query = True
-        distances, rows = self.index.search(vector, min(k, self.index.ntotal))
+        if rows_in is None:
+            distances, rows = self.index.search(vector, min(k, self.index.ntotal))
+        else:
+            distances, rows = self._search_rows(vector, k, rows_in)
 
         results = []
         for distance, row in zip(distances[0], rows[0]):
@@ -690,6 +701,32 @@ class FaissStore(BaseVectorStore):
                 continue
             results.append((document, score))
         return results
+
+    def _rows_of_documents(self, doc_ids: Iterable[str]) -> List[int]:
+        """The index rows whose chunks belong to ``doc_ids``."""
+        wanted = set(doc_ids)
+        return [
+            row
+            for row, chunk_id in self.index_to_docstore_id.items()
+            if ((self.documents.get(chunk_id) or {}).get("metadata") or {}).get("doc_id") in wanted
+        ]
+
+    def _search_rows(self, vector: np.ndarray, k: int, rows: List[int]) -> Tuple[Any, Any]:
+        """Search only ``rows`` of the index, exactly: an id selector, else every row filtered after.
+
+        Both are exact on a flat index; the selector just skips the rest.
+        """
+        faiss = _dependable_faiss_import()
+        k = min(k, len(rows))
+        try:
+            selector = faiss.IDSelectorBatch(np.array(sorted(rows), dtype=np.int64))
+            return self.index.search(vector, k, params=faiss.SearchParameters(sel=selector))
+        except Exception:
+            logging.debug("FAISS id selector unavailable; filtering a full search", exc_info=True)
+        distances, found = self.index.search(vector, self.index.ntotal)
+        allowed = set(rows)
+        kept = [(d, r) for d, r in zip(distances[0], found[0]) if int(r) in allowed][:k]
+        return np.array([[d for d, _ in kept]]), np.array([[r for _, r in kept]])
 
     # -- Mutation --------------------------------------------------------
 

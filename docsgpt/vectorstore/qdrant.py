@@ -59,7 +59,7 @@ class QdrantStore(BaseVectorStore):
     tier = "standard"
     # Everything FAISS has (M00); no keyword search or GraphRAG (S7, S9).
     _capabilities = frozenset({
-        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
+        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search",
     })
 
     @classmethod
@@ -245,13 +245,24 @@ class QdrantStore(BaseVectorStore):
         Args:
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+            doc_ids: Search only these documents' chunks (``filtered_search``,
+                D28): a ``MatchAny`` on the indexed document id, in the query.
         """
+        doc_ids = kwargs.pop("doc_ids", None)
+        query_filter = self._filter
+        if doc_ids is not None:
+            if not doc_ids:
+                return []
+            query_filter = self._source_filter(
+                self._source_id,
+                self._models.FieldCondition(key=DOC_ID_FIELD, match=self._models.MatchAny(any=sorted(doc_ids))),
+            )
         if query_vector is None:
             query_vector = self._embeddings.embed_query(question)
         hits = self._client.query_points(
             collection_name=self._collection,
             query=query_vector,
-            query_filter=self._filter,
+            query_filter=query_filter,
             limit=k,
             with_payload=True,
             score_threshold=score_threshold if self._cosine else None,

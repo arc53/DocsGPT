@@ -8,9 +8,9 @@ from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
+from docsgpt.retriever.filters import MAX_DOC_IDS, DocumentFilter
 from docsgpt.retriever.labels import UNTITLED, prompt_fields
 from docsgpt.retriever.retriever_creator import RetrieverCreator
-from docsgpt.retriever.stages.relevance import base_selection
 
 logger = logging.getLogger(__name__)
 
@@ -26,16 +26,27 @@ def _named(label: str, source_ids, names: Dict[str, str]) -> str:
     return f" {line}" if line else ""
 
 
-def _in_path(docs: List[Dict], path_filter: str) -> List[Dict]:
-    """The docs whose source, filename or title contains ``path_filter`` (case-insensitive)."""
-    path_lower = path_filter.lower()
-    return [
-        d
-        for d in docs
-        if path_lower in d.get("source", "").lower()
-        or path_lower in d.get("filename", "").lower()
-        or path_lower in d.get("title", "").lower()
-    ]
+def _filter_note(document_filter: DocumentFilter, filtered_after) -> str:
+    """``" <what a filtered result leaves out>"``, or ``""`` when nothing needs saying.
+
+    Args:
+        document_filter: The search's filter.
+        filtered_after: The sources whose filter ran after the search
+            (``last_filter_after``): their store can't filter, or they have no
+            document catalog yet.
+
+    Returns:
+        str: The note, with a leading space.
+    """
+    lines = []
+    if document_filter.date_from or document_filter.date_to:
+        lines.append("Documents without a known date are left out of a date filter.")
+    if document_filter.active and isinstance(filtered_after, (tuple, list)) and filtered_after:
+        lines.append(
+            "The filter was applied after the search for some sources, so matches ranked below "
+            "the search's first results there were not looked at."
+        )
+    return "".join(f" {line}" for line in lines)
 
 
 def _hit_header(number: int, doc: Dict) -> str:
@@ -73,9 +84,12 @@ class InternalSearchTool(Tool):
     Instead of pre-fetching docs into the prompt, the LLM decides
     when and what to search. Supports multiple searches per session.
 
-    Optional capabilities (enabled when sources have directory_structure):
-    - path_filter on search: restrict results to a specific file/folder
-    - list_files action: browse the file/folder structure
+    Search can be narrowed to documents (D28): ``doc_ids`` (the ids hits
+    show), ``date_from``/``date_to`` (origin date) and, when sources have a
+    ``directory_structure``, ``path_prefix`` (``path_filter`` is its old
+    name, still accepted) plus the ``list_files`` action to browse it. The
+    retriever applies the filter in the store where it can; where it can't,
+    the result says the filter ran after the search.
     """
 
     internal = True
@@ -86,10 +100,6 @@ class InternalSearchTool(Tool):
         self._retriever = None
         self._directory_structure: Optional[Dict] = None
         self._dir_structure_loaded = False
-        # The current search's path filter, and how many of the retrieval's
-        # usual chunks it let through (see ``_path_stage``).
-        self._path_filter = ""
-        self._path_hits = 0
 
     def _get_retriever(self):
         if self._retriever is None:
@@ -117,24 +127,15 @@ class InternalSearchTool(Tool):
 
             # Dispatch per-source so on-demand agentic search honours the same
             # per-source config as pre-fetch; kill-switch falls back to legacy.
-            # The path filter runs as the Dispatcher's first stage, so a rerank
-            # chooses the most relevant chunks inside the path.
+            # A document filter is applied by the retrieval itself, so a
+            # rerank chooses the most relevant chunks inside it.
             self._retriever = build_dispatcher(
                 _legacy_classic,
                 sources=self.config.get("sources") or [],
-                stages=[self._path_stage],
                 conversation_id=self.config.get("conversation_id"),
                 **retriever_kwargs,
             )
         return self._retriever
-
-    def _path_stage(self, docs: List[Dict], context: Dict) -> List[Dict]:
-        """Dispatcher stage: keep the candidates inside this search's ``path_filter``."""
-        if not self._path_filter:
-            return docs
-        docs = _in_path(docs, self._path_filter)
-        self._path_hits += len(base_selection(docs))
-        return docs
 
     def _get_directory_structure(self) -> Optional[Dict]:
         """Load directory structure from Postgres for the configured sources."""
@@ -207,29 +208,36 @@ class InternalSearchTool(Tool):
 
     def _execute_search(self, **kwargs) -> str:
         query = kwargs.get("query", "")
-        path_filter = kwargs.get("path_filter", "")
 
         if not query:
             return "Error: 'query' parameter is required."
+        try:
+            document_filter = DocumentFilter.parse(
+                doc_ids=kwargs.get("doc_ids"),
+                # ``path_filter`` is the parameter's old name: saved turns and older prompts still send it.
+                path_prefix=kwargs.get("path_prefix") or kwargs.get("path_filter"),
+                date_from=kwargs.get("date_from"),
+                date_to=kwargs.get("date_to"),
+            )
+        except ValueError as err:
+            return f"Error: {err}."
 
         try:
             retriever = self._get_retriever()
             dispatched = isinstance(retriever, Dispatcher)
-            self._path_filter = path_filter if dispatched else ""
-            self._path_hits = 0
-            docs = retriever.search(query)
+            retriever.document_filter = document_filter if document_filter.active else None
+            try:
+                docs = retriever.search(query)
+            finally:
+                retriever.document_filter = None
         except Exception as e:
             logger.error(f"Internal search failed: {e}", exc_info=True)
             return "Search failed: an internal error occurred."
-        finally:
-            self._path_filter = ""
 
         candidates = retriever.last_candidate_count if dispatched else len(docs)
         outcome = getattr(retriever, "last_outcome", None)
         failed = outcome.failed if isinstance(outcome, SearchOutcome) else ()
-        if not dispatched and path_filter and docs:
-            docs = _in_path(docs, path_filter)
-            self._path_hits = len(docs)
+        note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
         # Only the names the result lists: the failed sources, plus the ones
         # searched with no match when nothing came back.
         names = self._source_names(failed if docs else outcome.searched) if failed else {}
@@ -245,14 +253,15 @@ class InternalSearchTool(Tool):
                 "No documents found matching your query, but not every source could be searched."
                 + _named("Could not be searched", failed, names)
                 + _named("Searched with no match", outcome.answered, names)
+                + note
             )
         if not docs:
+            if not candidates and document_filter.active:
+                return f"No documents found matching query '{query}' {document_filter.describe()}." + note
             if not candidates:
                 return "No documents found matching your query."
-            if path_filter and not self._path_hits:
-                return f"No documents found matching query '{query}' in path '{path_filter}'."
             # The retrieval's own chunks were there; the relevance stages kept none.
-            return f"No relevant documents found for '{query}'."
+            return f"No relevant documents found for '{query}'." + note
 
         # Inside an agent each hit is screened as a retrieved document first,
         # so a hit a retrieval control withholds is replaced on its own.
@@ -275,6 +284,8 @@ class InternalSearchTool(Tool):
             formatted.append(f"{_hit_header(number, doc)}\n{doc.get('text', '')}")
 
         result = "\n\n---\n\n".join(formatted)
+        if note:
+            result += f"\n\n---\n\n{note.strip()}"
         if failed:
             result += (
                 "\n\n---\n\nSome sources could not be searched; "
@@ -412,18 +423,10 @@ class InternalSearchTool(Tool):
             }
         ]
 
-        # Add path_filter and list_files only if directory structure exists
+        # path_prefix and list_files only if directory structure exists
         has_structure = self.config.get("has_directory_structure", False)
+        actions[0]["parameters"]["properties"].update(filter_parameters(has_structure))
         if has_structure:
-            actions[0]["parameters"]["properties"]["path_filter"] = {
-                "type": "string",
-                "description": (
-                    "Optional: filter results to a specific file or folder path. "
-                    "Use list_files first to see available paths."
-                ),
-                "filled_by_llm": True,
-                "required": False,
-            }
             actions.append(
                 {
                     "name": "list_files",
@@ -453,6 +456,58 @@ class InternalSearchTool(Tool):
 
 # Constants for building synthetic tools_dict entries
 INTERNAL_TOOL_ID = "internal"
+
+
+def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
+    """The search action's document filter parameters (D28); ``path_prefix`` only for sources with a file tree.
+
+    Args:
+        has_directory_structure: Whether the sources have a file tree to browse.
+
+    Returns:
+        dict: ``{name: parameter schema}``.
+    """
+    params: Dict[str, Dict] = {
+        "doc_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                f"Optional: search only these documents, by the document ids earlier results show "
+                f"(at most {MAX_DOC_IDS})."
+            ),
+            "filled_by_llm": True,
+            "required": False,
+        },
+        "date_from": {
+            "type": "string",
+            "description": (
+                "Optional: only documents dated (last modified, else created) on or after this day, YYYY-MM-DD. "
+                "Documents without a known date are left out."
+            ),
+            "filled_by_llm": True,
+            "required": False,
+        },
+        "date_to": {
+            "type": "string",
+            "description": "Optional: only documents dated on or before this day, YYYY-MM-DD.",
+            "filled_by_llm": True,
+            "required": False,
+        },
+    }
+    if has_directory_structure:
+        params = {
+            "path_prefix": {
+                "type": "string",
+                "description": (
+                    "Optional: search only files whose path starts with this; end it with / for a folder. "
+                    "Use list_files first to see available paths."
+                ),
+                "filled_by_llm": True,
+                "required": False,
+            },
+            **params,
+        }
+    return params
 
 
 def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
@@ -486,16 +541,8 @@ def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
         }
     ]
 
+    search_params["properties"].update(filter_parameters(has_directory_structure))
     if has_directory_structure:
-        search_params["properties"]["path_filter"] = {
-            "type": "string",
-            "description": (
-                "Optional: filter results to a specific file or folder path. "
-                "Use list_files first to see available paths."
-            ),
-            "filled_by_llm": True,
-            "required": False,
-        }
         actions.append(
             {
                 "name": "list_files",

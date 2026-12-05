@@ -537,6 +537,11 @@ CAPABILITIES: FrozenSet[str] = frozenset({
     "keyword_search",
     # ``get_chunk_by_key`` finds a citation's chunk without scanning the source.
     "keyed_lookup",
+    # ``search``/``search_with_scores`` take ``doc_ids=`` (a set of document
+    # ids, M03) and return only those documents' chunks, the best k of them:
+    # in the query, or exactly in process. Without it a document filter (D28)
+    # runs after the search on a wider pool.
+    "filtered_search",
     # Graph sources and the graph tool.
     "graphrag",
     # The re-embed script, the orphan sweep and the boot dimension check.

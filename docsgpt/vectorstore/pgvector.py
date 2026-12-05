@@ -380,40 +380,55 @@ class PGVectorStore(BaseVectorStore):
             )
         ]
 
-    def _nearest_sql(self) -> str:
+    def _scope_sql(self, doc_ids: Optional[List[str]]) -> Tuple[str, tuple]:
+        """The WHERE clause scoping a search to this source (and to ``doc_ids``' chunks), with its values."""
+        if doc_ids is None:
+            return "WHERE source_id = %s ", (self._source_id,)
+        return (
+            f"WHERE source_id = %s AND {self._metadata_column}->>'doc_id' = ANY(%s) ",
+            (self._source_id, doc_ids),
+        )
+
+    def _nearest_sql(self, doc_ids: Optional[List[str]] = None) -> str:
         """Build the nearest-neighbour SELECT for this store's table.
 
         Identifiers (table/column names) come from this instance's
         construction, never from a request, so they cannot be interpolated by a
-        caller; the query *values* are always bound parameters.
+        caller; the query *values* are always bound parameters. With
+        ``doc_ids`` the rows are those documents' chunks only (D28).
         """
+        scope, _ = self._scope_sql(doc_ids)
         return (
             f"SELECT id, {self._text_column}, {self._metadata_column}, "
             f"({self._vector_column} <=> %s::vector) AS distance "
             f"FROM {self._table_name} "
-            "WHERE source_id = %s "
+            f"{scope}"
             f"ORDER BY {self._vector_column} <=> %s::vector "
             "LIMIT %s;"
         )
 
-    def _exact_search(self, cursor, query_vector, k: int, ann_results: list) -> list:
-        """Redo a short indexed search exactly, when the source has more rows.
+    def _nearest_params(self, query_vector, k: int, doc_ids: Optional[List[str]] = None) -> tuple:
+        """The values of :meth:`_nearest_sql`, in placeholder order."""
+        _, scope = self._scope_sql(doc_ids)
+        return (query_vector, *scope, query_vector, k)
+
+    def _exact_search(self, cursor, query_vector, k: int, ann_results: list, doc_ids: Optional[List[str]] = None) -> list:
+        """Redo a short indexed search exactly, when the source (or its filtered documents) has more rows.
 
         Args:
             cursor: Open cursor on the search connection.
             query_vector: The embedded query.
             k: Requested top-k.
             ann_results: What the indexed search returned.
+            doc_ids: The documents the search is scoped to, if any.
 
         Returns:
             list: Exact rows when the indexed search under-returned, otherwise
             ``ann_results`` unchanged.
         """
         try:
-            cursor.execute(
-                f"SELECT count(*) FROM {self._table_name} WHERE source_id = %s",
-                (self._source_id,),
-            )
+            scope, values = self._scope_sql(doc_ids)
+            cursor.execute(f"SELECT count(*) FROM {self._table_name} {scope}", values)
             available = cursor.fetchone()[0]
             if len(ann_results) >= min(k, available):
                 return ann_results
@@ -421,8 +436,8 @@ class PGVectorStore(BaseVectorStore):
             cursor.execute("SET LOCAL enable_indexscan = off;")
             cursor.execute("SET LOCAL enable_bitmapscan = off;")
             cursor.execute(
-                self._nearest_sql(),
-                (query_vector, self._source_id, query_vector, k),
+                self._nearest_sql(doc_ids),
+                self._nearest_params(query_vector, k, doc_ids),
             )
             exact = cursor.fetchall()
             if len(exact) > len(ann_results):
@@ -471,7 +486,14 @@ class PGVectorStore(BaseVectorStore):
         Args:
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+            doc_ids: Search only these documents' chunks (``filtered_search``,
+                D28), in the query.
         """
+        doc_ids = kwargs.pop("doc_ids", None)
+        if doc_ids is not None:
+            doc_ids = sorted(str(doc_id) for doc_id in doc_ids)
+            if not doc_ids:
+                return []
         if query_vector is None:
             query_vector = self._embedding.embed_query(question)
 
@@ -480,9 +502,7 @@ class PGVectorStore(BaseVectorStore):
 
         try:
             # Use cosine distance for similarity search with proper vector formatting
-            search_query = self._nearest_sql()
-
-            cursor.execute(search_query, (query_vector, self._source_id, query_vector, k))
+            cursor.execute(self._nearest_sql(doc_ids), self._nearest_params(query_vector, k, doc_ids))
             results = cursor.fetchall()
 
             # An ANN index filters ``source_id`` *after* choosing candidates, so
@@ -492,7 +512,7 @@ class PGVectorStore(BaseVectorStore):
             # redo the query exactly: correctness is worth one extra scan, and a
             # silent empty result reaches the model as "no documents exist".
             if len(results) < k:
-                results = self._exact_search(cursor, query_vector, k, results)
+                results = self._exact_search(cursor, query_vector, k, results, doc_ids)
 
             max_distance = None
             if score_threshold is not None:

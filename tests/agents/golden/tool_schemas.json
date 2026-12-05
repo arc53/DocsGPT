@@ -367,6 +367,18 @@
     "properties": {
       "query": {
         "type": "string"
+      },
+      "doc_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "date_from": {
+        "type": "string"
+      },
+      "date_to": {
+        "type": "string"
       }
     }
   },

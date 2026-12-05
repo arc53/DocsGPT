@@ -36,7 +36,7 @@ DOC_B = "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
 EDITED = {**METADATA, "title": "Ünïcode \"edited\" \\ title", "nested": {"pages": [], "deep": {"a": {"b": "c"}}}}
 
 #: What the standard tier promises (M00): everything but keyword search and GraphRAG.
-STANDARD = {"metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling"}
+STANDARD = {"metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search"}
 
 
 def _caps(backend) -> frozenset:
@@ -76,7 +76,7 @@ class TestTierPromise:
             assert "score_threshold" in caps or backend.cls.score_threshold_per_index
         else:
             assert tier == "basic"
-            assert not caps & {"staged_rebuild", "keyword_search", "graphrag", "ops_tooling"}
+            assert not caps & {"staged_rebuild", "keyword_search", "graphrag", "ops_tooling", "filtered_search"}
 
 
 class TestBasicContract:
@@ -293,6 +293,112 @@ class TestStandardAndFull:
 
         for doc, _ in store.search_with_scores(THRESHOLD_QUERY, k=4):
             assert doc.doc_id == ids[doc.page_content]
+
+
+class TestDocumentFilters:
+    """D28: a store with ``filtered_search`` searches only the given documents, exactly."""
+
+    def _two_documents(self, backend, source="src"):
+        texts = list(THRESHOLD_FIXTURE)  # alpha one, alpha near, middle ground, beta far
+        metadatas = [{"source": "a.md", "doc_id": DOC_A}] * 2 + [{"source": "b.md", "doc_id": DOC_B}] * 2
+        backend.make(source).add_chunks(texts, metadatas)
+        return backend.make(source)
+
+    def test_a_document_filter_finds_what_top_k_then_filter_misses(self, backend):
+        _requires(backend, "filtered_search")
+        store = self._two_documents(backend)
+
+        top = [doc.page_content for doc in store.search(THRESHOLD_QUERY, k=2)]
+        assert top == ["alpha one", "alpha near"], "B's chunks rank below A's"
+
+        hits = store.search_with_scores(THRESHOLD_QUERY, k=2, doc_ids=frozenset({DOC_B}))
+        assert [doc.page_content for doc, _ in hits] == ["middle ground", "beta far"]
+        assert all(doc.metadata["doc_id"] == DOC_B for doc, _ in hits)
+        assert [doc.page_content for doc in store.search(THRESHOLD_QUERY, k=5, doc_ids=frozenset({DOC_A}))] == [
+            "alpha one", "alpha near",
+        ]
+
+    def test_no_document_and_an_unknown_one_find_nothing(self, backend):
+        _requires(backend, "filtered_search")
+        store = self._two_documents(backend)
+        assert store.search(THRESHOLD_QUERY, k=4, doc_ids=frozenset()) == []
+        assert store.search(THRESHOLD_QUERY, k=4, doc_ids=frozenset({"9" * 8 + "-0000-5000-8000-" + "0" * 12})) == []
+
+    def test_the_filter_stays_inside_the_source(self, backend):
+        _requires(backend, "filtered_search")
+        self._two_documents(backend, "other")
+        store = backend.make("src")
+        store.add_chunks(["middle ground"], [{"source": "b.md", "doc_id": DOC_B}])
+        store = backend.make("src")
+        hits = store.search(THRESHOLD_QUERY, k=4, doc_ids=frozenset({DOC_B}))
+        assert [doc.page_content for doc in hits] == ["middle ground"]
+
+
+class TestPathPrefixThroughTheCatalog:
+    """D28 end to end: a path filter resolves to documents in the catalog and the store searches only those.
+
+    A store without ``filtered_search`` gets the same answer here from a wider pool filtered afterwards.
+    """
+
+    def test_path_prefix_finds_what_top_k_then_filter_misses(self, backend, pg_conn, monkeypatch):
+        import math
+        import uuid
+        from contextlib import contextmanager
+        from unittest.mock import MagicMock, patch
+
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.retriever.filters import DocumentFilter
+        from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from tests.vectorstore.contract import conftest as contract
+
+        # Thirty guide chunks close to the query outrank the two src chunks, more than a fetch's 20.
+        guide = [f"guide passage {i}" for i in range(30)]
+        src = ["src passage 0", "src passage 1"]
+        for i, text in enumerate(guide):
+            angle = 0.05 + i * 0.01
+            monkeypatch.setitem(contract.THRESHOLD_FIXTURE, text, [math.cos(angle), math.sin(angle), 0.0, 0.0])
+        for i, text in enumerate(src):
+            angle = 1.0 + i * 0.1
+            monkeypatch.setitem(contract.THRESHOLD_FIXTURE, text, [math.cos(angle), math.sin(angle), 0.0, 0.0])
+
+        source_id = str(uuid.uuid4())
+        SourcesRepository(pg_conn).create("Docs", source_id=source_id, user_id="u-filter", type="local")
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [
+            DocumentRecord("guide/a.md", path="guide/a.md"), DocumentRecord("src/b.md", path="src/b.md"),
+        ])
+        a, b = (str(document_id(source_id, key)) for key in ("guide/a.md", "src/b.md"))
+        backend.make(source_id).add_chunks(
+            guide + src, [{"path": "guide/a.md", "doc_id": a}] * 30 + [{"path": "src/b.md", "doc_id": b}] * 2,
+        )
+
+        @contextmanager
+        def _conn():
+            yield pg_conn
+
+        def search(document_filter):
+            with patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+                "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+            ), patch("docsgpt.storage.db.session.db_readonly", _conn), patch(
+                "docsgpt.connectors.attribution.db_readonly", _conn,
+            ):
+                vc.create_vectorstore.side_effect = lambda _name, sid, *a, **k: backend.make(sid)
+                rag = ClassicRAG(source={"question": THRESHOLD_QUERY, "active_docs": [source_id]}, chunks=2)
+                rag.document_filter = document_filter
+                return rag, rag.search()
+
+        _, unfiltered = search(None)
+        assert not any(doc["text"].startswith("src") for doc in unfiltered)
+
+        rag, docs = search(DocumentFilter.parse(path_prefix="src/"))
+        assert [doc["text"] for doc in docs] == src
+        assert {doc["doc_id"] for doc in docs} == {b}
+        if "filtered_search" in _caps(backend):
+            assert rag.last_filter_after == (), "the store applied the filter in its search"
+        else:
+            # A basic store searched a wider pool and the filter ran after it, which the caller is told.
+            assert rag.last_filter_after == (source_id,)
 
 
 class TestRemoteChangeHashes:

@@ -196,11 +196,11 @@ def origin_date(metadata: Dict[str, Any]) -> Optional[str]:
     Returns:
         str | None: The date, or ``None`` when no key holds a readable one.
     """
-    found = _origin_day(metadata)
+    found = origin_day(metadata)
     return found.isoformat() if found else None
 
 
-def _origin_day(metadata: Dict[str, Any]) -> Optional[date]:
+def origin_day(metadata: Dict[str, Any]) -> Optional[date]:
     """The first readable date of :data:`DATE_KEYS` in ``metadata``."""
     if not isinstance(metadata, dict):
         return None
