@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 
@@ -587,6 +588,28 @@ class TestUpdatedAt:
         repo, sid = self._aged(pg_conn)
         repo.update(sid, "u", {"name": "renamed"})
         assert self._year(repo, sid) > 2020
+
+    @pytest.mark.parametrize("totals, delta", [
+        ("tokens = NULL, chunk_count = NULL, byte_size = NULL", (5, 1, 20)),  # uncounted: NULL stays NULL
+        ("chunk_count = 3, byte_size = 100", (0, 0, 0)),  # an edit to text of the same size
+    ])
+    def test_a_chunk_write_moves_it_whatever_the_totals_do(self, pg_conn, totals, delta):
+        """A chunk added, edited or deleted by hand changes the content even when no total changes."""
+        from sqlalchemy import text
+
+        repo = _repo(pg_conn)
+        sid = str(repo.create("s", user_id="u")["id"])
+        pg_conn.execute(text(f"UPDATE sources SET {totals} WHERE id = CAST(:id AS uuid)"), {"id": sid})
+        pg_conn.execute(
+            text("UPDATE sources SET updated_at = CAST(:old AS timestamptz) WHERE id = CAST(:id AS uuid)"),
+            {"old": self._OLD, "id": sid},
+        )
+        tokens, chunks, size = delta
+        assert repo.adjust_counts(sid, tokens=tokens, chunks=chunks, byte_size=size)
+        assert self._year(repo, sid) > 2020
+        if delta[1]:
+            row = repo.get(sid, "u")
+            assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (None, None, None)
 
     def test_a_settings_write_moves_it_even_when_nothing_differs(self, pg_conn):
         # Re-enabling GraphRAG writes the same config; the extraction key needs a new date.

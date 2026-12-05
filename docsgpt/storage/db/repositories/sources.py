@@ -681,8 +681,9 @@ class SourcesRepository:
 
         A chunk added, edited or deleted by hand changes the index without a
         reingest. A total not counted yet (NULL) stays unknown; none goes
-        below zero. Not scoped by owner: the route checked the caller may
-        edit the source.
+        below zero. ``updated_at`` moves even when no total does (unknown
+        totals, or an edit to text of the same size): the content changed.
+        Not scoped by owner: the route checked the caller may edit the source.
 
         Args:
             source_id: The source's UUID.
@@ -701,7 +702,8 @@ class SourcesRepository:
                 "UPDATE sources SET "
                 "tokens = CASE WHEN tokens IS NULL THEN NULL ELSE GREATEST(tokens + :tokens, 0) END, "
                 "chunk_count = CASE WHEN chunk_count IS NULL THEN NULL ELSE GREATEST(chunk_count + :chunks, 0) END, "
-                "byte_size = CASE WHEN byte_size IS NULL THEN NULL ELSE GREATEST(byte_size + :bytes, 0) END "
+                "byte_size = CASE WHEN byte_size IS NULL THEN NULL ELSE GREATEST(byte_size + :bytes, 0) END, "
+                "updated_at = now() "
                 "WHERE id = CAST(:sid AS uuid)"
             ),
             {"sid": str(source_id), "tokens": int(tokens), "chunks": int(chunks), "bytes": int(byte_size)},
