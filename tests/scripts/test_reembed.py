@@ -681,11 +681,29 @@ class TestQdrantReembed:
             mock_settings.QDRANT_COLLECTION_NAME = "test_collection"
             assert reembed.list_source_ids("qdrant") == ["src-A"]
 
-    def test_dry_run_counts_and_writes_nothing(self, qdrant):
-        store, _ = qdrant
-        embed = MagicMock()
-        store._embeddings.embed_documents = embed
+    def test_dry_run_counts_and_writes_nothing(self, qdrant, monkeypatch):
+        monkeypatch.setattr(reembed.settings, "QDRANT_COLLECTION_NAME", "test_collection")
+        create = MagicMock()
+        monkeypatch.setattr(reembed.VectorCreator, "create_vectorstore", create)
         assert reembed.reembed_qdrant("src-A", 2, True) == (3, 0)
+        # Counting needs no store, so no embedding model loads and no collection setup runs.
+        create.assert_not_called()
+
+    def test_dry_run_on_a_missing_collection_counts_zero_and_creates_nothing(self, monkeypatch):
+        from qdrant_client import QdrantClient
+
+        from docsgpt.vectorstore.qdrant import QdrantStore
+        from tests.vectorstore.test_qdrant import _store_for
+
+        client = QdrantClient(location=":memory:")
+        monkeypatch.setattr(client, "close", lambda: None)  # the count closes its client; this one is read after
+        monkeypatch.setattr(QdrantStore, "_new_client", classmethod(lambda cls: client))
+        monkeypatch.setattr(
+            reembed.VectorCreator, "create_vectorstore", lambda *args, **kwargs: _store_for(kwargs["source_id"], client),
+        )
+        monkeypatch.setattr(reembed.settings, "QDRANT_COLLECTION_NAME", "test_collection")
+        assert reembed.reembed_qdrant("typo-source", 2, True) == (0, 0)
+        assert not client.collection_exists("test_collection")
 
     def test_rewrites_every_vector_and_keeps_payloads(self, qdrant):
         store, client = qdrant

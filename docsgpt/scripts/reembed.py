@@ -540,6 +540,34 @@ def reembed_faiss(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int, 
     return len(chunks), len(docs)
 
 
+def _count_qdrant_points(source_id: str) -> int:
+    """How many points one source holds, read through a bare client (the dry run).
+
+    ``QdrantStore`` creates a missing collection when it is built and loads the
+    embedding model, and a dry run -- one given a mistyped ``--sources`` id
+    above all -- must do neither.
+
+    Args:
+        source_id: Source whose points to count.
+
+    Returns:
+        The exact count; 0 when the collection does not exist.
+    """
+    from qdrant_client import models
+
+    client = VectorCreator.store_class("qdrant")._new_client()
+    try:
+        collection = settings.QDRANT_COLLECTION_NAME
+        if not client.collection_exists(collection):
+            return 0
+        source_filter = models.Filter(
+            must=[models.FieldCondition(key="metadata.source_id", match=models.MatchValue(value=source_id))]
+        )
+        return int(client.count(collection, count_filter=source_filter, exact=True).count)
+    finally:
+        client.close()
+
+
 def reembed_qdrant(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int, int]:
     """Rewrite one source's Qdrant vectors in place from the text in each point's payload.
 
@@ -559,9 +587,9 @@ def reembed_qdrant(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int,
     Raises:
         ReembedError: The model's width differs from the collection's.
     """
-    store = VectorCreator.create_vectorstore("qdrant", source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY)
     if dry_run:
-        return store.count_chunks(), 0
+        return _count_qdrant_points(source_id), 0
+    store = VectorCreator.create_vectorstore("qdrant", source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY)
     width = store.collection_dimension()
     seen = written = clipped = 0
     for page in store.chunk_text_pages(batch_size):
