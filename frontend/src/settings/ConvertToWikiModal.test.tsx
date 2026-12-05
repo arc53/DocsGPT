@@ -5,9 +5,10 @@ vi.mock('react-redux', () => ({
   useSelector: (selector: (state: unknown) => unknown) =>
     selector({ preference: { token: 'token' } }),
 }));
+const t = vi.fn((key: string) => key);
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (...args: [string, unknown?]) => t(...args),
     i18n: { language: 'en' },
   }),
 }));
@@ -32,6 +33,7 @@ let root: Root;
 
 beforeEach(() => {
   convertToWiki.mockReset();
+  t.mockClear();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -92,6 +94,18 @@ describe('ConvertToWikiModal', () => {
     await confirm();
     expect(convertToWiki).toHaveBeenCalledWith('src-1', 'token', {
       moveAgents: false,
+    });
+  });
+
+  it.each([
+    [false, 'settings.sources.wiki.convert.intro'],
+    [true, 'settings.sources.wiki.convert.introInPlace'],
+  ])('shows the source name unescaped (blank: %s)', async (blank, key) => {
+    // i18next escapes interpolated values, so "R&D" would read "R&amp;D".
+    await render({ blank, name: 'R&D' });
+    expect(t).toHaveBeenCalledWith(key, {
+      name: 'R&D',
+      interpolation: { escapeValue: false },
     });
   });
 });

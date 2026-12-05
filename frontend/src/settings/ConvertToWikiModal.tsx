@@ -183,7 +183,7 @@ export default function ConvertToWikiModal({
                 inPlace
                   ? 'settings.sources.wiki.convert.introInPlace'
                   : 'settings.sources.wiki.convert.intro',
-                { name: document.name },
+                { name: document.name, interpolation: { escapeValue: false } },
               )
             : t(
                 inPlace
