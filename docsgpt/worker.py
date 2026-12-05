@@ -9479,14 +9479,15 @@ def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, An
 def _record_index_totals(store: Any, source_id: str, user: str) -> None:
     """Store the chunk totals of the index as it is now, best effort (a page change is already written).
 
+    An index that can't be listed stores unknown (NULL) totals, as :func:`store_totals` returns them: the
+    totals from before the change no longer hold.
+
     Args:
         store: The source's vector store.
         source_id: The source.
         user: Its owner.
     """
     totals = store_totals(store)
-    if not totals:
-        return
     try:
         with db_session() as conn:
             SourcesRepository(conn).update(source_id, user, totals)

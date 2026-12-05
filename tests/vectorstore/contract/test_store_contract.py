@@ -128,6 +128,13 @@ class TestBasicContract:
         assert backend.make("src").search("First child.", k=1)[0].page_content == "First child."
         assert _chunks(backend.make("other"))[foreign]["metadata"]["parent_text"] == "The shared parent window."
 
+    def test_index_totals_count_this_source_only(self, backend):
+        """The source record's chunk count and size after a change, read where the chunks live."""
+        backend.make("counted").add_chunks(["Counted one.", "Grüße zwei."], [{}, {}])
+        backend.make("other").add_chunks(["Not counted."], [{}])
+
+        assert backend.make("counted").index_totals() == (2, len("Counted one.Grüße zwei.".encode("utf-8")))
+
     def test_deleting_a_source_leaves_the_others(self, backend):
         backend.make("doomed").add_chunks(["Doomed one.", "Doomed two."], [{}, {}])
         backend.make("kept").add_chunks(["Kept one."], [{}])

@@ -1024,6 +1024,18 @@ class BaseVectorStore(ABC):
             raise NotImplementedError(f"{type(self).__name__} cannot list its chunks")
         return chunks
 
+    def index_totals(self) -> Tuple[int, int]:
+        """How many chunks this source holds and the UTF-8 bytes of their text, raising when it can't list them.
+
+        The default reads every chunk once through :meth:`_scan_chunks`; a store
+        that can count where the chunks live overrides it.
+
+        Returns:
+            ``(chunk_count, byte_size)``.
+        """
+        chunks = self._scan_chunks()
+        return len(chunks), sum(len((chunk.get("text") or "").encode("utf-8")) for chunk in chunks)
+
     def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[dict]:
         """Return the chunk whose text hashes to ``key``, or ``None``.
 

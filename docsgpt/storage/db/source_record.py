@@ -112,20 +112,30 @@ def store_totals(store: Any) -> dict:
     sync) and so can't count from the documents it embedded. Every chunk the
     store lists counts, hand-added ones included.
 
+    A store is read through :meth:`~docsgpt.vectorstore.base.BaseVectorStore.index_totals`,
+    which raises when the store can't list: several stores' ``get_chunks`` read
+    an error as "no chunks", which would save zero totals for a full index.
+
     Args:
         store: The source's vector store.
 
     Returns:
-        ``{"chunk_count", "byte_size"}``, or ``{}`` when the store can't list
-        its chunks (the stored totals are then left as they were).
+        ``{"chunk_count", "byte_size"}``, both None (unknown, so a later sync
+        counts again) when the store can't list its chunks: the change was just
+        written, so the stored totals no longer hold either.
     """
+    from docsgpt.vectorstore.base import BaseVectorStore
+
     try:
-        chunks = store.get_chunks() or []
+        if isinstance(store, BaseVectorStore):
+            count, size = store.index_totals()
+        else:
+            chunks = store.get_chunks() or []
+            count, size = len(chunks), sum(len(_text_of(chunk).encode("utf-8")) for chunk in chunks)
     except Exception:  # noqa: BLE001 - the counts are a convenience; the index is already written
         logger.warning("Could not count the chunks of a source's index", exc_info=True)
-        return {}
-    size = sum(len(_text_of(chunk).encode("utf-8")) for chunk in chunks)
-    return {"chunk_count": len(chunks), "byte_size": size}
+        return {"chunk_count": None, "byte_size": None}
+    return {"chunk_count": count, "byte_size": size}
 
 
 def record_fields(row: dict) -> dict:

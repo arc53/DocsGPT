@@ -750,6 +750,21 @@ class PGVectorStore(BaseVectorStore):
             for doc_id, text, metadata in rows
         ]
 
+    def index_totals(self) -> Tuple[int, int]:
+        """This source's chunk count and text bytes, counted in the database; a database error is raised.
+
+        Returns:
+            ``(chunk_count, byte_size)``.
+        """
+        rows = self._run_statement(
+            f"SELECT COUNT(*), COALESCE(SUM(octet_length({self._text_column})), 0) "
+            f"FROM {self._table_name} WHERE source_id = %s;",
+            (self._source_id,),
+            fetch=True,
+        )
+        count, size = rows[0]
+        return int(count), int(size)
+
     def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find this source's chunk by its text's MD5 in one query.
 
