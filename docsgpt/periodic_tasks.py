@@ -21,6 +21,8 @@ _ANALYTICS_TASKS = "docsgpt.analytics.tasks."
 
 #: How often the person-request expiry sweep runs.
 PERSON_REQUEST_SWEEP_SECONDS = 60
+#: How often the stamp pass takes its next few sources (``stamp-documents``).
+STAMP_TICK_SECONDS = 600
 
 
 def _entry(task: str, every: timedelta, *args: Any, **options: Any) -> dict[str, Any]:
@@ -102,6 +104,11 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         "cleanup-parsed-files": _entry(_TASKS + "cleanup_parsed_files", timedelta(hours=24)),
         # Large tool results stored for query_tool_result, past TOOL_RESULT_REF_RETENTION_DAYS.
         "cleanup-tool-results": _entry(_TASKS + "cleanup_tool_results", timedelta(hours=24)),
+        # Document identity onto chunks indexed before it, a few sources a tick until every one is
+        # stamped (``docsgpt stamp-documents`` runs it at once). ``expires`` drops a backlog of stale ticks.
+        "stamp-documents": _entry(
+            _TASKS + "stamp_documents", timedelta(seconds=STAMP_TICK_SECONDS), expires=STAMP_TICK_SECONDS
+        ),
         # Person requests past their deadline: expired, and their runs go on down No answer. A request's
         # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
         "expire-person-requests": _entry(

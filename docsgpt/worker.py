@@ -11192,3 +11192,149 @@ def _extract_graph(
         actor_id=actor_id,
     )
     return summary
+
+
+#: ``sources.metadata`` key: the stamp pass's last visit, ``{"version", "done", "at"}`` (decision D12).
+DOCUMENTS_STAMPED = "documents_stamped"
+#: Sources the beat's stamp pass visits per tick (``stamp_pending_sources``).
+STAMP_SOURCES_PER_TICK = 5
+
+
+def _stamp_rewrites_in_place() -> bool:
+    """Whether the configured store rewrites chunk metadata without embedding (``metadata_rewrite``)."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    return "metadata_rewrite" in VectorCreator.capabilities(settings.VECTOR_STORE)
+
+
+def _mark_stamped(row: Dict[str, Any], done: bool) -> None:
+    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``); a finished one already recorded is kept.
+
+    Never raises: without the mark the beat only visits the source again.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
+    if done and isinstance(mark, dict) and mark.get("version") == STAMP_VERSION and mark.get("done") is True:
+        return
+    value = {
+        "version": STAMP_VERSION, "done": done, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).set_metadata_key(str(row["id"]), row["user_id"], DOCUMENTS_STAMPED, value)
+    except Exception:  # noqa: BLE001 - the pass is done; the next one finds nothing to write
+        logging.warning("Could not record the stamp pass on source %s", row.get("id"), exc_info=True)
+
+
+def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict[str, Any]:
+    """The body of ``stamp_source_documents``, run holding the source's index lock."""
+    from docsgpt.parser.document_stamp import plan_stamp
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    source_id = str(row["id"])
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+    # The raising listing: a store error must not read as "no chunks".
+    chunks = store._scan_chunks()
+    plan = plan_stamp(
+        source_id, row, chunks, remote_files, _structure_files(_json_object(row.get("directory_structure"))),
+    )
+    counts = {
+        "origin": plan.origin,
+        "chunks_stamped": len(plan.updates),
+        "chunks_already_stamped": plan.stamped,
+        "chunks_left_legacy": plan.legacy,
+    }
+    if dry_run:
+        return {"status": "dry_run", **counts, "documents": len(plan.records)}
+    # Chunks first, then rows (decision D39): a failure between leaves
+    # chunks without a row, read as legacy, never a row without chunks.
+    incremental.rewrite_chunks_metadata(store, plan.updates)
+    with db_session() as conn:
+        catalog = SourceDocumentsRepository(conn)
+        have = {doc["doc_key"] for doc in catalog.list_for_source(source_id)}
+        missing = [record for record in plan.records if record.doc_key not in have]
+        added = catalog.upsert(source_id, missing) if missing else 0
+    _mark_stamped(row, done=True)
+    return {"status": "stamped", **counts, "documents_added": added}
+
+
+def stamp_source_documents(
+    source_id: str, *, dry_run: bool = False, wait_seconds: float = WORKER_WAIT_SECONDS,
+) -> Dict[str, Any]:
+    """Stamp document identity on a source's legacy chunks and write their catalog rows (decision D12).
+
+    Each chunk without ``doc_id`` gets the identity its origin's rule
+    recovers from what the source stores (``docsgpt.parser.document_stamp``),
+    written with ``update_chunks_metadata``: no embedding, so it runs only
+    where the store rewrites metadata in place (``metadata_rewrite``: pgvector,
+    FAISS, Qdrant). On another store the source is skipped and its chunks keep
+    the legacy fallbacks until a sync or re-ingest writes them. Then each
+    document whose chunks carry identity and that has no row gets one. A
+    second run writes nothing. Wikis are skipped: their pages write their own chunks.
+
+    Args:
+        source_id: The source.
+        dry_run: Report what would be written, writing nothing.
+        wait_seconds: How long to wait for the source's index lock (a sync or
+            re-ingest holding it); the source is skipped after that.
+
+    Returns:
+        ``{"source_id", "status", ...}``: ``status`` is ``stamped`` (with the
+        chunk and document counts), ``dry_run``, ``skipped`` (with a
+        ``reason``: ``store_reembeds``, ``not_found``, ``wiki``, ``busy``) or
+        ``failed`` (with the ``error``; the source is marked so the beat tries
+        the others first).
+    """
+    report: Dict[str, Any] = {"source_id": str(source_id)}
+    if not _stamp_rewrites_in_place():
+        return {**report, "status": "skipped", "reason": "store_reembeds"}
+    with db_readonly() as conn:
+        sources = SourcesRepository(conn)
+        row = sources.get_by_id(str(source_id))
+        remote_files = sources.get_remote_files(str(source_id)) if row else None
+    if row is None:
+        return {**report, "status": "skipped", "reason": "not_found"}
+    if row.get("type") == "wiki" or SourceConfig.parse(row.get("config")).kind == "wiki":
+        return {**report, "status": "skipped", "reason": "wiki"}
+    try:
+        with source_index_lock(str(row["id"]), wait_seconds=wait_seconds):
+            return {**report, **_stamp_source(row, remote_files, dry_run)}
+    except SourceBusy:
+        return {**report, "status": "skipped", "reason": "busy"}
+    except Exception as err:  # noqa: BLE001 - one source's failure is reported, the rest still run
+        logging.exception("The stamp pass failed on source %s", source_id)
+        if not dry_run:
+            _mark_stamped(row, done=False)
+        return {**report, "status": "failed", "error": str(err)[:1024]}
+
+
+def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run: bool = False) -> Dict[str, Any]:
+    """Run the stamp pass on the sources it has not finished, never-visited ones first (the beat's tick).
+
+    A source busy with a sync is left for a later tick without waiting.
+
+    Args:
+        limit: At most this many sources; None for all of them.
+        dry_run: Report what would be written, writing nothing.
+
+    Returns:
+        ``{"sources": [per-source reports], "stamped", "skipped", "failed"}``, or
+        ``{"sources": [], "skipped": "store_reembeds"}`` on a store that would embed.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    if not _stamp_rewrites_in_place():
+        return {"sources": [], "skipped": "store_reembeds"}
+    with db_readonly() as conn:
+        ids = SourcesRepository(conn).list_to_stamp(
+            DOCUMENTS_STAMPED, STAMP_VERSION, limit if limit is not None else 2**31 - 1,
+        )
+    reports = [stamp_source_documents(source_id, dry_run=dry_run, wait_seconds=0) for source_id in ids]
+    statuses = Counter(report["status"] for report in reports)
+    return {
+        "sources": reports,
+        "stamped": statuses["stamped"],
+        "skipped": statuses["skipped"],
+        "failed": statuses["failed"],
+    }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from sqlalchemy import and_, case, Connection, func, or_, select, text
 
@@ -783,6 +783,34 @@ class SourcesRepository:
             {"path": "{" + key + "}", "value": json.dumps(value), "sid": str(source_id), "uid": user_id},
         )
         return result.rowcount > 0
+
+    def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ("wiki",)) -> list[str]:
+        """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
+
+        ``metadata[key]`` is ``{"version", "done", "at"}``. Sources never
+        visited come first, then those whose last try failed, longest ago
+        first, so one that keeps failing never holds the others up. Not scoped
+        to an owner: the pass acts for none.
+
+        Args:
+            key: The pass's ``metadata`` key.
+            version: The pass's current version.
+            limit: At most this many.
+            skip_types: Source types the pass leaves alone.
+
+        Returns:
+            Source ids, as strings.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM sources "
+                "WHERE COALESCE(type, '') <> ALL(CAST(:skip AS text[])) AND jsonb_typeof(metadata) = 'object' "
+                "AND NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
+                "ORDER BY metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
+            ),
+            {"skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit)},
+        )
+        return [str(row[0]) for row in rows]
 
     def move_sync_slot(self, source_id: str, slot: Optional[str], previous: Optional[str]) -> bool:
         """Set ``metadata.sync_scheduled_at`` to ``slot`` only while it still is ``previous``.

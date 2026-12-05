@@ -209,7 +209,8 @@ class SourceOperationalState(BaseModel):
     ``injection_review`` (``{allowed: [sha256, ...]}``, the owner's
     prompt-injection allowlist) and ``agents_move_pending`` (on a wiki
     copy: ``{from, actor}``, the agents of the source it was copied from
-    move to it once every page embedded).
+    move to it once every page embedded) and ``documents_stamped`` (the
+    stamp pass's last visit: ``{version, done, at}``, ``worker.stamp_source_documents``).
 
     Unknown keys stay readable (an older row, or a key a newer writer
     added), and a row whose known keys don't fit their types is still read
@@ -230,6 +231,7 @@ class SourceOperationalState(BaseModel):
     rechunk_pending: Optional[bool] = None
     injection_review: Optional[Dict[str, Any]] = None
     agents_move_pending: Optional[Dict[str, Any]] = None
+    documents_stamped: Optional[Dict[str, Any]] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "SourceOperationalState":
