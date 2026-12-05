@@ -17,6 +17,7 @@ from sqlalchemy import Connection, text
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.workspaces.principal import principal_id
+from docsgpt.workspaces.roles import stored_roles_at_least
 
 #: The outside policies a team may have (``docsgpt/workspaces/outside.py::POLICIES``).
 _OUTSIDE_POLICIES = ("admins", "editors", "locked")
@@ -307,15 +308,32 @@ class TeamsRepository:
         Returns:
             The distinct person ids; empty for an unknown team.
         """
+        return self.ids_at_least(team_id, "admin")
+
+    def ids_at_least(self, team_id: str, minimum: str) -> list[str]:
+        """The team's owner and every member holding ``minimum`` or a stronger role (any grant source), sorted.
+
+        Args:
+            team_id: Team UUID.
+            minimum: ``viewer`` (everyone in the team), ``editor`` or ``admin``.
+
+        Returns:
+            The distinct person ids; empty for an unknown team.
+
+        Raises:
+            ValueError: ``minimum`` is not one of the three.
+        """
+        # A member row never outlives its team (the foreign key cascades), so no check on ``teams`` here.
         rows = self._conn.execute(
             text(
                 """
                 SELECT owner_id FROM teams WHERE id = CAST(:id AS uuid)
                 UNION
-                SELECT user_id FROM team_members WHERE team_id = CAST(:id AS uuid) AND role = 'team_admin'
+                SELECT m.user_id FROM team_members m
+                WHERE m.team_id = CAST(:id AS uuid) AND m.role = ANY(:roles)
                 """
             ),
-            {"id": team_id},
+            {"id": str(team_id), "roles": stored_roles_at_least(minimum)},
         ).fetchall()
         return sorted({str(r[0]) for r in rows if r[0]})
 

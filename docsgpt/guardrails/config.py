@@ -8,10 +8,21 @@ all-defaults so a malformed row never breaks a stream).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, StrictInt, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
+from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, AskMode, WaitChoice
 from docsgpt.analytics.config import AnalyticsConfig
 from docsgpt.guardrails.types import ACTIONS_BY_STAGE, Action, Stage
 from docsgpt.security.origins import canonical_origin
@@ -41,6 +52,8 @@ MAX_CONTEXT_WINDOW_LIMIT = 10_000_000
 # Floor of ``AgentConfig.history_token_limit``. Below it a single turn with a
 # tool call or two passes the limit, summarizing on nearly every message.
 MIN_HISTORY_TOKEN_LIMIT = 4000
+# Ceiling of ``AgentConfig.tool_search.threshold``.
+MAX_TOOL_SEARCH_THRESHOLD = 1000
 
 
 def _item_level(check: str) -> bool:
@@ -234,6 +247,67 @@ class GuardrailsConfig(BaseModel):
         return parsed
 
 
+#: Most people the unattended-approval setting may name.
+MAX_UNATTENDED_PEOPLE = 50
+
+
+class UnattendedAsk(BaseModel):
+    """Who a run with nobody in the chat asks to approve a tool call (``UnattendedApprovals.ask``).
+
+    The Ask a Person step's ``ask`` shape: ``starter`` is whoever set the
+    schedule (else the team's Admins; in Personal the owner), ``roles`` the
+    team's Admins, ``people`` the named members of the team.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: AskMode = "starter"
+    role: Literal["admin"] = "admin"
+    people: List[str] = []
+
+    @field_validator("people")
+    @classmethod
+    def _check_people(cls, value: List[str]) -> List[str]:
+        if len(value) > MAX_UNATTENDED_PEOPLE:
+            raise ValueError(f"people accepts at most {MAX_UNATTENDED_PEOPLE} people")
+        if any(not isinstance(p, str) or not p.strip() for p in value):
+            raise ValueError("people must be user ids")
+        return list(dict.fromkeys(p.strip() for p in value))
+
+
+class UnattendedApprovals(BaseModel):
+    """What a scheduled, webhook or API run does at a tool call that needs approval.
+
+    ``deny`` (the default, and what a missing setting means) answers the call
+    with a refusal and the run goes on; ``ask`` makes a ``tool`` request in
+    Activity (``ask``: who; ``wait``: how long, as an Ask a Person step) and
+    the run waits for the answer.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["deny", "ask"] = "deny"
+    ask: UnattendedAsk = UnattendedAsk()
+    wait: WaitChoice = DEFAULT_WAIT
+
+
+class ToolSearchConfig(BaseModel):
+    """An agent's own tool search choice; an unset field keeps the instance setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+    threshold: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_TOOL_SEARCH_THRESHOLD)
+
+
+class ToolScriptConfig(BaseModel):
+    """An agent's own choice of offering ``run_tool_script``; unset keeps the instance setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+
+
 class AgentConfig(BaseModel):
     """Per-agent behavior contract stored in ``agents.config``."""
 
@@ -295,6 +369,15 @@ class AgentConfig(BaseModel):
     # it, the older messages are summarized and the newest half stay
     # (``CompressionOrchestrator``). None summarizes only near the window.
     history_token_limit: Optional[StrictInt] = None
+    # A tool call that needs approval in a scheduled, webhook or API run:
+    # denied (None, or ``mode: deny``) or asked in Activity. ``docsgpt.agents.unattended_approvals``.
+    unattended_approvals: Optional[UnattendedApprovals] = None
+    # Tool search for this agent (``docsgpt.agents.tool_search``); None keeps
+    # the instance's TOOL_SEARCH_ENABLED and TOOL_SEARCH_THRESHOLD. No UI.
+    tool_search: Optional[ToolSearchConfig] = None
+    # Tool scripts for this agent (``docsgpt.agents.tool_scripts``); None keeps
+    # the instance's TOOL_SCRIPT_ENABLED. No UI.
+    tool_script: Optional[ToolScriptConfig] = None
 
     @field_validator("context_window_limit")
     @classmethod
@@ -363,6 +446,9 @@ class AgentConfig(BaseModel):
                 allowed_origins=_salvage_origins(raw.get("allowed_origins")),
                 context_window_limit=context_window_limit_of(raw),
                 history_token_limit=history_token_limit_of(raw),
+                unattended_approvals=unattended_approvals_of(raw),
+                tool_search=tool_search_of(raw),
+                tool_script=tool_script_of(raw),
             )
 
 
@@ -419,6 +505,46 @@ def context_window_limit_of(raw: Optional[dict]) -> Optional[int]:
         return AgentConfig.model_validate(
             {"context_window_limit": raw.get("context_window_limit")}
         ).context_window_limit
+    except Exception:
+        return None
+
+
+def unattended_approvals_of(raw: Optional[dict]) -> Optional[UnattendedApprovals]:
+    """The unattended-approval setting in a stored ``agents.config``, without validating the rest.
+
+    Lenient like ``context_window_limit_of``: a missing or invalid value is
+    None, which denies (the safe side: nobody is asked, nothing waits).
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The setting, or None.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("unattended_approvals"), dict):
+        return None
+    try:
+        return UnattendedApprovals.model_validate(raw["unattended_approvals"])
+    except Exception:
+        return None
+
+
+def tool_search_of(raw: Optional[dict]) -> Optional[ToolSearchConfig]:
+    """The tool search choice in a stored ``agents.config``, or None when missing or invalid."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_search"), dict):
+        return None
+    try:
+        return ToolSearchConfig.model_validate(raw["tool_search"])
+    except Exception:
+        return None
+
+
+def tool_script_of(raw: Optional[dict]) -> Optional[ToolScriptConfig]:
+    """The tool script choice in a stored ``agents.config``, or None when missing or invalid."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_script"), dict):
+        return None
+    try:
+        return ToolScriptConfig.model_validate(raw["tool_script"])
     except Exception:
         return None
 

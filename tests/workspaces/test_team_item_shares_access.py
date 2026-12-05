@@ -205,6 +205,15 @@ class TestReceivingTeamsHolders:
         row = {"user_id": world["dev_p"], "prompt_id": world["items"]["prompt"], "agent_type": "classic"}
         assert agent_borrowed_refs(pg_conn, row) == [("prompt", world["items"]["prompt"].lower())]
 
+    def test_another_teams_prompt_on_a_workflow_step_is_borrowed(self, pg_conn, world):
+        from docsgpt.api.user.agents.graph_checks import agent_borrowed_refs
+
+        _share(pg_conn, world, "prompt")
+        row = {"user_id": world["dev_p"], "agent_type": "workflow"}
+        nodes = [{"id": "a", "type": "agent", "data": {"config": {"prompt_id": world["items"]["prompt"]}}},
+                 {"id": "b", "type": "agent", "data": {"config": {"prompt_id": "creative"}}}]
+        assert agent_borrowed_refs(pg_conn, row, nodes) == [("prompt", world["items"]["prompt"].lower())]
+
     def test_a_row_naming_another_owning_team_is_not_borrowed(self, pg_conn, world):
         _share(pg_conn, world, "source", owner_team=world["qa"])
         rid = world["items"]["source"]

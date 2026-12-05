@@ -12,11 +12,10 @@ import { Prompt } from '../models/misc';
 import { selectPrompt, selectToken } from '../preferences/preferenceSlice';
 import ShareToTeamModal from '../teams/ShareToTeamModal';
 import { can } from '../utils/accessUtils';
-import { formatCount } from '../utils/dateTimeUtils';
-import { agentUseCount } from '../utils/resourceUsage';
 import type { AccessFields } from '../utils/accessUtils';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import type { FiledItem } from './folderListing';
+import { usedBySentence } from './UsedByAgents';
 import { selectCanCreateHere, selectInTeam } from './workspaceAccess';
 import {
   canDeletePrompt,
@@ -93,9 +92,12 @@ export default function usePromptActions({
 
   /** The confirm's consequence: the agents and chats that lose it. */
   const deleteDescription = (prompt: Prompt) => {
-    const count = agentUseCount(prompt.used_by);
+    const usage = {
+      ...usedBySentence(t, prompt.used_by),
+      interpolation: { escapeValue: false },
+    };
+    const { count } = usage;
     const inChats = prompt.id === chatPrompt.id;
-    const usage = { count, formatted: formatCount(count) };
     if (count > 0 && inChats)
       return t('settings.prompts.deleteUsedByInChats', usage);
     if (count > 0) return t('settings.prompts.deleteUsedBy', usage);

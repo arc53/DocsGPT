@@ -1,6 +1,7 @@
 import logging
 from typing import Any, Dict, List, Optional
 
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.path_utils import validate_tool_path
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -107,6 +108,36 @@ class WikiTool(Tool):
                 kwargs.get("new_path", ""),
             )
         return f"Unknown action: {action_name}"
+
+    action_contracts = {
+        "wiki_view": contract(
+            scalar(
+                "string",
+                "A directory listing, a page's content (its numbered lines when given a view_range), or an error.",
+            ),
+            read_only=True,
+        ),
+        "wiki_create": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_str_replace": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_insert": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_delete": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "wiki_rename": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         return [

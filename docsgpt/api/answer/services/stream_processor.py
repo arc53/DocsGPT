@@ -249,19 +249,23 @@ _PROMPT_PRESETS_WITHOUT_ROW = ("reduce",)
 _LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
 
 
-def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None) -> Any:
-    """``prompt_id`` if ``principal`` (or the agent's sponsor) may use it, else ``"default"``.
+def authorized_prompt_id(
+    prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None, *, holder_type: str = "agent"
+) -> Any:
+    """``prompt_id`` if ``principal`` (or the holder's sponsor) may use it, else ``"default"``.
 
     Presets pass through. A custom prompt must be owned by ``principal`` or
     reach them through a team grant with ``use`` (checked live). On an agent
     run, a prompt the owner can't use still renders while the editor who
-    attached it (its sponsor) qualifies. A revoked, deleted or foreign prompt
-    falls back to the default prompt.
+    attached it (its sponsor) qualifies; a workflow step's prompt is checked
+    the same way against the workflow row. A revoked, deleted or foreign
+    prompt falls back to the default prompt.
 
     Args:
         prompt_id: The configured prompt (preset name, UUID or legacy id).
-        principal: The agent owner for an agent run, else the caller.
-        agent: The agent row on an agent run, for its ``resource_sponsors``.
+        principal: The holder's owner for an agent or workflow run, else the caller.
+        agent: The holder row (an agent, or a workflow for a step), for its ``resource_sponsors``.
+        holder_type: ``agent`` or ``workflow``: what ``agent`` is.
 
     Returns:
         The prompt id to render.
@@ -282,14 +286,14 @@ def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Option
     holder = {**agent, "user_id": principal} if agent and agent.get("id") else {"user_id": principal}
     try:
         with db_readonly() as conn:
-            access = ref_access(conn, "agent", holder, "prompt", pid) if principal else None
+            access = ref_access(conn, holder_type, holder, "prompt", pid) if principal else None
     except Exception:
         logger.exception("Prompt access check failed for %s", pid)
         access = None
     if access is not None and access.principal:
         return prompt_id
     log_stopped(
-        "agent" if agent else "chat", holder, "prompt", pid,
+        holder_type if agent else "chat", holder, "prompt", pid,
         access.reason if access is not None else REASON_OWNER_LOST_ACCESS,
     )
     return "default"
@@ -600,6 +604,39 @@ class UnfinishedWorkflowError(Exception):
         super().__init__(self.message)
 
 
+
+def asks_team_for_approval(
+    user: Optional[str],
+    agent_type: Any,
+    config: Any,
+    *,
+    client_tools: Any,
+    offers_questions: bool,
+) -> bool:
+    """Whether a turn's gated calls ask the team in Activity instead of being refused.
+
+    Only a team agent's key (the turn runs as the team's principal, whom
+    nobody can answer for in the chat) of an agent whose
+    ``unattended_approvals`` asks, and only a turn that can pause on nothing
+    else: no client tools and no clarifying questions, which the caller
+    itself answers in a chat pause.
+
+    Args:
+        user: Who the turn runs as.
+        agent_type: The agent's type.
+        config: The agent's ``config``.
+        client_tools: The request's client tools.
+        offers_questions: The turn may ask the caller clarifying questions.
+
+    Returns:
+        bool: True when the turn asks.
+    """
+    from docsgpt.agents.unattended_approvals import asking_setting
+
+    if not is_principal_id(user) or client_tools or offers_questions:
+        return False
+    return asking_setting({"agent_type": agent_type, "config": config}) is not None
+
 class StreamProcessor:
     def __init__(
         self,
@@ -902,8 +939,61 @@ class StreamProcessor:
         prepare_resent = getattr(agent, "prepare_resent_attachments", None)
         if callable(prepare_resent):
             prepare_resent(tools_dict, prior_messages)
+        self._mark_resent_gated_calls(agent, tools_dict, pending_tool_calls)
 
         return agent, prior_messages, tools_dict, pending_tool_calls, tool_actions, ""
+
+    def _mark_resent_gated_calls(self, agent, tools_dict: Dict, pending_tool_calls: List[Dict]) -> None:
+        """Mark the resent calls the server would not have left to the client as awaiting approval.
+
+        With no saved pause, a client's tool message is taken as a call's
+        result. For a call whose tool or action needs approval (or that the
+        server refuses outright) it is not one: marked ``awaiting_approval``,
+        the resumed turn denies it with the ``/v1`` message
+        (``APPROVAL_NOT_GIVEN_ON_V1``) and records the denial as the key's, as
+        the saved-pause path does. Only a client-side tool's call keeps the
+        client's result. A check that fails marks the call too.
+
+        Args:
+            agent: The rebuilt agent.
+            tools_dict: Its tools.
+            pending_tool_calls: The calls rebuilt from the transcript; changed in place.
+        """
+        from types import SimpleNamespace
+
+        from docsgpt.agents.tool_decisions import ToolDecider
+
+        executor = getattr(agent, "tool_executor", None)
+        if executor is None or not pending_tool_calls:
+            return
+        llm_class = getattr(getattr(agent, "llm", None), "__class__", type(None)).__name__
+        try:
+            executor.prepare_tools_for_llm(tools_dict)
+        except Exception:
+            logger.exception("mapping the resent calls to their tools failed; every call is held for approval")
+        marked = False
+        for call in pending_tool_calls:
+            try:
+                pause = executor.check_pause(
+                    tools_dict,
+                    SimpleNamespace(
+                        id=call["call_id"], name=call["name"], arguments=json.dumps(call.get("arguments") or {}),
+                        thought_signature=None,
+                    ),
+                    llm_class,
+                )
+            except Exception:
+                logger.exception("checking resent call %s failed; it is held for approval", call.get("call_id"))
+                pause = {"pause_type": "awaiting_approval"}
+            if not isinstance(pause, dict) or pause.get("pause_type") == "requires_client_execution":
+                continue
+            call["pause_type"] = "awaiting_approval"
+            for key in ("tool_id", "tool_name", "action_name"):
+                if pause.get(key):
+                    call[key] = pause[key]
+            marked = True
+        if marked and self._is_v1_request():
+            executor.tool_decider = ToolDecider.for_resume(by_api_key=True, user_id=None)
 
     def _retire_unanswered_pause(self) -> None:
         """Finalize the turn the user left waiting on an approval, before this turn reads the history.
@@ -2886,7 +2976,9 @@ class StreamProcessor:
             question_action_problem,
         )
         from docsgpt.agents.agent_creator import AgentCreator
+        from docsgpt.agents.tool_decisions import ToolDecider
         from docsgpt.agents.tool_executor import ToolExecutor
+        from docsgpt.api.pat.tokens import is_pat
         from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
         from docsgpt.llm.llm_creator import LLMCreator
 
@@ -2937,6 +3029,8 @@ class StreamProcessor:
         if not state:
             # Decided already, moved past by a new turn, or expired.
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+        # The decisions were made when the pause was taken for them.
+        decided_at = datetime.datetime.now(datetime.timezone.utc)
 
         # A request that names an agent (by key or id) resumes only that
         # agent's turn; the claim goes back so its rightful caller can resume.
@@ -2986,7 +3080,11 @@ class StreamProcessor:
             raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
         # Questions take an answer (or skipping them), approvals a decision,
         # client calls a result; a mixed-up action is refused before anything runs.
-        problem = question_action_problem(state.get("pending_tool_calls"), tool_actions)
+        # A /v1 client can only answer with a tool message, so its result for an
+        # approval call goes through and the resumed turn denies the call.
+        problem = question_action_problem(
+            state.get("pending_tool_calls"), tool_actions, result_denies_approval=self._is_v1_request()
+        )
         if problem:
             try:
                 cont_service.release_claim(conversation_id, self.initial_user_id)
@@ -3047,6 +3145,17 @@ class StreamProcessor:
             api_write_allowlist=agent_config.get("api_write_allowlist"),
         )
         tool_executor.conversation_id = conversation_id
+        # Who decided this pause's approvals: the person sending the request,
+        # or the agent's key when it came from outside (a widget, API or /v1
+        # client), never the owner it runs as.
+        tool_executor.tool_decider = ToolDecider.for_resume(
+            by_api_key=request_external,
+            user_id=(original_token.get("sub") if isinstance(original_token, dict) else None)
+            or self.initial_user_id,
+            at=decided_at,
+            # A personal access token decides as its person, and the audit says it was the token.
+            token_id=original_token.get("pat_id") if is_pat(original_token) else None,
+        )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         tool_executor.workspace_team_id = getattr(self, "workspace_team_id", None)
         # A turn that offered questions still does after its resume when the
@@ -3056,6 +3165,10 @@ class StreamProcessor:
         tool_executor.questions_asked = bool(agent_config.get("questions_asked")) or any(
             is_awaiting_answer(call) for call in pending_tool_calls or []
         )
+        # The script calls the paused turn made still count against its allowance.
+        saved_script_calls = agent_config.get("script_calls")
+        if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
+            tool_executor.script_calls = saved_script_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
@@ -3114,8 +3227,14 @@ class StreamProcessor:
         # A resumed turn is still the same turn: rebuild it with the guardrails
         # config captured at pause, floor already applied.
         saved_guardrails = agent_config.get("guardrails")
+        resumed_config: Dict[str, Any] = {}
         if saved_guardrails:
-            agent_kwargs["agent_config"] = {"guardrails": saved_guardrails}
+            resumed_config["guardrails"] = saved_guardrails
+        # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
+        if isinstance(agent_config.get("tool_script"), dict):
+            resumed_config["tool_script"] = agent_config["tool_script"]
+        if resumed_config:
+            agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.
         agent_kwargs["context_window_limit"] = agent_config.get("context_window_limit")
         agent_kwargs["request_id"] = agent_config.get("request_id")
@@ -3411,6 +3530,15 @@ class StreamProcessor:
         client_tools = self.data.get("client_tools")
         if client_tools:
             tool_executor.client_tools = client_tools
+        # A team agent's key, nobody to approve in the chat: with the agent's setting on ``ask`` a
+        # gated call asks the team in Activity (the answer route saves it) instead of being refused.
+        tool_executor.asks_for_approval = asks_team_for_approval(
+            user,
+            agent_type,
+            self.agent_config.get("config"),
+            client_tools=client_tools,
+            offers_questions=tool_executor.offers_questions,
+        )
 
         # OpenAI-style image_url content parts are only understood by the
         # OpenAI-family providers; drop multimodal content for others (Google,
@@ -3433,6 +3561,8 @@ class StreamProcessor:
             "agent_id": self.agent_id,
             "user_api_key": self.agent_config["user_api_key"],
             "prompt": rendered_prompt,
+            # Tool search keeps the actions the agent's own template names listed.
+            "prompt_template": None if override_used else raw_prompt,
             "chat_history": self.history,
             "retrieved_docs": self.retrieved_docs,
             "prompt_embeds_documents": (

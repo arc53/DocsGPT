@@ -2,11 +2,35 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
+from pydantic_settings import NoDecode
 
-from docsgpt.core.settings._shared import SettingsGroup, normalize_choice
+from docsgpt.core.settings._shared import EnvList, SettingsGroup, normalize_choice
+
+# Folders a connector listing never walks into: dependency trees, build output and caches.
+_EXCLUDED_DIRS = [
+    "node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next", "vendor", "Pods", ".cache",
+]
+# Files a connector listing leaves out: video, audio, archives (never unpacked from a connector),
+# executables and disk images, by MIME family, MIME type or extension.
+_EXCLUDED_TYPES = [
+    "video/*", "audio/*",
+    # No .ts or .mts: they are TypeScript too.
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".3gp", ".3g2", ".mpg", ".mpeg",
+    ".mp3", ".wav", ".flac", ".aac", ".ogg", ".oga", ".opus", ".m4a", ".wma", ".aiff",
+    "application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip", "application/x-gzip",
+    "application/x-bzip2", "application/x-xz", "application/x-7z-compressed", "application/vnd.rar",
+    "application/x-rar-compressed",
+    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+    "application/x-msdownload", "application/x-msdos-program", "application/x-executable",
+    "application/x-sharedlib", "application/x-mach-binary", "application/vnd.microsoft.portable-executable",
+    "application/vnd.android.package-archive", "application/java-archive",
+    ".exe", ".dll", ".so", ".dylib", ".msi", ".bin", ".apk", ".deb", ".rpm", ".jar", ".class", ".o", ".pyc",
+    "application/x-apple-diskimage", "application/x-iso9660-image",
+    ".iso", ".dmg", ".img", ".vmdk", ".vhd", ".vhdx", ".qcow2",
+]
 
 
 class IngestionSettings(SettingsGroup):
@@ -213,13 +237,36 @@ class IngestionSettings(SettingsGroup):
         ),
     )
 
+    SYNC_MAX_PER_TICK: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "Most scheduled source syncs queued by one run of the scheduler, which runs every five minutes. "
+            "Each source syncs at its own time of its day, week or 30 days, so a run normally finds only a few "
+            "due; the cap matters after beat was down or when many sources fall due together, and the rest then "
+            "wait for the next run, the longest overdue first. 0 queues every due source."
+        ),
+    )
+    SYNC_PAUSE_AFTER_FAILURES: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "Failed syncs in a row after which a source's scheduled sync is paused, for failures that might "
+            "have passed (a provider outage, a timeout). A failure that would repeat pauses at the first one: a "
+            "source over a size cap (too_many_files, too_many_tokens, too_big_estimated, nothing_fits), or one "
+            "whose files all need OCR that may not run. A paused source keeps answering from its last index; "
+            "its owner is notified once, and Sync now, a changed selection or a raised cap resumes it. 0 never "
+            "pauses for failures that might pass."
+        ),
+    )
     INGEST_MAX_FILES: int = Field(
         default=10_000,
         ge=0,
         description=(
             "Most files one source ingest or sync may hold. Checked once the files are listed (a GitHub repo's "
-            "tree, an S3 prefix, a connector's download, an upload's extracted files) and again after loading, "
-            "before anything is embedded; a source over it fails with reason too_many_files. The default is the "
+            "tree, an S3 prefix, a connector's listing before it downloads, an upload's extracted files) and "
+            "again after loading, before anything is embedded; a source over it fails with reason "
+            "too_many_files, and a request creating a connector source over it is refused. The default is the "
             "same number as UPLOAD_MAX_ARCHIVE_FILES's, but the two are separate: raise both to let a bigger zip "
             "through. 0 disables."
         ),
@@ -229,8 +276,68 @@ class IngestionSettings(SettingsGroup):
         ge=0,
         description=(
             "Most tokens of chunked text one source ingest or sync may embed, counted after parsing and before "
-            "any embedding; a source over it fails with reason too_many_tokens. 20 million tokens is about 80 MB "
-            "of plain text, several hours of embedding on a CPU model. 0 disables."
+            "any embedding; a source over it fails with reason too_many_tokens. A connector selection is also "
+            "sized from its listing before anything is downloaded, and refused when the estimate is clearly "
+            "over this cap (INGEST_PREFLIGHT_MARGIN). 20 million tokens is about 80 MB of plain text, several "
+            "hours of embedding on a CPU model. 0 disables."
+        ),
+    )
+    INGEST_EXCLUDE_DIRS: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
+        default=_EXCLUDED_DIRS,
+        description=(
+            "Folder names a connector source (Google Drive, SharePoint/OneDrive) never reads, as a JSON list or "
+            "comma-separated names: dependency trees, build output and caches. A folder inside the selection "
+            "whose name is on the list is skipped whole when the selection is listed, so nothing in it is "
+            "listed, downloaded or indexed; the ingest counts it under excluded_dir. Names match exactly, "
+            "case included, and a folder picked by itself is always read. none (or []) reads every folder; an "
+            "empty value keeps the default."
+        ),
+    )
+    INGEST_EXCLUDE_TYPES: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
+        default=_EXCLUDED_TYPES,
+        description=(
+            "File types a connector source leaves out before download, as a JSON list or comma-separated "
+            "entries: a MIME family (video/*), a MIME type (application/zip) or an extension (.exe). The default "
+            "covers video, audio, archives (a connector never unpacks one), executables and disk images. A "
+            "matching file is counted under excluded_type, not as a failure, and no sync retries it. none (or "
+            "[]) leaves the choice to each connector's own list of readable types; an empty value keeps the "
+            "default."
+        ),
+    )
+    INGEST_MAX_FILE_BYTES: int = Field(
+        default=50 * 1024 * 1024,
+        ge=0,
+        description=(
+            "Largest file a connector source downloads, by the size its provider lists. A bigger one is left "
+            "out before download and counted under file_too_big, not as a failure, and no sync retries it "
+            "until it shrinks. A file with no listed download size is never skipped by size: a Confluence "
+            "page, and a native Google Doc, Sheet or Slides file (Drive lists its storage size, not the size of "
+            "the export that is downloaded). Uploads have their own cap, UPLOAD_MAX_FILE_BYTES. 0 disables."
+        ),
+    )
+    INGEST_PREFLIGHT_MARGIN: float = Field(
+        default=1.5,
+        ge=1.0,
+        description=(
+            "How far over INGEST_MAX_TOKENS a connector selection's estimated size must be before it is refused "
+            "unread, as a multiple of the cap. The estimate is made from the listed file sizes, before anything "
+            "is downloaded, so it is rough: a selection estimated under the cap times this goes through, and "
+            "the exact count made while parsing decides it. A selection over it fails with reason "
+            "too_big_estimated: a new source is refused by the request, a sync that would rebuild the whole "
+            "index fails before its download."
+        ),
+    )
+    INGEST_PREFLIGHT_TIMEOUT: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "Seconds a request that creates a connector source aims to spend listing the selection to estimate "
+            "its size before the ingest is queued. It is not a hard limit: the time is checked between the "
+            "listing's requests, and a request already sent to the provider is given up to the same time "
+            "again (30 seconds for Confluence), so the request can take about twice this. A listing that runs "
+            "out of time or fails is not held against the request, and neither is one that finds four other "
+            "listings already running in the API process: the ingest is queued, and the worker makes the same "
+            "check after its own listing, before it downloads. 0 skips the check in the request."
         ),
     )
     INGEST_MAX_CONCURRENT_PER_USER: int = Field(

@@ -1,3 +1,4 @@
+import type { UnattendedApprovals } from '../unattendedApprovals';
 import type { FolderRefDetail } from '../../components/folders/pickedFolders';
 import type { SponsorAudience } from '../sponsorConsent';
 import type { OutsideAccess } from '../../payer/types';
@@ -247,6 +248,11 @@ export type AnalyticsConfig = {
 
 export type AgentConfig = {
   guardrails?: GuardrailsConfig;
+  /**
+   * What a scheduled, webhook or API run does at a tool call that needs
+   * approval: absent or `deny` refuses it; `ask` asks in Activity and waits.
+   */
+  unattended_approvals?: UnattendedApprovals | null;
   /** `tool_id:action` writes on the owner's accounts API-key callers may run. */
   api_write_allowlist?: string[];
   analytics?: AnalyticsConfig;

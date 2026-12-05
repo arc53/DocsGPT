@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from docsgpt.agents.tools.artifact_ref import resolve_artifact_id
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.llm.tool_images import image_ref
 from docsgpt.security.safe_url import ResponseTooLargeError, UnsafeUserUrlError, pinned_fetch_bytes
@@ -62,6 +63,13 @@ class ViewImageTool(Tool):
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:
         self.config = config or {}
         self._native_queue: List[Dict[str, Any]] = []
+
+    action_contracts = {
+        "view_image": contract(
+            scalar("string", "Whether the image is shown with this result, or why not."),
+            read_only=True,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         return [

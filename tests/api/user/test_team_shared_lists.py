@@ -239,7 +239,7 @@ class TestNoEditFields:
         resp = _call(app, pg_conn, PaginatedSources, "/api/sources/paginated?rows=50", "dora", team_id=world["dev"])
         assert resp.json["origin_counts"] == {"own": 1, "shared": 1}
         row = next(r for r in resp.json["paginated"] if r["id"] == rid)
-        assert row["used_by"] == {"agents": [], "others": 0}
+        assert row["used_by"] == {"agents": [], "others": 0, "others_workflows": 0}
         resp = _call(
             app, pg_conn, PaginatedSources, "/api/sources/paginated?rows=50&origin=shared", "dora",
             team_id=world["dev"],

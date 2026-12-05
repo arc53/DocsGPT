@@ -176,6 +176,9 @@ class TestList:
         assert [r["id"] for r in by_agent] == [failed]
         assert [r["id"] for r in by_status] == [failed]
         assert {r["id"] for r in since} == {failed, late}
+        waiting = _run(db, status="waiting")
+        by_waiting = _body(_get(client, "/api/workflow_runs?status=waiting", claims))["runs"]
+        assert [r["id"] for r in by_waiting] == [waiting]
         assert [r["id"] for r in limited] == [late]
         assert early not in {r["id"] for r in since}
 
@@ -230,7 +233,8 @@ class TestGet:
         assert run["id"] == run_id
         assert run["agent_id"] == AGENT_A
         assert run["status"] == "failed"
-        assert run["started_at"].startswith("2026-10-29T10:00:00")
+        # The same instant in whatever zone the database session reports it.
+        assert datetime.fromisoformat(run["started_at"]) == datetime(2026, 10, 29, 10, 0, tzinfo=timezone.utc)
         assert run["duration_ms"] == 12000
         assert run["error"] == "Extract: the selected documents take about 500,000 tokens"
         assert "steps" not in run and "state" not in run and "artifacts" not in run

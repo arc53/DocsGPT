@@ -118,15 +118,26 @@ def _bound_tool_response_for_llm(tool_response: Any) -> Any:
     persistence); only the copy handed to the model is truncated here.
     """
     from docsgpt.core.settings import settings
-    from docsgpt.utils import num_tokens_from_string
 
     max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
-    text = tool_response if isinstance(tool_response, str) else str(tool_response)
-    tokens = num_tokens_from_string(text)
+    text, tokens = _measure_tool_response(tool_response)
     if tokens <= max_tokens:
         return tool_response
+    return _cut_tool_response(text, tokens, max_tokens)
+
+
+def _measure_tool_response(tool_response: Any) -> tuple[str, int]:
+    """``(text, tokens)`` of a tool result as the per-result cap counts it."""
+    from docsgpt.utils import num_tokens_from_string
+
+    text = tool_response if isinstance(tool_response, str) else str(tool_response)
+    return text, num_tokens_from_string(text)
+
+
+def _cut_tool_response(text: str, tokens: int, max_tokens: int) -> str:
+    """``text`` cut to its start and end, with a marker in between."""
     chars_per_token = len(text) / tokens if tokens > 0 else 4
     target_chars = int(max_tokens * chars_per_token * 0.95)
     keep = int(target_chars * 0.4)
@@ -143,6 +154,135 @@ def _bound_tool_response_for_llm(tool_response: Any) -> Any:
         max_tokens,
     )
     return text[:keep] + marker + text[-keep:]
+
+
+def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
+    """The executor's latest ``tool_calls`` entry for ``call_id``."""
+    calls = getattr(executor, "tool_calls", None)
+    if not call_id or not isinstance(calls, list):
+        return None
+    for entry in reversed(calls):
+        if isinstance(entry, dict) and entry.get("call_id") == call_id:
+            return entry
+    return None
+
+
+def bound_tool_result_for_llm(
+    agent: Any,
+    tools_dict: Optional[Dict],
+    call_id: Optional[str],
+    tool_response: Any,
+    *,
+    tool: str = "",
+    executor: Any = None,
+    record: Optional[Dict] = None,
+    final: bool = False,
+) -> Any:
+    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried."""
+    from docsgpt.core.settings import settings
+
+    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    if max_tokens <= 0:
+        return tool_response
+    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
+    _offer_query_for_job_ref(agent, tools_dict, executor, call_id, tool_response, record)
+    text, tokens = _measure_tool_response(tool_response)
+    if tokens <= max_tokens:
+        return tool_response
+    from docsgpt.agents.tool_result_refs import offload_result
+    from docsgpt.agents.tools.query_tool_result import QUERY_TOOL_RESULT
+
+    entry = record if record is not None else _call_record(executor, call_id)
+    # The query tool pages its own output, so a page is never stored again; a
+    # round after which no tool can run, or a turn where the query tool's name
+    # is taken, could never read a ref either.
+    is_query = (entry or {}).get("tool_name") == QUERY_TOOL_RESULT or tool == QUERY_TOOL_RESULT
+    # Past the context limit the turn wraps up with a call that has no tools.
+    final = final or getattr(agent, "context_limit_reached", False) is True
+    offloaded = None
+    if not is_query and not final and query_tool_available(tools_dict, executor):
+        held = getattr(executor, "screened_structured", None)
+        try:
+            offloaded = offload_result(
+                tool_response,
+                executor=executor,
+                tool=tool or str((entry or {}).get("action_name") or ""),
+                tokens=tokens,
+                text=text,
+                structured=(lambda: held(call_id)) if callable(held) else None,
+            )
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.warning("Storing a large tool result failed; cutting it instead", exc_info=True)
+    if offloaded is None:
+        return _cut_tool_response(text, tokens, max_tokens)
+    if entry is not None:
+        entry["result_ref"] = offloaded.ref
+    activate_query_tool(agent, tools_dict, executor)
+    logger.info("Tool result of %s tokens stored as %s", tokens, offloaded.ref)
+    return offloaded.text
+
+
+def _offer_query_for_job_ref(
+    agent: Any, tools_dict: Optional[Dict], executor: Any, call_id: Optional[str], response: Any, record: Optional[Dict]
+) -> None:
+    """Make ``query_tool_result`` callable when ``check_job`` shows a job result stored whole behind a ref."""
+    from docsgpt.agents.tool_result_refs import is_ref
+    from docsgpt.agents.tools.check_job import CHECK_JOB
+
+    ref = response.get("result_ref") if isinstance(response, dict) else None
+    entry = record if record is not None else _call_record(executor, call_id)
+    if not is_ref(ref) or entry is None or entry.get("tool_name") != CHECK_JOB:
+        return
+    if query_tool_available(tools_dict, executor) and activate_query_tool(agent, tools_dict, executor):
+        # The next turn keeps the tool too (``history_has_refs``).
+        entry["result_ref"] = ref
+
+
+def query_tool_available(tools_dict: Optional[Dict], executor: Any) -> bool:
+    """Whether ``query_tool_result`` is, or can be made, callable this turn."""
+    from docsgpt.agents.tools.query_tool_result import (
+        QUERY_TOOL_RESULT,
+        QUERY_TOOL_RESULT_TOOL_ID,
+        query_tool_name_free,
+    )
+
+    if not isinstance(tools_dict, dict) or executor is None:
+        return False
+    mapping = getattr(executor, "_name_to_tool", None)
+    if isinstance(mapping, dict) and QUERY_TOOL_RESULT in mapping:
+        return mapping[QUERY_TOOL_RESULT] == (QUERY_TOOL_RESULT_TOOL_ID, QUERY_TOOL_RESULT)
+    return callable(getattr(executor, "append_tools_for_llm", None)) and query_tool_name_free(tools_dict)
+
+
+def activate_query_tool(agent: Any, tools_dict: Optional[Dict], executor: Any) -> bool:
+    """Add ``query_tool_result`` to the turn's tools and the model's tool list once; whether it is callable."""
+    from docsgpt.agents.tools.query_tool_result import QUERY_TOOL_RESULT, QUERY_TOOL_RESULT_TOOL_ID
+
+    if not isinstance(tools_dict, dict) or executor is None:
+        return False
+    mapping = getattr(executor, "_name_to_tool", None)
+    if isinstance(mapping, dict) and mapping.get(QUERY_TOOL_RESULT) == (QUERY_TOOL_RESULT_TOOL_ID, QUERY_TOOL_RESULT):
+        return True
+    from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
+
+    if not add_query_tool_result_tool(tools_dict):
+        return False
+    append = getattr(executor, "append_tools_for_llm", None)
+    if not callable(append):
+        return False
+    schemas = append(tools_dict, [QUERY_TOOL_RESULT_TOOL_ID])
+    tools = getattr(agent, "tools", None)
+    if schemas and isinstance(tools, list):
+        # In place: the turn's tool catalog holds this list (``tool_search``).
+        tools.extend(schemas)
+    from docsgpt.agents.tool_search import catalog_of
+
+    catalog = catalog_of(executor)
+    if catalog is not None and schemas:
+        catalog.register(schemas, getattr(executor, "_name_to_tool", None) or {})
+    return bool(schemas)
 
 
 @dataclass
@@ -1837,6 +1977,11 @@ class LLMHandler(ABC):
             # Tell the tools how much context a result may still take.
             self._set_context_room(agent, updated_messages)
 
+            # A held-back action the model called is declared from now on, run or refused.
+            from docsgpt.agents.tool_search import activate_called
+
+            activate_called(getattr(agent, "tool_executor", None), call.name)
+
             # ---- Pause check: approval / client-side execution ----
             llm_class = agent.llm.__class__.__name__
             pause_info = agent.tool_executor.check_pause(
@@ -1958,8 +2103,16 @@ class LLMHandler(ABC):
                         tool_response, call_id = e.value
                         break
                 # The journal / persisted conversation received the full
-                # result inside the executor; the model gets a bounded copy.
-                tool_response = _bound_tool_response_for_llm(tool_response)
+                # result inside the executor; the model gets a bounded copy,
+                # or a ref to the whole result it can query.
+                tool_response = bound_tool_result_for_llm(
+                    agent,
+                    tools_dict,
+                    call_id,
+                    tool_response,
+                    tool=call.name,
+                    final=getattr(self, "_final_tool_round", False) is True,
+                )
 
                 # Standard internal format: assistant message with tool_calls array
                 args_str = (
@@ -2101,6 +2254,8 @@ class LLMHandler(ABC):
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
             round_calls = list(parsed.tool_calls)
+            # Past the cap the next call has no tools: a stored result could not be read.
+            self._final_tool_round = iteration >= max_iterations
             tool_handler_gen = self.handle_tool_calls(
                 agent,
                 parsed.tool_calls,
@@ -2370,6 +2525,7 @@ class LLMHandler(ABC):
             return
 
         round_calls = list(tool_calls.values())
+        self._final_tool_round = _iteration + 1 >= max_iterations
         tool_handler_gen = self.handle_tool_calls(
             agent,
             round_calls,

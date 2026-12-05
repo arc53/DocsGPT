@@ -190,6 +190,8 @@ export type AttachmentTaskState =
       tokenCount: number;
       mimeType?: string;
       extractionStatus?: string;
+      /** Why OCR was not run for its scanned pages, when it was refused. */
+      ocrRefused?: string;
     }
   | { state: 'failed'; message?: string }
   | { state: 'unavailable' }
@@ -222,6 +224,8 @@ function completedAttachment(
   }
   const extraction = (metadata as { extraction?: { status?: unknown } } | null)
     ?.extraction;
+  const ocrRefused = (metadata as { ocr_refused?: unknown } | null)
+    ?.ocr_refused;
   return {
     state: 'completed',
     tokenCount: token_count,
@@ -229,6 +233,7 @@ function completedAttachment(
     ...(typeof extraction?.status === 'string'
       ? { extractionStatus: extraction.status }
       : {}),
+    ...(typeof ocrRefused === 'string' && ocrRefused ? { ocrRefused } : {}),
   };
 }
 

@@ -14,7 +14,8 @@ from docsgpt.agents.tools.graph_search import add_graph_search_tool
 from docsgpt.agents.tools.internal_search import add_internal_search_tool
 from docsgpt.agents.tools.wiki import add_wiki_tool
 from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
-from docsgpt.llm.handlers.base import ToolCall, _bound_tool_response_for_llm, take_tool_images
+from docsgpt.agents.tool_search import activate_called
+from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
 from docsgpt.logging import LogContext
 
 logger = logging.getLogger(__name__)
@@ -585,7 +586,12 @@ class ResearchAgent(BaseAgent):
 
             # Execute tool calls
             messages, last_search_empty = self._execute_step_tools_with_refinement(
-                parsed.tool_calls, tools_dict, messages, executor, last_search_empty
+                parsed.tool_calls,
+                tools_dict,
+                messages,
+                executor,
+                last_search_empty,
+                final_round=iteration >= self.max_sub_iterations - 1,
             )
 
         # Max iterations / timeout / budget — ask for summary
@@ -628,6 +634,7 @@ class ResearchAgent(BaseAgent):
         messages: List[Dict],
         executor: ToolExecutor,
         last_search_empty: bool,
+        final_round: bool = False,
     ) -> tuple[List[Dict], bool]:
         """Execute tool calls with query refinement on empty results.
 
@@ -644,6 +651,8 @@ class ResearchAgent(BaseAgent):
             messages.append(batch_assistant)
 
         for call in tool_calls:
+            # A held-back action the model called is declared from now on, run or refused.
+            activate_called(executor, call.name)
             # A step runs inside one turn and nobody can answer a pause here,
             # so a call that would pause (approval, a connection, the client,
             # an outside caller's write on the owner's account) is refused.
@@ -688,7 +697,10 @@ class ResearchAgent(BaseAgent):
             resolved_call = ToolCall(id=call_id, name=call.name, arguments=call.arguments)
             # As in the chat loop: every later iteration re-sends this result,
             # so the model gets a bounded copy (the journal keeps it whole).
-            result = _bound_tool_response_for_llm(result)
+            # The step's last round is followed by a summary call without tools.
+            result = bound_tool_result_for_llm(
+                self, tools_dict, call_id, result, tool=call.name, executor=executor, final=final_round
+            )
             tool_message = self.llm_handler.create_tool_message(resolved_call, result)
             messages.append(take_tool_images(executor, tool_message))
         return messages, search_returned_empty

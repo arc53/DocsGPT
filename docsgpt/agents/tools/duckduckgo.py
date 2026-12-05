@@ -2,6 +2,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,67 @@ class DuckDuckGoSearchTool(Tool):
             )
 
         return self._execute_with_retry(operation, "News search")
+
+    action_contracts = {
+        "ddg_web_search": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "200 on success, 500 when the search failed."),
+                    "results": arr(
+                        obj({"title": scalar("string"), "href": scalar("string"), "body": scalar("string")})
+                    ),
+                    "message": scalar("string"),
+                },
+                required=["status_code", "results", "message"],
+            ),
+            read_only=True,
+        ),
+        "ddg_image_search": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "200 on success, 500 when the search failed."),
+                    "results": arr(
+                        obj(
+                            {
+                                "title": scalar("string"),
+                                "image": scalar("string", "The image URL."),
+                                "thumbnail": scalar("string"),
+                                "url": scalar("string", "The page the image is on."),
+                                "height": scalar(["integer", "string"]),
+                                "width": scalar(["integer", "string"]),
+                                "source": scalar("string"),
+                            }
+                        )
+                    ),
+                    "message": scalar("string"),
+                },
+                required=["status_code", "results", "message"],
+            ),
+            read_only=True,
+        ),
+        "ddg_news_search": contract(
+            obj(
+                {
+                    "status_code": scalar("integer", "200 on success, 500 when the search failed."),
+                    "results": arr(
+                        obj(
+                            {
+                                "date": scalar("string"),
+                                "title": scalar("string"),
+                                "body": scalar("string"),
+                                "url": scalar("string"),
+                                "image": scalar("string"),
+                                "source": scalar("string"),
+                            }
+                        )
+                    ),
+                    "message": scalar("string"),
+                },
+                required=["status_code", "results", "message"],
+            ),
+            read_only=True,
+        ),
+    }
 
     def get_actions_metadata(self):
         return [

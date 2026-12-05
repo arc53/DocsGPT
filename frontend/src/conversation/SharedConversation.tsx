@@ -193,6 +193,8 @@ export const SharedConversation = () => {
           status={status}
           showHeroOnEmpty={false}
           isLoading={loadedFor !== identifier}
+          // A share's reader learns only that a run waits for a person.
+          personRequestMode="outside"
         />
         <div className="flex w-full max-w-290 flex-col items-center gap-4 pb-2 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12">
           {apiKey ? (

@@ -256,9 +256,6 @@ export const connectionNeedsSignIn = (
 /** Any connection that needs signing in again (`connectionNeedsSignIn`). */
 export const selectConnectionsNeedAttention = (state: RootLike) =>
   (state.connectors?.connections ?? []).some(connectionNeedsSignIn);
-/** How many connections need signing in again (`connectionNeedsSignIn`). */
-export const selectSignInNeededCount = (state: RootLike) =>
-  (state.connectors?.connections ?? []).filter(connectionNeedsSignIn).length;
 export const selectConnectorsLoaded = (state: RootLike) =>
   state.connectors.loaded;
 export const selectConnectorsFailed = (state: RootLike) =>
@@ -311,6 +308,30 @@ export const selectWorkspaceConnectorsLoaded = (state: WorkspaceRootLike) =>
 /** The current workspace's last load failed. */
 export const selectWorkspaceConnectorsFailed = (state: WorkspaceRootLike) =>
   selectCurrentTeamConnectors(state)?.failed ?? state.connectors.failed;
+
+const NO_CONNECTIONS: Connection[] = [];
+
+/**
+ * The connections Activity asks the user to sign in to again (Needs you and
+ * the sidebar dot), only where they can: in a team, the team's broken
+ * accounts while the caller may manage them (its owner and Admins); in
+ * Personal, the caller's own. A personal account counts only in Personal.
+ */
+export const selectActivityReconnects = createSelector(
+  [
+    currentTeam,
+    (state: WorkspaceRootLike) => state.connectors?.connections,
+    (state: WorkspaceRootLike) => state.connectors?.teams,
+  ],
+  (team, own, teams): Connection[] =>
+    team
+      ? (teams?.[team]?.connections ?? NO_CONNECTIONS).filter(
+          (connection) =>
+            connectionNeedsSignIn(connection) &&
+            connectionCan(connection, 'manage'),
+        )
+      : (own ?? NO_CONNECTIONS).filter(connectionNeedsSignIn),
+);
 
 /**
  * The connections a source picker (upload modal, Drive/file pickers, the

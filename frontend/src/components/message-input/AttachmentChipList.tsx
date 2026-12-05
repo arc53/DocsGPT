@@ -41,6 +41,12 @@ export default function AttachmentChipList({
     ? attachments.filter((attachment) => unreadableIds?.has(attachment.id))
     : [];
 
+  // Not a failure either: the file is kept with the text it has, but its
+  // scanned pages were not read, and the reason is the user's to act on.
+  const ocrSkipped = attachments.filter(
+    (attachment) => attachment.status === 'completed' && attachment.ocrRefused,
+  );
+
   return (
     <>
       {/* Capped and scrolled inside, so a dozen files never push the
@@ -205,6 +211,30 @@ export default function AttachmentChipList({
           )
           .join(' ')}
       </div>
+
+      {ocrSkipped.length > 0 && (
+        <div
+          className="text-warning flex flex-col gap-0.5 px-2 pb-1 text-xs sm:px-3"
+          role="status"
+          data-slot="attachment-ocr-skipped"
+        >
+          {ocrSkipped.map((attachment) => (
+            <span key={attachment.id}>
+              {t(
+                attachment.ocrRefused === 'no_payer'
+                  ? 'conversation.attachments.ocrSkippedNoPayer'
+                  : 'conversation.attachments.ocrSkippedBudget',
+                // A file name is shown as it is: React escapes it, and i18next
+                // escaping it too would show "a&amp;b.pdf".
+                {
+                  name: attachment.fileName,
+                  interpolation: { escapeValue: false },
+                },
+              )}
+            </span>
+          ))}
+        </div>
+      )}
 
       {unreadable.length > 0 && (
         <div

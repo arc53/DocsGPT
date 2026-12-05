@@ -199,12 +199,13 @@ describe('AgentPanel knowledge and tool pickers', () => {
 
   const knowledgeSection = () =>
     Array.from(container.querySelectorAll('section')).find((section) =>
-      section.textContent?.includes('agents.workflow.builder.knowledge'),
+      section.textContent?.includes('agents.form.sections.knowledge'),
     )!;
+  // Knowledge and Tools; the Prompt picker follows them.
   const triggers = () =>
     Array.from(
       knowledgeSection().querySelectorAll<HTMLElement>('[role="combobox"]'),
-    );
+    ).slice(0, 2);
   const sourcesTrigger = () => triggers()[0];
   const toolsTrigger = () => triggers()[1];
   const open = async (trigger: HTMLElement) =>

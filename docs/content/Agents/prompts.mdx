@@ -19,7 +19,7 @@ Open **Settings > Prompts** (under **Workspace**). Each prompt is a card with it
 - **Yours**: prompts you wrote.
 - **Shared with team**: prompts teammates shared with you (see [Teams and sharing](/Using/teams-and-sharing)).
 
-**Search prompts…** filters by name; **All**, **Included**, **Yours** and **Shared** filter by section, and the **Any use** menu shows only the prompts that are **In use** or **Unused**. A prompt is in use when an agent uses it or your chats do.
+**Search prompts…** filters by name; **All**, **Included**, **Yours** and **Shared** filter by section, and the **Any use** menu shows only the prompts that are **In use** or **Unused**. A prompt is in use when an agent, a workflow's [AI Agent step](/Agents/nodes#the-steps-prompt) or your chats use it.
 
 <Image
   src="/prompts-page.webp"
@@ -45,9 +45,9 @@ A template prompt (one with `{{ }}`) that won't run shows an error under the tex
 
 Leaving a prompt with unsaved changes asks first: **Save and leave** or **Leave without saving**. When the prompt can't be saved yet (it has no name, another prompt has that name, it has no text, its template won't run, or a DocsGPT review is still open), the dialog stays open and says why. When someone else saved the prompt while you edited it, the page says so and your changes can't replace their version: **Save** becomes **Save as a copy**, which keeps your text as a new prompt, and the dialog offers **Save as a copy and leave**; to see their version, leave and reopen the prompt.
 
-**N agents** on a card counts the agents that use the prompt; click it for a list with a link to each agent you can open, and a count of your teammates' agents. Deleting a prompt says which agents, and whether your chats, use it: they go back to the default prompt.
+**N agents** on a card counts the agents that use the prompt, with workflow agents whose steps use it counted apart, such as **2 agents and 1 workflow**; click it for a list with a link to each agent you can open, and a count of your teammates' agents. When you delete a prompt, the confirmation counts the agents that use it, workflow agents included, and says whether your chats use it: they go back to the default prompt, and so do the workflow steps that use it.
 
-In the agent form, the **Prompt** field lists the same three groups. Its footer has **Go to Prompts**, which opens this page, and **Add prompt**.
+In the agent form, and in a workflow's AI Agent step, the **Prompt** field lists the same three groups. Its footer has **Go to Prompts**, which opens this page, and **Add prompt**. A step can also run a prompt written for it alone; see [The step's prompt](/Agents/nodes#the-steps-prompt).
 
 ### Improve or write a prompt with DocsGPT
 
@@ -268,6 +268,9 @@ when it was not.
 Because your text is injected as a *value*, any braces in it are literal — you
 can write `{{ }}` or `{% %}` in a persona and it will not be interpreted.
 
+A workflow's AI Agent step is the exception: it sends a plain-text prompt as
+written, without wrapping it.
+
 ### Template syntax — used exactly as written
 
 The moment your prompt contains `{{ }}`, DocsGPT assumes you want full control
@@ -349,10 +352,12 @@ at all when the turn has no sources, so the prompt reads cleanly either way.
 Because it is a variable rather than copied text, your prompt picks up any
 later change to the rules.
 
-A system prompt sent through the API's `system_prompt_override`, and a
-workflow agent node's system prompt, are used as written: they are not
-rendered as templates, so the rules can't be added to them and the model is
-asked to cite source titles.
+A system prompt sent through the API's `system_prompt_override` is used as
+written: it is not rendered as a template, so the rules can't be added to it
+and the model is asked to cite source titles. A workflow's AI Agent step
+renders its prompt, saved or written for the step, when it contains `{{ }}`, so
+`{{ source.citation_rules }}` turns citations on there too; a plain-text step
+prompt gets no citation rules. See [The step's prompt](/Agents/nodes#the-steps-prompt).
 
 ## Migration Guide
 

@@ -365,7 +365,9 @@ def _create_database(url, target_db: str, log: logging.Logger) -> None:
             with raw.cursor() as cur:
                 try:
                     cur.execute(stmt)
-                except psycopg.errors.DuplicateDatabase:
+                except (psycopg.errors.DuplicateDatabase, psycopg.errors.UniqueViolation) as exc:
+                    if not _created_concurrently(exc):
+                        raise
                     # Another worker won the race — benign.
                     log.info(
                         "ensure_database_ready: database %r already "
@@ -394,6 +396,34 @@ def _create_database(url, target_db: str, log: logging.Logger) -> None:
         raise
     finally:
         maintenance_engine.dispose()
+
+
+#: The catalog's unique index on database names.
+_DATABASE_NAME_INDEX = "pg_database_datname_index"
+
+
+def _created_concurrently(exc: Exception) -> bool:
+    """Whether a failed ``CREATE DATABASE`` means another process created the database first.
+
+    Postgres has two answers for the loser. ``DuplicateDatabase`` when the other ``CREATE DATABASE`` had
+    committed before this one looked. When both looked before either committed (the API and the worker
+    starting together on a first run), the loser's catalog row breaks the unique index on the name instead:
+    a ``UniqueViolation`` on ``pg_database_datname_index``. It is raised once the winner has committed, so
+    the database exists by then. A unique violation on anything else is a real error.
+
+    Args:
+        exc: The error ``CREATE DATABASE`` raised.
+
+    Returns:
+        True when the database now exists because another process created it.
+    """
+    import psycopg
+
+    if isinstance(exc, psycopg.errors.DuplicateDatabase):
+        return True
+    if isinstance(exc, psycopg.errors.UniqueViolation):
+        return exc.diag.constraint_name == _DATABASE_NAME_INDEX
+    return False
 
 
 def _is_missing_database(exc: Exception) -> bool:

@@ -108,3 +108,28 @@ class TestBaseConnectorLoader:
         result = loader.download_to_directory("/tmp/test")
         assert result["directory_path"] == "/tmp/test"
         assert result["files_downloaded"] == 0
+
+
+class TestSelectionListing:
+
+    @pytest.mark.unit
+    def test_an_entry_has_no_size_or_type_unless_listed(self):
+        from docsgpt.parser.connectors.base import FileEntry
+
+        entry = FileEntry(id="1", path="a.pdf")
+        assert entry.size is None and entry.mime_type is None
+        sized = FileEntry(id="1", path="a.pdf", size=10, mime_type="application/pdf")
+        assert (sized.size, sized.mime_type) == (10, "application/pdf")
+
+    @pytest.mark.unit
+    def test_deduplicating_keeps_the_skip_counts(self):
+        from docsgpt.parser.connectors.base import FileEntry, SelectionListing
+
+        listing = SelectionListing(
+            entries=[FileEntry(id="1", path="a.pdf"), FileEntry(id="1", path="b/a.pdf")],
+            skipped={"excluded_dir": 2},
+        )
+        deduplicated = listing.deduplicated()
+        assert [e.path for e in deduplicated.entries] == ["b/a.pdf"]
+        assert deduplicated.skipped == {"excluded_dir": 2}
+        assert SelectionListing().skipped == {}

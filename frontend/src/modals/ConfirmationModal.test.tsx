@@ -71,6 +71,9 @@ describe('ConfirmationModal async submit', () => {
     extra: {
       error?: string | ((reason: unknown) => string);
       children?: React.ReactNode;
+      footerStart?: React.ComponentProps<
+        typeof ConfirmationModal
+      >['footerStart'];
     } = {},
   ) => {
     await act(async () =>
@@ -82,6 +85,7 @@ describe('ConfirmationModal async submit', () => {
           submitLabel="Delete"
           handleSubmit={handleSubmit}
           error={extra.error}
+          footerStart={extra.footerStart}
         >
           {extra.children}
         </ConfirmationModal>,
@@ -146,16 +150,72 @@ describe('ConfirmationModal async submit', () => {
     ).toContain('Failed: Last admin');
   });
 
-  // Closed mid-request, then opened again (for another item): the first
-  // request settling late must not touch the new dialog.
+  // The request runs to its end: the dialog can't be left while it is
+  // pending, so what the caller does after it never follows a choice to
+  // stay.
+  it('holds the dialog while the submit is pending', async () => {
+    const request = deferred();
+    const footerStart = vi.fn((pending: boolean) => (
+      <button type="button" disabled={pending}>
+        Leave without saving
+      </button>
+    ));
+    const setModalState = await renderModal(() => request.promise, vi.fn(), {
+      footerStart,
+    });
+    const button = (label: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )!;
+    expect(button('cancel').disabled).toBe(false);
+    expect(button('Leave without saving').disabled).toBe(false);
+    const closeButton = () =>
+      document.querySelector('button[aria-label="close"]');
+    expect(closeButton()).not.toBeNull();
+    await act(async () => submitButton().click());
+    expect(button('cancel').disabled).toBe(true);
+    expect(button('Leave without saving').disabled).toBe(true);
+    // No close button, and Escape is ignored.
+    expect(closeButton()).toBeNull();
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(setModalState).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => request.resolve());
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
+  it('gives back the choices after a failed submit', async () => {
+    const request = deferred();
+    await renderModal(() => request.promise, vi.fn(), {
+      footerStart: (pending) => (
+        <button type="button" disabled={pending}>
+          Leave without saving
+        </button>
+      ),
+    });
+    await act(async () => submitButton().click());
+    await act(async () => request.reject(new Error('boom')));
+    const cancel = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === 'cancel',
+    )!;
+    expect(cancel.disabled).toBe(false);
+    expect(
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Leave without saving',
+      )!.disabled,
+    ).toBe(false);
+  });
+
+  // Closed by the caller mid-request, then opened again (for another item):
+  // the first request settling late must not touch the new dialog.
   const closeAndReopen = async (
     handleSubmit: () => Promise<unknown>,
     setModalState: ReturnType<typeof vi.fn>,
   ) => {
-    const cancel = Array.from(document.querySelectorAll('button')).find(
-      (b) => b.textContent === 'cancel',
-    )!;
-    await act(async () => cancel.click());
     const rerender = (state: 'ACTIVE' | 'INACTIVE') =>
       act(async () =>
         root.render(

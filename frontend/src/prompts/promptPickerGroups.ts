@@ -9,7 +9,7 @@ import {
 import type { Prompt } from '../models/misc';
 import type { AccessFields } from '../utils/accessUtils';
 
-/** A prompt as the agent builder's picker lists it. */
+/** A prompt as the Prompt picker lists it. */
 export type PickerPrompt = Prompt &
   FiledItem &
   Pick<AccessFields, 'origin' | 'workspace'>;
@@ -49,7 +49,7 @@ type PromptGroupsInput = {
   headingOf: (kind: Exclude<PromptKind, 'all'>) => string;
   /** A row's line (a preset's purpose, the start of the text). */
   lineOf: (prompt: PickerPrompt) => string | undefined;
-  /** The agent's folder: its prompts lead, then other folders'. */
+  /** The holder's folder (an agent's, a workflow's): its prompts lead, then other folders'. */
   holderFolder?: HolderFolder | null;
   /** The heading of the prompts filed in other folders. */
   otherFoldersHeading: string;
@@ -58,7 +58,7 @@ type PromptGroupsInput = {
 };
 
 /**
- * The Prompt picker's groups. Opened from an agent filed in a folder (and
+ * The Prompt picker's groups. Opened from a holder filed in a folder (and
  * no search typed), that folder's prompts lead under its heading, then the
  * prompts filed in other folders (each line led by its folder), then the
  * rest by kind as the Prompts page has them. A search matches a prompt's

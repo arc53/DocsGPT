@@ -73,6 +73,21 @@ describe('Toast', () => {
     expect(wrapped).not.toContain('wrap=');
   });
 
+  it('truncates a row label unless it wraps', () => {
+    const label = (html: string) =>
+      /<span class="([^"]*)">Approve refund/.exec(html)?.[1] ?? '';
+    const truncated = renderToStaticMarkup(
+      <ToastItem label="Approve refund" />,
+    );
+    expect(label(truncated)).toContain('truncate');
+    const wrapped = renderToStaticMarkup(
+      <ToastItem wrap label="Approve refund" />,
+    );
+    expect(label(wrapped)).not.toContain('truncate');
+    expect(label(wrapped)).toContain('break-words');
+    expect(wrapped).not.toContain('wrap=');
+  });
+
   it('sizes the message xs by default and sm on request', () => {
     const xs = renderToStaticMarkup(<ToastMessage>m</ToastMessage>);
     expect(xs).toContain('text-xs');

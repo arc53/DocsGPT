@@ -20,6 +20,9 @@ from sqlalchemy import text
 from docsgpt import worker
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
+
 WIKI_CONFIG = {"kind": "wiki"}
 
 
@@ -51,7 +54,7 @@ class TestSyncSkipsAWiki:
         sync = MagicMock(name="sync", return_value={"status": "success"})
         monkeypatch.setattr(worker, "sync", sync)
 
-        counts = worker.sync_worker(task_self, "weekly")
+        counts = worker.sync_worker(task_self)
 
         sync.assert_not_called()
         assert counts["sync_skipped"] == 1
@@ -63,7 +66,7 @@ class TestSyncSkipsAWiki:
         delay = MagicMock(name="sync_connector_source.delay")
         monkeypatch.setattr("docsgpt.api.user.tasks.sync_connector_source.delay", delay)
 
-        counts = worker.sync_worker(task_self, "weekly")
+        counts = worker.sync_worker(task_self)
 
         delay.assert_not_called()
         assert counts["sync_skipped"] == 1

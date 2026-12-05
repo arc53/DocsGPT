@@ -253,9 +253,10 @@ def _wire_db(engine, monkeypatch):
     monkeypatch.setattr(base_mod, "db_readonly", _readonly)
     monkeypatch.setattr(base_mod, "BatchedJournalWriter", _NoopJournalWriter)
     monkeypatch.setattr(base_mod, "record_event", lambda *a, **kw: None)
-    # The native approval pause publishes ``tool.approval.required`` out of
-    # band (Redis); no-op it so the test stays DB-only.
+    # The native approval pause publishes ``tool.approval.required`` and
+    # notifies out of band (Redis, presence); no-op both so the test stays DB-only.
     monkeypatch.setattr(base_mod, "publish_user_event", lambda *a, **kw: None)
+    monkeypatch.setattr(base_mod, "notify_paused_turn", lambda **kw: None)
     yield
 
 

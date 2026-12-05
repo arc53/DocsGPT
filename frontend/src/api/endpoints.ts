@@ -185,6 +185,9 @@ const endpoints = {
       `/api/connections/${encodeURIComponent(id)}/setup`,
     CONNECTION_RECONNECT: (id: string) =>
       `/api/connections/${encodeURIComponent(id)}/reconnect`,
+    /** A broken team account's "Tell the Admins": GET when, POST to tell. */
+    CONNECTION_TELL_ADMINS: (id: string) =>
+      `/api/connections/${encodeURIComponent(id)}/tell-admins`,
     CONNECTION_PICKER_TOKEN: (id: string) =>
       `/api/connections/${encodeURIComponent(id)}/picker-token`,
     CONNECTION_REFRESH_TOOLS: (id: string) =>
@@ -274,9 +277,18 @@ const endpoints = {
       `/api/user/models/${encodeURIComponent(id)}/usage`,
     CUSTOM_MODEL_TEST_PAYLOAD: '/api/user/models/test',
     ACTIVITY_NOW: '/api/activity/now',
+    /** What waits for the caller, as rows (the "Waiting for you" toast) and per workspace (the switcher's marks); any workspace. */
+    ACTIVITY_WAITING_FOR_YOU: '/api/activity/waiting_for_you',
     ACTIVITY_HISTORY: (params: string) => `/api/activity/history?${params}`,
     ACTIVITY_PLANNED: (from: string, to: string, tz: string) =>
       `/api/activity/planned?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tz=${encodeURIComponent(tz)}`,
+    /** A request a run made of the caller (Ask a Person); any workspace. */
+    PERSON_REQUEST: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}`,
+    PERSON_REQUEST_ANSWER: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}/answer`,
+    PERSON_REQUEST_CANCEL: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}/cancel`,
     MESSAGE_CANCEL: (messageId: string) =>
       `/api/messages/${encodeURIComponent(messageId)}/cancel`,
     USER_SCHEDULES: '/api/schedules',
