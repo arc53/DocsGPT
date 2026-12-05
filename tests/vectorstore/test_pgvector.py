@@ -89,8 +89,8 @@ class TestPGVectorStoreSearch:
     def test_search_returns_documents(self):
         store, mock_conn, mock_cursor, mock_emb = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("hello world", {"source": "test.txt"}, 0.1),
-            ("foo bar", {"source": "test2.txt"}, 0.2),
+            (1, "hello world", {"source": "test.txt"}, 0.1),
+            (2, "foo bar", {"source": "test2.txt"}, 0.2),
         ]
 
         results = store.search("query", k=2)
@@ -109,7 +109,7 @@ class TestPGVectorStoreSearch:
 
     def test_search_handles_null_metadata(self):
         store, _, mock_cursor, _ = _make_store()
-        mock_cursor.fetchall.return_value = [("text", None, 0.5)]
+        mock_cursor.fetchall.return_value = [(3, "text", None, 0.5)]
 
         results = store.search("query")
         assert len(results) == 1
@@ -119,8 +119,8 @@ class TestPGVectorStoreSearch:
         # similarity = 1 - distance; threshold 0.85 → keep distance <= 0.15.
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("close", {}, 0.10),   # sim 0.90 → kept
-            ("far", {}, 0.40),     # sim 0.60 → dropped
+            (4, "close", {}, 0.10),   # sim 0.90 → kept
+            (5, "far", {}, 0.40),     # sim 0.60 → dropped
         ]
         results = store.search("query", k=5, score_threshold=0.85)
         assert [r.page_content for r in results] == ["close"]
@@ -128,8 +128,8 @@ class TestPGVectorStoreSearch:
     def test_no_score_threshold_keeps_all(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("a", {}, 0.10),
-            ("b", {}, 0.90),
+            (6, "a", {}, 0.10),
+            (7, "b", {}, 0.90),
         ]
         results = store.search("query", k=5)
         assert len(results) == 2
@@ -467,8 +467,8 @@ class TestPGVectorSearchWithScores:
     def test_reports_cosine_similarity(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("close", {"source": "a.txt"}, 0.10),
-            ("far", {"source": "b.txt"}, 0.40),
+            (1, "close", {"source": "a.txt"}, 0.10),
+            (2, "far", {"source": "b.txt"}, 0.40),
         ]
 
         results = store.search_with_scores("query", k=2)
@@ -482,8 +482,8 @@ class TestPGVectorSearchWithScores:
     def test_honours_score_threshold(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("close", {}, 0.10),  # sim 0.90 → kept
-            ("far", {}, 0.40),  # sim 0.60 → dropped
+            (3, "close", {}, 0.10),  # sim 0.90 → kept
+            (4, "far", {}, 0.40),  # sim 0.60 → dropped
         ]
 
         results = store.search_with_scores("query", k=5, score_threshold=0.85)
@@ -496,6 +496,16 @@ class TestPGVectorSearchWithScores:
 
         assert store.search_with_scores("query") == []
 
+    def test_hits_carry_their_row_id(self):
+        store, _, mock_cursor, _ = _make_store()
+        mock_cursor.fetchall.return_value = [(41, "close", {}, 0.10), (7, "far", {}, 0.40)]
+
+        results = store.search_with_scores("query", k=2)
+
+        assert [doc.doc_id for doc, _ in results] == ["41", "7"]
+        sql = mock_cursor.execute.call_args_list[0].args[0]
+        assert sql.lstrip().startswith("SELECT id, ")
+
 
 @pytest.mark.unit
 class TestPGVectorPrecomputedQueryVector:
@@ -507,7 +517,7 @@ class TestPGVectorPrecomputedQueryVector:
 
     def test_search_with_scores_skips_embedding(self):
         store, _, mock_cursor, mock_emb = _make_store()
-        mock_cursor.fetchall.return_value = [("hello world", {}, 0.1)]
+        mock_cursor.fetchall.return_value = [(1, "hello world", {}, 0.1)]
 
         results = store.search_with_scores("query", k=2, query_vector=[0.9, 0.8, 0.7])
 
@@ -516,7 +526,7 @@ class TestPGVectorPrecomputedQueryVector:
 
     def test_search_skips_embedding(self):
         store, _, mock_cursor, mock_emb = _make_store()
-        mock_cursor.fetchall.return_value = [("hello world", {}, 0.1)]
+        mock_cursor.fetchall.return_value = [(2, "hello world", {}, 0.1)]
 
         results = store.search("query", k=2, query_vector=[0.9, 0.8, 0.7])
 
@@ -525,7 +535,7 @@ class TestPGVectorPrecomputedQueryVector:
 
     def test_supplied_vector_is_what_the_query_binds(self):
         store, _, mock_cursor, _ = _make_store(source_id="src1")
-        mock_cursor.fetchall.return_value = [("a", {}, 0.1)]
+        mock_cursor.fetchall.return_value = [(3, "a", {}, 0.1)]
 
         store.search_with_scores("query", k=1, query_vector=[0.9, 0.8, 0.7])
 

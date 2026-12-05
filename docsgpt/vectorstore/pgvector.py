@@ -388,7 +388,7 @@ class PGVectorStore(BaseVectorStore):
         caller; the query *values* are always bound parameters.
         """
         return (
-            f"SELECT {self._text_column}, {self._metadata_column}, "
+            f"SELECT id, {self._text_column}, {self._metadata_column}, "
             f"({self._vector_column} <=> %s::vector) AS distance "
             f"FROM {self._table_name} "
             "WHERE source_id = %s "
@@ -462,7 +462,7 @@ class PGVectorStore(BaseVectorStore):
         query_vector: Optional[List[float]] = None,
         **kwargs,
     ) -> List[tuple]:
-        """Same search as :meth:`search`, pairing each hit with its similarity.
+        """Same search as :meth:`search`, pairing each hit (carrying its row id) with its similarity.
 
         The score is the cosine similarity (``1 - cosine_distance``) — the exact
         quantity ``score_threshold`` is compared against, so a caller can read a
@@ -499,13 +499,13 @@ class PGVectorStore(BaseVectorStore):
                 max_distance = 1.0 - float(score_threshold)
 
             documents = []
-            for text, metadata, distance in results:
+            for row_id, text, metadata, distance in results:
                 if max_distance is not None and distance is not None and distance > max_distance:
                     continue
                 metadata = metadata or {}
                 score = None if distance is None else 1.0 - float(distance)
                 documents.append(
-                    (Document(page_content=text, metadata=metadata), score)
+                    (Document(page_content=text, metadata=metadata, doc_id=str(row_id)), score)
                 )
 
             # End the read transaction. On a persistent (pooled) connection an
