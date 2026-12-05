@@ -9742,12 +9742,27 @@ def _sync_instead_of_overfilling(
     adds_pages = any(_web_page_key(page_url) not in tree_held for page_url in urls)
     if not adds_pages or held["count"] <= cap:
         return None
+    logging.info(
+        "website_pages add on %s: %s pages held past the cap of %s; syncing instead", source["id"], held["count"], cap,
+    )
+    return _queue_website_sync(source, config, user, actor_id)
+
+
+def _queue_website_sync(source: Dict[str, Any], config: Dict[str, Any], user: str, actor_id: Optional[str]) -> str:
+    """Queue a sync of a Website source in place of a page change.
+
+    Args:
+        source: The source row, read under the index lock.
+        config: Its Website config.
+        user: Its owner.
+        actor_id: The user who asked for the change, told about the sync too.
+
+    Returns:
+        The queued sync's task id.
+    """
     from docsgpt.api.user.tasks import sync_source
 
     source_id = str(source["id"])
-    logging.info(
-        "website_pages add on %s: %s pages held past the cap of %s; syncing instead", source_id, held["count"], cap,
-    )
     task = sync_source.delay(
         source_data=config,
         job_name=source.get("name", ""),
@@ -9826,8 +9841,10 @@ def website_pages_worker(
         ``{"status": "ok", "pages": n, "paths": [...]}`` (``paths``: the tree
         paths written or removed), plus ``failed_pages`` (the addresses that
         gave no page) when an add fetched only some; or ``{"status": "ok",
-        "pages": 0, "mode": "sync", "sync_task_id": ...}`` when the added pages
-        no longer fit within ``WEB_MAX_PAGES`` and a sync was queued instead.
+        "pages": 0, "mode": "sync", "sync_task_id": ...}`` when a sync was
+        queued instead: the added pages no longer fit within ``WEB_MAX_PAGES``,
+        or the index was embedded with another model than the one configured
+        now (new chunks would sit beside its vectors).
         The completed event carries the same fields.
 
     Raises:
@@ -9900,7 +9917,9 @@ def _run_website_pages(
 
     Returns:
         The completed event's fields: ``{"pages", "paths", "failed_pages"?}``,
-        or ``{"pages": 0, "mode": "sync", "sync_task_id"}``.
+        or ``{"pages": 0, "mode": "sync", "sync_task_id"}`` when a sync was
+        queued instead: the pages no longer fit, or the index was embedded
+        with another model than the one configured now.
 
     Raises:
         ValueError: As ``website_pages_worker``.
@@ -9922,6 +9941,13 @@ def _run_website_pages(
         if not urls:
             logging.info("website_pages add on %s: every page left the config before the run", source_id)
             return {"pages": 0, "paths": []}
+    if not _can_edit_index_in_place(source):
+        # Embedded with another model than the one configured now: new chunks
+        # would sit beside its vectors, so a sync re-embeds the whole source.
+        logging.info("website_pages %s on %s: the index has another embedding model; syncing instead",
+                     operation, source_id)
+        return {"pages": 0, "mode": "sync", "sync_task_id": _queue_website_sync(source, config, user, actor_id)}
+    if operation == "add":
         sync_task_id = _sync_instead_of_overfilling(source, config, structure, urls, user, actor_id)
         if sync_task_id is not None:
             return {"pages": 0, "mode": "sync", "sync_task_id": sync_task_id}

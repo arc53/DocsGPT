@@ -1105,6 +1105,23 @@ class TestTheCapHolds:
         # The open page can't know what the sync will change: no paths, so it reloads.
         assert "paths" not in payload
 
+    @pytest.mark.parametrize("operation", ["add", "refresh"])
+    def test_a_source_embedded_with_another_model_syncs_instead(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, queued_sync, operation,
+    ):
+        # New chunks would sit beside vectors of another model: the sync re-embeds the whole source.
+        SourcesRepository(pg_conn).update(str(source["id"]), USER, {"model": "an-older-embedding-model"})
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+        pipeline["pages"]["https://docs.x.io/b"] = "B"
+        before = dict(pipeline["store"].chunks)
+        kwargs = {"urls": ["https://docs.x.io/b"]} if operation == "add" else {"url": "https://docs.x.io/a"}
+
+        result = run(task_self, source, operation, **kwargs)
+
+        assert result == {"status": "ok", "pages": 0, "mode": "sync", "sync_task_id": "sync-1"}
+        assert pipeline["fetch_calls"] == [] and pipeline["store"].chunks == before
+        assert queued_sync.delay.call_args.kwargs["doc_id"] == str(source["id"])
+
     def test_an_add_that_fits_is_appended(
         self, pg_conn, patch_worker_db, task_self, pipeline, monkeypatch, queued_sync,
     ):
