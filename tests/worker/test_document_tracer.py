@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Dict, List, Optional
+from unittest.mock import patch
 
 import pytest
 from werkzeug.datastructures import FileStorage
@@ -115,7 +116,7 @@ class Expected:
     document's text as loaded), or ``None`` when the test can't know it (a
     page's extracted text): the hash is then only checked to be one. ``path``
     defaults to the key (an upload's key is its path). ``stored`` is the
-    legacy ``source`` every chunk keeps.
+    legacy ``source`` every chunk keeps. ``upstream_id`` is checked when given.
     """
 
     doc_key: str
@@ -125,6 +126,7 @@ class Expected:
     url: Optional[str] = None
     stored: Optional[str] = None
     path: Optional[str] = None
+    upstream_id: Optional[str] = None
 
 
 def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expected]) -> Dict[str, dict]:
@@ -145,6 +147,8 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
             assert re.fullmatch(r"[0-9a-f]{64}", row["content_hash"])
         else:
             assert row["content_hash"] == _sha(doc.content)
+        if doc.upstream_id is not None:
+            assert row["upstream_id"] == doc.upstream_id
         assert row["indexed_at"] is not None
 
         chunks = [chunk for chunk in store.get_chunks() if chunk["metadata"].get("doc_id") == doc_id]
@@ -840,3 +844,366 @@ class TestRemoteRebuild:
             _s3("docs/plain.md", NOTES_EDITED), _s3("chapter.txt", CHAPTER), _s3("docs/added.md", ADDED),
         ])
         assert {key: row["id"] for key, row in after.items()} == {key: row["id"] for key, row in before.items()}
+
+
+# ---------------------------------------------------------------------------
+# Connectors: Drive, SharePoint and Confluence, their real loaders over faked provider responses
+# ---------------------------------------------------------------------------
+
+GUIDE = b"# Guide\n\nHow the connector keeps a document's identity.\n"
+GUIDE_EDITED = b"# Guide\n\nThe guide was rewritten upstream.\n"
+SPEC = b"The attachment's own text.\n"
+
+
+class ConnectorWorld:
+    """One connector source synced through the real worker: the loader is rebuilt each run, as a task builds it."""
+
+    def __init__(self, pg_conn, store, task_self, source_type: str, selection: dict) -> None:
+        self.pg, self.store, self.task = pg_conn, store, task_self
+        self.source_type, self.selection = source_type, selection
+        self.make_loader = None
+
+    def ingest(self):
+        return worker.ingest_connector(
+            self.task, "tracer", OWNER, self.source_type, session_token="tok", operation_mode="upload",
+            source_id=SOURCE_ID, sync_frequency="daily", **self.selection,
+        )
+
+    def sync(self):
+        return worker.ingest_connector(
+            self.task, "tracer", OWNER, self.source_type, session_token="tok", operation_mode="sync",
+            doc_id=SOURCE_ID, sync_frequency="daily", **self.selection,
+        )
+
+    def rows(self) -> Dict[str, dict]:
+        return {row["doc_key"]: row for row in SourceDocumentsRepository(self.pg).list_for_source(SOURCE_ID)}
+
+    def forget_manifest(self) -> None:
+        """Make the next sync a full rebuild: no manifest or fingerprint vouches for the index."""
+        worker._save_source_sync_state(SOURCE_ID, remote_files=None, fingerprint=None)
+
+
+@pytest.fixture
+def connector_world(pg_conn, patch_worker_db, published, task_self, monkeypatch):
+    """The worker's connector ingest and sync over an in-memory vector store and ``pg_conn``.
+
+    A test sets ``make_loader`` (a fresh loader per run) and calls ``world(source_type, selection)``.
+    """
+    from docsgpt.parser import incremental
+
+    store = SyncStore()
+    monkeypatch.setattr(incremental, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **k: store,
+    )
+    # A rebuild in place unless a test stages it.
+    monkeypatch.setattr(worker, "staged_index_id", lambda source_id: None)
+    staged: Dict[str, list] = {}
+
+    def _embed(docs, folder, source_id, task, index_id=None, **kwargs):
+        texts = [d.page_content for d in docs]
+        metas = [{**d.metadata, "source_id": str(source_id)} for d in docs]
+        if index_id:
+            staged[index_id] = list(zip(texts, metas))
+        else:
+            store.delete_index()
+            store.add_texts(texts, metas)
+        return len(texts)
+
+    def _upload_index(full_path, file_data):
+        # What the internal API stores: a new row for a first ingest, the index's state for a sync.
+        repo = SourcesRepository(pg_conn)
+        fields = {
+            "directory_structure": json.loads(file_data["directory_structure"]), "tokens": file_data["tokens"],
+        }
+        if repo.get(file_data["id"], file_data["user"]) is None:
+            repo.create(
+                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
+                remote_data=json.loads(file_data["remote_data"]), sync_frequency=file_data["sync_frequency"],
+                model=settings.EMBEDDINGS_NAME, **fields,
+            )
+        else:
+            repo.update(file_data["id"], file_data["user"], fields)
+        return {"status": "ok"}
+
+    @contextmanager
+    def _lock(source_id, **kwargs):
+        yield
+
+    def _loader(source_type, session_token=None, connection_id=None):
+        loader = world.make_loader()
+        # Named by the session token in a real run; no connection row here.
+        loader.connection_id = None
+        return loader
+
+    monkeypatch.setattr(worker.ConnectorCreator, "is_supported", staticmethod(lambda s: True))
+    monkeypatch.setattr(worker.ConnectorCreator, "create_connector", staticmethod(_loader))
+    monkeypatch.setattr(worker, "embed_and_store_documents", _embed)
+    monkeypatch.setattr(worker, "assert_index_complete", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "upload_index", _upload_index)
+    monkeypatch.setattr(worker, "source_index_lock", _lock)
+
+    world = ConnectorWorld(pg_conn, store, task_self, "", {})
+
+    def configure(source_type: str, selection: dict) -> ConnectorWorld:
+        world.source_type, world.selection = source_type, selection
+        return world
+
+    configure.world = world
+    configure.staged = staged
+    return configure
+
+
+@pytest.mark.unit
+class TestGoogleDriveTracer:
+    """Drive files: keyed by their item id, so a rename or a move upstream keeps the document."""
+
+    @pytest.fixture
+    def drive(self, connector_world):
+        from tests.parser.connectors import test_google_drive_loader as drive_tests
+
+        tree = drive_tests.FakeDrive(
+            {
+                "root": {"name": "Team", "mimeType": drive_tests.FOLDER},
+                "h1": {"name": "Handbook.html", "mimeType": "text/html", "parent": "root", "modifiedTime": "1",
+                       "webViewLink": "https://drive/h1"},
+                "n1": {"name": "notes.md", "mimeType": "text/markdown", "parent": "root", "modifiedTime": "1",
+                       "webViewLink": "https://drive/n1"},
+                "g1": {"name": "guide.md", "mimeType": "text/markdown", "parent": "root", "modifiedTime": "1"},
+            },
+            contents={"h1": HTML, "n1": NOTES, "g1": GUIDE},
+        )
+        drive_tests.FakeDownloader.drive = tree
+        world = connector_world("google_drive", {"folder_ids": ["root"]})
+        world.make_loader = lambda: drive_tests._make_loader(tree.service)
+        with patch("docsgpt.parser.connectors.google_drive.loader.MediaIoBaseDownload",
+                   drive_tests.FakeDownloader):
+            yield world, tree
+
+    def test_a_document_is_traced_from_ingest_to_delete(self, drive, pg_conn):
+        world, tree = drive
+        world.ingest()
+
+        html = Expected("h1", "Handbook.html", "Getting started", HTML, url="https://drive/h1",
+                        stored="Team/Handbook.html", path="Team/Handbook.html", upstream_id="h1")
+        notes = Expected("n1", "notes.md", "notes.md", NOTES, url="https://drive/n1",
+                         stored="Team/notes.md", path="Team/notes.md", upstream_id="n1")
+        guide = Expected("g1", "guide.md", "guide.md", GUIDE, path="Team/guide.md")
+        first = _check_layers(pg_conn, world.store, SOURCE_ID, [html, notes, guide])
+
+        # Upstream: the notes renamed and moved (same content), the guide edited, the handbook deleted.
+        tree.items["plans"] = {"name": "Plans", "mimeType": _drive_folder(), "parent": "root"}
+        tree.items["n1"].update(name="rollout.md", parent="plans", webViewLink="https://drive/n1?moved")
+        tree.items["g1"]["modifiedTime"] = "2"
+        tree.contents["g1"] = GUIDE_EDITED
+        del tree.items["h1"]
+        embedded = len(world.store.embedded)
+
+        result = world.sync()
+
+        assert result["incremental"] and result["files_moved"] == 1 and result["files_removed"] == 1
+        moved = Expected("n1", "rollout.md", "rollout.md", NOTES, url="https://drive/n1?moved",
+                         stored="Team/Plans/rollout.md", path="Team/Plans/rollout.md", upstream_id="n1")
+        edited = Expected("g1", "guide.md", "guide.md", GUIDE_EDITED, path="Team/guide.md")
+        second = _check_layers(pg_conn, world.store, SOURCE_ID, [moved, edited])
+        # The renamed file is the same document, its chunks rewritten without embedding them again.
+        assert second["n1"]["id"] == first["n1"]["id"]
+        assert second["n1"]["indexed_at"] == first["n1"]["indexed_at"]
+        assert len(world.store.embedded[embedded:]) == 1 and "rewritten" in world.store.embedded[-1]
+        assert second["g1"]["id"] == first["g1"]["id"]
+
+        assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
+        assert world.rows() == {}
+
+    def test_a_retried_sync_writes_the_same_documents(self, drive, pg_conn):
+        world, tree = drive
+        world.ingest()
+        ids = {key: row["id"] for key, row in world.rows().items()}
+        tree.items["g1"]["modifiedTime"] = "2"
+        tree.contents["g1"] = GUIDE_EDITED
+
+        world.store.fail_adds = True
+        with pytest.raises(RuntimeError):
+            world.sync()
+        # Its old chunks went before the new ones failed, and its row with them: no row without chunks.
+        assert not any(chunk["metadata"].get("doc_key") == "g1" for chunk in world.store.get_chunks())
+        assert sorted(world.rows()) == ["h1", "n1"]
+
+        world.store.fail_adds = False
+        world.sync()
+        rows = _check_layers(pg_conn, world.store, SOURCE_ID, [
+            Expected("h1", "Handbook.html", "Getting started", HTML, url="https://drive/h1",
+                     path="Team/Handbook.html"),
+            Expected("n1", "notes.md", "notes.md", NOTES, url="https://drive/n1", path="Team/notes.md"),
+            Expected("g1", "guide.md", "guide.md", GUIDE_EDITED, path="Team/guide.md"),
+        ])
+        assert {key: row["id"] for key, row in rows.items()} == ids
+
+    def test_a_staged_rebuild_makes_its_rows_current_with_its_index_and_a_failed_one_keeps_the_old(
+        self, drive, connector_world, pg_conn, monkeypatch,
+    ):
+        world, tree = drive
+        world.ingest()
+        before = world.rows()
+        tree.items["g1"]["modifiedTime"] = "2"
+        tree.contents["g1"] = GUIDE_EDITED
+        del tree.items["h1"]
+        monkeypatch.setattr(worker, "staged_index_id", lambda source_id: f"staged-{source_id}")
+        swaps = []
+
+        def _fails(source_id, staged_id, expected, documents=None):
+            swaps.append(documents)
+            raise RuntimeError("deadlock")
+
+        monkeypatch.setattr(worker, "promote_staged_index", _fails)
+        world.forget_manifest()
+        with pytest.raises(RuntimeError, match="deadlock"):
+            world.sync()
+        # The swap was handed the rebuild's rows, and its failure left the previous ones.
+        assert sorted(record.doc_key for record in swaps[0]) == ["g1", "n1"]
+        assert world.rows() == before
+
+        def _swaps(source_id, staged_id, expected, documents=None):
+            world.store.delete_index()
+            texts, metas = zip(*connector_world.staged.pop(staged_id))
+            world.store.add_texts(list(texts), list(metas))
+            SourceDocumentsRepository(pg_conn).replace_for_source(source_id, documents)
+            return expected
+
+        monkeypatch.setattr(worker, "promote_staged_index", _swaps)
+        world.sync()
+        _check_layers(pg_conn, world.store, SOURCE_ID, [
+            Expected("n1", "notes.md", "notes.md", NOTES, url="https://drive/n1", path="Team/notes.md"),
+            Expected("g1", "guide.md", "guide.md", GUIDE_EDITED, path="Team/guide.md"),
+        ])
+
+
+def _drive_folder() -> str:
+    from tests.parser.connectors.test_google_drive_loader import FOLDER
+
+    return FOLDER
+
+
+@pytest.mark.unit
+class TestSharePointTracer:
+    """SharePoint files: keyed by their item id (``drive:item`` on a shared drive)."""
+
+    GRAPH = "https://graph.microsoft.com/v1.0/me/drive/items"
+
+    @pytest.fixture
+    def sharepoint(self, connector_world):
+        from tests.parser.connectors import test_share_point_loader as sp_tests
+
+        files = {
+            "a": {"name": "Guide.html", "content": HTML, "cTag": "c1", "webUrl": "https://sp/a"},
+            "b": {"name": "plain.md", "content": NOTES, "cTag": "c1"},
+        }
+
+        def routes():
+            out = {
+                f"{self.GRAPH}/folder": sp_tests._graph_response(data={"id": "folder", "name": "Docs"}),
+                f"{self.GRAPH}/folder/children": sp_tests._graph_response(data={"value": [
+                    {"id": fid, "name": f["name"], "file": {"mimeType": "text/plain"}, "cTag": f["cTag"],
+                     **({"webUrl": f["webUrl"]} if f.get("webUrl") else {})}
+                    for fid, f in files.items()
+                ]}),
+            }
+            for fid, f in files.items():
+                meta = {"id": fid, "name": f["name"], "file": {"mimeType": "text/plain"}, "cTag": f["cTag"]}
+                if f.get("webUrl"):
+                    meta["webUrl"] = f["webUrl"]
+                out[f"{self.GRAPH}/{fid}"] = sp_tests._graph_response(data=meta)
+                out[f"{self.GRAPH}/{fid}/content"] = sp_tests._graph_response(content=f["content"])
+            return out
+
+        def get(url, **kwargs):
+            return routes().get(url) or sp_tests._graph_response(404)
+
+        world = connector_world("share_point", {"folder_ids": ["folder"]})
+        world.make_loader = sp_tests._make_loader
+        with patch("docsgpt.parser.connectors.share_point.loader.requests.get", side_effect=get):
+            yield world, files
+
+    def test_a_document_is_traced_from_ingest_to_delete(self, sharepoint, pg_conn):
+        world, files = sharepoint
+        world.ingest()
+        guide = Expected("a", "Guide.html", "Getting started", HTML, url="https://sp/a", stored="Docs/Guide.html",
+                         path="Docs/Guide.html", upstream_id="a")
+        plain = Expected("b", "plain.md", "plain.md", NOTES, path="Docs/plain.md", upstream_id="b")
+        first = _check_layers(pg_conn, world.store, SOURCE_ID, [guide, plain])
+
+        # Renamed upstream with the same content and a new link; the other edited.
+        files["a"].update(name="Start here.html", webUrl="https://sp/a?renamed")
+        files["b"].update(cTag="c2", content=NOTES_EDITED)
+        world.sync()
+
+        renamed = Expected("a", "Start here.html", "Getting started", HTML, url="https://sp/a?renamed",
+                           stored="Docs/Start here.html", path="Docs/Start here.html")
+        edited = Expected("b", "plain.md", "plain.md", NOTES_EDITED, path="Docs/plain.md")
+        second = _check_layers(pg_conn, world.store, SOURCE_ID, [renamed, edited])
+        assert {key: row["id"] for key, row in second.items()} == {key: row["id"] for key, row in first.items()}
+
+        assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
+        assert world.rows() == {}
+
+
+@pytest.mark.unit
+class TestConfluenceTracer:
+    """Confluence pages and attachments: keyed ``cloud:space:page[/attachment]``, never by their file name."""
+
+    @pytest.fixture
+    def confluence(self, connector_world):
+        from tests.parser.connectors.confluence import test_loader as conf_tests
+
+        site = (
+            conf_tests._Site()
+            .page("11", "Overview", body="<h1>Overview</h1><p>The first overview page.</p>", space="77",
+                  webui="/spaces/ENG/pages/11", links={"base": conf_tests._Site.BASE})
+            .page("12", "Overview", body="<h1>Overview</h1><p>Another team's overview.</p>", space="77")
+            .attachments("11", [("a1", "spec.txt", SPEC)])
+            .space("ENG", ["11", "12"])
+        )
+        world = connector_world("confluence", {"folder_ids": ["ENG"]})
+        world.make_loader = conf_tests._make_loader
+        with site.patch():
+            yield world, site
+
+    def test_two_items_with_one_name_stay_two_documents_from_ingest_to_delete(self, confluence, pg_conn):
+        world, site = confluence
+        world.ingest()
+
+        first_page = Expected(
+            "test_cloud:77:11", "Overview (11).html", "Overview",
+            b"<h1>Overview</h1><p>The first overview page.</p>", url=f"{site.BASE}/spaces/ENG/pages/11",
+            stored="Overview (11).html", path="Overview (11).html", upstream_id="page:11",
+        )
+        second_page = Expected(
+            "test_cloud:77:12", "Overview (12).html", "Overview", b"<h1>Overview</h1><p>Another team's overview.</p>",
+            path="Overview (12).html", upstream_id="page:12",
+        )
+        attachment = Expected(
+            "test_cloud:77:11/a1", "spec.txt", "spec.txt", SPEC, url=f"{site.BASE}/pages/11/att/a1",
+            path="spec.txt", upstream_id="attachment:a1",
+        )
+        first = _check_layers(pg_conn, world.store, SOURCE_ID, [first_page, second_page, attachment])
+        manifest = SourcesRepository(pg_conn).get_remote_files(SOURCE_ID)
+        assert manifest["files"]["page:11"]["key"] == "test_cloud:77:11"
+
+        # The second page goes: the first takes its plain name back, a move with no embedding.
+        del site.routes[f"{site.API}/pages/12"]
+        site.space("ENG", ["11"])
+        embedded = len(world.store.embedded)
+        result = world.sync()
+
+        assert result["files_moved"] == 1 and result["files_removed"] == 1
+        assert world.store.embedded[embedded:] == []
+        alone = Expected(
+            "test_cloud:77:11", "Overview.html", "Overview", b"<h1>Overview</h1><p>The first overview page.</p>",
+            url=f"{site.BASE}/spaces/ENG/pages/11", stored="Overview.html", path="Overview.html",
+        )
+        second = _check_layers(pg_conn, world.store, SOURCE_ID, [alone, attachment])
+        assert second["test_cloud:77:11"]["id"] == first["test_cloud:77:11"]["id"]
+
+        assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
+        assert world.rows() == {}
+

@@ -71,6 +71,13 @@ from docsgpt.parser.remote.website_tree import (
     stored_page_key as _web_page_key,
     tree_leaves as _tree_leaves,
 )
+from docsgpt.parser.connector_documents import (
+    Relocation,
+    connector_key,
+    connector_records,
+    manifest_document_keys,
+    stamp_connector_chunks,
+)
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.upload_documents import stamp_upload_documents, upload_content_hashes, upload_original_paths
 from docsgpt.parser.tokenization import count_tokens_windowed
@@ -556,19 +563,44 @@ def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> 
         logging.error(f"Error recording the documents of source {source_id}: {e}", exc_info=True)
 
 
-def _write_document_changes(source_id: str, records: List[DocumentRecord], keep_keys: Iterable[str]) -> None:
+def _delete_documents(source_id: str, keys: Iterable[str]) -> None:
+    """Delete documents' catalog rows, after their chunks were deleted (decision D39). Never raises.
+
+    A sync that then dies before storing the documents' new chunks leaves
+    neither, rather than rows naming chunks the index no longer holds.
+    """
+    keys = set(keys)
+    if not keys:
+        return
+    try:
+        with db_session() as conn:
+            SourceDocumentsRepository(conn).delete_keys(source_id, keys)
+    except Exception as e:
+        logging.error(f"Error removing documents of source {source_id} from its catalog: {e}", exc_info=True)
+
+
+def _write_document_changes(
+    source_id: str,
+    records: List[DocumentRecord],
+    keep_keys: Iterable[str],
+    moved: Iterable[DocumentRecord] = (),
+) -> None:
     """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
 
     Args:
         source_id: The source.
         records: The documents whose chunks this run stored.
         keep_keys: The key of every document the index still holds; any other row goes.
+        moved: The documents whose chunks only took a new path, name or link
+            (a metadata-only rewrite): only those fields of their rows change.
     """
+    moved = list(moved)
     try:
         with db_session() as conn:
             repo = SourceDocumentsRepository(conn)
             repo.upsert(source_id, records)
-            repo.prune(source_id, {*keep_keys, *(record.doc_key for record in records)})
+            repo.relocate(source_id, moved)
+            repo.prune(source_id, {*keep_keys, *(record.doc_key for record in [*records, *moved])})
     except Exception as e:
         logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
 
@@ -7046,8 +7078,19 @@ def _reader_failures(reader: Any, base_dir: str) -> Dict[str, Tuple[str, str]]:
     return failures
 
 
-def _connector_chunks(raw_docs: List[Document], cfg: Any, base_dir: str, urls: Dict[str, str]) -> List[Document]:
-    """Chunk a connector's parsed files; each chunk's ``source`` is its file's path, and ``url`` its link."""
+def _connector_chunks(
+    raw_docs: List[Document],
+    cfg: Any,
+    base_dir: str,
+    urls: Dict[str, str],
+    source_id: Optional[str] = None,
+    entries: Optional[Dict[str, FileEntry]] = None,
+) -> List[Document]:
+    """Chunk a connector's parsed files; each chunk's ``source`` is its file's path, and ``url`` its link.
+
+    With ``source_id`` and the listed ``entries`` (by path), every chunk of a
+    listed file also carries its document identity (``stamp_connector_chunks``).
+    """
     chunker = ChunkerCreator.create_chunker(
         cfg.chunking.strategy,
         chunking_strategy=cfg.chunking.strategy,
@@ -7066,6 +7109,8 @@ def _connector_chunks(raw_docs: List[Document], cfg: Any, base_dir: str, urls: D
             url = file_urls.get(os.path.normpath(doc.extra_info.get("source") or "."))
             if url:
                 doc.extra_info["url"] = url
+    if source_id and entries:
+        stamp_connector_chunks(chunks, source_id, entries)
     return chunks
 
 
@@ -7855,7 +7900,7 @@ def _apply_connector_plan(
             new_structure = incremental.structure_files(getattr(reader, "directory_structure", None) or {})
             urls = {entry.path: entry.url for entry in to_download if entry.url}
             urls.update(downloaded.get("file_urls") or {})
-            for doc in _connector_chunks(reading.raw_docs, cfg, temp_dir, urls):
+            for doc in _connector_chunks(reading.raw_docs, cfg, temp_dir, urls, source_id, by_path):
                 docs_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
             # What the index holds, counted as a full sync counts it: the chunks.
             tokens_by_path = _chunk_tokens(docs_by_path)
@@ -7997,20 +8042,20 @@ def _apply_connector_plan(
     # belonged only to the files being replaced, added or removed.
     if undeleted:
         raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
-    # A file at a new path takes its new path and name; one with only a new
-    # link (finding 5) takes the link alone, keeping the title it has.
+    # Their rows follow the chunks out; the read files' rows come back once their new chunks are stored.
+    listed = listing.by_id()
+    _delete_documents(source_id, {
+        *manifest_document_keys(dict(plan.removed), listed),
+        *(connector_key(entry) for _, entry in changed_read),
+        *(connector_key(entry) for entry in plan.added if entry.id in read),
+    })
+    # A file at a new path takes its new path and name, one with only a new
+    # link (finding 5) the link; both keep a title of their own, and their
+    # document identity (``Relocation``), with no embedding where the store allows.
+    relocations = {old_path: Relocation(source_id, entry) for old_path, entry in moved_from.items()}
     moved_chunks = incremental.rewrite_chunk_paths(
         store,
-        {
-            old_path: (
-                ids[old_path],
-                {"url": entry.url}
-                if old_path == entry.path
-                else {"source": entry.path, "url": entry.url, "title": os.path.basename(entry.path)},
-            )
-            for old_path, entry in moved_from.items()
-            if old_path in ids
-        },
+        {old_path: (ids[old_path], relocations[old_path]) for old_path in moved_from if old_path in ids},
     )
     chunks = [
         (doc.text, dict(doc.extra_info or {}))
@@ -8029,10 +8074,24 @@ def _apply_connector_plan(
             # it fits when it was left out for the limit (it is listed as skipped).
             new_manifest.pop(entry.id, None)
     for record, entry in plan.moved:
-        new_manifest[entry.id] = {**record, "path": entry.path, "url": entry.url}
+        new_manifest[entry.id] = {
+            **record, "path": entry.path, "url": entry.url, **({"key": entry.key} if entry.key else {}),
+        }
     for entry in to_download:
         if entry.id in read:
             new_manifest[entry.id] = incremental.connector_record(entry, tokens_by_path.get(entry.path, 0))
+    # The catalog follows the chunks: rows for the files stored and moved, none for those gone.
+    read_entries = [entry for entry in to_download if entry.id in read]
+    fetched_at = datetime.datetime.now(datetime.timezone.utc)
+    _write_document_changes(
+        source_id,
+        connector_records(
+            [doc for entry in read_entries for doc in docs_by_path.get(entry.path, [])],
+            read_entries, new_structure, fetched_at=fetched_at,
+        ),
+        manifest_document_keys(new_manifest, listed),
+        moved=[record for record in (move.record(fetched_at) for move in relocations.values()) if record],
+    )
     new_failed = incremental.record_failures(
         failed, to_download, {**failures, **partly}, listing, parse_key=parse_key,
     )
@@ -8663,9 +8722,19 @@ def _ingest_connector(
                 })
 
             # Step 4: Process documents (chunking, embedding, etc.), each
-            # chunk keeping its file's path and its link in the service.
+            # chunk keeping its file's path, its link in the service and its
+            # document identity (by the listing, else by the id the download gave).
             cfg = SourceConfig.parse(config)
-            raw_docs = _connector_chunks(raw_docs, cfg, temp_dir, download_info.get("file_urls") or {})
+            file_urls = download_info.get("file_urls") or {}
+            listed_files = {
+                **{
+                    path: FileEntry(id=str(file_id), path=path, url=file_urls.get(path))
+                    for path, file_id in (download_info.get("file_ids") or {}).items()
+                    if file_id
+                },
+                **(listing.by_path() if listing is not None else {}),
+            }
+            raw_docs = _connector_chunks(raw_docs, cfg, temp_dir, file_urls, source_id_for_events, listed_files)
             chunks_by_path: Dict[str, List[Any]] = {}
             for doc in raw_docs:
                 chunks_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
@@ -8744,6 +8813,11 @@ def _ingest_connector(
             )
             indexed_anyway = {listed_by_path[p].id for p in partly if p in listed_by_path}
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
+            # The rows of the documents the index will hold, kept until it is stored (decision D39).
+            document_records = connector_records(
+                docs, listed_files.values(), incremental.structure_files(directory_structure),
+                fetched_at=datetime.datetime.now(datetime.timezone.utc),
+            )
             tokens = count_tokens_docs(docs)
             skipped_files = _over_limit_skips(
                 over_limit, listing.by_id() if listing is not None else {}, token_limit, tokens,
@@ -8905,8 +8979,12 @@ def _ingest_connector(
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
             recorded = True
             if staged:
-                promote_staged_index(source_id_for_events, staged, embedded)
+                # The rows become current with the rebuilt index; a swap that fails leaves the old ones.
+                promote_staged_index(source_id_for_events, staged, embedded, documents=document_records)
                 recorded = _publish_swapped_index(source_id_for_events, file_data)
+            else:
+                # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
+                _replace_source_documents(source_id_for_events, document_records)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":

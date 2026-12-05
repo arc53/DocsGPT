@@ -32,7 +32,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
 
@@ -508,8 +508,15 @@ def stored_failed_files(remote_data: Any, manifest: Any) -> Dict[str, "FailedFil
 
 
 def connector_record(entry: FileEntry, tokens: int = 0) -> Dict[str, Any]:
-    """A connector manifest's record of one indexed file."""
-    return {"path": entry.path, "version": entry.version, "url": entry.url, "tokens": int(tokens or 0)}
+    """A connector manifest's record of one indexed file.
+
+    A file whose document key is not its id (``FileEntry.key``) keeps the key,
+    so a file no longer listed can still be named in the document catalog.
+    """
+    record = {"path": entry.path, "version": entry.version, "url": entry.url, "tokens": int(tokens or 0)}
+    if entry.key:
+        record["key"] = entry.key
+    return record
 
 
 def record_paths(record: Dict[str, Any]) -> Set[str]:
@@ -1418,13 +1425,17 @@ def _check_added(ids: Any, expected: int) -> None:
         raise RuntimeError(f"The vector store added {len(ids)} of {expected} chunks")
 
 
-def rewrite_chunk_paths(store: Any, moves: Dict[str, Tuple[List[str], Dict[str, Any]]]) -> int:
+def rewrite_chunk_paths(
+    store: Any,
+    moves: Dict[str, Tuple[List[str], Union[Dict[str, Any], Callable[[Dict[str, Any]], Dict[str, Any]]]]],
+) -> int:
     """Point moved files' chunks at their new paths, without embedding them again where the store allows.
 
     Args:
         store: The source's vector store.
         moves: ``{old path: ([chunk id, ...], metadata changes)}``; ``None`` in the
-            changes removes that key.
+            changes removes that key. The changes may be a function of each
+            chunk's current metadata that returns them.
 
     Returns:
         How many chunks were rewritten.
@@ -1441,7 +1452,10 @@ def rewrite_chunk_paths(store: Any, moves: Dict[str, Tuple[List[str], Dict[str, 
         if cid not in wanted:
             continue
         meta = dict(_metadata_of(chunk))
-        for k, v in wanted[cid].items():
+        changes = wanted[cid]
+        if callable(changes):
+            changes = changes(dict(meta))
+        for k, v in changes.items():
             if v is None:
                 meta.pop(k, None)
             else:

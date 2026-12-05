@@ -419,6 +419,33 @@ class TestChunkEdits:
         assert count == 1
         store.update_chunk.assert_called_once_with("1", "t", {"source": "b", "x": 1})
 
+    def test_changes_can_be_worked_out_from_each_chunks_metadata(self):
+        store = self._store([
+            {"doc_id": "1", "text": "t", "metadata": {"source": "a", "title": "Own"}},
+            {"doc_id": "2", "text": "u", "metadata": {"source": "a", "title": "a"}},
+        ])
+        seen = []
+
+        def changes(meta):
+            seen.append(dict(meta))
+            return {"source": "b", "title": meta["title"] if meta["title"] != "a" else "b"}
+
+        assert incremental.rewrite_chunk_paths(store, {"a": (["1", "2"], changes)}) == 2
+        assert [call.args for call in store.update_chunk.call_args_list] == [
+            ("1", "t", {"source": "b", "title": "Own"}), ("2", "u", {"source": "b", "title": "b"}),
+        ]
+        assert [meta["source"] for meta in seen] == ["a", "a"]
+
+
+class TestConnectorRecord:
+    def test_a_file_with_a_key_of_its_own_keeps_it_in_its_record(self):
+        from docsgpt.parser.connectors.base import FileEntry
+
+        assert incremental.connector_record(FileEntry(id="page:1", path="P.html", key="c:S:1"), 3) == {
+            "path": "P.html", "version": None, "url": None, "tokens": 3, "key": "c:S:1",
+        }
+        assert "key" not in incremental.connector_record(FileEntry(id="f1", path="a.md"))
+
 
 class _Store:
     """A real ``BaseVectorStore`` subclass held in a dict, built lazily so the import stays local."""

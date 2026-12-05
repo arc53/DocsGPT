@@ -88,6 +88,37 @@ class TestUpsert:
 
 
 @pytest.mark.unit
+class TestRelocate:
+    """A move or a new link changes where a document is and what it is called, not what it holds."""
+
+    def test_only_the_location_fields_change(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(
+            doc_key="f1", path="Old/a.md", filename="a.md", title="a.md", url="https://old", upstream_id="f1",
+            content_hash="h1", version="v1", fetched_at=WHEN, media_type="text/markdown",
+        )])
+        pg_conn.execute(text("UPDATE source_documents SET fetch_failures = 2, indexed_at = :t"), {"t": WHEN})
+        before = repo.get_by_key(source["id"], "f1")
+        assert repo.relocate(source["id"], [DocumentRecord(
+            doc_key="f1", path="New/b.md", filename="b.md", title="b.md", url="https://new", upstream_id="f1",
+        )]) == 1
+        row = repo.get_by_key(source["id"], "f1")
+        assert (row["path"], row["filename"], row["title"], row["url"]) == ("New/b.md", "b.md", "b.md", "https://new")
+        assert (row["content_hash"], row["version"], row["media_type"], row["fetch_failures"]) == (
+            "h1", "v1", "text/markdown", 2,
+        )
+        assert (row["fetched_at"], row["indexed_at"]) == (before["fetched_at"], before["indexed_at"])
+
+    def test_a_document_without_a_row_gains_one(self, repo, source):
+        assert repo.relocate(source["id"], [DocumentRecord(doc_key="f2", path="b.md", filename="b.md")]) == 1
+        assert repo.get_by_key(source["id"], "f2")["id"] == str(document_id(source["id"], "f2"))
+
+    def test_a_deleted_source_gets_no_rows(self, repo, source, pg_conn):
+        SourcesRepository(pg_conn).delete(str(source["id"]), "u")
+        assert repo.relocate(source["id"], [DocumentRecord(doc_key="a.md")]) == 0
+        assert repo.relocate(source["id"], []) == 0
+
+
+@pytest.mark.unit
 class TestReplace:
     def test_the_rows_become_exactly_the_given_set(self, repo, source):
         repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="A"), DocumentRecord(doc_key="gone.md")])

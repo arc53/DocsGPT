@@ -71,6 +71,22 @@ ON CONFLICT (id) DO UPDATE SET
     fetch_failing_since = NULL
 """
 
+#: What a move, a rename or a new link changes: where the document is and what it is called.
+_LOCATION_COLUMNS = ("upstream_id", "path", "filename", "title", "url")
+
+# The document's content was not stored again: its hash, version, fetch and
+# index times and fetch failures stay. A document without a row gains one.
+_RELOCATE_SQL = f"""
+INSERT INTO source_documents (source_id, {_NAMES}, indexed_at)
+SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, now()
+FROM sources s
+CROSS JOIN jsonb_to_recordset(CAST(%(rows)s AS jsonb))
+    AS r({", ".join(f"{name} {kind}" for name, kind in _RECORD_COLUMNS)})
+WHERE s.id = CAST(%(source_id)s AS uuid)
+ON CONFLICT (id) DO UPDATE SET
+    {", ".join(f"{name} = EXCLUDED.{name}" for name in _LOCATION_COLUMNS)}
+"""
+
 _PRUNE_SQL = """
 DELETE FROM source_documents
 WHERE source_id = CAST(%(source_id)s AS uuid)
@@ -140,6 +156,26 @@ class SourceDocumentsRepository:
             return 0
         sql, params = upsert_statement(source_id, records)
         return self._conn.exec_driver_sql(sql, params).rowcount
+
+    def relocate(self, source_id: Any, records: Sequence[DocumentRecord]) -> int:
+        """Write where documents now are and what they are called, after their chunks' metadata was rewritten.
+
+        For a file that moved, was renamed or got a new link upstream without
+        new content: only ``upstream_id``, ``path``, ``filename``, ``title`` and
+        ``url`` change; the hash, version, upstream facts, fetch and index
+        times and fetch failures stay. A document without a row gains one.
+
+        Args:
+            source_id: The source.
+            records: The documents' rows; a key given twice is written once, the last one.
+
+        Returns:
+            How many rows were written: none when the source is gone.
+        """
+        if not records:
+            return 0
+        params = {"source_id": str(uuid.UUID(str(source_id))), "rows": _rows_json(source_id, records)}
+        return self._conn.exec_driver_sql(_RELOCATE_SQL, params).rowcount
 
     def replace_for_source(self, source_id: Any, records: Sequence[DocumentRecord]) -> Tuple[int, int]:
         """Make ``records`` the source's whole catalog (a rebuild, in the step that swaps its index in).
