@@ -93,11 +93,15 @@ class TestReembedWikiPageWorker:
         store.delete_chunks_by_source_path.assert_called_once_with(
             "guide/intro.md"
         )
-        assert store.add_chunk.call_count == 2
-        for call in store.add_chunk.call_args_list:
-            assert call.kwargs["metadata"]["source"] == "guide/intro.md"
-            assert call.kwargs["metadata"]["title"] == "Page Title"
-            assert call.kwargs["metadata"]["filename"] == "guide/intro.md"
+        # One call per page: FAISS saves the whole index on every add.
+        store.add_chunk.assert_not_called()
+        store.add_chunks.assert_called_once()
+        texts, metadatas = store.add_chunks.call_args.args
+        assert texts == ["c1", "c2"]
+        for metadata in metadatas:
+            assert metadata["source"] == "guide/intro.md"
+            assert metadata["title"] == "Page Title"
+            assert metadata["filename"] == "guide/intro.md"
         repo.set_embed_status.assert_called_once_with(
             source_id, "guide/intro.md", "embedded"
         )
@@ -130,12 +134,9 @@ class TestReembedWikiPageWorker:
             task_self, source_id, "guide/intro.md", "hash-1", "alice"
         )
 
-        counts = [
-            call.kwargs["metadata"]["token_count"]
-            for call in store.add_chunk.call_args_list
-        ]
-        assert counts == [11, 7]
-        assert store.add_chunk.call_args_list[0].kwargs["metadata"]["custom"] == "keep"
+        metadatas = store.add_chunks.call_args.args[1]
+        assert [metadata["token_count"] for metadata in metadatas] == [11, 7]
+        assert metadatas[0]["custom"] == "keep"
 
     def test_page_identity_wins_over_stale_chunk_metadata(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
@@ -171,7 +172,7 @@ class TestReembedWikiPageWorker:
             task_self, source_id, "guide/intro.md", "hash-1", "alice"
         )
 
-        metadata = store.add_chunk.call_args_list[0].kwargs["metadata"]
+        metadata = store.add_chunks.call_args.args[1][0]
         assert metadata["source"] == "guide/intro.md"
         assert metadata["filename"] == "guide/intro.md"
         assert metadata["title"] == "Page Title"
@@ -235,7 +236,7 @@ class TestReembedWikiPageWorker:
         )
 
         store.delete_chunks_by_source_path.assert_called_once_with("old/page.md")
-        store.add_chunk.assert_not_called()
+        store.add_chunks.assert_not_called()
         repo.set_embed_status.assert_not_called()
         assert result == {"status": "deleted", "deleted": 4}
 
@@ -248,7 +249,7 @@ class TestReembedWikiPageWorker:
 
         store = MagicMock(name="vector_store")
         store.delete_chunks_by_source_path.return_value = 0
-        store.add_chunk.side_effect = RuntimeError("embed boom")
+        store.add_chunks.side_effect = RuntimeError("embed boom")
         _patch_store(monkeypatch, store)
 
         repo = _patch_repo(
@@ -308,7 +309,7 @@ class TestReembedTakesTurns:
         source_id = _seed_source(pg_conn)
         store = MagicMock(name="vector_store")
         store.delete_chunks_by_source_path.side_effect = lambda path: held_lock.append("deleting") or 0
-        store.add_chunk.side_effect = lambda *a, **k: held_lock.append("adding")
+        store.add_chunks.side_effect = lambda *a, **k: held_lock.append("adding")
         _patch_store(monkeypatch, store)
         _patch_repo(monkeypatch, {"content": "page body", "title": "T"})
         _patch_chunker(monkeypatch, [Document(text="c1")])

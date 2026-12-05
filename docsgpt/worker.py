@@ -8887,15 +8887,19 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             ]
         )
 
-        added = 0
+        texts, metadatas = [], []
         for chunk in chunks:
             # Start from what the chunker produced -- ``token_count`` above
             # all, which the source viewer reads per chunk -- and let the
             # page's own identity win over anything stale it inherited.
             metadata = dict(chunk.extra_info or {})
             metadata.update({"source": path, "title": title, "filename": path})
-            store.add_chunk(chunk.text, metadata=metadata)
-            added += 1
+            texts.append(chunk.text)
+            metadatas.append(metadata)
+        # One call for the page: FAISS saves the whole index on every add.
+        if texts:
+            store.add_chunks(texts, metadatas)
+        added = len(texts)
 
         with db_session() as conn:
             WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded")
