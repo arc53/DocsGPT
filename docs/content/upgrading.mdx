@@ -193,6 +193,7 @@ with the rest of the stack.
 
   ```bash
   kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
+  kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s
   kubectl apply -f deployment/k8s/docsgpt-secrets.yaml -f deployment/k8s/deployments/postgres-deploy.yaml
   kubectl rollout status deployment/postgres
   kubectl delete job postgres-init --ignore-not-found
@@ -203,11 +204,13 @@ with the rest of the stack.
   kubectl rollout status deployment/docsgpt-worker
   ```
 
-  `kubectl apply -k` starts the API and the worker again at the replica counts in the manifests; scale them
-  back to your own if you run more. If an index can't be rebuilt, the Job fails without migrating and its
-  log says which (`could not be rebuilt`): usually a unique index that holds a duplicate the old sort order
-  let in. Remove the duplicate row, then run the Job again (the `delete job`, `apply` and `wait` lines
-  above) and wait for it to complete before going on.
+  `kubectl scale` returns before the pods have stopped, so the first `kubectl wait` holds the Postgres
+  restart until the last of them has exited. `kubectl apply -k` starts the API and the worker again at the
+  replica counts in the manifests; scale them back to your own if you run more. If an index can't be
+  rebuilt, the Job fails without migrating and its log says which (`could not be rebuilt`): usually a unique
+  index that holds a duplicate the old sort order let in. Remove the duplicate row, then run the Job again
+  (the `delete job`, `apply` and `wait --for=condition=complete` lines above) and wait for it to complete
+  before going on.
 
 DocsGPT now records the server's C library (`musl` on Alpine, `gnu` on Debian, Ubuntu and most managed
 services) in the database each time it migrates, and rebuilds the text indexes whenever it changes, in
