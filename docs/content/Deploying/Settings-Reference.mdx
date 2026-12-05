@@ -2,7 +2,7 @@
 title: Settings Reference
 sidebarTitle: 📖 Settings Reference
 description: Every DocsGPT setting, grouped by domain, with its type, default and purpose.
-lastUpdated: 2026-11-27
+lastUpdated: 2026-12-05
 ---
 
 {/* GENERATED FILE. Do not edit by hand: run `python -m docsgpt.core.settings.reference --write`. */}
@@ -1319,17 +1319,59 @@ Type `str`, default `ingest`.
 
 Celery queue for whole-source jobs (upload, remote and connector ingest, re-ingest, scheduled sync, graph build, wiki conversion). A worker started without -Q consumes it; run a separate -Q ingest worker so a long ingest cannot hold the slots that beat tasks and attachments need. The shipped Compose and Kubernetes worker commands name `ingest` in -Q: if you change this, put the new name in every worker's explicit -Q list, or nothing runs ingests.
 
+### `SYNC_MAX_PER_TICK`
+
+Type `int`, default `20`, must be `>= 0`.
+
+Most scheduled source syncs queued by one run of the scheduler, which runs every five minutes. Each source syncs at its own time of its day, week or 30 days, so a run normally finds only a few due; the cap matters after beat was down or when many sources fall due together, and the rest then wait for the next run, the longest overdue first. 0 queues every due source.
+
+### `SYNC_PAUSE_AFTER_FAILURES`
+
+Type `int`, default `3`, must be `>= 0`.
+
+Failed syncs in a row after which a source's scheduled sync is paused, for failures that might have passed (a provider outage, a timeout). A failure that would repeat pauses at the first one: a source over a size cap (too_many_files, too_many_tokens, too_big_estimated, nothing_fits), or one whose files all need OCR that may not run. A paused source keeps answering from its last index; its owner is notified once, and Sync now, a changed selection or a raised cap resumes it. 0 never pauses for failures that might pass.
+
 ### `INGEST_MAX_FILES`
 
 Type `int`, default `10000`, must be `>= 0`.
 
-Most files one source ingest or sync may hold. Checked once the files are listed (a GitHub repo's tree, an S3 prefix, a connector's download, an upload's extracted files) and again after loading, before anything is embedded; a source over it fails with reason too_many_files. The default is the same number as UPLOAD_MAX_ARCHIVE_FILES's, but the two are separate: raise both to let a bigger zip through. 0 disables.
+Most files one source ingest or sync may hold. Checked once the files are listed (a GitHub repo's tree, an S3 prefix, a connector's listing before it downloads, an upload's extracted files) and again after loading, before anything is embedded; a source over it fails with reason too_many_files, and a request creating a connector source over it is refused. The default is the same number as UPLOAD_MAX_ARCHIVE_FILES's, but the two are separate: raise both to let a bigger zip through. 0 disables.
 
 ### `INGEST_MAX_TOKENS`
 
 Type `int`, default `20000000`, must be `>= 0`.
 
-Most tokens of chunked text one source ingest or sync may embed, counted after parsing and before any embedding; a source over it fails with reason too_many_tokens. 20 million tokens is about 80 MB of plain text, several hours of embedding on a CPU model. 0 disables.
+Most tokens of chunked text one source ingest or sync may embed, counted after parsing and before any embedding; a source over it fails with reason too_many_tokens. A connector selection is also sized from its listing before anything is downloaded, and refused when the estimate is clearly over this cap (INGEST_PREFLIGHT_MARGIN). 20 million tokens is about 80 MB of plain text, several hours of embedding on a CPU model. 0 disables.
+
+### `INGEST_EXCLUDE_DIRS`
+
+Type `list[str]`, default `["node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next", "vendor", "Pods", ".cache"]`.
+
+Folder names a connector source (Google Drive, SharePoint/OneDrive) never reads, as a JSON list or comma-separated names: dependency trees, build output and caches. A folder inside the selection whose name is on the list is skipped whole when the selection is listed, so nothing in it is listed, downloaded or indexed; the ingest counts it under excluded_dir. Names match exactly, case included, and a folder picked by itself is always read. none (or []) reads every folder; an empty value keeps the default.
+
+### `INGEST_EXCLUDE_TYPES`
+
+Type `list[str]`, default `["video/*", "audio/*", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".3gp", ".3g2", ".mpg", ".mpeg", ".mp3", ".wav", ".flac", ".aac", ".ogg", ".oga", ".opus", ".m4a", ".wma", ".aiff", "application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip", "application/x-gzip", "application/x-bzip2", "application/x-xz", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed", ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", "application/x-msdownload", "application/x-msdos-program", "application/x-executable", "application/x-sharedlib", "application/x-mach-binary", "application/vnd.microsoft.portable-executable", "application/vnd.android.package-archive", "application/java-archive", ".exe", ".dll", ".so", ".dylib", ".msi", ".bin", ".apk", ".deb", ".rpm", ".jar", ".class", ".o", ".pyc", "application/x-apple-diskimage", "application/x-iso9660-image", ".iso", ".dmg", ".img", ".vmdk", ".vhd", ".vhdx", ".qcow2"]`.
+
+File types a connector source leaves out before download, as a JSON list or comma-separated entries: a MIME family (video/*), a MIME type (application/zip) or an extension (.exe). The default covers video, audio, archives (a connector never unpacks one), executables and disk images. A matching file is counted under excluded_type, not as a failure, and no sync retries it. none (or []) leaves the choice to each connector's own list of readable types; an empty value keeps the default.
+
+### `INGEST_MAX_FILE_BYTES`
+
+Type `int`, default `52428800`, must be `>= 0`.
+
+Largest file a connector source downloads, by the size its provider lists. A bigger one is left out before download and counted under file_too_big, not as a failure, and no sync retries it until it shrinks. A file with no listed download size is never skipped by size: a Confluence page, and a native Google Doc, Sheet or Slides file (Drive lists its storage size, not the size of the export that is downloaded). Uploads have their own cap, UPLOAD_MAX_FILE_BYTES. 0 disables.
+
+### `INGEST_PREFLIGHT_MARGIN`
+
+Type `float`, default `1.5`, must be `>= 1.0`.
+
+How far over INGEST_MAX_TOKENS a connector selection's estimated size must be before it is refused unread, as a multiple of the cap. The estimate is made from the listed file sizes, before anything is downloaded, so it is rough: a selection estimated under the cap times this goes through, and the exact count made while parsing decides it. A selection over it fails with reason too_big_estimated: a new source is refused by the request, a sync that would rebuild the whole index fails before its download.
+
+### `INGEST_PREFLIGHT_TIMEOUT`
+
+Type `int`, default `20`, must be `>= 0`.
+
+Seconds a request that creates a connector source aims to spend listing the selection to estimate its size before the ingest is queued. It is not a hard limit: the time is checked between the listing's requests, and a request already sent to the provider is given up to the same time again (30 seconds for Confluence), so the request can take about twice this. A listing that runs out of time or fails is not held against the request, and neither is one that finds four other listings already running in the API process: the ingest is queued, and the worker makes the same check after its own listing, before it downloads. 0 skips the check in the request.
 
 ### `INGEST_MAX_CONCURRENT_PER_USER`
 
@@ -1420,6 +1462,12 @@ Type `"tesseract" | "deepseek" | "auto" | "ocrmac" | "rapidocr"`, default `tesse
 
 OCR engine used when OCR is on. Benched 2026-08 on EN/ZH/table/degraded scans (docs page Sources/ocr has the menu). tesseract (recommended): best classic-engine accuracy (perfect EN word recall, 0.000 bilingual CER, 100% table cells), ~35 MB, CPU-only; needs the system binary and language packs, an optional install like every OCR dependency (build with INSTALL_TESSERACT=true, or apt/brew install tesseract-ocr for a local run); both backends. deepseek: DeepSeek-OCR on a local Ollama/vLLM server or a hosted API (OCR_DEEPSEEK_*); best table/CJK quality, the worker stays light (no layout models) but each page costs seconds on the model server; always runs on the native backend, whatever OCR_BACKEND says; docling never OCRs with it. auto: docling's pick, ocrmac on macOS (excellent), rapidocr on Linux (silently shreds some long text lines; avoid as a server default). ocrmac | rapidocr: force one of those. auto/ocrmac/rapidocr exist only inside docling; the native backend runs tesseract for them. An engine that is not installed degrades (docling: to auto) with a warning instead of failing the parse.
 
+### `OCR_MODEL`
+
+Type `str`, default unset.
+
+Id of the model-catalog entry (kind: ocr) that prices OCR requests: its per-page or per-token rates are what each request is recorded as costing. Unset, the entry follows from OCR_ENGINE: for deepseek it is &lt;OCR_DEEPSEEK_PROVIDER>/&lt;model>, such as novita/deepseek/deepseek-ocr-2, and a local engine (tesseract, ocrmac, rapidocr) has none and costs nothing. Set it to price a custom endpoint, or to share one entry between providers; add entries in a MODELS_CONFIG_DIR YAML with provider: ocr. A hosted or custom endpoint whose entry is missing, or has no rate, is recorded at cost 0 and logged as a warning at startup.
+
 ### `OCR_LANGS`
 
 Type `str`, default `eng`.
@@ -1509,6 +1557,12 @@ Chars-per-page floor below which an OCR'd PDF/image parse is treated as an OCR d
 Type `bool`, default `true`.
 
 Keep the text parsed (and OCR'd) from each source file, keyed by the file's SHA-256 and the parser settings, and reuse it when the same user ingests the same bytes again: the same file in another source, a retried or fully re-run sync, a moved file, or a chunking change. Only complete parses are kept, and never across users. Cheap text formats (Markdown, JSON, CSV, HTML...) are not cached.
+
+### `PARSE_CACHE_LOCK_WAIT`
+
+Type `float`, default `900`, must be `>= 0`.
+
+Seconds one parse of a file waits for another parse of the same bytes, by the same user, that is already running (two sources that share files, a sync running into a reingest), so the file is OCR'd once and the second reads the stored result. A reader that finds a file being parsed reads its other files first, and waits only for what is left. After the wait, or if the first parse stores nothing, it parses the file itself. Needs Redis and PARSE_CACHE_ENABLED; 0 turns the waiting off, and both parse.
 
 ### `PARSE_CACHE_TTL_DAYS`
 
@@ -1960,6 +2014,78 @@ Type `int`, default `20000`, must be `>= 0`.
 
 Cap on one tool result entering the LLM context (0 disables); journal and DB keep it whole.
 
+### `TOOL_RESULT_REFS_ENABLED`
+
+Type `bool`, default `true`.
+
+Store a tool result over TOOL_RESULT_MAX_TOKENS whole and give the model its shape, a preview and a reference it reads with the query_tool_result tool. Off, the result is cut to its start and end.
+
+### `TOOL_RESULT_PREVIEW_TOKENS`
+
+Type `int`, default `1500`, must be `>= 100`.
+
+Tokens of a stored tool result's preview the model gets with its reference.
+
+### `TOOL_RESULT_REF_MAX_BYTES`
+
+Type `int`, default `8000000`, must be `> 0`.
+
+Largest tool result stored for query_tool_result, in bytes; a bigger one is cut instead.
+
+### `TOOL_RESULT_REF_RETENTION_DAYS`
+
+Type `int`, default `30`, must be `> 0`.
+
+Days a stored tool result stays readable with query_tool_result before a daily sweep deletes it.
+
+### `TOOL_SEARCH_ENABLED`
+
+Type `bool`, default `true`.
+
+Past TOOL_SEARCH_THRESHOLD tool actions, send the model only the turn's core actions (server tools, retrieval tools, client tools, actions called earlier in the conversation) and let it find the rest with the search_tools tool. An agent's config.tool_search overrides this and the threshold.
+
+### `TOOL_SEARCH_THRESHOLD`
+
+Type `int`, default `30`, must be `>= 1`.
+
+Tool actions an agent's own tools may show the model before the rest wait for search_tools.
+
+### `TOOL_SCRIPT_ENABLED`
+
+Type `bool`, default `true`.
+
+Offer the run_tool_script tool: the model writes a short Python script that calls the turn's read-only tool actions as functions, loops and aggregates over their results, and gets back only the script's final value. Scripts run in the Monty sandbox (no files, network or host access). An agent's config.tool_script overrides this.
+
+### `TOOL_SCRIPT_MIN_ACTIONS`
+
+Type `int`, default `3`, must be `>= 1`.
+
+Read-only tool actions a turn needs, listed or held back for tool search, before it is offered run_tool_script; the tool is added once one of them is listed. The default chat tools an agentless chat gets without adding them (DEFAULT_CHAT_TOOLS) don't count, though a script can call them.
+
+### `TOOL_SCRIPT_MAX_CALLS`
+
+Type `int`, default `50`, must be `>= 1`.
+
+Tool calls one script may make; the call past it stops the script. Each call runs, is checked and is journaled like a direct one, so billed tools (Brave search) are billed per call.
+
+### `TOOL_SCRIPT_MAX_CALLS_PER_TURN`
+
+Type `int`, default `200`, must be `>= 1`.
+
+Tool calls all of one turn's scripts may make together; the call past it stops its script.
+
+### `TOOL_SCRIPT_TIMEOUT_SECONDS`
+
+Type `float`, default `30.0`, must be `> 0`.
+
+Seconds a script may compute, not counting the time its tool calls take.
+
+### `TOOL_SCRIPT_MAX_MEMORY_MB`
+
+Type `int`, default `128`, must be `>= 16`.
+
+Memory one script's sandbox may use, in megabytes, tool results it holds included.
+
 ### `ATTACHMENT_BUDGET_SHARE`
 
 Type `float`, default `0.5`, must be `> 0` and `<= 1`.
@@ -2066,7 +2192,7 @@ Longest wait before one retry of a workflow node. A Retry-After longer than this
 
 Type `int`, default `3600`.
 
-A run row is pre-created as running; a disconnect or crash can strand it there. The beat reaper fails runs still running past this. Generous so a long run is never cut off.
+A run row is pre-created as running; a disconnect or crash can strand it there. The beat reaper fails runs still running past this, or past the longest run time limit plus a margin when that is longer. Generous so a long run is never cut off.
 
 ### `ARTIFACT_MAX_BYTES`
 
@@ -2121,6 +2247,12 @@ Longest one draft turn may take across all its model calls (reading included) be
 Type `int`, default `1`, must be `>= 0`.
 
 Retries of one drafter model call that failed before it answered with an error another try may fix (a 5xx, 429, timeout or dropped connection). A retry waits what the provider's Retry-After asks, up to 10 seconds, and starts only with at least 30 seconds of the deadline left; otherwise the turn ends at once with an error the panel offers to try again. A call that failed partway is never retried, and the provider SDK makes no retries of its own.
+
+### `PERSON_REQUESTS_RETENTION_DAYS`
+
+Type `int`, default `90`, must be `> 0`.
+
+Days a request that was answered, expired or cancelled is kept, with its answer, comment, field values and a tool call's arguments; then the minute sweep deletes it and Activity's History no longer lists it. Open requests are never deleted.
 
 
 ## Guardrails

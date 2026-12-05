@@ -1258,6 +1258,26 @@
       ],
       "type": "object"
     },
+    "PersonRequestAnswer": {
+      "properties": {
+        "answer": {
+          "description": "The chosen answer's id (answers[].sourceHandle).",
+          "type": "string"
+        },
+        "comment": {
+          "description": "A comment the starter sees with the answer.",
+          "type": "string"
+        },
+        "field_values": {
+          "description": "{field key: value} for the details the request asks for; blank = default.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "answer"
+      ],
+      "type": "object"
+    },
     "PresenceReport": {
       "properties": {
         "closing": {
@@ -1350,6 +1370,10 @@
     },
     "RemoteUploadModel": {
       "properties": {
+        "allow_duplicate": {
+          "description": "Add the source although the owner already has one of the same selection (409 duplicate_source otherwise): two chunking configs of one folder, say",
+          "type": "boolean"
+        },
         "data": {
           "description": "JSON loader config. For source=website: {entries: [{url, mode: page|site, max_pages, path_prefix, include_subdomains, discovery: auto|sitemap|links, sitemap_url}], skip: [url or https://host/path/*], keep_links}",
           "type": "string"
@@ -1531,6 +1555,10 @@
         "kind": {
           "description": "Behavior selector (e.g. classic)",
           "type": "string"
+        },
+        "parsing": {
+          "description": "How the source's files are read: {ocr: auto | off}. off leaves scanned pages and images out; back to auto reads only those again, on the next sync or reingest",
+          "type": "object"
         },
         "retrieval": {
           "description": "Query-time retrieval config",
@@ -2161,17 +2189,17 @@
   "paths": {
     "/api/activity/history": {
       "get": {
-        "description": "The caller's finished runs of every kind, newest first: scheduled, webhook and workflow runs, background jobs, and monitor wakes, with one status vocabulary.\nReturns:\n    A Flask response with ``runs`` and ``has_more``, or 400 for an\n    unknown ``kind`` or ``status``.",
+        "description": "The caller's finished runs of every kind, newest first: scheduled, webhook and workflow runs, background jobs, monitor wakes, and closed requests they were asked or started (status answered, expired or cancelled), with one status vocabulary.\nReturns:\n    A Flask response with ``runs`` and ``has_more``, or 400 for an\n    unknown ``kind`` or ``status``.",
         "operationId": "get_activity_history",
         "parameters": [
           {
-            "description": "One of schedule, webhook, workflow, job, monitor; all when left out.",
+            "description": "One of schedule, webhook, workflow, job, monitor, request; all when left out.",
             "in": "query",
             "name": "kind",
             "type": "string"
           },
           {
-            "description": "One of success, failed, timeout, skipped, cancelled (failed includes timed out); all when left out.",
+            "description": "One of success, failed, timeout, skipped, cancelled, answered, expired, denied (failed includes timed out); all when left out.",
             "in": "query",
             "name": "status",
             "type": "string"
@@ -2215,7 +2243,7 @@
     },
     "/api/activity/now": {
       "get": {
-        "description": "What runs for the caller now (chat answers, background jobs, scheduled, webhook and workflow runs, ingests), what waits for them (tool approvals, schedules paused after failures), what runs in the next 24 hours, and the 24-hour counts.\nReturns:\n    A Flask response with ``running``, ``needs_you``, ``up_next``,\n    ``approval_conversations``, ``failed_conversations`` and ``stats``.",
+        "description": "What runs for the caller now (chat answers, background jobs, scheduled, webhook and workflow runs, ingests; a run waiting for someone's answer says who), what waits for them (requests they may answer, tool approvals, questions, schedules paused after failures), what runs in the next 24 hours, and the 24-hour counts.\nReturns:\n    A Flask response with ``running``, ``needs_you``, ``up_next``,\n    ``approval_conversations``, ``failed_conversations`` and ``stats``.",
         "operationId": "get_activity_now",
         "responses": {
           "200": {
@@ -2231,7 +2259,7 @@
     },
     "/api/activity/planned": {
       "get": {
-        "description": "The caller's calendar for a window: planned schedule runs (from cron or run_at), past and in-flight runs with their status, coming knowledge syncs (one event per frequency each time it fires, kind sync), and monitors as date ranges. The window may span at most 62 days. A frequent schedule with more events than one schedule may list is summed up per day in tz: one event per day and routine state, with count and until.\nReturns:\n    A Flask response with ``from``, ``to``, ``events`` (schedule and\n    sync events, by ``kind``), ``monitors`` and ``truncated``, or 400\n    for a bad window or time zone.",
+        "description": "The caller's calendar for a window: planned schedule runs (from cron or run_at), past and in-flight runs with their status, coming knowledge syncs (kind sync: one event each time the sources of a frequency that sync in the same hour do, or in the same day in a window longer than eight days), and monitors as date ranges. The window may span at most 62 days. A frequent schedule with more events than one schedule may list is summed up per day in tz: one event per day and routine state, with count and until.\nReturns:\n    A Flask response with ``from``, ``to``, ``events`` (schedule and\n    sync events, by ``kind``), ``monitors`` and ``truncated``, or 400\n    for a bad window or time zone.",
         "operationId": "get_activity_planned",
         "parameters": [
           {
@@ -2261,6 +2289,22 @@
           }
         },
         "summary": "Return the caller's calendar window",
+        "tags": [
+          "activity"
+        ],
+        "x-pat-denied": true
+      }
+    },
+    "/api/activity/waiting_for_you": {
+      "get": {
+        "description": "What waits for the caller in every workspace they belong to, for the \"Waiting for you\" toast: open requests they may answer and their chat turns paused on a tool approval or on questions, each with its workspace, and how many wait in each workspace, for the workspace switcher (exact, where the rows stop at 50 open requests and 50 paused chats, the approval and question chats sharing those 50), with `more`, how many both leave out. Not per workspace: the workspace header is ignored.\nReturns:\n    A Flask response with ``items`` (``request``, ``approval`` and ``question`` rows), ``counts``\n    (``{workspaces: {\"personal\" | team id: {requests, turns, total}}, total}``) and ``more`` (how many\n    wait past the rows).",
+        "operationId": "get_activity_waiting_for_you",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Return what waits for the caller across workspaces",
         "tags": [
           "activity"
         ],
@@ -3934,8 +3978,45 @@
         }
       ],
       "post": {
-        "description": "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, sync?: {items, frequency, name?, config?, folder_id?}}. allow_writes points GitHub's tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; folder_id files the new source in one of the owner's source folders (404 folder_not_found). Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while the account is paused. The source and tools are the team's.",
+        "description": "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, sync?: {items, frequency, name?, config?, folder_id?, allow_duplicate?}}. allow_writes points GitHub's tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; folder_id files the new source in one of the owner's source folders (404 folder_not_found). Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while the account is paused. The source and tools are the team's. A file or folder selection is listed before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated (with the estimate). That check needs the listing to finish in time (INGEST_PREFLIGHT_TIMEOUT; 0 turns it off): without it the sync is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection the owner already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first ingest answers with that ingest's source.\nThe sync is checked first (``_prepare_sync``): a bad request, a copy\nof a source the owner has, or a selection over a size cap is answered\nbefore any tool is discovered or made. Then the tools are made, then\nthe sync is queued.\n\nArgs:\n    connection_id: The connection being set up.\n\nReturns:\n    200 ``{success, tools, sources}``; a source may be the ingest\n    already running for the same selection. Otherwise the refusal:\n    401, 403, 404, 409 (``reconnect``, ``connection_paused``,\n    ``duplicate_source``), 413 (a size cap), 502 (the service's tools\n    could not be read) or 500.",
         "operationId": "post_connection_setup",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Create the connection's tools and queue its first sync, as the connect wizard asks",
+        "tags": [
+          "connections"
+        ],
+        "x-pat-denied": true
+      }
+    },
+    "/api/connections/{connection_id}/tell-admins": {
+      "get": {
+        "description": "When a member last told a broken team connection's Admins ({told_at, told_until}, null when they may be told; told_until is when they may be told again). Any member.",
+        "operationId": "get_connection_tell_admins",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "connections"
+        ],
+        "x-pat-denied": true
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "connection_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Tell a broken team connection's owner and Admins it needs reconnecting (the connection.reconnect_needed notice). At most once a day per connection: a later call answers {told: false, told_at} with the earlier time; told_until is when they may be told again. Any member; 400 not_a_team_connection, 409 connection_working.",
+        "operationId": "post_connection_tell_admins",
         "responses": {
           "200": {
             "description": "Success"
@@ -6020,6 +6101,85 @@
         ]
       }
     },
+    "/api/person_requests/{request_id}": {
+      "get": {
+        "description": "One request as the caller sees it: the message, answers and fields, who was asked, the deadline, and once settled who answered, with what and their comment. `you` says whether the caller was asked, started it, and may answer or cancel it now. The run and chat ids are the starter's only. 404 for anyone neither asked nor its starter, or no longer in its workspace.",
+        "operationId": "get_person_request",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "person_requests"
+        ],
+        "x-pat-denied": true
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
+    },
+    "/api/person_requests/{request_id}/answer": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Answer a request. The first answer wins: a later one gets 409 `already_answered` with the request, which names who answered. 409 `expired` once the deadline has passed (even before the sweep ran), 409 `cancelled` after the starter cancelled. 403 `not_allowed` when the caller is not asked or no longer holds the role asked; 400 `bad_answer`, `bad_field_values` (with `errors`), `comment_too_long` or `bad_request` for what was sent.",
+        "operationId": "post_answer_person_request",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "payload",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/PersonRequestAnswer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "person_requests"
+        ],
+        "x-pat-denied": true
+      }
+    },
+    "/api/person_requests/{request_id}/cancel": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Cancel a request: its starter only (403 `not_starter` for others asked), only while it is open and before its deadline (409 `already_answered`, `expired` or `cancelled` otherwise). The run that waits on it ends as cancelled.",
+        "operationId": "post_cancel_person_request",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "person_requests"
+        ],
+        "x-pat-denied": true
+      }
+    },
     "/api/pin_agent": {
       "post": {
         "description": "Pin or unpin an agent",
@@ -6184,7 +6344,7 @@
     },
     "/api/remote": {
       "post": {
-        "description": "Uploads remote source for vectorization. Honors an optional ``Idempotency-Key`` header: a repeat request with the same key within 24h returns the original cached response without re-enqueuing.",
+        "description": "Uploads remote source for vectorization. Honors an optional ``Idempotency-Key`` header: a repeat request with the same key within 24h returns the original cached response without re-enqueuing. A connector selection (Google Drive, SharePoint...) is listed first: one with more files than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. A selection the owner (the caller, or the team it creates in) already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source: the same connector account, files, folders and subfolder setting; the same repository; the same bucket and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true.",
         "operationId": "post_upload_remote",
         "parameters": [
           {
@@ -6727,7 +6887,7 @@
     },
     "/api/sources/paginated": {
       "get": {
-        "description": "Get sources with pagination, sorting and filtering. Each row carries ``used_by`` (the agents using it) and the caller's filing (``folder_id``, ``folder_path`` [{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} while the team connection it reads through is paused; else null), and ``filesFailed`` (how many files a connector source's last sync could not read; its next sync retries them). ``kind_counts`` counts every kind with the search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search and kind filters applied. Both follow ``origin``; ``origin_counts`` counts own/shared with the search, kind and usage filters applied. With ``folder``, the counts and ``subtree_total`` cover the folder's whole subtree, while ``total``/``totalPages`` describe the listed rows.",
+        "description": "Get sources with pagination, sorting and filtering. Each row carries ``used_by`` (the agents using it) and the caller's filing (``folder_id``, ``folder_path`` [{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} while the team connection it reads through is paused; {reason, since, detail} while its sync is paused after failing in a way that would repeat (too_many_files, too_many_tokens, too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures, with detail.retry_at: when its schedule tries it again, at its first scheduled sync after the wait), until Sync now, a changed selection or a raised limit resumes it; else null), ``filesFailed`` (how many files a connector source's last sync could not read; its next sync retries them), ``ocr`` (what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, {period_start, period_pages, period_cost_usd} for the current quota window; null when none was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that may not run, or that the source has turned off; else null). ``kind_counts`` counts every kind with the search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search and kind filters applied. Both follow ``origin``; ``origin_counts`` counts own/shared with the search, kind and usage filters applied. With ``folder``, the counts and ``subtree_total`` cover the folder's whole subtree, while ``total``/``totalPages`` describe the listed rows.",
         "operationId": "get_paginated_sources",
         "parameters": [
           {
@@ -6908,7 +7068,7 @@
         }
       ],
       "patch": {
-        "description": "Edit a source's behavior config. Retrieval-time fields take effect live; chunking changes require an explicit re-ingest (surfaced as requires_reingest). A section the body leaves out (chunking, retrieval, graph) keeps its saved value, so a body with only `retrieval` saves just that.",
+        "description": "Edit a source's behavior config. Retrieval-time fields take effect live; chunking changes require an explicit re-ingest (surfaced as requires_reingest). A section the body leaves out (chunking, retrieval, graph, parsing) keeps its saved value, so a body with only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no re-ingest: off keeps the text already extracted, and auto reads the files that were left out on the source's next sync or reingest. An upload has no sync, so the answer's `reingest_for_ocr` is true when turning it back to auto left files that only a reingest (POST /api/sources/reingest) will read.",
         "operationId": "patch_source_config_resource",
         "parameters": [
           {
@@ -8770,7 +8930,7 @@
             "type": "string"
           },
           {
-            "description": "Only runs in this status: pending, running, completed or failed",
+            "description": "Only runs in this status: pending, running, waiting (for a person's answer), completed or failed",
             "in": "query",
             "name": "status",
             "type": "string"
@@ -9139,6 +9299,10 @@
     {
       "description": "The caller's monitors (Settings > Monitors)",
       "name": "monitors"
+    },
+    {
+      "description": "Requests a run makes of a person (Ask a Person)",
+      "name": "person_requests"
     },
     {
       "description": "Prompt management operations",
