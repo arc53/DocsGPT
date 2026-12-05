@@ -293,6 +293,18 @@ class TestRetrieverName:
         for name in RetrieverCreator.retrievers:
             assert RetrievalConfig(retriever=name).retriever == name
 
+    def test_a_name_in_any_case_is_accepted_and_lowercased_as_the_dispatcher_reads_it(self):
+        assert RetrievalConfig.model_validate({"retriever": " Hybrid "}).retriever == "hybrid"
+
+    def test_a_stored_row_with_a_mixed_case_name_keeps_its_retriever(self):
+        cfg = SourceConfig.parse({"retrieval": {"retriever": "GraphRAG", "chunks": 9}})
+        assert cfg.retrieval.retriever == "graphrag"
+        assert cfg.retrieval.chunks == 9
+
+    def test_an_unknown_name_in_another_case_is_still_refused(self):
+        with pytest.raises(ValidationError):
+            RetrievalConfig.model_validate({"retriever": "Bogus"})
+
     def test_a_stored_row_with_an_unknown_name_reads_as_classic_and_keeps_the_rest(self):
         cfg = SourceConfig.parse({"chunking": {"max_tokens": 900}, "retrieval": {"retriever": "bogus", "chunks": 9}})
         assert (cfg.retrieval.retriever, cfg.retrieval.chunks, cfg.chunking.max_tokens) == ("classic", 9, 900)

@@ -286,19 +286,20 @@ class RetrievalConfig(BaseModel):
     @field_validator("retriever", mode="before")
     @classmethod
     def _registered_retriever(cls, value: Any) -> Any:
-        """Strip the name, read a blank one as unset, and refuse one no retriever is registered under.
+        """Strip and lowercase the name, read a blank one as unset, and refuse one no retriever is registered under.
 
-        An unknown name would only fail at answer time, when the dispatcher
-        builds the retriever.
+        Lowercased because the dispatcher and ``RetrieverCreator`` look the
+        name up lowercased. An unknown name would only fail at answer time,
+        when the dispatcher builds the retriever.
         """
         if value is None or (isinstance(value, str) and not value.strip()):
             return "classic"
         if not isinstance(value, str):
             return value  # the type check refuses it
-        value = value.strip()
-        if value not in _known_retrievers():
-            raise ValueError(f"Unknown retriever '{value}'.")
-        return value
+        name = value.strip()
+        if name.lower() not in _known_retrievers():
+            raise ValueError(f"Unknown retriever '{name}'.")
+        return name.lower()
 
     @field_validator("chunks")
     @classmethod
@@ -465,7 +466,7 @@ class SourceConfig(BaseModel):
         # the default retriever and keeps the rest.
         retrieval = raw.get("retrieval")
         if isinstance(retrieval, dict) and isinstance(retrieval.get("retriever"), str):
-            if retrieval["retriever"].strip() not in {"", *_known_retrievers()}:
+            if retrieval["retriever"].strip().lower() not in {"", *_known_retrievers()}:
                 raw = {**raw, "retrieval": {**retrieval, "retriever": "classic"}}
         try:
             return cls.model_validate(raw)
