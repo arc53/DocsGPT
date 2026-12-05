@@ -37,7 +37,9 @@ def carried_parser_metadata(documents: Iterable[Any], temp_name: str) -> Dict[st
     diagnostics) is the file's and is kept; one that differs between them (a
     page number) described a part and is dropped. The reader's own keys are
     left out, and its title too unless it is the parser's (not the temporary
-    file's name).
+    file's name). File-level keys stay on the document only (chunks never
+    carry them, D20); the file's parse record travels as ``Document.parse``
+    (``S3Loader.parse_records``).
 
     Args:
         documents: The parsed documents.
@@ -167,6 +169,7 @@ class S3Loader(BaseRemote):
         #: parser's metadata of a parsed document (``carried_parser_metadata``)
         #: and the ``GetObject`` response's facts (``object_facts``).
         self.parser_metadata: Dict[str, Dict[str, Any]] = {}
+        self.parse_records: Dict[str, Dict[str, Any]] = {}
         self.object_facts: Dict[str, Dict[str, Any]] = {}
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
@@ -447,6 +450,10 @@ class S3Loader(BaseRemote):
             documents = reader.load_data()
             if documents:
                 self.parser_metadata[key] = carried_parser_metadata(documents, os.path.basename(tmp_path))
+                # The file's parse record (engine, pages, OCR...), for the document's row (M05).
+                record = getattr(documents[0], "parse", None)
+                if isinstance(record, dict):
+                    self.parse_records[key] = record
                 return "\n\n".join(doc.text for doc in documents if doc.text)
             return None
         except OcrRefusedError as refused:
@@ -512,6 +519,7 @@ class S3Loader(BaseRemote):
 
         self.ocr_refused = {}
         self.parser_metadata = {}
+        self.parse_records = {}
         self.object_facts = {}
         objects = self.list_objects(bucket, prefix)
         check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
@@ -538,6 +546,7 @@ class S3Loader(BaseRemote):
                         **remote_identity(s3_key, bucket, key),
                         **self.object_facts.get(key, {}),
                     },
+                    parse=self.parse_records.get(key),
                 )
             )
 

@@ -853,8 +853,10 @@ class TestS3Tracer:
             origin={"version_id": "v-9", "size": len(pdf),
                     "metadata": [{"name": "department", "value": "finance"}]},
         )])
-        for chunk in remote_world.store().get_chunks():
-            assert (chunk["metadata"]["parse_engine"], chunk["metadata"]["pdf_pages"]) == ("pdf-engine", 1)
+        # The parser's record of the file reaches the row (M05); file-level keys never reach a chunk (D20).
+        row = remote_world.rows()[address]
+        assert (row["parse"]["engine"], row["parse"]["pages"]) == ("pdf-engine", 1)
+        assert all("parse_engine" not in chunk["metadata"] for chunk in remote_world.store().get_chunks())
 
 
 class FakeReddit:
