@@ -9044,7 +9044,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     A wiki whose stored ``model`` is not the configured one re-embeds every
     page here (D8): the pages are the source of truth, so nothing needs
     re-ingesting, and the source names the new model only once every page
-    embedded with it.
+    embedded with it. Until then the task fails, so its retry rebuilds again.
 
     Args:
         source: The source row.
@@ -9053,6 +9053,10 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
     Returns:
         The status dict ``reembed_wiki_page_worker`` returns.
+
+    Raises:
+        RuntimeError: Another page of the wiki failed to re-embed with the
+            configured model, or a page's old chunks could not be deleted.
     """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
@@ -9099,20 +9103,21 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     # are the legacy model's, as the boot mismatch check reads it. An alias
     # names the same model, so it needs no rebuild.
     rebuild = not same_model(stored_model or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
-    if rebuild or stored_model is None:
-        failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else []
-        if failed:
-            logging.error(
-                "Wiki %s keeps model %s: %d page(s) failed to re-embed with %s",
-                source_id, stored_model, len(failed), settings.EMBEDDINGS_NAME,
-            )
-        else:
-            # Every page now carries the configured model's vectors; stamping
-            # a NULL also heals it.
-            with db_session() as conn:
-                SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
+    failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else []
+    if not failed and (rebuild or stored_model is None):
+        # Every page now carries the configured model's vectors; stamping a
+        # NULL also heals it.
+        with db_session() as conn:
+            SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
 
     _record_index_totals(store, source_id, user)
+    if failed:
+        # A failed page lost its old chunks and isn't searchable. The source
+        # keeps its old model, so the task's retry rebuilds the wiki again.
+        raise RuntimeError(
+            f"Wiki {source_id} keeps model {stored_model}: {len(failed)} page(s) failed to re-embed "
+            f"with {settings.EMBEDDINGS_NAME}"
+        )
     return {"status": "embedded", "added": added, "deleted": deleted}
 
 

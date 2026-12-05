@@ -585,7 +585,10 @@ class TestAWikiEmbeddedWithAnotherModel:
         assert {page["embed_status"] for page in repo.list_for_source(source_id)} == {"embedded"}
         assert self._model(pg_conn, source_id) == settings.EMBEDDINGS_NAME
 
-    def test_a_page_that_fails_leaves_the_old_model_stamped(self, pg_conn, task_self, wiki):
+    def test_a_page_that_fails_leaves_the_old_model_stamped_and_fails_the_task(self, pg_conn, task_self, wiki):
+        """The failed page lost its old chunks: the task fails, so a retry rebuilds the wiki again."""
+        from docsgpt.core.settings import settings
+
         source_id, repo, store = wiki
 
         def _add(texts, metadatas):
@@ -594,11 +597,20 @@ class TestAWikiEmbeddedWithAnotherModel:
 
         store.add_chunks.side_effect = _add
 
-        worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+        with pytest.raises(RuntimeError, match="1 page"):
+            worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
 
         statuses = {page["path"]: page["embed_status"] for page in repo.list_for_source(source_id)}
         assert statuses == {"/a.md": "embedded", "/b.md": "failed", "/c.md": "embedded"}
         assert self._model(pg_conn, source_id) == "old-model"
+
+        # The retry finds the old model still stamped and rebuilds every page.
+        store.add_chunks.side_effect = None
+        result = worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+
+        assert result["status"] == "embedded"
+        assert {page["embed_status"] for page in repo.list_for_source(source_id)} == {"embedded"}
+        assert self._model(pg_conn, source_id) == settings.EMBEDDINGS_NAME
 
     def test_a_wiki_with_no_model_recorded_is_rebuilt_as_the_legacy_model(
         self, pg_conn, task_self, wiki, monkeypatch,
