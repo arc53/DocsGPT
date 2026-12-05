@@ -3736,6 +3736,21 @@ def _promote_fails(monkeypatch) -> None:
     monkeypatch.setattr(worker, "promote_staged_index", _fails)
 
 
+def _publish_fails_once(monkeypatch) -> Dict[str, int]:
+    """Fail the first write of a swapped-in index's model and totals; returns the failure count."""
+    real = worker._save_source_sync_state
+    failed = {"count": 0}
+
+    def _save(source_id, *args, fields=None, **kwargs):
+        if fields and "model" in fields and not failed["count"]:
+            failed["count"] += 1
+            raise RuntimeError("connection reset")
+        return real(source_id, *args, fields=fields, **kwargs)
+
+    monkeypatch.setattr(worker, "_save_source_sync_state", _save)
+    return failed
+
+
 @pytest.fixture
 def staged(harness, monkeypatch):
     """The connector harness on a store that stages full rebuilds (pgvector), with the live index seeded."""
@@ -3962,6 +3977,23 @@ class TestStagedFullRebuild:
         assert (row["chunk_count"], row["byte_size"]) == (len(live), sum(len(t.encode()) for t in live))
         assert row["tokens"] > 7 and "old.md" not in row["directory_structure"]
 
+    def test_a_swapped_in_index_left_unrecorded_is_rebuilt_by_the_next_sync(self, staged, monkeypatch):
+        """With the old totals on the row and a fingerprint saved, the next sync would find nothing changed."""
+        _upload_through_the_api(staged.pg, monkeypatch)
+        stale = _an_index_of_another_model(staged.pg, staged.source_id, live=1)
+        SourcesRepository(staged.pg).update(staged.source_id, "dave", {"model": worker.settings.EMBEDDINGS_NAME})
+        failed = _publish_fails_once(monkeypatch)
+
+        assert staged.sync()["status"] == "complete"
+
+        assert failed["count"] == 1
+        assert staged.row()["remote_files"] is None
+        assert staged.sync()["status"] == "complete"
+        row = staged.row()
+        live = staged.table.texts(staged.source_id)
+        assert (row["chunk_count"], row["tokens"]) != (stale["chunk_count"], stale["tokens"])
+        assert row["chunk_count"] == len(live) and "old.md" not in row["directory_structure"]
+
     def test_a_store_that_cannot_swap_rebuilds_in_place(self, staged, monkeypatch):
         monkeypatch.setattr(worker.settings, "VECTOR_STORE", "milvus")
 
@@ -4054,6 +4086,25 @@ class TestStagedRemoteRebuild:
         assert row["model"] == worker.settings.EMBEDDINGS_NAME and worker._can_edit_index_in_place(row)
         assert (row["chunk_count"], row["byte_size"]) == (len(live), sum(len(t.encode()) for t in live))
         assert row["tokens"] > 7 and set(row["directory_structure"]) == {"guide"}
+
+    def test_a_swapped_in_index_left_unrecorded_gets_no_manifest(self, staged_remote, monkeypatch):
+        """A manifest would let the next sync find nothing changed and keep the old chunk count."""
+        _upload_through_the_api(staged_remote.pg, monkeypatch)
+        _an_index_of_another_model(staged_remote.pg, staged_remote.source_id, live=1)
+        SourcesRepository(staged_remote.pg).update(
+            staged_remote.source_id, "dave", {"model": worker.settings.EMBEDDINGS_NAME},
+        )
+        failed = _publish_fails_once(monkeypatch)
+
+        staged_remote.sync()
+
+        assert failed["count"] == 1
+        assert staged_remote.row()["remote_files"] is None
+        staged_remote.sync()
+        row = staged_remote.row()
+        assert staged_remote.seen["index_ids"] == [staged_remote.staging, staged_remote.staging]
+        assert row["chunk_count"] == len(staged_remote.table.texts(staged_remote.source_id))
+        assert row["remote_files"]["kind"] == "content"
 
     def test_a_first_ingest_is_never_staged(self, staged_remote, task_self, tmp_path):
         worker.remote_worker(

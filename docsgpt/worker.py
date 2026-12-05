@@ -2926,7 +2926,9 @@ def remote_worker(
             return _skip_refused_sync(self, user, source_id_for_events, name_job, loader, refused, actor_id)
         if staged:
             promote_staged_index(source_id_for_events, staged, embedded)
-            _publish_swapped_index(source_id_for_events, file_data)
+            if not _publish_swapped_index(source_id_for_events, file_data):
+                # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
+                content_files = None
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -6650,19 +6652,23 @@ def _save_source_sync_state(
         return True
 
 
-def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> None:
+def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
     """Write a staged rebuild's model, totals and tree onto its source, once the rebuild is swapped in.
 
     A staged sync's upload leaves them out (``staged``): written before the
     swap, a swap that failed would leave the row describing an index that
     never went live, and a page edit would then add vectors of the new model
     beside the old ones (:func:`_can_edit_index_in_place`). Best effort: the
-    index is live already, and a row still on the old model only makes the
-    next edit a full sync.
+    index is live already. A caller that gets ``False`` stores no manifest or
+    fingerprint, so the next sync rebuilds and writes them again rather than
+    find nothing changed and keep the old totals.
 
     Args:
         source_id: The source.
         file_data: The form its upload sent.
+
+    Returns:
+        Whether the row was written.
     """
     fields: Dict[str, Any] = {
         "model": settings.EMBEDDINGS_NAME,
@@ -6676,6 +6682,8 @@ def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> None:
         _save_source_sync_state(source_id, fields=fields)
     except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
         logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
+        return False
+    return True
 
 
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
@@ -8688,9 +8696,10 @@ def _ingest_connector(
                 if staged:
                     discard_staged_index(source_id_for_events)
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
+            recorded = True
             if staged:
                 promote_staged_index(source_id_for_events, staged, embedded)
-                _publish_swapped_index(source_id_for_events, file_data)
+                recorded = _publish_swapped_index(source_id_for_events, file_data)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":
@@ -8701,10 +8710,12 @@ def _ingest_connector(
                 _save_ingest_limit(source_id_for_events, user, limit_state, actor_id)
             _save_ocr_skipped(source_id_for_events, user, ocr_state, actor_id)
             try:
-                _save_source_sync_state(
-                    source_id_for_events, remote_files=remote_files, failed_files=failed_files,
-                    **({"fingerprint": sync_fingerprint} if listing is not None or staged else {}),
-                )
+                # Neither manifest nor fingerprint for an index the row doesn't describe: the next sync rebuilds.
+                if recorded:
+                    _save_source_sync_state(
+                        source_id_for_events, remote_files=remote_files, failed_files=failed_files,
+                        **({"fingerprint": sync_fingerprint} if listing is not None or staged else {}),
+                    )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
 
