@@ -34,10 +34,23 @@ def _graph_store_is_pgvector(monkeypatch):
 
 
 class _StubStore:
-    def __init__(self, nodes=None, relationships=None, pages=None):
+    def __init__(self, nodes=None, relationships=None, pages=None, evidence=None, chunks=None, aliases=None):
         self._nodes = nodes or []
         self._relationships = relationships or []
         self._pages = pages or []
+        self._evidence = evidence or {}
+        self._chunks = chunks or {}
+        self._aliases = aliases or {}
+
+    def evidence_for(self, source_id, node_ids=None, edge_ids=None, per_item=2):
+        wanted = set(node_ids or []) | set(edge_ids or [])
+        return {item: rows[:per_item] for item, rows in self._evidence.items() if item in wanted}
+
+    def get_chunk_texts(self, source_id, chunk_ids):
+        return {cid: self._chunks[cid] for cid in chunk_ids if cid in self._chunks}
+
+    def node_aliases(self, source_id, node_ids):
+        return {node: names for node, names in self._aliases.items() if node in node_ids}
 
     def search_nodes_by_embedding(self, source_id, embedding, k=10):
         return self._nodes[:k]
@@ -405,3 +418,95 @@ class TestPooledConnection:
         assert tool.execute_action("get_relationships", entity="A") == "The graph lookup failed."
         assert store.closed == 1
         assert tool._store is None
+
+
+class TestResultsCarryIdsAndCitations:
+    """D38: entity and relationship results name their source, node and edge, and cite the chunks behind them."""
+
+    TEXT = "Acme acquired Globex in 2020, after a long courtship."
+    CHUNK = {"7": {"text": TEXT, "metadata": {"title": "deals.md", "source": "deals.md"}}}
+    EVIDENCE = {"7": [{"chunk_id": "7", "evidence": "Acme acquired Globex", "doc_id": None}]}
+
+    def _cited_tool(self, monkeypatch, store, screen=None):
+        tool = _tool(monkeypatch, store)
+        registry = [{"source": "earlier.md", "title": "earlier.md", "chunk_key": "x", "text": "earlier"}]
+        tool.config["citation_registry"] = registry
+        if screen is not None:
+            tool.config["retrieval_screen"] = screen
+        return tool, registry
+
+    def test_an_entity_names_its_ids_and_opens_its_citation(self, monkeypatch):
+        from docsgpt.retriever.labels import chunk_key
+
+        store = _StubStore(
+            nodes=[{"id": "n1", "name": "Acme", "type": "organization", "distance": 0.1, "description": "A buyer."}],
+            evidence={"n1": self.EVIDENCE["7"]}, chunks=self.CHUNK, aliases={"n1": ["ACME Corp"]},
+        )
+        tool, registry = self._cited_tool(monkeypatch, store)
+
+        result = tool.execute_action("search_entities", query="acme")
+
+        assert "Acme (organization, match 0.90)" in result
+        assert "source=src-1 node=n1" in result
+        assert "also: ACME Corp" in result
+        assert '[2] deals.md: "Acme acquired Globex"' in result
+        # The citation is the chunk itself, keyed the way the citation reader looks a chunk up.
+        cited = registry[1]
+        assert cited["source_id"] == "src-1" and cited["chunk_key"] == chunk_key(self.TEXT)
+        assert cited["text"] == self.TEXT
+        assert tool.retrieved_docs == [cited]
+
+    def test_a_relationship_names_its_edge_and_endpoints_and_cites_its_chunk(self, monkeypatch):
+        store = _StubStore(
+            relationships=[{"id": "e1", "source": "Acme", "type": "acquired", "target": "Globex",
+                            "description": "Bought it in 2020.", "source_node_id": "n1", "target_node_id": "n2"}],
+            evidence={"e1": self.EVIDENCE["7"]}, chunks=self.CHUNK,
+        )
+        tool, registry = self._cited_tool(monkeypatch, store)
+
+        result = tool.execute_action("get_relationships", entity="Acme")
+
+        assert "Acme --acquired--> Globex" in result
+        assert "source=src-1 edge=e1 from=n1 to=n2" in result
+        assert "Bought it in 2020." in result
+        assert '[2] deals.md: "Acme acquired Globex"' in result
+        assert len(registry) == 2
+
+    def test_a_fact_without_a_quote_still_cites_the_chunk_behind_it(self, monkeypatch):
+        """A graph built before assertions (D40) cites the chunks it links, with no quote."""
+        store = _StubStore(
+            nodes=[{"id": "n1", "name": "Acme", "type": None, "distance": 0.1, "description": ""}],
+            evidence={"n1": [{"chunk_id": "7", "evidence": None, "doc_id": None}]}, chunks=self.CHUNK,
+        )
+        tool, _ = self._cited_tool(monkeypatch, store)
+
+        result = tool.execute_action("search_entities", query="acme")
+
+        assert "evidence: [2] deals.md" in result
+        assert '"' not in result.split("evidence:")[1]
+
+    def test_a_citation_a_retrieval_control_withholds_shows_no_quote(self, monkeypatch):
+        def screen(docs):
+            return [{**doc, "text": "[withheld]", "withheld": "policy"} for doc in docs]
+
+        store = _StubStore(
+            nodes=[{"id": "n1", "name": "Acme", "type": "org", "distance": 0.1, "description": ""}],
+            evidence={"n1": self.EVIDENCE["7"]}, chunks=self.CHUNK,
+        )
+        tool, registry = self._cited_tool(monkeypatch, store, screen=screen)
+
+        result = tool.execute_action("search_entities", query="acme")
+
+        assert "Acme acquired Globex" not in result
+        assert registry[1]["text"] == "[withheld]"
+
+    def test_without_a_registry_the_citation_is_named_by_its_file(self, monkeypatch):
+        store = _StubStore(
+            nodes=[{"id": "n1", "name": "Acme", "type": "org", "distance": 0.1, "description": ""}],
+            evidence={"n1": self.EVIDENCE["7"]}, chunks=self.CHUNK,
+        )
+        tool = _tool(monkeypatch, store)
+
+        result = tool.execute_action("search_entities", query="acme")
+
+        assert 'evidence: deals.md: "Acme acquired Globex"' in result
