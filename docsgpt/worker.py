@@ -8915,12 +8915,127 @@ def _open_wiki_store(source_id: str) -> Any:
     return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
 
 
+def _purge_wiki_page_chunks(store: Any, path: str) -> int:
+    """Delete the chunks of the page at ``path``, under either path form; returns how many went.
+
+    Chunks embedded before they named the page by its tree path carry the
+    leading slash, so both forms go.
+
+    Args:
+        store: The wiki's vector store.
+        path: The page path.
+
+    Returns:
+        The number of chunks deleted.
+    """
+    tree_path = wiki_tree_path(path)
+    stale = store.chunk_ids_by_source_paths([tree_path, f"/{tree_path}"])
+    return store.delete_chunks(stale) if stale else 0
+
+
+def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[str, Any]) -> int:
+    """Chunk a page and add its chunks to the store in one call; returns how many were added.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config (its chunking settings).
+        path: The page path.
+        page: The page row.
+
+    Returns:
+        The number of chunks added.
+    """
+    tree_path = wiki_tree_path(path)
+    title = page.get("title") or tree_path
+    chunker = ChunkerCreator.create_chunker(
+        cfg.chunking.strategy,
+        chunking_strategy=cfg.chunking.strategy,
+        max_tokens=cfg.chunking.max_tokens,
+        min_tokens=cfg.chunking.min_tokens,
+        chunk_overlap=cfg.chunking.chunk_overlap,
+        duplicate_headers=cfg.chunking.duplicate_headers,
+    )
+    chunks = chunker.chunk(
+        documents=[
+            Document(
+                text=page["content"],
+                extra_info={
+                    "source": tree_path,
+                    "title": title,
+                    "filename": tree_path,
+                    "file_path": tree_path,
+                },
+            )
+        ]
+    )
+
+    texts, metadatas = [], []
+    for chunk in chunks:
+        # Start from what the chunker produced -- ``token_count`` above
+        # all, which the source viewer reads per chunk -- and let the
+        # page's own identity win over anything stale it inherited.
+        metadata = dict(chunk.extra_info or {})
+        metadata.update({"source": tree_path, "title": title, "filename": tree_path, "file_path": tree_path})
+        # Which page and revision the chunk was cut from.
+        metadata.update(
+            {
+                "page_id": str(page["id"]) if page.get("id") is not None else None,
+                "version": page.get("version"),
+                "content_hash": page.get("content_hash"),
+            }
+        )
+        texts.append(chunk.text)
+        metadatas.append(metadata)
+    # One call for the page: FAISS saves the whole index on every add.
+    if texts:
+        store.add_chunks(texts, metadatas)
+    return len(texts)
+
+
+def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, done_path: str) -> List[str]:
+    """Re-embed every page of a wiki but ``done_path``, each marked at the version it embedded.
+
+    A failed page is marked ``failed`` and the rest still run.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config.
+        source_id: The wiki source.
+        done_path: The page this run already embedded.
+
+    Returns:
+        The paths of the pages that failed.
+    """
+    with db_readonly() as conn:
+        pages = WikiPagesRepository(conn).list_for_source(source_id)
+    failed = []
+    for page in pages:
+        if page["path"] == done_path:
+            continue
+        status = "embedded"
+        try:
+            _purge_wiki_page_chunks(store, page["path"])
+            _add_wiki_page_chunks(store, cfg, page["path"], page)
+        except Exception:
+            logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
+            failed.append(page["path"])
+            status = "failed"
+        with db_session() as conn:
+            WikiPagesRepository(conn).set_embed_status(source_id, page["path"], status, version=page.get("version"))
+    return failed
+
+
 def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
     """The body of ``reembed_wiki_page_worker``, run holding the source's index lock.
 
     Everything from opening the store on runs inside the ``try``, so any
     failure leaves the page ``failed`` rather than ``pending`` (a page that no
     longer exists has no row to mark).
+
+    A wiki whose stored ``model`` is not the configured one re-embeds every
+    page here (D8): the pages are the source of truth, so nothing needs
+    re-ingesting, and the source names the new model only once every page
+    embedded with it.
 
     Args:
         source: The source row.
@@ -8938,11 +9053,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
     try:
         store = _open_wiki_store(source_id)
-        # Chunks embedded before they named the page by its tree path carry
-        # the leading slash; both forms go.
-        tree_path = wiki_tree_path(path)
-        stale = store.chunk_ids_by_source_paths([tree_path, f"/{tree_path}"])
-        deleted = store.delete_chunks(stale) if stale else 0
+        deleted = _purge_wiki_page_chunks(store, path)
 
         with db_readonly() as conn:
             page = WikiPagesRepository(conn).get_by_path(source_id, path)
@@ -8951,67 +9062,34 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             return {"status": "deleted", "deleted": deleted}
         version = page.get("version")
 
-        title = page.get("title") or tree_path
-        chunker = ChunkerCreator.create_chunker(
-            cfg.chunking.strategy,
-            chunking_strategy=cfg.chunking.strategy,
-            max_tokens=cfg.chunking.max_tokens,
-            min_tokens=cfg.chunking.min_tokens,
-            chunk_overlap=cfg.chunking.chunk_overlap,
-            duplicate_headers=cfg.chunking.duplicate_headers,
-        )
-        chunks = chunker.chunk(
-            documents=[
-                Document(
-                    text=page["content"],
-                    extra_info={
-                        "source": tree_path,
-                        "title": title,
-                        "filename": tree_path,
-                        "file_path": tree_path,
-                    },
-                )
-            ]
-        )
-
-        texts, metadatas = [], []
-        for chunk in chunks:
-            # Start from what the chunker produced -- ``token_count`` above
-            # all, which the source viewer reads per chunk -- and let the
-            # page's own identity win over anything stale it inherited.
-            metadata = dict(chunk.extra_info or {})
-            metadata.update({"source": tree_path, "title": title, "filename": tree_path, "file_path": tree_path})
-            # Which page and revision the chunk was cut from.
-            metadata.update(
-                {
-                    "page_id": str(page["id"]) if page.get("id") is not None else None,
-                    "version": version,
-                    "content_hash": page.get("content_hash"),
-                }
-            )
-            texts.append(chunk.text)
-            metadatas.append(metadata)
-        # One call for the page: FAISS saves the whole index on every add.
-        if texts:
-            store.add_chunks(texts, metadatas)
-        added = len(texts)
+        added = _add_wiki_page_chunks(store, cfg, path, page)
 
         with db_session() as conn:
             marked = WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded", version=version)
             if not marked:
                 logging.info("Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id)
-            # These chunks were just embedded with the configured model, so the
-            # source now names it. Wiki sources created before this was recorded
-            # carry NULL, which the boot mismatch check reads as the legacy
-            # model and reports as stale; stamping here heals them on the next
-            # page edit.
-            SourcesRepository(conn).update(
-                source_id, user, {"model": settings.EMBEDDINGS_NAME}
-            )
     except Exception:
         with db_session() as conn:
             WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version)
         raise
+
+    # Read now, under the lock: an earlier task may have re-embedded the wiki already.
+    with db_readonly() as conn:
+        current = SourcesRepository(conn).get_any(source_id, user) or {}
+    stored_model = current.get("model")
+    if stored_model != settings.EMBEDDINGS_NAME:
+        failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if stored_model else []
+        if failed:
+            logging.error(
+                "Wiki %s keeps model %s: %d page(s) failed to re-embed with %s",
+                source_id, stored_model, len(failed), settings.EMBEDDINGS_NAME,
+            )
+        else:
+            # Every page now carries the configured model's vectors. A wiki
+            # created before the model was recorded carries NULL, which the
+            # boot mismatch check reads as the legacy model; stamping heals it.
+            with db_session() as conn:
+                SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
 
     return {"status": "embedded", "added": added, "deleted": deleted}
 
