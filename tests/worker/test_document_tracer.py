@@ -5,7 +5,7 @@ For each origin the same layers are checked (``_check_layers``):
 1. the document's catalog row (``source_documents``): derived id, key, path, filename, title, hash;
 2. every chunk's identity fields (``doc_id``, ``doc_key``, ``path``, ``filename``, ``title``, ``url``),
    with ``source`` still the stored path;
-3. the retrieval label a citation shows (``labels_from_metadata``);
+3. the retrieval label a citation shows (``labels_from_metadata``), its ``doc_id`` and a path filter's match;
 
 then an update (a changed, an added and a removed document) and the source's delete.
 
@@ -38,6 +38,7 @@ from werkzeug.datastructures import FileStorage
 from docsgpt import worker
 from docsgpt.core.settings import settings
 from docsgpt.parser.schema.base import Document
+from docsgpt.retriever.filters import DocumentFilter
 from docsgpt.retriever.labels import labels_from_metadata
 from docsgpt.storage.db.document_identity import document_id
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
@@ -166,6 +167,9 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
                 assert meta["source"] == doc.stored
             label = labels_from_metadata(meta, chunk["text"], source_id)
             assert (label["title"], label["filename"]) == (doc.title, doc.filename)
+            # The citation keys on the document (D26), and a filter on the path finds it (D28).
+            assert label["doc_id"] == doc_id
+            assert DocumentFilter.parse(path_prefix=path).matches(meta)
     # No chunk claims a document the catalog doesn't have.
     claimed = {chunk["metadata"].get("doc_id") for chunk in store.get_chunks()}
     assert claimed <= {row["id"] for row in rows.values()}
