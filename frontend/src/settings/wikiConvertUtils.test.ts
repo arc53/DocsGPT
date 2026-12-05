@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  canCopyToWiki,
   interpretTaskStatus,
   pollTaskOnce,
   startWikiConversion,
@@ -132,5 +133,42 @@ describe('pollTaskOnce', () => {
     const getTaskStatus = vi.fn().mockResolvedValue(jsonResponse(503, {}));
     const result = await pollTaskOnce({ getTaskStatus }, 't-1', 'tok');
     expect(result).toEqual({ status: 'pending' });
+  });
+});
+
+describe('canCopyToWiki', () => {
+  it.each([
+    ['the owner', { access: 'owner' as const }, true],
+    ["a row with no access fields (the caller's own)", {}, true],
+    [
+      "a team's member",
+      {
+        access: 'editor' as const,
+        origin: 'team' as const,
+        team_role: 'editor' as const,
+      },
+      true,
+    ],
+    [
+      'an editor of a shared source',
+      { access: 'editor' as const, origin: 'shared' as const },
+      false,
+    ],
+    [
+      'a legacy shared row',
+      {
+        access: 'editor' as const,
+        ownership: 'team' as const,
+        team_access: 'editor' as const,
+      },
+      false,
+    ],
+    [
+      'a team that received a share',
+      { access: 'viewer' as const, origin: 'team_shared' as const },
+      false,
+    ],
+  ])('%s: %s', (_, item, expected) => {
+    expect(canCopyToWiki(item)).toBe(expected);
   });
 });

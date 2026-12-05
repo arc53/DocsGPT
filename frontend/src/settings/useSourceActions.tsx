@@ -46,6 +46,7 @@ import {
 import TestRetrievalModal from './TestRetrievalModal';
 import { usedBySentence } from './UsedByAgents';
 import WikiSettingsModal from './WikiSettingsModal';
+import { canCopyToWiki } from './wikiConvertUtils';
 
 /** Where a source's menu shows: its card in the grid, or its opened view. */
 export type SourceMenuPlace = 'card' | 'view';
@@ -306,6 +307,7 @@ export function useSourceActions({
       doc.id &&
       !wiki &&
       canEdit &&
+      canCopyToWiki(doc) &&
       doc.ingestStatus !== 'processing' &&
       doc.ingestStatus !== 'failed'
     ) {

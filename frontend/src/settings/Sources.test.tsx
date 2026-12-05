@@ -453,15 +453,17 @@ describe('Sources access', () => {
       FULL,
       false,
     ],
+    // Converting copies the source into a new one of the owner's, which an
+    // editor of a shared source could not open: no Convert for them.
     [
-      'editor: edits but cannot share or delete',
+      'editor: edits but cannot share, delete or convert',
       {
         access: 'editor',
         ownership: 'team',
         team_access: 'editor',
         allowed_actions: EDITOR,
       },
-      [VIEW, EDIT_CONFIG, TEST, CONVERT],
+      [VIEW, EDIT_CONFIG, TEST],
       false,
     ],
     [
@@ -471,7 +473,19 @@ describe('Sources access', () => {
         ownership: 'team',
         allowed_actions: [...EDITOR, 'share', 'delete'],
       },
-      FULL,
+      [VIEW, EDIT_CONFIG, TEST, SHARE, DELETE],
+      false,
+    ],
+    [
+      "a team's editor converts the team's source",
+      {
+        access: 'editor',
+        origin: 'team',
+        workspace: { kind: 'team', team_id: 't-1' },
+        team_role: 'editor',
+        allowed_actions: EDITOR,
+      },
+      [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],
       false,
     ],
     [

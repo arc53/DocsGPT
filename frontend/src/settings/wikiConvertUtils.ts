@@ -1,3 +1,5 @@
+import { type AccessFields, isOwner } from '../utils/accessUtils';
+
 export interface SkippedFile {
   file: string;
   reason: string;
@@ -15,6 +17,16 @@ export interface ConvertSummary {
 export interface ConvertOptions {
   /** Point the owner's agents that use the original at the copy. */
   moveAgents: boolean;
+}
+
+/**
+ * Whether the caller may copy a source into a wiki: its owner, or a member of
+ * the team that owns it. The copy is a new source of the owner's, with none
+ * of the original's shares, so an editor of someone else's source could not
+ * open it (the server refuses them too).
+ */
+export function canCopyToWiki(item: AccessFields): boolean {
+  return isOwner(item) || (item.origin === 'team' && !!item.team_role);
 }
 
 export type ConvertStart =

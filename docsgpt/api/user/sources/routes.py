@@ -2215,6 +2215,18 @@ def _enable_wiki_inline(conn, doc, owner):
     )
 
 
+def _acts_for_owner(ra: ResourceAccess) -> bool:
+    """Whether the caller owns the source, or holds a role in the team that owns it.
+
+    Args:
+        ra: The caller's access to the source.
+
+    Returns:
+        False for someone who reaches it through a share.
+    """
+    return ra.access == "owner" or bool(ra.is_team_item and ra.team_role and not ra.via_team_id)
+
+
 def _move_agents_refusal(conn, ra: ResourceAccess):
     """The response refusing a conversion's ``move_agents``, or None when the caller may ask for it.
 
@@ -2241,7 +2253,7 @@ def _move_agents_refusal(conn, ra: ResourceAccess):
         return make_response(jsonify({"success": False, "message": message}), 403)
     if ra.access == "owner":
         return None
-    if ra.is_team_item and ra.team_role and not ra.via_team_id:
+    if _acts_for_owner(ra):
         policy = team_policy(conn, ra.team_id)
         if "edit" in workspace_allowed_actions("agent", ra.team_role, policy=policy):
             return None
@@ -2260,7 +2272,8 @@ class ConvertSourceToWiki(Resource):
         "points the owner's agents that use the original at the copy; it needs "
         "the source's owner (or, for a team's source, a team role that edits "
         "the team's agents) and, for a token, agents:write with no agent "
-        "allowlist. Write access required (owner/editor)."
+        "allowlist. Write access required (owner/editor); copying a source "
+        "takes its owner, or a member of the team that owns it."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
@@ -2330,6 +2343,12 @@ class ConvertSourceToWiki(Resource):
                         ),
                         200,
                     )
+                # The copy is a new source of the owner's, with none of the
+                # original's shares: an editor of someone else's source could
+                # not open it. A team's copy is the team's, as the original.
+                if not _acts_for_owner(ra):
+                    message = "Only the source's owner can copy it into a wiki."
+                    return make_response(jsonify({"success": False, "message": message}), 403)
         except Exception as err:
             current_app.logger.error(
                 f"Error preparing wiki conversion for {source_id}: {err}",
