@@ -50,6 +50,8 @@ def _chunks(**texts_by_id):
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestGraphSync:
     @pytest.fixture
     def store(self, monkeypatch, postgresql):
