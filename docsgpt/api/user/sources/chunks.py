@@ -361,6 +361,17 @@ _CHUNK_KEY = re.compile(r"[0-9a-f]{32}")
 _EXCERPT_MAX = 200
 
 
+def _document_id(raw: Optional[str]) -> Any:
+    """A citation's ``doc_id`` parameter as a canonical UUID; ``None`` when absent, ``False`` when malformed."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return False
+
+
 def _citation_source(doc: dict, access: dict) -> dict:
     """What a citation reader needs about the chunk's source.
 
@@ -393,7 +404,8 @@ def _citation_source(doc: dict, access: dict) -> dict:
 class ChunkByKey(Resource):
     @api.doc(
         description=(
-            "The chunk behind a citation, found by its content key, else by its "
+            "The chunk behind a citation, found by its content key (its document's "
+            "copy first, when the citation names its document), else by its "
             "excerpt, with what the reader needs about its source. 404 when the "
             "caller cannot see the source, or with reason chunk_missing when "
             "neither finds the chunk (the source was edited); 501 with reason "
@@ -401,6 +413,8 @@ class ChunkByKey(Resource):
         ),
         params={
             "chunk_key": "The citation's ``chunk_key``: the MD5 of the chunk text",
+            "doc_id": "Optional: the citation's ``doc_id``, its document, so text other documents share "
+            "reopens the one cited. Citations saved before documents had ids have none",
             "excerpt": "Optional: the start of the cited passage, searched when the key misses",
         },
     )
@@ -424,6 +438,9 @@ class ChunkByKey(Resource):
             return make_response(
                 jsonify({"success": False, "message": "chunk_key must be 32 hex characters"}), 400
             )
+        doc_id = _document_id(request.args.get("doc_id"))
+        if doc_id is False:
+            return make_response(jsonify({"success": False, "message": "doc_id must be a UUID"}), 400)
         excerpt = (request.args.get("excerpt") or "").strip()[:_EXCERPT_MAX] or None
         try:
             with db_readonly() as conn:
@@ -434,7 +451,7 @@ class ChunkByKey(Resource):
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
         try:
-            chunk = get_vector_store(str(doc["id"])).get_chunk_by_key(key, excerpt=excerpt)
+            chunk = get_vector_store(str(doc["id"])).get_chunk_by_key(key, excerpt=excerpt, doc_id=doc_id)
         except NotImplementedError:
             return make_response(
                 jsonify({"success": False, "message": "Chunk lookup not supported", "reason": "unsupported"}),

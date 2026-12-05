@@ -28,6 +28,11 @@ METADATA = {
     "pattern": "\\d+\\.\\w+",
 }
 
+#: Text two documents of one source share (a footer), and their document ids.
+BOILERPLATE = "Copyright 2026 Meridian Freight Group. All rights reserved."
+DOC_A = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a"
+DOC_B = "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
+
 EDITED = {**METADATA, "title": "Ünïcode \"edited\" \\ title", "nested": {"pages": [], "deep": {"a": {"b": "c"}}}}
 
 #: What the standard tier promises (M00): everything but keyword search and GraphRAG.
@@ -127,6 +132,28 @@ class TestBasicContract:
         assert _carries(listed[ids[0]]["metadata"], METADATA)
         assert backend.make("src").search("First child.", k=1)[0].page_content == "First child."
         assert _chunks(backend.make("other"))[foreign]["metadata"]["parent_text"] == "The shared parent window."
+
+    def test_identical_text_in_two_documents_reopens_the_cited_one(self, backend):
+        """D26: boilerplate shared by two files: each citation's ``doc_id`` reopens its own file."""
+        store = backend.make("src")
+        store.add_chunks([BOILERPLATE, BOILERPLATE], [{"source": "a.md", "doc_id": DOC_A},
+                                                      {"source": "b.md", "doc_id": DOC_B}])
+        store = backend.make("src")
+
+        for doc_id, source in ((DOC_A, "a.md"), (DOC_B, "b.md")):
+            found = store.get_chunk_by_key(chunk_key(BOILERPLATE), doc_id=doc_id)
+            assert (found["text"], found["metadata"]["source"]) == (BOILERPLATE, source)
+
+    def test_a_citation_without_its_document_still_opens_by_text(self, backend):
+        """An old citation (MD5 key only) and one whose document is gone fall back to the text key."""
+        store = backend.make("src")
+        store.add_chunks([BOILERPLATE, "Other text."], [{"source": "legacy.md"}, {"source": "o.md"}])
+        store = backend.make("src")
+
+        assert store.get_chunk_by_key(chunk_key(BOILERPLATE))["metadata"]["source"] == "legacy.md"
+        assert store.get_chunk_by_key(chunk_key(BOILERPLATE), doc_id=DOC_A)["metadata"]["source"] == "legacy.md"
+        excerpt = store.get_chunk_by_key("0" * 32, excerpt="other TEXT", doc_id=DOC_A)
+        assert excerpt["text"] == "Other text."
 
     def test_index_totals_count_this_source_only(self, backend):
         """The source record's chunk count and size after a change, read where the chunks live."""
@@ -245,6 +272,18 @@ class TestStandardAndFull:
         assert found["text"] == "Cited passage one."
         assert _carries(found["metadata"], METADATA)
         assert missing is None
+
+    def test_a_keyed_lookup_by_document_does_not_list_the_source(self, backend):
+        _requires(backend, "keyed_lookup")
+        store = backend.make("src")
+        store.add_chunks([BOILERPLATE, BOILERPLATE], [{"source": "a.md", "doc_id": DOC_A},
+                                                      {"source": "b.md", "doc_id": DOC_B}])
+        store = backend.make("src")
+
+        with backend.no_listing(store):
+            found = {doc_id: store.get_chunk_by_key(chunk_key(BOILERPLATE), doc_id=doc_id) for doc_id in (DOC_A, DOC_B)}
+
+        assert {doc_id: chunk["metadata"]["source"] for doc_id, chunk in found.items()} == {DOC_A: "a.md", DOC_B: "b.md"}
 
     def test_search_hits_carry_the_chunk_id(self, backend):
         if backend.cls.tier not in ("full", "standard"):

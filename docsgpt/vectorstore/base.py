@@ -1056,20 +1056,26 @@ class BaseVectorStore(ABC):
         chunks = self._scan_chunks()
         return len(chunks), sum(len((chunk.get("text") or "").encode("utf-8")) for chunk in chunks)
 
-    def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[dict]:
-        """Return the chunk whose text hashes to ``key``, or ``None``.
+    def get_chunk_by_key(
+        self, key: str, excerpt: Optional[str] = None, doc_id: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Return the chunk whose text hashes to ``key``, in document ``doc_id`` when one has it, or ``None``.
 
         ``key`` is a citation's ``chunk_key`` (the MD5 of the chunk text, see
-        ``docsgpt.retriever.labels.chunk_key``). Default implementation hashes
-        every chunk in one pass of :meth:`_scan_chunks`; override with a query
-        where the store can hash server-side. Duplicate texts share a key, and
-        the first copy wins. A re-chunked source no longer has the key, so the
-        same pass also notes the first chunk containing ``excerpt``, the start
-        of the passage the answer saved.
+        ``docsgpt.retriever.labels.chunk_key``) and ``doc_id`` its document
+        (D26), so text two documents share (a footer, a licence) reopens the
+        document the answer cited. A citation saved before documents had ids,
+        or whose document is gone, matches on the text alone, and the first
+        copy wins. Default implementation hashes every chunk in one pass of
+        :meth:`_scan_chunks`; override with a query where the store can hash
+        server-side. A re-chunked source no longer has the key, so the same
+        pass also notes the first chunk containing ``excerpt``, the start of
+        the passage the answer saved, its own document's first.
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
             excerpt: Text to fall back on, matched case-insensitively.
+            doc_id: The citation's document id, when it has one.
 
         Returns:
             dict | None: ``{"doc_id", "text", "metadata"}`` for the chunk.
@@ -1080,14 +1086,20 @@ class BaseVectorStore(ABC):
         from docsgpt.retriever.labels import chunk_key
 
         needle = (excerpt or "").strip().lower()
-        by_excerpt = None
+        by_key = by_excerpt = own_excerpt = None
         for chunk in self._scan_chunks():
             text = chunk.get("text") or ""
+            own = bool(doc_id) and (chunk.get("metadata") or {}).get("doc_id") == doc_id
             if chunk_key(text) == key:
-                return _chunk_row(chunk)
-            if needle and by_excerpt is None and needle in text.lower():
-                by_excerpt = chunk
-        return _chunk_row(by_excerpt) if by_excerpt else None
+                if own or not doc_id:
+                    return _chunk_row(chunk)
+                by_key = by_key or chunk
+            if needle and needle in text.lower():
+                by_excerpt = by_excerpt or chunk
+                if own:
+                    own_excerpt = own_excerpt or chunk
+        found = by_key or own_excerpt or by_excerpt
+        return _chunk_row(found) if found else None
 
     def is_azure_configured(self):
         """Kept for compatibility; delegates to the module-level check."""

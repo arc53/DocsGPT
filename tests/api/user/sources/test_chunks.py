@@ -1680,12 +1680,14 @@ class TestChunkTextReextractsTheGraph:
 KEY = "0123456789abcdef" * 2
 
 
-def _get_by_key(app, pg_conn, source_id, user, key=KEY, store=None, excerpt=None):
+def _get_by_key(app, pg_conn, source_id, user, key=KEY, store=None, excerpt=None, doc_id=None):
     from docsgpt.api.user.sources.chunks import ChunkByKey
 
     query = {"chunk_key": key}
     if excerpt is not None:
         query["excerpt"] = excerpt
+    if doc_id is not None:
+        query["doc_id"] = doc_id
     with _patch_db(pg_conn), patch(
         "docsgpt.api.user.sources.chunks.get_vector_store",
         return_value=store or MagicMock(),
@@ -1717,14 +1719,30 @@ class TestChunkByKey:
         store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "t", "metadata": {}}
         response, _ = _get_by_key(app, pg_conn, src["id"], "u-key", key=KEY.upper(), store=store)
         assert response.status_code == 200
-        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt=None)
+        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt=None, doc_id=None)
 
     def test_hands_the_store_the_excerpt_to_fall_back_on(self, app, pg_conn):
         src = _seed_source(pg_conn, user="u-key")
         store = MagicMock()
         store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "t", "metadata": {}}
         _get_by_key(app, pg_conn, src["id"], "u-key", store=store, excerpt="  Late pickup ")
-        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt="Late pickup")
+        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt="Late pickup", doc_id=None)
+
+    def test_hands_the_store_the_citations_document(self, app, pg_conn):
+        # D26: the document id picks the cited file's copy of text other files share.
+        src = _seed_source(pg_conn, user="u-key")
+        store = MagicMock()
+        store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "t", "metadata": {}}
+        doc_id = "0C6F7D4E-6B1E-5B8E-9A51-6A3E0F1D2C3A"
+        response, _ = _get_by_key(app, pg_conn, src["id"], "u-key", store=store, doc_id=doc_id)
+        assert response.status_code == 200
+        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt=None, doc_id=doc_id.lower())
+
+    @pytest.mark.parametrize("doc_id", ["nope", "1234", "x" * 36])
+    def test_rejects_a_malformed_document_id(self, app, pg_conn, doc_id):
+        response, get_store = _get_by_key(app, pg_conn, "s", "u", doc_id=doc_id)
+        assert response.status_code == 400
+        get_store.assert_not_called()
 
     def test_caps_the_excerpt(self, app, pg_conn):
         src = _seed_source(pg_conn, user="u-key")

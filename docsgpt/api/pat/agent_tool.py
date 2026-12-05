@@ -339,6 +339,7 @@ CATALOG: tuple[Action, ...] = (
     ),
     Action("get_cited_chunk", "GET", "/api/sources/<string:source_id>/chunk", "Read the chunk behind a citation.",
            {"source_id": _req(_SOURCE_ID), "chunk_key": _param("The citation's chunk_key."),
+            "doc_id": _param("The citation's doc_id, when it has one: opens that document's copy of the text."),
             "excerpt": _param("The start of the cited passage, searched when the key finds nothing.")}),
     Action(
         "search_source",
