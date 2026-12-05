@@ -2,6 +2,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from docsgpt.retriever.base import quote_source_name
+from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relations
 from docsgpt.templates.namespaces import NamespaceManager
 
 from docsgpt.templates.template_engine import TemplateEngine, TemplateRenderError
@@ -73,7 +74,9 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
     link in the service it was synced from. All three are text someone else
     chose (a source name, an uploaded filename, a chunk title editable through
     the chunk API, a page address), so each is quoted (``quote_source_name``)
-    and cannot close a tag.
+    and cannot close a tag. A chunk GraphRAG returned adds a ``<relations>``
+    subtag with the graph relationships it supports, quoted the same way
+    (``format_graph_relations``).
     """
     if not docs:
         return None
@@ -91,6 +94,9 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
         if url:
             lines.append(f"<url>{url}</url>")
         lines.append(f"<content>\n{doc.get('text', '')}\n</content>")
+        relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
+        if relations:
+            lines.append(f"<relations>\n{relations}\n</relations>")
         lines.append("</document>")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)

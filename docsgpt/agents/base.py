@@ -2106,10 +2106,12 @@ class BaseAgent(ABC):
                 when a parent is redacted. Blocked documents must discard it.
 
         Returns:
-            A copy with guarded ``text`` and no stale ``matched_text``.
+            A copy with guarded ``text`` and no stale ``matched_text`` nor the
+            graph relationships read from the withheld text.
         """
         guarded = {**doc, "text": text}
         guarded.pop("matched_text", None)
+        guarded.pop("graph_relations", None)
         if not preserve_guarded_citation:
             guarded.pop("_guarded_citation_text", None)
         return guarded

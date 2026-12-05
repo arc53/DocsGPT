@@ -33,6 +33,12 @@ from docsgpt.retriever.base import (
     BaseRetriever, SearchOutcome, budget_text, expand_to_parent, parent_dedupe_key,
 )
 from docsgpt.retriever.classic_rag import ClassicRAG
+from docsgpt.retriever.graph_relations import (
+    GRAPH_RELATIONS_KEY,
+    RELATIONS_PER_CHUNK,
+    format_graph_relations,
+    relation_entry,
+)
 from docsgpt.retriever.labels import labels_from_metadata
 from docsgpt.storage.db.source_config import GraphRetrievalConfig
 from docsgpt.tracing.retrieval import (
@@ -59,6 +65,22 @@ SCORE_KIND = "cosine_similarity"
 # better, while entity-only ranking was measured at the conventional 0.85.
 DAMPING_WITH_PASSAGES = 0.5
 DAMPING_ENTITIES_ONLY = 0.85
+
+
+def doc_budget_tokens(doc: Dict[str, Any]) -> int:
+    """What a retrieved doc costs against the document budget, its graph relationships included.
+
+    Args:
+        doc: A retrieved document.
+
+    Returns:
+        int: Its tokens as the prompt renders it.
+    """
+    text = doc.get("text", "")
+    relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
+    if relations:
+        text = f"{text}\n{relations}"
+    return num_tokens_from_string(budget_text(doc.get("filename"), text, doc.get("source_name")))
 
 
 def _idf(doc_freq: Any) -> float:
@@ -673,7 +695,57 @@ class GraphRAGRetriever(BaseRetriever):
             if selected_candidate:
                 cumulative_tokens += doc_tokens
                 selected += 1
+        self._attach_relations(store, source_id, chunk_data, docs, token_budget - cumulative_tokens)
         return docs
+
+    @staticmethod
+    def _attach_relations(
+        store, source_id, chunk_data: Dict[str, Dict[str, Any]], docs: List[Dict[str, Any]], budget: int,
+    ) -> None:
+        """Add the strongest graph relationships behind each graph chunk to its doc (G11).
+
+        The graph only ranked chunks; the model never saw the relationships
+        that led to them. Each doc the graph contributed gets up to
+        ``RELATIONS_PER_CHUNK`` of the relationships its chunk supports, which
+        the prompt renders inside that document (so its ``[n]`` cites them)
+        as quoted data. Spent from what the document budget has left, in rank
+        order; a doc only vector search found has none. Best effort: a failed
+        read leaves the docs as they are.
+
+        Args:
+            store: The graph store.
+            source_id: The source.
+            chunk_data: ``{chunk id: {"text", "metadata"}}`` the graph ranked.
+            docs: The selected docs, changed in place.
+            budget: Tokens the document budget has left.
+        """
+        ids_by_text = {data.get("text"): chunk_id for chunk_id, data in chunk_data.items() if data.get("text")}
+        wanted = {}
+        for index, doc in enumerate(docs):
+            chunk_id = ids_by_text.get(doc.get("matched_text") or doc.get("text"))
+            if chunk_id is not None:
+                wanted[index] = chunk_id
+        if not wanted or budget <= 0:
+            return
+        try:
+            relations = store.relations_for_chunks(
+                source_id, list(dict.fromkeys(wanted.values())), per_chunk=RELATIONS_PER_CHUNK
+            )
+        except Exception as e:
+            logging.warning("GraphRAG could not read the relationships behind %s's chunks: %s", source_id, e)
+            return
+        if not isinstance(relations, dict):
+            return
+        for index, chunk_id in wanted.items():
+            edges = relations.get(chunk_id)
+            if not isinstance(edges, list) or not edges:
+                continue
+            entries = [relation_entry(edge) for edge in edges if isinstance(edge, dict)]
+            cost = num_tokens_from_string(format_graph_relations(entries))
+            if cost > budget:
+                break
+            docs[index][GRAPH_RELATIONS_KEY] = entries
+            budget -= cost
 
     def _classic_for_sources(self, source_ids) -> List[Dict[str, Any]]:
         """Reuse the composed ClassicRAG to retrieve a whole batch of sources.
@@ -814,10 +886,7 @@ class GraphRAGRetriever(BaseRetriever):
         combined_docs: List[Dict[str, Any]] = []
         combined_tokens = 0
         for doc in combined:
-            text = doc.get("text", "")
-            tokens = num_tokens_from_string(
-                budget_text(doc.get("filename"), text, doc.get("source_name"))
-            )
+            tokens = doc_budget_tokens(doc)
             if combined_tokens + tokens < combined_limit:
                 combined_docs.append(doc)
                 combined_tokens += tokens

@@ -47,6 +47,11 @@ class _Store:
             if c in TEXTS
         }
 
+    def relations_for_chunks(self, source_id, chunk_ids, per_chunk=3):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill",
+                "description": "audit events", "weight": 1.0}
+        return {"c-alder": [edge]} if "c-alder" in chunk_ids else {}
+
 
 def _retriever(per_source=None):
     """A retriever without its constructor (which builds a ClassicRAG)."""
@@ -83,6 +88,25 @@ class TestDefaultPath:
         assert VECTOR_ONLY in _texts(docs)
         assert store.calls == ["chunk_similarities"]
         assert retriever.vector_calls == 1
+
+    def test_a_graph_chunk_brings_the_relationships_behind_it(self):
+        """G11: pre-fetch shows the top relations behind the chunks it returns, not chunks alone."""
+        docs = _retriever()._graph_docs_for_source(_Store(), "src", [0.1, 0.2])
+
+        by_text = {doc["text"]: doc for doc in docs}
+        assert by_text[TEXTS["c-alder"]]["graph_relations"] == [
+            {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": "audit events"}
+        ]
+        assert "graph_relations" not in by_text[TEXTS["c-quill"]]
+        assert "graph_relations" not in by_text[VECTOR_ONLY]
+
+    def test_relationships_count_against_the_document_budget(self):
+        from docsgpt.retriever.graph_rag import doc_budget_tokens
+
+        doc = {"text": "Alder.", "filename": "a.md", "graph_relations": [
+            {"source": "Alder", "type": "streams_to", "target": "Quill", "description": "audit events " * 20}
+        ]}
+        assert doc_budget_tokens(doc) > doc_budget_tokens({k: v for k, v in doc.items() if k != "graph_relations"})
 
 
 class TestPerSourceOptions:
