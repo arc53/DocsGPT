@@ -974,6 +974,32 @@ class TestTheAgentWritesAtTheVersionItRead:
         assert "changed since it was read" in result
         assert self._content(pg_conn, source_id, "/docs/a.md") == "two"
 
+    def test_create_over_a_page_deleted_since_it_was_read_conflicts(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        WikiPagesRepository(pg_conn).delete_by_path(source_id, "/a.md")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md") is None
+
+        # Re-read as the conflict says: the page is gone, so a create is a new page.
+        assert "Page not found" in tool.execute_action("wiki_view", path="/a.md")
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+    def test_create_after_the_run_s_own_delete_goes_through(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        tool.execute_action("wiki_delete", path="/a.md")
+
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+        assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
     def test_insert_after_a_human_edit_conflicts(self, pg_wiki, pg_conn):
         tool, source_id = pg_wiki
         self._human_edit(pg_conn, source_id, "/a.md", "one")

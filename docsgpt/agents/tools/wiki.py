@@ -456,6 +456,8 @@ class WikiTool(Tool):
         with db_readonly() as conn:
             page = WikiPagesRepository(conn).get_by_path(self.source_id, path)
         if not page or page.get("content") is None:
+            # Seen gone: a create here now writes a new page.
+            self._seen_versions.pop(path, None)
             return f"Error: Page not found: {path}"
         content = str(page["content"])
         if view_range and len(view_range) == 2:
@@ -527,8 +529,10 @@ class WikiTool(Tool):
             with db_session() as conn:
                 repo = WikiPagesRepository(conn)
                 existing = repo.get_by_path(self.source_id, validated_path)
-                if existing is None and version is not None:
-                    # Read at a version, then deleted: not a new page to write.
+                if existing is None and (version is not None or validated_path in self._seen_versions):
+                    # Read at a version, then deleted by someone else (the
+                    # run's own deletes and renames forget the path): not a
+                    # new page to write.
                     return self._conflict(validated_path)
                 page = repo.upsert(
                     self.source_id,
