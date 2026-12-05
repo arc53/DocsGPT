@@ -116,3 +116,28 @@ def test_transcript_metadata_is_reset_for_each_file(mock_settings, mock_create_s
     with pytest.raises(RuntimeError):
         parser.parse_file(second)
     assert parser.get_file_metadata(second) == {}
+
+
+@patch("docsgpt.stt.upload_limits.settings")
+@patch("docsgpt.parser.file.audio_parser.STTCreator.create_stt")
+@patch("docsgpt.parser.file.audio_parser.settings")
+def test_interleaved_parses_keep_each_files_metadata(mock_settings, mock_create_stt, mock_limit_settings, tmp_path):
+    # Threaded parse pools share the one instance: B's parse landing between A's
+    # parse and A's metadata read must not wipe A's transcript metadata.
+    mock_settings.STT_PROVIDER = "openai"
+    mock_limit_settings.STT_MAX_FILE_SIZE_MB = 25
+    stt = MagicMock()
+    stt.transcribe.side_effect = lambda f, **kw: {"text": f.name, "language": f.stem}
+    mock_create_stt.return_value = stt
+    first, second = tmp_path / "a.wav", tmp_path / "b.wav"
+    first.write_bytes(b"audio")
+    second.write_bytes(b"audio")
+    parser = AudioParser()
+
+    parser.parse_file(first)
+    parser.parse_file(second)
+
+    assert parser.get_file_metadata(first) == {"transcript_language": "a"}
+    assert parser.get_file_metadata(second) == {"transcript_language": "b"}
+    # A read hands the entry over, so nothing piles up on the shared instance.
+    assert parser._transcript_metadata == {}

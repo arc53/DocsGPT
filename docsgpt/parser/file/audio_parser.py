@@ -10,10 +10,12 @@ from docsgpt.stt.upload_limits import enforce_audio_file_size_limit
 class AudioParser(BaseParser):
     def __init__(self, parser_config=None):
         super().__init__(parser_config=parser_config)
-        # The last file's transcript metadata, by path. One instance reads
-        # every audio file of a process (``DEFAULT_FILE_EXTRACTOR``), so it is
-        # cleared for each file: a failed read leaves none behind for that
-        # path, and nothing piles up.
+        # Transcript metadata by path, until ``get_file_metadata`` hands it
+        # over. One instance reads every audio file of a process
+        # (``DEFAULT_FILE_EXTRACTOR``), threaded pools included, so a parse
+        # clears only its own path's entry -- a failed read leaves none behind
+        # for it, and another file's parse in between keeps its own -- and the
+        # read removes it, so nothing piles up.
         self._transcript_metadata: Dict[str, Dict] = {}
 
     def _init_parser(self) -> Dict:
@@ -21,7 +23,7 @@ class AudioParser(BaseParser):
 
     def parse_file(self, file: Path, errors: str = "ignore") -> Union[str, list[str]]:
         _ = errors
-        self._transcript_metadata = {}
+        self._transcript_metadata.pop(str(file), None)
         if not STTCreator.is_enabled(settings.STT_PROVIDER):
             raise DocumentParseError(
                 f"{file.name}: audio files need speech-to-text, which is disabled (STT_PROVIDER=none)."
@@ -54,4 +56,4 @@ class AudioParser(BaseParser):
         return result.get("text", "")
 
     def get_file_metadata(self, file: Path) -> Dict:
-        return self._transcript_metadata.get(str(file), {})
+        return self._transcript_metadata.pop(str(file), {})
