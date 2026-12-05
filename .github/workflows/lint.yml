@@ -41,6 +41,7 @@ jobs:
           uv lock --check
           bash scripts/export_requirements.sh
           git diff --exit-code -- docsgpt/requirements.txt docsgpt/requirements-docling.txt docsgpt/requirements-milvus.txt \
+            docsgpt/requirements-elasticsearch.txt docsgpt/requirements-mongodb.txt \
             docsgpt/requirements-decisions-torch.txt tests/requirements.txt deployment/sandbox/requirements.lock
 
       # deployment/sandbox/{requirements.txt,install-system.sh,sandbox.env,manifest.json}

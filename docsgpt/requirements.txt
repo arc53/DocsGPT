@@ -1994,10 +1994,6 @@ openapi-pydantic==0.6.0 \
     --hash=sha256:11f3ac6ad41521fc156381ec587246b0c0ecea523bd9565ed74d3e7fac9d91cd \
     --hash=sha256:8bd6d548a250da37db96f461bcd52b3468e8834ad7d6db14b00a6b2ebbd163a3
     # via fastmcp-slim
-openapi3-parser==2.0.0 \
-    --hash=sha256:3ad834fbc5dd1d63f50424a0fcf9b73bf69fac6cd060e42399b79221daa9042c \
-    --hash=sha256:9b3f2b7a8d91acf6afef231479339538578bb9421fb425ecf049bd2494e27395
-    # via docsgpt
 openpyxl==3.1.5 \
     --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 \
     --hash=sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050
@@ -2695,7 +2691,6 @@ pydantic==2.14.3 \
     #   mcp-types
     #   openai
     #   openapi-pydantic
-    #   openapi3-parser
     #   pydantic-settings
     #   qdrant-client
 pydantic-core==2.50.4 \
@@ -3145,7 +3140,6 @@ pyyaml==6.0.3 \
     #   fastmcp-slim
     #   huggingface-hub
     #   jsonschema-path
-    #   openapi3-parser
     #   uvicorn
 qdrant-client==1.20.0 \
     --hash=sha256:0ab261197a497d16f3bf8a663c22e994f485c9fd7212d3c8b07c1a9de32fc152 \
@@ -3165,7 +3159,6 @@ referencing==0.37.0 \
     #   jsonschema
     #   jsonschema-path
     #   jsonschema-specifications
-    #   openapi3-parser
 regex==2026.11.9 \
     --hash=sha256:022c80076ecb4a1e967c6ff9feeecfdfc364183281667056d1953cd345b0b9a8 \
     --hash=sha256:04e1c78cba5e3edd5400e9d7319a3036f652faa599bfabbf888fec584a9a4772 \

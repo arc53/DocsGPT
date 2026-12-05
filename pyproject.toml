@@ -78,7 +78,6 @@ dependencies = [
   # fastembed's runtime: local embeddings execute on it.
   "onnxruntime>=1.28.0,<2",
   "openai>=3.26.0,<4",
-  "openapi3-parser>=2.0.0,<3",
   # pandas reads .xlsx through openpyxl but does not depend on it.
   "openpyxl>=3.1.5,<4",
   # Imported directly by docsgpt.tracing to replay traces as GenAI spans.
