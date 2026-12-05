@@ -1,5 +1,6 @@
 """Base schema for readers."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
 
 from docsgpt.parser.schema.schema import BaseDocument
 from docsgpt.vectorstore.document_class import Document as VectorDocument
@@ -11,7 +12,19 @@ class Document(BaseDocument):
 
     This document connects to data sources.
 
+    Attributes:
+        parse: The parse record of the file the document was read from
+            (``docsgpt.parser.parse_record``), shared by its parsed documents
+            and the chunks cut from them, so a document's catalog row can
+            carry it. Held in memory only: it is never chunk metadata.
+        layout: Where the document sits in its file's parsed text, and what
+            the parse knows about positions in it
+            (``docsgpt.parser.chunk_locators.Layout``). A chunker reads it;
+            nothing stores it.
     """
+
+    parse: Optional[Dict[str, Any]] = field(default=None, repr=False, compare=False)
+    layout: Optional[Any] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Post init."""
@@ -34,9 +47,14 @@ class Document(BaseDocument):
         nothing here may overwrite it. A loader that knows the provider's id
         hands it to the document's key instead (``FileEntry.id``, a remote
         loader's ``*_key``).
+
+        The parse record rides along as an attribute (``parse``), for the
+        document's catalog row; it is not metadata, so no store keeps it.
         """
         metadata = self.extra_info or {}
-        return VectorDocument(page_content=self.text, metadata=metadata)
+        vector = VectorDocument(page_content=self.text, metadata=metadata)
+        vector.parse = self.parse
+        return vector
 
     @classmethod
     def from_vector_format(cls, doc: VectorDocument) -> "Document":

@@ -13,6 +13,7 @@ import logging
 import re
 from typing import List, Optional, Set
 
+from docsgpt.parser.chunk_locators import merge_small_sections, position_chunks
 from docsgpt.parser.chunking import Chunker
 from docsgpt.parser.chunking_creator import ChunkerCreator
 from docsgpt.parser.file.markdown_parser import MarkdownParser
@@ -80,6 +81,28 @@ class _BaseStrategyChunker:
                 "token_count": self._token_count(text),
             },
         )
+
+    def chunk(self, documents: List[Document]) -> List[Document]:
+        """Chunk parsed documents, giving each chunk its place in its document.
+
+        Small neighbouring heading sections of one file are merged first (D19);
+        each chunk gets ``ordinal``, its character range and ``loc``
+        (``docsgpt.parser.chunk_locators``), and no file-level metadata (D20).
+
+        Args:
+            documents: Parsed documents.
+
+        Returns:
+            Their chunks, in order.
+        """
+        documents = merge_small_sections(
+            documents, self.counter.count, self.min_tokens, self.max_tokens, Document,
+        )
+        return position_chunks(documents, lambda doc: self._split([doc]), Document)
+
+    def _split(self, documents: List[Document]) -> List[Document]:
+        """Cut documents into chunks, the strategy's own way."""
+        raise NotImplementedError
 
     def _merge_to_min(self, pieces: List[str], joiner: str) -> List[str]:
         """Accumulate pieces up to ``max_tokens``, flushing past ``min_tokens``."""
@@ -229,7 +252,7 @@ class RecursiveChunker(_BaseStrategyChunker):
                 bounded.append(text)
         return bounded
 
-    def chunk(self, documents: List[Document]) -> List[Document]:
+    def _split(self, documents: List[Document]) -> List[Document]:
         """Split documents into chunks using recursive splitting with token overlap.
 
         Args:
@@ -297,7 +320,7 @@ class MarkdownChunker(_BaseStrategyChunker):
                 sections.append(section)
         return sections
 
-    def chunk(self, documents: List[Document]) -> List[Document]:
+    def _split(self, documents: List[Document]) -> List[Document]:
         processed: List[Document] = []
         for doc in documents:
             part_index = 0
@@ -329,12 +352,12 @@ class ParentChildChunker(_BaseStrategyChunker):
         size = self.min_tokens if self.min_tokens > 0 else 50
         return min(size, self.max_tokens)
 
-    def chunk(self, documents: List[Document]) -> List[Document]:
+    def _split(self, documents: List[Document]) -> List[Document]:
         processed: List[Document] = []
         child_size = self._child_size()
         for doc in documents:
             part_index = 0
-            for parent_text in self._split_by_tokens(doc.text):
+            for parent_index, parent_text in enumerate(self._split_by_tokens(doc.text)):
                 if not parent_text.strip():
                     continue
                 for child_text in split_to_token_limit(
@@ -353,6 +376,7 @@ class ParentChildChunker(_BaseStrategyChunker):
                             "token_count": self.counter.count(child_text),
                             "parent_text": parent_text,
                         },
+                        layout={"parent": parent_index},
                     )
                     processed.append(child)
                     part_index += 1
@@ -409,7 +433,7 @@ class SemanticChunker(_BaseStrategyChunker):
             duplicate_headers=self.duplicate_headers,
         )
         recursive.counter = self.counter
-        return recursive.chunk(documents)
+        return recursive._split(documents)
 
     def _breakpoints(self, embeddings) -> set:
         """Indices after which a new chunk starts, from high-distance gaps."""
@@ -491,7 +515,7 @@ class SemanticChunker(_BaseStrategyChunker):
         groups = self._group(sentences, breakpoints)
         return [g for g in self._enforce_tokens(groups) if g.strip()]
 
-    def chunk(self, documents: List[Document]) -> List[Document]:
+    def _split(self, documents: List[Document]) -> List[Document]:
         processed: List[Document] = []
         for doc in documents:
             try:
