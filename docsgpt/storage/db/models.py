@@ -830,11 +830,60 @@ wiki_pages_table = Table(
     Column("content_hash", Text),
     Column("embed_status", Text, nullable=False, server_default="pending"),
     Column("updated_by", Text),
+    # The channel of the last write: human, agent, api_key, widget or conversion.
     Column("updated_via", Text),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("created_by", Text),
+    # A converted page's original documents: [{source_id, doc_id, doc_key, path, title, url, upstream_id}].
+    Column("origin_documents", JSONB),
     UniqueConstraint("source_id", "path", name="wiki_pages_source_path_uidx"),
+    CheckConstraint(
+        "updated_via IS NULL OR updated_via IN ('human', 'agent', 'api_key', 'widget', 'conversion')",
+        name="wiki_pages_updated_via_chk",
+    ),
+    CheckConstraint(
+        "origin_documents IS NULL OR jsonb_typeof(origin_documents) = 'array'",
+        name="wiki_pages_origin_documents_chk",
+    ),
 )
+
+# A wiki page's history: the last 50 revisions per page, full content. A
+# delete writes a tombstone (the page's last content), so revisions outlive
+# their page row and go with the source.
+wiki_page_revisions_table = Table(
+    "wiki_page_revisions",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    Column("page_id", UUID(as_uuid=True), nullable=False),
+    Column("source_id", UUID(as_uuid=True), ForeignKey("sources.id", ondelete="CASCADE"), nullable=False),
+    Column("path", Text, nullable=False),
+    Column("version", Integer, nullable=False),
+    # create, edit, rename, delete (the tombstone) or restore.
+    Column("action", Text, nullable=False),
+    Column("title", Text),
+    Column("content", Text),
+    Column("content_hash", Text),
+    # The person who wrote it; NULL for an API-key or widget run.
+    Column("actor", Text),
+    Column("channel", Text),
+    Column("agent_id", UUID(as_uuid=True), ForeignKey("agents.id", ondelete="SET NULL")),
+    Column("conversation_id", UUID(as_uuid=True)),
+    Column("message_id", UUID(as_uuid=True)),
+    # The revision a restore copied.
+    Column("restored_from", UUID(as_uuid=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("page_id", "version", name="wiki_page_revisions_page_version_key"),
+    CheckConstraint(
+        "action IN ('create', 'edit', 'rename', 'delete', 'restore')", name="wiki_page_revisions_action_chk",
+    ),
+    CheckConstraint(
+        "channel IS NULL OR channel IN ('human', 'agent', 'api_key', 'widget', 'conversion')",
+        name="wiki_page_revisions_channel_chk",
+    ),
+)
+
+Index("wiki_page_revisions_source_path_idx", wiki_page_revisions_table.c.source_id, wiki_page_revisions_table.c.path)
 
 Index(
     "wiki_pages_source_path_prefix_idx",

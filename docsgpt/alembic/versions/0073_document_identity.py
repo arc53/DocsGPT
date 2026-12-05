@@ -31,11 +31,23 @@
   another cluster, gets the same at boot (the FK only where it shares this
   database).
 
-The one migration of the document-identity work: later tables of that work
-(wiki revisions) are added to this revision rather than to a new one.
+* Wiki revisions: ``wiki_page_revisions`` keeps each page's history (full
+  content, the last 50 per page; the writer keeps the cap and collapses one
+  agent run's consecutive edits). A delete writes a tombstone revision holding
+  the page's last content, so the history has no FK to ``wiki_pages`` and goes
+  with the source instead. Each revision names who wrote it (``actor``), the
+  channel (``human``, ``agent``, ``api_key``, ``widget``, ``conversion``) and,
+  for an agent's write, its agent, conversation and message. Every existing
+  page gets its current state as its first revision. ``wiki_pages`` gains
+  ``created_by`` and ``origin_documents`` (the documents a converted page was
+  made from), and ``updated_via`` is held to the five channels.
 
-Idempotent both ways; downgrade drops the catalog, ``graph_assertions`` and the
-graph FKs (the graph tables themselves stay).
+The one migration of the document-identity work: later tables of that work
+are added to this revision rather than to a new one.
+
+Idempotent both ways; downgrade drops the catalog, ``graph_assertions``, the
+graph FKs (the graph tables themselves stay), the wiki history and the pages'
+new columns.
 
 Revision ID: 0073_document_identity
 Revises: 0072_source_record
@@ -138,13 +150,94 @@ def _downgrade_graph_evidence() -> None:
     op.execute("DROP TABLE IF EXISTS graph_assertions")
 
 
+#: The channels a wiki write comes through (decision D30; ``conversion`` is D31).
+WIKI_CHANNELS = ("human", "agent", "api_key", "widget", "conversion")
+#: What a wiki revision records.
+WIKI_ACTIONS = ("create", "edit", "rename", "delete", "restore")
+
+
+def _sql_list(values: tuple) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
+def _upgrade_wiki_revisions() -> None:
+    """Create ``wiki_page_revisions``, add the pages' new columns and checks, and seed each page's first revision."""
+    op.execute("ALTER TABLE wiki_pages ADD COLUMN IF NOT EXISTS created_by text")
+    op.execute("ALTER TABLE wiki_pages ADD COLUMN IF NOT EXISTS origin_documents jsonb")
+    # NOT VALID: a row an older release wrote is left as it is; every write from now on is checked.
+    _add_constraint(
+        "wiki_pages", "wiki_pages_updated_via_chk",
+        f"CHECK (updated_via IS NULL OR updated_via IN ({_sql_list(WIKI_CHANNELS)})) NOT VALID",
+    )
+    _add_constraint(
+        "wiki_pages", "wiki_pages_origin_documents_chk",
+        "CHECK (origin_documents IS NULL OR jsonb_typeof(origin_documents) = 'array')",
+    )
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS wiki_page_revisions (
+            id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            page_id          uuid NOT NULL,
+            source_id        uuid NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            path             text NOT NULL,
+            version          integer NOT NULL,
+            action           text NOT NULL,
+            title            text,
+            content          text,
+            content_hash     text,
+            actor            text,
+            channel          text,
+            agent_id         uuid REFERENCES agents(id) ON DELETE SET NULL,
+            conversation_id  uuid,
+            message_id       uuid,
+            restored_from    uuid,
+            created_at       timestamptz NOT NULL DEFAULT now()
+        )
+        """
+    )
+    checks = {
+        # A page's history in order; also its index.
+        "wiki_page_revisions_page_version_key": "UNIQUE (page_id, version)",
+        "wiki_page_revisions_action_chk": f"CHECK (action IN ({_sql_list(WIKI_ACTIONS)}))",
+        "wiki_page_revisions_channel_chk": f"CHECK (channel IS NULL OR channel IN ({_sql_list(WIKI_CHANNELS)}))",
+    }
+    for name, definition in checks.items():
+        _add_constraint("wiki_page_revisions", name, definition)
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS wiki_page_revisions_source_path_idx ON wiki_page_revisions (source_id, path)"
+    )
+    # Each page's state now is its first revision, so the first edit after this can be undone.
+    op.execute(
+        f"""
+        INSERT INTO wiki_page_revisions
+            (page_id, source_id, path, version, action, title, content, content_hash, actor, channel, created_at)
+        SELECT id, source_id, path, version, CASE WHEN version = 1 THEN 'create' ELSE 'edit' END,
+               title, content, content_hash, updated_by,
+               CASE WHEN updated_via IN ({_sql_list(WIKI_CHANNELS)}) THEN updated_via END, updated_at
+        FROM wiki_pages
+        ON CONFLICT (page_id, version) DO NOTHING
+        """
+    )
+
+
+def _downgrade_wiki_revisions() -> None:
+    """Drop the wiki history and the pages' new columns and checks."""
+    op.execute("DROP TABLE IF EXISTS wiki_page_revisions")
+    op.execute("ALTER TABLE wiki_pages DROP CONSTRAINT IF EXISTS wiki_pages_updated_via_chk")
+    op.execute("ALTER TABLE wiki_pages DROP CONSTRAINT IF EXISTS wiki_pages_origin_documents_chk")
+    op.execute("ALTER TABLE wiki_pages DROP COLUMN IF EXISTS origin_documents")
+    op.execute("ALTER TABLE wiki_pages DROP COLUMN IF EXISTS created_by")
+
+
 def upgrade() -> None:
-    """Create the document catalog, then the graph's evidence and source FKs."""
+    """Create the document catalog, then the graph's evidence and source FKs, then the wiki history."""
     _upgrade_source_documents()
     _upgrade_graph_evidence()
+    _upgrade_wiki_revisions()
 
 
 def downgrade() -> None:
-    """Undo the graph evidence, then drop the document catalog (its constraints and trigger go with it)."""
+    """Undo the wiki history and the graph evidence, then drop the document catalog and its trigger."""
+    _downgrade_wiki_revisions()
     _downgrade_graph_evidence()
     op.execute("DROP TABLE IF EXISTS source_documents")

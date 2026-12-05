@@ -229,3 +229,105 @@ def test_a_graph_kept_elsewhere_is_left_to_boot(pg_conn):
         assert _graph_fks(pg_conn) == set()
         migration.downgrade()
         assert not _table_exists(pg_conn, "source_documents")
+
+
+# -- wiki revisions (M09b) ---------------------------------------------------
+
+def _wiki_columns(conn, table: str) -> dict:
+    return {
+        row[0]: (row[1], row[2]) for row in conn.execute(text(
+            "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = :t"
+        ), {"t": table})
+    }
+
+
+def _wiki_page(conn, source_id: str, path: str = "/a.md") -> str:
+    return str(conn.execute(text(
+        "INSERT INTO wiki_pages (source_id, path, content) VALUES (:s, :p, 'x') RETURNING id"
+    ), {"s": source_id, "p": path}).scalar())
+
+
+def test_wiki_revisions_round_trip(pg_conn):
+    """The revisions table and the pages' new columns come and go with the migration, idempotently."""
+    migration = importlib.import_module(MIGRATION)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+        assert _table_exists(pg_conn, "wiki_page_revisions")
+        assert {"created_by", "origin_documents"} <= set(_wiki_columns(pg_conn, "wiki_pages"))
+
+        migration.downgrade()
+        migration.downgrade()
+        assert not _table_exists(pg_conn, "wiki_page_revisions")
+        assert not {"created_by", "origin_documents"} & set(_wiki_columns(pg_conn, "wiki_pages"))
+
+        # A page written before the upgrade gets its state as its first revision, once.
+        source = str(SourcesRepository(pg_conn).create("wiki", user_id="u", type="wiki")["id"])
+        page = _wiki_page(pg_conn, source)
+        pg_conn.execute(text("UPDATE wiki_pages SET version = 3, updated_via = 'agent' WHERE id = :p"), {"p": page})
+        migration.upgrade()
+        migration.upgrade()
+        seeded = pg_conn.execute(text(
+            "SELECT version, action, content, channel FROM wiki_page_revisions WHERE page_id = :p"
+        ), {"p": page}).all()
+        assert [tuple(row) for row in seeded] == [(3, "edit", "x", "agent")]
+
+
+def test_the_wiki_columns_match_the_model(pg_conn):
+    from docsgpt.storage.db.models import wiki_page_revisions_table, wiki_pages_table
+
+    revisions = _wiki_columns(pg_conn, "wiki_page_revisions")
+    assert set(revisions) == {column.name for column in wiki_page_revisions_table.c}
+    pages = _wiki_columns(pg_conn, "wiki_pages")
+    assert set(pages) == {column.name for column in wiki_pages_table.c}
+    assert pages["origin_documents"] == ("jsonb", "YES")
+    assert revisions["page_id"] == ("uuid", "NO")
+    assert revisions["source_id"] == ("uuid", "NO")
+    assert revisions["version"] == ("integer", "NO")
+    assert revisions["content"] == ("text", "YES")
+
+
+def test_a_revision_outlives_its_page_but_goes_with_its_source(pg_conn):
+    """A deleted page's tombstone stays to restore it from; deleting the wiki takes its history."""
+    sources = SourcesRepository(pg_conn)
+    source = str(sources.create("wiki", user_id="u", type="wiki")["id"])
+    page = _wiki_page(pg_conn, source)
+    pg_conn.execute(text(
+        "INSERT INTO wiki_page_revisions (page_id, source_id, path, version, action, content, channel) "
+        "VALUES (:p, :s, '/a.md', 1, 'delete', 'x', 'human')"
+    ), {"p": page, "s": source})
+    pg_conn.execute(text("DELETE FROM wiki_pages WHERE id = :p"), {"p": page})
+    count = "SELECT count(*) FROM wiki_page_revisions WHERE page_id = :p"
+    assert pg_conn.execute(text(count), {"p": page}).scalar() == 1
+
+    assert sources.delete(source, "u")
+    assert pg_conn.execute(text(count), {"p": page}).scalar() == 0
+
+
+@pytest.mark.parametrize("statement", [
+    # Channels are the five D30 names.
+    "INSERT INTO wiki_page_revisions (page_id, source_id, path, version, action, channel) "
+    "VALUES (gen_random_uuid(), :source, '/a.md', 1, 'edit', 'telepathy')",
+    # Actions are create, edit, rename, delete, restore.
+    "INSERT INTO wiki_page_revisions (page_id, source_id, path, version, action) "
+    "VALUES (gen_random_uuid(), :source, '/a.md', 1, 'shred')",
+    # One revision per page version.
+    "INSERT INTO wiki_page_revisions (page_id, source_id, path, version, action) "
+    "VALUES (:page, :source, '/a.md', 1, 'edit')",
+    # A page's channel is one of them too.
+    "UPDATE wiki_pages SET updated_via = 'telepathy' WHERE id = :page",
+    # Origin documents are a list.
+    "UPDATE wiki_pages SET origin_documents = '{}'::jsonb WHERE id = :page",
+])
+def test_the_wiki_tables_refuse_a_row_that_breaks_the_contract(pg_conn, statement):
+    source = str(SourcesRepository(pg_conn).create("wiki", user_id="u", type="wiki")["id"])
+    page = _wiki_page(pg_conn, source)
+    pg_conn.execute(text(
+        "INSERT INTO wiki_page_revisions (page_id, source_id, path, version, action) "
+        "VALUES (:p, :s, '/a.md', 1, 'create')"
+    ), {"p": page, "s": source})
+    savepoint = pg_conn.begin_nested()
+    with pytest.raises(IntegrityError):
+        pg_conn.execute(text(statement), {"source": source, "page": page})
+    savepoint.rollback()
