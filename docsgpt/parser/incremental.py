@@ -35,6 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
+from docsgpt.storage.db.document_identity import is_manual_chunk
 
 #: Format of the manifests below; a manifest of another format is ignored, so the sync is a full one.
 MANIFEST_FORMAT = 1
@@ -998,7 +999,7 @@ def rehash_paths(manifest: Dict[str, Dict[str, Any]], loaded: Iterable[str], sam
 
 
 def chunks_by_path(store: Any, key: Optional[Callable[[dict], str]] = None) -> Dict[str, List[Any]]:
-    """Every chunk of the store, grouped by the path ``key`` reads from its metadata, from one listing.
+    """Every chunk of the store but the manual ones (D23), grouped by the path ``key`` reads, from one listing.
 
     Args:
         store: The source's vector store.
@@ -1011,8 +1012,22 @@ def chunks_by_path(store: Any, key: Optional[Callable[[dict], str]] = None) -> D
     key = key or source_path_key
     found: Dict[str, List[Any]] = {}
     for chunk in _list_chunks(store):
-        found.setdefault(key(_metadata_of(chunk)), []).append(chunk)
+        metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata):
+            # Added by hand (D23): no file's chunk.
+            continue
+        found.setdefault(key(metadata), []).append(chunk)
     return found
+
+
+def manual_chunks(store: Any) -> List[Any]:
+    """The chunks someone added by hand (D23), from one listing of the store.
+
+    Raises:
+        NotImplementedError: The store cannot list its chunks.
+        Exception: Whatever listing the store raised.
+    """
+    return [chunk for chunk in _list_chunks(store) if is_manual_chunk(_metadata_of(chunk))]
 
 
 def _chunk_text(chunk: Any) -> str:
@@ -1246,7 +1261,7 @@ def _list_chunks(store: Any) -> List[Any]:
 def chunk_ids_by_path(
     store: Any, paths: Iterable[str], key: Callable[[dict], str] = source_path_key,
 ) -> Dict[str, List[str]]:
-    """The ids of the chunks at each of ``paths``, from one listing of the store.
+    """The ids of the chunks at each of ``paths``, from one listing of the store; never a manual chunk (D23).
 
     Args:
         store: The source's vector store.
@@ -1265,7 +1280,11 @@ def chunk_ids_by_path(
         return {}
     found: Dict[str, List[str]] = {}
     for chunk in _list_chunks(store):
-        path = key(_metadata_of(chunk))
+        metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata):
+            # Added by hand (D23): deleting a file's chunks leaves it.
+            continue
+        path = key(metadata)
         cid = _chunk_id(chunk)
         if path in wanted and cid:
             found.setdefault(path, []).append(cid)

@@ -250,6 +250,28 @@ _DATE_FIELDS = ("origin_created_at", "origin_modified_at")
 REVISION_FIELD = "revision"
 
 
+#: The chunk key that marks a chunk someone added by hand (the chunk API), and its value (D23). Not
+#: ``origin``, which holds a document's upstream facts. A sync or a re-ingest never deletes a manual chunk
+#: with its document's chunks, a full rebuild carries it over, and it never makes a catalog row: it keeps
+#: the ``doc_id`` of the document it was added to, if any, and is shown under "Added by hand" once that
+#: document is gone. Only a re-ingest asked to remove them deletes manual chunks.
+CHUNK_ORIGIN_FIELD = "chunk_origin"
+MANUAL_ORIGIN = "manual"
+#: After this many failed syncs in a row a document is shown as stale (D1); it is still never deleted
+#: until a sync confirms it gone upstream.
+STALE_AFTER_FAILURES = 5
+
+
+def is_manual_chunk(metadata: Any) -> bool:
+    """Whether a chunk's metadata marks it as added by hand (:data:`CHUNK_ORIGIN_FIELD`)."""
+    return isinstance(metadata, Mapping) and metadata.get(CHUNK_ORIGIN_FIELD) == MANUAL_ORIGIN
+
+
+def is_stale(failures: Any) -> bool:
+    """Whether a document whose fetch failed ``failures`` syncs in a row is shown as stale (D1)."""
+    return isinstance(failures, int) and failures >= STALE_AFTER_FAILURES
+
+
 def _clean_text(value: Any) -> Optional[str]:
     """A fact as stripped text without NUL characters; ``None`` when that is empty or the value is no scalar."""
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
@@ -440,6 +462,9 @@ def records_from_chunks(
         text, metadata = _text_and_metadata(chunk)
         doc_key = metadata.get("doc_key")
         if not text.strip() or not metadata.get("doc_id") or not isinstance(doc_key, str) or doc_key in records:
+            continue
+        if is_manual_chunk(metadata):
+            # Added by hand: it describes no document of its own.
             continue
         parse, properties = _parse_of(chunk)
         # Upstream's facts (the loader's) win; the file's own properties fill only what upstream left empty.

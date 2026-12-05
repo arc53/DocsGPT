@@ -86,6 +86,12 @@ class TestStampedChunks:
         assert plan.stamped == 1
         assert {record.doc_key for record in plan.records} == {"a.md", "b.md"}
 
+    def test_a_chunk_added_by_hand_is_left_alone(self):
+        """D23: it keeps what the chunk API gave it, and makes no document of its own."""
+        plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", source="a.md", chunk_origin="manual")])
+
+        assert plan.updates == {} and plan.records == [] and plan.legacy == 0
+
     def test_a_blank_chunk_is_stamped_but_makes_no_row(self):
         plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", "   ", source="a.md")])
 

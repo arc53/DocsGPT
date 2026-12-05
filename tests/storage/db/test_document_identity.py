@@ -264,3 +264,29 @@ class TestDocumentFacts:
         assert record.author == "Drive owner"
         assert record.origin_modified_at.isoformat() == "2024-03-01T00:00:00+00:00"
         assert record.origin_created_at.isoformat() == "2020-01-01T00:00:00+00:00"
+
+
+@pytest.mark.unit
+class TestManualChunksAndStaleness:
+    """D23 and D1 (M06b): a chunk added by hand, and a document whose fetch kept failing."""
+
+    def test_a_chunk_is_manual_only_when_marked(self):
+        from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
+
+        assert is_manual_chunk({CHUNK_ORIGIN_FIELD: MANUAL_ORIGIN})
+        assert not is_manual_chunk({"origin": {"size": 3}})
+        assert not is_manual_chunk({})
+        assert not is_manual_chunk(None)
+
+    def test_a_document_is_stale_after_five_failed_syncs_in_a_row(self):
+        from docsgpt.storage.db.document_identity import STALE_AFTER_FAILURES, is_stale
+
+        assert STALE_AFTER_FAILURES == 5
+        assert [is_stale(n) for n in (0, 4, 5, 9)] == [False, False, True, True]
+        assert not is_stale(None)
+
+    def test_a_manual_chunk_makes_no_row(self):
+        from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN
+
+        meta = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="Mine")
+        assert ident.records_from_chunks([{"text": "x", "metadata": {**meta, CHUNK_ORIGIN_FIELD: MANUAL_ORIGIN}}]) == []

@@ -359,3 +359,16 @@ class SourceDocumentsRepository:
             {"source_id": str(source_id), "key": doc_key},
         ).fetchone()
         return row_to_dict(row) if row is not None else None
+
+    def get_by_path(self, source_id: Any, path: str) -> Optional[Dict[str, Any]]:
+        """The row of the source's document at ``path`` (the first by key when several share it), or ``None``."""
+        if not isinstance(path, str) or not path:
+            return None
+        row = self._conn.execute(
+            text(
+                "SELECT * FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND path = :path "
+                "ORDER BY doc_key LIMIT 1"
+            ),
+            {"source_id": str(source_id), "path": path},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None

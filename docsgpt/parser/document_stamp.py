@@ -40,6 +40,7 @@ from docsgpt.parser.upload_documents import upload_content_hashes, upload_origin
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
     github_key,
+    is_manual_chunk,
     linear_key,
     normalize_relative_path,
     provider_item_key,
@@ -381,7 +382,7 @@ def plan_stamp(
 ) -> StampPlan:
     """What stamping a source writes: identity onto its legacy chunks, and its documents' rows.
 
-    A chunk that carries ``doc_id`` is left alone. Every other chunk gets the
+    A chunk that carries ``doc_id``, or was added by hand, is left alone. Every other chunk gets the
     identity its origin's rule recovers (``stamp_chunk_metadata``; ``source``
     and every other key kept) or, without one, stays legacy.
 
@@ -396,12 +397,15 @@ def plan_stamp(
         The plan; ``records`` covers the documents stamped before as well.
     """
     listed = [_chunk_parts(chunk) for chunk in chunks]
-    legacy_meta = [meta for _, _, meta in listed if not meta.get("doc_id")]
+    legacy_meta = [meta for _, _, meta in listed if not meta.get("doc_id") and not is_manual_chunk(meta)]
     origin, resolve = resolver_for(source, legacy_meta, remote_files, structure_files)
     plan = StampPlan(origin=origin)
     identities: Dict[str, Identity] = {}
     with_identity: List[Dict[str, Any]] = []
     for chunk_id, text, metadata in listed:
+        if is_manual_chunk(metadata):
+            # Added by hand (D23): attached by the chunk API, or not at all.
+            continue
         if metadata.get("doc_id") and isinstance(metadata.get("doc_key"), str):
             plan.stamped += 1
             with_identity.append({"text": text, "metadata": metadata})

@@ -445,6 +445,17 @@ class TestChunkEdits:
         assert incremental.chunk_ids_by_path(store, ["a", "x"]) == {"a": ["1", "3"]}
         store.get_chunks.assert_called_once()
 
+    def test_a_chunk_added_by_hand_is_never_one_of_its_files_chunks(self):
+        """D23: a sync or re-ingest deletes a file's chunks by path; one added by hand stays."""
+        hand = {"source": "a", "file_path": "a", "chunk_origin": "manual"}
+        store = self._store([
+            {"doc_id": "1", "metadata": {"source": "a", "file_path": "a"}},
+            {"doc_id": "2", "metadata": hand},
+        ])
+        assert incremental.chunk_ids_by_path(store, ["a"]) == {"a": ["1"]}
+        assert [c["doc_id"] for c in incremental.chunks_by_path(store)["a"]] == ["1"]
+        assert incremental.manual_chunks(store) == [{"doc_id": "2", "metadata": hand}]
+
     def test_a_store_that_cannot_list_raises(self):
         with pytest.raises(NotImplementedError):
             incremental.chunk_ids_by_path(self._store(None), ["a"])

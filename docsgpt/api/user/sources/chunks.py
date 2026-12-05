@@ -16,10 +16,12 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
+from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
-from docsgpt.storage.db.source_record import same_model, source_model
+from docsgpt.storage.db.source_record import SourceOperationalState, same_model, source_model
 from docsgpt.utils import check_required_fields, num_tokens_from_string
 from docsgpt.vectorstore.base import InvalidChunkMetadataError, ParentClearError
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -92,6 +94,59 @@ def _model_refusal(doc: dict):
         source_model=built_with,
         current_model=settings.EMBEDDINGS_NAME,
     )
+
+
+def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
+    """A hand-added chunk's metadata: marked manual and tied to the document it was added to (D23).
+
+    The document is the one the caller names by ``doc_id`` when it is this
+    source's, else the one at the path the chunk was added under (``path``,
+    else ``source``). The chunk takes that document's identity (``doc_id``,
+    ``doc_key``, ``path``, ``filename``, ``url``) and its title when the
+    caller gave none. Without one it is unattached: an identity the caller
+    sent is dropped, never trusted. A lookup that fails leaves it unattached.
+
+    Args:
+        source_id: The source.
+        metadata: The metadata the caller sent (with ``token_count``).
+
+    Returns:
+        The metadata to store.
+    """
+    meta = {key: value for key, value in metadata.items() if key not in ("doc_id", "doc_key")}
+    meta[CHUNK_ORIGIN_FIELD] = MANUAL_ORIGIN
+    row = None
+    try:
+        with db_readonly() as conn:
+            repo = SourceDocumentsRepository(conn)
+            if metadata.get("doc_id"):
+                row = repo.get(source_id, metadata["doc_id"])
+            if row is None:
+                path = metadata.get("path") or metadata.get("source")
+                row = repo.get_by_path(source_id, path) if isinstance(path, str) else None
+    except Exception as err:  # noqa: BLE001 - the chunk is still added, unattached
+        current_app.logger.warning(f"Could not find the document of a chunk added to source {source_id}: {err}")
+    if row is None:
+        return meta
+    meta.update({"doc_id": str(row["id"]), "doc_key": row["doc_key"]})
+    for name in ("path", "filename", "url"):
+        if row.get(name):
+            meta[name] = row[name]
+    if not str(meta.get("title") or "").strip() and row.get("title"):
+        meta["title"] = row["title"]
+    return meta
+
+
+def _note_manual_chunks(doc: dict) -> None:
+    """Mark the source as holding chunks added by hand (``metadata.manual_chunks``), once; best effort."""
+    state = SourceOperationalState.parse(doc.get("metadata"))
+    if state.manual_chunks:
+        return
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", True)
+    except Exception as err:  # noqa: BLE001 - the chunk is added; the tree just won't look for orphans yet
+        current_app.logger.warning(f"Could not mark source {doc.get('id')} as holding manual chunks: {err}")
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -527,10 +582,12 @@ class AddChunk(Resource):
         refusal = _model_refusal(doc)
         if refusal is not None:
             return refusal
+        metadata = _manual_chunk_metadata(str(doc["id"]), metadata)
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
                 chunk_id = store.add_chunk(text, metadata)
+                _note_manual_chunks(doc)
                 _adjust_counts(doc, text_added=text, chunks=1)
                 _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
@@ -714,7 +771,8 @@ def _update_chunk(
 
     if metadata is not None:
         new_metadata = existing_chunk["metadata"].copy()
-        new_metadata.update(metadata)
+        # Whether the chunk was added by hand is the add route's to say (D23), never an edit's.
+        new_metadata.update({key: value for key, value in metadata.items() if key != CHUNK_ORIGIN_FIELD})
     else:
         new_metadata = existing_chunk["metadata"].copy()
     text_changed = text is not None and text != existing_chunk.get("text")
