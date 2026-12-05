@@ -10,8 +10,8 @@ from docsgpt.parser import incremental
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
 
 
-def _entry(fid, path, version="v1"):
-    return FileEntry(id=fid, path=path, version=version, url=f"u/{fid}")
+def _entry(fid, path, version="v1", url=None):
+    return FileEntry(id=fid, path=path, version=version, url=url)
 
 
 def _record(path, version="v1", tokens=5):
@@ -158,6 +158,21 @@ class TestPlanConnectorSync:
             {"a": _record("a.md", version=None)}, SelectionListing([_entry("a", "a.md")]), {},
         )
         assert [e.id for _, e in plan.changed] == ["a"]
+
+    def test_a_new_link_alone_rewrites_metadata_without_a_download(self):
+        """Finding 5: a link that changed while the version did not is not left stale."""
+        manifest = {"a": {**_record("a.md"), "url": "https://old/a"}, "b": {**_record("b.md"), "url": "https://b"}}
+        listing = SelectionListing([_entry("a", "a.md", url="https://new/a"), _entry("b", "b.md", url="https://b")])
+        plan = incremental.plan_connector_sync(manifest, listing, {})
+        assert [(r["url"], e.url) for r, e in plan.moved] == [("https://old/a", "https://new/a")]
+        assert plan.to_download() == [] and plan.unchanged == 1
+
+    def test_a_new_link_on_a_skipped_file_is_rewritten_too(self):
+        manifest = {"a": {**_record("a.md"), "url": "https://old/a"}}
+        skipped = {"a": incremental.SkippedFile(id="a", path="a.md", version="v1", reason=incremental.OVER_LIMIT)}
+        listing = SelectionListing([_entry("a", "a.md", url="https://new/a")])
+        plan = incremental.plan_connector_sync(manifest, listing, {}, skipped=skipped, token_limit=1)
+        assert [e.url for _, e in plan.moved] == ["https://new/a"] and plan.to_download() == []
 
     def test_a_failed_file_due_a_retry_is_added_again(self):
         failed = {"a": incremental.FailedFile(id="a", path="a.md", version="v1", attempts=1)}

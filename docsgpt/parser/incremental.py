@@ -563,7 +563,9 @@ class ConnectorPlan:
     Attributes:
         added: Files the index doesn't hold (new ones, and failed ones being retried).
         changed: ``(old record, entry)`` for files whose version moved on.
-        moved: ``(old record, entry)`` for files at a new path with the same version.
+        moved: ``(old record, entry)`` for files at a new path, or with a new
+            link, at the same version: their chunks' metadata is rewritten,
+            nothing is downloaded or embedded.
         removed: ``(id, old record)`` for files no longer in the selection.
         unchanged: How many files need nothing.
         retrying: Ids in ``added`` that failed before.
@@ -689,6 +691,11 @@ def _over_limit_due(
     return due
 
 
+def _relocated(record: Dict[str, Any], entry: FileEntry) -> bool:
+    """Whether a file the index holds at this version is now listed at another path or with another link."""
+    return record.get("path") != entry.path or record.get("url") != entry.url
+
+
 def plan_connector_sync(
     manifest: Dict[str, Dict[str, Any]],
     listing: SelectionListing,
@@ -794,7 +801,7 @@ def plan_connector_sync(
             # Left out on purpose, and the reason still holds: not downloaded,
             # not read. The index keeps what it has of the file.
             plan.skipped[entry.id] = replace(skip, path=entry.path)
-            if record is not None and record.get("path") != entry.path:
+            if record is not None and _relocated(record, entry):
                 plan.moved.append((record, entry))
             else:
                 plan.unchanged += 1
@@ -811,7 +818,7 @@ def plan_connector_sync(
         if entry.id in contested or version is None or version != entry.version or entry.version is None:
             if stuck:
                 # The new version failed for good; the index keeps the old one.
-                if record.get("path") != entry.path and version is not None:
+                if _relocated(record, entry) and version is not None:
                     plan.moved.append((record, entry))
                 else:
                     plan.unchanged += 1
@@ -825,7 +832,7 @@ def plan_connector_sync(
             plan.changed.append((record, entry))
             if due:
                 plan.retrying.add(entry.id)
-        elif record.get("path") != entry.path:
+        elif _relocated(record, entry):
             plan.moved.append((record, entry))
         else:
             plan.unchanged += 1

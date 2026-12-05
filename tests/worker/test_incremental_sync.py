@@ -124,7 +124,8 @@ class FakeDriveLoader(BaseConnectorLoader):
         return SelectionListing(
             entries=[
                 FileEntry(
-                    id=fid, path=f["path"], version=f["version"], url=f"https://drive/{fid}", size=f.get("size"),
+                    id=fid, path=f["path"], version=f["version"], url=f.get("url", f"https://drive/{fid}"),
+                    size=f.get("size"),
                 )
                 for fid, f in self.files.items()
                 if fid not in hidden
@@ -2377,6 +2378,29 @@ class TestConnectorIncrementalSync:
         assert all("fresh" in text for text in harness.store.embedded)
         structure = incremental.structure_files(harness.row()["directory_structure"])
         assert renamed in structure and os.path.join("Docs", "doc0.md") not in structure
+
+    def test_a_new_link_alone_updates_the_chunks_without_a_download(self, harness):
+        """Finding 5: same id, path and version, a new link: the chunks' link follows, nothing is embedded."""
+        harness.sync()
+        path = os.path.join("Docs", "doc1.md")
+        before = harness.store.by_source()
+        for cid in before[path]:
+            harness.store.chunks[cid]["metadata"]["title"] = "A title the parser found"
+        harness.loader.files["id1"]["url"] = "https://drive/id1/new"
+        harness.reset()
+
+        result = harness.sync()
+
+        assert harness.loader.single_downloads == [] and harness.loader.full_downloads == 0
+        assert harness.store.embedded == [] and harness.store.by_source() == before
+        for cid in before[path]:
+            meta = harness.store.chunks[cid]["metadata"]
+            assert meta["url"] == "https://drive/id1/new"
+            assert (meta["source"], meta["title"]) == (path, "A title the parser found")
+        assert harness.row()["remote_files"]["files"]["id1"]["url"] == "https://drive/id1/new"
+        assert (result["files_changed"], result["files_moved"]) == (0, 1)
+        # Recorded: the next sync has nothing to change.
+        assert harness.sync()["status"] == "unchanged"
 
     def test_a_settings_change_syncs_in_full_once_then_incrementally_again(self, harness):
         harness.sync()

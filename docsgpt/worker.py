@@ -7854,10 +7854,17 @@ def _apply_connector_plan(
     # belonged only to the files being replaced, added or removed.
     if undeleted:
         raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
+    # A file at a new path takes its new path and name; one with only a new
+    # link (finding 5) takes the link alone, keeping the title it has.
     moved_chunks = incremental.rewrite_chunk_paths(
         store,
         {
-            old_path: (ids[old_path], {"source": entry.path, "url": entry.url, "title": os.path.basename(entry.path)})
+            old_path: (
+                ids[old_path],
+                {"url": entry.url}
+                if old_path == entry.path
+                else {"source": entry.path, "url": entry.url, "title": os.path.basename(entry.path)},
+            )
             for old_path, entry in moved_from.items()
             if old_path in ids
         },
