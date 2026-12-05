@@ -821,9 +821,11 @@ def _reextract_graph_chunk(
     and its checkpoint is cleared (``GraphStore.reset_chunks``), so the chunk
     is pending again; then ``extract_graph`` is queued for that chunk only. A
     merged node's description keeps the old text until a rebuild, as with any
-    chunk deletion. A no-op for any other source, or when GraphRAG is
-    unavailable. Never raises: the chunk change stands and the graph catches
-    up at the next build.
+    chunk deletion. The run is queued even when the reset fails: the chunk is
+    then still ``done`` from its old text, which that run resets and extracts
+    again (``extraction._reset_stale_chunks``). A no-op for any other source,
+    or when GraphRAG is unavailable. Never raises: the chunk change stands and
+    the graph catches up at the next build.
 
     Args:
         doc: The source row.
@@ -839,11 +841,14 @@ def _reextract_graph_chunk(
     if not graphrag_available():
         return
     source_id = str(doc["id"])
-    try:
-        if reset:
+    if reset:
+        try:
             from docsgpt.graphrag.store import GraphStore
 
             GraphStore().reset_chunks(source_id, [chunk_id])
+        except Exception as err:  # noqa: BLE001 - the chunk's own run resets it when it finds it stale
+            current_app.logger.warning(f"Could not reset the graph of chunk {chunk_id} of {source_id}: {err}")
+    try:
         from docsgpt.api.user.tasks import extract_graph
 
         # One key per change, carried in the message so a redelivery keeps it.

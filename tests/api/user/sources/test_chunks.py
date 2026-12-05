@@ -1618,8 +1618,10 @@ class TestChunkTextReextractsTheGraph:
         graph_store.reset_chunks.assert_not_called()
         delay.assert_not_called()
 
-    def test_a_graph_failure_does_not_fail_the_edit(self, app, pg_conn):
-        # The text is saved; the graph catches up at the next build.
+    def test_a_failed_reset_does_not_fail_the_edit_and_still_queues_the_extraction(self, app, pg_conn):
+        # The text is saved. The chunk's checkpoint is still done from the old
+        # text, which the chunk's own run resets and extracts again
+        # (``extraction._reset_stale_chunks``) -- skipped, it would be left stale.
         user = "u-reextract-fail"
         src = self._graph_source(pg_conn, user)
         graph_store = MagicMock()
@@ -1629,7 +1631,8 @@ class TestChunkTextReextractsTheGraph:
         response, delay = self._put(app, pg_conn, src, user, graph_store, {"text": "new"})
 
         assert response.status_code == 200
-        delay.assert_not_called()
+        delay.assert_called_once()
+        assert delay.call_args.kwargs["chunk_ids"] == ["chunk-1"]
 
     def test_each_change_gets_its_own_extraction_key_even_back_to_earlier_text(self, app):
         # add A, edit to B, edit back to A: the revert resets the chunk's graph,
