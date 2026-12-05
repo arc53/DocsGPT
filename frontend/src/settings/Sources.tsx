@@ -155,6 +155,7 @@ import {
   formatTokens,
   IngestBadge,
   ingestState,
+  lastSyncedAt,
 } from './sourceDetails';
 import { SourceKindToggle } from './SourceKindFilter';
 import {
@@ -1150,7 +1151,7 @@ export default function Sources({
   // its byline, a sync started elsewhere, and its page changes.
   const websiteProps = {
     syncFrequency: documentToView?.syncFrequency,
-    syncedAt: documentToView?.date,
+    syncedAt: documentToView ? lastSyncedAt(documentToView) : undefined,
     settingsVersion,
     sync: viewSync,
     onSyncSettled: settleSync,
@@ -1575,7 +1576,7 @@ export default function Sources({
               connection={viewConnection}
               canSync={canSyncSource(documentToView)}
               syncFrequency={documentToView.syncFrequency}
-              syncedAt={documentToView.date}
+              syncedAt={lastSyncedAt(documentToView)}
             />
           ) : (
             <FileTree {...treeProps} />

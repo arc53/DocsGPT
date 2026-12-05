@@ -34,6 +34,12 @@ _ROW_SELECT = "SELECT " + ", ".join(column.name for column in _LISTED_COLUMNS) +
 # this set falls back to ``date`` so user-supplied sort params can't be
 # interpolated into SQL unchecked.
 _SORTABLE_COLUMNS = {"date", "name", "tokens", "type", "created_at", "updated_at"}
+# Sort keys the API names differently from the column: ``last_synced_at`` is ``date``.
+_SORT_ALIASES = {"last_synced_at": "date"}
+# Columns an operational write changes (a sync's time, sync slots and failure
+# counters, OCR tallies, the sync manifests): writing only these leaves
+# ``updated_at`` alone, as the table's trigger does (migration 0072).
+_OPERATIONAL_COLUMNS = {"date", "metadata", "sync_manifest", "remote_files"}
 # Sort columns that may be NULL (not counted yet): those rows come last either way.
 _NULLABLE_SORT_COLUMNS = {"tokens"}
 
@@ -457,6 +463,7 @@ class SourcesRepository:
             each carrying a derived ``ingest_status`` (``failed`` /
             ``processing`` / ``None``) from the joined progress row.
         """
+        sort_field = _SORT_ALIASES.get(sort_field, sort_field)
         column_name = sort_field if sort_field in _SORTABLE_COLUMNS else "date"
         sort_column = sources_table.c[column_name]
         ascending = sort_order.lower() == "asc"
@@ -655,7 +662,10 @@ class SourcesRepository:
             elif col in _COUNT_COLUMNS:
                 val = coerce_count(val)
             values[col] = val
-        values["updated_at"] = func.now()
+        if not set(filtered) <= _OPERATIONAL_COLUMNS:
+            # Set by hand, so a settings write that changes nothing (re-enabling
+            # GraphRAG) still moves it: the graph extraction is keyed on it.
+            values["updated_at"] = func.now()
 
         t = sources_table
         stmt = (
@@ -765,7 +775,7 @@ class SourcesRepository:
         result = self._conn.execute(
             text(
                 "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), "
-                "CAST(:path AS text[]), CAST(:value AS jsonb)), updated_at = now() "
+                "CAST(:path AS text[]), CAST(:value AS jsonb)) "
                 "WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
             ),
             {"path": "{" + key + "}", "value": json.dumps(value), "sid": str(source_id), "uid": user_id},
@@ -817,8 +827,8 @@ class SourcesRepository:
         """
         result = self._conn.execute(
             text(
-                "UPDATE sources SET metadata = COALESCE(metadata, '{}'::jsonb) - CAST(:key AS text), "
-                "updated_at = now() WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
+                "UPDATE sources SET metadata = COALESCE(metadata, '{}'::jsonb) - CAST(:key AS text) "
+                "WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
             ),
             {"key": key, "sid": str(source_id), "uid": user_id},
         )

@@ -95,7 +95,14 @@ export type SourceConfig = {
 export type Doc = {
   id?: string;
   name: string;
+  // When its index was last built (ingest, sync or reingest); `date` is the
+  // same value under its old name, kept one release. Read `lastSyncedAt`.
   date: string;
+  last_synced_at?: string;
+  // When it was added, and when its settings or content last changed.
+  created_at?: string;
+  updated_at?: string;
+  // The embedding model its index was built with.
   model: string;
   // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
   // API); null until the next ingest, sync or reingest counts them.

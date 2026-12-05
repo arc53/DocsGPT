@@ -105,10 +105,18 @@ def record_fields(row: dict) -> dict:
 
     Returns:
         ``tokens``, ``chunk_count`` and ``byte_size`` (ints, or None when
-        not counted yet) and ``retriever``, the one ``config.retrieval``
-        names (the only record of it).
+        not counted yet); ``retriever``, the one ``config.retrieval`` names
+        (the only record of it); and the dates: ``created_at``,
+        ``updated_at`` (the last change to the source's settings or content,
+        not an operational write) and ``last_synced_at`` (the last ingest,
+        sync or reingest), with ``date``, its old name, kept one release for
+        widget and extension callers. None of them is a document's date.
     """
     return {
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+        "last_synced_at": row.get("date"),
+        "date": row.get("date"),
         "tokens": coerce_count(row.get("tokens")),
         "chunk_count": coerce_count(row.get("chunk_count")),
         "byte_size": coerce_count(row.get("byte_size")),

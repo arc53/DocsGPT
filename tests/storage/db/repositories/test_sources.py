@@ -551,3 +551,55 @@ class TestCounts:
         # One chunk more than an unknown number is still unknown.
         assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (12, None, None)
         assert repo.adjust_counts("not-a-uuid", chunks=1) is False
+
+
+class TestUpdatedAt:
+    """``updated_at`` moves for a change to the source, not for operational writes."""
+
+    _OLD = "2020-01-01T00:00:00+00:00"
+
+    def _aged(self, pg_conn) -> tuple:
+        from sqlalchemy import text
+
+        repo = _repo(pg_conn)
+        src = repo.create("s", user_id="u")
+        pg_conn.execute(
+            text("UPDATE sources SET updated_at = CAST(:old AS timestamptz) WHERE id = CAST(:id AS uuid)"),
+            {"old": self._OLD, "id": str(src["id"])},
+        )
+        return repo, str(src["id"])
+
+    def _year(self, repo, source_id) -> int:
+        return int(str(repo.get(source_id, "u")["updated_at"])[:4])
+
+    def test_operational_writes_keep_it(self, pg_conn):
+        import datetime
+
+        repo, sid = self._aged(pg_conn)
+        repo.set_metadata_key(sid, "u", "sync_failures", {"count": 1})
+        repo.remove_metadata_key(sid, "u", "sync_failures")
+        repo.move_sync_slot(sid, "2026-01-01T00:00:00Z", None)
+        repo.review_injection(sid, "a" * 64, True, 10)
+        repo.update(sid, "u", {"date": datetime.datetime.now(datetime.timezone.utc), "metadata": {"ocr": {}}})
+        assert self._year(repo, sid) == 2020
+
+    def test_a_change_to_the_source_moves_it(self, pg_conn):
+        repo, sid = self._aged(pg_conn)
+        repo.update(sid, "u", {"name": "renamed"})
+        assert self._year(repo, sid) > 2020
+
+    def test_a_settings_write_moves_it_even_when_nothing_differs(self, pg_conn):
+        # Re-enabling GraphRAG writes the same config; the extraction key needs a new date.
+        repo, sid = self._aged(pg_conn)
+        config = repo.get(sid, "u")["config"]
+        repo.update(sid, "u", {"config": config})
+        assert self._year(repo, sid) > 2020
+
+    def test_last_synced_at_sorts_like_date(self, pg_conn):
+        import datetime
+
+        repo = _repo(pg_conn)
+        repo.create("older", user_id="u", date=datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc))
+        repo.create("newer", user_id="u", date=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc))
+        rows = repo.list_for_user("u", sort_field="last_synced_at", sort_order="asc")
+        assert [r["name"] for r in rows] == ["older", "newer"]

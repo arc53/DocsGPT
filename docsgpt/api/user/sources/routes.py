@@ -585,7 +585,6 @@ class CombinedJson(Resource):
                 entry = {
                     "id": str(index["id"]),
                     "name": index.get("name"),
-                    "date": index.get("date"),
                     "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
                     **record_fields(index),
@@ -678,7 +677,7 @@ class PaginatedSources(Resource):
         params={
             "page": "Page number, from 1",
             "rows": "Rows per page",
-            "sort": "date (default), name, tokens, type, created_at or updated_at",
+            "sort": "date (default; last_synced_at is the same), name, tokens, type, created_at or updated_at",
             "order": "asc or desc (default)",
             "search": "Substring of the name, case-insensitive",
             "kind": (
@@ -843,7 +842,6 @@ class PaginatedSources(Resource):
                 entry = {
                     "id": str(doc["id"]),
                     "name": doc.get("name", ""),
-                    "date": doc.get("date", ""),
                     "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
                     **record_fields(doc),

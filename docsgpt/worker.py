@@ -246,11 +246,14 @@ def graph_extraction_key(source_id, updated_at) -> str:
 
 
 def _source_updated_at(source) -> str:
-    """Return the source's ``updated_at`` (falling back to ``date``) as a string."""
+    """Return the source's ``updated_at`` and ``date`` (its last index build) as one string.
+
+    ``updated_at`` no longer moves for a write to ``date`` alone (migration
+    0072), so a reingest that changed no other column is told apart by ``date``.
+    """
     if not source:
         return ""
-    stamp = source.get("updated_at") or source.get("date")
-    return str(stamp) if stamp is not None else ""
+    return "|".join(str(stamp) for stamp in (source.get("updated_at"), source.get("date")) if stamp)
 
 
 def _reset_graph_for_source(source_id) -> None:

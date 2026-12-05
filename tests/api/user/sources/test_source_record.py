@@ -83,3 +83,24 @@ class TestFields:
         for rows in _both(app, pg_conn):
             assert (rows["counted"]["chunk_count"], rows["counted"]["byte_size"]) == (2, 300)
             assert (rows["old"]["tokens"], rows["old"]["chunk_count"], rows["old"]["byte_size"]) == (None, None, None)
+
+    def test_dates_are_named_by_what_they_mean(self, app, pg_conn):
+        import datetime
+
+        synced = datetime.datetime(2025, 3, 4, 5, 6, 7, tzinfo=datetime.timezone.utc)
+        SourcesRepository(pg_conn).create("s", user_id=USER, date=synced)
+        for rows in _both(app, pg_conn):
+            row = rows["s"]
+            assert row["last_synced_at"] and row["created_at"] and row["updated_at"]
+            assert "2025" in str(row["last_synced_at"])
+            # Kept one release for callers that read the old key.
+            assert row["date"] == row["last_synced_at"]
+
+    def test_sorting_by_last_synced_at(self, app, pg_conn):
+        import datetime
+
+        repo = SourcesRepository(pg_conn)
+        repo.create("older", user_id=USER, date=datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc))
+        repo.create("newer", user_id=USER, date=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc))
+        rows = _paginated(app, pg_conn, "&sort=last_synced_at&order=asc")
+        assert [row["name"] for row in rows] == ["older", "newer"]

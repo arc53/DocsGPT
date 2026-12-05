@@ -27,6 +27,7 @@ import {
   connectionErrorMessage,
 } from '../connectors/connectionErrors';
 import { can } from '../utils/accessUtils';
+import { lastSyncedAt } from './sourceDetails';
 import { canSyncSource } from './sourceKinds';
 import { useCanChangeSyncSchedule } from './sourceSyncPause';
 import WebsiteSettingsFields, {
@@ -400,7 +401,7 @@ export default function SourceConfigModal({
                 reports={website.reports}
                 loadFailed={website.loadFailed}
                 onRetry={website.retry}
-                syncedAt={document?.date}
+                syncedAt={document ? lastSyncedAt(document) : undefined}
               />
             )}
             {section === 'schedule' && canChangeSchedule && (
@@ -408,7 +409,7 @@ export default function SourceConfigModal({
                 <ScheduleRow
                   value={schedule}
                   onChange={setSchedule}
-                  syncedAt={document?.date}
+                  syncedAt={document ? lastSyncedAt(document) : undefined}
                 />
               </SettingRows>
             )}
