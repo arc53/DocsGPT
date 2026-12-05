@@ -205,6 +205,8 @@ Two cases re-embed every file once:
 - **A chunking change.** After you change the chunking settings, the next reingest rebuilds the chunks of every file.
 - **A source ingested before content hashes were stored.** Its first reingest re-embeds every file and stores their hashes. Later ones re-embed only what changed.
 
+After the embedding model changes (`EMBEDDINGS_NAME`), a reingest also re-embeds every stored chunk of the source with the new model, chunks you edited included, before it reads the files that changed. See [Embeddings](/Models/embeddings#a-matching-dimension-is-not-a-matching-model).
+
 ### What a sync re-embeds
 
 A sync of a connector source (Google Drive, SharePoint and OneDrive, Confluence) lists the selection without downloading it and compares each file's version with what the last sync indexed. Only new and edited files are downloaded and embedded; a renamed or moved file keeps its chunks, and a file that left the selection loses them. A file that could not be read is retried on its own by the next syncs; see [Google Drive sync](/Sources/Connectors/google-drive#sync).

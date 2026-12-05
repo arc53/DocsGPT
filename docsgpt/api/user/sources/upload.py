@@ -2040,7 +2040,8 @@ class ManageSourceFiles(Resource):
     @api.doc(
         description=(
             "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing "
-            "source. The source is then re-ingested: only added, removed and edited files are re-embedded."
+            "source. The source is then re-ingested: only added, removed and edited files are re-embedded. A source "
+            "built with another embedding model has its stored chunks re-embedded first."
         ),
     )
     def post(self):
