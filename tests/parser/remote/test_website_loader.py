@@ -1823,3 +1823,22 @@ class TestFetchFailuresAreReported:
 
         assert docs == [] and loader.fetch_failed == {}
         assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/a")
+
+    def test_pages_that_answered_404_or_410_are_reported_gone(self, web):
+        web({
+            "https://x.io/sitemap.xml": urlset("https://x.io/a", "https://x.io/down", "https://x.io/gone"),
+            "https://x.io/a": page("A", links=["/removed"]),
+            "https://x.io/down": self.UNAVAILABLE,
+            "https://x.io/old": (410, ""),
+            "https://y.io/": page("Y", links=["/missing"]),
+        })
+        loader = WebsiteLoader()
+
+        loader.load_data({"entries": [
+            {"url": "https://x.io/sitemap.xml", "mode": "site"},
+            {"url": "https://x.io/old", "mode": "page"},
+            {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+        ]})
+
+        assert loader.gone == {"https://x.io/gone", "https://x.io/old", "https://y.io/missing"}
+        assert list(loader.fetch_failed) == ["https://x.io/down"]

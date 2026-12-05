@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import SplitResult, urljoin, urlparse, urlsplit
 
 import requests
@@ -640,6 +640,8 @@ class WebsiteLoader(BaseRemote):
         # and of every page of those sites it did not load.
         self.fetch_failed: Dict[str, str] = {}
         self.incomplete_scopes: List[Callable[[str], bool]] = []
+        # The addresses that answered 404 or 410: gone even within such a site.
+        self.gone: Set[str] = set()
 
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Fetch every entry, drop duplicates, and name pages for the file tree.
@@ -661,7 +663,7 @@ class WebsiteLoader(BaseRemote):
             entries or links that redirect to a page already loaded are
             merged into its document instead of dropped.
         """
-        self.fetch_failed, self.incomplete_scopes = {}, []
+        self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
         # A stored config: the write limits don't apply, the fetch budget does.
         config = parse_website_config(inputs, enforce_page_cap=False)
         keep_links = config["keep_links"]
@@ -697,6 +699,7 @@ class WebsiteLoader(BaseRemote):
                 page_loader = WebLoader(keep_links=keep_links, budget=fetches)
                 docs = page_loader.load_data([entry["url"]])
                 self.fetch_failed.update(page_loader.fetch_failed)
+                self.gone.update(page_loader.gone)
             else:
                 pages_left = 0 if fetches.spent() else min(cap - len(documents), fetches.remaining)
                 if pages_left < 1:
@@ -706,6 +709,7 @@ class WebsiteLoader(BaseRemote):
                     continue
                 docs, report = self._load_site(
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
+                    self.gone,
                 )
                 site_reports.append(report)
             added = 0
@@ -748,6 +752,7 @@ class WebsiteLoader(BaseRemote):
         entry: Dict[str, Any], skip: List[str], keep_links: bool, budget: int, fetches: FetchBudget,
         fetch_failed: Optional[Dict[str, str]] = None,
         incomplete_scopes: Optional[List[Callable[[str], bool]]] = None,
+        gone: Optional[Set[str]] = None,
     ) -> Tuple[List[Document], Dict[str, Any]]:
         """Load one whole-site entry through its sitemap, else by following links.
 
@@ -766,6 +771,7 @@ class WebsiteLoader(BaseRemote):
                 crawled page failed (its links were never followed), or
                 nothing loaded at all. A page of the site the load left out
                 may then still be there.
+            gone: Collects the pages that answered 404 or 410.
 
         Returns:
             The pages, and a report: the start URL, ``found_with`` (``sitemap``,
@@ -800,6 +806,8 @@ class WebsiteLoader(BaseRemote):
                 found_with = "sitemap"
                 limit_reached = loader.limit_reached
                 failed.update(loader.fetch_failed)
+                if gone is not None:
+                    gone.update(loader.gone)
             incomplete = incomplete or loader.listing_failed
         if not docs and discovery != "sitemap" and not pasted_sitemap:
             loader = CrawlerLoader(scope.accepts, limit=limit, keep_links=keep_links, budget=fetches)
@@ -807,6 +815,8 @@ class WebsiteLoader(BaseRemote):
             found_with = "links" if docs else None
             limit_reached = loader.limit_reached
             failed.update(loader.fetch_failed)
+            if gone is not None:
+                gone.update(loader.gone)
             # Pages the crawl reaches are updated, but it can't confirm a
             # page gone that only a sitemap it could not read would list.
             incomplete = incomplete or bool(loader.fetch_failed)

@@ -3203,6 +3203,15 @@ class TestRemoteIncrementalSync:
         assert remote.store.by_source() == before
         assert set(remote.row()["remote_files"]["files"]) == set(before)
 
+    def test_a_load_of_nothing_whose_pages_answered_404_removes_them(self, remote):
+        remote.sync()
+        remote.sync()
+        remote.loader.gone = {f"https://x/{path}" for path in remote.loader.pages}
+        remote.loader.pages.clear()
+
+        assert remote.sync()["files_removed"] == 4
+        assert remote.store.by_source() == {}
+
     def test_a_pending_page_whose_fetch_fails_keeps_its_chunks_and_no_hash(self, remote):
         remote.sync()
         remote.sync()
@@ -3257,6 +3266,21 @@ class TestRemoteIncrementalSync:
 
         assert remote.sync()["files_changed"] == 1
         assert remote.row()["remote_files"]["files"]["guide/p1.md"]["sha256"]
+
+    def test_a_page_confirmed_gone_is_removed_though_its_site_could_not_be_listed_whole(self, remote):
+        remote.sync()
+        remote.sync()
+        remote.loader.pages.pop("guide/p2.md")
+        remote.loader.pages.pop("guide/p3.md")
+        remote.loader.gone = {"https://x/guide/p2.md"}
+        remote.loader.fetch_failed = {"https://x/guide/p3.md": "503 Server Error"}
+        remote.loader.incomplete_scopes = [lambda url: url.startswith("https://x/")]
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (1, 1)
+        after = remote.store.by_source()
+        assert "guide/p2.md" not in after and "guide/p3.md" in after
 
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()

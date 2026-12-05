@@ -238,6 +238,8 @@ class SitemapLoader:
         # ``{url: reason}`` of the pages that could not be fetched (not those
         # that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
+        # The pages that answered 404 or 410: gone, whatever else failed.
+        self.gone: Set[str] = set()
         # Whether a sitemap of the last walk could not be fetched or read
         # whole, so a page it doesn't list may still be on the site.
         self.listing_failed = False
@@ -352,6 +354,8 @@ class SitemapLoader:
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[url] = reason
+                else:
+                    self.gone.add(url)
                 continue
 
         return dedupe_virtual_paths(documents)

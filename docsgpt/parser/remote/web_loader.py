@@ -1,7 +1,7 @@
 """Page entries: each address fetched as one page."""
 
 import logging
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Set, Union
 
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.remote.base import (
@@ -37,6 +37,8 @@ class WebLoader(BaseRemote):
         # ``{url: reason}`` of the addresses that could not be fetched (not
         # those that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
+        # The addresses that answered 404 or 410: gone, whatever else failed.
+        self.gone: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Fetch each address as one page.
@@ -112,5 +114,7 @@ class WebLoader(BaseRemote):
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[url] = reason
+                else:
+                    self.gone.add(url)
                 continue
         return dedupe_virtual_paths(documents)

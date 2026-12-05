@@ -2,7 +2,7 @@
 
 import logging
 from collections import deque
-from typing import Callable, Dict, List, Optional, Union
+from typing import Callable, Dict, List, Optional, Set, Union
 from urllib.parse import urldefrag, urljoin
 
 from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, fetch_failure
@@ -55,6 +55,8 @@ class CrawlerLoader(BaseRemote):
         # ``{url: reason}`` of the pages that could not be fetched (not those
         # that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
+        # The pages that answered 404 or 410: gone, whatever else failed.
+        self.gone: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Crawl from a start page, following links the scope accepts.
@@ -186,6 +188,8 @@ class CrawlerLoader(BaseRemote):
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[current_url] = reason
+                else:
+                    self.gone.add(current_url)
                 continue
 
             # Queue the page's links in document order, resolved as a browser
