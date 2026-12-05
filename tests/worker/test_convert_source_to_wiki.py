@@ -682,6 +682,27 @@ class TestConvertSourceToWikiWorker:
         by_path = _pages(pg_conn, result)
         assert by_path["/a.md"]["content"] == "first\n\nsecond"
 
+    def test_chunk_ordinals_put_a_pages_text_in_document_order(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("third", source="a.md", doc_id="a3", ordinal=2),
+                _chunk("first", source="a.md", doc_id="a1", ordinal=0),
+                _chunk("second", source="a.md", doc_id="a2", ordinal=1),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        by_path = _pages(pg_conn, result)
+        assert by_path["/a.md"]["content"] == "first\n\nsecond\n\nthird"
+
     def test_short_overlap_not_trimmed(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):

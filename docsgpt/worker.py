@@ -10681,7 +10681,12 @@ def _unique_page_paths(paths: Dict[str, str]) -> Dict[str, str]:
 
 
 def _chunk_order_hint(metadata):
-    for key in ("chunk", "chunk_index", "index", "start", "start_index", "offset"):
+    """Where a chunk sits in its document, for putting a page's text back in order.
+
+    ``ordinal`` is what a chunker writes now (``chunk_locators``); the other
+    keys are what older or outside chunks may carry. None when a chunk has none.
+    """
+    for key in ("ordinal", "chunk", "chunk_index", "index", "start", "start_index", "offset"):
         value = metadata.get(key)
         if isinstance(value, (int, float)):
             return value
