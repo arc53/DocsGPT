@@ -95,17 +95,24 @@ def upload_original_paths(
              if isinstance(value, str)}
     stored = {path: normalize_relative_path(path) for path in stored_paths if isinstance(path, str)}
 
-    out: Dict[str, str] = {}
-    taken: set = set()
-    # Paths the manifest gives first, so a guess never takes a path a file was really sent under.
-    for given in sorted(stored, key=lambda path: (stored[path] not in by_stored, stored[path])):
-        norm = stored[given]
+    originals: Dict[str, str] = {}
+    for given, norm in stored.items():
         original = by_stored.get(norm)
         if original is None:
             folder, _, name = norm.rpartition("/")
             sent_name = posixpath.basename(names.get(norm, "").replace("\\", "/")) or name
             folder = _original_folder(folder, folders)
             original = f"{folder}/{sent_name}" if folder else sent_name
+        originals[given] = original
+
+    out: Dict[str, str] = {}
+    taken: set = set()
+    # Paths the manifest gives first, so a guess never takes a path a file was really sent under; then
+    # files stored under their own name, so another file sent with that name never takes it from them.
+    for given in sorted(stored, key=lambda path: (
+        stored[path] not in by_stored, originals[path] != stored[path], stored[path],
+    )):
+        norm, original = stored[given], originals[given]
         candidates = [original, norm] if original != norm else [norm]
         chosen = next((path for path in candidates if path and _key_or_none(path) not in taken), None)
         count = 2

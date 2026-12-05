@@ -54,6 +54,12 @@ class TestOriginalPaths:
         names = {"x7.md": "b.md"}
         assert upload_original_paths(["b.md", "x7.md"], manifest, names) == {"b.md": "b.md", "x7.md": "x7.md"}
 
+    def test_a_file_stored_under_its_own_name_keeps_it_from_a_namesake(self):
+        # Two attachments both sent as notes.md: the copy is stored as notes-2.md, and must not take notes.md.
+        names = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        paths = upload_original_paths(["notes.md", "notes-2.md"], None, names)
+        assert paths == {"notes.md": "notes.md", "notes-2.md": "notes-2.md"}
+
     def test_unreadable_records_are_ignored(self):
         assert upload_original_paths(["a.md"], "not json", ["not", "a", "map"]) == {"a.md": "a.md"}
 

@@ -1207,3 +1207,32 @@ class TestConfluenceTracer:
         assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
         assert world.rows() == {}
 
+
+@pytest.mark.unit
+class TestPromotedAttachmentTracer:
+    """Chat attachments made into a source: keyed by the name the user attached them under."""
+
+    def test_attachments_keep_their_names_and_two_with_one_name_stay_two(self, pg_conn, upload_world, task_self):
+        from docsgpt.api.user.sources import from_attachments
+
+        storage, store = upload_world
+        attached = [("Отчёт.md", NOTES, "att/1"), ("notes.md", CHAPTER, "att/2"), ("notes.md", ADDED, "att/3")]
+        file_name_map, copy_files = {}, []
+        # As ``/api/sources/from_attachments`` plans the copy.
+        for name, data, upload_path in attached:
+            storage.files[upload_path] = data
+            stored = from_attachments._unique_name(from_attachments.safe_filename(name), set(file_name_map))
+            file_name_map[stored] = name
+            copy_files.append({"from": upload_path, "to": f"{BASE}/{stored}"})
+
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, source_id=SOURCE_ID, copy_files=copy_files,
+        )
+
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("Отчёт.md", "Отчёт.md", "Отчёт.md", NOTES),
+            Expected("notes.md", "notes.md", "notes.md", CHAPTER),
+            # The second "notes.md" can't take the name the first has: it keeps the one it is stored under.
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", ADDED),
+        ])
