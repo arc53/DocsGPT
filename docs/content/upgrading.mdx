@@ -275,6 +275,16 @@ than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `
   Without the extra, the store fails at its first use with the install command. Install it with
   `uv sync --extra elasticsearch` (or `mongodb`), or build the image with `EXTRAS=elasticsearch`.
 
+#### Uploaded documents keep their title and path
+
+Migration `0073_document_identity` adds the `source_documents` table: one row per document of a source.
+An uploaded file (a folder file, an archive member or an attachment added to Knowledge too) now gets a
+row when it is indexed, and its chunks carry `doc_id`, `doc_key`, `path`, `filename` and `title`. `path`
+and `filename` are the names it was uploaded with, also when they are not in Latin letters. `title` is
+the document's own title (an HTML page's `<title>`, a PDF's) where it has one, and the file name
+otherwise; before, it was always the file name. `source` keeps the value it had. Files indexed before
+this release keep their chunks as they are until they are indexed again.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.
