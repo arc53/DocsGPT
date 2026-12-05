@@ -5042,7 +5042,6 @@
         "badRequest": "The request couldn’t be read. Reload the page and try again.",
         "badSyncFrequency": "That sync schedule isn’t available.",
         "changeBusy": "Another change to this source was still running, so this one didn’t run. Try again.",
-        "chunksUnsupported": "This vector store can’t change single pages. Sync the source instead.",
         "fetched": "Fetched",
         "fetchedAt": "fetched {{when}}",
         "fetches": "What this source fetches",
@@ -5179,7 +5178,6 @@
           "version": "v{{version}}",
           "you": "you"
         },
-        "unsupported": "This vector store can’t change single pages, so it can’t hold a wiki.",
         "view": "View wiki"
       }
     },

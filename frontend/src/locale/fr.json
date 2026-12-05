@@ -5208,7 +5208,6 @@
         "badRequest": "La requête n’a pas pu être lue. Rechargez la page et réessayez.",
         "badSyncFrequency": "Cette fréquence de synchronisation n’est pas disponible.",
         "changeBusy": "Une autre modification de cette source était encore en cours, celle-ci n’a donc pas été appliquée. Réessayez.",
-        "chunksUnsupported": "Cette base vectorielle ne peut pas modifier une page seule. Synchronisez plutôt la source.",
         "fetched": "Récupérée",
         "fetchedAt": "récupérée {{when}}",
         "fetches": "Ce que récupère cette source",
@@ -5358,7 +5357,6 @@
           "version": "v{{version}}",
           "you": "vous"
         },
-        "unsupported": "Cette base vectorielle ne peut pas modifier une page seule, elle ne peut donc pas accueillir de wiki.",
         "view": "Afficher le wiki"
       }
     },

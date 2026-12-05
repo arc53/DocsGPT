@@ -5208,7 +5208,6 @@
         "badRequest": "No se pudo leer la solicitud. Recarga la página e inténtalo de nuevo.",
         "badSyncFrequency": "Esa frecuencia de sincronización no está disponible.",
         "changeBusy": "Otro cambio en esta fuente seguía en curso, así que este no se aplicó. Inténtalo de nuevo.",
-        "chunksUnsupported": "Este almacén vectorial no puede cambiar páginas sueltas. Sincroniza la fuente en su lugar.",
         "fetched": "Obtenida",
         "fetchedAt": "obtenida {{when}}",
         "fetches": "Qué obtiene esta fuente",
@@ -5358,7 +5357,6 @@
           "version": "v{{version}}",
           "you": "tú"
         },
-        "unsupported": "Este almacén vectorial no puede cambiar páginas sueltas, así que no admite wikis.",
         "view": "Ver wiki"
       }
     },

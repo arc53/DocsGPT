@@ -4974,7 +4974,6 @@
         "badRequest": "无法读取该请求。请重新加载页面后再试。",
         "badSyncFrequency": "该同步计划不可用。",
         "changeBusy": "此来源的另一项更改仍在进行，因此本次更改未执行。请重试。",
-        "chunksUnsupported": "此向量存储无法单独更改网页。请改为同步此来源。",
         "fetched": "获取时间",
         "fetchedAt": "{{when}}获取",
         "fetches": "此来源获取的内容",
@@ -5110,7 +5109,6 @@
           "version": "v{{version}}",
           "you": "您"
         },
-        "unsupported": "此向量存储无法单独更改页面，因此无法承载 Wiki。",
         "view": "查看 Wiki"
       }
     },

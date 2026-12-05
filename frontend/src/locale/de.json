@@ -5021,7 +5021,6 @@
         "badRequest": "Die Anfrage konnte nicht gelesen werden. Lade die Seite neu und versuche es erneut.",
         "badSyncFrequency": "Dieser Synchronisierungsplan ist nicht verfügbar.",
         "changeBusy": "Eine andere Änderung an dieser Quelle lief noch, daher wurde diese nicht ausgeführt. Versuche es erneut.",
-        "chunksUnsupported": "Dieser Vektorspeicher kann keine einzelnen Seiten ändern. Synchronisiere stattdessen die Quelle.",
         "fetched": "Abgerufen",
         "fetchedAt": "abgerufen {{when}}",
         "fetches": "Was diese Quelle abruft",
@@ -5158,7 +5157,6 @@
           "version": "v{{version}}",
           "you": "dir"
         },
-        "unsupported": "Dieser Vektorspeicher kann keine einzelnen Seiten ändern und daher kein Wiki aufnehmen.",
         "view": "Wiki anzeigen"
       }
     },
