@@ -497,8 +497,9 @@ sources_table = Table(
     # The embedding model that built the index.
     Column("model", Text),
     Column("type", Text),
-    # Operational state (``SourceOperationalState``): sync slots and failures,
-    # OCR usage, ingest limits, the crawl report, the injection allowlist.
+    # Operational state, not display or provenance (``SourceOperationalState``
+    # in source_record.py): sync slots and failures, OCR usage, ingest limits,
+    # the crawl report, the injection allowlist.
     Column("metadata", JSONB, nullable=False, server_default="{}"),
     # Per-source behavior contract (SourceConfig), the retriever included.
     # Empty ``{}`` parses to classic defaults.

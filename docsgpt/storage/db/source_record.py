@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
-from typing import Any, Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY, resolve
@@ -176,3 +179,66 @@ def configured_retriever(config: Any) -> Optional[str]:
     if not isinstance(retrieval, dict) or not retrieval.get("retriever"):
         return None
     return SourceConfig.parse(config).retrieval.retriever
+
+
+class SourceOperationalState(BaseModel):
+    """The keys of ``sources.metadata``: a source's operational state, not display or provenance.
+
+    What the workers and routes keep about running a source, each key owned
+    by its writer: ``ocr`` (remote OCR billed: last run and period totals,
+    ``parser/file/ocr_usage.py``), ``ocr_skipped`` (files waiting for OCR:
+    reason, files, since), ``ingest_limit`` (partly indexed under the token
+    limit), ``website`` (the last crawl report: pages, sites, fetched_at),
+    ``sync_failures`` and ``sync_paused`` (``parser/sync_health.py``),
+    ``fetch_failures`` (per path, the syncs in a row that could not fetch
+    it: failures, error, since), ``sync_scheduled_at`` (the scheduler's
+    claim on a slot), ``reingest_pending`` (paths a reingest is changing),
+    ``rechunk_pending`` (the next reingest re-chunks every file) and
+    ``injection_review`` (``{allowed: [sha256, ...]}``, the owner's
+    prompt-injection allowlist).
+
+    Unknown keys stay readable (an older row, or a key a newer writer
+    added), and a row whose known keys don't fit their types is still read
+    as stored: this describes the data, it never refuses it.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    ocr: Optional[Dict[str, Any]] = None
+    ocr_skipped: Optional[Dict[str, Any]] = None
+    ingest_limit: Optional[Dict[str, Any]] = None
+    website: Optional[Dict[str, Any]] = None
+    sync_failures: Optional[Dict[str, Any]] = None
+    sync_paused: Optional[Dict[str, Any]] = None
+    fetch_failures: Optional[Dict[str, Dict[str, Any]]] = None
+    sync_scheduled_at: Optional[str] = None
+    reingest_pending: Optional[List[str]] = None
+    rechunk_pending: Optional[bool] = None
+    injection_review: Optional[Dict[str, Any]] = None
+
+    @classmethod
+    def parse(cls, raw: Any) -> "SourceOperationalState":
+        """Read a row's ``metadata`` (a dict, or the JSON text a legacy row holds), never raising.
+
+        Args:
+            raw: The stored value.
+
+        Returns:
+            The state; ``{}`` for anything that isn't an object.
+        """
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raw = None
+        if not isinstance(raw, dict):
+            return cls()
+        try:
+            return cls.model_validate(raw)
+        except ValidationError:
+            return cls.model_construct(**raw)
+
+    def as_dict(self) -> dict:
+        """The keys as stored, set ones only (unknown keys included), values untouched."""
+        known = {key: getattr(self, key) for key in self.model_fields_set if key in type(self).model_fields}
+        return {**known, **(self.__pydantic_extra__ or {})}

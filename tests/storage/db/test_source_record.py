@@ -43,3 +43,31 @@ def test_same_model_reads_aliases_and_the_legacy_default():
     # A row without a model pre-dates the column: it is the legacy model.
     assert source_model({"model": None}) == DEFAULT_LEGACY
     assert source_model({"model": "custom-a"}) == "custom-a"
+
+
+class TestOperationalState:
+    def test_known_keys_are_typed_and_unknown_ones_kept(self):
+        from docsgpt.storage.db.source_record import SourceOperationalState
+
+        raw = {
+            "sync_scheduled_at": "2026-12-05T00:00:00Z",
+            "reingest_pending": ["a.md"],
+            "rechunk_pending": True,
+            "injection_review": {"allowed": ["ab" * 32]},
+            "fetch_failures": {"docs/a.md": {"failures": 2, "error": "timeout", "since": "x"}},
+            # A key a newer writer added, or an old row still carries.
+            "per_path_counter": {"a": 1},
+        }
+        state = SourceOperationalState.parse(raw)
+        assert state.reingest_pending == ["a.md"] and state.rechunk_pending is True
+        assert state.fetch_failures["docs/a.md"]["failures"] == 2
+        assert state.as_dict() == raw
+
+    def test_a_malformed_row_still_reads(self):
+        from docsgpt.storage.db.source_record import SourceOperationalState
+
+        raw = {"rechunk_pending": "not a bool", "ocr": [1, 2], "other": 1}
+        assert SourceOperationalState.parse(raw).as_dict() == raw
+        assert SourceOperationalState.parse(None).as_dict() == {}
+        assert SourceOperationalState.parse('{"sync_paused": {"reason": "x"}}').sync_paused == {"reason": "x"}
+        assert SourceOperationalState.parse("not json").as_dict() == {}

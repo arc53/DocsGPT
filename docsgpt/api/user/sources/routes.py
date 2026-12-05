@@ -79,7 +79,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
 from docsgpt.storage.db import source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
-from docsgpt.storage.db.source_record import record_fields
+from docsgpt.storage.db.source_record import SourceOperationalState, record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -357,14 +357,8 @@ def _sync_paused(row: dict) -> Optional[dict]:
 
 
 def _metadata(row: dict) -> dict:
-    """A source row's ``metadata`` as a dict (its legacy JSON text read); ``{}`` for anything else."""
-    metadata = row.get("metadata")
-    if isinstance(metadata, str):
-        try:
-            metadata = json.loads(metadata)
-        except ValueError:
-            return {}
-    return metadata if isinstance(metadata, dict) else {}
+    """A source row's operational state (``metadata``) as a dict (its legacy JSON text read); ``{}`` otherwise."""
+    return SourceOperationalState.parse(row.get("metadata")).as_dict()
 
 
 _INGEST_LIMIT_KEYS = ("state", "indexed_files", "total_files", "skipped_files", "indexed_tokens", "limit", "at")

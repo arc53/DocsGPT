@@ -44,7 +44,6 @@ from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
 from docsgpt.parser.ingest_limits import (
-    ListingEstimate,
     TokenBudget,
     budget_order,
     check_file_count,
@@ -6848,41 +6847,6 @@ def _listing_of(loader: Any, selection: Dict[str, Any]) -> Optional[SelectionLis
     return loader.list_selection(selection)
 
 
-def _save_listing_facts(
-    source_id: str, user: str, estimate: Optional[ListingEstimate], listing: Optional[SelectionListing],
-) -> None:
-    """Record what a listing says about its source: its size estimate, and what its filter left out.
-
-    ``metadata.estimate`` lets whoever shows the source say "about N tokens",
-    also for a sync the estimate stopped. ``metadata.listing_skipped`` is
-    ``{reason: count, "at": ...}`` for the folders and files the listing
-    filter skipped (``excluded_dir``, ``excluded_type``, ``file_too_big``),
-    removed when it skipped none. Best effort: a source that isn't there yet,
-    or a write that fails, costs only the stored numbers.
-
-    Args:
-        source_id: The source.
-        user: Its owner.
-        estimate: The estimate made from the listing, or ``None`` to leave the stored one.
-        listing: The listing, or ``None`` when the connector can't list.
-    """
-    if listing is None:
-        return
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    skipped = _listing_skipped(listing).get("skipped")
-    try:
-        with db_session() as conn:
-            repo = SourcesRepository(conn)
-            if estimate is not None:
-                repo.set_metadata_key(str(source_id), user, "estimate", {**estimate.to_dict(), "at": now})
-            if skipped:
-                repo.set_metadata_key(str(source_id), user, "listing_skipped", {**skipped, "at": now})
-            else:
-                repo.remove_metadata_key(str(source_id), user, "listing_skipped")
-    except Exception:  # noqa: BLE001 - the ingest itself is not affected
-        logging.warning("Could not store what the listing of source %s says", source_id, exc_info=True)
-
-
 #: Files fetched at a time when a token budget may end the read early: what is
 #: downloaded past the file that reaches it is at most the rest of one batch.
 _BUDGET_FETCH_BATCH = 20
@@ -8158,7 +8122,6 @@ def _ingest_connector(
                 else None
             )
             if operation_mode == "sync" and doc_id:
-                _save_listing_facts(source_id_for_events, user, estimate, listing)
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
                     source_id=source_id_for_events, loader=remote_loader, selection=api_source_config,
@@ -8608,8 +8571,7 @@ def _ingest_connector(
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":
-                # A new source's row exists only now; a sync stored these earlier.
-                _save_listing_facts(source_id_for_events, user, estimate, listing)
+                # A new source's row exists only now; a sync stored its totals earlier.
                 _save_source_ocr(source_id_for_events, user, ocr_tally)
             if listing is not None:
                 # Partial while files are left out as over the limit; cleared when everything fits.

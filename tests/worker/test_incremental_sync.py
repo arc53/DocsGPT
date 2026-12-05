@@ -348,9 +348,8 @@ class TestConnectorListingPreflight:
         assert payload["reason"] == "too_big_estimated" and payload["limit"] == 1000
         assert payload["estimate"] == {"files": 5, "bytes": 200_000, "unknown_size_files": 0, "tokens": 50_000}
         assert "about 50K tokens" in payload["error"]
-        # The estimate is on the source, for whoever shows why it stopped.
-        stored = harness.row()["metadata"]["estimate"]
-        assert stored["tokens"] == 50_000 and stored["files"] == 5 and stored["at"]
+        # The event carries it; the source keeps no copy nothing reads.
+        assert "estimate" not in harness.row()["metadata"]
 
     def test_an_estimate_near_the_cap_is_left_to_the_exact_count(self, harness, monkeypatch):
         from docsgpt.core.settings import settings
@@ -366,7 +365,6 @@ class TestConnectorListingPreflight:
         assert result["status"] == "complete" and "ingest_limit" not in result
         assert harness.loader.full_downloads == 0
         assert harness.loader.single_downloads == [[f"id{i}" for i in range(5)]]
-        assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
         assert "ingest_limit" not in harness.row()["metadata"]
 
     def test_too_many_listed_files_fail_before_any_download(self, harness, monkeypatch):
@@ -399,7 +397,6 @@ class TestConnectorListingPreflight:
 
         unchanged = harness.sync()
         assert unchanged["status"] == "unchanged"
-        assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
 
     def test_a_cap_of_zero_never_refuses(self, harness, monkeypatch):
         from docsgpt.core.settings import settings
@@ -460,18 +457,6 @@ class TestConnectorListingPreflight:
 
         assert harness.loader.full_downloads == 0
 
-    def test_a_listing_that_read_nothing_keeps_the_stored_estimate(self, harness):
-        _sized(harness, 400)
-        harness.sync()
-        assert harness.row()["metadata"]["estimate"]["files"] == 5
-        # An outage: no folder could be read, so the listing is empty and says so.
-        harness.loader.hidden = set(harness.loader.files)
-
-        with pytest.raises(worker.ConnectorDownloadError):
-            harness.sync()
-
-        assert harness.row()["metadata"]["estimate"]["files"] == 5
-
     def test_a_first_ingest_clearly_over_the_cap_fails_before_any_download(
         self, harness, task_self, monkeypatch,
     ):
@@ -491,30 +476,6 @@ class TestConnectorListingPreflight:
         kind, payload = harness.events[-1]
         assert kind == "source.ingest.failed" and payload["reason"] == "too_big_estimated"
         assert payload["estimate"]["tokens"] == 50_000
-
-    def test_a_first_ingest_stores_its_estimate_on_the_new_source(self, harness, task_self, monkeypatch):
-        import uuid
-
-        _sized(harness, 400)
-        new_id = str(uuid.uuid4())
-
-        def _create(full_path, file_data):
-            SourcesRepository(harness.pg).create(
-                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
-                remote_data=json.loads(file_data["remote_data"]),
-            )
-            return {"status": "ok"}
-
-        monkeypatch.setattr(worker, "upload_index", _create)
-
-        result = worker.ingest_connector(
-            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
-            operation_mode="upload", source_id=new_id,
-        )
-
-        assert result["status"] == "complete"
-        stored = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["estimate"]
-        assert (stored["files"], stored["bytes"], stored["tokens"]) == (5, 2000, 500)
 
 
 # ---------------------------------------------------------------------------
@@ -2183,39 +2144,14 @@ class TestIncrementalSyncOverTheBudget:
 @pytest.mark.unit
 class TestListingSkipsOnTheSource:
 
-    def test_what_the_filter_skipped_is_kept_on_the_source_and_cleared_when_nothing_is(self, harness):
+    def test_what_the_filter_skipped_is_reported_and_not_kept_on_the_source(self, harness):
         harness.loader.skipped = {"excluded_dir": 2, "excluded_type": 40}
 
-        harness.sync()
+        result = harness.sync()
 
-        stored = harness.row()["metadata"]["listing_skipped"]
-        assert {k: v for k, v in stored.items() if k != "at"} == {"excluded_dir": 2, "excluded_type": 40}
-        assert stored["at"]
-        harness.loader.skipped = {}
-        harness.sync()
+        # The result and its event say it; the source keeps no copy nothing reads.
+        assert result["skipped"] == {"excluded_dir": 2, "excluded_type": 40}
         assert "listing_skipped" not in harness.row()["metadata"]
-
-    def test_a_new_source_gets_them_once_it_exists(self, harness, task_self, monkeypatch):
-        import uuid
-
-        harness.loader.skipped = {"file_too_big": 1}
-        new_id = str(uuid.uuid4())
-
-        def _create(full_path, file_data):
-            SourcesRepository(harness.pg).create(
-                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
-            )
-            return {"status": "ok"}
-
-        monkeypatch.setattr(worker, "upload_index", _create)
-
-        worker.ingest_connector(
-            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
-            operation_mode="upload", source_id=new_id,
-        )
-
-        metadata = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]
-        assert metadata["listing_skipped"]["file_too_big"] == 1
 
 
 # ---------------------------------------------------------------------------
