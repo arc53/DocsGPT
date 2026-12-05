@@ -4667,6 +4667,7 @@
           "otherTypes": "其他：{{types}}",
           "otherTypesMore_one": "另外 {{formatted}} 個",
           "otherTypesMore_other": "另外 {{formatted}} 個",
+          "rebuildForEvidence": "重新建構以取得每個事實的依據",
           "relatedTo": "相關",
           "relationshipCount_one": "{{formatted}} 個關係",
           "relationshipCount_other": "{{formatted}} 個關係",

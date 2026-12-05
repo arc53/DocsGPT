@@ -70,6 +70,8 @@ export interface GraphStats {
   edges: number;
   /** Chunks the graph does not cover: past the extraction cap, failed, or still to come. */
   not_extracted?: number;
+  /** Some fact has no per-chunk evidence (built before it was kept); a rebuild adds it. */
+  needs_evidence_rebuild?: boolean;
 }
 
 export interface ForceGraphData {

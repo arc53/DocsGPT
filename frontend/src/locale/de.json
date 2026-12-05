@@ -4710,6 +4710,7 @@
           "otherTypes": "Sonstige: {{types}}",
           "otherTypesMore_one": "{{formatted}} weitere",
           "otherTypesMore_other": "{{formatted}} weitere",
+          "rebuildForEvidence": "Neu aufbauen, um für jede Aussage Belege zu erhalten",
           "relatedTo": "verbunden mit",
           "relationshipCount_one": "{{formatted}} Beziehung",
           "relationshipCount_other": "{{formatted}} Beziehungen",

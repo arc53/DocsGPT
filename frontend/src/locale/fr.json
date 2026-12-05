@@ -4888,6 +4888,7 @@
           "otherTypesMore_many": "{{formatted}} de plus",
           "otherTypesMore_one": "{{formatted}} de plus",
           "otherTypesMore_other": "{{formatted}} de plus",
+          "rebuildForEvidence": "Reconstruisez pour obtenir une preuve de chaque fait",
           "relatedTo": "lié à",
           "relationshipCount_many": "{{formatted}} relations",
           "relationshipCount_one": "{{formatted}} relation",

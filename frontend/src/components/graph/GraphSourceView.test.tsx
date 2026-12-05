@@ -416,6 +416,30 @@ describe('GraphSourceView', () => {
     );
   });
 
+  it('says a graph built before evidence was kept can be rebuilt to get it', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({
+        ...OVERVIEW,
+        stats: { nodes: 1, edges: 1, needs_evidence_rebuild: true },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      '1 entity · 1 relationship · settings.sources.graphrag.view.rebuildForEvidence',
+    );
+  });
+
+  it('says nothing of evidence when every fact has it', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({
+        ...OVERVIEW,
+        stats: { nodes: 1, edges: 1, needs_evidence_rebuild: false },
+      }),
+    );
+    await render();
+    expect(container.textContent).not.toContain('rebuildForEvidence');
+  });
+
   it('leaves the count out when every chunk is extracted', async () => {
     service.getSourceGraph.mockResolvedValue(
       ok({ ...OVERVIEW, stats: { nodes: 1, edges: 1, not_extracted: 0 } }),

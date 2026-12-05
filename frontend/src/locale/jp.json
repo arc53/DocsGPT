@@ -4667,6 +4667,7 @@
           "otherTypes": "その他: {{types}}",
           "otherTypesMore_one": "他{{formatted}}件",
           "otherTypesMore_other": "他{{formatted}}件",
+          "rebuildForEvidence": "再構築すると各事実の根拠を取得できます",
           "relatedTo": "関連",
           "relationshipCount_one": "{{formatted}}件の関係",
           "relationshipCount_other": "{{formatted}}件の関係",

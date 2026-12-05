@@ -385,6 +385,9 @@ export default function GraphSourceView({
                       }),
                     ]
                   : []),
+                ...(stats.needs_evidence_rebuild
+                  ? [t('settings.sources.graphrag.view.rebuildForEvidence')]
+                  : []),
               ].join(' · ')
             : undefined
         }

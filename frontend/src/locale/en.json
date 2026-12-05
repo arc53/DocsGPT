@@ -4731,6 +4731,7 @@
           "otherTypes": "Other: {{types}}",
           "otherTypesMore_one": "{{formatted}} more",
           "otherTypesMore_other": "{{formatted}} more",
+          "rebuildForEvidence": "Rebuild to get evidence for each fact",
           "relatedTo": "related to",
           "relationshipCount_one": "{{formatted}} relationship",
           "relationshipCount_other": "{{formatted}} relationships",

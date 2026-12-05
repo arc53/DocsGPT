@@ -2487,9 +2487,12 @@ def _graph_overview_payload(source_id: str, limit: int) -> dict:
 
     Returns:
         dict: ``{"nodes": [...], "edges": [...], "stats": {"nodes": int,
-        "edges": int, "not_extracted": int}}``, where ``not_extracted`` is how
-        many of the source's chunks the graph does not cover (past the
-        extraction cap, failed, or still to come in a running build).
+        "edges": int, "not_extracted": int, "needs_evidence_rebuild": bool}}``,
+        where ``not_extracted`` is how many of the source's chunks the graph
+        does not cover (past the extraction cap, failed, or still to come in a
+        running build), and ``needs_evidence_rebuild`` says some fact has no
+        per-chunk evidence behind it (a graph built before evidence was kept):
+        it keeps working, and a rebuild, the owner's choice, adds it.
     """
     from docsgpt.graphrag.store import GraphStore
 
@@ -2497,12 +2500,21 @@ def _graph_overview_payload(source_id: str, limit: int) -> dict:
     node_count = store.count_nodes(source_id)
     not_extracted = store.count_unextracted_chunks(source_id)
     if node_count == 0:
-        return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0, "not_extracted": not_extracted}}
+        return {
+            "nodes": [],
+            "edges": [],
+            "stats": {"nodes": 0, "edges": 0, "not_extracted": not_extracted, "needs_evidence_rebuild": False},
+        }
     overview = store.get_graph_overview(source_id, limit)
     return {
         "nodes": overview["nodes"],
         "edges": overview["edges"],
-        "stats": {"nodes": node_count, "edges": store.count_edges(source_id), "not_extracted": not_extracted},
+        "stats": {
+            "nodes": node_count,
+            "edges": store.count_edges(source_id),
+            "not_extracted": not_extracted,
+            "needs_evidence_rebuild": store.lacks_evidence(source_id),
+        },
     }
 
 
@@ -2527,7 +2539,8 @@ class SourceGraph(Resource):
     @api.doc(
         description="Bounded knowledge-graph overview for a graphrag source: "
         "top nodes by degree and the edges among them, and stats with the whole "
-        "graph's node and edge counts and how many chunks are not extracted "
+        "graph's node and edge counts, how many chunks are not extracted and "
+        "whether a rebuild would add evidence for each fact "
         "(read access: owner or shared). Returns empty lists when no graph has "
         "been built yet."
     )

@@ -5066,6 +5066,7 @@
           "otherTypesMore_many": "ещё {{formatted}}",
           "otherTypesMore_one": "ещё {{formatted}}",
           "otherTypesMore_other": "ещё {{formatted}}",
+          "rebuildForEvidence": "Перестройте граф, чтобы получить подтверждение для каждого факта",
           "relatedTo": "связана с",
           "relationshipCount_few": "{{formatted}} связи",
           "relationshipCount_many": "{{formatted}} связей",
