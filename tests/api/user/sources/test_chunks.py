@@ -624,6 +624,28 @@ class TestGetChunks:
         assert response.status_code == 200
         assert response.json["total"] == 1
 
+    def test_search_reads_a_null_title_or_metadata_as_empty(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import GetChunks
+
+        user = "u-srch-null"
+        src = _seed_source(pg_conn, user=user)
+        fake_store = MagicMock()
+        fake_store.get_chunks.return_value = [
+            {"text": "the cat", "metadata": {"title": None}},
+            {"text": "a dog", "metadata": None},
+            {"text": None, "metadata": {"title": "Cat facts"}},
+        ]
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), app.test_request_context(f"/api/get_chunks?id={src['id']}&search=cat"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = GetChunks().get()
+
+        assert response.status_code == 200
+        assert response.json["total"] == 2
+
     def test_backfills_missing_token_count(self, app, pg_conn):
         # Chunks indexed before token_count was recorded (and any ingest path
         # that dropped it) came back without the key, so the UI printed "-".
@@ -815,6 +837,38 @@ class TestAddChunk:
             response = AddChunk().post()
         assert response.status_code == 201
         assert response.json["chunk_id"] == "chunk-id-1"
+
+    def test_null_metadata_is_read_as_empty(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        user = "u-add-null"
+        src = _seed_source(pg_conn, user=user)
+        fake_store = MagicMock()
+        fake_store.add_chunk.return_value = "chunk-id-2"
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "some text", "metadata": None},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 201
+        assert set(fake_store.add_chunk.call_args.args[1]) == {"token_count"}
+
+    def test_metadata_that_is_not_an_object_is_refused(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        with app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": "x", "text": "some text", "metadata": ["a"]},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "u"}
+            response = AddChunk().post()
+
+        assert response.status_code == 400
 
     def test_returns_500_on_vector_error(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk

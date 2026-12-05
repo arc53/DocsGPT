@@ -250,13 +250,14 @@ class GetChunks(Resource):
 
             filtered_chunks = []
             for chunk in chunks:
-                metadata = chunk.get("metadata", {})
+                # A stored null (metadata, title or text) reads as empty.
+                metadata = chunk.get("metadata") or {}
 
                 if path and not _chunk_matches_path(metadata, path):
                     continue
                 if search_term:
-                    text_match = search_term in chunk.get("text", "").lower()
-                    title_match = search_term in metadata.get("title", "").lower()
+                    text_match = search_term in str(chunk.get("text") or "").lower()
+                    title_match = search_term in str(metadata.get("title") or "").lower()
 
                     if not (text_match or title_match):
                         continue
@@ -433,9 +434,11 @@ class AddChunk(Resource):
             return missing_fields
         doc_id = data.get("id")
         text = data.get("text")
-        metadata = data.get("metadata", {})
-        token_count = num_tokens_from_string(text)
-        metadata["token_count"] = token_count
+        # ``"metadata": null`` reads as none given.
+        metadata = data.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            return make_response(jsonify({"success": False, "message": "metadata must be an object"}), 400)
+        metadata = {**metadata, "token_count": num_tokens_from_string(text)}
 
         try:
             doc = _resolve_source(doc_id, user, "edit")
