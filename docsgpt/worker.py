@@ -8895,8 +8895,8 @@ def _open_wiki_store(source_id: str) -> Any:
     """Open a wiki source's vector store, creating a FAISS index the source doesn't have yet.
 
     A wiki made from nothing (not converted from an ingested source) has no
-    FAISS index until its first page is embedded, and opening one that isn't
-    stored raises.
+    index files until its first page is embedded (FAISS), and opening an index
+    that isn't stored raises.
 
     Args:
         source_id: The wiki source.
@@ -8906,7 +8906,8 @@ def _open_wiki_store(source_id: str) -> Any:
     """
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    extra = {"create_if_missing": True} if settings.VECTOR_STORE.lower() == "faiss" else {}
+    store_cls = VectorCreator.store_class(settings.VECTOR_STORE)
+    extra = {"create_if_missing": True} if store_cls.builds_index_files() else {}
     return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
 
 
