@@ -61,8 +61,7 @@ class TestInternalSearchToolSearch:
         tool._retriever = mock_retriever
 
         result = tool.execute_action("search", query="hello")
-        assert "doc1.md" in result
-        assert "Hello world" in result
+        assert '[1] "Doc1"\nHello world' in result
         assert len(tool.retrieved_docs) == 1
 
     def test_search_no_results(self):
@@ -107,8 +106,8 @@ class TestInternalSearchToolSearch:
         tool = self._make_tool()
         mock_retriever = Mock()
         mock_retriever.search.return_value = [
-            {"text": "A", "title": "T", "source": "src/main.py", "filename": "main.py"},
-            {"text": "B", "title": "T", "source": "docs/readme.md", "filename": "readme.md"},
+            {"text": "A", "title": "main.py", "source": "src/main.py", "filename": "main.py"},
+            {"text": "B", "title": "readme.md", "source": "docs/readme.md", "filename": "readme.md"},
         ]
         tool._retriever = mock_retriever
 

@@ -2,8 +2,10 @@
 
 Only the connector's key and display name are attached, never the account
 behind the connection, so shared conversations show the same attribution
-without revealing whose Drive it was. A chunk also carries its file's link in
-the service (``url``) while its source's ``retrieval.show_links`` is on.
+without revealing whose Drive it was. A chunk also carries its document's link
+(``url``: a synced file's in its service, a crawled page's address) while its
+source's ``retrieval.show_links`` is on, whether or not the source still has a
+connection: the link is read from the chunk, not the connection.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
+from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
@@ -21,10 +24,12 @@ logger = logging.getLogger(__name__)
 
 
 def connector_labels(source_ids: list[str]) -> dict[str, dict]:
-    """``{source_id: {"connector_key", "connector_name", "show_links"}}`` for synced sources.
+    """``{source_id: {"show_links", "connector_key"?, "connector_name"?}}`` for every source found.
 
-    Sources that do not come from a connection are left out. Never raises:
-    attribution is decoration, and a lookup failure must not break an answer.
+    ``show_links`` is each source's own switch (``retrieval.show_links``); the
+    connector's key and name are added for a source synced from a connection.
+    Never raises: attribution is decoration, and a lookup failure must not
+    break an answer.
     """
     from docsgpt.connectors import service
 
@@ -36,7 +41,7 @@ def connector_labels(source_ids: list[str]) -> dict[str, dict]:
             rows = conn.execute(
                 text(
                     "SELECT s.id AS source_id, s.config AS source_config, cs.* FROM sources s "
-                    "JOIN connector_sessions cs ON cs.id = s.connection_id "
+                    "LEFT JOIN connector_sessions cs ON cs.id = s.connection_id "
                     "WHERE s.id = ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"ids": ids},
@@ -47,12 +52,11 @@ def connector_labels(source_ids: list[str]) -> dict[str, dict]:
     labels = {}
     for row in rows:
         data = dict(row._mapping)
-        public = service.serialize_connection({**data, "id": data["id"]})
-        labels[str(data["source_id"])] = {
-            "connector_key": public["connector_key"],
-            "connector_name": public["name"],
-            "show_links": SourceConfig.parse(data.get("source_config")).retrieval.show_links,
-        }
+        found = {"show_links": SourceConfig.parse(data.get("source_config")).retrieval.show_links}
+        if data.get("id") is not None:
+            public = service.serialize_connection({**data, "id": data["id"]})
+            found = {"connector_key": public["connector_key"], "connector_name": public["name"], **found}
+        labels[str(data["source_id"])] = found
     return labels
 
 
@@ -80,9 +84,10 @@ def source_names(source_ids: list[str]) -> dict[str, str]:
 
 # Chunk keys only the model sees. ``source_name`` (what the owner called the
 # knowledge) is not secret; it is prompt-only metadata the client does not
-# use, so it is left out of what leaves the server. ``graph_relations`` are the
-# graph relationships GraphRAG shows the model beside a chunk.
-PROMPT_ONLY_KEYS = frozenset({"source_name", "graph_relations"})
+# use, so it is left out of what leaves the server, as are the graph
+# relationships GraphRAG shows the model beside a chunk and the list of fields
+# a retrieval control kept out of the prompt.
+PROMPT_ONLY_KEYS = frozenset({"source_name", "graph_relations", WITHHELD_FIELDS_KEY})
 
 
 class GuardedCitationText(str):
@@ -134,6 +139,19 @@ def _web_link(value: Any) -> Optional[str]:
     return None
 
 
+def chunk_link(metadata: Optional[dict]) -> Optional[str]:
+    """A chunk's link: its ``url``, else (a page crawled before chunks carried one) a web ``source``.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        str | None: An http(s) address, or ``None``.
+    """
+    metadata = metadata or {}
+    return _web_link(metadata.get("url")) or _web_link(metadata.get("source"))
+
+
 class ConnectorLabelCache:
     """Per-search memo so each source is looked up once."""
 
@@ -169,7 +187,11 @@ class ConnectorLabelCache:
             logger.warning("source label prefetch failed", exc_info=True)
 
     def for_source(self, source_id: Optional[str], metadata: Optional[dict] = None) -> dict:
-        """The labels of a chunk from ``source_id``: its source's name, the connector, and its link when shown."""
+        """The labels of a chunk from ``source_id``: its source's name, the connector, and its link when shown.
+
+        The link is the chunk's own (:func:`chunk_link`), shown while the
+        source's ``show_links`` is on, for any source.
+        """
         if not source_id:
             return {}
         key = str(source_id)
@@ -177,7 +199,7 @@ class ConnectorLabelCache:
             self._look_up([key])
         found = self._labels[key]
         labels = {k: v for k, v in found.items() if k != "show_links"}
-        url = _web_link((metadata or {}).get("url")) if found.get("show_links") else None
+        url = chunk_link(metadata) if found.get("show_links") else None
         if url:
             labels["url"] = url
         return labels

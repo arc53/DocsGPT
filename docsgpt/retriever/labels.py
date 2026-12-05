@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import email.utils
 import os
+import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -76,7 +77,7 @@ def labels_from_metadata(
         "source_id": normalize_source_id(fallback_source or metadata.get("source_id")),
         "chunk_key": chunk_key(text),
     }
-    doc_id = _clean(metadata.get("doc_id"))
+    doc_id = document_id_of(metadata)
     if doc_id:
         labels["doc_id"] = doc_id
     for key, value in (
@@ -87,6 +88,27 @@ def labels_from_metadata(
         if value:
             labels[key] = value
     return labels
+
+
+def document_id_of(metadata: Dict[str, Any]) -> Optional[str]:
+    """The chunk's document id (M03) as a canonical UUID, or ``None`` for a legacy chunk.
+
+    Chunk metadata can be written through the chunk API, so anything but a
+    UUID is ignored: the id is shown to the model and sent back by citations.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        str | None: The id.
+    """
+    value = metadata.get("doc_id") if isinstance(metadata, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return str(uuid.UUID(value.strip()))
+    except ValueError:
+        return None
 
 
 def _clean(value: Any) -> str:
@@ -356,9 +378,10 @@ def prompt_fields(doc: Dict[str, Any]) -> List[Tuple[str, str]]:
     """The allowlisted facts of a retrieved document the model sees, as ``(name, one-line value)`` pairs.
 
     The same list on the pre-fetch path (``format_docs_for_prompt``) and the
-    search tool (D27). The title falls back to the file name, and to
-    ``"Untitled"`` when a retrieval control withheld it. Values are not
-    quoted here: each renderer escapes them for its format.
+    search tool (D27). The title falls back to the file name; a field a
+    retrieval control withheld (:data:`WITHHELD_FIELDS_KEY`) is left out, as
+    is anything not on :data:`PROMPT_FIELDS`. Values are not quoted here:
+    each renderer escapes them for its format.
 
     Args:
         doc: A retrieved document (the dict a retriever returns).
@@ -370,11 +393,8 @@ def prompt_fields(doc: Dict[str, Any]) -> List[Tuple[str, str]]:
     fields: List[Tuple[str, str]] = []
     for key, name in PROMPT_FIELDS:
         if key in withheld:
-            value = UNTITLED if key == "title" else ""
-        elif key == "title":
-            value = doc.get("title") or doc.get("filename") or UNTITLED
-        else:
-            value = doc.get(key)
+            continue
+        value = (doc.get("title") or doc.get("filename")) if key == "title" else doc.get(key)
         value = _clean(value)[:_PROMPT_FIELD_MAX]
         if value:
             fields.append((name, value))

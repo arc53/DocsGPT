@@ -314,10 +314,15 @@ sent twice. Existing prompts keep working unchanged.
 If your prompt does not mention documents at all, they still reach the model
 through the user turn. You do not need to add anything to get grounding.
 
-Each document names the knowledge it came from (`<knowledge>`) as well as its
-file (`<source>`), and so does each search-tool result. A question that names a
-source, such as "Summarize Carrier Contracts 2026", reaches that source's
-passages even though their files are named differently.
+Each document names the knowledge it came from (`<knowledge>`) and its
+document's title (`<source>`, the file name when it has no title), and so does
+each search-tool result. A question that names a source, such as "Summarize
+Carrier Contracts 2026", reaches that source's passages even though their files
+are named differently. When they are known, a document also carries its link
+(`<url>`, while the source's **Link to the original files** is on), its origin
+date (`<date>`), its author (`<author>`) and where in the document the passage
+sits (`<location>`: a page, a section or a time range). Nothing else of a
+chunk's metadata reaches the model.
 
 ## Citations
 

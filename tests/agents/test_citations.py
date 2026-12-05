@@ -89,8 +89,8 @@ class TestInternalSearchNumbering:
     def test_hits_continue_the_prefetched_numbering(self):
         registry = [_doc(1), _doc(2)]
         out = _internal_tool([_doc(3), _doc(4)], registry).execute_action("search", query="q")
-        assert "[3] doc3.pdf" in out
-        assert "[4] doc4.pdf" in out
+        assert '[3] "doc3.pdf"' in out
+        assert '[4] "doc4.pdf"' in out
         assert "[1]" not in out and "[2]" not in out
         assert len(registry) == 4
 
@@ -100,14 +100,14 @@ class TestInternalSearchNumbering:
         tool.execute_action("search", query="first")
         tool._retriever.search.return_value = [_doc(3), _doc(4)]
         out = tool.execute_action("search", query="second")
-        assert "[3] doc3.pdf" in out
-        assert "[4] doc4.pdf" in out
+        assert '[3] "doc3.pdf"' in out
+        assert '[4] "doc4.pdf"' in out
         assert [d["title"] for d in registry] == ["doc1.pdf", "doc2.pdf", "doc3.pdf", "doc4.pdf"]
 
     def test_without_a_registry_labels_are_per_call(self):
         out = _internal_tool([_doc(7), _doc(8)], None).execute_action("search", query="q")
-        assert "[1] doc7.pdf" in out
-        assert "[2] doc8.pdf" in out
+        assert '[1] "doc7.pdf"' in out
+        assert '[2] "doc8.pdf"' in out
 
     def test_the_description_the_model_sees_asks_for_n_markers(self):
         from docsgpt.agents.tools.internal_search import build_internal_tool_entry

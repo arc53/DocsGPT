@@ -1,8 +1,5 @@
 import json
 import logging
-import ntpath
-import posixpath
-import re
 from typing import Dict, List, Optional
 
 from docsgpt.agents.citations import register_citation
@@ -11,6 +8,7 @@ from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
+from docsgpt.retriever.labels import UNTITLED, prompt_fields
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.retriever.stages.relevance import base_selection
 
@@ -40,28 +38,33 @@ def _in_path(docs: List[Dict], path_filter: str) -> List[Dict]:
     ]
 
 
-# An absolute path: POSIX, a Windows drive, or a UNC share.
-_ABSOLUTE_PATH = re.compile(r"^(/|[A-Za-z]:[\\/]|\\\\)")
+def _hit_header(number: int, doc: Dict) -> str:
+    """A search hit's first line: ``[n] "title" (knowledge: …, url: …, date: …, author: …, location: …, document: id)``.
 
-
-def _shown_source(source: Optional[str], filename: str) -> str:
-    """A hit's ``source`` as the tool shows it: never an absolute path.
-
-    A file the reader could not place under its input folder was stored with
-    its absolute path, which is the worker's temp directory; the file name
-    stands in for it.
+    The same allowlist the pre-fetched documents get (D27, ``prompt_fields``),
+    each value JSON-quoted (``quote_source_name``) so it stays on its line and
+    in its field. Never the chunk's raw ``source``: that is a stored path, a
+    worker's temp path, or an address shown only while links are on. The
+    document id is ours (a UUID), for narrowing a later search to it.
 
     Args:
-        source: The chunk's ``source`` metadata.
-        filename: The chunk's file name, when known.
+        number: The hit's citation number.
+        doc: The retrieved document.
 
     Returns:
-        The source to show, ``Unknown`` when there is none.
+        str: The header line.
     """
-    source = str(source or "") or "Unknown"
-    if not _ABSOLUTE_PATH.match(source):
-        return source
-    return filename or (ntpath if "\\" in source else posixpath).basename(source) or "Unknown"
+    fields = prompt_fields(doc)
+    title = next((value for name, value in fields if name == "source"), "")
+    parts = []
+    knowledge = quote_source_name(doc.get("source_name"))
+    if knowledge:
+        parts.append(f"knowledge: {knowledge}")
+    parts += [f"{name}: {quote_source_name(value)}" for name, value in fields if name != "source"]
+    if doc.get("doc_id"):
+        parts.append(f"document: {doc['doc_id']}")
+    header = f"[{number}] {quote_source_name(title) or UNTITLED}"
+    return f"{header} ({', '.join(parts)})" if parts else header
 
 
 class InternalSearchTool(Tool):
@@ -268,16 +271,8 @@ class InternalSearchTool(Tool):
         registry = self.config.get("citation_registry")
         formatted = []
         for i, doc in enumerate(docs, 1):
-            title = doc.get("title", "Untitled")
-            text = doc.get("text", "")
-            filename = doc.get("filename", "")
-            source = _shown_source(doc.get("source"), filename)
-            header = filename or title
             number = register_citation(registry, doc) or i
-            link = f", url: {doc['url']}" if doc.get("url") else ""
-            knowledge = quote_source_name(doc.get("source_name"))
-            knowledge = f"knowledge: {knowledge}, " if knowledge else ""
-            formatted.append(f"[{number}] {header} ({knowledge}source: {source}{link})\n{text}")
+            formatted.append(f"{_hit_header(number, doc)}\n{doc.get('text', '')}")
 
         result = "\n\n---\n\n".join(formatted)
         if failed:
