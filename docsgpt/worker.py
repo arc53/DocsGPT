@@ -1940,9 +1940,10 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         upload_content_hashes(original_paths, new_entries),
                         fetched_at=datetime.datetime.now(datetime.timezone.utc),
                     ),
+                    # The keys of every file still in the index.
                     upload_content_hashes(
                         original_paths, {path: entry for path, entry in new_entries.items() if path not in gone},
-                    ),
+                    ).keys(),
                 )
 
                 # 3) Update source directory structure timestamp
