@@ -978,10 +978,18 @@ class TestLinearTracer:
     def test_an_issue_and_a_document_are_traced_from_ingest_to_delete(self, remote_world, linear_workspace):
         remote_world.ingest("linear", LINEAR_DATA)
 
-        issue = Expected("linear:issue:ENG-1310", "ENG-1310.md", "ENG-1310: Fix the loader", None,
-                         url=LINEAR_ISSUE["url"], stored=LINEAR_ISSUE["url"], path="ENG/ENG-1310.md")
+        # D16: the issue's fields are structured on the document (and still in its body), its times in full.
+        issue = Expected(
+            "linear:issue:ENG-1310", "ENG-1310.md", "ENG-1310: Fix the loader", None,
+            url=LINEAR_ISSUE["url"], stored=LINEAR_ISSUE["url"], path="ENG/ENG-1310.md",
+            facts={"upstream_id": "ENG-1310", "origin_created_at": "2026-09-20T10:00:00+00:00",
+                   "origin_modified_at": "2026-09-25T09:30:00+00:00"},
+            origin={"state": "In Progress", "assignee": "Sam", "priority": "High", "labels": ["bug", "ui"],
+                    "project": "Acme", "team": "Engineering"},
+        )
         launch = Expected("linear:doc:d1", "Launch plan.md", "Launch plan", None, url=LAUNCH_URL, stored=LAUNCH_URL,
-                          path="Acme/Documents/Launch plan.md")
+                          path="Acme/Documents/Launch plan.md", facts={"upstream_id": "d1"},
+                          origin={"project": "Acme", "project_id": "project-1"})
         first = remote_world.check([issue, launch])
 
         linear_workspace.issues[0]["description"] = "The spinner is gone."
