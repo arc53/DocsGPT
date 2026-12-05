@@ -207,20 +207,155 @@ class TestRecordFailures:
         assert incremental.load_failed_files([{"no": "id"}, "junk"]) == {}
 
 
+def _hashes(text, meta="m"):
+    return {"text_sha": text, "meta_sha": meta}
+
+
 @pytest.mark.unit
 class TestPlanContentSync:
     def test_classifies_by_hash(self):
         plan = incremental.plan_content_sync(
-            {"a": {"sha256": "1"}, "b": {"sha256": "2"}, "c": {"sha256": "3"}, "p": {"sha256": None}},
-            {"a": "1", "b": "changed", "d": "4", "p": "5"},
+            {
+                "a": _hashes("1"), "b": _hashes("2"), "c": _hashes("3"), "p": {"text_sha": None},
+                "m": _hashes("6", "old"),
+            },
+            {"a": _hashes("1"), "b": _hashes("changed"), "d": _hashes("4"), "p": _hashes("5"), "m": _hashes("6", "new")},
         )
         assert (plan.added, sorted(plan.changed), plan.removed, plan.unchanged) == (["d"], ["b", "p"], ["c"], 1)
+        assert plan.metadata_changed == ["m"] and not plan.empty and plan.reembeds
 
-    def test_content_hash_follows_text_and_metadata(self):
-        base = incremental.content_hash(["x"], [{"a": 1}])
-        assert base == incremental.content_hash(["x"], [{"a": 1}])
-        assert base != incremental.content_hash(["y"], [{"a": 1}])
-        assert base != incremental.content_hash(["x"], [{"a": 2}])
+    def test_a_metadata_only_change_embeds_nothing(self):
+        plan = incremental.plan_content_sync({"m": _hashes("6", "old")}, {"m": _hashes("6", "new")})
+        assert plan.metadata_changed == ["m"] and not plan.reembeds and not plan.empty
+
+    def test_a_record_with_only_the_old_combined_hash_counts_as_changed(self):
+        """Until its hashes are taken from the store (``rehash_paths``), it can't be compared."""
+        plan = incremental.plan_content_sync({"a": {"sha256": "x"}}, {"a": _hashes("1")})
+        assert plan.changed == ["a"]
+
+
+@pytest.mark.unit
+class TestFileHashes:
+    def test_text_hash_follows_the_text_not_the_order(self):
+        base = incremental.file_hashes(["x", "y"], [{}, {}])
+        assert base["text_sha"] == incremental.file_hashes(["y", "x"], [{}, {}])["text_sha"]
+        assert base["text_sha"] != incremental.file_hashes(["x", "z"], [{}, {}])["text_sha"]
+
+    def test_blank_chunks_and_nul_are_left_out_as_the_store_leaves_them(self):
+        assert incremental.file_hashes(["x", "  "], [{}, {}]) == incremental.file_hashes(["x\x00"], [{}])
+
+    def test_volatile_fields_are_in_neither_hash(self):
+        """Reddit's score, a fetch time: stored on the chunk, but a change of them changes nothing."""
+        meta = {"title": "Post", "source": "https://r/1", "post_score": 3}
+        base = incremental.file_hashes(["x"], [meta])
+        assert base == incremental.file_hashes(["x"], [{**meta, "post_score": 99, "fetched_at": "now"}])
+
+    @pytest.mark.parametrize("key", incremental.STABLE_METADATA_KEYS)
+    def test_each_stable_field_is_in_the_metadata_hash_only(self, key):
+        base = incremental.file_hashes(["x"], [{}])
+        changed = incremental.file_hashes(["x"], [{key: "v"}])
+        assert changed["text_sha"] == base["text_sha"] and changed["meta_sha"] != base["meta_sha"]
+
+    def test_the_allowlist_covers_identity_location_and_upstream_dates(self):
+        for key in ("title", "url", "source", "file_path", "filename", "doc_id", "doc_key", "updated_at", "version"):
+            assert key in incremental.STABLE_METADATA_KEYS
+
+    def test_a_null_value_reads_as_absent(self):
+        assert incremental.file_hashes(["x"], [{"title": None}]) == incremental.file_hashes(["x"], [{}])
+
+    def test_the_tag_follows_the_allowlist(self, monkeypatch):
+        tag = incremental.stable_keys_tag()
+        monkeypatch.setattr(incremental, "STABLE_METADATA_KEYS", (*incremental.STABLE_METADATA_KEYS, "language"))
+        assert incremental.stable_keys_tag() != tag
+
+    def test_a_content_manifest_names_the_allowlist_it_was_hashed_under(self):
+        manifest = incremental.build_manifest("content", "k", {})
+        assert incremental.manifest_meta_keys(manifest) == incremental.stable_keys_tag()
+        assert incremental.manifest_meta_keys(json.dumps(manifest)) == incremental.stable_keys_tag()
+        assert "meta_keys" not in incremental.build_manifest("connector", "k", {})
+
+
+@pytest.mark.unit
+class TestRehash:
+    """Records a sync can't compare as they are get their hashes from the chunks the store holds."""
+
+    def test_which_records_are_rehashed(self):
+        manifest = {
+            "legacy": {"sha256": "x", "tokens": 1},
+            "pending_legacy": {"sha256": None},
+            "pending": {"text_sha": None, "meta_sha": "m"},
+            "current": _hashes("1"),
+            "gone": {"sha256": "x"},
+        }
+        loaded = ["legacy", "pending_legacy", "pending", "current", "new"]
+        assert incremental.rehash_paths(manifest, loaded, same_keys=True) == ["legacy"]
+        assert incremental.rehash_paths(manifest, loaded, same_keys=False) == ["legacy", "current"]
+
+    def test_hashes_come_from_the_chunks_grouped_by_path(self):
+        store = MagicMock(spec=["get_chunks"])
+        store.get_chunks.return_value = [
+            {"doc_id": "1", "text": "b", "metadata": {"source": "a", "title": "A", "source_id": "s"}},
+            {"doc_id": "2", "text": "a", "metadata": {"source": "a", "title": "A", "source_id": "s"}},
+            {"doc_id": "3", "text": "c", "metadata": {"source": "z"}},
+        ]
+        held = incremental.chunks_by_path(store)
+        manifest = {"a": {"sha256": "x", "tokens": 4}, "missing": {"sha256": "y"}}
+
+        out = incremental.rehashed(manifest, ["a", "missing"], held)
+
+        assert out["a"] == {"tokens": 4, **incremental.file_hashes(["a", "b"], [{"source": "a", "title": "A"}] * 2)}
+        # No chunks to go by: left as it was, so it counts as changed.
+        assert out["missing"] == {"sha256": "y"}
+        assert manifest["a"] == {"sha256": "x", "tokens": 4}
+
+    def test_a_pending_record_drops_the_old_hash(self):
+        assert incremental.pending_content_record({"sha256": "x", "tokens": 3}) == {"text_sha": None, "tokens": 3}
+
+
+@pytest.mark.unit
+class TestMetadataUpdates:
+    def _held(self, *chunks):
+        return {"a": [{"doc_id": cid, "text": text, "metadata": meta} for cid, text, meta in chunks]}
+
+    def test_each_chunk_takes_the_metadata_of_the_new_chunk_with_its_text(self):
+        held = self._held(("1", "one", {"source": "a", "title": "Old"}), ("2", "two", {"source": "a", "title": "Old"}))
+        updates, unmatched = incremental.metadata_updates(
+            held, {"a": [("two", {"source": "a", "title": "New", "n": 2}), ("one", {"source": "a", "title": "New"})]},
+            source_id="s",
+        )
+        assert unmatched == set()
+        assert updates == {
+            "1": {"source": "a", "title": "New", "source_id": "s"},
+            "2": {"source": "a", "title": "New", "n": 2, "source_id": "s"},
+        }
+
+    def test_a_chunk_whose_metadata_is_already_right_is_not_written(self):
+        held = self._held(("1", "one", {"source": "a", "source_id": "s"}))
+        updates, unmatched = incremental.metadata_updates(held, {"a": [("one", {"source": "a"})]}, source_id="s")
+        assert (updates, unmatched) == ({}, set())
+
+    @pytest.mark.parametrize("new", [
+        [("one", {}), ("other", {})],
+        [("other", {})],
+        [],
+    ], ids=["more-chunks", "other-text", "none"])
+    def test_a_file_whose_chunks_do_not_pair_up_is_unmatched(self, new):
+        """Its text hash matched, but the store keeps it in other rows (a store that splits long texts)."""
+        held = self._held(("1", "one", {}))
+        updates, unmatched = incremental.metadata_updates(held, {"a": new})
+        assert (updates, unmatched) == ({}, {"a"})
+
+    def test_a_rewrite_goes_through_the_stores_own_rewrite_and_checks_the_count(self):
+        store = _Store.make()
+        store.add_texts(["t"], [{"source": "a"}])
+        with pytest.raises(RuntimeError, match="0 of 1"):
+            incremental.rewrite_chunks_metadata(store, {"1": {"source": "a", "title": "x"}})
+
+    def test_a_stand_in_store_goes_through_update_chunk(self):
+        store = MagicMock(spec=["get_chunks", "update_chunk"])
+        store.get_chunks.return_value = [{"doc_id": "1", "text": "t", "metadata": {"source": "a"}}]
+        assert incremental.rewrite_chunks_metadata(store, {"1": {"source": "a", "title": "x"}}) == 1
+        store.update_chunk.assert_called_once_with("1", "t", {"source": "a", "title": "x"})
 
 
 @pytest.mark.unit

@@ -230,6 +230,52 @@ class TestStandardAndFull:
             assert doc.doc_id == ids[doc.page_content]
 
 
+class TestRemoteChangeHashes:
+    """M06a (D21): a remote sync tells a file's text from its stable metadata through any store."""
+
+    PATH = "guide/a.md"
+    TEXTS = ["Synced chunk one.", "Synced chunk two, Grüße."]
+    META = {"file_path": PATH, "title": "Guide A", "source": "https://x/guide/a", "post_score": 3}
+
+    def _synced(self, backend):
+        from docsgpt.parser import incremental
+
+        incremental.add_chunks(backend.make("src"), [(t, self.META) for t in self.TEXTS], source_id="src")
+        return incremental.chunks_by_path(backend.make("src"), key=lambda meta: meta.get("file_path") or "")
+
+    def test_the_stored_chunks_hash_as_the_loaded_ones(self, backend):
+        """An old single-hash manifest takes its hashes from the store: they must match, or the switch re-embeds."""
+        from docsgpt.parser import incremental
+
+        held = self._synced(backend)
+
+        record = incremental.rehashed({self.PATH: {"sha256": "combined"}}, [self.PATH], held)[self.PATH]
+        assert record == incremental.file_hashes(self.TEXTS, [self.META] * 2)
+
+    def test_a_new_stable_key_is_written_in_place(self, backend, embeddings):
+        """No embedding on a store with ``metadata_rewrite``; the basic stores' fallback may embed that file."""
+        from docsgpt.parser import incremental
+
+        held = self._synced(backend)
+        before = embeddings.documents_embedded
+        new = {**self.META, "updated_at": "2026-12-01T00:00:00+00:00", "post_score": 4}
+        assert incremental.file_hashes(self.TEXTS, [new] * 2)["text_sha"] == incremental.file_hashes(
+            self.TEXTS, [self.META] * 2,
+        )["text_sha"]
+
+        updates, unmatched = incremental.metadata_updates(
+            held, {self.PATH: [(t, new) for t in self.TEXTS]}, source_id="src",
+        )
+        assert unmatched == set() and len(updates) == 2
+        assert incremental.rewrite_chunks_metadata(backend.make("src"), updates) == 2
+
+        if "metadata_rewrite" in _caps(backend):
+            assert embeddings.documents_embedded == before
+        listed = list(_chunks(backend.make("src")).values())
+        assert sorted(c["text"] for c in listed) == sorted(self.TEXTS)
+        assert all(_carries(c["metadata"], {**new, "source_id": "src"}) for c in listed)
+
+
 class TestFullOnly:
     def test_keyword_search_ranks_an_exact_term_first(self, backend):
         _requires(backend, "keyword_search")

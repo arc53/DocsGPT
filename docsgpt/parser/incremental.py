@@ -14,7 +14,9 @@ changes the chunks of the files that differ instead of rebuilding the index:
 
 The record is a manifest kept in ``sources.remote_files``. A connector
 manifest is keyed by the provider's file id (``kind: "connector"``); a remote
-loader's by the file's path, with a hash of its content (``kind: "content"``).
+loader's by the file's path, with a hash of its chunks' text and one of their
+stable metadata (``kind: "content"``, :func:`file_hashes`): a file whose
+metadata alone changed has its chunks' metadata rewritten, not embedded again.
 Both carry the settings key they were built under, so a change of chunking
 settings, or of the ingest version, makes the next sync a full one; a change
 of retrieval settings doesn't (:func:`settings_key`).
@@ -471,6 +473,9 @@ def build_manifest(
 ) -> Dict[str, Any]:
     """A manifest to store in ``sources.remote_files``.
 
+    A content manifest also names the stable metadata keys its ``meta_sha``
+    were taken over (``meta_keys``, :func:`stable_keys_tag`).
+
     Args:
         kind: ``connector`` or ``content``.
         key: The :func:`settings_key` it was built under.
@@ -481,6 +486,8 @@ def build_manifest(
             a sync leaves alone until its reason no longer holds.
     """
     manifest = {"format": MANIFEST_FORMAT, "kind": kind, "settings": key, "files": files}
+    if kind == "content":
+        manifest["meta_keys"] = stable_keys_tag()
     if failed:
         manifest["failed"] = [f.to_dict() for f in sorted(failed.values(), key=lambda f: (f.path, f.id))]
     if skipped:
@@ -832,58 +839,271 @@ def plan_connector_sync(
 # ---------------------------------------------------------------------------
 
 
-def content_hash(texts: Sequence[str], metadata: Sequence[Dict[str, Any]]) -> str:
-    """A hash of what a file contributes to the index: its documents' text and metadata.
+#: Chunk metadata keys a remote file's ``meta_sha`` is taken over (D21): what
+#: the file is called, where it is and links to, its identity, and its upstream
+#: version and dates. A change of one rewrites the file's chunks' metadata in
+#: place. Every other key (a score, a count, a fetch time) is stored on the
+#: chunks but in neither hash, so a change of it alone changes nothing. A later
+#: step that adds a stable key adds it here; the next sync of each source takes
+#: the stored chunks' hashes under the new list from the store (``meta_keys``
+#: in the manifest), so only the files whose value differs are rewritten.
+STABLE_METADATA_KEYS: Tuple[str, ...] = (
+    # Name and place
+    "title", "filename", "source", "url", "file_path", "path", "key",
+    # Identity (M03)
+    "doc_id", "doc_key",
+    # Upstream version and dates
+    "version", "etag", "created_at", "updated_at", "published_at", "last_modified",
+)
+
+
+def stable_keys_tag() -> str:
+    """A short hash of :data:`STABLE_METADATA_KEYS`, stored as a content manifest's ``meta_keys``."""
+    return hashlib.sha256(json.dumps(sorted(STABLE_METADATA_KEYS)).encode("utf-8")).hexdigest()[:16]
+
+
+def stable_metadata(metadata: Any) -> Dict[str, Any]:
+    """The stable keys of a chunk's metadata (:data:`STABLE_METADATA_KEYS`); a null value reads as absent."""
+    if not isinstance(metadata, dict):
+        return {}
+    return {key: metadata[key] for key in STABLE_METADATA_KEYS if metadata.get(key) is not None}
+
+
+def _stored_text(text: Any) -> str:
+    """A chunk's text as the index stores it: without NUL characters (``sanitize_content``)."""
+    return str(text or "").replace("\x00", "")
+
+
+def file_hashes(texts: Sequence[Any], metadata: Sequence[Any]) -> Dict[str, str]:
+    """The two hashes a content manifest keeps per file (D21).
+
+    Covers the chunks the index stores: blank ones are left out, and NUL
+    characters dropped, as ``add_chunks`` does. Stores don't keep chunk order,
+    so each hash is over the file's sorted per-chunk values.
 
     Args:
-        texts: The file's document texts, in order.
+        texts: The file's chunk texts.
         metadata: Their metadata.
 
     Returns:
-        A hex digest.
+        ``{"text_sha": ..., "meta_sha": ...}``: the text alone, and the
+        stable metadata (:func:`stable_metadata`) alone.
     """
-    digest = hashlib.sha256()
+    from docsgpt.utils import strip_null_bytes
+
+    text_digests: List[str] = []
+    meta_rows: List[str] = []
     for text, meta in zip(texts, metadata):
-        digest.update(json.dumps([text, meta], sort_keys=True, default=str).encode("utf-8"))
-        digest.update(b"\x00")
-    return digest.hexdigest()
+        text = _stored_text(text)
+        if not text.strip():
+            continue
+        text_digests.append(hashlib.sha256(text.encode("utf-8")).hexdigest())
+        meta_rows.append(json.dumps(strip_null_bytes(stable_metadata(meta)), sort_keys=True, default=str))
+
+    def digest(values: List[str]) -> str:
+        return hashlib.sha256("\x00".join(sorted(values)).encode("utf-8")).hexdigest()
+
+    return {"text_sha": digest(text_digests), "meta_sha": digest(meta_rows)}
+
+
+def manifest_meta_keys(raw: Any) -> Optional[str]:
+    """The :func:`stable_keys_tag` a stored content manifest's ``meta_sha`` were taken under, or ``None``."""
+    raw = _manifest_object(raw)
+    tag = raw.get("meta_keys") if raw is not None else None
+    return tag if isinstance(tag, str) else None
+
+
+def pending_content_record(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A content record marked pending before a sync changes its file's chunks: no text hash, so it is redone."""
+    base = {k: v for k, v in (record or {}).items() if k != "sha256"}
+    return {**base, "text_sha": None}
+
+
+def rehash_paths(manifest: Dict[str, Dict[str, Any]], loaded: Iterable[str], same_keys: bool) -> List[str]:
+    """The loaded files whose records a sync must hash again from the chunks the store holds.
+
+    A record written before D21 keeps one hash of text and every metadata key
+    (``sha256``), which says nothing either way now; a record hashed under
+    another stable-key list has a ``meta_sha`` that no longer compares. A
+    pending record (no hash) is not one of them: it is redone whatever the
+    store holds.
+
+    Args:
+        manifest: ``{path: record}`` of the indexed files.
+        loaded: The paths the load read.
+        same_keys: Whether the manifest's ``meta_keys`` is :func:`stable_keys_tag`.
+
+    Returns:
+        The paths, in ``loaded`` order.
+    """
+    out = []
+    for path in loaded:
+        record = manifest.get(path)
+        if record is None:
+            continue
+        if "text_sha" not in record:
+            if record.get("sha256"):
+                out.append(path)
+        elif record.get("text_sha") and not same_keys:
+            out.append(path)
+    return out
+
+
+def chunks_by_path(store: Any, key: Optional[Callable[[dict], str]] = None) -> Dict[str, List[Any]]:
+    """Every chunk of the store, grouped by the path ``key`` reads from its metadata, from one listing.
+
+    Args:
+        store: The source's vector store.
+        key: Reads a chunk's path from its metadata; :func:`source_path_key` when unset.
+
+    Raises:
+        NotImplementedError: The store cannot list its chunks.
+        Exception: Whatever listing the store raised.
+    """
+    key = key or source_path_key
+    found: Dict[str, List[Any]] = {}
+    for chunk in _list_chunks(store):
+        found.setdefault(key(_metadata_of(chunk)), []).append(chunk)
+    return found
+
+
+def _chunk_text(chunk: Any) -> str:
+    text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")
+    return text or ""
+
+
+def rehashed(
+    manifest: Dict[str, Dict[str, Any]], paths: Iterable[str], held: Dict[str, List[Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """The manifest with the records at ``paths`` hashed from the chunks the store holds (no embedding).
+
+    So the first sync after D21 re-embeds nothing that did not change. A path
+    with no chunks keeps its record, which then counts as changed.
+
+    Args:
+        manifest: ``{path: record}``; not changed.
+        paths: :func:`rehash_paths`.
+        held: :func:`chunks_by_path` of the source's store.
+
+    Returns:
+        A new ``{path: record}``.
+    """
+    out = dict(manifest)
+    for path in paths:
+        chunks = held.get(path)
+        if not chunks:
+            continue
+        record = {k: v for k, v in manifest[path].items() if k != "sha256"}
+        out[path] = {**record, **file_hashes([_chunk_text(c) for c in chunks], [_metadata_of(c) for c in chunks])}
+    return out
 
 
 @dataclass
 class ContentPlan:
-    """What a remote sync must change, by file path."""
+    """What a remote sync must change, by file path.
+
+    Attributes:
+        added: Files the index doesn't hold.
+        changed: Files whose text changed (or that can't be compared): re-embedded.
+        removed: Files no longer loaded.
+        metadata_changed: Files whose stable metadata alone changed: their
+            chunks' metadata is rewritten in place.
+        unchanged: How many files need nothing.
+    """
 
     added: List[str] = field(default_factory=list)
     changed: List[str] = field(default_factory=list)
     removed: List[str] = field(default_factory=list)
+    metadata_changed: List[str] = field(default_factory=list)
     unchanged: int = 0
 
     @property
+    def reembeds(self) -> bool:
+        """Whether any file's chunks are added, replaced or deleted."""
+        return bool(self.added or self.changed or self.removed)
+
+    @property
     def empty(self) -> bool:
-        return not (self.added or self.changed or self.removed)
+        return not (self.reembeds or self.metadata_changed)
 
 
-def plan_content_sync(manifest: Dict[str, Dict[str, Any]], hashes: Dict[str, str]) -> ContentPlan:
+def plan_content_sync(manifest: Dict[str, Dict[str, Any]], hashes: Dict[str, Dict[str, Any]]) -> ContentPlan:
     """Diff a content manifest against the files as loaded now.
 
     Args:
-        manifest: ``{path: {"sha256": ...}}`` of the indexed files.
-        hashes: ``{path: sha256}`` of the files now.
+        manifest: ``{path: {"text_sha": ..., "meta_sha": ...}}`` of the indexed files.
+        hashes: ``{path: {"text_sha": ..., "meta_sha": ...}}`` of the files now (:func:`file_hashes`).
 
     Returns:
-        The plan; a file recorded without a hash counts as changed.
+        The plan; a file recorded without a text hash counts as changed.
     """
     plan = ContentPlan()
-    for path, digest in hashes.items():
+    for path, digests in hashes.items():
         record = manifest.get(path)
         if record is None:
             plan.added.append(path)
-        elif not record.get("sha256") or record.get("sha256") != digest:
+        elif not record.get("text_sha") or record.get("text_sha") != digests.get("text_sha"):
             plan.changed.append(path)
+        elif record.get("meta_sha") != digests.get("meta_sha"):
+            plan.metadata_changed.append(path)
         else:
             plan.unchanged += 1
     plan.removed = [path for path in manifest if path not in hashes]
     return plan
+
+
+def metadata_updates(
+    held: Dict[str, List[Any]],
+    files: Dict[str, Sequence[Tuple[str, dict]]],
+    source_id: Optional[str] = None,
+) -> Tuple[Dict[str, dict], Set[str]]:
+    """The metadata to write on each stored chunk of the files whose metadata alone changed.
+
+    Each stored chunk takes the metadata of a new chunk with the same text,
+    stamped with ``source_id`` as :func:`add_chunks` stamps it: what a re-embed
+    would have written. A chunk that already has it is left alone.
+
+    Args:
+        held: :func:`chunks_by_path` of the source's store.
+        files: ``{path: [(text, metadata), ...]}`` of the files as loaded now.
+        source_id: The source, stamped on each chunk's metadata.
+
+    Returns:
+        ``({chunk id: complete new metadata}, unmatched paths)``. A path is
+        unmatched when its stored chunks don't pair up one to one with its new
+        ones by text (a store that keeps a long text in several rows); the
+        caller re-embeds it instead.
+    """
+    from docsgpt.utils import strip_null_bytes
+
+    updates: Dict[str, dict] = {}
+    unmatched: Set[str] = set()
+    for path, chunks in files.items():
+        pool: Dict[str, List[dict]] = {}
+        for text, meta in chunks:
+            text = _stored_text(text)
+            if text.strip():
+                pool.setdefault(text, []).append(meta)
+        stored = held.get(path) or []
+        if not stored or len(stored) != sum(len(metas) for metas in pool.values()):
+            unmatched.add(path)
+            continue
+        found: Dict[str, dict] = {}
+        for chunk in stored:
+            metas = pool.get(_stored_text(_chunk_text(chunk)))
+            cid = _chunk_id(chunk)
+            if not metas or cid is None:
+                break
+            meta = strip_null_bytes(dict(metas.pop(0)))
+            if source_id:
+                meta["source_id"] = str(source_id)
+            if meta != _metadata_of(chunk):
+                found[cid] = meta
+        else:
+            updates.update(found)
+            continue
+        unmatched.add(path)
+    return updates, unmatched
 
 
 # ---------------------------------------------------------------------------
@@ -1221,14 +1441,51 @@ def rewrite_chunk_paths(store: Any, moves: Dict[str, Tuple[List[str], Dict[str, 
                 meta[k] = v
         text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")
         updates[cid] = (text or "", meta)
-    rewrite = getattr(store, "update_chunks_metadata", None)
-    if _is_store(store) and callable(rewrite):
-        count = int(rewrite({cid: meta for cid, (_, meta) in updates.items()}) or 0)
-    else:
-        count = 0
-        for cid, (text, meta) in updates.items():
-            store.update_chunk(cid, text, meta)
-            count += 1
+    count = _write_metadata(store, updates)
     if count < len(wanted):
         raise RuntimeError(f"Rewrote the paths of {count} of {len(wanted)} moved chunks")
+    return count
+
+
+def _write_metadata(store: Any, updates: Dict[str, Tuple[str, dict]]) -> int:
+    """Write ``{chunk id: (text, complete metadata)}``, with the store's own rewrite where it has one.
+
+    A real store goes through ``update_chunks_metadata``: no embedding on a
+    store with the ``metadata_rewrite`` capability, the base class's fallback
+    (which embeds each chunk again) on the others.
+    """
+    rewrite = getattr(store, "update_chunks_metadata", None)
+    if _is_store(store) and callable(rewrite):
+        return int(rewrite({cid: meta for cid, (_, meta) in updates.items()}) or 0)
+    count = 0
+    for cid, (text, meta) in updates.items():
+        store.update_chunk(cid, text, meta)
+        count += 1
+    return count
+
+
+def rewrite_chunks_metadata(store: Any, updates: Dict[str, dict]) -> int:
+    """Replace the metadata of the given chunks, keeping their text and, where the store allows, their vectors.
+
+    Args:
+        store: The source's vector store.
+        updates: ``{chunk id: complete new metadata}`` (:func:`metadata_updates`).
+
+    Returns:
+        How many chunks were rewritten.
+
+    Raises:
+        RuntimeError: Fewer chunks were rewritten than asked for.
+    """
+    if not updates:
+        return 0
+    if _is_store(store):
+        count = _write_metadata(store, {cid: ("", meta) for cid, meta in updates.items()})
+    else:
+        texts = {_chunk_id(chunk): _chunk_text(chunk) for chunk in _list_chunks(store)}
+        count = _write_metadata(
+            store, {cid: (texts[cid], meta) for cid, meta in updates.items() if cid in texts},
+        )
+    if count < len(updates):
+        raise RuntimeError(f"Rewrote the metadata of {count} of {len(updates)} chunks")
     return count

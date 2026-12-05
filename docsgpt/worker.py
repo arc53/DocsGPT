@@ -3003,8 +3003,10 @@ def remote_worker(
     }
 
 
-# Raised when a remote ingest starts storing something new per chunk, so
-# remote sources rebuild their index once on their next sync.
+# Raised only for a real format break, so remote sources rebuild their index
+# once on their next sync. A new per-chunk metadata key needs no bump: a file
+# whose stable metadata alone changed has its chunks' metadata rewritten in
+# place (``incremental.STABLE_METADATA_KEYS``), and any other key is in no hash.
 _REMOTE_INGEST_VERSION = 1
 
 # ``sources.metadata`` key holding, per path of a remote source, how many syncs
@@ -3102,7 +3104,7 @@ def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
 
 
 def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
-    """A remote ingest's chunks grouped by the file they came from, with a hash of each file's chunks.
+    """A remote ingest's chunks grouped by the file they came from, with each file's two hashes.
 
     A chunk's file is its ``file_path``, else its ``key``, else its ``title``
     (``legacy_path_key``), as the source's file tree names it.
@@ -3111,8 +3113,9 @@ def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
         docs: The chunks, in vector-store form (``page_content``, ``metadata``).
 
     Returns:
-        ``{path: {"docs": [...], "sha256": ..., "tokens": ...}}``, or ``None``
-        when a chunk names no file, so the sync can't tell its file apart.
+        ``{path: {"docs": [...], "text_sha": ..., "meta_sha": ..., "tokens": ...}}``
+        (``incremental.file_hashes``), or ``None`` when a chunk names no
+        file, so the sync can't tell its file apart.
     """
     from docsgpt.vectorstore.base import legacy_path_key
 
@@ -3125,14 +3128,17 @@ def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
         files.setdefault(path, {"docs": []})["docs"].append(doc)
     for group in files.values():
         texts = [str(getattr(doc, "page_content", "") or "") for doc in group["docs"]]
-        group["sha256"] = incremental.content_hash(texts, [dict(doc.metadata) for doc in group["docs"]])
+        group.update(incremental.file_hashes(texts, [dict(doc.metadata) for doc in group["docs"]]))
         group["tokens"] = sum(count_tokens_windowed(text) for text in texts)
     return files
 
 
 def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """A content manifest's files: each path's hash and token count."""
-    return {path: {"sha256": group["sha256"], "tokens": group["tokens"]} for path, group in files.items()}
+    """A content manifest's files: each path's text and metadata hashes and token count."""
+    return {
+        path: {"text_sha": group["text_sha"], "meta_sha": group["meta_sha"], "tokens": group["tokens"]}
+        for path, group in files.items()
+    }
 
 
 def _discard_orphan_index(source_id: str) -> None:
@@ -3173,15 +3179,24 @@ def _sync_remote_changes(
     fetched_at: str,
     legacy_key: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Sync a remote source by re-embedding only the files whose content changed.
+    """Sync a remote source by re-embedding only the files whose text changed.
 
     The loader has already read every file (a remote loader has no cheaper
-    listing); this compares each file's chunks with the hash the manifest
-    (``sources.remote_files``) recorded when they were indexed. Files that
-    changed or were added get their chunks replaced, removed files lose
-    theirs, and the rest are left alone, so a sync of a large repository or
-    site where a few pages changed embeds only those. The source's file
-    tree is written from this read either way.
+    listing); this compares each file's chunks with the hashes the manifest
+    (``sources.remote_files``) recorded when they were indexed (D21). Files
+    whose text changed, or that were added, get their chunks replaced;
+    removed files lose theirs; files whose stable metadata alone changed
+    (a title, a link, an upstream date) have their chunks' metadata rewritten
+    in place, which embeds nothing on a store with the ``metadata_rewrite``
+    capability; the rest are left alone, a change of a volatile field (a
+    score, a fetch time) included. So a sync of a large repository or site
+    where a few pages changed embeds only those. The source's file tree is
+    written from this read either way.
+
+    A record from before D21 holds one hash of text and metadata together;
+    its file's hashes are taken from the chunks the store holds (no
+    embedding), as are those of a manifest hashed under another
+    ``STABLE_METADATA_KEYS``.
 
     Returns:
         The sync's result, or ``None`` when there is no usable manifest (a
@@ -3201,6 +3216,25 @@ def _sync_remote_changes(
     manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
     if manifest is None:
         return None
+
+    def path_key(metadata: dict) -> str:
+        return legacy_path_key(metadata) or ""
+
+    store = None
+    # Every chunk of the source by path, listed once for the hashes and the rewrites below.
+    held: Optional[Dict[str, List[Any]]] = None
+    rehash = incremental.rehash_paths(
+        manifest, content_files,
+        same_keys=incremental.manifest_meta_keys(stored_manifest) == incremental.stable_keys_tag(),
+    )
+    if rehash:
+        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        try:
+            held = incremental.chunks_by_path(store, key=path_key)
+        except Exception as err:  # noqa: BLE001 - those files are only re-embedded, as before
+            logging.warning(f"Could not read the chunks of source {source_id} to hash them: {err}")
+        else:
+            manifest = incremental.rehashed(manifest, rehash, held)
     # Files the loader left out because OCR was refused for this load (an S3
     # scan with no text without it) are still there: their chunks, record and
     # tree entry stay as they are, and the next load with OCR reads them again.
@@ -3221,18 +3255,35 @@ def _sync_remote_changes(
     kept = {
         path: record for path, record in manifest.items()
         if path not in content_files
-        and ((path in refused and record.get("sha256")) or path in unfetched)
+        and ((path in refused and (record.get("text_sha") or record.get("sha256"))) or path in unfetched)
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
     plan = incremental.plan_content_sync(
         manifest,
         {
-            **{path: group["sha256"] for path, group in content_files.items()},
+            **content_files,
             # Only those with a hash: one without counts as changed, and has no content to write.
-            **{path: record["sha256"] for path, record in kept.items() if record.get("sha256")},
+            **{path: record for path, record in kept.items() if record.get("text_sha")},
         },
     )
     plan.removed = [path for path in plan.removed if path not in kept]
+    updates: Dict[str, dict] = {}
+    if plan.metadata_changed:
+        if store is None:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        if held is None:
+            held = incremental.chunks_by_path(store, key=path_key)
+        updates, unmatched = incremental.metadata_updates(
+            held,
+            {
+                path: [(doc.page_content, dict(doc.metadata)) for doc in content_files[path]["docs"]]
+                for path in plan.metadata_changed
+            },
+            source_id=source_id,
+        )
+        # Not held one chunk per new chunk: re-embedded instead.
+        plan.metadata_changed = [path for path in plan.metadata_changed if path not in unmatched]
+        plan.changed += sorted(unmatched)
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest("content", key, {**_content_manifest(content_files), **kept})
     if kept:
@@ -3245,29 +3296,28 @@ def _sync_remote_changes(
         })
     fields = {"directory_structure": directory_structure, "tokens": tokens, "date": now}
     deleted = added = 0
-    if not plan.empty:
+    if plan.reembeds:
         # Before the index changes: the files about to change lose their
         # hash, so a sync that dies part way redoes them.
         pending = {path: dict(record) for path, record in manifest.items()}
         # Added paths too: if this sync dies after writing their chunks and the
         # file is gone by the next one, that one still finds and removes them.
         for path in [*plan.changed, *plan.removed, *plan.added]:
-            pending[path] = {**pending.get(path, {}), "sha256": None}
+            pending[path] = incremental.pending_content_record(pending.get(path))
         if not _save_source_sync_state(source_id, remote_files=incremental.build_manifest("content", key, pending)):
             return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
         task.update_state(state="PROGRESS", meta={"current": 60, "status": "Storing changed documents"})
-        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        if store is None:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         touched = {*plan.added, *plan.changed, *plan.removed}
-        ids = incremental.chunk_ids_by_path(store, touched, key=lambda metadata: legacy_path_key(metadata) or "")
-        deleted, undeleted = incremental.delete_chunk_ids(
-            store, ids, key=lambda metadata: legacy_path_key(metadata) or "",
-        )
+        ids = incremental.chunk_ids_by_path(store, touched, key=path_key)
+        deleted, undeleted = incremental.delete_chunk_ids(store, ids, key=path_key)
         if undeleted:
             raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
         added = incremental.add_chunks(
             store,
             source_id=source_id,
-            key=lambda metadata: legacy_path_key(metadata) or "",
+            key=path_key,
             chunks=[
                 (doc.page_content, dict(doc.metadata))
                 for path in [*plan.added, *plan.changed]
@@ -3275,6 +3325,11 @@ def _sync_remote_changes(
                 if str(doc.page_content or "").strip()
             ],
         )
+    # A file whose stable metadata alone changed: its chunks' metadata is
+    # rewritten in place. A rewrite that fails leaves the manifest's old
+    # ``meta_sha``, so the next sync tries again.
+    incremental.rewrite_chunks_metadata(store, updates)
+    if not plan.empty:
         fields.update(store_totals(store))
     elif row.get("chunk_count") is None or row.get("byte_size") is None:
         # Nothing changed, but the totals were never counted (or were lost): count them now.
@@ -3301,6 +3356,8 @@ def _sync_remote_changes(
         "files_removed": len(plan.removed),
         "chunks_added": added,
         "chunks_deleted": deleted,
+        # Only their metadata changed: rewritten in place.
+        **({"files_metadata_updated": len(plan.metadata_changed)} if plan.metadata_changed else {}),
         # Kept with their earlier chunks: their fetch failed (D1).
         **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
     }
