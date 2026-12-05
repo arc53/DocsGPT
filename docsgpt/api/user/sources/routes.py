@@ -1827,7 +1827,7 @@ _wiki_page_edit_model = sources_ns.model(
         "content": fields.String(required=True, description="Markdown content"),
         "title": fields.String(description="Page title; omitted keeps the page's current title"),
         "expected_version": fields.Integer(
-            description="Optimistic-lock version from the last read"
+            description="Optimistic-lock version from the last read; 0 creates the page only"
         ),
     },
 )
@@ -2024,7 +2024,8 @@ class WikiPage(Resource):
     @api.expect(_wiki_page_edit_model)
     @api.doc(
         description="Create or overwrite a wiki page (human edit). Write access "
-        "required; a stale expected_version, or one for a page deleted since, returns 409."
+        "required; a stale expected_version, or one for a page deleted since, returns 409. "
+        "expected_version 0 creates the page only, and returns 409 when the path holds one."
     )
     def put(self, source_id):
         decoded_token = request.decoded_token
@@ -2057,6 +2058,12 @@ class WikiPage(Resource):
         if title is not None and not isinstance(title, str):
             return make_response(jsonify({"success": False, "message": "title must be text"}), 400)
         expected_version = data.get("expected_version")
+        # 0 is create-only: the editor's save of a page deleted since it was read.
+        if expected_version is not None and (
+            not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0
+        ):
+            message = "expected_version must be a whole number, 0 to create the page only"
+            return make_response(jsonify({"success": False, "message": message}), 400)
         try:
             with db_session() as conn:
                 # Owner or team editor; writes and re-embeds run as the owner.

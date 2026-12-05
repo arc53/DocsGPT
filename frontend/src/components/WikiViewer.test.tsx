@@ -408,15 +408,57 @@ describe('WikiViewer', () => {
     expect(alert?.textContent).toContain('settings.sources.wiki.deleted');
     expect(editor()?.value).toBe('My edit');
     expect(service.updateWikiPage.mock.calls[0][1].expected_version).toBe(1);
+    // The page has no version now; neither the stamp nor the drawer shows one.
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.wiki.stamp.version',
+    );
 
     service.updateWikiPage.mockResolvedValue(
       ok({ page: { path: 'company/meeting-types.md', version: 1 } }),
     );
     await save();
-    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(
-      undefined,
-    );
+    // 0 asks to create the page only, never to replace one.
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(0);
     expect(sheet()).toBeNull();
+  });
+
+  it('reloads a page recreated after it was deleted, rather than overwriting it', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true);
+    await openEditor();
+    service.getWikiPage.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, message: 'Page not found' }),
+    });
+    await typeDraft('My edit');
+    await save();
+    // Someone recreated the page meanwhile: the create-only save conflicts.
+    service.getWikiPage.mockResolvedValueOnce(
+      ok({
+        page: {
+          path: 'company/meeting-types.md',
+          content: 'Their page',
+          version: 1,
+        },
+      }),
+    );
+    await save();
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(0);
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.textContent).toContain('settings.sources.wiki.conflict');
+    expect(editor()?.value).toBe('My edit');
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { path: 'company/meeting-types.md', version: 2 } }),
+    );
+    await save();
+    // The next save is checked against the page that is there now.
+    expect(service.updateWikiPage.mock.calls[2][1].expected_version).toBe(1);
   });
 
   it('shows a destructive Alert in the drawer when the save is forbidden', async () => {

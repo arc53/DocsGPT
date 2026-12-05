@@ -283,9 +283,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           setEditError({ kind: 'conflict' });
           break;
         case 'deleted':
-          // Saving again creates the page anew, so it carries no version.
+          // Saving again creates the page anew: version 0 is create-only,
+          // so a page someone recreated meanwhile comes back as a conflict.
           setPage((current) =>
-            current ? { ...current, version: undefined } : current,
+            current ? { ...current, version: 0 } : current,
           );
           setEditError({ kind: 'deleted' });
           break;
@@ -312,7 +313,8 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     const when = formatRelative(page.updated_at);
     const parts = [t('settings.sources.wiki.stamp.editedBy', { who })];
     if (when) parts.push(when);
-    if (page.version != null) {
+    // Version 0 is a deleted page the next save recreates.
+    if (page.version) {
       parts.push(
         t('settings.sources.wiki.stamp.version', { version: page.version }),
       );
@@ -532,7 +534,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           onClose={closeEditor}
           title={t('settings.sources.wiki.editTitle')}
           description={
-            page?.version != null
+            page?.version
               ? `${selectedPath} · ${t('settings.sources.wiki.stamp.version', {
                   version: page.version,
                 })}`

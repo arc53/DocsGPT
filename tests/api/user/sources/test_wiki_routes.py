@@ -677,6 +677,42 @@ class TestWikiPageEdit:
         assert self._put(app, pg_conn, sid, user, {"path": "/d.md", "content": "edit"}).status_code == 200
         assert WikiPagesRepository(pg_conn).get_by_path(sid, "/d.md")["content"] == "edit"
 
+    def test_a_create_only_edit_of_a_page_recreated_since_returns_409(self, app, pg_conn):
+        # The editor's save after "deleted" sends expected_version 0: it must not replace a page recreated meanwhile.
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-recreated"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(sid, "/d.md", "theirs", updated_by="agent", updated_via="agent")
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/d.md", "content": "mine", "expected_version": 0})
+
+        assert response.status_code == 409
+        assert repo.get_by_path(sid, "/d.md")["content"] == "theirs"
+
+        # Still absent: the same save creates it.
+        response = self._put(app, pg_conn, sid, user, {"path": "/e.md", "content": "mine", "expected_version": 0})
+        assert response.status_code == 200
+        assert repo.get_by_path(sid, "/e.md")["content"] == "mine"
+
+    @pytest.mark.parametrize("expected_version", ["1", 1.5, True, -1, [1]])
+    def test_a_non_integer_expected_version_returns_400(self, app, pg_conn, expected_version):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-bad-version"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/v.md", "v1", updated_by=user)
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/v.md", "content": "v2", "expected_version": expected_version},
+        )
+
+        assert response.status_code == 400
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/v.md")["content"] == "v1"
+
     def _put(self, app, pg_conn, sid, user, body):
         from docsgpt.api.user.sources.routes import WikiPage
 

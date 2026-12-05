@@ -89,7 +89,9 @@ class WikiPagesRepository:
         changed the version causes zero rows to update and raises
         :class:`WikiPageConflict` so the caller can re-read and retry. A
         missing row is a conflict too: the page read was deleted since, and a
-        versioned write doesn't recreate it. With
+        versioned write doesn't recreate it. ``expected_version=0`` is
+        create-only: it inserts a missing page and raises the conflict when the
+        path holds one (a page recreated after the writer saw it gone). With
         ``expected_id`` too, the row must also be the one the writer read: a
         page deleted and recreated at the path starts at version 1 again.
 
@@ -100,7 +102,8 @@ class WikiPagesRepository:
             title: The page title; ``None`` keeps an existing page's title.
             updated_by: Who wrote it.
             updated_via: The channel (``human`` or ``agent``).
-            expected_version: The version the writer last read, or ``None``.
+            expected_version: The version the writer last read, ``0`` to
+                create a missing page only, or ``None``.
             expected_id: The id of the row the writer read, or ``None`` to
                 check the version alone.
 
@@ -109,7 +112,8 @@ class WikiPagesRepository:
 
         Raises:
             WikiPageConflict: ``expected_version`` (or ``expected_id``) no
-                longer matches, or the page no longer exists.
+                longer matches, the page no longer exists, or (create-only)
+                the page exists.
         """
         content_hash = _content_hash(content)
 
@@ -120,6 +124,37 @@ class WikiPagesRepository:
             and (title is None or title == existing.get("title"))
         ):
             return existing
+
+        params = {
+            "source_id": source_id,
+            "path": path,
+            "title": title,
+            "content": content,
+            "token_count": num_tokens_from_string(content),
+            "content_hash": content_hash,
+            "updated_by": updated_by,
+            "updated_via": updated_via,
+        }
+
+        if expected_version == 0:
+            row = self._conn.execute(
+                text(
+                    """
+                    INSERT INTO wiki_pages
+                        (source_id, path, title, content, token_count,
+                         content_hash, updated_by, updated_via, embed_status)
+                    VALUES
+                        (CAST(:source_id AS uuid), :path, :title, :content, :token_count,
+                         :content_hash, :updated_by, :updated_via, 'pending')
+                    ON CONFLICT (source_id, path) DO NOTHING
+                    RETURNING *
+                    """
+                ),
+                params,
+            ).fetchone()
+            if row is None:
+                raise WikiPageConflict(f"Page {path} exists; a create-only write doesn't replace it.")
+            return row_to_dict(row)
 
         if expected_version is not None and existing is None:
             raise WikiPageConflict(f"Page {path} was deleted underneath the edit (expected version {expected_version}).")
@@ -145,18 +180,7 @@ class WikiPagesRepository:
                     RETURNING *
                     """
                 ),
-                {
-                    "source_id": source_id,
-                    "path": path,
-                    "title": title,
-                    "content": content,
-                    "token_count": num_tokens_from_string(content),
-                    "content_hash": content_hash,
-                    "updated_by": updated_by,
-                    "updated_via": updated_via,
-                    "expected_version": expected_version,
-                    "expected_id": expected_id,
-                },
+                {**params, "expected_version": expected_version, "expected_id": expected_id},
             )
             row = result.fetchone()
             if row is None:
@@ -189,16 +213,7 @@ class WikiPagesRepository:
                 RETURNING *
                 """
             ),
-            {
-                "source_id": source_id,
-                "path": path,
-                "title": title,
-                "content": content,
-                "token_count": num_tokens_from_string(content),
-                "content_hash": content_hash,
-                "updated_by": updated_by,
-                "updated_via": updated_via,
-            },
+            params,
         )
         return row_to_dict(result.fetchone())
 

@@ -325,6 +325,22 @@ class TestExpectedVersion:
             repo.upsert(sid, "/gone.md", "content", expected_version=3)
         assert repo.get_by_path(sid, "/gone.md") is None
 
+    def test_expected_version_zero_creates_a_missing_page(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        page = repo.upsert(sid, "/new.md", "content", expected_version=0)
+        assert page["content"] == "content"
+        assert page["version"] == 1
+
+    def test_expected_version_zero_on_an_existing_page_raises_conflict(self, pg_conn):
+        # Create-only: a page someone recreated since the writer saw it gone is not overwritten.
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        repo.upsert(sid, "/a.md", "theirs")
+        with pytest.raises(WikiPageConflict):
+            repo.upsert(sid, "/a.md", "mine", expected_version=0)
+        assert repo.get_by_path(sid, "/a.md")["content"] == "theirs"
+
 
 class TestDirectoryStructure:
     def test_build_tree_shape(self):
