@@ -5117,10 +5117,11 @@
           "intro": "Kopiere \"{{name}}\" in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
           "introGeneric": "Kopiere diese Quelle in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
           "moveAgents": {
-            "description": "Deine Agenten, die das Original nutzen, verwenden stattdessen das Wiki. Geteilte Links und Teamzugriff bleiben beim Original.",
+            "description": "Deine Agenten, die das Original nutzen, verwenden das Wiki, sobald seine Seiten indexiert sind. Geteilte Links und Teamzugriff bleiben beim Original.",
             "label": "Agenten in das Wiki verschieben"
           },
           "skippedHeading": "Übersprungene Dateien",
+          "summaryAgentsPending": "Die Agenten wechseln zum Wiki, sobald seine Seiten indexiert sind.",
           "summaryAgents_one": "{{count}} Agent verschoben",
           "summaryAgents_other": "{{count}} Agenten verschoben",
           "summaryCopy": "Das Wiki ist eine neue Quelle neben dem Original.",

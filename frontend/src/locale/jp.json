@@ -5072,10 +5072,11 @@
           "intro": "「{{name}}」を、エージェントが読み書きできる編集可能なページの新しいリビングWikiにコピーします。",
           "introGeneric": "このソースを、エージェントが読み書きできる編集可能なページの新しいリビングWikiにコピーします。",
           "moveAgents": {
-            "description": "元のソースを使っているあなたのエージェントは、代わりにWikiを使います。共有リンクとチームのアクセスは元のソースに残ります。",
+            "description": "元のソースを使っているあなたのエージェントは、Wikiのページのインデックス作成が終わるとWikiを使います。共有リンクとチームのアクセスは元のソースに残ります。",
             "label": "エージェントをWikiに移す"
           },
           "skippedHeading": "スキップされたファイル",
+          "summaryAgentsPending": "Wikiのページのインデックス作成が終わると、エージェントはWikiに移ります。",
           "summaryAgents_one": "{{count}}件のエージェントを移しました",
           "summaryAgents_other": "{{count}}件のエージェントを移しました",
           "summaryCopy": "Wikiは元のソースの隣にある新しいソースです。",

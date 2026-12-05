@@ -5138,10 +5138,11 @@
           "intro": "Copy \"{{name}}\" into a new living wiki of editable pages that agents can read and rewrite.",
           "introGeneric": "Copy this source into a new living wiki of editable pages that agents can read and rewrite.",
           "moveAgents": {
-            "description": "Your agents that use the original will use the wiki instead. Shared links and team access stay on the original.",
+            "description": "Your agents that use the original will use the wiki once its pages are indexed. Shared links and team access stay on the original.",
             "label": "Move agents to the wiki"
           },
           "skippedHeading": "Skipped files",
+          "summaryAgentsPending": "Agents move to the wiki once its pages are indexed.",
           "summaryAgents_one": "{{count}} agent moved",
           "summaryAgents_other": "{{count}} agents moved",
           "summaryCopy": "The wiki is a new source next to the original.",

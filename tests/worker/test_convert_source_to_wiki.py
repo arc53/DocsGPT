@@ -54,6 +54,25 @@ def _patch_reembed(monkeypatch):
     return delay
 
 
+def _embed_copy(monkeypatch, task_self, pg_conn, copy_id, owner="alice", fail=()):
+    """Run the copy's queued page re-embeds, the pages in ``fail`` raising; the agents move on the last one."""
+    from docsgpt import worker
+    from docsgpt.parser.schema.base import Document
+
+    chunker = MagicMock(name="chunker")
+    chunker.chunk.return_value = [Document(text="c1")]
+    monkeypatch.setattr(
+        "docsgpt.worker.ChunkerCreator.create_chunker", staticmethod(lambda *a, **kw: chunker),
+    )
+    for page in WikiPagesRepository(pg_conn).list_for_source(copy_id):
+        if page["path"] in fail:
+            with monkeypatch.context() as failing, pytest.raises(RuntimeError):
+                failing.setattr("docsgpt.worker._add_wiki_page_chunks", MagicMock(side_effect=RuntimeError("down")))
+                worker.reembed_wiki_page_worker(task_self, copy_id, page["path"], page["content_hash"], owner)
+            continue
+        worker.reembed_wiki_page_worker(task_self, copy_id, page["path"], page["content_hash"], owner)
+
+
 def _pages(pg_conn, result):
     """The copy's pages, by path."""
     return {p["path"]: p for p in WikiPagesRepository(pg_conn).list_for_source(result["source_id"])}
@@ -223,7 +242,10 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)
 
         copy_id = result["source_id"]
-        assert result["agents_moved"] == 2
+        # The copy's pages embed after the task: the agents wait for them.
+        assert result["agents_moved"] == 0 and result["agents_move_pending"] is True
+        assert str(agents.get_any(str(primary["id"]), "alice")["source_id"]) == source_id
+        _embed_copy(monkeypatch, task_self, pg_conn, copy_id)
         assert str(agents.get_any(str(primary["id"]), "alice")["source_id"]) == copy_id
         moved_extra = agents.get_any(str(extra["id"]), "alice")
         assert str(moved_extra["source_id"]) == other
@@ -247,8 +269,8 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(
             task_self, source_id, "alice", actor_id="bob", move_agents=True,
         )
+        _embed_copy(monkeypatch, task_self, pg_conn, result["source_id"])
 
-        assert result["agents_moved"] == 0
         assert str(agents.get_any(str(private["id"]), "alice")["source_id"]) == source_id
 
     def test_team_editor_moves_the_teams_agents(
@@ -277,13 +299,62 @@ class TestConvertSourceToWikiWorker:
         by_viewer = worker.convert_source_to_wiki_worker(
             task_self, source_id, team, actor_id="vera", move_agents=True,
         )
-        assert by_viewer["agents_moved"] == 0
+        _embed_copy(monkeypatch, task_self, pg_conn, by_viewer["source_id"], owner=team)
+        assert str(agents.get_any(str(agent["id"]), team)["source_id"]) == source_id
         by_editor = worker.convert_source_to_wiki_worker(
             task_self, source_id, team, actor_id="bob", move_agents=True,
         )
+        _embed_copy(monkeypatch, task_self, pg_conn, by_editor["source_id"], owner=team)
 
-        assert by_editor["agents_moved"] == 1
         assert str(agents.get_any(str(agent["id"]), team)["source_id"]) == by_editor["source_id"]
+
+    def test_agents_move_once_the_last_page_of_the_copy_embeds(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.source_record import SourceOperationalState
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(
+            monkeypatch,
+            [_chunk("one.", source="a.md", doc_id="a1"), _chunk("two.", source="b.md", doc_id="b1")],
+        )
+        _patch_reembed(monkeypatch)
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)
+        copy_id = result["source_id"]
+
+        # One page embedded, one failed: the copy can't answer for it yet.
+        _embed_copy(monkeypatch, task_self, pg_conn, copy_id, fail=("/b.md",))
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+        copy = SourcesRepository(pg_conn).get_any(copy_id, "alice")
+        assert SourceOperationalState.parse(copy["metadata"]).agents_move_pending["from"] == source_id
+
+        # The failed page embeds on a later run: now the agents move, once.
+        _embed_copy(monkeypatch, task_self, pg_conn, copy_id)
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == copy_id
+        copy = SourcesRepository(pg_conn).get_any(copy_id, "alice")
+        assert SourceOperationalState.parse(copy["metadata"]).agents_move_pending is None
+
+    def test_a_copy_that_fails_to_embed_keeps_the_agents_on_the_original(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        agent = agents.create("alice", "primary", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", move_agents=True)
+        _embed_copy(monkeypatch, task_self, pg_conn, result["source_id"], fail=("/a.md",))
+
+        assert str(agents.get_any(str(agent["id"]), "alice")["source_id"]) == source_id
+        assert WikiPagesRepository(pg_conn).get_by_path(result["source_id"], "/a.md")["embed_status"] == "failed"
 
     def test_leaves_agents_alone_by_default(
         self, pg_conn, patch_worker_db, task_self, monkeypatch

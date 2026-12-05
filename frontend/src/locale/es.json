@@ -5314,10 +5314,11 @@
           "intro": "Copia \"{{name}}\" en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
           "introGeneric": "Copia esta fuente en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
           "moveAgents": {
-            "description": "Tus agentes que usan el original usarán la wiki en su lugar. Los enlaces compartidos y el acceso del equipo se quedan en el original.",
+            "description": "Tus agentes que usan el original usarán la wiki en cuanto sus páginas estén indexadas. Los enlaces compartidos y el acceso del equipo se quedan en el original.",
             "label": "Mover los agentes a la wiki"
           },
           "skippedHeading": "Archivos omitidos",
+          "summaryAgentsPending": "Los agentes pasarán a la wiki en cuanto sus páginas estén indexadas.",
           "summaryAgents_many": "{{count}} agentes movidos",
           "summaryAgents_one": "{{count}} agente movido",
           "summaryAgents_other": "{{count}} agentes movidos",

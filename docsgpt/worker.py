@@ -101,7 +101,7 @@ from docsgpt.quotas.payer import (
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
-from docsgpt.storage.db.source_record import chunk_totals, store_totals
+from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 from docsgpt.workspaces.roles import role_at_least, team_role_for
@@ -9115,6 +9115,8 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             f"Wiki {source_id} keeps model {stored_model}: {len(failed)} page(s) failed to re-embed "
             f"with {settings.EMBEDDINGS_NAME}"
         )
+    # A converted wiki's agents move once its last page has embedded.
+    _finish_wiki_agent_move(source_id, user)
     return {"status": "embedded", "added": added, "deleted": deleted}
 
 
@@ -10189,6 +10191,9 @@ def _join_chunk_texts(texts: list[str]) -> str:
 #: Appended to a source's name for the wiki a conversion copies it into.
 WIKI_COPY_SUFFIX = " (wiki)"
 
+#: The ``sources.metadata`` key of a wiki copy whose agents move once its pages embedded.
+AGENTS_MOVE_PENDING = "agents_move_pending"
+
 
 def convert_source_to_wiki_worker(
     self, source_id, user, actor_id=None, copy_id=None, move_agents=False,
@@ -10220,12 +10225,15 @@ def convert_source_to_wiki_worker(
             a second one. ``None`` picks a fresh one.
         move_agents: Point the owner's agents that use the original at the
             copy (``AgentsRepository.move_source``), those ``actor_id`` may
-            edit only (``_move_agents_to_copy``). Shares and team access
-            stay on the original.
+            edit only (``_move_agents_to_copy``), once every page of the copy
+            has embedded (``_finish_wiki_agent_move``); a page that fails
+            keeps them on the original. Shares and team access stay on the
+            original.
 
     Returns:
         A summary dict ``{"status": "converted", "source_id", "pages_created",
-        "skipped", "agents_moved"}``, ``{"status": "no_pages", ...}`` when
+        "skipped", "agents_moved", "agents_move_pending"}`` (the move waits
+        for the pages while ``agents_move_pending``), ``{"status": "no_pages", ...}`` when
         nothing was reassembled, or ``{"status": "already_wiki"}`` when the
         source is already a wiki.
     """
@@ -10295,7 +10303,6 @@ def _convert_source_to_wiki(
         }
 
     copy_id = str(copy_id or uuid.uuid4())
-    agents_moved = 0
     with db_session() as conn:
         sources_repo = SourcesRepository(conn)
         if sources_repo.get_any(copy_id, user) is None:
@@ -10313,6 +10320,11 @@ def _convert_source_to_wiki(
                 directory_structure={},
                 tokens=0,
                 model=settings.EMBEDDINGS_NAME,
+                # The agents move once the copy can answer for them: when
+                # its last page has embedded (_finish_wiki_agent_move).
+                metadata=(
+                    {AGENTS_MOVE_PENDING: {"from": source_id, "actor": actor_id}} if move_agents else None
+                ),
             )
             file_new_source(
                 conn, user, copy_id, FolderItemsRepository(conn).filing(user, "source", source_id),
@@ -10355,8 +10367,6 @@ def _convert_source_to_wiki(
                 )
             )
         rebuild_wiki_directory_structure(conn, copy_id, user)
-        if move_agents:
-            agents_moved = _move_agents_to_copy(conn, user, actor_id, source_id, copy_id)
 
     for page in created_pages:
         reembed_wiki_page.delay(
@@ -10366,6 +10376,8 @@ def _convert_source_to_wiki(
             user=user,
             idempotency_key=wiki_reembed_key(page),
         )
+    # A redelivered task may find every page embedded already.
+    agents_moved, move_pending = _finish_wiki_agent_move(copy_id, user)
 
     return {
         "status": "converted",
@@ -10373,6 +10385,7 @@ def _convert_source_to_wiki(
         "pages_created": len(created_pages),
         "skipped": skipped,
         "agents_moved": agents_moved,
+        "agents_move_pending": move_pending,
     }
 
 
@@ -10404,6 +10417,41 @@ def _move_agents_to_copy(conn: Any, owner: str, actor_id: Optional[str], old_sou
         if access is not None and access.can("edit"):
             editable.append(agent_id)
     return agents.move_source(owner, old_source_id, copy_id, agent_ids=editable)
+
+
+def _finish_wiki_agent_move(copy_id: str, user: str) -> Tuple[int, bool]:
+    """Move the agents a conversion asked to move, once every page of the wiki copy has embedded.
+
+    The conversion records the move on the copy (``agents_move_pending``)
+    instead of making it, since the copy's pages embed after it; each page
+    embed calls this. Until every page is ``embedded`` the agents stay on the
+    original, which still answers for them; a page that failed holds the move
+    until it embeds. The record goes in the same transaction as the move,
+    under the copy's row lock, so the move happens once. A failure is logged
+    and the record kept, for the next page embed to try again.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``(agents moved, whether a move still waits)``.
+    """
+    try:
+        with db_session() as conn:
+            sources = SourcesRepository(conn)
+            row = sources.get_for_update(copy_id, user)
+            pending = SourceOperationalState.parse(row.get("metadata")).agents_move_pending if row else None
+            if not isinstance(pending, dict):
+                return 0, False
+            if WikiPagesRepository(conn).count_unembedded(copy_id):
+                return 0, True
+            moved = _move_agents_to_copy(conn, user, pending.get("actor"), str(pending.get("from") or ""), copy_id)
+            sources.remove_metadata_key(copy_id, user, AGENTS_MOVE_PENDING)
+        return moved, False
+    except Exception:
+        logging.exception("Moving the agents to wiki copy %s failed; the next page embed tries again", copy_id)
+        return 0, True
 
 
 def extract_graph_worker(self, source_id, user, chunk_ids=None, sync=False, actor_id=None):

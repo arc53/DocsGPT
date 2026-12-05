@@ -12,6 +12,8 @@ export interface ConvertSummary {
   skipped: SkippedFile[];
   /** Agents moved from the original to the copy. */
   agentsMoved: number;
+  /** The agents move once the copy's pages are indexed, after the task. */
+  agentsMovePending: boolean;
 }
 
 export interface ConvertOptions {
@@ -26,7 +28,7 @@ export interface ConvertOptions {
  * open it (the server refuses them too).
  */
 export function canCopyToWiki(item: AccessFields): boolean {
-  return isOwner(item) || (item.origin === 'team' && !!item.team_role);
+  return isOwner(item) || item.origin === 'team';
 }
 
 export type ConvertStart =
@@ -81,6 +83,7 @@ function parseSummary(result: unknown): ConvertSummary {
     pagesCreated: Number(r.pages_created) || 0,
     skipped,
     agentsMoved: Number(r.agents_moved) || 0,
+    agentsMovePending: r.agents_move_pending === true,
   };
 }
 

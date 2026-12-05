@@ -482,7 +482,6 @@ describe('Sources access', () => {
         access: 'editor',
         origin: 'team',
         workspace: { kind: 'team', team_id: 't-1' },
-        team_role: 'editor',
         allowed_actions: EDITOR,
       },
       [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],

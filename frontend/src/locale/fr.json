@@ -5314,10 +5314,11 @@
           "intro": "Copiez « {{name}} » dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
           "introGeneric": "Copiez cette source dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
           "moveAgents": {
-            "description": "Vos agents qui utilisent l’original utiliseront le wiki à la place. Les liens partagés et l’accès de l’équipe restent sur l’original.",
+            "description": "Vos agents qui utilisent l’original utiliseront le wiki dès que ses pages seront indexées. Les liens partagés et l’accès de l’équipe restent sur l’original.",
             "label": "Déplacer les agents vers le wiki"
           },
           "skippedHeading": "Fichiers ignorés",
+          "summaryAgentsPending": "Les agents passeront au wiki dès que ses pages seront indexées.",
           "summaryAgents_many": "{{count}} agents déplacés",
           "summaryAgents_one": "{{count}} agent déplacé",
           "summaryAgents_other": "{{count}} agents déplacés",

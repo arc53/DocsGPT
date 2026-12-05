@@ -205,9 +205,11 @@ class SourceOperationalState(BaseModel):
     ``fetch_failures`` (per path, the syncs in a row that could not fetch
     it: failures, error, since), ``sync_scheduled_at`` (the scheduler's
     claim on a slot), ``reingest_pending`` (paths a reingest is changing),
-    ``rechunk_pending`` (the next reingest re-chunks every file) and
+    ``rechunk_pending`` (the next reingest re-chunks every file),
     ``injection_review`` (``{allowed: [sha256, ...]}``, the owner's
-    prompt-injection allowlist).
+    prompt-injection allowlist) and ``agents_move_pending`` (on a wiki
+    copy: ``{from, actor}``, the agents of the source it was copied from
+    move to it once every page embedded).
 
     Unknown keys stay readable (an older row, or a key a newer writer
     added), and a row whose known keys don't fit their types is still read
@@ -227,6 +229,7 @@ class SourceOperationalState(BaseModel):
     reingest_pending: Optional[List[str]] = None
     rechunk_pending: Optional[bool] = None
     injection_review: Optional[Dict[str, Any]] = None
+    agents_move_pending: Optional[Dict[str, Any]] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "SourceOperationalState":

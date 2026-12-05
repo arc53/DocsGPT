@@ -89,15 +89,32 @@ describe('interpretTaskStatus', () => {
         pagesCreated: 12,
         skipped: [{ file: 'a.png', reason: 'unsupported' }],
         agentsMoved: 2,
+        agentsMovePending: false,
       },
     });
+  });
+
+  it('reads a move that waits for the wiki to be indexed', () => {
+    const result = interpretTaskStatus('SUCCESS', {
+      source_id: 'copy-1',
+      agents_moved: 0,
+      agents_move_pending: true,
+    });
+    expect(result.status === 'done' && result.summary.agentsMovePending).toBe(
+      true,
+    );
   });
 
   it('defaults missing summary fields', () => {
     const result = interpretTaskStatus('SUCCESS', {});
     expect(result).toEqual({
       status: 'done',
-      summary: { pagesCreated: 0, skipped: [], agentsMoved: 0 },
+      summary: {
+        pagesCreated: 0,
+        skipped: [],
+        agentsMoved: 0,
+        agentsMovePending: false,
+      },
     });
   });
 
@@ -125,7 +142,12 @@ describe('pollTaskOnce', () => {
     const result = await pollTaskOnce({ getTaskStatus }, 't-1', 'tok');
     expect(result).toEqual({
       status: 'done',
-      summary: { pagesCreated: 3, skipped: [], agentsMoved: 0 },
+      summary: {
+        pagesCreated: 3,
+        skipped: [],
+        agentsMoved: 0,
+        agentsMovePending: false,
+      },
     });
   });
 

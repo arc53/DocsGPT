@@ -112,7 +112,12 @@ export default function ConvertToWikiModal({
       moveAgents,
     });
     if (start.status === 'enabled') {
-      setSummary({ pagesCreated: 0, skipped: [], agentsMoved: 0 });
+      setSummary({
+        pagesCreated: 0,
+        skipped: [],
+        agentsMoved: 0,
+        agentsMovePending: false,
+      });
       setPhase('summary');
       onConverted();
       return;
@@ -235,6 +240,9 @@ export default function ConvertToWikiModal({
                 ].join(' · ')}
                 {summary.sourceId
                   ? ` ${t('settings.sources.wiki.convert.summaryCopy')}`
+                  : ''}
+                {summary.agentsMovePending
+                  ? ` ${t('settings.sources.wiki.convert.summaryAgentsPending')}`
                   : ''}
               </AlertDescription>
             </Alert>
