@@ -17,7 +17,7 @@ def test_json_init_parser():
 def test_json_parser_parses_dict_concat(tmp_path):
     path = tmp_path / "t.json"
     path.write_text('{"a": 1}', encoding="utf-8")
-    assert JSONParser().parse_file(path) == "{'a': 1}"
+    assert JSONParser().parse_file(path) == '{"a": 1}'
 
 
 def test_json_parser_parses_list_no_concat(tmp_path):
@@ -30,7 +30,7 @@ def test_json_parser_parses_list_no_concat(tmp_path):
 def test_json_parser_row_joiner_config(tmp_path):
     path = tmp_path / "t.json"
     path.write_text('[{"a": 1}, {"b": 2}]', encoding="utf-8")
-    assert JSONParser(row_joiner=" || ").parse_file(path) == "{'a': 1} || {'b': 2}"
+    assert JSONParser(row_joiner=" || ").parse_file(path) == '{"a": 1} || {"b": 2}'
 
 
 def test_json_parser_forwards_json_config(tmp_path):
@@ -58,7 +58,8 @@ def test_json_parser_preserves_container_rows(tmp_path, value, concat_rows):
     path.write_text(json.dumps(value), encoding="utf-8")
     rows = [value] if isinstance(value, dict) else value
     result = JSONParser(concat_rows=concat_rows, row_joiner=" || ").parse_file(path)
-    assert result == (" || ".join(str(row) for row in rows) if concat_rows else rows)
+    expected = " || ".join(json.dumps(row) if isinstance(row, (dict, list)) else str(row) for row in rows)
+    assert result == (expected if concat_rows else rows)
 
 
 @pytest.mark.parametrize("concat_rows", [True, False])
@@ -118,3 +119,16 @@ def test_json_parser_decoder_limits_raise_document_parse_error(tmp_path, content
     with pytest.raises(DocumentParseError, match="poison.json"):
         JSONParser().parse_file(path)
 
+
+def test_json_parser_rows_are_json_not_python_repr(tmp_path):
+    path = tmp_path / "rows.json"
+    path.write_text('[{"name": "Café", "in_stock": true, "note": null, "tags": [false]}]', encoding="utf-8")
+    assert JSONParser().parse_file(path) == '{"name": "Café", "in_stock": true, "note": null, "tags": [false]}'
+
+
+def test_json_parser_custom_decoder_inside_object(tmp_path):
+    path = tmp_path / "decimal_obj.json"
+    path.write_text('{"price": 1.25}', encoding="utf-8")
+    result = JSONParser(json_config={"parse_float": Decimal}).parse_file(path)
+    assert result == '{"price": "1.25"}'
+    assert "Decimal(" not in result
