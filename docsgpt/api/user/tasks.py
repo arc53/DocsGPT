@@ -1204,6 +1204,14 @@ def cleanup_orphaned_ingests(self):
 
 
 @celery.task(bind=True, acks_late=False)
+def cleanup_orphaned_graphs(self):
+    """Delete the graph rows of deleted sources and chunk tombstones older than 30 days."""
+    from docsgpt.graphrag.sweep import sweep_orphaned_graphs
+
+    return sweep_orphaned_graphs()
+
+
+@celery.task(bind=True, acks_late=False)
 def reconciliation_task(self):
     """Sweep stuck durability rows and escalate them to terminal status + alert.
 

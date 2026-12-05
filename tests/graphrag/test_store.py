@@ -790,6 +790,55 @@ class TestGraphStoreLive:
         assert store.count_nodes(keep) == 1
         assert store.get_progress(keep) == {"kc": "done"}
 
+    def test_deleting_a_source_s_graph_leaves_no_row_not_even_a_tombstone(self, store):
+        drop = str(uuid.uuid4())
+        node = store.upsert_node(drop, "D", "d")
+        store.add_edge(drop, node, node, "self")
+        store.link_node_chunk(drop, node, "c1")
+        store.mark_chunk(drop, "c1", "done")
+        store.delete_chunks(drop, ["c2"])
+        store.record_pending_chunk_remaps(drop, {"c1": "c9"})
+
+        store.delete_by_source(drop, keep_tombstones=False)
+
+        assert drop not in store.source_ids()
+        assert store.get_progress(drop) == {}
+
+    def test_source_ids_lists_every_source_with_a_graph_row(self, store):
+        with_node, with_tombstone = str(uuid.uuid4()), str(uuid.uuid4())
+        store.upsert_node(with_node, "N", "n")
+        store.delete_chunks(with_tombstone, ["c1"])
+
+        assert {with_node, with_tombstone} <= set(store.source_ids())
+
+    def test_tombstones_are_pruned_once_older_than_the_window(self, store, source_id):
+        store.mark_chunk(source_id, "live", "done")
+        store.delete_chunks(source_id, ["old", "new"])
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE graph_ingest_progress SET deleted_at = now() - interval '31 days' WHERE chunk_id = 'old';"
+            )
+            # A tombstone written before deleted_at existed: its age is unknown.
+            cursor.execute(
+                "INSERT INTO graph_ingest_progress (source_id, chunk_id, status) VALUES (%s, 'legacy', 'deleted');",
+                (source_id,),
+            )
+        conn.commit()
+
+        assert store.prune_tombstones(older_than_days=30) >= 1
+        assert store.get_progress(source_id) == {"live": "done", "new": "deleted", "legacy": "deleted"}
+
+        # The legacy tombstone was stamped by the first prune, so it ages from then.
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE graph_ingest_progress SET deleted_at = deleted_at - interval '31 days' WHERE source_id = %s;",
+                (source_id,),
+            )
+        conn.commit()
+        assert store.prune_tombstones(older_than_days=30) >= 2
+        assert store.get_progress(source_id) == {"live": "done"}
+
 
 @pytest.mark.unit
 class TestGraphStoreParameterization:
@@ -826,6 +875,20 @@ class TestGraphStoreParameterization:
         first_sql, first_params = cursor.execute.call_args_list[0].args
         assert "pg_advisory_xact_lock(hashtext(%s))" in first_sql
         assert first_params == (f"graphrag:source:{sid}",)
+
+    def test_a_full_delete_takes_the_tombstones_too(self):
+        store, cursor = self._store_with_mock_conn()
+        sid = str(uuid.uuid4())
+
+        store.delete_by_source(sid)
+        kept = [str(call.args[0]) for call in cursor.execute.call_args_list]
+        cursor.execute.reset_mock()
+        store.delete_by_source(sid, keep_tombstones=False)
+        full = [str(call.args[0]) for call in cursor.execute.call_args_list]
+
+        assert any("'deleted'" in statement for statement in kept)
+        assert not any("'deleted'" in statement for statement in full)
+        assert sum("graph_ingest_progress" in statement for statement in full) == 1
 
     def test_pending_remaps_are_journaled_before_the_graph_update(self):
         store, cursor = self._store_with_mock_conn()

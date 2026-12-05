@@ -546,6 +546,65 @@ class TestDeleteOldIndexes:
         assert response.status_code == 200
         assert discarded == [str(src["id"])]
 
+    @pytest.mark.parametrize("graph_fails", [False, True])
+    def test_deleting_a_source_deletes_its_graph(self, app, pg_conn, graph_fails):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        user = "u-del-graph"
+        src = _seed_source(pg_conn, user, name="graph-src")
+        fake_storage = MagicMock()
+        fake_storage.is_directory.return_value = False
+        graph = MagicMock()
+        if graph_fails:
+            graph.delete_by_source.side_effect = RuntimeError("graph db down")
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "pgvector",
+        ), patch(
+            "docsgpt.api.user.sources.routes.settings.GRAPHRAG_ENABLED", True,
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), patch(
+            "docsgpt.api.user.sources.routes.discard_staged_index",
+        ), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=graph,
+        ), app.test_request_context(
+            f"/api/delete_old?source_id={src['id']}"
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DeleteOldIndexes().get()
+
+        # A graph that could not be deleted is left to the orphan sweep; the source still goes.
+        assert response.status_code == 200
+        graph.delete_by_source.assert_called_once_with(str(src["id"]), keep_tombstones=False)
+
+    def test_a_source_without_graphrag_touches_no_graph(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        user = "u-del-nograph"
+        src = _seed_source(pg_conn, user, name="plain-src")
+        fake_storage = MagicMock()
+        fake_storage.is_directory.return_value = False
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), patch("docsgpt.graphrag.store.GraphStore") as graph_store, app.test_request_context(
+            f"/api/delete_old?source_id={src['id']}"
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DeleteOldIndexes().get()
+
+        assert response.status_code == 200
+        graph_store.assert_not_called()
+
     def test_deletes_faiss_source(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import DeleteOldIndexes
 

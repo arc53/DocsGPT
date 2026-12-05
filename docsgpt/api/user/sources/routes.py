@@ -1025,7 +1025,33 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             f"Error deleting source row: {err}", exc_info=True
         )
         return False
+    _delete_source_graph(resolved_id)
     return True
+
+
+def _delete_source_graph(source_id: str) -> None:
+    """Delete a deleted source's graph rows, tombstones included. Best effort.
+
+    The graph tables have no foreign key to ``sources``; what a failure here
+    leaves behind, the orphan sweep (``cleanup_orphaned_graphs``) removes.
+
+    Args:
+        source_id: The deleted source.
+    """
+    if not graphrag_available():
+        return
+    try:
+        from docsgpt.graphrag.store import GraphStore
+
+        store = GraphStore()
+        try:
+            store.delete_by_source(source_id, keep_tombstones=False)
+        finally:
+            store.close()
+    except Exception as err:
+        current_app.logger.warning(
+            f"Could not delete the graph of deleted source {source_id}; the orphan sweep will: {err}",
+        )
 
 
 @sources_ns.route("/delete_old")

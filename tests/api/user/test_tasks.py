@@ -1386,6 +1386,15 @@ class TestReconciliationTaskShape:
         )
 
 
+class TestCleanupOrphanedGraphs:
+    @pytest.mark.unit
+    def test_runs_the_sweep(self):
+        from docsgpt.api.user.tasks import cleanup_orphaned_graphs
+
+        with patch("docsgpt.graphrag.sweep.sweep_orphaned_graphs", return_value={"sources_deleted": 1}):
+            assert cleanup_orphaned_graphs.run() == {"sources_deleted": 1}
+
+
 class TestCleanupOrphanedIngests:
     @pytest.mark.unit
     def test_runs_the_sweep(self):

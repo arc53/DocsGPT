@@ -51,6 +51,16 @@ MAX_NODE_RELATIONSHIPS = 300
 
 PGVECTOR_SOURCE_COLUMN = "source_id"
 
+# Every table holding a source's graph rows.
+_GRAPH_TABLES = (
+    "graph_node_chunks",
+    "graph_edges",
+    "graph_nodes",
+    "graph_pending_chunk_remaps",
+    "graph_ingest_progress",
+)
+
+
 def graph_type_key(type_value: Optional[str]) -> str:
     """Return the grouping key for a node type.
 
@@ -399,8 +409,12 @@ class GraphStore:
             # every chunk under a new id and carries the graph over by content
             # (``sync_graph_to_chunks``). Rows written before these existed
             # stay NULL, and such a graph is rebuilt once on its next sync.
+            # ``deleted_at``: when a chunk became a ``deleted`` tombstone, so the
+            # orphan sweep can prune old ones (``prune_tombstones``).
             _add_missing_columns(
-                cursor, "graph_ingest_progress", {"content_hash": "TEXT", "extraction_key": "TEXT"}
+                cursor,
+                "graph_ingest_progress",
+                {"content_hash": "TEXT", "extraction_key": "TEXT", "deleted_at": "TIMESTAMPTZ"},
             )
 
             cursor.execute(
@@ -2196,9 +2210,9 @@ class GraphStore:
                 # the chunks before they were deleted skips them in apply_chunk.
                 cursor.execute(
                     """
-                    INSERT INTO graph_ingest_progress (source_id, chunk_id, status)
-                    SELECT CAST(%s AS uuid), chunk_id, 'deleted' FROM unnest(%s::text[]) AS t(chunk_id)
-                    ON CONFLICT (source_id, chunk_id) DO UPDATE SET status = 'deleted';
+                    INSERT INTO graph_ingest_progress (source_id, chunk_id, status, deleted_at)
+                    SELECT CAST(%s AS uuid), chunk_id, 'deleted', now() FROM unnest(%s::text[]) AS t(chunk_id)
+                    ON CONFLICT (source_id, chunk_id) DO UPDATE SET status = 'deleted', deleted_at = now();
                     """,
                     (source_id, ids),
                 )
@@ -2279,13 +2293,19 @@ class GraphStore:
             cursor.close()
             conn.rollback()
 
-    def delete_by_source(self, source_id: str):
+    def delete_by_source(self, source_id: str, keep_tombstones: bool = True):
         """Remove every graph row for a source (no FK cascade across clusters).
 
-        The ``deleted`` tombstones stay: an extraction that listed a chunk
-        before a page change deleted it may still be running past the reset,
-        and must not write the chunk back. Chunk ids are never reused, so a
-        tombstone never hides a chunk of the rebuilt index.
+        By default the ``deleted`` tombstones stay: an extraction that listed
+        a chunk before a page change deleted it may still be running past the
+        reset, and must not write the chunk back. Chunk ids are never reused,
+        so a tombstone never hides a chunk of the rebuilt index.
+
+        Args:
+            source_id: The source.
+            keep_tombstones: False when the source itself is gone: its
+                tombstones go too. Whatever a build still running writes
+                afterwards is an orphan the sweep removes.
         """
         self._ensure_tables_once()
         conn = self._get_connection()
@@ -2302,7 +2322,8 @@ class GraphStore:
                 ("graph_pending_chunk_remaps", every_row),
                 (
                     "graph_ingest_progress",
-                    "DELETE FROM {} WHERE source_id = %s AND status IS DISTINCT FROM 'deleted';",
+                    every_row if not keep_tombstones
+                    else "DELETE FROM {} WHERE source_id = %s AND status IS DISTINCT FROM 'deleted';",
                 ),
             ):
                 cursor.execute(
@@ -2316,6 +2337,65 @@ class GraphStore:
             raise
         finally:
             cursor.close()
+
+    def source_ids(self) -> List[str]:
+        """Every source id that has a row in any graph table, tombstones included.
+
+        Returns:
+            The ids, as strings.
+        """
+        self._ensure_tables_once()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                sql.SQL(" UNION ").join(
+                    sql.SQL("SELECT DISTINCT source_id FROM {}").format(sql.Identifier(table))
+                    for table in _GRAPH_TABLES
+                )
+            )
+            return [str(row[0]) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def prune_tombstones(self, older_than_days: int) -> int:
+        """Delete ``deleted`` tombstones older than ``older_than_days``.
+
+        A tombstone only has to outlive a build that listed its chunk before
+        the chunk was deleted. One written before ``deleted_at`` was recorded
+        has no age: it is stamped now and pruned once it is old enough.
+
+        Args:
+            older_than_days: How old a tombstone must be to go.
+
+        Returns:
+            How many were deleted.
+        """
+        self._ensure_tables_once()
+
+        def _write(conn):
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "UPDATE graph_ingest_progress SET deleted_at = now() "
+                    "WHERE status = 'deleted' AND deleted_at IS NULL;"
+                )
+                cursor.execute(
+                    "DELETE FROM graph_ingest_progress "
+                    "WHERE status = 'deleted' AND deleted_at < now() - make_interval(days => %s);",
+                    (int(older_than_days),),
+                )
+                deleted = cursor.rowcount
+                conn.commit()
+                return deleted
+            except Exception:
+                _safe_rollback(conn)
+                raise
+            finally:
+                cursor.close()
+
+        return self._write_with_reconnect(_write)
 
     def close(self) -> None:
         """Release this store's connection: back to the pool, or closed outright.
