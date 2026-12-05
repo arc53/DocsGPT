@@ -304,7 +304,11 @@ def _with_connector_retriever(form) -> Any:
         return raw  # reported by the steps that read them
     if not isinstance(retriever, str) or not retriever.strip() or not isinstance(config, dict):
         return raw
-    retrieval = config.get("retrieval") if isinstance(config.get("retrieval"), dict) else {}
+    retrieval = config.get("retrieval")
+    if retrieval is None:
+        retrieval = {}
+    elif not isinstance(retrieval, dict):
+        return raw  # validation refuses it
     if retrieval.get("retriever"):
         return raw
     return {**config, "retrieval": {**retrieval, "retriever": retriever.strip()}}

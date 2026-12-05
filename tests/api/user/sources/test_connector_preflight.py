@@ -348,6 +348,13 @@ class TestConnectorRetriever:
     def test_without_one_nothing_is_added(self, app, pg_conn, lists):
         assert self._config(app, pg_conn, lists) is None
 
+    def test_a_retrieval_that_is_not_an_object_is_refused(self, app, pg_conn, lists):
+        lists(_Loader(count=1, size=10))
+        apply = _queued()
+        response = _post_remote(app, pg_conn, apply, retriever="hybrid", config={"retrieval": "broken"})
+        assert response.status_code == 400
+        apply.assert_not_called()
+
 
 @pytest.mark.unit
 class TestConnectionSetupPreflight:
