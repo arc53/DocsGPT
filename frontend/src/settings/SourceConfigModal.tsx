@@ -134,11 +134,13 @@ export default function SourceConfigModal({
   const savedSchedule = (document?.syncFrequency || 'never') as SyncFrequency;
   const [schedule, setSchedule] = useState<SyncFrequency>(savedSchedule);
 
-  // Its name and description, saved through PATCH /api/sources/<id>.
-  const savedDetails: SourceDetails = {
+  // Its name and description, saved through PATCH /api/sources/<id>. The
+  // baseline moves on with each details save, so a retry after a later step
+  // failed compares with what the source is called now.
+  const [savedDetails, setSavedDetails] = useState<SourceDetails>(() => ({
     name: document?.name ?? '',
     description: document?.description ?? '',
-  };
+  }));
   const [details, setDetails] = useState<SourceDetails>(savedDetails);
   const detailsChanges = sourceDetailsChanges(savedDetails, details);
   const detailsChanged = Object.keys(detailsChanges).length > 0;
@@ -165,10 +167,12 @@ export default function SourceConfigModal({
       setInitial(hydrated);
       setOptions(hydrated);
       setSchedule(savedSchedule);
-      setDetails({
+      const opened = {
         name: document?.name ?? '',
         description: document?.description ?? '',
-      });
+      };
+      setSavedDetails(opened);
+      setDetails(opened);
       setSaving(false);
       setError(null);
       setReingestPrompt(false);
@@ -212,6 +216,10 @@ export default function SourceConfigModal({
       );
       return null;
     }
+    setSavedDetails({
+      name: data.name ?? details.name.trim(),
+      description: data.description ?? details.description.trim(),
+    });
     return { name: data.name, description: data.description };
   };
 
@@ -274,23 +282,32 @@ export default function SourceConfigModal({
     if (!document?.id || isReadOnly) return;
     setSaving(true);
     setError(null);
+    // What has saved so far, until onSaved reports it: a later request that
+    // throws (a fetch rejected) still reports it from the catch.
+    let unreported: Partial<Doc> = {};
+    const report = (patch: Partial<Doc>) => {
+      unreported = {};
+      if (Object.keys(patch).length) onSaved?.(patch);
+    };
     try {
       const detailsPatch = await saveDetails();
       if (detailsPatch === null) return;
+      unreported = detailsPatch;
       const sectionPatch = await saveFirstSection();
       if (sectionPatch === null) {
-        if (Object.keys(detailsPatch).length) onSaved?.(detailsPatch);
+        report(detailsPatch);
         return;
       }
       const patch = { ...detailsPatch, ...sectionPatch };
+      unreported = patch;
       if (becomesGraphRAG) {
-        if (Object.keys(patch).length) onSaved?.(patch);
+        report(patch);
         closeModal();
         onEnableGraphRAG(document);
         return;
       }
       if (!retrievalChanged) {
-        if (Object.keys(patch).length) onSaved?.(patch);
+        report(patch);
         closeModal();
         return;
       }
@@ -301,7 +318,7 @@ export default function SourceConfigModal({
       );
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.success) {
-        if (Object.keys(patch).length) onSaved?.(patch);
+        report(patch);
         if (response.status === 403) {
           setError(t('settings.sources.configModal.errors.forbidden'));
         } else {
@@ -315,7 +332,7 @@ export default function SourceConfigModal({
       // The form's stored baseline is now the saved config; settle it so a
       // follow-up edit compares against the new state.
       setInitial(options);
-      onSaved?.({
+      report({
         ...patch,
         config: { ...document.config, ...optionsToConfig(options) },
       });
@@ -327,6 +344,7 @@ export default function SourceConfigModal({
         closeModal();
       }
     } catch {
+      report(unreported);
       setError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
       setSaving(false);

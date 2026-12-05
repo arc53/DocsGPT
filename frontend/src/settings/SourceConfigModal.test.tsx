@@ -876,6 +876,57 @@ describe('SourceConfigModal name and description', () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
+  const threshold = () =>
+    document.body.querySelector<HTMLInputElement>(
+      '#retrieval-score-threshold',
+    )!;
+  const renamed = {
+    ok: true,
+    json: async () => ({
+      success: true,
+      name: 'Signed contracts',
+      description: '',
+    }),
+  };
+
+  it('reports a saved rename when a later request of the save throws', async () => {
+    updateSource.mockResolvedValue(renamed);
+    updateSourceConfig.mockRejectedValue(new TypeError('Failed to fetch'));
+    const onSaved = await render(doc({}));
+    await act(async () => setValue(nameField(), 'Signed contracts'));
+    await act(async () => setValue(threshold(), '0.5'));
+    await act(async () => save().click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.errors.saveFailed',
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith({
+      name: 'Signed contracts',
+      description: '',
+    });
+  });
+
+  it('compares a retry with the name it saved, not the one it opened with', async () => {
+    updateSource.mockResolvedValue(renamed);
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    // The caller keeps passing the source as it opened.
+    await render(doc({}));
+    await act(async () => setValue(nameField(), 'Signed contracts'));
+    await act(async () => setValue(threshold(), '0.5'));
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledTimes(1);
+
+    // Renamed back: the source is called "Signed contracts" now.
+    await act(async () => setValue(nameField(), 'Contracts'));
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledTimes(2);
+    expect(updateSource.mock.calls[1][1]).toEqual({ name: 'Contracts' });
+  });
+
   it('a viewer sees the details greyed, with no Save', async () => {
     await render(
       doc({
