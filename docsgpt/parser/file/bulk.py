@@ -24,7 +24,7 @@ from docsgpt.parser.file.pptx_parser import PPTXParser
 from docsgpt.parser.file.image_parser import ImageParser
 from docsgpt.parser.file.audio_parser import AudioParser
 from docsgpt.parser.file.properties import document_properties
-from docsgpt.parser.chunk_locators import PARSED_TEXT_JOINER, file_layout
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, file_layout
 from docsgpt.parser.parse_record import build_parse_record
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.tokenization import count_tokens_windowed
@@ -873,8 +873,6 @@ class SimpleDirectoryReader(BaseReader):
         self.file_token_counts[full_path] = file_tokens
 
         parser_metadata = dict(parser_metadata or {})
-        from docsgpt.parser.chunk_locators import LAYOUT_KEY
-
         reported_layout = parser_metadata.pop(LAYOUT_KEY, None)
         properties = document_properties(input_file)
         record = self._parse_record(input_file, parser_metadata, properties)
