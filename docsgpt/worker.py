@@ -14,6 +14,7 @@ import tempfile
 import threading
 import traceback
 from contextlib import ExitStack, contextmanager
+import dataclasses
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
@@ -3015,6 +3016,7 @@ def remote_worker(
                 return outcome
 
         staged = None
+        carried = _Carried()
         if operation_mode == "upload":
             embed_and_store_documents(
                 docs, full_path, source_uuid, self,
@@ -3027,6 +3029,25 @@ def remote_worker(
             if not doc_id:
                 logging.error("Invalid doc_id provided for sync operation: %s", doc_id)
                 raise ValueError("doc_id must be provided for sync operation.")
+            from docsgpt.vectorstore.base import legacy_path_key
+
+            # What the rebuild keeps from the index it replaces, read before it
+            # changes: the files it could not fetch (D1) and the chunks added by hand (D23).
+            with db_readonly() as conn:
+                before = SourcesRepository(conn).get_any(source_id_for_events, user)
+            carried = _carry_into_rebuild(
+                source_id_for_events, user,
+                _kept_on_rebuild(
+                    remote_loader, (before or {}).get("directory_structure"),
+                    content_files or {},
+                ),
+                lambda metadata: legacy_path_key(metadata) or "",
+            )
+            if carried.docs:
+                tokens += carried.tokens
+                directory_structure = incremental.structure_from_files({
+                    **incremental.structure_files(directory_structure), **carried.tree,
+                })
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
             _save_source_sync_state(source_id_for_events, remote_files=None)
@@ -3034,7 +3055,7 @@ def remote_worker(
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
             embedded = embed_and_store_documents(
-                docs, full_path, source_uuid, self,
+                [*docs, *carried.docs], full_path, source_uuid, self,
                 attempt_id=getattr(self.request, "id", None),
                 user_id=progress_user,
                 actor_id=progress_actor,
@@ -3051,7 +3072,7 @@ def remote_worker(
             "name": name_job,
             "user": user,
             "tokens": tokens,
-            **chunk_totals(docs),
+            **chunk_totals([*docs, *carried.docs]),
             "id": source_id_for_events,
             "type": loader,
             "remote_data": remote_data_serialized,
@@ -3094,7 +3115,7 @@ def remote_worker(
             return _skip_refused_sync(self, user, source_id_for_events, name_job, loader, refused, actor_id)
         # The documents' rows follow the index (D39): swapped in with a staged
         # rebuild, written once an index built whole is stored otherwise.
-        documents = records_from_chunks(docs, content_hashes, fetched_at=fetched)
+        documents = [*records_from_chunks(docs, content_hashes, fetched_at=fetched), *carried.records]
         if staged:
             promote_staged_index(source_id_for_events, staged, embedded, documents=documents)
             if not _publish_swapped_index(source_id_for_events, file_data):
@@ -3116,10 +3137,15 @@ def remote_worker(
             try:
                 _save_source_sync_state(
                     source_id_for_events,
-                    remote_files=incremental.build_manifest("content", content_key, _content_manifest(content_files)),
+                    remote_files=incremental.build_manifest(
+                        "content", content_key, {**_content_manifest(content_files), **carried.manifest},
+                    ),
                 )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
+        if carried.row is not None:
+            # The kept files whose fetch failed count one more failed sync; the others' counts end (D1).
+            _record_fetch_failures(carried.row, carried.failed)
         website_fields = {}
         if loader == "website":
             website_fields = _record_website_report(
@@ -3272,8 +3298,151 @@ def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
                 repo.set_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY, current)
             else:
                 repo.remove_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY)
+            # Each failing document's own row says so too (D1, M06b); after
+            # ``STALE_AFTER_FAILURES`` in a row it is shown stale, still kept.
+            SourceDocumentsRepository(conn).record_fetch_failures(
+                str(row["id"]),
+                {path: (entry["failures"], entry["error"], entry["since"]) for path, entry in current.items()},
+            )
     except Exception as err:  # noqa: BLE001 - the sync itself is saved
         logging.warning(f"Could not record the failed fetches of source {row.get('id')}: {err}")
+
+
+@dataclass
+class _Carried:
+    """What a full rebuild of a source keeps from the index it replaces (D1, D23).
+
+    Attributes:
+        docs: The kept chunks, to embed into the new index with the loaded
+            ones: the files the load could not fetch (or left out for OCR,
+            or found unchanged upstream) and every chunk added by hand.
+        manifest: The content records of the kept files.
+        tree: Their entries in the source's file tree.
+        records: Their catalog rows.
+        failed: ``{path: reason}`` of the kept files whose fetch failed.
+        tokens: What the kept files hold.
+        row: The source's row as the rebuild found it.
+    """
+
+    docs: List[Any] = dataclasses.field(default_factory=list)
+    manifest: Dict[str, Dict[str, Any]] = dataclasses.field(default_factory=dict)
+    tree: Dict[str, dict] = dataclasses.field(default_factory=dict)
+    records: List[DocumentRecord] = dataclasses.field(default_factory=list)
+    failed: Dict[str, str] = dataclasses.field(default_factory=dict)
+    tokens: int = 0
+    row: Optional[Dict[str, Any]] = None
+
+
+def _vector_doc(chunk: Any) -> Any:
+    """A stored chunk as a document to embed again: its text and metadata, less the store's source id."""
+    from docsgpt.vectorstore.document_class import Document as VectorDocument
+
+    text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")
+    metadata = chunk.get("metadata") if isinstance(chunk, dict) else getattr(chunk, "metadata", None)
+    metadata = {k: v for k, v in (metadata or {}).items() if k != "source_id"}
+    return VectorDocument(page_content=str(text or ""), metadata=metadata)
+
+
+def _record_of(row: Dict[str, Any]) -> DocumentRecord:
+    """A catalog row as the record a rebuild writes back, unchanged."""
+    return DocumentRecord(**{
+        name: row.get(name) for name in (f.name for f in dataclasses.fields(DocumentRecord))
+    })
+
+
+def _carry_into_rebuild(
+    source_id: str, user: str, keep: Dict[str, Optional[str]], key: Callable[[dict], str],
+) -> _Carried:
+    """Read what a full rebuild keeps from the source's current index, before the rebuild replaces it.
+
+    A file that could not be fetched (D1) keeps its previous chunks, row,
+    tree entry and record, as a file-by-file sync keeps it: the rebuild
+    embeds those chunks again beside the loaded ones. Every chunk added by
+    hand (D23) is carried the same way. A file with no chunks left is not
+    kept. Never raises: a source whose index can't be read is rebuilt from
+    the load alone, as before.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        keep: ``{path: reason}`` of the files to keep; a reason names a failed
+            fetch, ``None`` a file kept for another reason.
+        key: Reads a chunk's tree path from its metadata.
+
+    Returns:
+        What to carry; empty when nothing is kept.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    carried = _Carried()
+    try:
+        with db_readonly() as conn:
+            repo = SourcesRepository(conn)
+            carried.row = repo.get_any(source_id, user)
+            stored = incremental._manifest_object(repo.get_remote_files(source_id)) if carried.row else None
+            rows = SourceDocumentsRepository(conn).list_for_source(source_id) if keep else []
+        if carried.row is None:
+            return carried
+        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        by_path, manual = incremental.carried_chunks(store, keep, key)
+    except Exception as err:  # noqa: BLE001 - the rebuild goes on from the load alone
+        logging.warning(f"Could not read what the rebuild of source {source_id} keeps: {err}")
+        return _Carried(row=carried.row)
+    old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
+    tree = incremental.structure_files(carried.row.get("directory_structure"))
+    for path, chunks in by_path.items():
+        texts = [str((c.get("text") if isinstance(c, dict) else getattr(c, "text", "")) or "") for c in chunks]
+        metas = [incremental._metadata_of(c) for c in chunks]
+        old = old_files.get(path) if isinstance(old_files.get(path), dict) else {}
+        tokens = int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
+        carried.manifest[path] = {
+            **incremental.file_hashes(texts, metas), "tokens": tokens,
+            **({"fetch": old["fetch"]} if isinstance(old.get("fetch"), dict) else {}),
+        }
+        carried.tokens += tokens
+        carried.docs.extend(_vector_doc(chunk) for chunk in chunks)
+        if path in tree:
+            carried.tree[path] = tree[path]
+        if keep.get(path):
+            carried.failed[path] = str(keep[path])
+    carried.records = [_record_of(row) for row in rows if row.get("path") in by_path]
+    carried.docs.extend(_vector_doc(chunk) for chunk in manual)
+    if carried.docs:
+        logging.info(
+            f"The rebuild of source {source_id} keeps {len(by_path)} file(s) it could not fetch or left alone "
+            f"and {len(manual)} chunk(s) added by hand"
+        )
+    return carried
+
+
+def _kept_on_rebuild(
+    remote_loader: Any, tree: Any, loaded: Iterable[str], not_modified: Iterable[str] = (),
+) -> Dict[str, Optional[str]]:
+    """The indexed files a remote rebuild keeps as they are, as a file-by-file sync would (D1).
+
+    Those whose fetch failed (with why), those the load left out because OCR
+    was refused, and those found unchanged upstream without being fetched.
+    A load of nothing that reports no failure nor any page gone keeps them all.
+
+    Args:
+        remote_loader: The loader, after its load.
+        tree: The source's ``directory_structure`` before the rebuild.
+        loaded: The tree paths the load read.
+        not_modified: Tree paths the load found unchanged and did not fetch.
+
+    Returns:
+        ``{path: reason or None}``.
+    """
+    indexed = set(incremental.structure_files(tree))
+    loaded = set(loaded)
+    refused = getattr(remote_loader, "ocr_refused", None)
+    refused = set(refused) if isinstance(refused, dict) else set()
+    unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
+    if not loaded and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified:
+        unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
+    keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
+    keep.update(unfetched)
+    return {path: reason for path, reason in keep.items() if path not in loaded}
 
 
 def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
@@ -8911,7 +9080,12 @@ def _ingest_connector(
             # swap it in at once, so searches read the old index until the new
             # one is complete (``docsgpt.vectorstore.staged_rebuild``).
             staged = staged_index_id(source_id_for_events) if operation_mode == "sync" else None
+            # The chunks added by hand (D23) are carried into the rebuilt index.
+            hand_added: List[Any] = []
             if operation_mode == "sync":
+                hand_added = _carry_into_rebuild(
+                    source_id_for_events, user, {}, incremental.source_path_key,
+                ).docs
                 # The index is rebuilt now: until it is stored again, neither a
                 # manifest nor a fingerprint vouches for it, so a sync that dies
                 # here leaves the next one a full sync.
@@ -8920,7 +9094,7 @@ def _ingest_connector(
                 state="PROGRESS", meta={"current": 60, "status": "Storing documents"}
             )
             embedded = embed_and_store_documents(
-                docs, vector_store_path, source_uuid, self,
+                [*docs, *hand_added], vector_store_path, source_uuid, self,
                 attempt_id=getattr(self.request, "id", None),
                 user_id=user,
                 actor_id=actor_id,
@@ -8987,7 +9161,7 @@ def _ingest_connector(
                 "user": user,
                 "name": job_name,
                 "tokens": tokens,
-                **chunk_totals(docs),
+                **chunk_totals([*docs, *hand_added]),
                 "id": source_id_for_events,
                 "type": "connector:file",
                 "remote_data": json.dumps(remote_data),

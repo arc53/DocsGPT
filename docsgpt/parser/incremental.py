@@ -1020,6 +1020,38 @@ def chunks_by_path(store: Any, key: Optional[Callable[[dict], str]] = None) -> D
     return found
 
 
+def carried_chunks(
+    store: Any, paths: Iterable[str], key: Callable[[dict], str],
+) -> Tuple[Dict[str, List[Any]], List[Any]]:
+    """What a full rebuild carries over from the index it replaces, from one listing of the store.
+
+    Args:
+        store: The source's vector store.
+        paths: The paths whose chunks are kept as they are (their fetch failed, say).
+        key: Reads a chunk's path from its metadata.
+
+    Returns:
+        ``({path: [chunk, ...]}, [manual chunk, ...])``: the chunks at
+        ``paths`` (manual ones left out), and every chunk added by hand (D23).
+
+    Raises:
+        NotImplementedError: The store cannot list its chunks.
+        Exception: Whatever listing the store raised.
+    """
+    wanted = set(paths)
+    by_path: Dict[str, List[Any]] = {}
+    manual: List[Any] = []
+    for chunk in _list_chunks(store):
+        metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata):
+            manual.append(chunk)
+        elif wanted:
+            path = key(metadata)
+            if path in wanted:
+                by_path.setdefault(path, []).append(chunk)
+    return by_path, manual
+
+
 def manual_chunks(store: Any) -> List[Any]:
     """The chunks someone added by hand (D23), from one listing of the store.
 

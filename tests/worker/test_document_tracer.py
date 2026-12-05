@@ -192,8 +192,9 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
             # The citation keys on the document (D26), and a filter on the path finds it (D28).
             assert label["doc_id"] == doc_id
             assert DocumentFilter.parse(path_prefix=path).matches(meta)
-    # No chunk claims a document the catalog doesn't have.
-    claimed = {chunk["metadata"].get("doc_id") for chunk in store.get_chunks()}
+    # No chunk claims a document the catalog doesn't have (one added by hand keeps the id of a document gone).
+    claimed = {chunk["metadata"].get("doc_id") for chunk in store.get_chunks()
+               if chunk["metadata"].get("chunk_origin") != "manual"}
     assert claimed <= {row["id"] for row in rows.values()}
     return rows
 
@@ -1103,6 +1104,119 @@ class TestRemoteRebuild:
         assert {key: row["id"] for key, row in after.items()} == {key: row["id"] for key, row in before.items()}
 
 
+def _setup_page(body: str = "Install the agent, then point it at your documents.") -> tuple:
+    return page("Setup guide", body)
+
+
+def _notes_page() -> tuple:
+    return page("Notes", "Nothing but notes about the rollout plan, written out in full.")
+
+
+def _hand_chunk(world: "RemoteWorld", text: str, doc_key: Optional[str], path: str) -> str:
+    """A chunk added by hand, as the chunk API stores it (D23)."""
+    meta = {"source": path, "title": "Mine", "chunk_origin": "manual", "source_id": SOURCE_ID}
+    if doc_key:
+        meta.update({"doc_id": str(document_id(SOURCE_ID, doc_key)), "doc_key": doc_key, "path": path})
+    return world.store().add_chunk(text, meta)
+
+
+def _texts(world: "RemoteWorld") -> List[str]:
+    return [chunk["text"] for chunk in world.store().get_chunks()]
+
+
+@pytest.mark.unit
+class TestFailedFetchesAndHandAddedChunks:
+    """M06b: D1 on a full rebuild and over syncs in a row; D23 hand-added chunks through sync and rebuild."""
+
+    @pytest.mark.parametrize("staged", [False, True])
+    def test_a_full_rebuild_keeps_a_page_whose_fetch_failed_with_its_chunks_and_row(
+        self, remote_world, fake_web, staged,
+    ):
+        import requests
+
+        remote_world.staged = staged
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        notes_texts = [c["text"] for c in remote_world.store().get_chunks() if c["metadata"]["url"] == NOTES_URL]
+
+        # A rebuild (new chunking settings, say) while one page's fetch fails.
+        remote_world.forget_manifest()
+        sites[NOTES_URL] = requests.ConnectionError("connection reset")
+        sites[SETUP_URL] = _setup_page("Install the agent on Thursday, then point it at your documents.")
+        result = remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+
+        assert "incremental" not in result
+        rows = remote_world.rows()
+        assert set(rows) == {SETUP_URL, NOTES_URL}
+        assert (rows[NOTES_URL]["fetch_failures"], rows[NOTES_URL]["last_fetch_error"]) == (1, "connection reset")
+        assert rows[SETUP_URL]["fetch_failures"] == 0
+        assert set(notes_texts) <= set(_texts(remote_world))
+        assert "notes.md" in remote_world.tree()
+
+        # The rebuild recorded the kept page: the next sync is incremental and still keeps it.
+        result = remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+        assert result["incremental"] is True and result["files_failed"] == 1
+        assert remote_world.rows()[NOTES_URL]["fetch_failures"] == 2
+
+    def test_a_page_failing_five_syncs_in_a_row_is_stale_and_still_kept(self, remote_world, fake_web):
+        import requests
+
+        from docsgpt.storage.db.document_identity import is_stale
+
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        sites[NOTES_URL] = requests.Timeout("read timed out")
+        for attempt in range(1, 6):
+            remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+            row = remote_world.rows()[NOTES_URL]
+            assert row["fetch_failures"] == attempt and is_stale(row["fetch_failures"]) is (attempt >= 5)
+        assert row["fetch_failing_since"] is not None and row["last_fetch_error"] == "read timed out"
+        assert any(c["metadata"]["url"] == NOTES_URL for c in remote_world.store().get_chunks())
+
+        # Fetched again: the count ends, on the row and on the source.
+        sites[NOTES_URL] = _notes_page()
+        remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+        assert remote_world.rows()[NOTES_URL]["fetch_failures"] == 0
+        metadata = SourcesRepository(remote_world.pg).get(SOURCE_ID, OWNER)["metadata"] or {}
+        assert "fetch_failures" not in metadata
+
+    @pytest.mark.parametrize("staged", [False, True])
+    def test_a_chunk_added_by_hand_survives_a_sync_and_a_rebuild_and_outlives_its_document(
+        self, remote_world, fake_web, staged,
+    ):
+        remote_world.staged = staged
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        _hand_chunk(remote_world, "A note added by hand about the setup page.", SETUP_URL, "guide/setup.md")
+        _hand_chunk(remote_world, "A note added by hand to no page at all.", None, "tracer")
+
+        # The page it was added to changes: its chunks are replaced, the hand-added one stays.
+        sites[SETUP_URL] = _setup_page("Install the agent on Thursday, then point it at your documents.")
+        assert remote_world.sync("website", _site(SETUP_URL, NOTES_URL))["files_changed"] == 1
+        hand = [c for c in remote_world.store().get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
+        assert sorted(c["text"] for c in hand) == [
+            "A note added by hand about the setup page.", "A note added by hand to no page at all.",
+        ]
+
+        # A full rebuild carries them over.
+        remote_world.forget_manifest()
+        remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+        hand = [c for c in remote_world.store().get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
+        assert len(hand) == 2
+        assert {c["metadata"].get("doc_key") for c in hand} == {SETUP_URL, None}
+        # Nor do they make a document, or change one's row.
+        assert set(remote_world.rows()) == {SETUP_URL, NOTES_URL}
+
+        # The page leaves the source: its chunks go, the hand-added one stays with the id it had.
+        remote_world.sync("website", _site(NOTES_URL))
+        assert set(remote_world.rows()) == {NOTES_URL}
+        hand = [c for c in remote_world.store().get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
+        assert len(hand) == 2
+
+
 # ---------------------------------------------------------------------------
 # Connectors: Drive, SharePoint and Confluence, their real loaders over faked provider responses
 # ---------------------------------------------------------------------------
@@ -1368,6 +1482,24 @@ class TestGoogleDriveTracer:
             Expected("g1", "guide.md", "guide.md", GUIDE_EDITED, path="Team/guide.md"),
         ])
         assert {key: row["id"] for key, row in rows.items()} == ids
+
+    def test_a_chunk_added_by_hand_survives_a_sync_and_a_rebuild(self, drive, pg_conn):
+        """D23: neither a file-by-file sync of its file nor a full rebuild drops it."""
+        world, tree = drive
+        world.ingest()
+        meta = {"source": "Team/guide.md", "title": "Mine", "chunk_origin": "manual", "doc_key": "g1",
+                "doc_id": str(document_id(SOURCE_ID, "g1")), "path": "Team/guide.md"}
+        world.store.add_chunk("A hand-written note on the guide.", meta)
+
+        tree.items["g1"]["modifiedTime"] = "2"
+        tree.contents["g1"] = GUIDE_EDITED
+        assert world.sync()["files_changed"] == 1
+        world.forget_manifest()
+        world.sync()
+
+        hand = [c for c in world.store.get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
+        assert [c["text"] for c in hand] == ["A hand-written note on the guide."]
+        assert set(world.rows()) == {"h1", "n1", "g1"}
 
     def test_a_staged_rebuild_makes_its_rows_current_with_its_index_and_a_failed_one_keeps_the_old(
         self, drive, connector_world, pg_conn, monkeypatch,
