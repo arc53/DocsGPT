@@ -756,6 +756,8 @@ class FakeBucket:
 
     def __init__(self) -> None:
         self.objects: Dict[str, bytes] = {}
+        # ``GetObject`` fields beside the body, by key (``ETag``, ``VersionId``, ``ContentType``...).
+        self.heads: Dict[str, dict] = {}
 
     def get_paginator(self, name):
         return SimpleNamespace(paginate=lambda Bucket, Prefix: [
@@ -763,7 +765,7 @@ class FakeBucket:
         ])
 
     def get_object(self, Bucket, Key):
-        return {"Body": io.BytesIO(self.objects[Key])}
+        return {**self.heads.get(Key, {}), "Body": io.BytesIO(self.objects[Key])}
 
 
 S3_DATA = {"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "tracer-bucket"}
@@ -811,6 +813,38 @@ class TestS3Tracer:
         assert second[key]["id"] == first[key]["id"]
 
         remote_world.delete()
+
+    def test_an_object_keeps_what_get_object_says_and_a_pdf_its_parser_metadata(self, remote_world, bucket, monkeypatch):
+        """M04 and finding 6: ETag, VersionId, LastModified, ContentType, user metadata; a PDF's parser fields."""
+        import datetime
+        from pathlib import Path
+
+        from docsgpt.parser.file import bulk
+
+        pdf = (Path(__file__).parents[1] / "e2e/fixtures/docs/small.pdf").read_bytes()
+        # Whatever the PDF parser in use says about the file it just read.
+        monkeypatch.setattr(
+            bulk.DEFAULT_FILE_EXTRACTOR[".pdf"], "get_file_metadata",
+            lambda file: {"parse_engine": "pdf-engine", "pdf_pages": 1},
+        )
+        bucket.objects.update({"reports/q1.pdf": pdf})
+        bucket.heads["reports/q1.pdf"] = {
+            "ETag": '"e1"', "VersionId": "v-9", "ContentType": "application/pdf", "ContentLength": len(pdf),
+            "LastModified": datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc),
+            "Metadata": {"department": "finance"},
+        }
+
+        remote_world.ingest("s3", S3_DATA)
+
+        address = "s3://tracer-bucket/reports/q1.pdf"
+        remote_world.check([Expected(
+            address, "q1.pdf", "q1.pdf", None, stored=address, path="reports/q1.pdf",
+            facts={"version": '"e1"', "media_type": "application/pdf",
+                   "origin_modified_at": "2024-01-02T03:04:05+00:00"},
+            origin={"version_id": "v-9", "size": len(pdf), "metadata": {"department": "finance"}},
+        )])
+        for chunk in remote_world.store().get_chunks():
+            assert (chunk["metadata"]["parse_engine"], chunk["metadata"]["pdf_pages"]) == ("pdf-engine", 1)
 
 
 class FakeReddit:

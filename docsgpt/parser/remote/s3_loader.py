@@ -3,7 +3,7 @@ import logging
 import os
 import tempfile
 import mimetypes
-from typing import Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
@@ -11,7 +11,7 @@ from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
-from docsgpt.storage.db.document_identity import s3_key
+from docsgpt.storage.db.document_identity import document_facts, s3_key
 
 try:
     import boto3
@@ -20,6 +20,67 @@ except ImportError:
     boto3 = None
 
 logger = logging.getLogger(__name__)
+
+# The reader's own keys on a parsed file (its temporary name, its token count):
+# not the parser's, so not carried onto the S3 document.
+_READER_KEYS = {"title", "source", "file_path", "filename", "file_name", "token_count"}
+# What S3 answers for an object stored without a content type: no type at all.
+_NO_CONTENT_TYPE = {"binary/octet-stream", "application/octet-stream"}
+
+
+def carried_parser_metadata(documents: Iterable[Any], temp_name: str) -> Dict[str, Any]:
+    """The parser's metadata of a file parsed to several documents, for the one document they are joined into.
+
+    Finding 6: the S3 loader joins a parsed file's documents (a PDF's pages)
+    into one text, which used to drop everything the parser said about it.
+    A key every document gives the same value (the engine, a page count, OCR
+    diagnostics) is the file's and is kept; one that differs between them (a
+    page number) described a part and is dropped. The reader's own keys are
+    left out, and its title too unless it is the parser's (not the temporary
+    file's name).
+
+    Args:
+        documents: The parsed documents.
+        temp_name: The name of the temporary file they were parsed from.
+
+    Returns:
+        ``{key: value}`` to carry; ``title`` only when the parser gave one.
+    """
+    metadatas = [doc.extra_info for doc in documents if isinstance(getattr(doc, "extra_info", None), dict)]
+    if not metadatas:
+        return {}
+    shared = {
+        key: value for key, value in metadatas[0].items()
+        if all(key in meta and meta[key] == value for meta in metadatas[1:])
+    }
+    title = shared.get("title")
+    carried = {key: value for key, value in shared.items() if key not in _READER_KEYS and value is not None}
+    if isinstance(title, str) and title.strip() and title != temp_name:
+        carried["title"] = title
+    return carried
+
+
+def object_facts(response: Dict[str, Any]) -> Dict[str, Any]:
+    """What a ``GetObject`` response says about an object (M04, ``document_facts``).
+
+    ``version`` is its ``ETag``; its ``LastModified`` is when it last changed;
+    its ``ContentType`` is its media type unless S3 only defaulted one;
+    ``origin`` keeps its ``VersionId`` (a versioned bucket), size and user
+    metadata. Read from the response the load already has: nothing is requested.
+    """
+    content_type = response.get("ContentType")
+    version_id = response.get("VersionId")
+    size = response.get("ContentLength")
+    return document_facts(
+        version=response.get("ETag"),
+        media_type=None if str(content_type or "").lower() in _NO_CONTENT_TYPE else content_type,
+        origin_modified_at=response.get("LastModified"),
+        origin={
+            "version_id": version_id if version_id != "null" else None,
+            "size": size if isinstance(size, int) and not isinstance(size, bool) else None,
+            "metadata": response.get("Metadata") if isinstance(response.get("Metadata"), dict) else None,
+        },
+    )
 
 
 # Plain-text suffixes the loader reads directly (no document parser).
@@ -90,6 +151,11 @@ class S3Loader(BaseRemote):
         #: it (``{key: reason}``): they have no text without OCR. Not gone
         #: from the bucket, so a sync keeps what the source has of them.
         self.ocr_refused: Dict[str, str] = {}
+        #: What the last load read about each object (M04), by key: the
+        #: parser's metadata of a parsed document (``carried_parser_metadata``)
+        #: and the ``GetObject`` response's facts (``object_facts``).
+        self.parser_metadata: Dict[str, Dict[str, Any]] = {}
+        self.object_facts: Dict[str, Dict[str, Any]] = {}
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
         """
@@ -317,6 +383,7 @@ class S3Loader(BaseRemote):
         try:
             response = self.s3_client.get_object(Bucket=bucket, Key=key)
             content = response["Body"].read()
+            self.object_facts[key] = object_facts(response)
 
             if self.is_text_file(key):
                 try:
@@ -351,7 +418,8 @@ class S3Loader(BaseRemote):
             key: Object key (filename)
 
         Returns:
-            Extracted text content
+            Extracted text content. What the parser said about the file
+            (:func:`carried_parser_metadata`) goes to ``self.parser_metadata[key]``.
         """
         ext = os.path.splitext(key)[1].lower()
 
@@ -362,9 +430,11 @@ class S3Loader(BaseRemote):
         try:
             from docsgpt.parser.file.bulk import SimpleDirectoryReader
 
-            reader = SimpleDirectoryReader(input_files=[tmp_path])
+            # A file callback, so the documents carry the parser's metadata (finding 6).
+            reader = SimpleDirectoryReader(input_files=[tmp_path], file_metadata=lambda name: {})
             documents = reader.load_data()
             if documents:
+                self.parser_metadata[key] = carried_parser_metadata(documents, os.path.basename(tmp_path))
                 return "\n\n".join(doc.text for doc in documents if doc.text)
             return None
         except OcrRefusedError as refused:
@@ -429,6 +499,8 @@ class S3Loader(BaseRemote):
             bucket = corrected_bucket
 
         self.ocr_refused = {}
+        self.parser_metadata = {}
+        self.object_facts = {}
         objects = self.list_objects(bucket, prefix)
         check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
         documents = []
@@ -438,17 +510,21 @@ class S3Loader(BaseRemote):
             if content is None:
                 continue
 
+            parsed = self.parser_metadata.get(key, {})
             documents.append(
                 Document(
                     text=content,
                     doc_id=key,
                     extra_info={
-                        "title": os.path.basename(key),
+                        # The parser's metadata first (finding 6): the loader's names and identity win.
+                        **parsed,
+                        "title": parsed.get("title") or os.path.basename(key),
                         "source": f"s3://{bucket}/{key}",
                         "bucket": bucket,
                         "key": key,
                         # An ``s3://`` address is no link a reader can follow: no ``url``.
                         **remote_identity(s3_key, bucket, key),
+                        **self.object_facts.get(key, {}),
                     },
                 )
             )
