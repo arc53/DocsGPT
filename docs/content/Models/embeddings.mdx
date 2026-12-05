@@ -194,7 +194,7 @@ python -m docsgpt.scripts.reembed
 
 Run it after changing `EMBEDDINGS_NAME` and before serving queries. See [Upgrading](/upgrading) for the granite migration specifically.
 
-Until a source is re-embedded or re-ingested, its chunks can't be added or edited: the chunk editor says to re-ingest it, and the API refuses with `409` and the code `embedding_model_mismatch`. Deleting a chunk still works. Knowledge shows the model each source was built with.
+Until a source is re-embedded or re-ingested, its chunks can't be added or edited: the chunk editor says to re-ingest it, and the API refuses with `409` and the code `embedding_model_mismatch`. Deleting a chunk still works.
 
 Changing to a model of a *different* width is supported for FAISS: the script rebuilds the index at the new width and keeps the existing chunk ids. For `pgvector` the vector column is sized at creation time, so a width change there still means re-ingesting those sources.
 

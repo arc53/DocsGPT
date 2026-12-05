@@ -21,7 +21,12 @@ pgvector is the reference: when two stores behave differently, pgvector's behavi
 VECTOR_STORE=pgvector
 ```
 
-Changing `VECTOR_STORE` later doesn't move the existing chunks: re-ingest the sources on the new store.
+Changing `VECTOR_STORE` later doesn't move the existing chunks, and a reingest alone won't fill the new store: it re-embeds only the files that changed since the last ingest, so a source whose files haven't changed reports no changes and stays empty on the new store. A sync of a website, GitHub or connector source does the same. To rebuild a source on the new store, do one of these:
+
+- Change one of its [chunking settings](/Sources/Per-source-configuration#chunking-configuration) in the source's **Settings**, save, and accept the reingest the dialog offers. The first reingest after a chunking change rebuilds every file of an uploaded source, and for a website, GitHub or connector source it runs a sync that rebuilds the source in full. Change the setting back afterwards if you like; the next reingest then rebuilds the source once more.
+- Delete the source and add it again. It gets a new ID, so attach it to its agents again.
+
+A wiki isn't reingested: each of its pages is embedded on the new store the next time the page is saved.
 
 ## Capabilities
 
@@ -41,7 +46,7 @@ Changing `VECTOR_STORE` later doesn't move the existing chunks: re-ingest the so
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
 
-On Qdrant, a rebuild embeds beside the live points and then moves them in, so searches read the old chunks until it finishes; for the moment between moving the new points in and deleting the old ones, a search can find both. The re-embed script rewrites vectors in place, so it needs a model of the collection's width: for a model of another width, point `QDRANT_COLLECTION_NAME` at a new collection and re-ingest.
+On Qdrant, a rebuild embeds beside the live points and then moves them in, so searches read the old chunks until it finishes; for the moment between moving the new points in and deleting the old ones, a search can find both. The re-embed script rewrites vectors in place, so it needs a model of the collection's width: for a model of another width, point `QDRANT_COLLECTION_NAME` at a new collection and fill it as for a new store (above). The new collection starts empty like one: a website, GitHub or connector source rebuilds in full on its next sync, since the embedding model changed, but a reingest of an unchanged uploaded source finds nothing to do.
 
 FAISS reports cosine similarity for an index whose vectors are all unit length, which the bundled local models and OpenAI's produce; it records that when the index is saved and checks an index saved before 1.3.0 once when it opens. An index of other vectors reports L2 distance (lower is better) and ignores the threshold.
 
@@ -49,8 +54,8 @@ FAISS reports cosine similarity for an index whose vectors are all unit length, 
 
 The app asks the store what it can do, never its name:
 
-- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, and the retriever picker says when hybrid or GraphRAG needs pgvector. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
-- Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored. On FAISS the threshold depends on the index, so the source settings don't show it; a saved one applies wherever the index reports cosine, and **Test retrieval** labels each score.
+- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, or once one is set, with a note that it may do nothing here, so you can clear it; the retriever picker says when hybrid or GraphRAG needs pgvector. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
+- Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored. On FAISS the threshold depends on the index, so the source settings show it only once one is set; a saved one applies wherever the index reports cosine, and **Test retrieval** labels each score.
 - `docsgpt doctor` prints the store and its tier, and warns when a setting asks for something the store can't do, such as `GRAPHRAG_ENABLED` on FAISS or Qdrant.
 
 The capability names are `stable_chunk_ids`, `metadata_rewrite`, `staged_rebuild`, `score_threshold`, `keyword_search`, `keyed_lookup`, `graphrag` and `ops_tooling`, in the order of the rows above after the first. Each store declares them in [`docsgpt/vectorstore/`](https://github.com/arc53/DocsGPT/tree/main/docsgpt/vectorstore).
