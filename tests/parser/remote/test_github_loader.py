@@ -293,6 +293,34 @@ class TestGitHubLoaderLoadDataSkipsNone:
         assert docs[0].doc_id == "a.py"
 
 
+class TestGitHubLoaderFetchFailures:
+    def test_a_file_whose_fetch_fails_is_reported_and_a_gone_one_is_not(self, monkeypatch):
+        import requests
+
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "_read_archive", lambda repo, branch: None)
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(
+            loader, "fetch_repo_tree", lambda repo, branch: ([("a.py", 5), ("down.py", 5), ("gone.py", 5)], False),
+        )
+
+        def fetch(repo, path):
+            if path == "down.py":
+                raise requests.ConnectionError("connection reset")
+            if path == "gone.py":
+                response = requests.Response()
+                response.status_code = 404
+                raise requests.HTTPError("404 Not Found", response=response)
+            return "code"
+
+        monkeypatch.setattr(loader, "fetch_file_content", fetch)
+
+        docs = loader.load_data("https://github.com/o/r")
+
+        assert [d.doc_id for d in docs] == ["a.py"]
+        assert loader.fetch_failed == {"down.py": "connection reset"}
+
+
 class TestGitHubLoaderRobustness:
     @patch("docsgpt.parser.remote.github_loader.requests.get")
     def test_fetch_repo_files_non_json_raises(self, mock_get):

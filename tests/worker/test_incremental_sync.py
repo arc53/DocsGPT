@@ -3205,6 +3205,69 @@ class TestRemoteIncrementalSync:
         remote.loader.ocr_refused = {}
         assert remote.sync()["files_changed"] == 0
 
+    def test_a_page_whose_fetch_failed_keeps_its_chunks_and_is_reported(self, remote):
+        """D1: a failed fetch is not a removal; only a later sync that finds the page gone removes it."""
+        remote.sync()
+        # An incremental sync, which stores the tree (the harness's full one does not).
+        remote.sync()
+        before = remote.store.by_source()
+        record = remote.row()["remote_files"]["files"]["guide/p2.md"]
+        page = remote.loader.pages.pop("guide/p2.md")
+        remote.loader.fetch_failed = {"https://x/guide/p2.md": "503 Server Error"}
+        del remote.loader.pages["guide/p3.md"]
+
+        result = remote.sync()
+
+        assert result["incremental"] is True
+        assert (result["files_removed"], result["files_failed"]) == (1, 1)
+        assert remote.events[-1][1]["files_failed"] == 1
+        after = remote.store.by_source()
+        assert after["guide/p2.md"] == before["guide/p2.md"] and "guide/p3.md" not in after
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"] == record
+        assert "p2.md" in remote.row()["directory_structure"]["guide"]
+        failures = remote.row()["metadata"]["fetch_failures"]
+        assert list(failures) == ["guide/p2.md"]
+        assert (failures["guide/p2.md"]["failures"], failures["guide/p2.md"]["error"]) == (1, "503 Server Error")
+
+        # Failing again counts a second sync in a row.
+        assert remote.sync()["files_failed"] == 1
+        assert remote.row()["metadata"]["fetch_failures"]["guide/p2.md"]["failures"] == 2
+
+        # Fetched again: nothing changed, and the count is gone.
+        remote.loader.pages["guide/p2.md"] = page
+        remote.loader.fetch_failed = {}
+        result = remote.sync()
+        assert result["files_changed"] == 0 and "files_failed" not in result
+        assert "fetch_failures" not in remote.row()["metadata"]
+
+    def test_a_file_failed_by_path_is_kept_and_removed_once_confirmed_gone(self, remote):
+        # GitHub reports a failed file by its path, as the tree names it.
+        remote.sync()
+        remote.loader.pages.pop("guide/p1.md")
+        remote.loader.fetch_failed = {"guide/p1.md": "connection reset"}
+
+        assert remote.sync()["files_removed"] == 0
+        assert "guide/p1.md" in remote.store.by_source()
+
+        remote.loader.fetch_failed = {}
+        result = remote.sync()
+
+        assert result["files_removed"] == 1 and "guide/p1.md" not in remote.store.by_source()
+        assert "fetch_failures" not in remote.row()["metadata"]
+
+    def test_pages_of_a_site_that_could_not_be_listed_whole_are_kept(self, remote):
+        remote.sync()
+        remote.sync()
+        for path in ("guide/p2.md", "guide/p3.md"):
+            remote.loader.pages.pop(path)
+        remote.loader.incomplete_scopes = [lambda url: url.startswith("https://x/guide/p3")]
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (1, 1)
+        after = remote.store.by_source()
+        assert "guide/p3.md" in after and "guide/p2.md" not in after
+
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
         remote.store.embedded.clear()

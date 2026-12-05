@@ -5,12 +5,12 @@ import io
 import logging
 import re
 import zlib
-from typing import Callable, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 import defusedxml.ElementTree as ET
 import requests
 
-from docsgpt.parser.remote.base import dedupe_virtual_paths, spans_multiple_hosts
+from docsgpt.parser.remote.base import dedupe_virtual_paths, fetch_failure, spans_multiple_hosts
 from docsgpt.parser.remote.page_content import (
     FetchBudget,
     fetch_page,
@@ -227,6 +227,12 @@ class SitemapLoader:
         self.budget = budget
         # Whether the last walk found more pages than the limit took.
         self.limit_reached = False
+        # ``{url: reason}`` of the pages that could not be fetched (not those
+        # that answered 404 or 410): a sync keeps their indexed chunks.
+        self.fetch_failed: Dict[str, str] = {}
+        # Whether a sitemap of the last walk could not be fetched, so a page
+        # it doesn't list may still be on the site.
+        self.listing_failed = False
         # page_key of every page URL the current walk collected, so
         # duplicates and variants (``/a``, ``/a/``, ``/a#x``) count once.
         self._collected: Set[str] = set()
@@ -247,6 +253,7 @@ class SitemapLoader:
         """
         visited: Set[str] = set()
         self._collected = set()
+        self.listing_failed = False
         urls: List[str] = []
         # One URL past the limit tells "exactly the limit" from "more left".
         wanted = None if self.limit is None else self.limit + 1
@@ -293,6 +300,7 @@ class SitemapLoader:
                 # ValueError: a host the idna codec refuses (``docs..x.io``);
                 # one bad entry never fails the load.
                 logger.error(f"URL validation failed for sitemap entry {url}: {e}")
+                self.fetch_failed[url] = fetch_failure(e) or "unreachable"
                 continue
             if self.budget is not None and not self.budget.take():
                 logger.warning(f"Fetch budget spent; not fetching {url}")
@@ -333,6 +341,9 @@ class SitemapLoader:
                 processed_urls += 1  # Increment the counter after processing each URL
             except Exception as e:
                 logger.error(f"Error processing URL {url}: {e}", exc_info=True)
+                reason = fetch_failure(e)
+                if reason:
+                    self.fetch_failed[url] = reason
                 continue
 
         return dedupe_virtual_paths(documents)
@@ -393,6 +404,8 @@ class SitemapLoader:
             return []
         except Exception as e:
             logger.error(f"Failed to fetch sitemap: {sitemap_url}. Error: {e}")
+            if fetch_failure(e):
+                self.listing_failed = True
             return []
 
         content = response.content if isinstance(response.content, bytes) else b""

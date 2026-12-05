@@ -2955,6 +2955,86 @@ def remote_worker(
 # remote sources rebuild their index once on their next sync.
 _REMOTE_INGEST_VERSION = 1
 
+# ``sources.metadata`` key holding, per path of a remote source, how many syncs
+# in a row could not fetch it while its earlier chunks were kept.
+FETCH_FAILURES_KEY = "fetch_failures"
+
+
+def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
+    """``{path: reason}`` of the indexed files a remote load could not fetch.
+
+    A loader reports a file it could not fetch by its path (GitHub) or a page
+    by its address (``fetch_failed``; a 404 or 410 is no failure), and a site
+    whose pages it could not all list by the site's ``accepts``
+    (``incomplete_scopes``). An address is matched to its path through the
+    source's tree, whose page leaves keep the address they were fetched from
+    and the ones that led there.
+
+    Args:
+        remote_loader: The loader, after its load.
+        indexed: The paths the source has indexed.
+        tree: The source's ``directory_structure`` before this sync.
+
+    Returns:
+        The failed paths among ``indexed``, with why.
+    """
+    failed = getattr(remote_loader, "fetch_failed", None)
+    failed = failed if isinstance(failed, dict) else {}
+    scopes = getattr(remote_loader, "incomplete_scopes", None)
+    scopes = [scope for scope in scopes if callable(scope)] if isinstance(scopes, list) else []
+    if not failed and not scopes:
+        return {}
+    indexed = set(indexed)
+    out = {str(key): str(reason) for key, reason in failed.items() if key in indexed}
+    by_address: Dict[str, str] = {}
+    for path, leaf in incremental.structure_files(tree).items():
+        if path not in indexed or not leaf.get("url"):
+            continue
+        addresses = [leaf["url"], *_page_aliases(leaf["url"], leaf)]
+        for address in addresses:
+            by_address.setdefault(_web_page_key(address), path)
+        if path not in out and any(scope(address) for scope in scopes for address in addresses):
+            out[path] = "The site's pages could not all be listed"
+    for key, reason in failed.items():
+        path = by_address.get(_web_page_key(str(key)))
+        if path:
+            out[path] = str(reason)
+    return out
+
+
+def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
+    """Count, per path, the syncs in a row that could not fetch it (``metadata.fetch_failures``).
+
+    A path fetched again, or confirmed gone, loses its count. Best effort:
+    the sync has already been saved.
+
+    Args:
+        row: The source's row as the sync read it.
+        failed: ``{path: reason}`` of the paths this sync kept because their fetch failed.
+    """
+    previous = (row.get("metadata") or {}).get(FETCH_FAILURES_KEY)
+    previous = previous if isinstance(previous, dict) else {}
+    if not failed and not previous:
+        return
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    current = {}
+    for path, reason in failed.items():
+        before = previous.get(path) if isinstance(previous.get(path), dict) else {}
+        current[path] = {
+            "failures": int(before.get("failures") or 0) + 1,
+            "error": reason[:300],
+            "since": before.get("since") or now,
+        }
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if current:
+                repo.set_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY, current)
+            else:
+                repo.remove_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY)
+    except Exception as err:  # noqa: BLE001 - the sync itself is saved
+        logging.warning(f"Could not record the failed fetches of source {row.get('id')}: {err}")
+
 
 def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
     """A remote ingest's chunks grouped by the file they came from, with a hash of each file's chunks.
@@ -3057,11 +3137,16 @@ def _sync_remote_changes(
     # Files the loader left out because OCR was refused for this load (an S3
     # scan with no text without it) are still there: their chunks, record and
     # tree entry stay as they are, and the next load with OCR reads them again.
+    # So are files whose fetch failed (D1): only a sync that finds one gone
+    # removes it.
     refused = getattr(remote_loader, "ocr_refused", None)
+    unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
     kept = {
         path: record for path, record in manifest.items()
-        if isinstance(refused, dict) and path in refused and path not in content_files and record.get("sha256")
+        if path not in content_files and record.get("sha256")
+        and ((isinstance(refused, dict) and path in refused) or path in unfetched)
     }
+    fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
     plan = incremental.plan_content_sync(
         manifest,
         {
@@ -3115,6 +3200,7 @@ def _sync_remote_changes(
         if not plan.empty:
             _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
+    _record_fetch_failures(row, fetch_failed)
     if connection_id:
         _link_source_to_connection(source_id, str(connection_id))
     website_fields = {}
@@ -3128,6 +3214,8 @@ def _sync_remote_changes(
         "files_removed": len(plan.removed),
         "chunks_added": added,
         "chunks_deleted": deleted,
+        # Kept with their earlier chunks: their fetch failed (D1).
+        **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "
