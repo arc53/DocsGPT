@@ -1,0 +1,226 @@
+"""The stamp pass's key recovery (``docsgpt.parser.document_stamp.plan_stamp``): pure, no store or database."""
+
+from __future__ import annotations
+
+import pytest
+
+from docsgpt.parser.document_stamp import plan_stamp
+from docsgpt.storage.db.document_identity import (
+    document_id,
+    github_key,
+    linear_key,
+    reddit_key,
+    s3_key,
+    stamp_chunk_metadata,
+    url_key,
+)
+
+SOURCE = "0b6c1f0e-5a51-4a3e-9d55-7f0f3c9a1a11"
+
+
+def _chunk(cid, text="body", **metadata):
+    return {"doc_id": cid, "text": text, "metadata": metadata}
+
+
+def _only_update(plan):
+    assert len(plan.updates) == 1
+    return next(iter(plan.updates.values()))
+
+
+@pytest.mark.unit
+class TestUpload:
+    def test_the_key_is_the_path_the_file_was_sent_under(self):
+        manifest = {"files": {"Справка/guide.md": {"path": "f3a9/guide.md"}}}
+        structure = {"f3a9/guide.md": {"type": "text/markdown", "size_bytes": 4, "sha256": "abc"}}
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "local", "sync_manifest": manifest},
+            [
+                _chunk("c1", "one", source="f3a9/guide.md", title="guide.md", chunk_index=0),
+                _chunk("c2", "two", source="f3a9/guide.md", title="guide.md", chunk_index=1),
+            ],
+            structure_files=structure,
+        )
+
+        assert plan.origin == "upload"
+        assert set(plan.updates) == {"c1", "c2"}
+        meta = plan.updates["c1"]
+        assert meta["doc_key"] == "Справка/guide.md"
+        assert meta["doc_id"] == str(document_id(SOURCE, "Справка/guide.md"))
+        assert (meta["path"], meta["filename"], meta["title"]) == ("Справка/guide.md", "guide.md", "guide.md")
+        # The stored path and every other key stay.
+        assert meta["source"] == "f3a9/guide.md" and meta["chunk_index"] == 0
+        assert "url" not in meta
+        [record] = plan.records
+        assert (record.doc_key, record.path, record.content_hash) == ("Справка/guide.md", "Справка/guide.md", "abc")
+
+    def test_a_parser_title_survives_and_a_stored_name_title_does_not(self):
+        manifest = {"files": {"Report.pdf": {"path": "x1.pdf"}, "Notes.html": {"path": "x2.html"}}}
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "local", "sync_manifest": manifest},
+            [_chunk("a", source="x1.pdf", title="x1.pdf"), _chunk("b", source="x2.html", title="Release notes")],
+        )
+
+        assert plan.updates["a"]["title"] == "Report.pdf"
+        assert plan.updates["b"]["title"] == "Release notes"
+
+    def test_without_a_manifest_the_stored_path_is_the_key(self):
+        plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", source="docs/a.md")])
+
+        assert _only_update(plan)["doc_key"] == "docs/a.md"
+
+    def test_a_chunk_without_a_stored_path_stays_legacy(self):
+        plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", title="orphan")])
+
+        assert plan.updates == {} and plan.records == [] and plan.legacy == 1
+
+
+@pytest.mark.unit
+class TestStampedChunks:
+    def test_chunks_with_identity_are_left_alone_and_keep_their_row(self):
+        meta = stamp_chunk_metadata({"source": "a.md"}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", **meta), _chunk("b", source="b.md")])
+
+        assert set(plan.updates) == {"b"}
+        assert plan.stamped == 1
+        assert {record.doc_key for record in plan.records} == {"a.md", "b.md"}
+
+    def test_a_blank_chunk_is_stamped_but_makes_no_row(self):
+        plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", "   ", source="a.md")])
+
+        assert set(plan.updates) == {"a"}
+        assert plan.records == []
+
+
+@pytest.mark.unit
+class TestRemote:
+    @pytest.mark.parametrize("kind", ["website", "url", "crawler", "sitemap"])
+    def test_a_web_page_is_keyed_by_its_whole_address(self, kind):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": kind},
+            [
+                _chunk("a", source="https://A.example/docs/setup?b=2&a=1#x", file_path="docs/setup.md"),
+                _chunk("b", source="https://b.example/docs/setup", file_path="docs/setup.md", title="Setup"),
+            ],
+        )
+
+        a, b = plan.updates["a"], plan.updates["b"]
+        assert a["doc_key"] == url_key("https://a.example/docs/setup?a=1&b=2")
+        assert a["doc_key"] != b["doc_key"]
+        assert (a["path"], a["filename"], a["title"]) == ("docs/setup.md", "setup.md", "setup.md")
+        assert b["title"] == "Setup"
+        assert a["url"] == "https://A.example/docs/setup?b=2&a=1#x"
+
+    def test_github_file(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "github"},
+            [_chunk("a", source="https://github.com/Arc53/DocsGPT/blob/feature/x/docs/a.md", title="docs/a.md")],
+        )
+
+        meta = _only_update(plan)
+        assert meta["doc_key"] == github_key("arc53", "docsgpt", "docs/a.md")
+        assert (meta["path"], meta["filename"], meta["title"]) == ("docs/a.md", "a.md", "docs/a.md")
+
+    def test_github_link_that_does_not_end_in_the_path_stays_legacy(self):
+        plan = plan_stamp(
+            SOURCE, {"type": "github"}, [_chunk("a", source="https://github.com/o/r/blob/main/b.md", title="a.md")],
+        )
+
+        assert plan.updates == {} and plan.legacy == 1
+
+    def test_s3_object(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "s3"},
+            [
+                _chunk("a", source="s3://bucket/reports/q1.txt", bucket="bucket", key="reports/q1.txt", title="q1.txt"),
+                _chunk("b", source="s3://bucket/b.txt"),
+            ],
+        )
+
+        assert plan.updates["a"]["doc_key"] == s3_key("bucket", "reports/q1.txt")
+        assert plan.updates["a"]["path"] == "reports/q1.txt"
+        assert plan.updates["b"]["doc_key"] == "s3://bucket/b.txt"
+
+    def test_reddit_posts_with_one_title_stay_two_documents(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "reddit"},
+            [
+                _chunk("a", post_id="abc", title="Same", source="https://reddit.com/r/x/1"),
+                _chunk("b", post_id="t3_def", title="Same", source="https://reddit.com/r/x/2"),
+            ],
+        )
+
+        assert plan.updates["a"]["doc_key"] == reddit_key("abc")
+        assert plan.updates["b"]["doc_key"] == reddit_key("def")
+        assert {record.upstream_id for record in plan.records} == {"abc", "t3_def"}
+
+    def test_linear_issue_and_document(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "linear"},
+            [
+                _chunk("i", linear_id="1", source="https://linear.app/acme/issue/ENG-1/x", file_path="ENG/ENG-1.md"),
+                _chunk("d", linear_id="2", source="https://linear.app/acme/document/y", file_path="P/Documents/Y.md"),
+                _chunk("i2", linear_id="3", source="", file_path="ENG/ENG-3.md"),
+                _chunk("d2", linear_id="4", source="", file_path="P/Documents/Z.md"),
+            ],
+        )
+
+        assert plan.updates["i"]["doc_key"] == linear_key("issue", "1")
+        assert plan.updates["d"]["doc_key"] == linear_key("doc", "2")
+        assert plan.updates["i2"]["doc_key"] == linear_key("issue", "3")
+        assert plan.updates["d2"]["doc_key"] == linear_key("doc", "4")
+
+
+@pytest.mark.unit
+class TestConnector:
+    MANIFEST = {
+        "format": 1,
+        "kind": "connector",
+        "settings": "k",
+        "files": {
+            "drive-1": {"path": "Team/plan.docx", "version": "v1", "url": "https://drive/1", "tokens": 3},
+            "drive-2": {"path": "Team/notes.txt", "version": None, "pending_paths": ["Team/notes.txt"]},
+        },
+    }
+
+    def test_the_key_is_the_provider_id(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "connector:file", "remote_data": {"provider": "google_drive"}},
+            [
+                _chunk("a", source="Team/plan.docx", title="plan.docx"),
+                # A pending record's chunks may be at another path: legacy until the next sync.
+                _chunk("b", source="Team/notes.txt"),
+                _chunk("c", source="Team/gone.txt"),
+            ],
+            remote_files=self.MANIFEST,
+        )
+
+        assert plan.origin == "google_drive"
+        meta = _only_update(plan)
+        assert meta["doc_key"] == "drive-1"
+        assert (meta["path"], meta["filename"], meta["url"]) == ("Team/plan.docx", "plan.docx", "https://drive/1")
+        [record] = plan.records
+        assert (record.upstream_id, record.version) == ("drive-1", "v1")
+        assert plan.legacy == 2
+
+    def test_confluence_keys_are_not_recoverable(self):
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "connector:file", "remote_data": {"provider": "confluence"}},
+            [_chunk("a", source="Page.md")],
+            remote_files={**self.MANIFEST, "files": {"page:1": {"path": "Page.md", "version": "1"}}},
+        )
+
+        assert plan.origin is None and plan.updates == {} and plan.legacy == 1
+
+    def test_wiki_and_unknown_types_are_not_stamped(self):
+        for kind in ("wiki", "something"):
+            plan = plan_stamp(SOURCE, {"type": kind}, [_chunk("a", source="a.md", page_id=SOURCE)])
+            assert plan.origin is None and plan.updates == {}
