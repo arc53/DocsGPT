@@ -11,7 +11,9 @@
 * ``sources.description``: a note the owner writes about the source.
 * ``sources.retriever`` goes: it copied ``config.retrieval.retriever``, went
   stale when GraphRAG was turned on (which writes only the config), and the
-  answer path read the stale copy. The config is the only record now.
+  answer path read the stale copy. The config is the only record now; a
+  retriever other than ``classic`` that only the column held (a connector
+  upload could set one) is copied into ``config.retrieval.retriever`` first.
 * ``sources.credential_mode`` goes: nothing ever set it on a source (only
   tools have a per-share mode), so every row held the default.
 * ``sources.language`` stays for later use but is cleared: it held the
@@ -70,7 +72,6 @@ def upgrade() -> None:
         "ADD COLUMN IF NOT EXISTS chunk_count INTEGER, "
         "ADD COLUMN IF NOT EXISTS byte_size BIGINT"
     )
-    op.execute("ALTER TABLE sources DROP COLUMN IF EXISTS retriever")
     op.execute("ALTER TABLE sources DROP CONSTRAINT IF EXISTS sources_credential_mode_chk")
     op.execute("ALTER TABLE sources DROP COLUMN IF EXISTS credential_mode")
 
@@ -99,6 +100,21 @@ def upgrade() -> None:
     # A cleanup, not a change anyone made: the date stays where it was.
     op.execute("ALTER TABLE sources DISABLE TRIGGER sources_set_updated_at")
     op.execute("UPDATE sources SET language = NULL WHERE language IS NOT NULL")
+    if _column_type("retriever") is not None:
+        # The config wins where it names one; a ``retrieval`` that is no object is replaced.
+        op.execute(
+            """
+            UPDATE sources SET config = jsonb_set(
+                CASE WHEN jsonb_typeof(config) = 'object' THEN config ELSE '{}'::jsonb END,
+                '{retrieval}',
+                CASE WHEN jsonb_typeof(config -> 'retrieval') = 'object' THEN config -> 'retrieval'
+                     ELSE '{}'::jsonb END || jsonb_build_object('retriever', btrim(retriever))
+            )
+            WHERE btrim(COALESCE(retriever, '')) NOT IN ('', 'classic')
+              AND COALESCE(config -> 'retrieval' ->> 'retriever', '') = ''
+            """
+        )
+        op.execute("ALTER TABLE sources DROP COLUMN retriever")
     op.execute("ALTER TABLE sources ENABLE TRIGGER sources_set_updated_at")
 
 

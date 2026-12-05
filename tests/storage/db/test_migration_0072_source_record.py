@@ -1,6 +1,7 @@
 """Migration 0072: typed counts, a description, no duplicate columns, and operational writes that keep the date."""
 
 import importlib
+import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -82,6 +83,45 @@ def test_upgrade_converts_tokens_and_drops_the_duplicate_columns(pg_conn):
         # The name it held is not a language; clearing it is no change anyone made.
         assert pg_conn.execute(text("SELECT count(*) FROM sources WHERE language IS NOT NULL")).scalar() == 0
         assert _updated_at(pg_conn, ids["big"]) == "2020-01-01"
+
+
+def test_upgrade_keeps_a_retriever_only_the_column_held(pg_conn):
+    """A connector upload could set ``hybrid`` in the column alone; the config is where it lives now."""
+    with _migration(pg_conn) as migration:
+        migration.downgrade()
+        rows = {
+            "hybrid": ("hybrid", {}),
+            "kept_settings": ("hybrid", {"retrieval": {"candidate_k": 5}, "chunking": {"max_tokens": 100}}),
+            "not_an_object": ("hybrid", {"retrieval": "x", "chunking": {"max_tokens": 100}}),
+            "config_wins": ("hybrid", {"retrieval": {"retriever": "graphrag"}}),
+            "classic": ("classic", {}),
+            "unset": (None, {}),
+        }
+        for name, (retriever, config) in rows.items():
+            pg_conn.execute(
+                text(
+                    "INSERT INTO sources (user_id, name, retriever, config) "
+                    "VALUES ('u', :name, :retriever, CAST(:config AS jsonb))"
+                ),
+                {"name": name, "retriever": retriever, "config": json.dumps(config)},
+            )
+        pg_conn.execute(text("ALTER TABLE sources DISABLE TRIGGER sources_set_updated_at"))
+        pg_conn.execute(text("UPDATE sources SET updated_at = CAST(:old AS timestamptz)"), {"old": _OLD})
+        pg_conn.execute(text("ALTER TABLE sources ENABLE TRIGGER sources_set_updated_at"))
+
+        migration.upgrade()
+
+        configs = dict(pg_conn.execute(text("SELECT name, config FROM sources")).fetchall())
+        assert configs["hybrid"] == {"retrieval": {"retriever": "hybrid"}}
+        assert configs["kept_settings"] == {
+            "retrieval": {"candidate_k": 5, "retriever": "hybrid"}, "chunking": {"max_tokens": 100},
+        }
+        assert configs["not_an_object"] == {"retrieval": {"retriever": "hybrid"}, "chunking": {"max_tokens": 100}}
+        assert configs["config_wins"] == {"retrieval": {"retriever": "graphrag"}}
+        assert configs["classic"] == {} and configs["unset"] == {}
+        # Moving a value is no change anyone made.
+        dates = pg_conn.execute(text("SELECT DISTINCT to_char(updated_at, 'YYYY') FROM sources")).scalars().all()
+        assert dates == ["2020"]
 
 
 def test_operational_writes_keep_updated_at_and_real_changes_move_it(pg_conn):
