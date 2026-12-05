@@ -157,3 +157,45 @@ class TestRedditPostIdentity:
 
         assert [d.extra_info["doc_key"] for d in docs] == ["reddit:p1"]
         assert docs[0].extra_info["post_category"] == "new"
+
+
+@pytest.mark.unit
+class TestRedditFacts:
+    """M04: a post's permalink, linked article, author and times; score and comments stay volatile."""
+
+    def test_a_link_post_keeps_its_permalink_and_the_address_it_links_to(self):
+        from types import SimpleNamespace
+
+        from docsgpt.parser.remote.reddit_loader import RedditPostsLoaderRemote
+
+        post = SimpleNamespace(
+            id="abc1", title="A great article", selftext="", subreddit_name_prefixed="r/docs", score=5,
+            num_comments=3, url="https://blog.example.com/article", permalink="/r/docs/comments/abc1/a_great/",
+            author=SimpleNamespace(name="ada"), created_utc=1704164645.0, edited=1704168245.0,
+        )
+        (doc,) = RedditPostsLoaderRemote._posts_to_documents([post], "new")
+
+        permalink = "https://www.reddit.com/r/docs/comments/abc1/a_great/"
+        assert (doc.extra_info["url"], doc.extra_info["source"]) == (permalink, permalink)
+        assert doc.extra_info["origin"] == {"linked_url": "https://blog.example.com/article"}
+        assert doc.extra_info["author"] == "ada"
+        assert doc.extra_info["upstream_id"] == "abc1"
+        assert doc.extra_info["origin_created_at"] == "2024-01-02T03:04:05+00:00"
+        assert doc.extra_info["origin_modified_at"] == "2024-01-02T04:04:05+00:00"
+        assert (doc.extra_info["post_score"], doc.extra_info["post_num_comments"]) == (5, 3)
+
+    def test_a_self_post_links_to_itself_and_a_deleted_author_is_no_name(self):
+        from types import SimpleNamespace
+
+        from docsgpt.parser.remote.reddit_loader import RedditPostsLoaderRemote
+
+        permalink = "https://www.reddit.com/r/docs/comments/abc2/notes/"
+        post = SimpleNamespace(
+            id="abc2", title="Notes", selftext="Body", subreddit_name_prefixed="r/docs", score=1,
+            url=permalink, permalink="/r/docs/comments/abc2/notes/", author=None, created_utc=0, edited=False,
+        )
+        (doc,) = RedditPostsLoaderRemote._posts_to_documents([post], "new")
+
+        assert doc.extra_info["url"] == permalink
+        assert "origin" not in doc.extra_info and "author" not in doc.extra_info
+        assert "origin_modified_at" not in doc.extra_info

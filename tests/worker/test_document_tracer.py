@@ -909,6 +909,25 @@ class TestRedditTracer:
 
         remote_world.delete()
 
+    def test_a_link_post_keeps_its_permalink_and_the_article_it_links_to(self, remote_world, reddit):
+        """M04: the document is the post, so its link is the permalink; the linked article is kept beside it."""
+        body = "Why the rollout moved, discussed in a full paragraph."
+        reddit.posts.append(SimpleNamespace(
+            id="lnk1", title="Rollout article", selftext=body, subreddit_name_prefixed="r/docs", score=7,
+            num_comments=4, url="https://blog.example.com/rollout", permalink="/r/docs/comments/lnk1/rollout/",
+            author=SimpleNamespace(name="ada"), created_utc=1704164645.0, edited=False,
+        ))
+
+        remote_world.ingest("reddit", REDDIT_DATA)
+
+        permalink = "https://www.reddit.com/r/docs/comments/lnk1/rollout/"
+        remote_world.check([Expected(
+            "reddit:lnk1", "Rollout article (lnk1).md", "Rollout article", body.encode(), url=permalink,
+            stored=permalink, path="Rollout article (lnk1).md",
+            facts={"upstream_id": "lnk1", "author": "ada", "origin_created_at": "2024-01-02T03:04:05+00:00"},
+            origin={"linked_url": "https://blog.example.com/rollout"},
+        )])
+
     def test_two_posts_with_one_title_stay_two_documents_and_a_slash_makes_no_folder(self, remote_world, reddit):
         reddit.post("w1", "Weekly thread", "The first week's thread, in a full paragraph.")
         reddit.post("w2", "Weekly thread", "The second week's thread, in a full paragraph.")
