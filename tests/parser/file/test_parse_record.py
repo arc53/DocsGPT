@@ -320,3 +320,20 @@ def test_a_pdf_whose_engine_counts_no_pages_still_gets_its_page_count(tmp_path):
 
     _, docs = _read(_three_page_pdf(tmp_path), Silent())
     assert _record(docs)["pages"] == 3
+
+
+@pytest.mark.unit
+def test_rst_sections_carry_their_title_path(tmp_path):
+    from docsgpt.parser.file.rst_parser import RstParser
+
+    (tmp_path / "guide.rst").write_text(
+        "Guide\n=====\n\nIntro words for the guide.\n\nInstall\n-------\n\nRun the installer now.\n\n"
+        "Usage\n=====\n\nUse it daily.\n"
+    )
+    _, docs = _read(tmp_path / "guide.rst", RstParser())
+    chunks = Chunker(max_tokens=500, min_tokens=1).chunk(docs)
+
+    assert _record(docs)["engine"] == "rst"
+    assert [chunk.extra_info["loc"]["heading_path"] for chunk in chunks] == [
+        ["Guide"], ["Guide", "Install"], ["Usage"],
+    ]
