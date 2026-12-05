@@ -473,6 +473,23 @@ describe('WikiViewer', () => {
     spy.mockRestore();
   });
 
+  it("shows a page's index status in its stamp", async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({
+        page: {
+          path,
+          content: 'Body text',
+          version: 2,
+          embed_status: 'pending',
+        },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      'settings.sources.wiki.stamp.indexing',
+    );
+  });
+
   // Bug: a failed page switch kept the previous page's "Edited by · vN".
   it("drops the previous page's stamp when the next page fails to load", async () => {
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>

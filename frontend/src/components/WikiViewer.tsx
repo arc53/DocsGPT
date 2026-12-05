@@ -28,6 +28,7 @@ import { Skeleton } from './ui/skeleton';
 import {
   WikiPageNode,
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
   provenanceKey,
   saveWikiPage,
@@ -262,6 +263,8 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         t('settings.sources.wiki.stamp.version', { version: page.version }),
       );
     }
+    const indexed = embedStatusKey(page.embed_status);
+    if (indexed) parts.push(t(`settings.sources.wiki.stamp.${indexed}`));
     return parts.join(' · ');
   };
 

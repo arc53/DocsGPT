@@ -5104,6 +5104,8 @@
           "agent": "智能体",
           "editedBy": "由{{who}}编辑",
           "human": "人工",
+          "indexing": "正在索引…",
+          "notIndexed": "未索引",
           "unknown": "未知",
           "version": "v{{version}}",
           "you": "您"

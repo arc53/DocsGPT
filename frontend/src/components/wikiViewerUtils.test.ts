@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
   provenanceKey,
   saveWikiPage,
@@ -30,6 +31,24 @@ describe('provenanceKey', () => {
   it('falls back to "unknown" for missing provenance', () => {
     expect(provenanceKey(null, null, null)).toBe('unknown');
     expect(provenanceKey('weird', 'someone', 'user-1')).toBe('unknown');
+  });
+
+  // Bug: the user's own agent's edits read "Edited by you".
+  it('names the channel before the user', () => {
+    expect(provenanceKey('agent', 'user-1', 'user-1')).toBe('agent');
+    expect(provenanceKey(null, 'user-1', 'user-1')).toBe('unknown');
+  });
+});
+
+describe('embedStatusKey', () => {
+  it('says a pending page is indexing and a failed one is not indexed', () => {
+    expect(embedStatusKey('pending')).toBe('indexing');
+    expect(embedStatusKey('failed')).toBe('notIndexed');
+  });
+
+  it('says nothing for an embedded page or no status', () => {
+    expect(embedStatusKey('embedded')).toBeNull();
+    expect(embedStatusKey(undefined)).toBeNull();
   });
 });
 

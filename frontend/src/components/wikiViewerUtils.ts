@@ -13,15 +13,38 @@ export interface WikiPageNode {
   content?: string;
 }
 
+/**
+ * Who last changed a page, for its stamp. The channel comes first: an agent
+ * edit made in the user's own chat is the agent's, not "you".
+ *
+ * @param via The channel (`human` or `agent`).
+ * @param by The editor's user id.
+ * @param currentUserSub The viewing user's id.
+ * @returns The stamp key.
+ */
 export function provenanceKey(
   via?: string | null,
   by?: string | null,
   currentUserSub?: string | null,
 ): 'you' | 'agent' | 'human' | 'unknown' {
-  if (by && currentUserSub && by === currentUserSub) return 'you';
   if (via === 'agent') return 'agent';
-  if (via === 'human') return 'human';
-  return 'unknown';
+  if (via !== 'human') return 'unknown';
+  if (by && currentUserSub && by === currentUserSub) return 'you';
+  return 'human';
+}
+
+/**
+ * What a page's stamp says about its search index: nothing once embedded.
+ *
+ * @param status The page's `embed_status`.
+ * @returns `indexing` (pending), `notIndexed` (failed), or null.
+ */
+export function embedStatusKey(
+  status?: string | null,
+): 'indexing' | 'notIndexed' | null {
+  if (status === 'pending') return 'indexing';
+  if (status === 'failed') return 'notIndexed';
+  return null;
 }
 
 export type SaveOutcome =

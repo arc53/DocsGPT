@@ -929,3 +929,92 @@ class TestAgainstPostgres:
         assert f'updated="{iso_time(page["updated_at"])}"' in view
         assert 'by="agent"' in view
         assert "body" in view
+
+
+@pytest.mark.unit
+class TestTheAgentWritesAtTheVersionItRead:
+    """A human edit between the agent's read and its write is a conflict, not overwritten."""
+
+    def _human_edit(self, pg_conn, source_id, path, content):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        WikiPagesRepository(pg_conn).upsert(source_id, path, content, updated_by="human-sub", updated_via="human")
+
+    def _content(self, pg_conn, source_id, path):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        return WikiPagesRepository(pg_conn).get_by_path(source_id, path)["content"]
+
+    def test_str_replace_after_a_human_edit_conflicts(self, pg_wiki, pg_conn, reembed_mock):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha beta")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha beta gamma")
+
+        result = tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="ALPHA")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "alpha beta gamma"
+        reembed_mock.assert_not_called()
+
+    def test_create_over_a_page_edited_since_the_listing_conflicts(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "one")
+        tool.execute_action("wiki_view", path="/docs/")
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "two")
+
+        result = tool.execute_action("wiki_create", path="/docs/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/docs/a.md") == "two"
+
+    def test_insert_after_a_human_edit_conflicts(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "two")
+
+        result = tool.execute_action("wiki_insert", path="/a.md", insert_line=1, insert_text="x")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "two"
+
+    def test_a_version_passed_from_an_earlier_turn_is_checked(self, pg_wiki, pg_conn):
+        # A new turn loads a fresh tool; the model passes the version its earlier read showed.
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha")
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha two")
+
+        result = tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="A", version=1)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "alpha two"
+
+    def test_the_agent_can_edit_its_own_write_again(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="one")
+
+        assert "Page updated" in tool.execute_action("wiki_str_replace", path="/a.md", old_str="one", new_str="two")
+        assert "Text inserted" in tool.execute_action("wiki_insert", path="/a.md", insert_line=1, insert_text="x")
+        assert self._content(pg_conn, source_id, "/a.md") == "x\ntwo"
+
+    def test_a_read_after_the_conflict_lets_the_edit_through(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha two")
+        tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="A")
+
+        tool.execute_action("wiki_view", path="/a.md")
+
+        assert "Page updated" in tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="A")
+        assert self._content(pg_conn, source_id, "/a.md") == "A two"
+
+    def test_the_write_actions_offer_a_version(self):
+        from docsgpt.agents.tools.wiki import WikiTool
+
+        actions = {a["name"]: a for a in WikiTool().get_actions_metadata()}
+        for name in ("wiki_create", "wiki_str_replace", "wiki_insert"):
+            prop = actions[name]["parameters"]["properties"]["version"]
+            assert prop["type"] == "integer"
+            assert "version" not in actions[name]["parameters"]["required"]

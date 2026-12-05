@@ -5352,6 +5352,8 @@
           "agent": "agent",
           "editedBy": "Modifié par {{who}}",
           "human": "humain",
+          "indexing": "Indexation…",
+          "notIndexed": "Non indexée",
           "unknown": "inconnu",
           "version": "v{{version}}",
           "you": "vous"

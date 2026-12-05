@@ -74,6 +74,9 @@ class WikiTool(Tool):
             (decoded_token.get("sub") if decoded_token else None)
             or config.get("user")
         )
+        # The version of each page this run last read (or wrote): a write is
+        # checked against it, so an edit made since the read is a conflict.
+        self._seen_versions: Dict[str, int] = {}
 
     def execute_action(self, action_name: str, **kwargs: Any) -> str:
         action_name = action_name.removeprefix("wiki_")
@@ -86,21 +89,30 @@ class WikiTool(Tool):
             if denied:
                 return denied
 
+        version = kwargs.get("version")
+        if version is not None:
+            try:
+                version = int(version)
+            except (TypeError, ValueError):
+                return "Error: version must be the page's version number, as wiki_view shows it."
+
         if action_name == "view":
             return self._view(kwargs.get("path", "/"), kwargs.get("view_range"))
         if action_name == "create":
-            return self._create(kwargs.get("path", ""), kwargs.get("content", ""))
+            return self._create(kwargs.get("path", ""), kwargs.get("content", ""), version)
         if action_name == "str_replace":
             return self._str_replace(
                 kwargs.get("path", ""),
                 kwargs.get("old_str", ""),
                 kwargs.get("new_str", ""),
+                version,
             )
         if action_name == "insert":
             return self._insert(
                 kwargs.get("path", ""),
                 kwargs.get("insert_line", 1),
                 kwargs.get("insert_text", ""),
+                version,
             )
         if action_name == "delete":
             return self._delete(kwargs.get("path", ""))
@@ -167,7 +179,10 @@ class WikiTool(Tool):
             },
             {
                 "name": "wiki_create",
-                "description": "Create or overwrite a wiki page at the given path.",
+                "description": (
+                    "Create or overwrite a wiki page at the given path. Read an existing "
+                    "page with wiki_view before overwriting it."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -178,6 +193,13 @@ class WikiTool(Tool):
                         "content": {
                             "type": "string",
                             "description": "Markdown content of the page.",
+                        },
+                        "version": {
+                            "type": "integer",
+                            "description": (
+                                "The page's version as your last wiki_view showed it. Pass it "
+                                "whenever you know it; a page changed since then is not overwritten."
+                            ),
                         },
                     },
                     "required": ["path", "content"],
@@ -202,6 +224,13 @@ class WikiTool(Tool):
                             "type": "string",
                             "description": "Replacement string.",
                         },
+                        "version": {
+                            "type": "integer",
+                            "description": (
+                                "The page's version as your last wiki_view showed it. Pass it "
+                                "whenever you know it; a page changed since then is not overwritten."
+                            ),
+                        },
                     },
                     "required": ["path", "old_str", "new_str"],
                 },
@@ -220,6 +249,13 @@ class WikiTool(Tool):
                         "insert_text": {
                             "type": "string",
                             "description": "Text to insert.",
+                        },
+                        "version": {
+                            "type": "integer",
+                            "description": (
+                                "The page's version as your last wiki_view showed it. Pass it "
+                                "whenever you know it; a page changed since then is not overwritten."
+                            ),
                         },
                     },
                     "required": ["path", "insert_line", "insert_text"],
@@ -391,6 +427,7 @@ class WikiTool(Tool):
         files = []
         for page in pages:
             page_path = page["path"]
+            self._saw(page)
             if page_path.startswith(search_path):
                 relative = page_path[len(search_path):]
                 if relative:
@@ -435,6 +472,7 @@ class WikiTool(Tool):
             page = WikiPagesRepository(conn).get_by_path(self.source_id, path)
         if not page or page.get("content") is None:
             return f"Error: Page not found: {path}"
+        self._saw(page)
         content = str(page["content"])
         if view_range and len(view_range) == 2:
             lines = content.split("\n")
@@ -448,6 +486,37 @@ class WikiTool(Tool):
             return self._fence_page(path, "\n".join(numbered), page)
         return self._fence_page(path, content, page)
 
+    def _saw(self, page: Optional[Dict[str, Any]]) -> None:
+        """Remember the version of a page this run read or wrote."""
+        if page and page.get("path") and page.get("version") is not None:
+            self._seen_versions[page["path"]] = int(page["version"])
+
+    def _base_version(self, path: str, given: Optional[int], current: Optional[Dict[str, Any]]) -> Optional[int]:
+        """The version a write to ``path`` must still find: the one the agent passed, else the one this run read.
+
+        A page this run never saw (read in an earlier turn, and no version
+        passed) falls back to the version just read, as before.
+
+        Args:
+            path: The page path.
+            given: The ``version`` the agent passed, or ``None``.
+            current: The page as it is now, or ``None`` for a new page.
+
+        Returns:
+            The expected version, or ``None`` for a new page.
+        """
+        if current is None:
+            return None
+        if given is not None:
+            return given
+        if path in self._seen_versions:
+            return self._seen_versions[path]
+        return current.get("version")
+
+    @staticmethod
+    def _conflict(path: str) -> str:
+        return f"Error: Page {path} changed since it was read. Re-read it with wiki_view and retry."
+
     @staticmethod
     def _oversize_error(content: str) -> Optional[str]:
         size = len(content.encode("utf-8"))
@@ -458,7 +527,7 @@ class WikiTool(Tool):
             )
         return None
 
-    def _create(self, path: str, content: str) -> str:
+    def _create(self, path: str, content: str, version: Optional[int] = None) -> str:
         validated_path = self._validate_path(path)
         if not validated_path:
             return "Error: Invalid path."
@@ -471,26 +540,25 @@ class WikiTool(Tool):
             with db_session() as conn:
                 repo = WikiPagesRepository(conn)
                 existing = repo.get_by_path(self.source_id, validated_path)
+                if existing is None and version is not None:
+                    # Read at a version, then deleted: not a new page to write.
+                    return self._conflict(validated_path)
                 page = repo.upsert(
                     self.source_id,
                     validated_path,
                     content,
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
-                    expected_version=(
-                        existing.get("version") if existing else None
-                    ),
+                    expected_version=self._base_version(validated_path, version, existing),
                 )
         except WikiPageConflict:
-            return (
-                f"Error: Page {validated_path} changed since it was read. "
-                "Re-read it with wiki_view and retry."
-            )
+            return self._conflict(validated_path)
+        self._saw(page)
         self._reembed(page)
         self._rebuild_directory_structure()
         return f"Page created: {validated_path}"
 
-    def _str_replace(self, path: str, old_str: str, new_str: str) -> str:
+    def _str_replace(self, path: str, old_str: str, new_str: str, version: Optional[int] = None) -> str:
         validated_path = self._validate_path(path)
         if not validated_path:
             return "Error: Invalid path."
@@ -519,21 +587,18 @@ class WikiTool(Tool):
                     self.source_id,
                     validated_path,
                     updated,
-                    title=page.get("title"),
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
-                    expected_version=page.get("version"),
+                    expected_version=self._base_version(validated_path, version, page),
                 )
             except WikiPageConflict:
-                return (
-                    f"Error: Page {validated_path} changed since it was read. "
-                    "Re-read it with wiki_view and retry."
-                )
+                return self._conflict(validated_path)
+        self._saw(written)
         self._reembed(written)
         self._rebuild_directory_structure()
         return f"Page updated: {validated_path}"
 
-    def _insert(self, path: str, insert_line: int, insert_text: str) -> str:
+    def _insert(self, path: str, insert_line: int, insert_text: str, version: Optional[int] = None) -> str:
         validated_path = self._validate_path(path)
         if not validated_path:
             return "Error: Invalid path."
@@ -558,16 +623,13 @@ class WikiTool(Tool):
                     self.source_id,
                     validated_path,
                     updated,
-                    title=page.get("title"),
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
-                    expected_version=page.get("version"),
+                    expected_version=self._base_version(validated_path, version, page),
                 )
             except WikiPageConflict:
-                return (
-                    f"Error: Page {validated_path} changed since it was read. "
-                    "Re-read it with wiki_view and retry."
-                )
+                return self._conflict(validated_path)
+        self._saw(written)
         self._reembed(written)
         self._rebuild_directory_structure()
         return f"Text inserted at line {insert_line} in {validated_path}"
@@ -586,6 +648,7 @@ class WikiTool(Tool):
             if deleted == 0:
                 return f"Error: Directory not found: {validated_path}"
             for page in pages:
+                self._seen_versions.pop(page["path"], None)
                 self._purge(page["path"])
             self._rebuild_directory_structure()
             return f"Deleted directory and {deleted} page(s)."
@@ -595,6 +658,7 @@ class WikiTool(Tool):
             if page is None:
                 return f"Error: Page not found: {validated_path}"
             repo.delete_by_path(self.source_id, validated_path)
+        self._seen_versions.pop(validated_path, None)
         self._purge(validated_path)
         self._rebuild_directory_structure()
         return f"Deleted: {validated_path}"
@@ -618,6 +682,8 @@ class WikiTool(Tool):
             moved = repo.update_path(self.source_id, validated_old, validated_new)
             if moved is None:
                 return f"Error: Could not rename {validated_old}."
+        self._seen_versions.pop(validated_old, None)
+        self._saw(moved)
         self._purge(validated_old)
         self._reembed(moved)
         self._rebuild_directory_structure()

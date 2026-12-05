@@ -5107,6 +5107,8 @@
           "agent": "エージェント",
           "editedBy": "{{who}}が編集",
           "human": "人間",
+          "indexing": "インデックス作成中…",
+          "notIndexed": "未インデックス",
           "unknown": "不明",
           "version": "v{{version}}",
           "you": "あなた"
