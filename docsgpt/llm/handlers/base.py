@@ -2256,7 +2256,7 @@ class LLMHandler(ABC):
             # Known before the tools run, so a round that ends the loop keeps its results whole.
             loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
-            self._final_tool_round = iteration >= max_iterations or loop == "stop"
+            self._final_tool_round = iteration >= max_iterations or loop_detector.stopped
             tool_handler_gen = self.handle_tool_calls(
                 agent,
                 parsed.tool_calls,
@@ -2526,7 +2526,7 @@ class LLMHandler(ABC):
 
         round_calls = list(tool_calls.values())
         loop = self._tool_loop.record(round_calls)
-        self._final_tool_round = _iteration + 1 >= max_iterations or loop == "stop"
+        self._final_tool_round = _iteration + 1 >= max_iterations or self._tool_loop.stopped
         tool_handler_gen = self.handle_tool_calls(
             agent,
             round_calls,
