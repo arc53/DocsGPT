@@ -61,8 +61,10 @@ os.environ.setdefault("PARSE_CACHE_ENABLED", "false")
 # and every worker embeds with the same model whichever test imported it first.
 os.environ.setdefault("EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
 
+import atexit
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -71,6 +73,17 @@ import pytest
 from pytest_postgresql import factories
 from pytest_postgresql.janitor import DatabaseJanitor
 from sqlalchemy import create_engine
+
+
+# Settings and ``docsgpt/app.py``'s ``load_dotenv`` read ``.env`` from the
+# checkout, so a developer's (pgvector, GraphRAG, VAPID keys, a provider key)
+# would leak into every test, which CI, having none, never sees. Point both at
+# an empty file of this process's own, before anything imports ``docsgpt``
+# (this file imports it only inside fixtures).
+_fd, _EMPTY_ENV_FILE = tempfile.mkstemp(prefix="docsgpt-tests-", suffix=".env")
+os.close(_fd)
+atexit.register(lambda: os.path.exists(_EMPTY_ENV_FILE) and os.remove(_EMPTY_ENV_FILE))
+os.environ["DOCSGPT_ENV_FILE"] = _EMPTY_ENV_FILE
 
 
 # ---------------------------------------------------------------------------
