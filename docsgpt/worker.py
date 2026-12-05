@@ -9028,6 +9028,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             page = WikiPagesRepository(conn).get_by_path(source_id, path)
 
         if page is None:
+            _record_index_totals(store, source_id, user)
             return {"status": "deleted", "deleted": deleted}
         version = page.get("version")
 
@@ -9060,6 +9061,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             with db_session() as conn:
                 SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
 
+    _record_index_totals(store, source_id, user)
     return {"status": "embedded", "added": added, "deleted": deleted}
 
 
@@ -10229,7 +10231,6 @@ def _convert_source_to_wiki(
                 config=cfg.wiki_enabled(),
                 directory_structure={},
                 tokens=0,
-                language=source.get("language"),
                 model=settings.EMBEDDINGS_NAME,
             )
             file_new_source(

@@ -106,6 +106,24 @@ class TestReembedWikiPageWorker:
         )
         assert result == {"status": "embedded", "added": 2, "deleted": 3}
 
+    def test_a_reembed_records_the_wikis_chunk_totals(self, pg_conn, patch_worker_db, task_self, monkeypatch):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        store = MagicMock(name="vector_store")
+        store.chunk_ids_by_source_paths.return_value = []
+        store.delete_chunks.return_value = 0
+        # What the wiki's index holds once the page is in.
+        store.get_chunks.return_value = [{"text": "c1"}, {"text": "c2"}, {"text": "other page"}]
+        _patch_store(monkeypatch, store)
+        _patch_repo(monkeypatch, {"content": "page body", "title": "Page Title"})
+        _patch_chunker(monkeypatch, [Document(text="c1"), Document(text="c2")])
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "guide/intro.md", "hash-1", "alice")
+
+        row = SourcesRepository(pg_conn).get(source_id, "alice")
+        assert (row["chunk_count"], row["byte_size"]) == (3, 2 + 2 + len("other page"))
+
     def test_chunk_metadata_survives_the_rewrite(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
