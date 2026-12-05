@@ -115,6 +115,24 @@ class TestEnsureVectorSchemaCreates:
         graph_schema.assert_called_once()
         assert graph_schema.call_args.kwargs["dimension"] == 768
 
+    @pytest.mark.parametrize("pgvector_dsn, linked", [
+        # The graph in the app database: its tables follow ``sources``.
+        (None, True),
+        # Another cluster has no ``sources`` to point at.
+        ("postgresql://user:pass@elsewhere/vectors", False),
+    ])
+    def test_the_graph_is_linked_to_its_sources_only_in_the_app_database(
+        self, vector_settings, monkeypatch, pgvector_dsn, linked
+    ):
+        monkeypatch.setattr(vector_settings, "GRAPHRAG_ENABLED", True, raising=False)
+        monkeypatch.setattr(vector_settings, "POSTGRES_URI", "postgresql+psycopg://user:pass@localhost/app",
+                            raising=False)
+        monkeypatch.setattr(vector_settings, "PGVECTOR_CONNECTION_STRING", pgvector_dsn, raising=False)
+
+        _, _, _, _, graph_schema, _ = self._run()
+
+        assert graph_schema.call_args.kwargs["link_sources"] is linked
+
     def test_uses_a_direct_connection_never_the_store_pool(self, vector_settings):
         # The hook can run pre-fork under ``gunicorn --preload``; a pooled
         # socket inherited by a worker is a corrupted connection.
