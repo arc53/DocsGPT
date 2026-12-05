@@ -520,6 +520,25 @@ class TestUpstreamFields:
         agent._build_messages("system prompt", "q")
         assert client_sources(agent.retrieved_docs) == client_sources(self.docs())
 
+    def test_graph_relations_go_with_a_withheld_doc_and_stay_beside_a_withheld_field(self, fake):
+        from docsgpt.connectors.attribution import client_sources
+
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": None}
+        docs = [
+            {**DOCS[0], "author": PAYLOAD, "graph_relations": [edge]},
+            {**DOCS[1], "graph_relations": [{**edge, "id": "e2", "target": "Vault"}]},
+        ]
+        agent = _agent(rules(), retrieved_docs=docs)
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        # The author is cut, the relations of the passage that stays are kept.
+        assert '<source>"refunds"</source>\n<content>\nRefunds are issued' in turn
+        assert '"Alder" --"streams_to"--> "Quill"' in turn
+        # The withheld passage loses the relations read from it.
+        assert '"Vault"' not in turn and PAYLOAD not in turn
+        assert all("graph_relations" not in d and "prompt_withheld" not in d
+                   for d in client_sources(agent.retrieved_docs))
+
     def test_fields_are_scored_once_per_run(self, fake):
         agent = _agent(rules())
         agent._screen_docs(self.docs())

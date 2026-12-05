@@ -216,6 +216,16 @@ class TestFormatDocsForPrompt:
         assert "Bad" not in out and "Worse" not in out
         assert '<date>"2026-01-01"</date>' in out
 
+    def test_the_allowlist_and_graph_relations_share_a_document(self):
+        out = format_docs_for_prompt([{
+            "text": "Alder streams audit events.", "title": "alder.md", "location": "p. 2",
+            "graph_relations": [{"source": "Alder", "type": "streams_to", "target": "Quill", "description": None}],
+        }])
+        assert (
+            '<source>"alder.md"</source>\n<location>"p. 2"</location>\n<content>\nAlder streams audit events.\n'
+            '</content>\n<relations>\n"Alder" --"streams_to"--> "Quill"\n</relations>\n</document>'
+        ) in out
+
     def test_empty_returns_none(self):
         assert format_docs_for_prompt([]) is None
         assert format_docs_for_prompt(None) is None

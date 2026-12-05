@@ -510,3 +510,19 @@ class TestResultsCarryIdsAndCitations:
         result = tool.execute_action("search_entities", query="acme")
 
         assert 'evidence: deals.md: "Acme acquired Globex"' in result
+
+
+@pytest.mark.unit
+class TestCitationDocKey:
+    """A graph citation carries the citation key (D26), so it reopens the document the graph cited."""
+
+    def test_a_passage_two_documents_share_keeps_each_documents_id(self):
+        from docsgpt.agents.tools.graph_search import citation_doc
+        from docsgpt.retriever.labels import chunk_key
+
+        doc_a, doc_b = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
+        footer = "Copyright 2026 Meridian. All rights reserved."
+        a = citation_doc("src-1", {"text": footer, "metadata": {"title": "a.md", "doc_id": doc_a}})
+        b = citation_doc("src-1", {"text": footer, "metadata": {"title": "b.md", "doc_id": doc_b}})
+        assert (a["doc_id"], a["chunk_key"], a["source_id"]) == (doc_a, chunk_key(footer), "src-1")
+        assert b["doc_id"] == doc_b and b["chunk_key"] == a["chunk_key"]

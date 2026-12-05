@@ -137,6 +137,17 @@ class TestFusionKeys:
             (FOOTER, "a.md", DOC_A), (FOOTER, "b.md", DOC_B),
         ]
 
+    def test_relationships_follow_the_chunk_id_not_its_text(self):
+        # Matched by text, both footers would get a.md's relationship; by id only a.md's chunk has it.
+        retriever = _retriever()
+        retriever._vector_ranking = lambda source_id, query_embedding, scope=None: []
+
+        docs = retriever._graph_docs_for_source(_FooterStore(), "src", [0.1, 0.2])
+
+        by_title = {doc["title"]: doc for doc in docs}
+        assert by_title["a.md"]["graph_relations"][0]["id"] == "e1"
+        assert "graph_relations" not in by_title["b.md"]
+
     def test_a_chunk_both_rankings_found_is_one_candidate(self):
         retriever = _retriever()
         retriever._vector_ranking = lambda source_id, query_embedding, scope=None: [

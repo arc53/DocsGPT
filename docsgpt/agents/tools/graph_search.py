@@ -53,10 +53,10 @@ def citation_doc(source_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
     """A graph chunk as the citation an answer can number and open.
 
     Labelled exactly as the retrievers label a chunk (``labels_from_metadata``:
-    its ``source_id`` and the citation key the chunk lookup takes), so a chunk
-    the graph cites and the same chunk retrieved by search are one document
-    with one number. The citation key is that function's, so this follows it
-    when it changes.
+    its ``source_id`` and the citation key the chunk lookup takes, ``doc_id``
+    + ``chunk_key`` (D26)), so a chunk the graph cites and the same chunk
+    retrieved by search are one document with one number, and a passage two
+    documents share reopens the one the graph cited.
 
     Args:
         source_id: The source the chunk belongs to.
