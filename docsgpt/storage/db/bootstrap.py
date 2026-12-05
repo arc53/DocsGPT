@@ -5,7 +5,9 @@ On app startup the Flask factory (and Celery worker init) can call
 
 1. Create the target database if it's missing (dev-friendly; requires the
    configured role to have ``CREATEDB`` privilege).
-2. Apply every pending Alembic migration up to ``head``.
+2. Rebuild its text indexes once if the server's C library changed since the
+   last boot (:func:`reindex_if_server_libc_changed`).
+3. Apply every pending Alembic migration up to ``head``.
 
 :func:`ensure_vector_schema` does the same job for the *vector* database
 (``pgvector``): it owns the ``documents`` table and, when GraphRAG is on,
@@ -25,8 +27,17 @@ side effects and is cheap for test collection.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Optional
+
+#: ``app_metadata`` key holding the C library (``musl`` or ``gnu``) of the server
+#: that last booted against this database.
+SERVER_LIBC_KEY = "postgres_server_libc"
+#: Advisory lock serialising the libc check between processes that boot together.
+LIBC_LOCK_KEY = "docsgpt:server-libc-reindex"
+#: Seconds between attempts to take that lock.
+LIBC_LOCK_POLL = 0.5
 
 
 def ensure_database_ready(
@@ -51,7 +62,9 @@ def ensure_database_ready(
         create_db: If ``True``, auto-create the database when it's
             missing. Requires the configured role to have ``CREATEDB``.
         migrate: If ``True``, run ``alembic upgrade head`` after the
-            database is reachable.
+            database is reachable, and rebuild the text indexes first when
+            the server's C library changed (see
+            :func:`reindex_if_server_libc_changed`).
         logger: Optional logger to use. Defaults to this module's logger.
 
     Raises:
@@ -73,7 +86,243 @@ def ensure_database_ready(
         _ensure_database_exists(uri, log)
 
     if migrate:
+        # Before the migrations, so they read sound indexes; a database too new
+        # to have app_metadata has nothing to rebuild and is recorded after.
+        checked = reindex_if_server_libc_changed(uri, log)
         _run_migrations(log)
+        if not checked:
+            reindex_if_server_libc_changed(uri, log)
+
+
+def server_libc(version: str) -> Optional[str]:
+    """The C library a Postgres server was built against, from ``SELECT version()``.
+
+    Args:
+        version: The server's ``version()`` string, e.g. ``PostgreSQL 16.16 on
+            aarch64-unknown-linux-musl, compiled by gcc ...``.
+
+    Returns:
+        ``"musl"`` (Alpine), ``"gnu"`` (glibc: Debian, Ubuntu, most managed
+        services), or ``None`` for any other platform.
+    """
+    match = re.search(r"-linux-(musl|gnu)", version or "")
+    return match.group(1) if match else None
+
+
+def _server_version(conn) -> str:
+    """The server's ``version()`` string."""
+    from sqlalchemy import text
+
+    return conn.execute(text("SELECT version()")).scalar() or ""
+
+
+def _written_under_another_libc(conn, libc: str) -> bool:
+    """Whether data on a server with nothing recorded was written by a server on another libc.
+
+    Only an Alpine (musl) server can tell. musl reports no collation version, so a
+    database carrying one (Postgres 15 and later record it at ``CREATE DATABASE``)
+    was created by a glibc server. And the bundled Postgres had no pgvector until
+    it ran this Alpine image: up to 1.2.0 the Kubernetes manifests ran the Debian
+    ``pgvector/pgvector`` image, so a database that already has the extension was
+    most likely served by it. A guess that is wrong costs one rebuild of the text
+    indexes. A glibc server with nothing recorded is taken at its word.
+
+    Args:
+        conn: An autocommit SQLAlchemy connection to the database.
+        libc: The server's libc, from :func:`server_libc`.
+
+    Returns:
+        True when the text indexes should be rebuilt before the libc is recorded.
+    """
+    from sqlalchemy import text
+
+    if libc != "musl":
+        return False
+    if int(conn.execute(text("SELECT current_setting('server_version_num')")).scalar()) >= 150000:
+        recorded_version = conn.execute(
+            text("SELECT datcollversion IS NOT NULL FROM pg_database WHERE datname = current_database()")
+        ).scalar()
+        if recorded_version:
+            return True
+    return bool(conn.execute(text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")).scalar())
+
+
+#: Indexes outside the system schemas with a key whose order comes from a libc
+#: collation: the database default when the database uses the libc provider, or
+#: an explicit libc collation. "C" and "POSIX" compare bytes on every libc, and
+#: ICU collations do not use the libc at all. Vector indexes have no collation, so
+#: the slow-to-build HNSW and IVFFlat indexes are left alone.
+_LIBC_COLLATED_INDEXES = """
+SELECT DISTINCT format('%I.%I', n.nspname, ic.relname) AS name
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = ic.relnamespace
+JOIN pg_collation c ON c.oid = ANY (i.indcollation::oid[])
+JOIN pg_database d ON d.datname = current_database()
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND n.nspname NOT LIKE 'pg\\_toast%'
+  AND n.nspname NOT LIKE 'pg\\_temp%'
+  AND (
+    (c.collprovider = 'c' AND c.collcollate NOT IN ('C', 'POSIX'))
+    OR (c.collprovider = 'd' AND d.datcollate NOT IN ('C', 'POSIX')
+        AND {default_is_libc})
+  )
+ORDER BY name
+"""
+
+
+def _reindex_libc_collated(conn, log: logging.Logger) -> list[str]:
+    """Rebuild every index whose order depends on the libc, one at a time.
+
+    Args:
+        conn: An autocommit SQLAlchemy connection; each ``REINDEX`` commits on
+            its own, so a failure leaves the others rebuilt.
+        log: Logger for the progress and the failures.
+
+    Returns:
+        The indexes that could not be rebuilt, e.g. a unique index the old sort
+        order let a duplicate into.
+    """
+    from sqlalchemy import text
+
+    # datlocprovider arrived in Postgres 15; before it every database default was libc.
+    has_provider = int(conn.execute(text("SELECT current_setting('server_version_num')")).scalar()) >= 150000
+    query = _LIBC_COLLATED_INDEXES.format(default_is_libc="d.datlocprovider = 'c'" if has_provider else "true")
+    names = [row[0] for row in conn.execute(text(query)).fetchall()]
+    failed: list[str] = []
+    for name in names:
+        started = time.monotonic()
+        try:
+            # Already quoted by format('%I.%I'); passed as is, with no bind-parameter parsing.
+            conn.exec_driver_sql(f"REINDEX INDEX {name}")
+        except Exception as exc:  # noqa: BLE001 — report every index, then let the caller decide
+            log.error("ensure_database_ready: could not rebuild index %s: %s", name, exc)
+            failed.append(name)
+            continue
+        log.info(
+            "ensure_database_ready: rebuilt index %s in %d ms.", name, int((time.monotonic() - started) * 1000)
+        )
+    return failed
+
+
+def _forget_glibc_collation_version(conn, log: logging.Logger) -> None:
+    """Drop the glibc collation version a database created under glibc carries on musl.
+
+    Postgres compares it with the server's at every connection, finds none on
+    musl, and logs a warning each time; ``ALTER DATABASE ... REFRESH COLLATION
+    VERSION`` refuses to clear it. Needs a superuser, which the bundled Postgres
+    role is; anything else keeps the warning, which is harmless.
+    """
+    from sqlalchemy import text
+
+    if int(conn.execute(text("SELECT current_setting('server_version_num')")).scalar()) < 150000:
+        return
+    try:
+        conn.execute(
+            text(
+                "UPDATE pg_database SET datcollversion = NULL "
+                "WHERE datname = current_database() AND datcollversion IS NOT NULL "
+                "AND pg_database_collation_actual_version(oid) IS NULL"
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 — cosmetic; never block boot on it
+        log.info(
+            "ensure_database_ready: left the database's glibc collation version in place (%s); Postgres "
+            "warns about it at each connection until a superuser clears it.",
+            exc,
+        )
+
+
+def reindex_if_server_libc_changed(uri: str, log: logging.Logger) -> bool:
+    """Rebuild the text indexes once when the Postgres server's C library changes.
+
+    Alpine's Postgres (musl) and Debian's (glibc) sort text differently and record
+    nothing Postgres can compare, so a data directory moved between them keeps
+    indexes in the old order without a warning: lookups miss rows and unique
+    indexes let duplicates in until the indexes are rebuilt. The libc of the server
+    is recorded in ``app_metadata``; when the next boot finds another one, every
+    index whose order depends on a libc collation is rebuilt and the new libc is
+    recorded. With nothing recorded (the first boot of this check) the libc is only
+    recorded, unless :func:`_written_under_another_libc` says the data came from a
+    glibc server.
+
+    Never raises: an index that fails to rebuild is logged, the libc stays
+    unrecorded so the next boot tries again, and the boot goes on.
+
+    Args:
+        uri: SQLAlchemy URI of the user-data database.
+        log: Logger for the outcome.
+
+    Returns:
+        False when the database has no ``app_metadata`` table yet (not migrated),
+        so the caller checks again after migrating; True otherwise.
+    """
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+
+    from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
+
+    engine = create_engine(uri, isolation_level="AUTOCOMMIT", poolclass=NullPool, pool_pre_ping=False)
+    try:
+        with engine.connect() as conn:
+            if conn.execute(text("SELECT to_regclass('public.app_metadata')")).scalar() is None:
+                return False
+            libc = server_libc(_server_version(conn))
+            if libc is None:
+                log.debug("ensure_database_ready: the server is not on Linux; no libc to record.")
+                return True
+            _hold_libc_lock(conn, log)
+            repo = AppMetadataRepository(conn)
+            recorded = repo.get(SERVER_LIBC_KEY)
+            if recorded == libc:
+                return True
+            if recorded is None and not _written_under_another_libc(conn, libc):
+                repo.set(SERVER_LIBC_KEY, libc)
+                log.info("ensure_database_ready: recorded the Postgres server's C library (%s).", libc)
+                return True
+            log.warning(
+                "ensure_database_ready: the Postgres server's C library is %s, the data was written under %s; "
+                "rebuilding the indexes on text, which the two sort differently.",
+                libc,
+                recorded or "another one",
+            )
+            failed = _reindex_libc_collated(conn, log)
+            if failed:
+                log.error(
+                    "ensure_database_ready: %d index(es) could not be rebuilt (%s). Fix the cause logged above "
+                    "(a unique index usually holds a duplicate the old sort order let in), then restart, or "
+                    "run REINDEX DATABASE yourself. Until then lookups through them can miss rows.",
+                    len(failed),
+                    ", ".join(failed),
+                )
+                return True
+            if libc == "musl":
+                _forget_glibc_collation_version(conn, log)
+            repo.set(SERVER_LIBC_KEY, libc)
+            log.info("ensure_database_ready: text indexes rebuilt for the %s C library.", libc)
+            return True
+    except Exception as exc:  # noqa: BLE001 — a repair step; the migrations surface real faults
+        log.warning("ensure_database_ready: could not check the Postgres server's C library (libc): %s", exc)
+        return True
+    finally:
+        engine.dispose()
+
+
+def _hold_libc_lock(conn, log: logging.Logger) -> None:
+    """Take the session-level libc lock, waiting while another process holds it.
+
+    Polled rather than waited for, as the migration lock is (``alembic/env.py``):
+    a blocked ``pg_advisory_lock`` holds a snapshot that a concurrent
+    ``CREATE INDEX CONCURRENTLY`` would wait on. The lock goes with the session.
+    """
+    from sqlalchemy import text
+
+    waiting = False
+    while not conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": LIBC_LOCK_KEY}).scalar():
+        if not waiting:
+            log.info("ensure_database_ready: another process is checking the indexes; waiting for it.")
+            waiting = True
+        time.sleep(LIBC_LOCK_POLL)
 
 
 def _release_boot_only_embeddings(log: logging.Logger) -> None:
