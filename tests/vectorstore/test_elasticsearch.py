@@ -164,6 +164,59 @@ class TestElasticsearchStoreSearch:
 
 
 @pytest.mark.unit
+class TestElasticsearchPlainKnn:
+    """Plain kNN on the vector field, scoped to the source; no text match and no RRF block."""
+
+    def _search(self, k, **kwargs):
+        store, mock_es, _ = _make_es_store(source_id="src-1")
+        mock_es.search.return_value = {
+            "hits": {
+                "hits": [
+                    {"_id": "a", "_score": 0.93, "_source": {"text": "one", "metadata": {"source": "x.md"}}},
+                    {"_id": "b", "_score": 0.71, "_source": {"text": "two", "metadata": {}}},
+                ]
+            }
+        }
+        results = store.search_with_scores("query", k, query_vector=[0.1, 0.2], **kwargs)
+        return results, mock_es.search.call_args.kwargs
+
+    def test_k_above_100_sends_enough_candidates_and_no_rank_block(self):
+        _, kwargs = self._search(500)
+        assert kwargs["knn"]["k"] == 500
+        assert kwargs["knn"]["num_candidates"] >= 500
+        assert kwargs["size"] == 500
+        assert "rank" not in kwargs
+        assert "query" not in kwargs
+
+    def test_small_k_keeps_100_candidates(self):
+        _, kwargs = self._search(4)
+        assert kwargs["knn"]["num_candidates"] == 100
+        assert kwargs["knn"]["field"] == "vector"
+        assert kwargs["knn"]["query_vector"] == [0.1, 0.2]
+        assert kwargs["knn"]["filter"] == [{"match": {"metadata.source_id.keyword": "src-1"}}]
+
+    def test_hits_carry_the_native_score(self):
+        from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
+
+        results, _ = self._search(2)
+        assert [(doc.page_content, score) for doc, score in results] == [("one", 0.93), ("two", 0.71)]
+        assert results[0][0].metadata == {"source": "x.md"}
+        assert ElasticsearchStore.score_kind == "native"
+
+    def test_a_threshold_is_not_applied(self):
+        results, _ = self._search(2, score_threshold=0.9)
+        assert len(results) == 2
+
+    def test_search_returns_the_same_documents(self):
+        store, mock_es, _ = _make_es_store()
+        mock_es.search.return_value = {
+            "hits": {"hits": [{"_id": "a", "_score": 0.5, "_source": {"text": "t", "metadata": {}}}]}
+        }
+        docs = store.search("query", 3, query_vector=[0.1])
+        assert [doc.page_content for doc in docs] == ["t"]
+
+
+@pytest.mark.unit
 class TestElasticsearchStoreAddTexts:
     def test_add_texts(self):
         store, mock_es, mock_settings = _make_es_store()

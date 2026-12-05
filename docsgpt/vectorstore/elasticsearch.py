@@ -71,59 +71,53 @@ class ElasticsearchStore(BaseVectorStore):
 
         return es_client
 
-    def search(
-        self,
-        question,
-        k=2,
-        index_name=settings.ELASTIC_INDEX,
-        *args,
-        query_vector=None,
-        **kwargs,
-    ):
-        """Search by kNN + full text, fused with RRF.
+    # Elasticsearch's own ``_score`` for the ``cosine`` similarity, not a cosine
+    # value: shown with its own label, and no similarity threshold applies.
+    score_kind = "native"
+
+    def search(self, question, k=2, *args, query_vector=None, **kwargs):
+        """Return the ``k`` nearest chunks of this source; see :meth:`search_with_scores`."""
+        return [doc for doc, _ in self.search_with_scores(question, k, *args, query_vector=query_vector, **kwargs)]
+
+    def search_with_scores(self, question, k=2, *args, query_vector=None, **kwargs):
+        """Plain kNN over the ``vector`` field, filtered to this source.
+
+        ``num_candidates`` is at least ``k`` (Elasticsearch rejects fewer) and
+        at least 100. A ``score_threshold`` in ``kwargs`` is not applied: the
+        score is Elasticsearch's own, not a cosine similarity.
 
         Args:
+            question: The query.
+            k: How many chunks to return.
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+
+        Returns:
+            ``(Document, _score)`` pairs, best first.
         """
         vector = query_vector
         if vector is None:
-            embeddings = self._get_embeddings(
-                settings.EMBEDDINGS_NAME, self.embeddings_key
-            )
+            embeddings = self._get_embeddings(settings.EMBEDDINGS_NAME, self.embeddings_key)
             vector = embeddings.embed_query(question)
         knn = {
             "filter": [{"match": {"metadata.source_id.keyword": self.source_id}}],
             "field": "vector",
             "k": k,
-            "num_candidates": 100,
+            "num_candidates": max(k, 100),
             "query_vector": vector,
         }
-        full_query = {
-            "knn": knn,
-            "query": {
-                "bool": {
-                    "must": [
-                        {
-                            "match": {
-                                "text": {
-                                    "query": question,
-                                }
-                            }
-                        }
-                    ],
-                    "filter": [{"match": {"metadata.source_id.keyword": self.source_id}}],
-                }
-            },
-            "rank": {"rrf": {}},
-        }
-        resp = self.docsearch.search(index=self.index_name, query=full_query['query'], size=k, knn=full_query['knn'])
-        # create Documents objects from the results page_content ['_source']['text'], metadata ['_source']['metadata']
-        doc_list = []
-        for hit in resp['hits']['hits']:
-            
-            doc_list.append(Document(page_content = hit['_source']['text'], metadata = hit['_source']['metadata']))
-        return doc_list
+        resp = self.docsearch.search(index=self.index_name, knn=knn, size=k)
+        results = []
+        for hit in resp["hits"]["hits"]:
+            source = hit["_source"]
+            score = hit.get("_score")
+            results.append(
+                (
+                    Document(page_content=source["text"], metadata=source["metadata"]),
+                    None if score is None else float(score),
+                )
+            )
+        return results
 
     def _create_index_if_not_exists(
             self, index_name, dims_length
