@@ -246,6 +246,26 @@ def _text_and_metadata(chunk: Any) -> tuple:
     return str(text or ""), metadata if isinstance(metadata, Mapping) else {}
 
 
+def _iso_time(value: Any) -> Optional[datetime.datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+
+
+def _parse_of(chunk: Any) -> tuple:
+    """A chunk's parse record as a row keeps it, and the document properties it carries (in memory only)."""
+    parse = None if isinstance(chunk, Mapping) else getattr(chunk, "parse", None)
+    if not isinstance(parse, Mapping):
+        return None, {}
+    properties = parse.get("properties")
+    stored = {key: value for key, value in parse.items() if key != "properties"}
+    return stored, dict(properties) if isinstance(properties, Mapping) else {}
+
+
 def records_from_chunks(
     chunks: Iterable[Any],
     content_hashes: Optional[Mapping[str, Optional[str]]] = None,
@@ -256,6 +276,11 @@ def records_from_chunks(
     A chunk with no identity (a legacy chunk) or no text (the embedding
     pipeline drops it, so the index never holds it) makes no row: a row is
     written only for a document whose chunks are stored.
+
+    A chunk cut from a parsed file carries its file's parse record in memory
+    (``parse``, see ``docsgpt.parser.parse_record``): it becomes the row's
+    ``parse``, and the document properties in it (EPUB and Office author and
+    dates) its ``author`` / ``origin_created_at`` / ``origin_modified_at``.
 
     Args:
         chunks: Stamped chunks (:func:`stamp_chunk_metadata`).
@@ -272,6 +297,8 @@ def records_from_chunks(
         doc_key = metadata.get("doc_key")
         if not text.strip() or not metadata.get("doc_id") or not isinstance(doc_key, str) or doc_key in records:
             continue
+        parse, properties = _parse_of(chunk)
+        author = properties.get("author")
         records[doc_key] = DocumentRecord(
             doc_key=doc_key,
             path=metadata.get("path"),
@@ -279,6 +306,10 @@ def records_from_chunks(
             title=metadata.get("title"),
             url=metadata.get("url"),
             content_hash=hashes.get(doc_key),
+            origin_created_at=_iso_time(properties.get("created")),
+            origin_modified_at=_iso_time(properties.get("modified")),
+            author=author if isinstance(author, str) and author else None,
             fetched_at=fetched_at,
+            parse=parse,
         )
     return list(records.values())

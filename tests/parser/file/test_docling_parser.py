@@ -374,6 +374,25 @@ class TestDoclingParserParseFile:
         result = parser.parse_file(Path("test.pdf"))
         assert "Parsed document content" in result
 
+    def test_parse_file_reports_its_engine_and_a_pdfs_page_count(self):
+        from docsgpt.parser.file.docling_parser import DoclingParser
+
+        parser = DoclingParser(ocr_enabled=False)
+        mock_converter = MagicMock()
+        mock_result = MagicMock()
+        mock_result.document.export_to_markdown.return_value = "Parsed document content"
+        mock_result.document.texts = []
+        mock_result.document.pages = {1: object(), 2: object(), 3: object()}
+        mock_converter.convert.return_value = mock_result
+        parser._converter = mock_converter
+
+        parser.parse_file(Path("test.pdf"))
+
+        assert parser.get_file_metadata(Path("test.pdf")) == {"parse_engine": "docling", "pdf_pages": 3}
+        assert parser.get_file_metadata(Path("other.pdf")) == {}
+        parser.parse_file(Path("notes.docx"))
+        assert parser.get_file_metadata(Path("notes.docx")) == {"parse_engine": "docling"}
+
     def test_parse_file_inits_converter_on_first_call(self):
         from docsgpt.parser.file.docling_parser import DoclingParser
 
@@ -766,11 +785,14 @@ class TestDoclingTabularSizeGate:
         path = tmp_path / "big.xlsx"
         path.write_bytes(b"x" * 200)
 
-        out = DoclingXLSXParser().parse_file(path)
+        parser = DoclingXLSXParser()
+        out = parser.parse_file(path)
 
         assert out == "PLAIN-XLSX"
         docling_parse.assert_not_called()
         excel_parse.assert_called_once()
+        # The parse record names the parser that read it.
+        assert parser.get_file_metadata(path)["parse_engine"] == "ExcelParser"
 
     def test_small_xlsx_still_uses_docling(self, tmp_path, monkeypatch):
         from docsgpt.core.settings import settings

@@ -5,6 +5,7 @@ import pytest
 from docsgpt.parser.chunk_locators import (
     PARSED_TEXT_JOINER,
     Layout,
+    chunk_metadata,
     layout_from_metadata,
     locate_pieces,
     markdown_heading_spans,
@@ -98,6 +99,27 @@ class TestPositions:
 
         for chunk in chunks:
             assert parsed[chunk.extra_info["char_start"]:chunk.extra_info["char_end"]] == chunk.text
+
+    def test_file_level_keys_stay_off_chunks_and_the_parse_record_rides_along(self):
+        record = {"engine": "tesseract", "ocr": {"pages": 3, "requests": 3}}
+        doc = Document(
+            text=_text(40),
+            extra_info={
+                "source": "scan.pdf", "title": "Scan", "ocr_pages": 3, "ocr_requests": 3,
+                "ocr_prompt_tokens": 900, "pdf_pages": 3, "parse_engine": "tesseract",
+                "transcript_segments": [{"start": 0, "end": 1, "text": "x"}], "parse_warnings": ["w"],
+            },
+            parse=record,
+        )
+
+        chunks = _chars(Chunker(max_tokens=15, min_tokens=0)).chunk([doc])
+
+        for chunk in chunks:
+            assert not any(key.startswith(("ocr_", "transcript_")) for key in chunk.extra_info)
+            assert {"pdf_pages", "parse_engine", "parse_warnings"}.isdisjoint(chunk.extra_info)
+            assert chunk.extra_info["title"] == "Scan"
+            assert chunk.parse is record
+            assert chunk.to_vector_format().parse is record
 
     def test_page_locators_follow_the_pages_a_chunk_covers(self):
         pages = [_text(30), _text(30), _text(30)]
@@ -237,3 +259,7 @@ class TestLayoutsFromText:
 
     def test_locate_pieces_allows_overlap_and_misses(self):
         assert locate_pieces("abcdefabc", ["abc", "cdef", "zzz", "abc"]) == [(0, 3), (2, 6), None, (6, 9)]
+
+    def test_chunk_metadata_drops_file_level_and_old_positions(self):
+        meta = {"title": "t", "ocr_pages": 1, "transcript_language": "en", "ordinal": 4, "loc": {}, "layout": {}}
+        assert chunk_metadata(meta) == {"title": "t"}

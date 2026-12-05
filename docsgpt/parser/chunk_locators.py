@@ -65,7 +65,7 @@ def chunk_metadata(metadata: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     return {
         key: value
         for key, value in (metadata or {}).items()
-        if key not in CHUNK_POSITION_FIELDS
+        if not is_file_level(key) and key not in CHUNK_POSITION_FIELDS
     }
 
 

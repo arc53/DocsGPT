@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, joined_spans
 from docsgpt.parser.file.base_parser import BaseParser
 
 
@@ -46,11 +47,31 @@ class RstParser(BaseParser):
         The keys are the headers and the values are the text under each header.
 
         """
+        return self.rst_to_sections(rst_text)[0]
+
+    def rst_to_sections(self, rst_text: str) -> Tuple[List[Tuple[Optional[str], str]], List[List[str]]]:
+        """Split reStructuredText into ``(header, text)`` sections and each section's heading path.
+
+        A title's level is the order in which its adornment style (the
+        character, and whether it has an overline) first appears, as docutils
+        reads it.
+
+        Args:
+            rst_text: The reStructuredText.
+
+        Returns:
+            ``(tups, paths)``: the sections as ``rst_to_tups`` gives them, and
+            per section the titles it sits under, outermost first.
+        """
         rst_tups: List[Tuple[Optional[str], str]] = []
+        paths: List[List[str]] = []
         lines = rst_text.split("\n")
 
         current_header = None
         current_text = ""
+        styles: List[Tuple[str, bool]] = []
+        stack: List[Tuple[int, str]] = []
+        current_path: List[str] = []
 
         for i, line in enumerate(lines):
             header_match = re.match(r"^[^\S\n]*[-=]+[^\S\n]*$", line)
@@ -77,6 +98,7 @@ class RstParser(BaseParser):
                 # still None). Previously this whole block was skipped
                 # whenever current_header was None, which silently
                 # discarded any preamble text preceding the first header.
+                overlined = False
                 if current_text.endswith(lines[i - 1] + "\n"):
                     # removes the next heading from current Document
                     current_text = current_text[:len(current_text) - len(lines[i - 1] + "\n")]
@@ -97,6 +119,7 @@ class RstParser(BaseParser):
                         if (overline_candidate.strip() == header_match.group().strip()
                                 and current_text.endswith(overline_candidate + "\n")):
                             current_text = current_text[:len(current_text) - len(overline_candidate + "\n")]
+                            overlined = True
                 # Skip the tuple only when there is truly nothing to keep:
                 # no real header yet AND nothing but whitespace accumulated
                 # (e.g. a header at the very start of the document, or a
@@ -107,13 +130,23 @@ class RstParser(BaseParser):
                 # even if empty, since current_header is not None there.
                 if current_text.strip() != "" or current_header is not None:
                     rst_tups.append((current_header, current_text))
+                    paths.append(list(current_path))
 
                 current_header = lines[i - 1]
                 current_text = ""
+                style = (header_match.group().strip()[0], overlined)
+                if style not in styles:
+                    styles.append(style)
+                level = styles.index(style)
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                stack.append((level, current_header.strip()))
+                current_path = [title for _, title in stack]
             else:
                 current_text += line + "\n"
 
         rst_tups.append((current_header, current_text))
+        paths.append(list(current_path))
 
         # TODO: Format for rst
         #
@@ -132,7 +165,7 @@ class RstParser(BaseParser):
             rst_tups = [
                 (key, re.sub("\n", "", value)) for key, value in rst_tups
             ]
-        return rst_tups
+        return rst_tups, paths
 
     def chunk_by_token_count(self, text: str, max_tokens: int = 100) -> List[str]:
         """Chunk text by approximate token count without losing any content.
@@ -238,6 +271,12 @@ class RstParser(BaseParser):
             self, filepath: Path, errors: str = "ignore",max_tokens: Optional[int] = 1000
     ) -> List[Tuple[Optional[str], str]]:
         """Parse file into tuples."""
+        return self._parse_sections(filepath, errors, max_tokens)[0]
+
+    def _parse_sections(
+            self, filepath: Path, errors: str = "ignore", max_tokens: Optional[int] = 1000
+    ) -> Tuple[List[Tuple[Optional[str], str]], List[List[str]]]:
+        """Parse file into tuples, with each tuple's heading path."""
         with open(filepath, "r", encoding="utf-8", errors=errors) as f:
             content = f.read()
         if self._remove_hyperlinks:
@@ -250,7 +289,7 @@ class RstParser(BaseParser):
             content = self.remove_directives(content)
         if self._remove_interpreters:
             content = self.remove_interpreters(content)
-        rst_tups = self.rst_to_tups(content)
+        rst_tups, paths = self.rst_to_sections(content)
         if self._remove_whitespaces_excess:
             rst_tups = self.remove_whitespaces_excess(rst_tups)
         if self._remove_characters_excess:
@@ -259,7 +298,8 @@ class RstParser(BaseParser):
         # Apply chunking if max_tokens is provided
         if max_tokens is not None:
             chunked_tups = []
-            for header, text in rst_tups:
+            chunked_paths = []
+            for (header, text), path in zip(rst_tups, paths):
                 chunks = self.chunk_by_token_count(text, max_tokens)
                 for idx, chunk in enumerate(chunks):
                     # Text with no section title keeps its None header: formatting
@@ -268,14 +308,16 @@ class RstParser(BaseParser):
                         f"{header} - Chunk {idx + 1}" if header is not None else None
                     )
                     chunked_tups.append((label, chunk))
-            return chunked_tups    
-        return rst_tups
+                    chunked_paths.append(path)
+            return chunked_tups, chunked_paths
+        return rst_tups, paths
 
     def parse_file(
             self, filepath: Path, errors: str = "ignore"
     ) -> Union[str, List[str]]:
-        """Parse file into string."""
-        tups = self.parse_tups(filepath, errors=errors)
+        """Parse file into its sections, noting each one's heading path for ``get_file_metadata``."""
+        self._last_layout = None
+        tups, paths = self._parse_sections(filepath, errors=errors)
         results = []
         # TODO: don't include headers right now
         for header, value in tups:
@@ -283,4 +325,11 @@ class RstParser(BaseParser):
                 results.append(value)
             else:
                 results.append(f"\n\n{header}\n{value}")
+        spans = [span for span in joined_spans(results, paths, PARSED_TEXT_JOINER) if span[2]]
+        self._last_layout = (Path(filepath), {"headings": spans})
         return results
+
+    def get_file_metadata(self, file: Path) -> Dict:
+        """The heading path of each section of the file just parsed (in the parsed text's offsets)."""
+        last = getattr(self, "_last_layout", None)
+        return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}

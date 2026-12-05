@@ -29,9 +29,27 @@ import statistics
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, page_spans
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
 
 logger = logging.getLogger(__name__)
+
+#: What the page texts of an extracted PDF are joined with.
+PAGE_JOINER = "\n\n"
+
+
+def pdf_page_count(file: Path) -> Optional[int]:
+    """How many pages a PDF has, read with pypdfium2; None when it can't be opened."""
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(str(file))
+    except Exception:  # noqa: BLE001 - a count for the parse record, never a reason to fail
+        return None
+    try:
+        return len(pdf)
+    finally:
+        pdf.close()
 
 # Pages sampled by the text-layer probe. Sampling a spread rather than the
 # first N matters: scanned documents routinely carry a text cover page, and
@@ -138,14 +156,14 @@ class PdfiumTextParser(BaseParser):
             "median_chars": int(statistics.median(counts)) if counts else 0,
         }
 
-    def _extract_text(self, file: Path) -> str:
+    def _extract_pages(self, file: Path) -> List[str]:
         """Extract every page's text layer.
 
         Args:
             file: Path to the PDF.
 
         Returns:
-            str: Page texts joined by blank lines.
+            The page texts, in order.
         """
         import pypdfium2 as pdfium
 
@@ -162,7 +180,11 @@ class PdfiumTextParser(BaseParser):
                     page.close()
         finally:
             pdf.close()
-        return "\n\n".join(pages)
+        return pages
+
+    def _extract_text(self, file: Path) -> str:
+        """Every page's text layer, joined by blank lines."""
+        return PAGE_JOINER.join(self._extract_pages(file))
 
     def _delegate(self, file: Path, errors: str, reason: str) -> Union[str, List[str]]:
         """Hand the file to the fallback parser.
@@ -230,14 +252,16 @@ class PdfiumTextParser(BaseParser):
             )
 
         try:
-            text = self._extract_text(file)
+            pages = self._extract_pages(file)
         except Exception as exc:  # noqa: BLE001 - as above
             return self._delegate(file, errors, f"extraction failed: {exc}")
+        text = PAGE_JOINER.join(pages)
 
         self.last_engine = "pypdfium2"
         self._last_metadata = {
             "parse_engine": "pypdfium2",
             "pdf_pages": probe["page_count"],
+            LAYOUT_KEY: {"pages": page_spans(pages, PAGE_JOINER)},
         }
         logger.info(
             "Parsed %s via pypdfium2 text layer: %d pages, %d chars",

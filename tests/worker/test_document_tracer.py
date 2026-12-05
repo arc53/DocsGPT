@@ -116,7 +116,8 @@ class Expected:
     document's text as loaded), or ``None`` when the test can't know it (a
     page's extracted text): the hash is then only checked to be one. ``path``
     defaults to the key (an upload's key is its path). ``stored`` is the
-    legacy ``source`` every chunk keeps. ``upstream_id`` is checked when given.
+    legacy ``source`` every chunk keeps. ``upstream_id`` is checked when given. ``engine`` is the parse
+    record's engine for a document read by a file parser (``None``: not checked).
     """
 
     doc_key: str
@@ -127,6 +128,7 @@ class Expected:
     stored: Optional[str] = None
     path: Optional[str] = None
     upstream_id: Optional[str] = None
+    engine: Optional[str] = None
 
 
 def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expected]) -> Dict[str, dict]:
@@ -150,6 +152,8 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
         if doc.upstream_id is not None:
             assert row["upstream_id"] == doc.upstream_id
         assert row["indexed_at"] is not None
+        if doc.engine is not None:
+            assert row["parse"]["engine"] == doc.engine
 
         chunks = [chunk for chunk in store.get_chunks() if chunk["metadata"].get("doc_id") == doc_id]
         assert chunks, f"no chunk of {doc.doc_key}"
@@ -258,9 +262,11 @@ class TestUploadTracer:
             file_name_map=file_name_map, sync_manifest=manifest, source_id=SOURCE_ID,
         )
 
-        html = Expected("гайд/введение.html", "введение.html", "Getting started", HTML, stored=html_stored)
-        notes = Expected("notes/plain.md", "plain.md", "plain.md", NOTES, stored="notes/plain.md")
-        chapter = Expected("chapter/one.txt", "one.txt", "one.txt", CHAPTER)
+        html = Expected(
+            "гайд/введение.html", "введение.html", "Getting started", HTML, stored=html_stored, engine="html-markdown",
+        )
+        notes = Expected("notes/plain.md", "plain.md", "plain.md", NOTES, stored="notes/plain.md", engine="markdown")
+        chapter = Expected("chapter/one.txt", "one.txt", "one.txt", CHAPTER, engine="text")
         first = _check_layers(pg_conn, store, SOURCE_ID, [html, notes, chapter])
 
         # Update: one file edited, one removed, one added to an existing folder as ``add`` does.
@@ -275,7 +281,9 @@ class TestUploadTracer:
         result = worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)
 
         assert result["status"] == "completed"
-        notes_edited = Expected("notes/plain.md", "plain.md", "plain.md", NOTES_EDITED, stored="notes/plain.md")
+        notes_edited = Expected(
+            "notes/plain.md", "plain.md", "plain.md", NOTES_EDITED, stored="notes/plain.md", engine="markdown",
+        )
         added = Expected("гайд/добавлено.md", "добавлено.md", "добавлено.md", ADDED, stored=added_stored)
         second = _check_layers(pg_conn, store, SOURCE_ID, [html, notes_edited, added])
         # The edited document is the same document; the untouched one was not rewritten.
@@ -285,6 +293,55 @@ class TestUploadTracer:
         # Delete: the catalog goes with its source.
         assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
         assert SourceDocumentsRepository(pg_conn).list_for_source(SOURCE_ID) == []
+
+    def test_the_parse_record_reaches_the_row_and_each_chunk_knows_its_place(
+        self, pg_conn, upload_world, task_self, tmp_path,
+    ):
+        pytest.importorskip("anydoc")
+        from tests.parser.file.test_ocr_parser import _text_pdf
+
+        storage, store = upload_world
+        pdf = _text_pdf(tmp_path / "report.pdf", pages=3, lines=8).read_bytes()
+        guide = b"# Guide\n\nWhat this covers.\n\n## Install\n\nRun the installer, then sign in.\n"
+        file_name_map, manifest, _ = _stage_upload(storage, {"docs/guide.md": guide, "report.pdf": pdf})
+        # Small chunks, so a document has several.
+        worker.ingest_worker(
+            task_self, "inputs", [".md", ".pdf"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, sync_manifest=manifest, source_id=SOURCE_ID,
+            config={"chunking": {"max_tokens": 40, "min_tokens": 1}},
+        )
+
+        rows = _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("docs/guide.md", "guide.md", "guide.md", guide),
+            Expected("report.pdf", "report.pdf", "report.pdf", pdf),
+        ])
+        # The row keeps what read the file and the file's own numbers.
+        assert rows["docs/guide.md"]["parse"]["engine"] == "markdown"
+        report = rows["report.pdf"]["parse"]
+        assert (report["engine"], report["pages"]) == ("anydoc", 3)
+        assert report["settings"] and report["parsed_at"]
+
+        for doc_key in rows:
+            doc_id = str(document_id(SOURCE_ID, doc_key))
+            chunks = sorted(
+                (chunk for chunk in store.get_chunks() if chunk["metadata"]["doc_id"] == doc_id),
+                key=lambda chunk: chunk["metadata"]["ordinal"],
+            )
+            assert [chunk["metadata"]["ordinal"] for chunk in chunks] == list(range(len(chunks)))
+            starts = [chunk["metadata"]["char_start"] for chunk in chunks]
+            assert starts == sorted(starts)
+            for chunk in chunks:
+                meta = chunk["metadata"]
+                assert meta["char_end"] - meta["char_start"] == len(chunk["text"])
+                # No file-level number on a chunk (D20).
+                assert not {"parse_engine", "pdf_pages", "parse_warnings"} & set(meta)
+                assert not any(key.startswith(("ocr_", "transcript_")) for key in meta)
+        guide_paths = [
+            chunk["metadata"]["loc"]["heading_path"] for chunk in store.get_chunks()
+            if chunk["metadata"]["doc_key"] == "docs/guide.md"
+        ]
+        assert ["Guide", "Install"] in guide_paths
+        assert all(path[0] == "Guide" for path in guide_paths)
 
     def test_a_redelivered_ingest_writes_the_same_documents(self, pg_conn, upload_world, task_self):
         storage, store = upload_world

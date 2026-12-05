@@ -390,7 +390,8 @@ def test_trust_flagged_pdf_reroutes_to_docling_fallback(monkeypatch):
     assert out == _REROUTE_TEXT
     assert fallback.calls == [CID_PDF]
     assert parser.last_engine == "_Inner"
-    assert parser.get_file_metadata(CID_PDF) == {}  # rerouted, nothing to warn about
+    # Rerouted, nothing to warn about; the engine is the one that read it.
+    assert parser.get_file_metadata(CID_PDF) == {"parse_engine": "_Inner", "pdf_pages": 1}
 
 
 def test_trust_flagged_pdf_without_docling_keeps_output_and_warns(monkeypatch):
@@ -416,7 +417,7 @@ def test_trust_check_disabled_stamps_nothing(monkeypatch):
 
     parser.parse_file(CID_PDF)
 
-    assert parser.get_file_metadata(CID_PDF) == {}
+    assert parser.get_file_metadata(CID_PDF) == {"parse_engine": "anydoc", "pdf_pages": 1}
 
 
 def test_trust_reroute_failure_keeps_anydoc_output(monkeypatch):
@@ -476,7 +477,7 @@ def test_warnings_reset_between_files(monkeypatch, tmp_path):
     clean.write_text("a,b\n1,2\n")
     parser.parse_file(clean)
 
-    assert parser.get_file_metadata(clean) == {}
+    assert parser.get_file_metadata(clean) == {"parse_engine": "anydoc"}
     assert parser.get_file_metadata(CID_PDF) == {}
 
 

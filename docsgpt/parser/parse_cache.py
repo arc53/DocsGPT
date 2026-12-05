@@ -127,7 +127,9 @@ def _parser_chain(parser: Any, depth: int = 0) -> List[Dict[str, Any]]:
     if parser is None or depth > 4:
         return []
     entry: Dict[str, Any] = {"class": f"{type(parser).__module__}.{type(parser).__qualname__}"}
-    for attr in ("ocr_enabled", "ocr_engine", "min_text_chars", "min_median_chars"):
+    # ``parse_version``: a parser bumps its own when its output changes, so
+    # only its stored parses miss (not every OCR'd file's, as ``PARSER_VERSION`` would).
+    for attr in ("ocr_enabled", "ocr_engine", "min_text_chars", "min_median_chars", "parse_version"):
         value = getattr(parser, attr, None)
         if isinstance(value, (bool, int, float, str)):
             entry[attr] = value

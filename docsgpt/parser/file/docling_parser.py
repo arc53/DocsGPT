@@ -481,6 +481,30 @@ class DoclingParser(BaseParser):
         # drives tesseract-specific post-processing of the export.
         self._active_ocr_engine: Optional[str] = None
         self._converter = None
+        # (path, metadata) of the most recent parse: engine and page count.
+        self._last_metadata: Optional[Tuple[Path, Dict]] = None
+
+    def get_file_metadata(self, file: Path) -> Dict:
+        """The engine (``docling``, or the parser an oversized file went to) and a PDF's page count."""
+        last = self._last_metadata
+        return dict(last[1]) if last is not None and last[0] == Path(file) else {}
+
+    def _note_parse(self, file: Path, pages: Optional[int] = None) -> None:
+        metadata: Dict = {"parse_engine": "docling"}
+        if pages and Path(file).suffix.lower() == ".pdf":
+            metadata["pdf_pages"] = pages
+        self._last_metadata = (Path(file), metadata)
+
+    def _delegated(self, parser: BaseParser, file: Path, errors: str) -> Union[str, List[str]]:
+        """Hand ``file`` to a lighter parser (``delegate_parse``), keeping what it reports as this parse's."""
+        result = _delegate(parser, file, errors)
+        try:
+            metadata = dict(parser.get_file_metadata(file) or {})
+        except Exception:  # noqa: BLE001 - metadata must never fail a parse
+            metadata = {}
+        metadata["parse_engine"] = type(parser).__name__
+        self._last_metadata = (Path(file), metadata)
+        return result
 
     def _create_converter(self):
         """Create a docling converter for the configured OCR engine.
@@ -751,6 +775,7 @@ class DoclingParser(BaseParser):
                 carried text.
         """
         logger.info(f"parse_file called for: {file}")
+        self._last_metadata = None
 
         if self._converter is None:
             self._init_parser()
@@ -774,8 +799,8 @@ class DoclingParser(BaseParser):
             if self._ocr_guard_applies(file) and chars < (
                 _ocr_min_chars_per_page() * pages
             ):
-                return self._recover_from_ocr_dropout(file, chars, pages)
-
+                content = self._recover_from_ocr_dropout(file, chars, pages)
+            self._note_parse(Path(file), pages)
             return content
 
         except DocumentParseError:
@@ -868,6 +893,9 @@ class DoclingPPTXParser(DoclingParser):
 class DoclingXLSXParser(DoclingParser):
     """Docling-based XLSX parser with table structure."""
 
+    #: The oversized-file fallback (``ExcelParser``) now reads every sheet: the parse cache reads it again.
+    parse_version = 2
+
     def __init__(self):
         super().__init__(ocr_enabled=False, table_structure=True, export_format="markdown")
 
@@ -880,7 +908,7 @@ class DoclingXLSXParser(DoclingParser):
             )
             from docsgpt.parser.file.tabular_parser import ExcelParser
 
-            return _delegate(ExcelParser(), file, errors)
+            return self._delegated(ExcelParser(), file, errors)
         return super().parse_file(file, errors)
 
 
@@ -933,7 +961,7 @@ class DoclingCSVParser(DoclingParser):
             )
             from docsgpt.parser.file.tabular_parser import CSVParser
 
-            return _delegate(CSVParser(), file, errors)
+            return self._delegated(CSVParser(), file, errors)
         return super().parse_file(file, errors)
 
 

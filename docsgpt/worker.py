@@ -2500,7 +2500,8 @@ def _ocr_refused_files(
 
     Args:
         reader: The reader (its ``ocr_refused``); may be None.
-        docs: The documents it returned (their ``ocr_refused`` metadata).
+        docs: The documents it returned, or their chunks (the ``ocr`` of their
+            parse record; ``ocr_refused`` metadata on a parsed document).
         base_dir: The directory the files are under.
 
     Returns:
@@ -2518,7 +2519,8 @@ def _ocr_refused_files(
     kept: Dict[str, str] = {}
     for doc in docs:
         meta = getattr(doc, "extra_info", None) or {}
-        reason, source = meta.get("ocr_refused"), meta.get("source")
+        reason = meta.get("ocr_refused") or _parse_ocr(doc).get("refused")
+        source = meta.get("source")
         if reason and source:
             path = os.path.relpath(source, start=base_dir) if os.path.isabs(str(source)) else str(source)
             kept[path] = str(reason)
@@ -7031,15 +7033,26 @@ def _connector_partial_listing(
     return {"user": user, "name": job_name, "type": source_type, "id": source_id, "status": "partial", **partial}
 
 
+def _parse_ocr(doc: Any) -> Dict[str, Any]:
+    """The ``ocr`` part of a parsed document's (or chunk's) parse record; ``{}`` when it has none.
+
+    A chunk carries no file-level OCR numbers (D20), only its file's parse record.
+    """
+    parse = getattr(doc, "parse", None)
+    ocr = parse.get("ocr") if isinstance(parse, dict) else None
+    return ocr if isinstance(ocr, dict) else {}
+
+
 def _incomplete_files(docs: Iterable[Any], base_dir: Optional[str] = None) -> Dict[str, Tuple[str, str]]:
     """``{path: (kind, error)}`` for files indexed without every page: OCR left some out (``ocr_pages_failed``).
 
-    They count as passing failures, so a later sync reads them again.
+    They count as passing failures, so a later sync reads them again. ``docs``
+    may be parsed documents or their chunks (read through their parse record).
     """
     out: Dict[str, Tuple[str, str]] = {}
     for doc in docs:
         meta = getattr(doc, "extra_info", None) or {}
-        missing = meta.get("ocr_pages_failed")
+        missing = meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed")
         source = meta.get("source")
         if missing and source:
             path = os.path.relpath(source, start=base_dir) if base_dir and os.path.isabs(source) else str(source)

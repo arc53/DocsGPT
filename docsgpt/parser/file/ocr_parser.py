@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Hashable, Iterable, List, Optional, Protocol, Tuple, TypeVar, Union
 
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, page_spans
 from docsgpt.parser.file.base_parser import (
     BaseParser,
     DocumentParseError,
@@ -1037,8 +1038,9 @@ def _reset_usage(engine: OcrEngine) -> None:
 def usage_metadata(engine: OcrEngine) -> Dict[str, int]:
     """Flat ``ocr_*`` usage fields for an engine that reports usage and made requests, else {}.
 
-    Flat integers rather than a nested dict because parser metadata is
-    copied onto every chunk, and not every vector store takes nested values.
+    Parser metadata of the file: the reader puts them in the file's parse
+    record (``ocr``: ``requests``, ``prompt_tokens``, ``completion_tokens``),
+    never on its chunks (D20).
     """
     usage_fn = getattr(engine, "usage", None)
     if not callable(usage_fn):
@@ -1658,7 +1660,8 @@ class NativeOcrPdfParser(BaseParser):
                 pdf.close()
 
         if refused_pages:
-            content = "\n\n".join(text for text in pages_text if text.strip())
+            kept = [(index + 1, text) for index, text in enumerate(pages_text) if text.strip()]
+            content = "\n\n".join(text for _, text in kept)
             self.last_engine = engine.name
             self._last_metadata = {
                 "parse_engine": engine.name,
@@ -1666,6 +1669,9 @@ class NativeOcrPdfParser(BaseParser):
                 "ocr_pages": ocr_pages,
                 "ocr_refused": refused.reason,
                 "ocr_pages_refused": refused_pages,
+                LAYOUT_KEY: {
+                    "pages": page_spans([text for _, text in kept], "\n\n", [number for number, _ in kept]),
+                },
                 **self.last_ocr_usage,
             }
             logger.info(
@@ -1680,6 +1686,7 @@ class NativeOcrPdfParser(BaseParser):
             "parse_engine": engine.name,
             "pdf_pages": page_count,
             "ocr_pages": ocr_pages,
+            LAYOUT_KEY: {"pages": page_spans(pages_text, "\n\n")},
             **self.last_ocr_usage,
         }
         _log_usage(path.name, engine, self.last_ocr_usage)
