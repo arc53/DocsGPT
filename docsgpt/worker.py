@@ -6,6 +6,7 @@ import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import string
@@ -102,7 +103,7 @@ from docsgpt.quotas.payer import (
 )
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
-from docsgpt.storage.db.document_identity import DocumentRecord, records_from_chunks
+from docsgpt.storage.db.document_identity import DocumentRecord, records_from_chunks, url_key
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
 from docsgpt.storage.storage_creator import StorageCreator
@@ -10512,6 +10513,15 @@ def _url_to_virtual_path(value: str) -> str:
 
 
 def _chunk_page_path(metadata) -> str:
+    """Where a chunk's page goes in a wiki copy: a stamped document's ``path``, else the first legacy field set.
+
+    Only the page's place: which chunks make one page is
+    :func:`_chunk_page_key`'s, so two documents that land on one path get two
+    pages (:func:`_unique_page_paths`).
+    """
+    stamped = metadata.get("path") if metadata.get("doc_id") else None
+    if isinstance(stamped, str) and stamped.strip():
+        return stamped
     for key in ("file_path", "file_name", "filename", "title", "source"):
         value = metadata.get(key)
         if value:
@@ -10520,6 +10530,70 @@ def _chunk_page_path(metadata) -> str:
                 value = _url_to_virtual_path(value)
             return value
     return ""
+
+
+def _url_identity(value: Any) -> Optional[str]:
+    """An address's document key (``url_key``: host and query kept, fragment dropped); None for anything else."""
+    if not isinstance(value, str) or "://" not in value:
+        return None
+    try:
+        return url_key(value)
+    except ValueError:
+        return None
+
+
+#: The legacy fields one document's chunks all share (a loader sets them per document).
+_LEGACY_IDENTITY_FIELDS = ("source", "file_path", "file_name", "filename", "url")
+
+
+def _chunk_page_key(metadata: Dict[str, Any], position: int) -> str:
+    """Which page of a wiki copy a chunk belongs to: one per original document, never one per title.
+
+    A stamped chunk goes by its ``doc_id``. A legacy one goes by every field
+    its document's chunks share (an address as its ``url_key``, so two hosts
+    or two queries are two documents); a chunk with none of them, only a
+    title, is a page of its own.
+
+    Args:
+        metadata: The chunk's metadata.
+        position: The chunk's place in the listing, which keys a chunk with nothing else.
+
+    Returns:
+        The group key.
+    """
+    doc_id = metadata.get("doc_id")
+    if isinstance(doc_id, str) and doc_id:
+        return f"doc:{doc_id}"
+    shared = []
+    for field in _LEGACY_IDENTITY_FIELDS:
+        value = metadata.get(field)
+        shared.append(_url_identity(value) or (str(value) if value else ""))
+    if not any(shared):
+        return f"chunk:{position}"
+    return "legacy:" + json.dumps(shared, ensure_ascii=False)
+
+
+def _unique_page_paths(paths: Dict[str, str]) -> Dict[str, str]:
+    """Give each page of a wiki copy its own path: of two on one, the later (by key) gets ``-2`` before its extension.
+
+    Args:
+        paths: ``{page key: relative path}``, each path valid (``_wiki_page_path_from_rel``).
+
+    Returns:
+        ``{page key: relative path}``, no two of them one wiki page path.
+    """
+    taken: set = set()
+    unique: Dict[str, str] = {}
+    for key in sorted(paths, key=lambda k: (paths[k], k)):
+        rel_path = candidate = paths[key]
+        count = 1
+        while _wiki_page_path_from_rel(candidate) in taken:
+            count += 1
+            stem, ext = posixpath.splitext(rel_path)
+            candidate = f"{stem}-{count}{ext}"
+        taken.add(_wiki_page_path_from_rel(candidate))
+        unique[key] = candidate
+    return unique
 
 
 def _chunk_order_hint(metadata):
@@ -10574,9 +10648,10 @@ def convert_source_to_wiki_worker(
 ):
     """Copy an ingested source into a new wiki source, reassembling pages from its chunks.
 
-    Groups the source's existing vector-store chunks by their page path
-    (``metadata.source``), concatenating each group into one wiki page of a
-    new wiki source: ``"<name> (wiki)"``, filed in the original's folder, with
+    Groups the source's existing vector-store chunks by original document
+    (``doc_id``, else the legacy fields its chunks share, never the title
+    alone: ``_chunk_page_key``), concatenating each group into one wiki page
+    of a new wiki source: ``"<name> (wiki)"``, filed in the original's folder, with
     the original's settings and the graph off (``SourceConfig.wiki_enabled``).
     This works uniformly for every source type, including crawler/remote/
     connector sources that hold no stored originals. Chunks with a missing or
@@ -10665,8 +10740,10 @@ def _convert_source_to_wiki(
         settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
     )
 
+    # One page per original document (``_chunk_page_key``), at the path of its first chunk.
     grouped: dict[str, list[tuple[object, str]]] = {}
-    for chunk in store.get_chunks() or []:
+    page_paths: dict[str, str] = {}
+    for position, chunk in enumerate(store.get_chunks() or []):
         metadata = _chunk_metadata(chunk)
         rel_path = _chunk_page_path(metadata)
         text = _chunk_text(chunk)
@@ -10678,7 +10755,9 @@ def _convert_source_to_wiki(
         if _wiki_page_path_from_rel(rel_path) is None:
             skipped.append({"file": rel_path, "reason": "invalid path"})
             continue
-        grouped.setdefault(rel_path, []).append((_chunk_order_hint(metadata), text))
+        key = _chunk_page_key(metadata, position)
+        page_paths.setdefault(key, rel_path)
+        grouped.setdefault(key, []).append((_chunk_order_hint(metadata), text))
 
     if not grouped:
         return {
@@ -10733,9 +10812,9 @@ def _convert_source_to_wiki(
                 copied_from=source_id,
                 **({"owner": user} if author and author != user else {}),
             )
-            for rel_path in sorted(grouped):
+            for key, rel_path in sorted(_unique_page_paths(page_paths).items(), key=lambda item: item[1]):
                 page_path = _wiki_page_path_from_rel(rel_path)
-                entries = grouped[rel_path]
+                entries = grouped[key]
                 if any(hint is not None for hint, _ in entries):
                     entries = sorted(
                         enumerate(entries),
