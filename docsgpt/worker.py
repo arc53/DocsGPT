@@ -1648,6 +1648,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             files_read = True
                             reader_new = SimpleDirectoryReader(
                                 input_files=added_local_files,
+                                # Each chunk's ``source`` is its path in the source (docs/notes.md), not its name.
+                                base_dir=temp_dir,
                                 exclude_hidden=True,
                                 errors="ignore",
                                 file_metadata=metadata_from_filename,

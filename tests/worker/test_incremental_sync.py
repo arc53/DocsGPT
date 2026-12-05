@@ -3325,6 +3325,42 @@ class TestReingestParsesOnlyChangedFiles:
         assert structure["a.md"]["token_count"] == 51
         assert all("bravo" in text for text in store.embedded)
 
+    def test_an_edited_nested_file_keeps_its_path_so_the_next_edit_replaces_it(
+        self, pg_conn, patch_worker_db, task_self, published, monkeypatch,
+    ):
+        from io import BytesIO
+        import hashlib
+
+        store = MemoryStore()
+        files = {"docs/notes.md": b"version one " * 50}
+        storage = MagicMock(name="storage")
+        storage.is_directory.side_effect = lambda p: p == "inputs/dave/src"
+        storage.list_files.side_effect = lambda p: [f"inputs/dave/src/{n}" for n in files]
+        storage.get_file.side_effect = lambda p: BytesIO(files[p[len("inputs/dave/src/"):]])
+        monkeypatch.setattr(worker.StorageCreator, "get_storage", lambda: storage)
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **kw: store,
+        )
+        monkeypatch.setattr(
+            worker, "SimpleDirectoryReader",
+            functools.partial(worker.SimpleDirectoryReader, file_extractor={".md": FlakyParser()}),
+        )
+        store.add_texts(["version one"], [{"source": "docs/notes.md", "file_path": "docs/notes.md"}])
+        src = SourcesRepository(pg_conn).create(
+            "docs", user_id="dave", type="local", file_path="inputs/dave/src",
+            directory_structure={"docs": {"notes.md": {
+                "type": "text/markdown", "size_bytes": 1, "token_count": 1,
+                "sha256": hashlib.sha256(files["docs/notes.md"]).hexdigest(),
+            }}},
+        )
+
+        for version in (b"version two ", b"version three "):
+            files["docs/notes.md"] = version * 50
+            worker.reingest_source_worker(task_self, str(src["id"]), "dave")
+
+        assert set(store.by_source()) == {"docs/notes.md"}
+        assert all("three" in chunk["text"] for chunk in store.chunks.values())
+
 
 # ---------------------------------------------------------------------------
 # The edges: a source deleted mid-sync, failed deletes, unreadable state
