@@ -9,7 +9,9 @@ transaction, Qdrant in two calls that show both sets for a moment), the rebuild
 embeds under a staging id instead (:func:`staging_id`), and the source's
 chunks are replaced only once every new one is stored
 (:func:`promote_staged_index`). Until then searches read the old index; a
-rebuild that fails leaves it as it was.
+rebuild that fails leaves it as it was. The exception is a Qdrant promote
+whose delete of the old points keeps failing: both sets stay searchable
+until the source's next rebuild, whose promote replaces them.
 
 The staged chunks of a rebuild that failed stay under the staging id: the
 next rebuild of the same chunks resumes from them (``ingest_chunk_progress``),
@@ -85,7 +87,10 @@ def promote_staged_index(source_id: str, staged_id: str, expected: int) -> int:
             the live index is kept, and the staged chunks and the source's
             checkpoint are dropped so the next rebuild starts afresh rather
             than resume from them.
-        Exception: Whatever the store raised; the live index is kept.
+        Exception: Whatever the store raised. The live index is kept, except
+            on Qdrant when deleting the old points kept failing after the new
+            ones moved in: both sets then stay searchable until the source's
+            next promote replaces them (``QdrantStore.promote_staged``).
     """
     store = VectorCreator.create_vectorstore(
         settings.VECTOR_STORE, source_id=str(source_id), embeddings_key=settings.EMBEDDINGS_KEY,

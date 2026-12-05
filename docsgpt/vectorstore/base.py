@@ -879,9 +879,12 @@ class BaseVectorStore(ABC):
     def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
         """Replace this source's chunks with the ones a rebuild embedded under ``staging_id``.
 
-        Stores that can do it in one transaction override this (see
-        :meth:`supports_staged_rebuild`); a reader sees either the old chunks
-        or the new ones, never a half-built index.
+        Stores that can swap a staged index in override this (see
+        :meth:`supports_staged_rebuild`); a reader never sees a half-built
+        index. In one transaction (pgvector) a reader sees either the old
+        chunks or the new ones, and a promote that fails keeps the old ones.
+        Qdrant needs two calls: between them a search finds both sets, and
+        when the second fails both stay until the source's next promote.
 
         Args:
             staging_id: The id the rebuild embedded under; its chunks move to this source.
@@ -892,7 +895,8 @@ class BaseVectorStore(ABC):
             The number of chunks moved in.
 
         Raises:
-            StagedIndexIncomplete: The staging id holds another number of chunks than ``expected``.
+            StagedIndexIncomplete: The staging id holds another number of chunks than ``expected``;
+                nothing has changed.
             NotImplementedError: The store cannot swap a staged index in.
         """
         raise NotImplementedError(f"{type(self).__name__} cannot swap in a staged index")
