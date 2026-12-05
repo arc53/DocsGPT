@@ -1,0 +1,105 @@
+"""The upload adapter of the document contract: original paths, and identity stamped on parsed files."""
+
+import pytest
+
+from docsgpt.parser.schema.base import Document
+from docsgpt.parser.upload_documents import stamp_upload_documents, upload_original_paths
+from docsgpt.storage.db.document_identity import document_id
+
+SOURCE = "6a1f2c3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def _manifest(files):
+    return {"version": 1, "generation": "g", "files": {client: {"path": stored, "sha256": None}
+                                                       for client, stored in files.items()}}
+
+
+@pytest.mark.unit
+class TestOriginalPaths:
+    def test_a_manifest_entry_names_the_original_path(self):
+        manifest = _manifest({"гайд/введение.md": "6a0f/1b2c.md", "notes.txt": "notes.txt"})
+        assert upload_original_paths(["6a0f/1b2c.md", "notes.txt"], manifest) == {
+            "6a0f/1b2c.md": "гайд/введение.md",
+            "notes.txt": "notes.txt",
+        }
+
+    def test_an_archive_member_keeps_its_folders(self):
+        manifest = _manifest({"docs/архив/глава 1.md": "docs/9f3e/glava_1.md"})
+        assert upload_original_paths(["docs/9f3e/glava_1.md"], manifest) == {
+            "docs/9f3e/glava_1.md": "docs/архив/глава 1.md",
+        }
+
+    def test_a_file_added_later_takes_its_name_from_the_map_and_its_folder_from_the_manifest(self):
+        """``add`` stores a file in an existing folder and maps only its name; the manifest knows the folder."""
+        manifest = _manifest({"гайд/введение.md": "6a0f/1b2c.md"})
+        names = {"6a0f/report.pdf": "Отчёт.pdf"}
+        assert upload_original_paths(["6a0f/report.pdf"], manifest, names) == {"6a0f/report.pdf": "гайд/Отчёт.pdf"}
+
+    def test_without_a_manifest_the_map_names_top_level_files(self):
+        """A source uploaded before manifests were kept: its map is its only record."""
+        names = '{"a1b2.pdf": "Résumé.pdf"}'
+        assert upload_original_paths(["a1b2.pdf", "sub/x.md"], None, names) == {
+            "a1b2.pdf": "Résumé.pdf",
+            "sub/x.md": "sub/x.md",
+        }
+
+    def test_a_duplicate_recorded_under_its_stored_path_keeps_that_path(self):
+        """Two staged files with one client path: the manifest names the second ``/<stored path>``."""
+        manifest = _manifest({"a.md": "a.md", "/a_2.md": "a_2.md"})
+        assert upload_original_paths(["a.md", "a_2.md"], manifest) == {"a.md": "a.md", "a_2.md": "a_2.md"}
+
+    def test_two_stored_files_never_share_an_original_path(self):
+        """``b.md`` names itself; the file the map also calls ``b.md`` falls back to where it is stored."""
+        manifest = _manifest({"b.md": "b.md"})
+        names = {"x7.md": "b.md"}
+        assert upload_original_paths(["b.md", "x7.md"], manifest, names) == {"b.md": "b.md", "x7.md": "x7.md"}
+
+    def test_unreadable_records_are_ignored(self):
+        assert upload_original_paths(["a.md"], "not json", ["not", "a", "map"]) == {"a.md": "a.md"}
+
+
+def _doc(text, **meta):
+    return Document(text=text, extra_info=meta)
+
+
+@pytest.mark.unit
+class TestStamp:
+    def test_each_file_gets_its_identity_and_the_parser_title_wins(self):
+        docs = [
+            _doc("one", source="6a0f/1b2c.html", title="Getting started", token_count=3),
+            _doc("two", source="6a0f/1b2c.html", title="Getting started"),
+            _doc("three", source="notes.txt", title="notes.txt"),
+        ]
+        paths = {"6a0f/1b2c.html": "гайд/введение.html", "notes.txt": "notes.txt"}
+
+        stamp_upload_documents(docs, SOURCE, paths)
+
+        first = docs[0].extra_info
+        assert first == {
+            "source": "6a0f/1b2c.html",
+            "token_count": 3,
+            "doc_id": str(document_id(SOURCE, "гайд/введение.html")),
+            "doc_key": "гайд/введение.html",
+            "path": "гайд/введение.html",
+            "filename": "введение.html",
+            "title": "Getting started",
+        }
+        assert docs[1].extra_info["doc_id"] == first["doc_id"]
+        assert docs[2].extra_info["title"] == "notes.txt"
+
+    def test_a_title_that_is_only_the_stored_name_becomes_the_original_name(self):
+        docs = [_doc("x", source="a1b2.pdf", title="a1b2.pdf", filename="a1b2.pdf")]
+        stamp_upload_documents(docs, SOURCE, {"a1b2.pdf": "Résumé.pdf"})
+        assert (docs[0].extra_info["title"], docs[0].extra_info["filename"]) == ("Résumé.pdf", "Résumé.pdf")
+
+    def test_an_untitled_file_is_titled_by_its_name(self):
+        docs = [_doc("x", source="dir/a.md")]
+        stamp_upload_documents(docs, SOURCE, {})
+        assert docs[0].extra_info["title"] == "a.md"
+        assert docs[0].extra_info["doc_key"] == "dir/a.md"
+
+    def test_a_document_without_a_source_path_is_left_alone(self):
+        docs = [_doc("x", title="t"), Document(text="y")]
+        stamp_upload_documents(docs, SOURCE, {})
+        assert docs[0].extra_info == {"title": "t"}
+        assert not docs[1].extra_info
