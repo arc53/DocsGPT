@@ -618,3 +618,96 @@ class TestAWikiEmbeddedWithAnotherModel:
 
         store.add_chunks.assert_not_called()
         assert self._model(pg_conn, source_id) == "old-model"
+
+
+class _MemoryStore:
+    """An in-memory wiki store; ``delete_works=False`` fails a delete the way Mongo, Qdrant, Milvus and ES do:
+    logged, counted as 0."""
+
+    def __init__(self):
+        self.chunks: dict = {}
+        self.delete_works = True
+        self._next = 0
+
+    def chunk_ids_by_source_paths(self, paths):
+        return [cid for cid, (_, meta) in self.chunks.items() if meta.get("source") in set(paths)]
+
+    def delete_chunks(self, ids):
+        if not self.delete_works:
+            return 0
+        return len([cid for cid in ids if self.chunks.pop(cid, None) is not None])
+
+    def add_chunks(self, texts, metadatas):
+        for text, meta in zip(texts, metadatas):
+            self._next += 1
+            self.chunks[str(self._next)] = (text, meta)
+
+    def get_chunks(self):
+        return [{"text": text, "metadata": meta} for text, meta in self.chunks.values()]
+
+    def texts(self):
+        return sorted(text for text, _ in self.chunks.values())
+
+
+@pytest.mark.unit
+class TestAPurgeTheStoreRefuses:
+    """A delete the store logs and doesn't count leaves the old chunks searchable: the task fails, to run again."""
+
+    @pytest.fixture
+    def wiki(self, pg_conn, patch_worker_db, held_lock, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        source_id = _seed_source(pg_conn)
+        SourcesRepository(pg_conn).update(source_id, "alice", {"model": settings.EMBEDDINGS_NAME})
+        monkeypatch.setattr(
+            "docsgpt.worker.ChunkerCreator.create_chunker",
+            staticmethod(lambda strategy, **kw: MagicMock(chunk=lambda documents: list(documents))),
+        )
+        store = _MemoryStore()
+        _patch_store(monkeypatch, store)
+        return source_id, WikiPagesRepository(pg_conn), store
+
+    def test_an_edit_whose_old_chunks_stay_fails_without_adding_the_new_text(self, task_self, wiki):
+        source_id, repo, store = wiki
+        repo.upsert(source_id, "/p.md", "old text", updated_via="human")
+        worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "h1", "alice")
+        repo.upsert(source_id, "/p.md", "new text", updated_via="human")
+        store.delete_works = False
+
+        with pytest.raises(RuntimeError, match="could not be deleted"):
+            worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "h2", "alice")
+
+        assert store.texts() == ["old text"]
+        assert repo.get_by_path(source_id, "/p.md")["embed_status"] == "failed"
+
+    def test_a_deleted_page_whose_chunks_stay_fails(self, task_self, wiki):
+        source_id, repo, store = wiki
+        repo.upsert(source_id, "/p.md", "old text", updated_via="human")
+        worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "h1", "alice")
+        repo.delete_by_path(source_id, "/p.md")
+        store.delete_works = False
+
+        with pytest.raises(RuntimeError, match="could not be deleted"):
+            worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "", "alice")
+
+        assert store.texts() == ["old text"]
+
+    def test_chunks_already_gone_are_not_a_failure(self, task_self, wiki):
+        source_id, repo, store = wiki
+        repo.upsert(source_id, "/p.md", "old text", updated_via="human")
+        worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "h1", "alice")
+        repo.delete_by_path(source_id, "/p.md")
+        real_delete = store.delete_chunks
+
+        def _short_count(ids):
+            real_delete(ids)
+            return 0
+
+        store.delete_chunks = _short_count
+
+        result = worker.reembed_wiki_page_worker(task_self, source_id, "/p.md", "", "alice")
+
+        assert result["status"] == "deleted"
+        assert store.texts() == []
+

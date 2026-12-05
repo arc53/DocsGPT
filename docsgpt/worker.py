@@ -8916,7 +8916,10 @@ def _purge_wiki_page_chunks(store: Any, path: str) -> int:
     """Delete the chunks of the page at ``path``, under either path form; returns how many went.
 
     Chunks embedded before they named the page by its tree path carry the
-    leading slash, so both forms go.
+    leading slash, so both forms go. A delete the store logs and doesn't
+    count (MongoDB, Qdrant, Milvus, Elasticsearch) raises rather than leave
+    the old text searchable: the page is then not re-embedded, and the task
+    runs again.
 
     Args:
         store: The wiki's vector store.
@@ -8924,10 +8927,17 @@ def _purge_wiki_page_chunks(store: Any, path: str) -> int:
 
     Returns:
         The number of chunks deleted.
+
+    Raises:
+        RuntimeError: Some of the page's chunks are still stored.
     """
     tree_path = wiki_tree_path(path)
-    stale = store.chunk_ids_by_source_paths([tree_path, f"/{tree_path}"])
-    return store.delete_chunks(stale) if stale else 0
+    paths = [tree_path, f"/{tree_path}"]
+    stale = store.chunk_ids_by_source_paths(paths)
+    if not stale:
+        return 0
+    _delete_chunks_checked(store, stale, lambda: store.chunk_ids_by_source_paths(paths))
+    return len(stale)
 
 
 def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[str, Any]) -> int:
