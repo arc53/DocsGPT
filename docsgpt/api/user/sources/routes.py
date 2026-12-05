@@ -1774,7 +1774,19 @@ def _unsupported_retrieval_warnings(config) -> list:
 
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    if "score_threshold" not in VectorCreator.capabilities(settings.VECTOR_STORE):
+    if "score_threshold" in VectorCreator.capabilities(settings.VECTOR_STORE):
+        return warnings
+    try:
+        per_index = VectorCreator.store_class(settings.VECTOR_STORE).score_threshold_per_index
+    except ValueError:
+        per_index = False
+    if per_index:
+        warnings.append(
+            f"score_threshold applies only where the configured vector store "
+            f"'{settings.VECTOR_STORE}' reports cosine similarity (an index of "
+            f"unit-length vectors); on another index it is ignored."
+        )
+    else:
         warnings.append(
             f"score_threshold is ignored by the configured vector store "
             f"'{settings.VECTOR_STORE}', which does not report cosine "

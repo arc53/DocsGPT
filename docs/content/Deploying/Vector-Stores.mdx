@@ -31,22 +31,26 @@ Changing `VECTOR_STORE` later doesn't move the existing chunks: re-ingest the so
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | List, add and delete single chunks | Wiki pages, **Refresh page**, file-by-file sync, the chunk editor, reopening a citation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Edit a chunk and keep its id | The chunk editor, graph links | ✓ | ✓ | ✓ | slower: the chunk gets a new id | slower: the chunk gets a new id | slower: the chunk gets a new id |
-| Change chunk metadata without embedding again | Metadata-only sync | ✓ | slower: re-embeds | ✓ | slower: re-embeds | slower: re-embeds | slower: re-embeds |
-| Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | – (rebuilds in place) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
-| Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default) | – (L2 distance) | ✓ | – (the store's own score) | – (the store's own score) |
+| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | slower: re-embeds | slower: re-embeds | slower: re-embeds |
+| Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | ✓ (for a moment a search finds both sets) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
+| Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) |
 | Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – |
-| Find a cited chunk without scanning the source | Opening a citation | ✓ | slower: scans | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
+| Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
 | GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – |
-| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | – | ✓ (re-embed script) | – | – | – |
+| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
+
+On Qdrant, a rebuild embeds beside the live points and then moves them in, so searches read the old chunks until it finishes; for the moment between moving the new points in and deleting the old ones, a search can find both. The re-embed script rewrites vectors in place, so it needs a model of the collection's width: for a model of another width, point `QDRANT_COLLECTION_NAME` at a new collection and re-ingest.
+
+FAISS reports cosine similarity for an index whose vectors are all unit length, which the bundled local models and OpenAI's produce; it records that when the index is saved and checks an index saved before 1.3.0 once when it opens. An index of other vectors reports L2 distance (lower is better) and ignores the threshold.
 
 ## What the app does with this
 
 The app asks the store what it can do, never its name:
 
 - `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, and the retriever picker says when hybrid or GraphRAG needs pgvector. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
-- Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored.
+- Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored. On FAISS the threshold depends on the index, so the source settings don't show it; a saved one applies wherever the index reports cosine, and **Test retrieval** labels each score.
 - `docsgpt doctor` prints the store and its tier, and warns when a setting asks for something the store can't do, such as `GRAPHRAG_ENABLED` on FAISS or Qdrant.
 
 The capability names are `stable_chunk_ids`, `metadata_rewrite`, `staged_rebuild`, `score_threshold`, `keyword_search`, `keyed_lookup`, `graphrag` and `ops_tooling`, in the order of the rows above after the first. Each store declares them in [`docsgpt/vectorstore/`](https://github.com/arc53/DocsGPT/tree/main/docsgpt/vectorstore).

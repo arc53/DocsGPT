@@ -675,6 +675,11 @@ class BaseVectorStore(ABC):
         """
         return None
 
+    # Whether ``score_threshold`` holds for some of the store's indexes and
+    # not others (FAISS: an index of unit vectors reports cosine), so the
+    # store can't declare the capability but applies it where it can.
+    score_threshold_per_index = False
+
     # What ``search_with_scores`` reports, so a caller can label the number.
     # ``cosine_similarity`` is higher-is-better in [0, 1]; ``l2_distance`` is
     # lower-is-better and unbounded. None = this store reports no score.

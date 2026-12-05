@@ -33,3 +33,13 @@ def test_qdrant_warns_unless_its_distance_is_cosine(monkeypatch):
 def test_no_threshold_no_warning(monkeypatch):
     monkeypatch.setattr(routes.settings, "VECTOR_STORE", "faiss")
     assert routes._unsupported_retrieval_warnings(_config(threshold=None)) == []
+
+
+@pytest.mark.unit
+def test_faiss_says_the_threshold_holds_on_an_index_of_unit_vectors(monkeypatch):
+    monkeypatch.setattr(routes.settings, "VECTOR_STORE", "faiss")
+    [warning] = routes._unsupported_retrieval_warnings(_config())
+    assert "unit-length vectors" in warning
+    monkeypatch.setattr(routes.settings, "VECTOR_STORE", "elasticsearch")
+    [warning] = routes._unsupported_retrieval_warnings(_config())
+    assert "does not report cosine" in warning

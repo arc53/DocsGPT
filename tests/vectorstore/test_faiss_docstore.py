@@ -203,3 +203,28 @@ class TestRealLegacyFixture:
         )
         assert restored == documents
         assert restored_mapping == mapping
+
+
+@pytest.mark.unit
+class TestJsonSidecarRecords:
+    def test_the_unit_vector_flag_round_trips(self):
+        from docsgpt.vectorstore.faiss_docstore import read_json_sidecar
+
+        assert read_json_sidecar(dump_json_sidecar(DOCUMENTS, MAPPING, "ab" * 32, True)).unit_vectors is True
+        assert read_json_sidecar(dump_json_sidecar(DOCUMENTS, MAPPING, "ab" * 32, False)).unit_vectors is False
+
+    def test_an_older_sidecar_records_no_flag(self):
+        from docsgpt.vectorstore.faiss_docstore import read_json_sidecar
+
+        assert read_json_sidecar(dump_json_sidecar(DOCUMENTS, MAPPING)).unit_vectors is None
+        assert b"unit_vectors" not in dump_json_sidecar(DOCUMENTS, MAPPING)
+
+    def test_values_json_has_no_type_for_are_written_as_strings(self):
+        import datetime
+
+        from docsgpt.vectorstore.faiss_docstore import read_json_sidecar
+
+        when = datetime.datetime(2026, 1, 2, 3, 4, 5)
+        documents = {"id": {"page_content": "t", "metadata": {"at": when, "b": b"\xff", "s": {2, 1}}}}
+        restored = read_json_sidecar(dump_json_sidecar(documents, {0: "id"})).documents
+        assert restored["id"]["metadata"] == {"at": "2026-01-02T03:04:05", "b": "/w==", "s": [1, 2]}
