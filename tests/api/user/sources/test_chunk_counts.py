@@ -126,3 +126,49 @@ def test_a_failed_delete_leaves_the_counts(app, pg_conn):
         lambda: DeleteChunk().delete(),
     )
     assert _totals(pg_conn, src) == (100, 10, 1000)
+
+
+class TestModelMismatch:
+    """A chunk write on a source built by another embedding model is refused: re-ingest to edit."""
+
+    def _old_source(self, pg_conn) -> dict:
+        return SourcesRepository(pg_conn).create("src", user_id=USER, model="old-model")
+
+    def test_add_is_refused_with_a_stable_code(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        src = self._old_source(pg_conn)
+        store = MagicMock()
+        response = _call(
+            app, pg_conn, store, "/api/add_chunk", "POST", lambda: AddChunk().post(),
+            json={"id": str(src["id"]), "text": "x"},
+        )
+        assert response.status_code == 409
+        assert response.json["code"] == "embedding_model_mismatch"
+        assert response.json["source_model"] == "old-model" and response.json["current_model"] == "emb"
+        store.add_chunk.assert_not_called()
+
+    def test_edit_is_refused(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import UpdateChunk
+
+        src = self._old_source(pg_conn)
+        store = MagicMock()
+        response = _call(
+            app, pg_conn, store, "/api/update_chunk", "PUT", lambda: UpdateChunk().put(),
+            json={"id": str(src["id"]), "chunk_id": "c", "text": "y"},
+        )
+        assert response.status_code == 409 and response.json["code"] == "embedding_model_mismatch"
+        store.update_chunk.assert_not_called()
+
+    def test_delete_still_works(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import DeleteChunk
+
+        src = self._old_source(pg_conn)
+        store = MagicMock()
+        store.get_chunks.return_value = [{"doc_id": "c", "text": "t", "metadata": {}}]
+        store.delete_chunk.return_value = True
+        response = _call(
+            app, pg_conn, store, f"/api/delete_chunk?id={src['id']}&chunk_id=c", "DELETE",
+            lambda: DeleteChunk().delete(),
+        )
+        assert response.status_code == 200

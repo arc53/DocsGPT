@@ -31,3 +31,15 @@ def test_store_totals_of_a_store_that_cannot_list_are_unknown():
         raise RuntimeError("down")
 
     assert store_totals(SimpleNamespace(get_chunks=broken)) == {}
+
+
+def test_same_model_reads_aliases_and_the_legacy_default():
+    from docsgpt.storage.db.source_record import same_model, source_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY, MPNET
+
+    assert same_model("custom-a", "custom-a")
+    assert not same_model("custom-a", "custom-b")
+    assert same_model(MPNET.name, DEFAULT_LEGACY)
+    # A row without a model pre-dates the column: it is the legacy model.
+    assert source_model({"model": None}) == DEFAULT_LEGACY
+    assert source_model({"model": "custom-a"}) == "custom-a"

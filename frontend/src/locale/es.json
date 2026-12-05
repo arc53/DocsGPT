@@ -4735,6 +4735,7 @@
         "busy": "Hay otro cambio en curso en esta fuente. Inténtalo de nuevo cuando termine.",
         "delete": "No se pudo eliminar el fragmento",
         "load": "No se pudieron cargar los fragmentos",
+        "reingest": "Esta fuente se indexó con otro modelo de embeddings. Vuelve a indexarla para editar sus fragmentos.",
         "save": "No se pudo guardar el fragmento"
       },
       "chunkPosition": "Fragmento {{n}} de {{total}} · {{tokens}} tokens",

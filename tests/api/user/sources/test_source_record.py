@@ -104,3 +104,14 @@ class TestFields:
         repo.create("newer", user_id=USER, date=datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc))
         rows = _paginated(app, pg_conn, "&sort=last_synced_at&order=asc")
         assert [row["name"] for row in rows] == ["older", "newer"]
+
+    def test_the_model_is_the_one_that_built_the_index(self, app, pg_conn):
+        from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+        repo = SourcesRepository(pg_conn)
+        repo.create("built", user_id=USER, model="old-model")
+        repo.create("legacy", user_id=USER)
+        with patch("docsgpt.api.user.sources.routes.settings.EMBEDDINGS_NAME", "new-model"):
+            for rows in _both(app, pg_conn):
+                assert rows["built"]["model"] == "old-model"
+                assert rows["legacy"]["model"] == DEFAULT_LEGACY

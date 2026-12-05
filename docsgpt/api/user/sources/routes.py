@@ -585,7 +585,6 @@ class CombinedJson(Resource):
                 entry = {
                     "id": str(index["id"]),
                     "name": index.get("name"),
-                    "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
                     **record_fields(index),
                     "syncFrequency": index.get("sync_frequency", ""),
@@ -842,7 +841,6 @@ class PaginatedSources(Resource):
                 entry = {
                     "id": str(doc["id"]),
                     "name": doc.get("name", ""),
-                    "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
                     **record_fields(doc),
                     "syncFrequency": doc.get("sync_frequency", ""),

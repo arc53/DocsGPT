@@ -891,6 +891,27 @@ describe('Chunks', () => {
     );
   });
 
+  it('an add refused for another embedding model says to re-ingest', async () => {
+    const mismatch = async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        error: 'Re-ingest it to edit its chunks.',
+        code: 'embedding_model_mismatch',
+      }),
+    });
+    service.addChunk.mockImplementation(mismatch);
+    await render({ embedded: true, path: 'a.md' });
+    await act(async () => buttonByText('settings.sources.addChunk')!.click());
+    await act(async () =>
+      setFieldValue(drawer()!.querySelector('textarea')!, 'Fresh'),
+    );
+    await act(async () => buttonByText('modals.chunk.add')!.click());
+    expect(drawer()!.querySelector('[data-slot="alert"]')!.textContent).toBe(
+      'settings.sources.chunkErrors.reingest',
+    );
+  });
+
   it('a delete refused while the source is busy says so in the dialog', async () => {
     service.deleteChunk.mockImplementation(busy);
     await render({ embedded: true });

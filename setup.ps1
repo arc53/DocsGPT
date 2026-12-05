@@ -476,6 +476,7 @@ function Ensure-VectorStore {
 function Configure-Embeddings {
     Write-Host ""
     Write-ColorText "Embeddings Configuration" -ForegroundColor "White" -Bold
+    Write-ColorText "Changing the model of an install that already has sources: chunk editing stops on those sources until each is re-ingested (or run python -m docsgpt.scripts.reembed)." -ForegroundColor "Yellow"
     Write-ColorText "Choose your embeddings provider:" -ForegroundColor "White"
     Write-ColorText "1) Granite multilingual (default, local)" -ForegroundColor "Yellow"
     Write-ColorText "2) OpenAI Embeddings" -ForegroundColor "Yellow"

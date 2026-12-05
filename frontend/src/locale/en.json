@@ -4590,6 +4590,7 @@
         "busy": "Another change to this source is running. Try again once it’s done.",
         "delete": "Could not delete the chunk",
         "load": "Could not load the chunks",
+        "reingest": "This source was indexed with a different embedding model. Re-ingest it to edit its chunks.",
         "save": "Could not save the chunk"
       },
       "chunkPosition": "Chunk {{n}} of {{total}} · {{tokens}} tokens",

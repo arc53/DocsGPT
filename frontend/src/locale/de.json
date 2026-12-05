@@ -4569,6 +4569,7 @@
         "busy": "Gerade läuft eine andere Änderung an dieser Quelle. Versuche es erneut, sobald sie fertig ist.",
         "delete": "Der Chunk konnte nicht gelöscht werden",
         "load": "Die Chunks konnten nicht geladen werden",
+        "reingest": "Diese Quelle wurde mit einem anderen Embedding-Modell indexiert. Indexiere sie neu, um ihre Chunks zu bearbeiten.",
         "save": "Der Chunk konnte nicht gespeichert werden"
       },
       "chunkPosition": "Chunk {{n}} von {{total}} · {{tokens}} Tokens",

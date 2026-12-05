@@ -348,6 +348,7 @@ ensure_vector_store() {
 # Embeddings configuration
 configure_embeddings() {
     echo -e "\n${DEFAULT_FG}${BOLD}Embeddings Configuration${NC}"
+    echo -e "${YELLOW}Changing the model of an install that already has sources: chunk editing stops on those sources until each is re-ingested (or run python -m docsgpt.scripts.reembed).${NC}"
     echo -e "${DEFAULT_FG}Choose your embeddings provider:${NC}"
     echo -e "${YELLOW}1) Granite multilingual (default, local)${NC}"
     echo -e "${YELLOW}2) OpenAI Embeddings${NC}"

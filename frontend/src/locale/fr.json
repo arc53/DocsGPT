@@ -4735,6 +4735,7 @@
         "busy": "Une autre modification de cette source est en cours. Réessayez une fois qu’elle est terminée.",
         "delete": "Impossible de supprimer le fragment",
         "load": "Impossible de charger les fragments",
+        "reingest": "Cette source a été indexée avec un autre modèle d’embeddings. Réindexez-la pour modifier ses fragments.",
         "save": "Impossible d’enregistrer le fragment"
       },
       "chunkPosition": "Fragment {{n}} sur {{total}} · {{tokens}} jetons",

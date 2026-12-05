@@ -18,6 +18,7 @@ from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import same_model, source_model
 from docsgpt.utils import check_required_fields, num_tokens_from_string
 from docsgpt.vectorstore.base import InvalidChunkMetadataError, ParentClearError
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -31,6 +32,10 @@ INJECTION_REVIEW_MAX = 1000
 _CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
 
 _BUSY_NOTE = " 409 (code source_busy) while a sync or page change on the source runs."
+_MODEL_NOTE = (
+    " 409 (code embedding_model_mismatch, with source_model and current_model) when the source was indexed "
+    "with another embedding model: re-ingest it to edit its chunks."
+)
 
 
 def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
@@ -54,6 +59,38 @@ def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
     with db_readonly() as conn:
         doc, _ra = load_source(conn, doc_id, user, action)
     return doc
+
+
+#: The code of a chunk write refused because the source's index was built by another embedding model.
+MODEL_MISMATCH = "embedding_model_mismatch"
+
+
+def _model_refusal(doc: dict):
+    """The 409 for a chunk add or edit on a source built by another embedding model, or ``None``.
+
+    A chunk embedded with the current model in an index built by another
+    would mix two vector spaces in one index, and the source's model can't
+    be assumed loadable after a switch: the source has to be re-ingested.
+    A delete embeds nothing and is not refused; a wiki page edit takes its
+    own route.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        Optional[Response]: The refusal (code ``embedding_model_mismatch``), or ``None``.
+    """
+    built_with = source_model(doc)
+    if same_model(built_with, settings.EMBEDDINGS_NAME):
+        return None
+    return error_response(
+        f"This source was indexed with {built_with}, and the current embedding model is "
+        f"{settings.EMBEDDINGS_NAME}. Re-ingest it to edit its chunks.",
+        409,
+        code=MODEL_MISMATCH,
+        source_model=built_with,
+        current_model=settings.EMBEDDINGS_NAME,
+    )
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -442,7 +479,7 @@ class AddChunk(Resource):
         )
     )
     @api.doc(
-        description="Adds a new chunk to the document." + _BUSY_NOTE,
+        description="Adds a new chunk to the document." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -469,6 +506,9 @@ class AddChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
+        refusal = _model_refusal(doc)
+        if refusal is not None:
+            return refusal
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
@@ -582,7 +622,7 @@ class UpdateChunk(Resource):
         )
     )
     @api.doc(
-        description="Updates an existing chunk in the document." + _BUSY_NOTE,
+        description="Updates an existing chunk in the document." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def put(self):
         decoded_token = request.decoded_token
@@ -611,6 +651,9 @@ class UpdateChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
+        refusal = _model_refusal(doc)
+        if refusal is not None:
+            return refusal
         try:
             with edit_lock(str(doc["id"])):
                 return _update_chunk(doc, chunk_id, text, metadata, actor_id=user)

@@ -7,6 +7,7 @@ import math
 from typing import Any, Iterable, Optional
 
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY, resolve
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,36 @@ def coerce_count(value: Any) -> Optional[int]:
     if not math.isfinite(number) or number < 0:
         return None
     return int(round(number))
+
+
+def source_model(row: dict) -> str:
+    """The embedding model that built a source's index.
+
+    A row without one pre-dates the column, so it was built by the legacy
+    model (as the boot mismatch check reads it), not by an unknown one.
+
+    Args:
+        row: A ``sources`` row.
+
+    Returns:
+        The model's name.
+    """
+    return row.get("model") or DEFAULT_LEGACY
+
+
+def same_model(a: Optional[str], b: Optional[str]) -> bool:
+    """Whether two embedding model names are the same model, an alias read as its model.
+
+    An unregistered name matches only the same string.
+
+    Args:
+        a: A model name.
+        b: Another.
+
+    Returns:
+        True for the same model.
+    """
+    return (resolve(a) or a) == (resolve(b) or b)
 
 
 def _text_of(item: Any) -> str:
@@ -111,12 +142,15 @@ def record_fields(row: dict) -> dict:
         not an operational write) and ``last_synced_at`` (the last ingest,
         sync or reingest), with ``date``, its old name, kept one release for
         widget and extension callers. None of them is a document's date.
+        ``model`` is the one that built the index (``source_model``), not
+        the current setting.
     """
     return {
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
         "last_synced_at": row.get("date"),
         "date": row.get("date"),
+        "model": source_model(row),
         "tokens": coerce_count(row.get("tokens")),
         "chunk_count": coerce_count(row.get("chunk_count")),
         "byte_size": coerce_count(row.get("byte_size")),
