@@ -122,6 +122,25 @@ def _routines(store_type: str) -> Tuple[Callable[[], List[str]], Callable[..., T
     return routines
 
 
+def reembed_source(store_type: str, source_id: str, batch_size: int = DEFAULT_BATCH_SIZE) -> Tuple[int, int]:
+    """Re-embed one source's stored chunks with the configured model, as a run of this script does.
+
+    It leaves ``sources.model`` alone: the caller records it.
+
+    Args:
+        store_type: A ``VECTOR_STORE`` with the ``ops_tooling`` capability.
+        source_id: The source whose chunks to re-embed.
+        batch_size: Chunks per embed call.
+
+    Returns:
+        ``(chunks_seen, chunks_written)``.
+
+    Raises:
+        ReembedError: The store has no routine here, or can't hold the model's width.
+    """
+    return _routines(store_type)[1](source_id, batch_size, False)
+
+
 def list_source_ids(store_type: str) -> List[str]:
     """Every source id that has vectors in the configured store.
 

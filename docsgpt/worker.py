@@ -1298,6 +1298,45 @@ _REINGEST_NO_FILES = "This source keeps no files to re-ingest; sync it to rebuil
 _REINGEST_WIKI = "This source is a wiki now; its pages are edited in place and it isn't re-ingested"
 
 
+def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[int]:
+    """Re-embed a source built by another embedding model with the configured one, and record the model.
+
+    A reingest reads only the files that changed, and their chunks must not sit
+    beside another model's vectors (see ``_can_edit_index_in_place``). So the
+    source's stored chunks are re-embedded first, as ``docsgpt reembed`` does:
+    their ids, chunk edits and graph vectors stay.
+
+    Args:
+        source: The source's row, read under its index lock.
+        user: The source's owner.
+
+    Returns:
+        How many chunks were re-embedded, or ``None`` when the source already has the configured model.
+
+    Raises:
+        ReembedError: The vector store can't re-embed a source, or can't hold the model's width.
+    """
+    from docsgpt.scripts import reembed
+    from docsgpt.storage.db.source_record import same_model, source_model
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    built_with = source_model(source)
+    if same_model(built_with, settings.EMBEDDINGS_NAME):
+        return None
+    store_type = (settings.VECTOR_STORE or "").lower()
+    if "ops_tooling" not in VectorCreator.capabilities(store_type):
+        raise reembed.ReembedError(
+            f"This source was indexed with {built_with}, and the current embedding model is "
+            f"{settings.EMBEDDINGS_NAME}. The {store_type} vector store can't re-embed it: "
+            "delete the source and add its files again"
+        )
+    _seen, written = reembed.reembed_source(store_type, str(source["id"]))
+    with db_session() as conn:
+        SourcesRepository(conn).update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+    logging.info("Re-embedded %d chunk(s) of source %s with %s", written, source["id"], settings.EMBEDDINGS_NAME)
+    return written
+
+
 def reingest_source_worker(self, source_id, user, actor_id=None):
     """
     Re-ingestion worker that handles incremental updates by:
@@ -1326,6 +1365,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         ``completed`` (carrying ``chunks_added`` / ``chunks_deleted``),
         or ``failed``. v1 limitation; revisit if reingest gains a
         progress-driven UI.
+
+        A source built by another embedding model than the configured one
+        has its stored chunks re-embedded with it first, and the model
+        recorded (``_reembed_for_current_model``), so its new chunks never sit
+        beside another model's vectors; a vector store that can't re-embed it
+        refuses the run (``reason`` ``model``).
 
         A source that keeps no files (a Website, crawler or connector
         source) or is a wiki is refused with a ``failed`` event (``reason``
@@ -1424,6 +1469,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         if _is_wiki_config(source.get("config")):
             # Converted while this waited: the wiki's pages are the source now.
             return _not_run("wiki", _REINGEST_WIKI)
+        from docsgpt.scripts.reembed import ReembedError
+
+        try:
+            reembedded = _reembed_for_current_model(source, user)
+        except ReembedError as err:
+            return _not_run("model", str(err))
         # Re-chunk with the source's persisted config (classic defaults
         # when absent/empty), keeping reingest consistent with ingest.
         cfg = SourceConfig.parse(source.get("config"))
@@ -1538,6 +1589,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             "no_changes": True,
                             "chunks_added": 0,
                             "chunks_deleted": 0,
+                            "reembedded": reembedded or 0,
                         },
                         scope={"kind": "source", "id": source_id},
                     )
@@ -1552,6 +1604,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         # sync left them; a client keeps no "up to date"
                         # record of its own otherwise.
                         "index_current": index_current,
+                        # Chunks re-embedded because the source had another model.
+                        "reembedded": reembedded or 0,
                     }
 
                 vector_store = VectorCreator.create_vectorstore(
@@ -1849,6 +1903,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "operation": "reingest",
                     "chunks_added": added,
                     "chunks_deleted": deleted,
+                    "reembedded": reembedded or 0,
                     "tokens": int(total_tokens) if "total_tokens" in locals() else 0,
                 }
                 if inner_warnings or read_notes:
@@ -1872,6 +1927,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "modified_files": modified_files,
                     "chunks_added": added,
                     "chunks_deleted": deleted,
+                    "reembedded": reembedded or 0,
                     "index_current": index_current,
                 }
             except Exception as e:
