@@ -1,0 +1,215 @@
+"""The vector store contract (M07): each store does what its tier and declared capabilities promise.
+
+Every test runs once per store (``backend`` in this folder's conftest). The
+basic contract runs on all of them; a capability's test runs only on a store
+that declares it, so a store can't claim what it fails. The tier test checks
+that each store declares what its tier promises (M00).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from docsgpt.retriever.labels import chunk_key
+from docsgpt.vectorstore.base import CAPABILITIES
+from tests.vectorstore.contract.conftest import THRESHOLD_FIXTURE, THRESHOLD_QUERY
+
+pytestmark = pytest.mark.unit
+
+#: Metadata every store must give back as it was given: nested objects, an ISO
+#: date (dates travel as strings in the contract), unicode, quotes, backslashes.
+METADATA = {
+    "source": "docs/guide.md",
+    "title": 'He said "hi" and \'bye\'',
+    "nested": {"pages": [1, {"from": "p. 3", "to": None}], "flag": True, "ratio": 0.5},
+    "origin_date": "2026-12-05T10:30:00+00:00",
+    "unicode": "Grüße — 你好 🚀 Ωμέγα",
+    "path": "C:\\Users\\docs\\a\\b.md",
+    "pattern": "\\d+\\.\\w+",
+}
+
+EDITED = {**METADATA, "title": "Ünïcode \"edited\" \\ title", "nested": {"pages": [], "deep": {"a": {"b": "c"}}}}
+
+#: What the standard tier promises (M00): everything but keyword search and GraphRAG.
+STANDARD = {"metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling"}
+
+
+def _caps(backend) -> frozenset:
+    return backend.cls.capabilities()
+
+
+def _requires(backend, capability: str) -> None:
+    if capability not in _caps(backend):
+        pytest.skip(f"{backend.name} does not declare {capability}")
+
+
+def _carries(metadata: dict, expected: dict) -> bool:
+    """Whether ``metadata`` holds every key of ``expected`` with the same value (a store may add its own)."""
+    return all(metadata.get(key) == value for key, value in expected.items())
+
+
+def _chunks(store) -> dict:
+    return {str(chunk["doc_id"]): chunk for chunk in store.get_chunks()}
+
+
+def _thresholded(backend):
+    """The threshold fixture in a source of its own."""
+    store = backend.make("threshold")
+    store.add_chunks(list(THRESHOLD_FIXTURE), [{"source": f"{i}.txt"} for i in range(len(THRESHOLD_FIXTURE))])
+    return backend.make("threshold")
+
+
+class TestTierPromise:
+    def test_the_declared_capabilities_are_what_the_tier_promises(self, backend):
+        caps, tier = _caps(backend), backend.cls.tier
+        assert caps <= CAPABILITIES
+        if tier == "full":
+            assert caps == CAPABILITIES
+        elif tier == "standard":
+            assert STANDARD <= caps
+            assert not caps & {"keyword_search", "graphrag"}
+            assert "score_threshold" in caps or backend.cls.score_threshold_per_index
+        else:
+            assert tier == "basic"
+            assert not caps & {"staged_rebuild", "keyword_search", "graphrag", "ops_tooling"}
+
+
+class TestBasicContract:
+    """Every store: metadata round trip, single chunks, deleting a source."""
+
+    def test_metadata_survives_add_search_list_and_update(self, backend):
+        store = backend.make("src")
+        [chunk_id] = store.add_chunks(["Round trip of awkward metadata."], [METADATA])
+        store = backend.make("src")
+
+        hits = store.search("Round trip of awkward metadata.", k=1)
+        assert hits[0].page_content == "Round trip of awkward metadata."
+        assert _carries(hits[0].metadata, METADATA)
+
+        listed = _chunks(store)
+        assert _carries(listed[str(chunk_id)]["metadata"], METADATA)
+
+        new_id = str(store.update_chunk(str(chunk_id), "Round trip, edited.", EDITED))
+        listed = _chunks(backend.make("src"))
+        assert listed[new_id]["text"] == "Round trip, edited."
+        assert _carries(listed[new_id]["metadata"], EDITED)
+        assert [c["text"] for c in listed.values()] == ["Round trip, edited."]
+
+    def test_single_chunks_are_added_and_deleted(self, backend):
+        store = backend.make("src")
+        first = str(store.add_chunk("First single chunk.", {"source": "a.txt"}))
+        second = str(store.add_chunk("Second single chunk.", {"source": "b.txt"}))
+        assert set(_chunks(backend.make("src"))) == {first, second}
+
+        assert backend.make("src").delete_chunk(first) is True
+        assert set(_chunks(backend.make("src"))) == {second}
+        assert backend.make("src").delete_chunks([second]) == 1
+        assert _chunks(backend.make("src")) == {}
+
+    def test_deleting_a_source_leaves_the_others(self, backend):
+        backend.make("doomed").add_chunks(["Doomed one.", "Doomed two."], [{}, {}])
+        backend.make("kept").add_chunks(["Kept one."], [{}])
+
+        # As the app deletes a source: its index files where the store builds them, else through the store.
+        if backend.cls.builds_index_files():
+            from docsgpt.storage.storage_creator import StorageCreator
+
+            backend.cls.delete_index_files(StorageCreator.get_storage(), "doomed")
+        else:
+            backend.make("doomed").delete_index()
+
+        assert _chunks(backend.make("doomed")) == {}
+        assert [c["text"] for c in _chunks(backend.make("kept")).values()] == ["Kept one."]
+        assert backend.make("doomed").search("Doomed one.", k=2) == []
+
+
+class TestStandardAndFull:
+    """What a standard or full store promises beyond the basic contract, each behind its capability."""
+
+    def test_a_threshold_of_0_8_filters_the_fixture_identically(self, backend):
+        store = _thresholded(backend)
+        if "score_threshold" not in _caps(backend) and not backend.cls.score_threshold_per_index:
+            pytest.skip(f"{backend.name} does not declare score_threshold")
+        assert store.score_kind == "cosine_similarity"
+
+        hits = store.search_with_scores(THRESHOLD_QUERY, k=4, score_threshold=0.8)
+
+        assert [doc.page_content for doc, _ in hits] == ["alpha one", "alpha near"]
+        assert [score for _, score in hits] == pytest.approx([1.0, 0.9], abs=1e-4)
+
+    def test_without_a_threshold_every_hit_comes_back(self, backend):
+        store = _thresholded(backend)
+        assert len(store.search_with_scores(THRESHOLD_QUERY, k=4)) == 4
+
+    def test_a_metadata_rewrite_embeds_nothing(self, backend, embeddings):
+        _requires(backend, "metadata_rewrite")
+        store = backend.make("src")
+        ids = [str(i) for i in store.add_chunks(["Rewrite me.", "And me."], [METADATA, METADATA])]
+        store = backend.make("src")
+        before = embeddings.documents_embedded
+
+        assert store.update_chunks_metadata({ids[0]: EDITED, ids[1]: {"source": "moved.txt"}}) == 2
+
+        assert embeddings.documents_embedded == before
+        listed = _chunks(backend.make("src"))
+        assert _carries(listed[ids[0]]["metadata"], EDITED)
+        assert _carries(listed[ids[1]]["metadata"], {"source": "moved.txt"})
+        assert listed[ids[0]]["text"] == "Rewrite me."
+
+    def test_an_edit_keeps_the_chunk_id(self, backend):
+        _requires(backend, "stable_chunk_ids")
+        store = backend.make("src")
+        [chunk_id] = [str(i) for i in store.add_chunks(["Before the edit."], [METADATA])]
+
+        assert str(backend.make("src").update_chunk(chunk_id, "After the edit.", EDITED)) == chunk_id
+
+        assert _chunks(backend.make("src"))[chunk_id]["text"] == "After the edit."
+
+    def test_a_failed_rebuild_leaves_the_previous_index_searchable(self, backend):
+        _requires(backend, "staged_rebuild")
+        backend.make("src").add_chunks(["The old index answers."], [{"source": "old.txt"}])
+
+        backend.fail_rebuild("src", ["The new index, never swapped in."])
+
+        live = backend.make("src")
+        assert [doc.page_content for doc in live.search("The old index answers.", k=5)] == ["The old index answers."]
+        assert [c["text"] for c in _chunks(live).values()] == ["The old index answers."]
+
+    def test_a_keyed_lookup_does_not_list_the_source(self, backend):
+        _requires(backend, "keyed_lookup")
+        store = backend.make("src")
+        store.add_chunks(["Cited passage one.", "Cited passage two."], [METADATA, {}])
+        store = backend.make("src")
+        wanted = next(c for c in _chunks(store).values() if c["text"] == "Cited passage one.")
+
+        with backend.no_listing(store):
+            found = store.get_chunk_by_key(chunk_key("Cited passage one."))
+            missing = store.get_chunk_by_key("0" * 32)
+
+        assert found["doc_id"] == str(wanted["doc_id"])
+        assert found["text"] == "Cited passage one."
+        assert _carries(found["metadata"], METADATA)
+        assert missing is None
+
+    def test_search_hits_carry_the_chunk_id(self, backend):
+        if backend.cls.tier not in ("full", "standard"):
+            pytest.skip(f"{backend.name} is {backend.cls.tier}: hits carry no id")
+        store = _thresholded(backend)
+        ids = {c["text"]: str(c["doc_id"]) for c in _chunks(store).values()}
+
+        for doc, _ in store.search_with_scores(THRESHOLD_QUERY, k=4):
+            assert doc.doc_id == ids[doc.page_content]
+
+
+class TestFullOnly:
+    def test_keyword_search_ranks_an_exact_term_first(self, backend):
+        _requires(backend, "keyword_search")
+        store = backend.make("src")
+        store.add_chunks(
+            ["Ships carry freight across oceans.", "The zeppelin manifest lists cargo.", "Trains carry freight."],
+            [{}, {}, {}],
+        )
+
+        hits = backend.make("src").keyword_search("zeppelin", k=3)
+
+        assert hits[0].page_content == "The zeppelin manifest lists cargo."
