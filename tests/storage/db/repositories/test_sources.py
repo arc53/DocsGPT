@@ -31,20 +31,30 @@ class TestCreate:
 
 
 class TestCreateConnectorFields:
-    def test_persists_sync_and_retriever(self, pg_conn):
+    def test_persists_sync_fields(self, pg_conn):
         repo = _repo(pg_conn)
         doc = repo.create(
             "connector-src",
             user_id="u",
-            retriever="classic",
             sync_frequency="daily",
             tokens="1234",
             file_path="/var/lib/docsgpt/u/src",
         )
-        assert doc["retriever"] == "classic"
+        # The retriever lives in config.retrieval only.
+        assert "retriever" not in doc and "credential_mode" not in doc
         assert doc["sync_frequency"] == "daily"
-        assert doc["tokens"] == "1234"
+        # A count sent as text (a worker's form field) is stored as a number.
+        assert doc["tokens"] == 1234
         assert doc["file_path"] == "/var/lib/docsgpt/u/src"
+
+    def test_a_count_that_is_not_a_number_is_stored_as_unknown(self, pg_conn):
+        repo = _repo(pg_conn)
+        doc = repo.create("s", user_id="u", tokens="about 5k")
+        assert doc["tokens"] is None
+        repo.update(str(doc["id"]), "u", {"tokens": "77.4"})
+        assert repo.get(str(doc["id"]), "u")["tokens"] == 77
+        repo.update(str(doc["id"]), "u", {"tokens": -3})
+        assert repo.get(str(doc["id"]), "u")["tokens"] is None
 
     def test_remote_data_accepts_dict(self, pg_conn):
         repo = _repo(pg_conn)
@@ -212,6 +222,17 @@ class TestListForUser:
         results = repo.list_for_user("u", sort_field="name", sort_order="asc")
         assert [r["name"] for r in results] == ["alpha", "bravo", "charlie"]
 
+    def test_sort_by_tokens_is_numeric_with_uncounted_last(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.create("big", user_id="u", tokens=1200)
+        repo.create("small", user_id="u", tokens="999")
+        repo.create("uncounted", user_id="u")
+        repo.create("tiny", user_id="u", tokens=5)
+        desc = repo.list_for_user("u", sort_field="tokens", sort_order="desc")
+        asc = repo.list_for_user("u", sort_field="tokens", sort_order="asc")
+        assert [r["name"] for r in desc] == ["big", "small", "tiny", "uncounted"]
+        assert [r["name"] for r in asc] == ["tiny", "small", "big", "uncounted"]
+
     def test_stable_order_with_id_tiebreaker(self, pg_conn):
         """Rows with identical sort keys still paginate deterministically."""
         repo = _repo(pg_conn)
@@ -258,7 +279,7 @@ class TestBriefListing:
         assert [r["id"] for r in rows] == [r["id"] for r in repo.list_for_user("u")]
         by_id = {r["id"]: r for r in rows}
         assert set(by_id[str(done["id"])]) == {"id", "user_id", "name", "type", "tokens", "ingest_status"}
-        assert by_id[str(done["id"])]["ingest_status"] is None and by_id[str(done["id"])]["tokens"] == "1200"
+        assert by_id[str(done["id"])]["ingest_status"] is None and by_id[str(done["id"])]["tokens"] == 1200
         assert by_id[str(busy["id"])] == {"id": str(busy["id"]), "user_id": "u", "name": "busy", "type": "url",
                                           "tokens": None, "ingest_status": "processing"}
         assert repo.list_brief([]) == []
@@ -355,12 +376,13 @@ class TestUpdate:
         fetched = repo.get(created["id"], "u")
         assert fetched["metadata"] == {"a": 2, "b": 3}
 
-    def test_updates_retriever_and_sync_frequency(self, pg_conn):
+    def test_updates_sync_frequency_and_ignores_a_retriever_field(self, pg_conn):
         repo = _repo(pg_conn)
-        created = repo.create("s", user_id="u", retriever="classic", sync_frequency="never")
+        created = repo.create("s", user_id="u", sync_frequency="never")
+        # A worker's form still names a retriever; the config is its only record.
         repo.update(created["id"], "u", {"retriever": "hybrid", "sync_frequency": "weekly"})
         fetched = repo.get(created["id"], "u")
-        assert fetched["retriever"] == "hybrid"
+        assert "retriever" not in fetched
         assert fetched["sync_frequency"] == "weekly"
 
     def test_updates_remote_data_from_string(self, pg_conn):

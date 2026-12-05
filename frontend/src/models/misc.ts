@@ -97,7 +97,7 @@ export type Doc = {
   name: string;
   date: string;
   model: string;
-  tokens?: string;
+  tokens?: number | null;
   type?: string;
   retriever?: string;
   syncFrequency?: string;

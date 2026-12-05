@@ -76,7 +76,6 @@ def upload_index_files():
         return {"status": "no name"}
     job_name = request.form["name"]
     tokens = request.form["tokens"]
-    retriever = request.form["retriever"]
     source_id = request.form["id"]
     type = request.form["type"]
     remote_data = request.form["remote_data"] if "remote_data" in request.form else None
@@ -134,11 +133,9 @@ def upload_index_files():
     update_fields = {
         "name": job_name,
         "type": type,
-        "language": job_name,
         "date": now,
         "model": settings.EMBEDDINGS_NAME,
         "tokens": tokens,
-        "retriever": retriever,
         "remote_data": remote_data,
         "sync_frequency": sync_frequency,
         "file_path": file_path,
@@ -217,13 +214,11 @@ def upload_index_files():
                 # admin's default retrieval settings, under any the request set.
                 config=source_defaults.seed(conn, config),
                 tokens=tokens,
-                retriever=retriever,
                 remote_data=remote_data,
                 sync_frequency=sync_frequency,
                 file_path=file_path,
                 directory_structure=directory_structure,
                 file_name_map=file_name_map,
-                language=job_name,
                 model=settings.EMBEDDINGS_NAME,
                 date=now,
                 legacy_mongo_id=None if looks_like_uuid(source_id) else str(source_id),

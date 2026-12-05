@@ -599,7 +599,7 @@ class TestRemovePages:
         assert saved["remote_data"]["skip"] == ["https://docs.x.io/extra"]
         # The page list changes when the worker has deleted the chunks.
         assert "extra.md" in saved["directory_structure"]
-        assert saved["tokens"] == "62"
+        assert saved["tokens"] == 62
 
     def test_a_page_entry_no_site_can_reach_adds_no_rule(self, app, pg_conn):
         src = _seed(

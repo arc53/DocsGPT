@@ -355,7 +355,6 @@ class TestIngestWorkerDeterministicSourceId:
                     source_id=file_data["id"],
                     user_id=file_data["user"],
                     type=file_data["type"],
-                    retriever=file_data["retriever"],
                     tokens=file_data["tokens"],
                 )
 

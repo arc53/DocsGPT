@@ -202,6 +202,9 @@ class TestUploadIndex:
         repo = SourcesRepository(pg_conn)
         found = repo.get_by_legacy_id("legacy-source-1", "alice")
         assert found is not None
+        # The job name is not a language, and the retriever lives in the config.
+        assert found["language"] is None and "retriever" not in found
+        assert found["tokens"] == 100 and found["model"] == "emb"
 
     def test_updates_existing_source(self, pg_conn):
         from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -230,7 +233,7 @@ class TestUploadIndex:
         assert r.status_code == 200
 
         updated = repo.get(str(created["id"]), "alice")
-        assert updated["tokens"] == "999"
+        assert updated["tokens"] == 999 and updated["language"] is None
 
     def test_handles_directory_structure_and_file_name_map(self, pg_conn):
         import json

@@ -24,7 +24,6 @@ def _seed_source(pg_conn, config=None, file_path=""):
         "doc-set",
         user_id="alice",
         type="crawler",
-        retriever="classic",
         file_path=file_path,
         config=config or {},
         directory_structure={"a.md": {"type": "text/markdown", "size_bytes": 1}},

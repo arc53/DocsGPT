@@ -79,6 +79,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
 from docsgpt.storage.db import source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
+from docsgpt.storage.db.source_record import record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -587,8 +588,7 @@ class CombinedJson(Resource):
                     "date": index.get("date"),
                     "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
-                    "tokens": index.get("tokens", ""),
-                    "retriever": index.get("retriever", "classic"),
+                    **record_fields(index),
                     "syncFrequency": index.get("sync_frequency", ""),
                     "provider": provider,
                     "is_nested": bool(index.get("directory_structure")),
@@ -846,8 +846,7 @@ class PaginatedSources(Resource):
                     "date": doc.get("date", ""),
                     "model": settings.EMBEDDINGS_NAME,
                     "location": "local",
-                    "tokens": doc.get("tokens", ""),
-                    "retriever": doc.get("retriever", "classic"),
+                    **record_fields(doc),
                     "syncFrequency": doc.get("sync_frequency", ""),
                     "provider": provider,
                     "isNested": bool(doc.get("directory_structure")),

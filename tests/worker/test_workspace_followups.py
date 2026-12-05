@@ -151,7 +151,7 @@ def _patch_wiki_io(monkeypatch, chunks):
 class TestWikiPagesNameAPerson:
     def _source(self, conn, owner, created_by=None):
         src = SourcesRepository(conn).create(
-            "doc-set", user_id=owner, type="crawler", retriever="classic", created_by=created_by,
+            "doc-set", user_id=owner, type="crawler", created_by=created_by,
         )
         return str(src["id"])
 

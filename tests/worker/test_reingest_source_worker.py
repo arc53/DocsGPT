@@ -32,7 +32,6 @@ class TestReingestSourceWorker:
             "doc-set",
             user_id="alice",
             type="local",
-            retriever="classic",
             file_path="inputs/alice/doc-set",
             directory_structure={
                 "stale.txt": {
@@ -91,7 +90,7 @@ class TestReingestSourceWorker:
         refreshed = SourcesRepository(pg_conn).get(source_id, "alice")
         assert refreshed is not None
         # Token count was recomputed from the reader.
-        assert refreshed["tokens"] == "17"
+        assert refreshed["tokens"] == 17
         # And the new directory_structure replaced the stale one.
         assert "fresh.md" in refreshed["directory_structure"]
         assert "stale.txt" not in refreshed["directory_structure"]
@@ -111,7 +110,6 @@ class TestReingestSourceWorker:
             "doc-set",
             user_id="alice",
             type="local",
-            retriever="classic",
             file_path="inputs/alice/doc-set",
             config={
                 "chunking": {
@@ -187,7 +185,7 @@ class TestReingestSourceWorker:
 
 def _local_source(pg_conn):
     return SourcesRepository(pg_conn).create(
-        "doc-set", user_id="alice", type="local", retriever="classic",
+        "doc-set", user_id="alice", type="local",
         file_path="inputs/alice/doc-set", directory_structure={},
     )
 
@@ -231,7 +229,7 @@ class TestReingestNeedsStoredFiles:
         assert payload["task_id"] == "reingest-1" and payload["error"]
         quiet_reingest["storage"].is_directory.assert_not_called()
         row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
-        assert list(row["directory_structure"]) == ["a.md"] and row["tokens"] == "2"
+        assert list(row["directory_structure"]) == ["a.md"] and row["tokens"] == 2
 
 
 @pytest.mark.unit
@@ -275,7 +273,7 @@ class TestReingestRefusesAWiki:
 
     def _wiki(self, pg_conn):
         return SourcesRepository(pg_conn).create(
-            "handbook", user_id="alice", type="local", retriever="classic",
+            "handbook", user_id="alice", type="local",
             file_path="inputs/alice/handbook", config={"kind": "wiki"},
             directory_structure={
                 "report.md": {"type": "text/markdown", "size_bytes": 10, "token_count": 5},
@@ -297,7 +295,7 @@ class TestReingestRefusesAWiki:
         assert payload["task_id"] == "reingest-wiki"
         quiet_reingest["storage"].is_directory.assert_not_called()
         row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
-        assert sorted(row["directory_structure"]) == ["notes.md", "report.md"] and row["tokens"] == "10"
+        assert sorted(row["directory_structure"]) == ["notes.md", "report.md"] and row["tokens"] == 10
 
     def test_a_conversion_that_finished_while_waiting_is_refused(
         self, pg_conn, patch_worker_db, task_self, quiet_reingest, held_lock,
@@ -359,7 +357,7 @@ def _hashed_source(pg_conn, files: dict[str, bytes], **structure_overrides):
     for name, entry in structure_overrides.items():
         structure[name] = entry
     return SourcesRepository(pg_conn).create(
-        "doc-set", user_id="alice", type="local", retriever="classic",
+        "doc-set", user_id="alice", type="local",
         file_path="inputs/alice/doc-set", directory_structure=structure,
     )
 

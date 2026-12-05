@@ -279,7 +279,7 @@ def harness(pg_conn, patch_worker_db, task_self, published, monkeypatch):
 
     monkeypatch.setattr(worker, "upload_index", _upload)
     src = SourcesRepository(pg_conn).create(
-        "drive", user_id="dave", type="connector:file", retriever="classic", sync_frequency="daily",
+        "drive", user_id="dave", type="connector:file", sync_frequency="daily",
         remote_data={"provider": "google_drive", "folder_ids": ["root"], "file_ids": [], "recursive": True},
     )
 
@@ -3096,7 +3096,7 @@ def remote(pg_conn, patch_worker_db, task_self, published, monkeypatch, tmp_path
     monkeypatch.setattr(worker, "assert_index_complete", lambda source_id: None)
     monkeypatch.setattr(worker, "upload_index", lambda full_path, file_data: {"status": "ok"})
     src = SourcesRepository(pg_conn).create(
-        "crawl", user_id="dave", type="crawler", retriever="classic", sync_frequency="daily",
+        "crawl", user_id="dave", type="crawler", sync_frequency="daily",
         remote_data="https://x",
     )
     source_id = str(src["id"])
@@ -3368,7 +3368,7 @@ class TestReingestParsesOnlyChangedFiles:
         import hashlib
 
         src = SourcesRepository(pg_conn).create(
-            "docs", user_id="dave", type="local", retriever="classic", file_path="inputs/dave/docs",
+            "docs", user_id="dave", type="local", file_path="inputs/dave/docs",
             directory_structure={
                 "a.md": {"type": "text/markdown", "size_bytes": 300, "token_count": 51,
                          "sha256": hashlib.sha256(files["a.md"]).hexdigest()},

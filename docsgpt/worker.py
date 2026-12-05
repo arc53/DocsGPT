@@ -4053,7 +4053,7 @@ def sync_worker(self, now: Optional[datetime.datetime] = None) -> Dict[str, int]
         with db_readonly() as conn:
             result = conn.execute(
                 sql_text(
-                    "SELECT id, name, user_id, type, remote_data, retriever, connection_id, metadata, config, "
+                    "SELECT id, name, user_id, type, remote_data, connection_id, metadata, config, "
                     "created_by, sync_frequency FROM sources WHERE id = ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"ids": [item.source_id for item in batch]},
@@ -7861,7 +7861,7 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
 
         row = conn.execute(
             sql_text(
-                "SELECT id, name, user_id, remote_data, retriever, sync_frequency, config, connection_id, metadata "
+                "SELECT id, name, user_id, remote_data, sync_frequency, config, connection_id, metadata "
                 "FROM sources WHERE id = CAST(:id AS uuid)"
             ),
             {"id": str(source_id)},

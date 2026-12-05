@@ -11,12 +11,15 @@ from sqlalchemy import and_, case, Connection, func, or_, select, text
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import ingest_chunk_progress_table, sources_table
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import coerce_count
 
 
 _SCALAR_COLUMNS = {
-    "name", "type", "retriever", "sync_frequency", "tokens", "file_path",
+    "name", "type", "sync_frequency", "tokens", "file_path",
     "language", "model", "date",
 }
+# Counts stored as integers, whatever a writer sends (see ``coerce_count``).
+_COUNT_COLUMNS = {"tokens"}
 _JSONB_COLUMNS = {
     "metadata", "remote_data", "remote_files", "directory_structure", "file_name_map", "sync_manifest", "config",
 }
@@ -31,6 +34,8 @@ _ROW_SELECT = "SELECT " + ", ".join(column.name for column in _LISTED_COLUMNS) +
 # this set falls back to ``date`` so user-supplied sort params can't be
 # interpolated into SQL unchecked.
 _SORTABLE_COLUMNS = {"date", "name", "tokens", "type", "created_at", "updated_at"}
+# Sort columns that may be NULL (not counted yet): those rows come last either way.
+_NULLABLE_SORT_COLUMNS = {"tokens"}
 
 
 def _coerce_uuid_ids(extra_ids: Optional[list]) -> list:
@@ -157,9 +162,8 @@ class SourcesRepository:
         type: Optional[str] = None,
         metadata: Optional[dict] = None,
         config: Optional[dict] = None,
-        retriever: Optional[str] = None,
         sync_frequency: Optional[str] = None,
-        tokens: Optional[str] = None,
+        tokens: Any = None,
         file_path: Optional[str] = None,
         remote_data: Any = None,
         directory_structure: Any = None,
@@ -184,7 +188,7 @@ class SourcesRepository:
                 """
                 INSERT INTO sources (
                     id, user_id, name, type, metadata, config,
-                    retriever, sync_frequency, tokens, file_path,
+                    sync_frequency, tokens, file_path,
                     remote_data, directory_structure, file_name_map,
                     language, model, date, legacy_mongo_id, created_by
                 )
@@ -192,7 +196,7 @@ class SourcesRepository:
                     COALESCE(CAST(:source_id AS uuid), gen_random_uuid()),
                     :user_id, :name, :type, CAST(:metadata AS jsonb),
                     CAST(:config AS jsonb),
-                    :retriever, :sync_frequency, :tokens, :file_path,
+                    :sync_frequency, :tokens, :file_path,
                     CAST(:remote_data AS jsonb),
                     CAST(:directory_structure AS jsonb),
                     CAST(:file_name_map AS jsonb),
@@ -210,9 +214,8 @@ class SourcesRepository:
                 "type": type,
                 "metadata": json.dumps(metadata or {}),
                 "config": json.dumps(_normalize_config(config)),
-                "retriever": retriever,
                 "sync_frequency": sync_frequency,
-                "tokens": tokens,
+                "tokens": coerce_count(tokens),
                 "file_path": file_path,
                 "remote_data": (
                     None if remote_data is None
@@ -476,10 +479,10 @@ class SourcesRepository:
         # ``id`` is appended as a stable tiebreaker so paginated windows
         # are deterministic across equal sort keys.
         id_column = sources_table.c.id
-        if ascending:
-            stmt = stmt.order_by(sort_column.asc(), id_column.asc())
-        else:
-            stmt = stmt.order_by(sort_column.desc(), id_column.desc())
+        ordered = sort_column.asc() if ascending else sort_column.desc()
+        if column_name in _NULLABLE_SORT_COLUMNS:
+            ordered = ordered.nulls_last()
+        stmt = stmt.order_by(ordered, id_column.asc() if ascending else id_column.desc())
 
         if limit is not None:
             stmt = stmt.limit(limit).offset(offset)
@@ -643,7 +646,11 @@ class SourcesRepository:
 
         values: dict = {}
         for col, val in filtered.items():
-            values[col] = _coerce_jsonb(val) if col in _JSONB_COLUMNS else val
+            if col in _JSONB_COLUMNS:
+                val = _coerce_jsonb(val)
+            elif col in _COUNT_COLUMNS:
+                val = coerce_count(val)
+            values[col] = val
         values["updated_at"] = func.now()
 
         t = sources_table

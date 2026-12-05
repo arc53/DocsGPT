@@ -323,7 +323,7 @@ def _citation_source(doc: dict, access: dict) -> dict:
         "type": doc.get("type") or "file",
         "kind": kind,
         "date": doc.get("date", ""),
-        "retriever": doc.get("retriever") or "classic",
+        "retriever": SourceConfig.parse(doc.get("config")).retrieval.retriever,
         "isNested": bool(doc.get("directory_structure")),
         **access,
     }

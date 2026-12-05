@@ -24,7 +24,6 @@ def _seed_source(pg_conn, config=None):
         "graph-set",
         user_id="alice",
         type="file",
-        retriever="classic",
         config=config or {"kind": "graphrag", "retrieval": {"retriever": "graphrag"}},
     )
     return str(src["id"])

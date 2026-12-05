@@ -133,7 +133,7 @@ class TestUploadIndexForASync:
         assert response.json == {"status": "ok"}
         row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
         assert row["directory_structure"] == {"guide.md": {"token_count": 50}}
-        assert row["tokens"] == "50"
+        assert row["tokens"] == 50
         assert row["name"] == "Renamed meanwhile"
         assert row["type"] == "website"
         assert row["sync_frequency"] == "monthly"

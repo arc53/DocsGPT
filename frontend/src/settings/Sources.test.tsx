@@ -2048,7 +2048,7 @@ describe('Sources filters and usage', () => {
       name: 'Graph',
       access: 'viewer',
       ownership: 'team',
-      tokens: '0',
+      tokens: 0,
       config: { kind: 'graphrag' },
       ingestStatus: 'failed',
     } as Partial<Doc>);

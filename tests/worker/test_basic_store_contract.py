@@ -223,7 +223,7 @@ def drive_sync(pg_conn, patch_worker_db, task_self, published, monkeypatch, clie
         functools.partial(worker.SimpleDirectoryReader, file_extractor={".md": FlakyParser()}),
     )
     src = SourcesRepository(pg_conn).create(
-        "drive", user_id="dave", type="connector:file", retriever="classic", sync_frequency="daily",
+        "drive", user_id="dave", type="connector:file", sync_frequency="daily",
         remote_data={"provider": "google_drive", "folder_ids": ["root"], "file_ids": [], "recursive": True},
     )
     source_id = str(src["id"])
