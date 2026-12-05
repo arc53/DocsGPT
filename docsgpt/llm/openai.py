@@ -1256,7 +1256,11 @@ class OpenAILLM(BaseLLM):
                     delta.content = content = None
                 if isinstance(content, str) and content:
                     yield content
-                    continue
+                    # Some providers (vLLM, Gemini's OpenAI-compatible
+                    # endpoint) send the last text delta together with the
+                    # finish reason or tool calls, so the chunk still has to
+                    # go through the handling below.
+                    delta.content = content = None
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
                 finish_reason = getattr(choice, "finish_reason", None)

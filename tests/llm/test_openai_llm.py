@@ -389,6 +389,37 @@ def test_raw_gen_stream_keeps_the_tool_calls_and_finish_of_a_chunk_with_answer_p
     assert openai_llm._last_finish_reason == "tool_calls"
 
 
+def test_raw_gen_stream_keeps_the_finish_of_a_chunk_with_answer_text(openai_llm):
+    # vLLM and Gemini's OpenAI-compatible endpoint send the last text delta
+    # and ``finish_reason`` in the same chunk; a truncated answer must still
+    # report ``length`` instead of falling back to ``stop``.
+    openai_llm.client.chat.completions.create = lambda **kwargs: iter([
+        _mistral_chunk({"content": "Partial "}),
+        _mistral_chunk({"content": "answer"}, finish_reason="length"),
+    ])
+
+    chunks = list(openai_llm._raw_gen_stream(openai_llm, model="gpt", messages=[{"role": "user", "content": "hi"}]))
+
+    assert chunks == ["Partial ", "answer"]
+    assert openai_llm._stream_reached_finish is True
+    assert openai_llm._last_finish_reason == "length"
+
+
+def test_raw_gen_stream_keeps_the_tool_calls_of_a_chunk_with_answer_text(openai_llm):
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+    openai_llm.client.chat.completions.create = lambda **kwargs: iter([
+        _mistral_chunk({"content": "Checking.", "tool_calls": [call]}, finish_reason="tool_calls"),
+    ])
+
+    chunks = list(openai_llm._raw_gen_stream(openai_llm, model="gpt", messages=[{"role": "user", "content": "hi"}]))
+
+    assert chunks[0] == "Checking."
+    assert len(chunks) == 2
+    assert chunks[1].delta.tool_calls[0].function.name == "search"
+    assert chunks[1].delta.content is None
+    assert openai_llm._last_finish_reason == "tool_calls"
+
+
 def _history_with_thoughts():
     return [
         {"role": "user", "content": "q1"},
