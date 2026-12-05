@@ -1060,6 +1060,45 @@ class TestFaissScores:
         populated.update_chunk(chunk["doc_id"], "Something else.", chunk["metadata"])
         assert populated.score_kind == "l2_distance"
 
+    def test_editing_the_one_unnormalised_vector_back_to_unit_reports_cosine(self, make_store):
+        store = make_store(docs_init=_norm_docs())
+        store.save_local()
+        odd = next(c for c in store.get_chunks() if c["text"] == "Something else.")
+
+        store.update_chunk(odd["doc_id"], "More about Paris.", odd["metadata"])
+
+        assert store.score_kind == "cosine_similarity"
+        assert make_store().score_kind == "cosine_similarity"
+
+    def test_deleting_the_one_unnormalised_vector_reports_cosine(self, make_store):
+        store = make_store(docs_init=_norm_docs())
+        store.save_local()
+        odd = next(c for c in store.get_chunks() if c["text"] == "Something else.")
+
+        assert store.delete_chunk(odd["doc_id"]) is True
+
+        assert store.score_kind == "cosine_similarity"
+        assert make_store().score_kind == "cosine_similarity"
+
+    def test_deleting_one_of_two_unnormalised_vectors_keeps_distance(self, make_store):
+        store = make_store(docs_init=[*_norm_docs(), _SeedDoc("Yet another thing.", {})])
+        store.save_local()
+        odd = next(c for c in store.get_chunks() if c["text"] == "Something else.")
+
+        store.delete_chunk(odd["doc_id"])
+
+        assert store.score_kind == "l2_distance"
+        assert make_store().score_kind == "l2_distance"
+
+    def test_a_unit_index_is_not_read_back_on_an_edit_or_delete(self, populated):
+        from docsgpt.vectorstore import faiss
+
+        chunks = populated.get_chunks()
+        with patch.object(faiss, "_index_has_unit_vectors", side_effect=AssertionError("read the index back")):
+            populated.update_chunk(chunks[0]["doc_id"], "Paris again.", chunks[0]["metadata"])
+            populated.delete_chunk(chunks[1]["doc_id"])
+        assert populated.score_kind == "cosine_similarity"
+
     def test_the_sidecar_records_it_at_build(self, populated, make_store, tmp_path):
         from docsgpt.vectorstore import faiss
 

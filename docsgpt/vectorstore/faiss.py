@@ -736,6 +736,9 @@ class FaissStore(BaseVectorStore):
         rows_by_id = {doc_id: row for row, doc_id in self.index_to_docstore_id.items()}
         rows_to_drop = {rows_by_id[doc_id] for doc_id in ids}
         self.index.remove_ids(np.array(sorted(rows_to_drop), dtype=np.int64))
+        if not self._unit:
+            # The removed vectors may have been the only ones not of unit length.
+            self._set_unit(_index_has_unit_vectors(self.index))
         for doc_id in ids:
             self.documents.pop(doc_id, None)
 
@@ -913,10 +916,12 @@ class FaissStore(BaseVectorStore):
             vector: Its new vector, shape ``(1, d)``.
         """
         row = next(r for r, doc_id in self.index_to_docstore_id.items() if doc_id == chunk_id)
-        unit = self._unit_after_adding(vector)
+        was_unit = self._unit
         self.index.remove_ids(np.array([row], dtype=np.int64))
         self.index.add(np.asarray(vector, dtype=np.float32))
-        self._set_unit(unit)
+        # A unit index stays so when the new vector is. Any other is read back:
+        # the replaced vector may have been the only one not of unit length.
+        self._set_unit(_vectors_are_unit(vector) if was_unit else _index_has_unit_vectors(self.index))
         # remove_ids compacts the index and add appends, so the edited chunk's
         # vector is now the last row; renumber as delete_index does.
         remaining = [
