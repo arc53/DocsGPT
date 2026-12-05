@@ -26,7 +26,7 @@ Changing `VECTOR_STORE` later doesn't move the existing chunks, and a reingest a
 - Change one of its [chunking settings](/Sources/Per-source-configuration#chunking-configuration) in the source's **Settings**, save, and accept the reingest the dialog offers. The first reingest after a chunking change rebuilds every file of an uploaded source, and for a website, GitHub or connector source it runs a sync that rebuilds the source in full. Change the setting back afterwards if you like; the next reingest then rebuilds the source once more.
 - Delete the source and add it again. It gets a new ID, so attach it to its agents again.
 
-A wiki isn't reingested: each of its pages is embedded on the new store the next time the page is saved.
+A wiki isn't reingested: each of its pages is embedded on the new store the next time its text changes; a save that changes nothing doesn't embed it.
 
 ## Capabilities
 
