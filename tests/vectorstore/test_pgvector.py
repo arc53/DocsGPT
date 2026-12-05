@@ -936,3 +936,50 @@ class TestPGVectorPromoteStaged:
         with pytest.raises(RuntimeError, match="connection lost"):
             store.promote_staged("live:staging")
         mock_cursor.close.assert_called_once()
+
+    def test_the_document_catalog_is_written_inside_the_swap(self):
+        """D39: on pgvector the rebuilt index and its document rows become current in one transaction."""
+        store, mock_conn, mock_cursor, _ = _make_store(source_id="live")
+        mock_cursor.fetchone.return_value = (3,)
+        mock_cursor.rowcount = 3
+        seen = []
+
+        def _catalog(cursor):
+            seen.append((cursor, len(mock_cursor.execute.call_args_list), mock_conn.commit.called))
+            cursor.execute("DELETE FROM source_documents ...", {})
+
+        assert store.promote_staged("live:staging", expected=3, in_swap=_catalog) == 3
+
+        # After the count, the delete and the move; before the commit, on the same cursor.
+        assert seen == [(mock_cursor, 3, False)]
+        assert mock_cursor.execute.call_args_list[-1].args[0].startswith("DELETE FROM source_documents")
+        mock_conn.commit.assert_called_once()
+
+    def test_a_failed_catalog_write_keeps_the_old_index(self):
+        store, mock_conn, mock_cursor, _ = _make_store(source_id="live")
+        mock_cursor.rowcount = 3
+
+        def _catalog(cursor):
+            raise RuntimeError("source deleted meanwhile")
+
+        with pytest.raises(RuntimeError, match="source deleted"):
+            store.promote_staged("live:staging", in_swap=_catalog)
+        mock_conn.rollback.assert_called_once()
+        mock_conn.commit.assert_not_called()
+
+    @pytest.mark.parametrize("vector_dsn, app_uri, shares", [
+        ("postgresql://u:p@db:5432/docsgpt", "postgresql+psycopg://u:p@db:5432/docsgpt", True),
+        ("postgresql://u:p@vectors:5432/vec", "postgresql+psycopg://u:p@db:5432/docsgpt", False),
+        ("postgresql://u:p@db:5432/docsgpt", None, False),
+    ])
+    def test_it_shares_the_catalog_transaction_only_in_the_catalogs_database(self, vector_dsn, app_uri, shares):
+        store, _, _, _ = _make_store(source_id="live", connection_string=vector_dsn)
+        with patch("docsgpt.vectorstore.pgvector.settings") as mock_settings:
+            mock_settings.POSTGRES_URI = app_uri
+            assert store.shares_catalog_transaction() is shares
+
+    def test_other_stores_never_share_it(self):
+        from docsgpt.vectorstore.base import BaseVectorStore
+
+        # The base answer, which every store but pgvector keeps.
+        assert BaseVectorStore.shares_catalog_transaction(None) is False

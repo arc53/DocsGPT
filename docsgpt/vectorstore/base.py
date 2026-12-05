@@ -876,7 +876,20 @@ class BaseVectorStore(ABC):
             and cls.promote_staged is not BaseVectorStore.promote_staged
         )
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def shares_catalog_transaction(self) -> bool:
+        """Whether :meth:`promote_staged` can run the document catalog's writes inside its own swap.
+
+        True only for a store whose chunks live in the database that holds
+        ``source_documents`` (pgvector on the app's own database): a rebuild's
+        document rows then become current in the transaction that swaps its
+        index in (decision D39). Other stores swap first and the catalog is
+        written right after.
+        """
+        return False
+
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's chunks with the ones a rebuild embedded under ``staging_id``.
 
         Stores that can swap a staged index in override this (see
@@ -890,6 +903,9 @@ class BaseVectorStore(ABC):
             staging_id: The id the rebuild embedded under; its chunks move to this source.
             expected: How many chunks the rebuild embedded; when the staging id
                 holds another number, nothing is changed.
+            in_swap: Run with the store's database cursor inside the swap,
+                before it commits; a failure rolls the swap back. Only for a
+                store whose :meth:`shares_catalog_transaction` is true.
 
         Returns:
             The number of chunks moved in.

@@ -26,9 +26,10 @@ Milvus and Elasticsearch (the basic tier) rebuild in place.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Optional, Sequence
 
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.document_identity import DocumentRecord
 from docsgpt.storage.db.session import db_session
 from docsgpt.vectorstore.base import StagedIndexIncomplete
 from docsgpt.vectorstore.vector_creator import VectorCreator
@@ -71,13 +72,23 @@ def _close(store: object) -> None:
         close()
 
 
-def promote_staged_index(source_id: str, staged_id: str, expected: int) -> int:
+def promote_staged_index(
+    source_id: str, staged_id: str, expected: int, documents: Optional[Sequence[DocumentRecord]] = None,
+) -> int:
     """Replace a source's chunks with the ones its rebuild embedded under ``staged_id``.
+
+    With ``documents``, the rebuild's document rows (decision D39) become the
+    source's catalog with the index: inside the swap transaction when the
+    store shares the catalog's database (pgvector on the app's database),
+    right after a successful swap otherwise. A swap that fails leaves the
+    previous rows, as it leaves the previous index.
 
     Args:
         source_id: The source.
         staged_id: Its staging id (:func:`staged_index_id`).
         expected: How many chunks the rebuild embedded.
+        documents: The rebuild's documents, kept pending until now; ``None``
+            leaves the catalog alone.
 
     Returns:
         The number of chunks moved in.
@@ -95,8 +106,12 @@ def promote_staged_index(source_id: str, staged_id: str, expected: int) -> int:
     store = VectorCreator.create_vectorstore(
         settings.VECTOR_STORE, source_id=str(source_id), embeddings_key=settings.EMBEDDINGS_KEY,
     )
+    joined = documents is not None and store.shares_catalog_transaction() is True
     try:
-        moved = store.promote_staged(staged_id, expected=expected)
+        if joined:
+            moved = store.promote_staged(staged_id, expected=expected, in_swap=_catalog_writer(source_id, documents))
+        else:
+            moved = store.promote_staged(staged_id, expected=expected)
     except StagedIndexIncomplete:
         logger.error("Not swapping in the rebuilt index of source %s: it is incomplete", source_id, exc_info=True)
         discard_staged_index(str(source_id))
@@ -105,7 +120,37 @@ def promote_staged_index(source_id: str, staged_id: str, expected: int) -> int:
     finally:
         _close(store)
     logger.info("Swapped the rebuilt index of source %s in: %s chunks", source_id, moved)
+    if documents is not None and not joined:
+        _replace_catalog(source_id, documents)
     return moved
+
+
+def _catalog_writer(source_id: str, documents: Sequence[DocumentRecord]):
+    """A swap's ``in_swap``: run the statements that make ``documents`` the source's catalog on its cursor."""
+    from docsgpt.storage.db.repositories.source_documents import replace_statements
+
+    statements = replace_statements(source_id, documents)
+
+    def _write(cursor: Any) -> None:
+        for sql, params in statements:
+            cursor.execute(sql, params)
+
+    return _write
+
+
+def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord]) -> None:
+    """Make ``documents`` the source's catalog, after a swap that could not include it. Never raises.
+
+    A failure leaves the previous rows beside the new index: chunks whose
+    document has no row read as legacy until the next rebuild or stamp pass.
+    """
+    from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+    try:
+        with db_session() as conn:
+            SourceDocumentsRepository(conn).replace_for_source(source_id, documents)
+    except Exception as err:  # noqa: BLE001 - the index is swapped; the catalog catches up next time
+        logger.error(f"Could not record the documents of the rebuilt source {source_id}: {err}", exc_info=True)
 
 
 def _forget_checkpoint(source_id: str) -> None:

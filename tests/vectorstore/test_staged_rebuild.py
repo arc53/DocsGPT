@@ -66,6 +66,93 @@ class TestPromote:
 
 
 @pytest.mark.unit
+class TestPromoteWithDocuments:
+    """D39: a rebuild's document rows become current with its index, never before, never without it."""
+
+    def test_a_store_in_the_catalogs_database_writes_them_in_its_swap(self, stores, monkeypatch):
+        from docsgpt.storage.db.document_identity import DocumentRecord
+
+        def _create(store_type, *args, source_id=None, **kwargs):
+            store = MagicMock(name=f"store:{source_id}")
+            store.shares_catalog_transaction.return_value = True
+            store.promote_staged.return_value = 3
+            stores[source_id] = store
+            return store
+
+        monkeypatch.setattr(VectorCreator, "create_vectorstore", staticmethod(_create))
+        replaced = MagicMock()
+        monkeypatch.setattr(staged_rebuild, "_replace_catalog", replaced)
+        source = "6a1f2c3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+        staged_rebuild.promote_staged_index(source, f"{source}:staging", 3, documents=[DocumentRecord(doc_key="a")])
+
+        in_swap = stores[source].promote_staged.call_args.kwargs["in_swap"]
+        cursor = MagicMock()
+        in_swap(cursor)
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        assert "DELETE FROM source_documents" in statements[0] and "INSERT INTO source_documents" in statements[1]
+        replaced.assert_not_called()
+
+    def test_another_store_writes_them_right_after_its_swap(self, stores, monkeypatch):
+        from docsgpt.storage.db.document_identity import DocumentRecord
+
+        order = []
+
+        def _create(store_type, *args, source_id=None, **kwargs):
+            store = MagicMock(name=f"store:{source_id}")
+            store.shares_catalog_transaction.return_value = False
+            store.promote_staged.side_effect = lambda *a, **k: order.append("swap") or 3
+            stores[source_id] = store
+            return store
+
+        monkeypatch.setattr(VectorCreator, "create_vectorstore", staticmethod(_create))
+        monkeypatch.setattr(staged_rebuild, "_replace_catalog", lambda source_id, records: order.append(
+            ("catalog", source_id, [record.doc_key for record in records])
+        ))
+
+        staged_rebuild.promote_staged_index("abc", "abc:staging", 3, documents=[DocumentRecord(doc_key="a")])
+
+        stores["abc"].promote_staged.assert_called_once_with("abc:staging", expected=3)
+        assert order == ["swap", ("catalog", "abc", ["a"])]
+
+    def test_a_failed_swap_leaves_the_previous_rows(self, stores, monkeypatch):
+        from docsgpt.storage.db.document_identity import DocumentRecord
+
+        def _create(store_type, *args, source_id=None, **kwargs):
+            store = MagicMock()
+            store.shares_catalog_transaction.return_value = False
+            store.promote_staged.side_effect = RuntimeError("deadlock")
+            return store
+
+        monkeypatch.setattr(VectorCreator, "create_vectorstore", staticmethod(_create))
+        replaced = MagicMock()
+        monkeypatch.setattr(staged_rebuild, "_replace_catalog", replaced)
+
+        with pytest.raises(RuntimeError, match="deadlock"):
+            staged_rebuild.promote_staged_index("abc", "abc:staging", 3, documents=[DocumentRecord(doc_key="a")])
+        replaced.assert_not_called()
+
+    def test_the_catalog_is_replaced_through_the_repository(self, pg_conn, monkeypatch):
+        from contextlib import contextmanager
+
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        @contextmanager
+        def _session():
+            yield pg_conn
+
+        monkeypatch.setattr(staged_rebuild, "db_session", _session)
+        source = SourcesRepository(pg_conn).create("docs", user_id="u")
+        SourceDocumentsRepository(pg_conn).upsert(source["id"], [DocumentRecord(doc_key="old")])
+
+        staged_rebuild._replace_catalog(source["id"], [DocumentRecord(doc_key="new")])
+
+        assert [row["doc_key"] for row in SourceDocumentsRepository(pg_conn).list_for_source(source["id"])] == ["new"]
+
+
+@pytest.mark.unit
 class TestDiscard:
     def test_the_staged_chunks_are_purged(self, stores, monkeypatch):
         monkeypatch.setattr(staged_rebuild.settings, "VECTOR_STORE", "pgvector")

@@ -1,7 +1,7 @@
 import logging
 import time
 import uuid
-from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from docsgpt.core.settings import settings
 from docsgpt.retriever.labels import chunk_key
@@ -308,7 +308,9 @@ class QdrantStore(BaseVectorStore):
             self.delete_index()
         return count
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's points with the ones a rebuild embedded under ``staging_id`` (S8).
 
         Two calls, so a reader never finds the source empty: first the staged
@@ -323,18 +325,23 @@ class QdrantStore(BaseVectorStore):
             staging_id: The id the rebuild embedded under.
             expected: How many points the rebuild embedded; a staging id
                 holding another number changes nothing.
+            in_swap: Never given: Qdrant has no transaction to run it in
+                (``shares_catalog_transaction`` is false).
 
         Returns:
             The number of points moved in.
 
         Raises:
             StagedIndexIncomplete: The staging id holds another number of points than ``expected``.
-            ValueError: ``staging_id`` is this source's own id.
+            ValueError: ``staging_id`` is this source's own id, or ``in_swap`` was given.
             Exception: The delete kept failing; both sets stay.
         """
         staging_id = str(staging_id)
         if staging_id == self._source_id:
             raise ValueError("A staged index needs an id of its own")
+        if in_swap is not None:
+            # Two calls and no database transaction: the catalog is written after the swap.
+            raise ValueError("Qdrant cannot run writes inside its swap")
         models = self._models
         staged = self._source_filter(staging_id)
         if expected is not None:

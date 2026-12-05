@@ -1,7 +1,7 @@
 import logging
 import math
 import re
-from typing import Iterable, List, Optional, Any, Dict, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from psycopg.types.json import Jsonb
 
@@ -665,7 +665,21 @@ class PGVectorStore(BaseVectorStore):
             if deleted < size:
                 return total
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def shares_catalog_transaction(self) -> bool:
+        """Whether this store's database is the app's, which holds the document catalog.
+
+        Compared as connection strings: the store's (``PGVECTOR_CONNECTION_STRING``,
+        or ``POSTGRES_URI`` when unset) and ``POSTGRES_URI``. Two spellings of
+        one database read as two, which costs only the single transaction.
+        """
+        from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+        app = normalize_pgvector_connection_string(settings.POSTGRES_URI) if settings.POSTGRES_URI else None
+        return bool(app) and app == self._connection_string
+
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's chunks with the ones embedded under ``staging_id``, in one transaction.
 
         The staged rows keep their ids, text, vectors and metadata (written
@@ -676,6 +690,10 @@ class PGVectorStore(BaseVectorStore):
             staging_id: The id the rebuild embedded under.
             expected: How many chunks the rebuild embedded; a staging id
                 holding another number changes nothing.
+            in_swap: Run with this transaction's cursor once the chunks have
+                moved, before the commit: the rebuild's document rows
+                (``source_documents.replace_statements``), so they become
+                current with the index. Its failure rolls the swap back.
 
         Returns:
             The number of chunks moved in.
@@ -705,6 +723,8 @@ class PGVectorStore(BaseVectorStore):
                 (self._source_id, staging_id),
             )
             moved = cursor.rowcount
+            if in_swap is not None:
+                in_swap(cursor)
             conn.commit()
             return moved
         except Exception:
