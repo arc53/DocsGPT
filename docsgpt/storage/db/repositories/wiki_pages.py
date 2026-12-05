@@ -272,14 +272,33 @@ class WikiPagesRepository:
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
-    def set_embed_status(self, source_id: str, path: str, status: str) -> bool:
-        result = self._conn.execute(
-            text(
-                "UPDATE wiki_pages SET embed_status = :status "
-                "WHERE source_id = CAST(:source_id AS uuid) AND path = :path"
-            ),
-            {"source_id": source_id, "path": path, "status": status},
+    def set_embed_status(
+        self, source_id: str, path: str, status: str, version: Optional[int] = None
+    ) -> bool:
+        """Set a page's ``embed_status``, only while it is still at ``version`` when one is given.
+
+        The embed worker passes the version it embedded: an edit written while
+        it ran bumped the version, so that edit stays ``pending`` (its own
+        re-embed is queued) instead of being marked with the old vectors' status.
+
+        Args:
+            source_id: The wiki source.
+            path: The page path.
+            status: ``pending``, ``embedded`` or ``failed``.
+            version: The page version the status describes; ``None`` for any.
+
+        Returns:
+            Whether a row was updated.
+        """
+        sql = (
+            "UPDATE wiki_pages SET embed_status = :status "
+            "WHERE source_id = CAST(:source_id AS uuid) AND path = :path"
         )
+        params: dict = {"source_id": source_id, "path": path, "status": status}
+        if version is not None:
+            sql += " AND version = :version"
+            params["version"] = version
+        result = self._conn.execute(text(sql), params)
         return result.rowcount > 0
 
 

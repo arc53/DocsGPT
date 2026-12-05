@@ -8819,7 +8819,9 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
     Targeted delete of the page's existing chunks runs first, so a deleted
     page becomes a pure purge and an edited page is re-embedded cleanly. The
     chunk metadata shape matches the reingest path (``source``/``title``/
-    ``filename``) so retrieval and future targeted deletes line up.
+    ``filename``) so retrieval and future targeted deletes line up, and names
+    the page revision embedded (``page_id``/``version``/``content_hash``).
+    The page is marked ``embedded`` only while it is still at that version.
 
     The work holds the source's index lock (``source_index_lock``): pages
     re-embedded at once (a wiki conversion queues one task per page) would
@@ -8928,6 +8930,9 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
+    # The version embedded: the status is written only while the page is
+    # still at it, so an edit made meanwhile stays pending for its own re-embed.
+    version = None
 
     try:
         store = _open_wiki_store(source_id)
@@ -8938,6 +8943,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
         if page is None:
             return {"status": "deleted", "deleted": deleted}
+        version = page.get("version")
 
         title = page.get("title") or path
         chunker = ChunkerCreator.create_chunker(
@@ -8968,6 +8974,14 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             # page's own identity win over anything stale it inherited.
             metadata = dict(chunk.extra_info or {})
             metadata.update({"source": path, "title": title, "filename": path})
+            # Which page and revision the chunk was cut from.
+            metadata.update(
+                {
+                    "page_id": str(page["id"]) if page.get("id") is not None else None,
+                    "version": version,
+                    "content_hash": page.get("content_hash"),
+                }
+            )
             texts.append(chunk.text)
             metadatas.append(metadata)
         # One call for the page: FAISS saves the whole index on every add.
@@ -8976,7 +8990,9 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
         added = len(texts)
 
         with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded")
+            marked = WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded", version=version)
+            if not marked:
+                logging.info("Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id)
             # These chunks were just embedded with the configured model, so the
             # source now names it. Wiki sources created before this was recorded
             # carry NULL, which the boot mismatch check reads as the legacy
@@ -8987,7 +9003,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             )
     except Exception:
         with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed")
+            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version)
         raise
 
     return {"status": "embedded", "added": added, "deleted": deleted}

@@ -357,3 +357,19 @@ class TestSetEmbedStatus:
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
         assert repo.set_embed_status(sid, "/nope.md", "embedded") is False
+
+    def test_a_status_for_an_older_version_is_not_written(self, pg_conn):
+        # An embed that read version 1 must not mark version 2 embedded.
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        v1 = repo.upsert(sid, "/a.md", "one")
+        repo.upsert(sid, "/a.md", "two")
+        assert repo.set_embed_status(sid, "/a.md", "embedded", version=v1["version"]) is False
+        assert repo.get_by_path(sid, "/a.md")["embed_status"] == "pending"
+
+    def test_a_status_for_the_current_version_is_written(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one")
+        assert repo.set_embed_status(sid, "/a.md", "embedded", version=page["version"]) is True
+        assert repo.get_by_path(sid, "/a.md")["embed_status"] == "embedded"
