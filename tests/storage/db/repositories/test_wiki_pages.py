@@ -298,6 +298,25 @@ class TestExpectedVersion:
         # The conflicting write left the concurrent value intact.
         assert repo.get_by_path(sid, "/a.md")["content"] == "v2"
 
+    def test_matching_id_and_version_updates(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        v1 = repo.upsert(sid, "/a.md", "v1")
+        page = repo.upsert(sid, "/a.md", "v2", expected_version=1, expected_id=str(v1["id"]))
+        assert page["content"] == "v2"
+        assert page["version"] == 2
+
+    def test_a_page_recreated_at_the_same_version_raises_conflict(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        original = repo.upsert(sid, "/a.md", "original")
+        repo.delete_by_path(sid, "/a.md")
+        recreated = repo.upsert(sid, "/a.md", "recreated")
+        assert recreated["version"] == original["version"]
+        with pytest.raises(WikiPageConflict):
+            repo.upsert(sid, "/a.md", "stale", expected_version=original["version"], expected_id=str(original["id"]))
+        assert repo.get_by_path(sid, "/a.md")["content"] == "recreated"
+
     def test_expected_version_ignored_on_new_page(self, pg_conn):
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)

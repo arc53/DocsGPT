@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
@@ -56,9 +56,10 @@ class WikiTool(Tool):
             (decoded_token.get("sub") if decoded_token else None)
             or config.get("user")
         )
-        # The version of each page this run last read (or wrote): a write is
-        # checked against it, so an edit made since the read is a conflict.
-        self._seen_versions: Dict[str, int] = {}
+        # The id and version of each page this run last read (or wrote): a
+        # write is checked against them, so an edit made since the read, or a
+        # page deleted and recreated at the path since, is a conflict.
+        self._seen_versions: Dict[str, Tuple[Optional[str], int]] = {}
 
     def execute_action(self, action_name: str, **kwargs: Any) -> str:
         action_name = action_name.removeprefix("wiki_")
@@ -479,9 +480,29 @@ class WikiTool(Tool):
         return self._fence_page(path, content, page)
 
     def _saw(self, page: Optional[Dict[str, Any]]) -> None:
-        """Remember the version of a page this run read or wrote."""
+        """Remember the id and version of a page this run read or wrote."""
         if page and page.get("path") and page.get("version") is not None:
-            self._seen_versions[page["path"]] = int(page["version"])
+            page_id = page.get("id")
+            self._seen_versions[page["path"]] = (
+                str(page_id) if page_id is not None else None,
+                int(page["version"]),
+            )
+
+    def _recreated(self, path: str, current: Optional[Dict[str, Any]]) -> bool:
+        """Whether the page at ``path`` is another row than the one this run read: deleted and recreated since.
+
+        A recreated page starts at version 1 again, so its version alone can
+        match the one read.
+
+        Args:
+            path: The page path.
+            current: The page as it is now, or ``None``.
+
+        Returns:
+            True when this run read a page at ``path`` and ``current`` is a different one.
+        """
+        seen_id = self._seen_versions.get(path, (None, 0))[0]
+        return current is not None and seen_id is not None and seen_id != str(current.get("id"))
 
     def _base_version(self, path: str, given: Optional[int], current: Optional[Dict[str, Any]]) -> Optional[int]:
         """The version a write to ``path`` must still find: the one the agent passed, else the one this run read.
@@ -502,8 +523,15 @@ class WikiTool(Tool):
         if given is not None:
             return given
         if path in self._seen_versions:
-            return self._seen_versions[path]
+            return self._seen_versions[path][1]
         return current.get("version")
+
+    @staticmethod
+    def _row_id(page: Optional[Dict[str, Any]]) -> Optional[str]:
+        """The id of the row a versioned write must still find, or ``None`` for a new page."""
+        if page is None or page.get("id") is None:
+            return None
+        return str(page["id"])
 
     @staticmethod
     def _conflict(path: str) -> str:
@@ -537,6 +565,9 @@ class WikiTool(Tool):
                     # run's own deletes and renames forget the path): not a
                     # new page to write.
                     return self._conflict(validated_path)
+                if self._recreated(validated_path, existing):
+                    # Deleted and recreated since the read: a page this run never saw.
+                    return self._conflict(validated_path)
                 page = repo.upsert(
                     self.source_id,
                     validated_path,
@@ -544,6 +575,7 @@ class WikiTool(Tool):
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
                     expected_version=self._base_version(validated_path, version, existing),
+                    expected_id=self._row_id(existing),
                 )
         except WikiPageConflict:
             return self._conflict(validated_path)
@@ -563,6 +595,8 @@ class WikiTool(Tool):
             page = repo.get_by_path(self.source_id, validated_path)
             if not page or page.get("content") is None:
                 return f"Error: Page not found: {validated_path}"
+            if self._recreated(validated_path, page):
+                return self._conflict(validated_path)
             current = str(page["content"])
             occurrences = current.count(old_str)
             if occurrences == 0:
@@ -584,6 +618,7 @@ class WikiTool(Tool):
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
                     expected_version=self._base_version(validated_path, version, page),
+                    expected_id=self._row_id(page),
                 )
             except WikiPageConflict:
                 return self._conflict(validated_path)
@@ -603,6 +638,8 @@ class WikiTool(Tool):
             page = repo.get_by_path(self.source_id, validated_path)
             if not page or page.get("content") is None:
                 return f"Error: Page not found: {validated_path}"
+            if self._recreated(validated_path, page):
+                return self._conflict(validated_path)
             lines = str(page["content"]).split("\n")
             index = insert_line - 1
             if index < 0 or index > len(lines):
@@ -620,6 +657,7 @@ class WikiTool(Tool):
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
                     expected_version=self._base_version(validated_path, version, page),
+                    expected_id=self._row_id(page),
                 )
             except WikiPageConflict:
                 return self._conflict(validated_path)

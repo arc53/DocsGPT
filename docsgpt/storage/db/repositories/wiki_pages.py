@@ -73,6 +73,7 @@ class WikiPagesRepository:
         updated_by: Optional[str] = None,
         updated_via: Optional[str] = None,
         expected_version: Optional[int] = None,
+        expected_id: Optional[str] = None,
     ) -> dict:
         """Create or overwrite a page.
 
@@ -86,7 +87,9 @@ class WikiPagesRepository:
         When ``expected_version`` is given, the update on an existing row is
         conditional on its ``version`` still matching; a concurrent write that
         changed the version causes zero rows to update and raises
-        :class:`WikiPageConflict` so the caller can re-read and retry.
+        :class:`WikiPageConflict` so the caller can re-read and retry. With
+        ``expected_id`` too, the row must also be the one the writer read: a
+        page deleted and recreated at the path starts at version 1 again.
 
         Args:
             source_id: The wiki source.
@@ -96,12 +99,15 @@ class WikiPagesRepository:
             updated_by: Who wrote it.
             updated_via: The channel (``human`` or ``agent``).
             expected_version: The version the writer last read, or ``None``.
+            expected_id: The id of the row the writer read, or ``None`` to
+                check the version alone.
 
         Returns:
             The page row as written (or unchanged).
 
         Raises:
-            WikiPageConflict: ``expected_version`` no longer matches.
+            WikiPageConflict: ``expected_version`` (or ``expected_id``) no
+                longer matches.
         """
         content_hash = _content_hash(content)
 
@@ -130,6 +136,7 @@ class WikiPagesRepository:
                     WHERE source_id = CAST(:source_id AS uuid)
                         AND path = :path
                         AND version = :expected_version
+                        AND (CAST(:expected_id AS uuid) IS NULL OR id = CAST(:expected_id AS uuid))
                     RETURNING *
                     """
                 ),
@@ -143,6 +150,7 @@ class WikiPagesRepository:
                     "updated_by": updated_by,
                     "updated_via": updated_via,
                     "expected_version": expected_version,
+                    "expected_id": expected_id,
                 },
             )
             row = result.fetchone()
