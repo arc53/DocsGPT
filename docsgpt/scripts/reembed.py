@@ -196,6 +196,25 @@ def _graph_nodes_exist(conn) -> bool:
         cursor.close()
 
 
+def _require_one_vector_each(vectors: Sequence[Any], count: int, noun: str) -> None:
+    """Refuse an embedding response that does not hold one vector per input.
+
+    The writers zip vectors with rows, so a short response would silently
+    skip the tail of a batch, commit the rest, and let ``run`` stamp the
+    source with the new model.
+
+    Args:
+        vectors: The embedding response.
+        count: How many texts were sent.
+        noun: What the texts are, for the message.
+
+    Raises:
+        RuntimeError: The response holds another number of vectors.
+    """
+    if len(vectors) != count:
+        raise RuntimeError(f"Got {len(vectors)} embeddings for {count} {noun}")
+
+
 def _rewrite_vectors(
     store, conn, rows: List[Tuple[Any, str]], statement: str, batch_size: int,
 ) -> int:
@@ -209,6 +228,7 @@ def _rewrite_vectors(
     written = 0
     for batch in _batched(rows, batch_size):
         vectors = store._embedding.embed_documents([text for _, text in batch])
+        _require_one_vector_each(vectors, len(batch), "rows")
         cursor = conn.cursor()
         try:
             cursor.executemany(
@@ -375,6 +395,7 @@ def _write_chunk_page(conn, table: str, vector_column: str, store, page) -> int:
     """Embed one bounded page, commit its vectors, and return clips made."""
     texts, clipped = _bounded_embedding_texts([row[1] for row in page])
     vectors = store._embedding.embed_documents(texts)
+    _require_one_vector_each(vectors, len(page), "chunks")
     cursor = conn.cursor()
     try:
         cursor.executemany(

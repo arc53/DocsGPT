@@ -358,6 +358,15 @@ class TestPgvectorWithoutTheExtension:
         ]
         assert "1 oversized chunk(s)" in caplog.text
 
+    def test_short_embedding_response_writes_nothing_and_raises(self, store):
+        """A response missing vectors must not commit part of a page and report the source done."""
+        fake_store, conn, cursor, _ = store
+        fake_store._embedding.embed_documents.side_effect = lambda texts: [[0.5] * 4]
+        with pytest.raises(RuntimeError, match="1 embeddings for 3"):
+            reembed.reembed_pgvector("s1", batch_size=64, dry_run=False)
+        cursor.executemany.assert_not_called()
+        conn.commit.assert_not_called()
+
     def test_empty_source_is_a_no_op(self, store):
         fake_store, _, _, table = store
         table["chunks"] = []
@@ -472,6 +481,22 @@ class TestGraphNodeReembedding:
         with pytest.raises(RuntimeError, match="write failed"):
             reembed.reembed_graph_nodes(store, conn, "s1", 64, dry_run=False)
         conn.rollback.assert_called_once()
+
+    @pytest.mark.parametrize("rewrite", ["nodes", "facts"])
+    def test_short_embedding_response_writes_nothing_and_raises(self, graph, rewrite):
+        """A short response would zip away rows, commit the rest and let the run stamp the new model."""
+        store, conn, cursor = graph
+        store._embedding.embed_documents.side_effect = lambda texts: [[0.5] * 4]
+        if rewrite == "facts":
+            cursor.fetchall.return_value = [
+                ("e1", "Quill", "Alder", "streams_to", "over Kafka"),
+                ("e2", "Quill", "Birch", None, None),
+            ]
+        handler = reembed.reembed_graph_nodes if rewrite == "nodes" else reembed.reembed_graph_facts
+        with pytest.raises(RuntimeError, match="embeddings for"):
+            handler(store, conn, "s1", batch_size=64, dry_run=False)
+        cursor.executemany.assert_not_called()
+        conn.commit.assert_not_called()
 
     def test_pgvector_run_skips_the_graph_when_disabled(self):
         store, conn, cursor = self._pgvector_mocks()
