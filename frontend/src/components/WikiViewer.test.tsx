@@ -387,6 +387,38 @@ describe('WikiViewer', () => {
     expect(editor()?.value).toBe('My edit');
   });
 
+  it('says the page was deleted, keeps the draft, and saves it again as a new page', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true);
+    await openEditor();
+    service.getWikiPage.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, message: 'Page not found' }),
+    });
+    await typeDraft('My edit');
+    await save();
+    expect(sheet()).not.toBeNull();
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.getAttribute('data-variant')).toBe('warning');
+    expect(alert?.textContent).toContain('settings.sources.wiki.deleted');
+    expect(editor()?.value).toBe('My edit');
+    expect(service.updateWikiPage.mock.calls[0][1].expected_version).toBe(1);
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { path: 'company/meeting-types.md', version: 1 } }),
+    );
+    await save();
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(
+      undefined,
+    );
+    expect(sheet()).toBeNull();
+  });
+
   it('shows a destructive Alert in the drawer when the save is forbidden', async () => {
     service.updateWikiPage.mockResolvedValue({
       ok: false,

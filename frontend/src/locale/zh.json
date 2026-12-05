@@ -5083,6 +5083,7 @@
           "summarySkipped_other": "已跳过 {{count}} 个文件",
           "title": "转换为动态 Wiki"
         },
+        "deleted": "此页面在您打开后已被删除。您的编辑内容在下方——保存即可重新创建该页面。",
         "edit": "编辑",
         "editPlaceholder": "使用 Markdown 编写页面…",
         "editTitle": "编辑页面",

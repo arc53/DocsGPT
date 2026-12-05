@@ -656,6 +656,27 @@ class TestWikiPageEdit:
         assert response.status_code == 409
         mock_reembed.assert_not_called()
 
+    def test_a_versioned_edit_of_a_page_deleted_since_returns_409(self, app, pg_conn):
+        # Bug: the PUT silently recreated the page the edit was based on.
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-deleted"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        page = WikiPagesRepository(pg_conn).upsert(sid, "/d.md", "v1", updated_by=user)
+        WikiPagesRepository(pg_conn).delete_by_path(sid, "/d.md")
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/d.md", "content": "edit", "expected_version": page["version"]},
+        )
+
+        assert response.status_code == 409
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/d.md") is None
+
+        # Without a version the same save creates the page again.
+        assert self._put(app, pg_conn, sid, user, {"path": "/d.md", "content": "edit"}).status_code == 200
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/d.md")["content"] == "edit"
+
     def _put(self, app, pg_conn, sid, user, body):
         from docsgpt.api.user.sources.routes import WikiPage
 

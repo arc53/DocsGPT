@@ -108,6 +108,27 @@ describe('saveWikiPage', () => {
     });
   });
 
+  it('reports a page deleted since it was opened when the reload finds none', async () => {
+    const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(409, {}));
+    const getWikiPage = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(404, { success: false, message: 'Page not found' }),
+      );
+    const service = { updateWikiPage, getWikiPage };
+
+    const outcome = await saveWikiPage(
+      service,
+      'src-1',
+      '/a.md',
+      'my edit',
+      2,
+      'tok',
+    );
+
+    expect(outcome).toEqual({ status: 'deleted' });
+  });
+
   it('reports forbidden on 403 without reloading', async () => {
     const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(403, {}));
     const getWikiPage = vi.fn();

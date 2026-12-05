@@ -5131,6 +5131,7 @@
           "summarySkipped_other": "{{count}} Dateien übersprungen",
           "title": "In ein lebendiges Wiki umwandeln"
         },
+        "deleted": "Diese Seite wurde seit dem Öffnen gelöscht. Deine Änderungen stehen unten – speichere, um sie neu anzulegen.",
         "edit": "Bearbeiten",
         "editPlaceholder": "Schreibe die Seite in Markdown…",
         "editTitle": "Seite bearbeiten",

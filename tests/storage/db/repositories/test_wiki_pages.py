@@ -317,11 +317,13 @@ class TestExpectedVersion:
             repo.upsert(sid, "/a.md", "stale", expected_version=original["version"], expected_id=str(original["id"]))
         assert repo.get_by_path(sid, "/a.md")["content"] == "recreated"
 
-    def test_expected_version_ignored_on_new_page(self, pg_conn):
+    def test_expected_version_on_a_missing_page_raises_conflict(self, pg_conn):
+        # The page the writer read was deleted since: a versioned write doesn't recreate it.
         repo = _repo(pg_conn)
         sid = _make_source(pg_conn)
-        page = repo.upsert(sid, "/new.md", "content", expected_version=99)
-        assert page["version"] == 1
+        with pytest.raises(WikiPageConflict):
+            repo.upsert(sid, "/gone.md", "content", expected_version=3)
+        assert repo.get_by_path(sid, "/gone.md") is None
 
 
 class TestDirectoryStructure:

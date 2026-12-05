@@ -49,6 +49,7 @@ export function embedStatusKey(
 export type SaveOutcome =
   | { status: 'saved'; page: WikiPageNode | null }
   | { status: 'conflict'; page: WikiPageNode | null }
+  | { status: 'deleted' }
   | { status: 'forbidden' }
   | { status: 'error' };
 
@@ -85,6 +86,8 @@ export async function saveWikiPage(
   if (response.status === 403) return { status: 'forbidden' };
   if (response.status === 409) {
     const refreshed = await service.getWikiPage(sourceId, path, token);
+    // Deleted since it was opened: there is no newer page to reload.
+    if (refreshed.status === 404) return { status: 'deleted' };
     const data = await refreshed.json();
     return { status: 'conflict', page: data?.page ?? null };
   }

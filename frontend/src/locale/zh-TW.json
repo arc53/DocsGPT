@@ -5086,6 +5086,7 @@
           "summarySkipped_other": "已略過 {{count}} 個檔案",
           "title": "轉換為動態 Wiki"
         },
+        "deleted": "此頁面在您開啟後已被刪除。您的編輯內容如下——儲存即可重新建立該頁面。",
         "edit": "編輯",
         "editPlaceholder": "以 Markdown 撰寫頁面…",
         "editTitle": "編輯頁面",

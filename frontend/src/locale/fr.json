@@ -5331,6 +5331,7 @@
           "summarySkipped_other": "{{count}} fichiers ignorés",
           "title": "Convertir en wiki vivant"
         },
+        "deleted": "Cette page a été supprimée depuis son ouverture. Vos modifications figurent ci-dessous — enregistrez pour la recréer.",
         "edit": "Modifier",
         "editPlaceholder": "Rédigez la page en Markdown…",
         "editTitle": "Modifier la page",

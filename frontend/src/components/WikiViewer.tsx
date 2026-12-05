@@ -49,7 +49,7 @@ interface WikiViewerProps {
 }
 
 type EditError = {
-  kind: 'conflict' | 'forbidden' | 'failed';
+  kind: 'conflict' | 'deleted' | 'forbidden' | 'failed';
 } | null;
 
 /** How often, and how many times, a page being indexed is asked for its status. */
@@ -282,6 +282,13 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           }
           setEditError({ kind: 'conflict' });
           break;
+        case 'deleted':
+          // Saving again creates the page anew, so it carries no version.
+          setPage((current) =>
+            current ? { ...current, version: undefined } : current,
+          );
+          setEditError({ kind: 'deleted' });
+          break;
         case 'forbidden':
           setEditError({ kind: 'forbidden' });
           break;
@@ -328,11 +335,13 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
 
   const renderEditError = () => {
     if (!editError) return null;
-    if (editError.kind === 'conflict') {
+    if (editError.kind === 'conflict' || editError.kind === 'deleted') {
       return (
         <Alert variant="warning">
           <AlertDescription>
-            {t('settings.sources.wiki.conflict')}
+            {editError.kind === 'deleted'
+              ? t('settings.sources.wiki.deleted')
+              : t('settings.sources.wiki.conflict')}
           </AlertDescription>
         </Alert>
       );

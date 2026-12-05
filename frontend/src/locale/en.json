@@ -5152,6 +5152,7 @@
           "summarySkipped_other": "{{count}} files skipped",
           "title": "Convert to a living wiki"
         },
+        "deleted": "This page was deleted since you opened it. Your edits are below — save to create it again.",
         "edit": "Edit",
         "editPlaceholder": "Write the page in Markdown…",
         "editTitle": "Edit page",

@@ -54,6 +54,8 @@ class _FakeWikiRepo:
             return existing
         if existing is not None and title is None:
             title = existing.get("title")
+        if expected_version is not None and existing is None:
+            raise WikiPageConflict("page deleted")
         if expected_version is not None and existing is not None:
             if existing["version"] != expected_version:
                 raise WikiPageConflict("version changed")
@@ -1078,6 +1080,26 @@ class TestTheAgentWritesAtTheVersionItRead:
 
         assert "changed since it was read" in result
         assert self._content(pg_conn, source_id, "/a.md") == "brand new page"
+
+    def test_a_page_deleted_between_the_tool_read_and_the_write_conflicts(self, pg_wiki, pg_conn, monkeypatch):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "original")
+        tool.execute_action("wiki_view", path="/a.md")
+        real_upsert = WikiPagesRepository.upsert
+
+        def upsert_after_a_delete(self, sid, path, *args, **kwargs):
+            # Another run deletes the page after the tool's own read.
+            WikiPagesRepository(pg_conn).delete_by_path(sid, path)
+            return real_upsert(self, sid, path, *args, **kwargs)
+
+        monkeypatch.setattr(WikiPagesRepository, "upsert", upsert_after_a_delete)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+        monkeypatch.setattr(WikiPagesRepository, "upsert", real_upsert)
+
+        assert "changed since it was read" in result
+        assert WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md") is None
 
     def test_create_after_the_run_s_own_delete_goes_through(self, pg_wiki, pg_conn):
         tool, source_id = pg_wiki

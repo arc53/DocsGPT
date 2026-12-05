@@ -87,7 +87,9 @@ class WikiPagesRepository:
         When ``expected_version`` is given, the update on an existing row is
         conditional on its ``version`` still matching; a concurrent write that
         changed the version causes zero rows to update and raises
-        :class:`WikiPageConflict` so the caller can re-read and retry. With
+        :class:`WikiPageConflict` so the caller can re-read and retry. A
+        missing row is a conflict too: the page read was deleted since, and a
+        versioned write doesn't recreate it. With
         ``expected_id`` too, the row must also be the one the writer read: a
         page deleted and recreated at the path starts at version 1 again.
 
@@ -107,7 +109,7 @@ class WikiPagesRepository:
 
         Raises:
             WikiPageConflict: ``expected_version`` (or ``expected_id``) no
-                longer matches.
+                longer matches, or the page no longer exists.
         """
         content_hash = _content_hash(content)
 
@@ -119,7 +121,10 @@ class WikiPagesRepository:
         ):
             return existing
 
-        if expected_version is not None and existing is not None:
+        if expected_version is not None and existing is None:
+            raise WikiPageConflict(f"Page {path} was deleted underneath the edit (expected version {expected_version}).")
+
+        if expected_version is not None:
             result = self._conn.execute(
                 text(
                     """

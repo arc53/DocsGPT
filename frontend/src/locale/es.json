@@ -5331,6 +5331,7 @@
           "summarySkipped_other": "{{count}} archivos omitidos",
           "title": "Convertir en una wiki viva"
         },
+        "deleted": "Esta página se eliminó desde que la abriste. Tus ediciones están abajo — guarda para volver a crearla.",
         "edit": "Editar",
         "editPlaceholder": "Escribe la página en Markdown…",
         "editTitle": "Editar página",

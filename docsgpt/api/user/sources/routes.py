@@ -2019,7 +2019,7 @@ class WikiPage(Resource):
     @api.expect(_wiki_page_edit_model)
     @api.doc(
         description="Create or overwrite a wiki page (human edit). Write access "
-        "required; a stale expected_version returns 409."
+        "required; a stale expected_version, or one for a page deleted since, returns 409."
     )
     def put(self, source_id):
         decoded_token = request.decoded_token

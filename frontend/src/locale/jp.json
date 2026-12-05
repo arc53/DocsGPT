@@ -5086,6 +5086,7 @@
           "summarySkipped_other": "{{count}}件のファイルをスキップしました",
           "title": "リビングWikiに変換"
         },
+        "deleted": "このページは開いた後に削除されました。あなたの編集内容は下にあります。保存するとページが再作成されます。",
         "edit": "編集",
         "editPlaceholder": "Markdownでページを記述…",
         "editTitle": "ページを編集",
