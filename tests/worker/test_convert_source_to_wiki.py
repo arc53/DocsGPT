@@ -306,6 +306,50 @@ class TestConvertSourceToWikiWorker:
         assert delay.call_args.kwargs["idempotency_key"] == wiki_reembed_key(page)
         assert WikiPagesRepository(pg_conn).get_by_path(copy_id, "/a.md")["version"] == page["version"]
 
+    @staticmethod
+    def _copy_left_pending(pg_conn, task_self, monkeypatch, copy_id):
+        """A first run that commits the copy, then fails to queue its pages; returns the source, store and delay."""
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        store = _patch_store(monkeypatch, [_chunk("one.", source="a.md", doc_id="a1")])
+        delay = _patch_reembed(monkeypatch)
+        delay.side_effect = RuntimeError("broker down")
+        with pytest.raises(RuntimeError):
+            worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+        assert WikiPagesRepository(pg_conn).get_by_path(copy_id, "/a.md")["embed_status"] == "pending"
+        delay.side_effect = None
+        delay.reset_mock()
+        return source_id, store, delay
+
+    def test_retry_queues_the_copy_s_pages_after_the_original_lost_its_chunks(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        copy_id = "11111111-2222-3333-4444-888888888888"
+        source_id, store, delay = self._copy_left_pending(pg_conn, task_self, monkeypatch, copy_id)
+        store.get_chunks.return_value = []
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+
+        assert (result["status"], result["source_id"], result["pages_created"]) == ("converted", copy_id, 1)
+        assert [c.args[1] for c in delay.call_args_list] == ["/a.md"]
+
+    def test_retry_queues_the_copy_s_pages_after_the_original_was_deleted(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        copy_id = "11111111-2222-3333-4444-999999999999"
+        source_id, _store, delay = self._copy_left_pending(pg_conn, task_self, monkeypatch, copy_id)
+        SourcesRepository(pg_conn).delete(source_id, "alice")
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", copy_id=copy_id)
+
+        assert (result["status"], result["source_id"]) == ("converted", copy_id)
+        assert [c.args[1] for c in delay.call_args_list] == ["/a.md"]
+
     def test_moves_the_owners_agents_when_asked(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):

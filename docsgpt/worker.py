@@ -10359,11 +10359,19 @@ def _convert_source_to_wiki(
     """The body of ``convert_source_to_wiki_worker``, run holding the source's index lock."""
     from docsgpt.api.audit import record_event
     from docsgpt.api.user.folders.service import file_new_source
-    from docsgpt.api.user.tasks import reembed_wiki_page
     from docsgpt.storage.db.repositories.folders import FolderItemsRepository
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     source_id = str(source_id)
+
+    if copy_id:
+        # A redelivered task finishes the copy it already made (below) without
+        # reading the original, which may have lost its chunks or been deleted since.
+        with db_readonly() as conn:
+            made = SourcesRepository(conn).get_any(str(copy_id), user) is not None
+            kept = WikiPagesRepository(conn).list_for_source(str(copy_id)) if made else []
+        if made:
+            return _queue_wiki_copy_pages(str(copy_id), user, [], kept, [])
 
     with db_readonly() as conn:
         source = SourcesRepository(conn).get_any(source_id, user)
@@ -10483,6 +10491,27 @@ def _convert_source_to_wiki(
                     )
                 )
             rebuild_wiki_directory_structure(conn, copy_id, user)
+
+    return _queue_wiki_copy_pages(copy_id, user, created_pages, kept_pages, skipped)
+
+
+def _queue_wiki_copy_pages(
+    copy_id: str, user: str, created_pages: List[Dict[str, Any]], kept_pages: List[Dict[str, Any]],
+    skipped: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Queue a wiki copy's pages to embed, and move its agents if every page has embedded already.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+        created_pages: The pages this run wrote; each is queued.
+        kept_pages: The pages a redelivered task found in the copy; those still pending are queued.
+        skipped: The chunks left out, and why.
+
+    Returns:
+        ``convert_source_to_wiki_worker``'s ``converted`` summary.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
 
     for page in created_pages + [page for page in kept_pages if page.get("embed_status") == "pending"]:
         reembed_wiki_page.delay(
