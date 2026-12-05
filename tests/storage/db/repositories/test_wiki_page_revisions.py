@@ -1,0 +1,279 @@
+"""Wiki page revisions (decisions D29-D31): every write keeps a revision, attributed to who made it and how."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.repositories.wiki_pages import (
+    WIKI_REVISIONS_KEPT,
+    WikiEdit,
+    WikiPageConflict,
+    WikiPageRevisionsRepository,
+    WikiPagesRepository,
+)
+
+HUMAN = WikiEdit(actor="alice", channel="human")
+
+
+def _source(conn) -> str:
+    return str(SourcesRepository(conn).create("wiki", user_id="owner", type="wiki")["id"])
+
+
+def _agent(conn, name: str = "Support Bot") -> str:
+    return str(AgentsRepository(conn).create("owner", name, "published")["id"])
+
+
+def _history(conn, page_id) -> list[dict]:
+    return WikiPageRevisionsRepository(conn).list_for_page(str(page_id))
+
+
+def _events(conn, event: str) -> list[dict]:
+    rows = conn.execute(
+        text("SELECT actor_id, metadata FROM auth_events WHERE event = :e ORDER BY id"), {"e": event}
+    ).all()
+    return [{"actor": row[0], **(row[1] or {})} for row in rows]
+
+
+class TestEveryWriteKeepsARevision:
+    def test_create_then_edit(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", title="A", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "two", edit=WikiEdit(actor="bob", channel="human"))
+
+        history = _history(pg_conn, page["id"])
+        assert [(r["version"], r["action"], r["content"], r["actor"]) for r in history] == [
+            (2, "edit", "two", "bob"),
+            (1, "create", "one", "alice"),
+        ]
+        assert history[0]["title"] == "A"
+        assert history[0]["channel"] == "human"
+
+    def test_the_page_names_its_creator_and_keeps_it(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        page = repo.upsert(sid, "/a.md", "two", edit=WikiEdit(actor="bob", channel="human"))
+        assert page["created_by"] == "alice"
+        assert page["updated_by"] == "bob"
+
+    def test_an_unchanged_write_keeps_no_revision(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        assert len(_history(pg_conn, page["id"])) == 1
+
+    def test_the_old_arguments_still_attribute_the_write(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", updated_by="alice", updated_via="human")
+        [revision] = _history(pg_conn, page["id"])
+        assert (revision["actor"], revision["channel"]) == ("alice", "human")
+
+    def test_a_rename_is_a_revision_at_the_new_path(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        moved = repo.update_path(sid, "/a.md", "/b.md", edit=HUMAN)
+        latest = _history(pg_conn, page["id"])[0]
+        assert (latest["action"], latest["path"], latest["version"]) == ("rename", "/b.md", moved["version"])
+
+    def test_a_write_is_audited(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "two", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        created = _events(pg_conn, "source.wiki_page_created")
+        assert created == [{
+            "actor": "alice", "source_id": sid, "page_id": str(page["id"]), "path": "/a.md", "version": 1,
+            "channel": "human",
+        }]
+        assert len(_events(pg_conn, "source.wiki_page_edited")) == 1
+        assert _events(pg_conn, "source.wiki_page_deleted")[0]["version"] == 3
+
+
+class TestTombstones:
+    def test_delete_then_restore_from_the_tombstone(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        revisions = WikiPageRevisionsRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "body", title="A", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "body v2", edit=HUMAN)
+
+        assert repo.delete_by_path(sid, "/a.md", edit=WikiEdit(actor="bob", channel="human")) == 1
+        assert repo.get_by_path(sid, "/a.md") is None
+        tombstone = _history(pg_conn, page["id"])[0]
+        assert (tombstone["action"], tombstone["version"], tombstone["content"], tombstone["actor"]) == (
+            "delete", 3, "body v2", "bob",
+        )
+
+        restored = repo.restore(sid, tombstone["id"], HUMAN)
+        assert restored["id"] == page["id"]
+        assert (restored["path"], restored["content"], restored["title"]) == ("/a.md", "body v2", "A")
+        assert restored["version"] == 4
+        assert (restored["updated_by"], restored["updated_via"]) == ("alice", "human")
+        assert restored["embed_status"] == "pending"
+        latest = revisions.list_for_page(str(page["id"]))[0]
+        assert (latest["action"], latest["restored_from"], latest["channel"]) == ("restore", tombstone["id"], "human")
+
+    def test_restore_an_older_revision_of_a_live_page(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", title="A", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "two", title="B", edit=HUMAN)
+        second, first = _history(pg_conn, page["id"])
+
+        restored = repo.restore(sid, first["id"], WikiEdit(actor="bob", channel="human"), expected_version=2)
+        assert (restored["content"], restored["title"], restored["version"]) == ("one", "A", 3)
+        # Restoring what the page already holds writes nothing; a stale version is a conflict.
+        assert repo.restore(sid, first["id"], HUMAN)["version"] == 3
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, second["id"], HUMAN, expected_version=2)
+
+    def test_a_deleted_page_whose_path_was_taken_is_not_restored_over_the_new_one(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "old", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "new", edit=HUMAN)
+        tombstone = _history(pg_conn, page["id"])[0]
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, tombstone["id"], HUMAN)
+        assert repo.get_by_path(sid, "/a.md")["content"] == "new"
+
+    def test_another_wikis_revision_is_not_restored(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid, other = _source(pg_conn), _source(pg_conn)
+        page = repo.upsert(other, "/a.md", "theirs", edit=HUMAN)
+        [revision] = _history(pg_conn, page["id"])
+        assert WikiPageRevisionsRepository(pg_conn).get(sid, revision["id"]) is None
+        with pytest.raises(LookupError):
+            repo.restore(sid, revision["id"], HUMAN)
+
+    def test_a_folder_delete_leaves_a_tombstone_per_page(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        a = repo.upsert(sid, "/docs/a.md", "a", edit=HUMAN)
+        b = repo.upsert(sid, "/docs/b.md", "b", edit=HUMAN)
+        assert repo.delete_by_prefix(sid, "/docs/", edit=HUMAN) == 2
+        for page in (a, b):
+            assert _history(pg_conn, page["id"])[0]["action"] == "delete"
+
+    def test_the_deleted_pages_history_is_found_by_its_path(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "a", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        listed = WikiPageRevisionsRepository(pg_conn).list_for_path(sid, "/a.md")
+        assert {r["page_id"] for r in listed} == {str(page["id"])}
+        assert [r["action"] for r in listed] == ["delete", "create"]
+
+
+class TestAttribution:
+    def test_a_widget_edit_names_the_agent_and_the_widget_not_the_owner(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        agent = _agent(pg_conn)
+        conversation, message = str(uuid.uuid4()), str(uuid.uuid4())
+        page = repo.upsert(sid, "/a.md", "one", edit=WikiEdit(
+            actor=None, channel="widget", agent_id=agent, conversation_id=conversation, message_id=message,
+        ))
+        assert (page["updated_by"], page["updated_via"], page["created_by"]) == (None, "widget", None)
+        [revision] = _history(pg_conn, page["id"])
+        assert (revision["channel"], revision["agent_id"], revision["conversation_id"], revision["message_id"]) == (
+            "widget", agent, conversation, message,
+        )
+        assert WikiPageRevisionsRepository(pg_conn).last_agents([str(page["id"])]) == {
+            str(page["id"]): {"id": agent, "name": "Support Bot"},
+        }
+        assert _events(pg_conn, "source.wiki_page_created")[0]["actor"] == "system:api_key"
+
+    def test_an_agent_id_that_is_no_uuid_is_dropped(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", edit=WikiEdit(actor="alice", channel="agent", agent_id="legacy-id"))
+        assert _history(pg_conn, page["id"])[0]["agent_id"] is None
+
+    def test_origin_documents_are_kept_on_the_page(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        origin = [{"source_id": sid, "doc_id": str(uuid.uuid4()), "url": "https://x.test/a"}]
+        page = repo.upsert(
+            sid, "/a.md", "one", edit=WikiEdit(actor="alice", channel="conversion"), origin_documents=origin,
+        )
+        assert page["origin_documents"] == origin
+        assert page["updated_via"] == "conversion"
+
+
+class TestCollapse:
+    def _agent_edit(self, conversation: str, message: str = "", actor: str = "alice", agent=None) -> WikiEdit:
+        return WikiEdit(
+            actor=actor, channel="agent", agent_id=agent, conversation_id=conversation,
+            message_id=message or str(uuid.uuid4()),
+        )
+
+    def test_one_conversations_consecutive_agent_edits_are_one_revision(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "human text", edit=HUMAN)
+        run = str(uuid.uuid4())
+        last_message = str(uuid.uuid4())
+        for n in range(5):
+            repo.upsert(sid, "/a.md", f"agent text {n}", edit=self._agent_edit(run))
+        repo.upsert(sid, "/a.md", "agent text final", edit=self._agent_edit(run, last_message))
+
+        history = _history(pg_conn, page["id"])
+        assert [(r["action"], r["content"]) for r in history] == [
+            ("edit", "agent text final"),
+            ("create", "human text"),
+        ]
+        assert history[0]["version"] == 7
+        assert history[0]["message_id"] == last_message
+
+    def test_another_conversation_or_writer_starts_a_new_revision(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "0", edit=HUMAN)
+        run, other_run = str(uuid.uuid4()), str(uuid.uuid4())
+        repo.upsert(sid, "/a.md", "1", edit=self._agent_edit(run))
+        repo.upsert(sid, "/a.md", "2", edit=self._agent_edit(other_run))
+        repo.upsert(sid, "/a.md", "3", edit=self._agent_edit(other_run, actor="bob"))
+        repo.upsert(sid, "/a.md", "4", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "5", edit=self._agent_edit(other_run, actor="bob"))
+        assert [r["content"] for r in _history(pg_conn, page["id"])] == ["5", "4", "3", "2", "1", "0"]
+
+    def test_human_edits_never_collapse(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "0", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "1", edit=HUMAN)
+        assert len(_history(pg_conn, page["id"])) == 2
+
+    def test_a_delete_is_never_folded_into_the_edits_before_it(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        run = str(uuid.uuid4())
+        page = repo.upsert(sid, "/a.md", "0", edit=self._agent_edit(run))
+        repo.upsert(sid, "/a.md", "1", edit=self._agent_edit(run))
+        repo.delete_by_path(sid, "/a.md", edit=self._agent_edit(run))
+        assert [r["action"] for r in _history(pg_conn, page["id"])] == ["delete", "create"]
+
+
+def test_a_page_keeps_its_last_50_revisions(pg_conn):
+    repo = WikiPagesRepository(pg_conn)
+    sid = _source(pg_conn)
+    page = repo.upsert(sid, "/a.md", "0", edit=HUMAN)
+    for n in range(1, WIKI_REVISIONS_KEPT + 5):
+        repo.upsert(sid, "/a.md", str(n), edit=HUMAN)
+    history = _history(pg_conn, page["id"])
+    assert WIKI_REVISIONS_KEPT == 50
+    assert len(history) == 50
+    assert history[0]["content"] == str(WIKI_REVISIONS_KEPT + 4)
+    assert history[-1]["content"] == "5"
