@@ -244,6 +244,38 @@ class FaissStore(BaseVectorStore):
         "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
     })
 
+    # A worker builds the index in its scratch directory and uploads these two
+    # files; the API stores them with an index.json (store_uploaded_index).
+    index_file_fields = ("file_faiss", "file_pkl")
+
+    @classmethod
+    def index_files(cls, directory: str) -> Dict[str, str]:
+        """The index.faiss and index.pkl built in ``directory``, by upload field.
+
+        Raises:
+            FileNotFoundError: One of them is missing.
+        """
+        files = {"file_faiss": os.path.join(directory, FAISS_INDEX), "file_pkl": os.path.join(directory, PICKLE_SIDECAR)}
+        for path in files.values():
+            if not os.path.exists(path):
+                logger.error(f"FAISS index file not found: {path}")
+                raise FileNotFoundError(f"FAISS index file not found: {path}")
+        return files
+
+    @classmethod
+    def store_index_files(cls, storage: Any, source_id: str, payloads: Dict[str, bytes]) -> None:
+        """Store an uploaded index.faiss and index.pkl under ``indexes/<source_id>`` (``store_uploaded_index``).
+
+        Raises:
+            ValueError: The pickle is not a FAISS sidecar; nothing was stored.
+        """
+        store_uploaded_index(storage, f"indexes/{source_id}", payloads["file_faiss"], payloads["file_pkl"])
+
+    @classmethod
+    def delete_index_files(cls, storage: Any, source_id: str) -> None:
+        """Delete the stored index files of ``source_id`` that exist (``delete_stored_index``)."""
+        delete_stored_index(storage, f"indexes/{source_id}")
+
     def __init__(
         self,
         source_id: str,

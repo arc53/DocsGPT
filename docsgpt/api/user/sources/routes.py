@@ -976,13 +976,10 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
     source_id = resolved_id
 
     try:
-        if settings.VECTOR_STORE == "faiss":
-            index_path = f"indexes/{resolved_id}"
-            # index.pkl is the legacy sidecar; index.json the current one.
-            # Older sources have only the former, so clear whichever exist.
-            for index_file in ("index.faiss", "index.json", "index.pkl"):
-                if storage.file_exists(f"{index_path}/{index_file}"):
-                    storage.delete_file(f"{index_path}/{index_file}")
+        store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+        if store_class.builds_index_files():
+            # The stored index files that exist (FAISS: older sources have only the legacy index.pkl).
+            store_class.delete_index_files(storage, resolved_id)
         else:
             vectorstore = VectorCreator.create_vectorstore(
                 settings.VECTOR_STORE,

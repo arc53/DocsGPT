@@ -1,6 +1,7 @@
 """Store tiers and capabilities (docsgpt/vectorstore/base.py, M00 S1 and S6)."""
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -110,3 +111,56 @@ class TestVectorCreatorLookups:
     def test_an_unknown_store_has_no_class(self):
         with pytest.raises(ValueError):
             VectorCreator.store_class("nope")
+
+
+@pytest.mark.unit
+class TestIndexFiles:
+    """FAISS's file handling, behind the store (S6): the app never asks which store it is."""
+
+    @pytest.mark.parametrize("cls", [c for c in STORES if c is not FaissStore])
+    def test_a_store_that_writes_in_place_has_no_files(self, cls, tmp_path):
+        assert not cls.builds_index_files()
+        assert cls.index_files(str(tmp_path)) == {}
+        storage = MagicMock()
+        cls.store_index_files(storage, "src", {})
+        cls.delete_index_files(storage, "src")
+        assert storage.mock_calls == []
+
+    def test_faiss_builds_two_files(self, tmp_path):
+        assert FaissStore.builds_index_files()
+        (tmp_path / "index.faiss").write_bytes(b"i")
+        (tmp_path / "index.pkl").write_bytes(b"p")
+        assert FaissStore.index_files(str(tmp_path)) == {
+            "file_faiss": str(tmp_path / "index.faiss"), "file_pkl": str(tmp_path / "index.pkl"),
+        }
+
+    def test_faiss_refuses_a_missing_file(self, tmp_path):
+        (tmp_path / "index.faiss").write_bytes(b"i")
+        with pytest.raises(FileNotFoundError):
+            FaissStore.index_files(str(tmp_path))
+
+    def test_faiss_stores_and_deletes_under_the_source(self, monkeypatch):
+        from docsgpt.vectorstore import faiss
+
+        stored, deleted = [], []
+        monkeypatch.setattr(faiss, "store_uploaded_index", lambda *args: stored.append(args))
+        monkeypatch.setattr(faiss, "delete_stored_index", lambda *args: deleted.append(args))
+        storage = object()
+        FaissStore.store_index_files(storage, "src", {"file_faiss": b"i", "file_pkl": b"p"})
+        FaissStore.delete_index_files(storage, "src")
+        assert stored == [(storage, "indexes/src", b"i", b"p")]
+        assert deleted == [(storage, "indexes/src")]
+
+
+@pytest.mark.unit
+class TestOtherStoreHooks:
+    def test_only_pgvector_counts_chunks_by_source(self, monkeypatch):
+        from docsgpt.vectorstore import pgvector
+
+        monkeypatch.setattr(pgvector, "chunk_counts_by_source", lambda: {"a": 2})
+        assert PGVectorStore.chunk_counts_by_source() == {"a": 2}
+        for cls in STORES[1:]:
+            assert cls.chunk_counts_by_source() is None
+
+    def test_only_pgvector_has_a_boot_schema(self):
+        assert [cls for cls in STORES if cls.creates_schema_at_boot] == [PGVectorStore]

@@ -34,6 +34,12 @@ class PGVectorStore(BaseVectorStore):
     # The reference store: every capability (M00).
     tier = "full"
     _capabilities = CAPABILITIES
+    creates_schema_at_boot = True
+
+    @classmethod
+    def chunk_counts_by_source(cls) -> Optional[Dict[str, int]]:
+        """Every source id in the vectors table with its chunk count (:func:`chunk_counts_by_source`)."""
+        return chunk_counts_by_source()
 
     def __init__(
         self,

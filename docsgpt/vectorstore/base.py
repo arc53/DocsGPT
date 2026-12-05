@@ -588,6 +588,69 @@ class BaseVectorStore(ABC):
         """
         return cls._capabilities
 
+    # Form fields of the files a build leaves in its scratch directory, for a
+    # store that builds a source's index as local files the API stores whole
+    # when the build ends (FAISS). Such a build writes nothing anyone else
+    # reads until then, so it can't resume after its task dies and a refused
+    # upload leaves nothing behind. Empty for a store that writes to its index
+    # as it embeds.
+    index_file_fields: Tuple[str, ...] = ()
+
+    # Whether the app creates this store's schema at boot and checks its
+    # dimension there (``storage.db.bootstrap.ensure_vector_schema``).
+    creates_schema_at_boot = False
+
+    @classmethod
+    def builds_index_files(cls) -> bool:
+        """Whether a build of this store is local files that the API stores whole (see ``index_file_fields``)."""
+        return bool(cls.index_file_fields)
+
+    @classmethod
+    def index_files(cls, directory: str) -> Dict[str, str]:
+        """The files of an index built in ``directory``, by upload field; none for a store that writes in place.
+
+        Args:
+            directory: The build's scratch directory.
+
+        Returns:
+            ``{field: local path}``, with a key per ``index_file_fields``.
+
+        Raises:
+            FileNotFoundError: One of the files is missing.
+        """
+        return {}
+
+    @classmethod
+    def store_index_files(cls, storage: Any, source_id: str, payloads: Dict[str, bytes]) -> None:
+        """Store the index files a worker uploaded for ``source_id``; nothing to do for a store that writes in place.
+
+        Args:
+            storage: The storage backend.
+            source_id: The source the index belongs to.
+            payloads: The uploaded files' bytes, by ``index_file_fields`` field.
+
+        Raises:
+            ValueError: The files are not an index of this store; nothing was stored.
+        """
+
+    @classmethod
+    def delete_index_files(cls, storage: Any, source_id: str) -> None:
+        """Delete the index files stored for ``source_id``; nothing for a store that keeps none.
+
+        Args:
+            storage: The storage backend.
+            source_id: The source.
+        """
+
+    @classmethod
+    def chunk_counts_by_source(cls) -> Optional[Dict[str, int]]:
+        """Every source id in the store with its chunk count, or None when the store can't count cheaply.
+
+        Returns:
+            ``{source_id: chunk count}``, or None.
+        """
+        return None
+
     # What ``search_with_scores`` reports, so a caller can label the number.
     # ``cosine_similarity`` is higher-is-better in [0, 1]; ``l2_distance`` is
     # lower-is-better and unbounded. None = this store reports no score.

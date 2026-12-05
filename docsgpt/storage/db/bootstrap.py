@@ -137,10 +137,15 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
 
     from docsgpt.core.settings import settings
 
-    store_kind = (settings.VECTOR_STORE or "").lower()
-    if store_kind != "pgvector":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    try:
+        store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    except ValueError:
+        store_class = None
+    if store_class is None or not store_class.creates_schema_at_boot:
         log.debug(
-            "ensure_vector_schema: VECTOR_STORE is %r, not pgvector; nothing to do.",
+            "ensure_vector_schema: VECTOR_STORE is %r, which keeps no schema here; nothing to do.",
             settings.VECTOR_STORE,
         )
         return

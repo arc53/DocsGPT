@@ -76,8 +76,11 @@ class TestCLI:
                 assert reembed.main([]) == 2
         run.assert_not_called()
 
-    def test_supported_stores_are_pgvector_and_faiss(self):
-        assert set(reembed.SUPPORTED_STORES) == {"pgvector", "faiss"}
+    def test_a_store_without_ops_tooling_has_no_routine(self):
+        for store in ("pgvector", "faiss"):
+            assert reembed._routines(store)
+        with pytest.raises(reembed.ReembedError):
+            reembed._routines("qdrant")
 
     def test_sources_are_split_and_trimmed(self):
         with patch.object(reembed.settings, "VECTOR_STORE", "faiss", create=True):

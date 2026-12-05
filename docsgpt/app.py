@@ -256,13 +256,14 @@ def get_config():
     from docsgpt.graphrag import graphrag_available
     from docsgpt.stt.stt_creator import STTCreator
     from docsgpt.tts.tts_creator import TTSCreator
+    from docsgpt.vectorstore.vector_creator import VectorCreator
 
     decision_available = decisions.available()
     response = {
         "auth_type": settings.AUTH_TYPE,
         "requires_auth": settings.AUTH_TYPE in ["simple_jwt", "session_jwt", "oidc"],
         "graphrag_available": graphrag_available(),
-        "hybrid_available": settings.VECTOR_STORE == "pgvector",
+        "hybrid_available": "keyword_search" in VectorCreator.capabilities(settings.VECTOR_STORE),
         # What OCR is here, for a source's "Read scanned pages and images"
         # switch: "off" (OCR_ENABLED is off: nothing to switch), "free" (a
         # local engine or the operator's own hardware) or "paid" (its pages

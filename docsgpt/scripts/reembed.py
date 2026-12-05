@@ -27,7 +27,7 @@ import logging
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from psycopg import sql
 
@@ -38,9 +38,6 @@ from docsgpt.vectorstore.model_registry import resolve
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
 logger = logging.getLogger("reembed")
-
-#: Stores this script knows how to rewrite in place.
-SUPPORTED_STORES = ("pgvector", "faiss")
 
 #: Chunks embedded (and, for pgvector, written) per transaction.
 DEFAULT_BATCH_SIZE = 64
@@ -103,18 +100,37 @@ def _log_clipped_chunks(source_id: str, clipped: int) -> None:
         )
 
 
+def _routines(store_type: str) -> Tuple[Callable[[], List[str]], Callable[..., Tuple[int, int]]]:
+    """This script's two routines for a store: list its source ids, and re-embed one source.
+
+    Args:
+        store_type: A ``VECTOR_STORE`` with the ``ops_tooling`` capability.
+
+    Returns:
+        ``(list source ids, re-embed one source)``.
+
+    Raises:
+        ReembedError: The script has no routine for the store.
+    """
+    routines = {
+        "pgvector": (_pgvector_source_ids, reembed_pgvector),
+        "faiss": (_faiss_source_ids, reembed_faiss),
+    }.get(store_type)
+    if routines is None:
+        raise ReembedError(f"This script can't re-embed the {store_type} vector store yet.")
+    return routines
+
+
 def list_source_ids(store_type: str) -> List[str]:
     """Every source id that has vectors in the configured store.
 
     Args:
-        store_type: ``"pgvector"`` or ``"faiss"``.
+        store_type: A store this script re-embeds (``_routines``).
 
     Returns:
         Source ids, sorted for a stable and resumable ordering.
     """
-    if store_type == "pgvector":
-        return _pgvector_source_ids()
-    return _faiss_source_ids()
+    return _routines(store_type)[0]()
 
 
 def _pgvector_source_ids() -> List[str]:
@@ -547,7 +563,7 @@ def run(
         return 0
     logger.info("%d source(s) to process", len(ids))
 
-    handler = reembed_pgvector if store_type == "pgvector" else reembed_faiss
+    handler = _routines(store_type)[1]
     total_seen = total_written = 0
     failures: List[str] = []
     started = time.monotonic()
@@ -636,12 +652,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         settings.EMBEDDINGS_DELEGATE_TO_WORKER = False
 
     store_type = (settings.VECTOR_STORE or "").lower()
-    if store_type not in SUPPORTED_STORES:
+    if "ops_tooling" not in VectorCreator.capabilities(store_type):
         logger.error(
-            "VECTOR_STORE is %r; this script supports %s. For other stores, "
+            "VECTOR_STORE is %r, which this script can't re-embed. For this store, "
             "delete and re-ingest the affected sources.",
             settings.VECTOR_STORE,
-            " and ".join(SUPPORTED_STORES),
         )
         return 2
 

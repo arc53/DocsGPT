@@ -882,52 +882,34 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
 
     Raises:
         requests.RequestException: The call failed or answered an HTTP error.
-        FileNotFoundError: A FAISS index file is missing.
+        FileNotFoundError: An index file the store builds is missing.
     """
-    files = None
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    files: Dict[str, Any] = {}
     try:
         headers = {}
         if settings.INTERNAL_KEY:
             headers["X-Internal-Key"] = settings.INTERNAL_KEY
 
-        if settings.VECTOR_STORE == "faiss":
-            faiss_path = full_path + "/index.faiss"
-            pkl_path = full_path + "/index.pkl"
-
-            if not os.path.exists(faiss_path):
-                logging.error(f"FAISS index file not found: {faiss_path}")
-                raise FileNotFoundError(f"FAISS index file not found: {faiss_path}")
-
-            if not os.path.exists(pkl_path):
-                logging.error(f"FAISS pickle file not found: {pkl_path}")
-                raise FileNotFoundError(f"FAISS pickle file not found: {pkl_path}")
-
-            files = {
-                "file_faiss": open(faiss_path, "rb"),
-                "file_pkl": open(pkl_path, "rb"),
-            }
-            response = requests.post(
-                urljoin(_worker_api_url(), "/api/upload_index"),
-                files=files,
-                data=file_data,
-                headers=headers,
-                timeout=100,
-            )
-        else:
-            response = requests.post(
-                urljoin(_worker_api_url(), "/api/upload_index"),
-                data=file_data,
-                headers=headers,
-                timeout=100,
-            )
+        # A store that builds its index as local files (FAISS) sends them along;
+        # the others wrote theirs as they embedded.
+        for field, path in VectorCreator.store_class(settings.VECTOR_STORE).index_files(full_path).items():
+            files[field] = open(path, "rb")
+        response = requests.post(
+            urljoin(_worker_api_url(), "/api/upload_index"),
+            data=file_data,
+            headers=headers,
+            timeout=100,
+            **({"files": files} if files else {}),
+        )
         response.raise_for_status()
     except (requests.RequestException, FileNotFoundError) as e:
         logging.error(f"Error uploading index: {e}")
         raise
     finally:
-        if settings.VECTOR_STORE == "faiss" and files is not None:
-            for file in files.values():
-                file.close()
+        for file in files.values():
+            file.close()
     try:
         answer = response.json()
     except ValueError:
@@ -953,23 +935,24 @@ def _drop_refused_sync_vectors(reason: str, source_id: str) -> None:
     """Clear what a refused sync wrote to the vector store for a source deleted while it ran.
 
     A sync that rebuilds in place wipes and re-fills the source's chunks before
-    it uploads; on a store other than FAISS they are already written under the
-    source's id, and the delete that ran meanwhile has already cleared it, so
-    nothing else would. (A staged rebuild wrote under its staging id, which the
-    sync drops itself: ``discard_staged_index``.)
-    FAISS keeps the index in the sync's scratch directory, which the API never
-    saved. A source that became a wiki keeps its chunks: they may already be
-    the wiki's pages. Best effort: a failure is logged.
+    it uploads; on a store that writes as it embeds they are already written
+    under the source's id, and the delete that ran meanwhile has already
+    cleared it, so nothing else would. (A staged rebuild wrote under its
+    staging id, which the sync drops itself: ``discard_staged_index``.)
+    A store that builds index files (FAISS) keeps them in the sync's scratch
+    directory, which the API never saved. A source that became a wiki keeps
+    its chunks: they may already be the wiki's pages. Best effort: a failure
+    is logged.
 
     Args:
         reason: The API's refusal.
         source_id: The source.
     """
-    if reason != "gone" or settings.VECTOR_STORE == "faiss":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if reason != "gone" or VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files():
         return
     try:
-        from docsgpt.vectorstore.vector_creator import VectorCreator
-
         VectorCreator.create_vectorstore(
             settings.VECTOR_STORE, source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY,
         ).delete_index()
@@ -3074,15 +3057,17 @@ def _discard_orphan_index(source_id: str) -> None:
     """Remove the index a sync wrote for a source deleted while it ran.
 
     The delete cleared the source's vectors before this sync added its own;
-    a store other than FAISS is cleared by ``_skip_refused_sync``, while a
-    FAISS index the sync saved again to storage is removed here. Best effort.
+    a store that writes as it embeds is cleared by ``_skip_refused_sync``,
+    while index files the sync saved again to storage (FAISS) are removed
+    here. Best effort.
     """
-    if settings.VECTOR_STORE != "faiss":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    if not store_class.builds_index_files():
         return
     try:
-        from docsgpt.vectorstore.faiss import delete_stored_index
-
-        delete_stored_index(StorageCreator.get_storage(), f"indexes/{source_id}")
+        store_class.delete_index_files(StorageCreator.get_storage(), source_id)
     except Exception as err:  # noqa: BLE001 - the sync's outcome is already decided
         logging.warning(f"Could not remove the index of deleted source {source_id}: {err}")
 
