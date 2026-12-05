@@ -14,7 +14,7 @@ from docsgpt.agents.tools.path_utils import validate_tool_path
 from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
-from docsgpt.api.pat.rules import filter_listing, used_by_agent_allowlist
+from docsgpt.api.pat.rules import allowed_ids, filter_listing, missing_scope_response, used_by_agent_allowlist
 from docsgpt.api.user.tasks import (
     convert_source_to_wiki,
     extract_graph,
@@ -28,6 +28,7 @@ from docsgpt.api.user.resource_access import (
     created_by_payload,
     creator_payloads,
     delete_settings,
+    ResourceAccess,
     payload_for,
     settings_many,
     workspace_allowed_actions,
@@ -86,6 +87,7 @@ from docsgpt.vectorstore.index_lock import SourceBusy
 from docsgpt.vectorstore.vector_creator import VectorCreator
 from docsgpt.vectorstore.staged_rebuild import discard_staged_index
 from docsgpt.workspaces.context import Workspace, WorkspaceError
+from docsgpt.workspaces.outside import team_policy
 from docsgpt.workspaces.principal import is_principal_id
 
 
@@ -2213,6 +2215,40 @@ def _enable_wiki_inline(conn, doc, owner):
     )
 
 
+def _move_agents_refusal(conn, ra: ResourceAccess):
+    """The response refusing a conversion's ``move_agents``, or None when the caller may ask for it.
+
+    The move repoints every agent of the source's owner (the team's, for a
+    team's source), so it takes what editing those agents takes: a token
+    needs ``agents:write`` and no agent allowlist (it would reach agents
+    outside it), and the caller must own the source or, for a team's source,
+    hold a team role that edits the team's agents. An editor of someone
+    else's source has no say over that person's agents.
+
+    Args:
+        conn: Open database connection.
+        ra: The caller's access to the source.
+
+    Returns:
+        The 403 response, or None.
+    """
+    refusal = missing_scope_response(request, "agents:write")
+    if refusal is not None:
+        body, status = refusal
+        return make_response(jsonify(body), status)
+    if allowed_ids(request, "agents") is not None:
+        message = "A token limited to some agents can't move every agent that uses this source."
+        return make_response(jsonify({"success": False, "message": message}), 403)
+    if ra.access == "owner":
+        return None
+    if ra.is_team_item and ra.team_role and not ra.via_team_id:
+        policy = team_policy(conn, ra.team_id)
+        if "edit" in workspace_allowed_actions("agent", ra.team_role, policy=policy):
+            return None
+    message = "Only the source's owner can move its agents to the wiki."
+    return make_response(jsonify({"success": False, "message": message}), 403)
+
+
 @sources_ns.route("/sources/<string:source_id>/wiki/convert")
 class ConvertSourceToWiki(Resource):
     @api.doc(
@@ -2221,8 +2257,10 @@ class ConvertSourceToWiki(Resource):
         "('<name> (wiki)', same folder and settings, graph off) by a task, and "
         "the original keeps its chunks, graph and sync (poll the task for the "
         "per-file summary; source_id names the copy). Body: move_agents (bool) "
-        "points the owner's agents that use the original at the copy. Write "
-        "access required (owner/editor)."
+        "points the owner's agents that use the original at the copy; it needs "
+        "the source's owner (or, for a team's source, a team role that edits "
+        "the team's agents) and, for a token, agents:write with no agent "
+        "allowlist. Write access required (owner/editor)."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
@@ -2237,6 +2275,10 @@ class ConvertSourceToWiki(Resource):
                     doc, ra = load_source(conn, source_id, user, "edit")
                 except AccessDenied as err:
                     return denied_response(err)
+                if move_agents:
+                    refusal = _move_agents_refusal(conn, ra)
+                    if refusal is not None:
+                        return refusal
                 owner = ra.owner_id
                 resolved_source_id = str(doc["id"])
                 # A mid-ingest source has an incomplete directory structure, so

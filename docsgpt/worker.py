@@ -10219,7 +10219,8 @@ def convert_source_to_wiki_worker(
             redelivered task finds the copy it already made rather than making
             a second one. ``None`` picks a fresh one.
         move_agents: Point the owner's agents that use the original at the
-            copy (``AgentsRepository.move_source``). Shares and team access
+            copy (``AgentsRepository.move_source``), those ``actor_id`` may
+            edit only (``_move_agents_to_copy``). Shares and team access
             stay on the original.
 
     Returns:
@@ -10355,7 +10356,7 @@ def _convert_source_to_wiki(
             )
         rebuild_wiki_directory_structure(conn, copy_id, user)
         if move_agents:
-            agents_moved = AgentsRepository(conn).move_source(user, source_id, copy_id)
+            agents_moved = _move_agents_to_copy(conn, user, actor_id, source_id, copy_id)
 
     for page in created_pages:
         reembed_wiki_page.delay(
@@ -10373,6 +10374,36 @@ def _convert_source_to_wiki(
         "skipped": skipped,
         "agents_moved": agents_moved,
     }
+
+
+def _move_agents_to_copy(conn: Any, owner: str, actor_id: Optional[str], old_source_id: str, copy_id: str) -> int:
+    """Point the owner's agents that use the original at the wiki copy, those the actor may edit only.
+
+    The route lets only the source's owner, or a team member who edits the
+    team's agents, ask for the move; this checks each agent again as the
+    person who asked, so an agent they can't edit keeps the original.
+
+    Args:
+        conn: Open database connection (the copy's write transaction).
+        owner: The agents' owner (the team's principal for a team's source).
+        actor_id: The person who asked; None or the owner moves every agent.
+        old_source_id: The original source.
+        copy_id: The wiki copy.
+
+    Returns:
+        How many agents moved.
+    """
+    from docsgpt.api.user.resource_access import resolve
+
+    agents = AgentsRepository(conn)
+    if not actor_id or actor_id == owner:
+        return agents.move_source(owner, old_source_id, copy_id)
+    editable = []
+    for agent_id in agents.ids_using_source(owner, old_source_id):
+        access = resolve(conn, "agent", agent_id, actor_id)
+        if access is not None and access.can("edit"):
+            editable.append(agent_id)
+    return agents.move_source(owner, old_source_id, copy_id, agent_ids=editable)
 
 
 def extract_graph_worker(self, source_id, user, chunk_ids=None, sync=False, actor_id=None):

@@ -231,6 +231,60 @@ class TestConvertSourceToWikiWorker:
         assert str(agents.get_any(str(unrelated["id"]), "alice")["source_id"]) == other
         assert str(agents.get_any(str(shared["id"]), "bob")["source_id"]) == source_id
 
+    def test_moves_only_the_agents_the_actor_may_edit(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # An editor of alice's source who can't edit her agent moves nothing of hers.
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agents = AgentsRepository(pg_conn)
+        source_id = _seed_source(pg_conn)
+        private = agents.create("alice", "private", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(
+            task_self, source_id, "alice", actor_id="bob", move_agents=True,
+        )
+
+        assert result["agents_moved"] == 0
+        assert str(agents.get_any(str(private["id"]), "alice")["source_id"]) == source_id
+
+    def test_team_editor_moves_the_teams_agents(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+        from docsgpt.workspaces.principal import principal_id
+
+        tid = str(TeamsRepository(pg_conn).create("Ops", "ops-convert-move", "alice")["id"])
+        TeamMembersRepository(pg_conn).add_member(tid, "bob", role="team_editor")
+        TeamMembersRepository(pg_conn).add_member(tid, "vera", role="team_viewer")
+        team = principal_id(tid)
+        src = SourcesRepository(pg_conn).create(
+            "team-docs", user_id=team, type="crawler", created_by="alice",
+            directory_structure={"a.md": {"type": "text/markdown", "size_bytes": 1}},
+        )
+        source_id = str(src["id"])
+        agents = AgentsRepository(pg_conn)
+        agent = agents.create(team, "team agent", "published", source_id=source_id)
+        _patch_store(monkeypatch, [_chunk("body.", source="guide.md", doc_id="g1")])
+        _patch_reembed(monkeypatch)
+
+        by_viewer = worker.convert_source_to_wiki_worker(
+            task_self, source_id, team, actor_id="vera", move_agents=True,
+        )
+        assert by_viewer["agents_moved"] == 0
+        by_editor = worker.convert_source_to_wiki_worker(
+            task_self, source_id, team, actor_id="bob", move_agents=True,
+        )
+
+        assert by_editor["agents_moved"] == 1
+        assert str(agents.get_any(str(agent["id"]), team)["source_id"]) == by_editor["source_id"]
+
     def test_leaves_agents_alone_by_default(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):

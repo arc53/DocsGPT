@@ -294,7 +294,30 @@ class AgentsRepository:
             {"wf": workflow_id},
         )
 
-    def move_source(self, user_id: str, old_source_id: str, new_source_id: str) -> int:
+    def ids_using_source(self, user_id: str, source_id: str) -> list[str]:
+        """The ids of one owner's agents that use ``source_id``, as primary or extra source.
+
+        Args:
+            user_id: The agents' owner (a team's principal for team agents).
+            source_id: The source.
+
+        Returns:
+            The agent ids.
+        """
+        if not looks_like_uuid(source_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM agents WHERE user_id = :user_id "
+                "AND (source_id = CAST(:sid AS uuid) OR CAST(:sid AS uuid) = ANY(extra_source_ids))"
+            ),
+            {"user_id": user_id, "sid": str(source_id)},
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def move_source(
+        self, user_id: str, old_source_id: str, new_source_id: str, agent_ids: Optional[list[str]] = None,
+    ) -> int:
         """Point one owner's agents at ``new_source_id`` wherever they use ``old_source_id``.
 
         Both the primary ``source_id`` and ``extra_source_ids`` move. Only the
@@ -305,15 +328,24 @@ class AgentsRepository:
             user_id: The agents' owner (a team's principal for team agents).
             old_source_id: The source the agents use now.
             new_source_id: The source they use instead.
+            agent_ids: Move only these of the owner's agents; None for all of them.
 
         Returns:
             How many agents changed.
         """
         if not (looks_like_uuid(old_source_id) and looks_like_uuid(new_source_id)):
             return 0
+        only = ""
+        params = {"user_id": user_id, "old": str(old_source_id), "new": str(new_source_id)}
+        if agent_ids is not None:
+            ids = [str(i) for i in agent_ids if looks_like_uuid(str(i))]
+            if not ids:
+                return 0
+            only = "AND id = ANY(CAST(:ids AS uuid[]))"
+            params["ids"] = ids
         result = self._conn.execute(
             text(
-                """
+                f"""
                 UPDATE agents SET
                     source_id = CASE WHEN source_id = CAST(:old AS uuid)
                                      THEN CAST(:new AS uuid) ELSE source_id END,
@@ -321,9 +353,10 @@ class AgentsRepository:
                     updated_at = now()
                 WHERE user_id = :user_id
                   AND (source_id = CAST(:old AS uuid) OR CAST(:old AS uuid) = ANY(extra_source_ids))
+                  {only}
                 """
             ),
-            {"user_id": user_id, "old": str(old_source_id), "new": str(new_source_id)},
+            params,
         )
         return int(result.rowcount or 0)
 
