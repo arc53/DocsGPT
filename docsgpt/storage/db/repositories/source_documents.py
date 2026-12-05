@@ -1,0 +1,235 @@
+"""Repository for ``source_documents``: the original documents a source holds, one row per document.
+
+Rows are written by id, derived from the source and the document's key
+(``docsgpt.storage.db.document_identity.document_id``), so a writer never
+reads a row first and a retry writes the same one. The catalog follows the
+index (decision D39):
+
+* A file-by-file sync writes a document's row after its chunks are stored
+  (:meth:`SourceDocumentsRepository.upsert`) and deletes it after they are
+  deleted (:meth:`SourceDocumentsRepository.delete_keys`). A crash between
+  the two leaves chunks without a row, read as legacy, never a row without
+  chunks.
+* A full rebuild keeps the rows of its documents pending (in memory, beside
+  the chunks it embeds) and makes them current in the step that swaps the
+  rebuilt index in: :meth:`SourceDocumentsRepository.replace_for_source`, or
+  :func:`replace_statements` run on the vector store's own connection inside
+  the swap transaction (pgvector sharing the catalog's database, see
+  ``docsgpt.vectorstore.staged_rebuild.promote_staged_index``). A rebuild
+  that fails never gets there, so the previous rows stay with the previous index.
+
+The write statements are plain driver SQL (``%(name)s`` parameters) so the
+same text runs through SQLAlchemy and on a raw psycopg cursor.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from sqlalchemy import Connection, text
+
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
+from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+from docsgpt.storage.db.serialization import PGNativeJSONEncoder
+
+#: Record fields a writer sets, and their types in the JSON record set a write sends.
+_RECORD_COLUMNS: Tuple[Tuple[str, str], ...] = (
+    ("id", "uuid"),
+    ("doc_key", "text"),
+    ("upstream_id", "text"),
+    ("path", "text"),
+    ("filename", "text"),
+    ("title", "text"),
+    ("url", "text"),
+    ("media_type", "text"),
+    ("content_hash", "text"),
+    ("version", "text"),
+    ("origin_created_at", "timestamptz"),
+    ("origin_modified_at", "timestamptz"),
+    ("author", "text"),
+    ("fetched_at", "timestamptz"),
+    ("parse", "jsonb"),
+)
+_NAMES = ", ".join(name for name, _ in _RECORD_COLUMNS)
+
+# Rows for a source that is gone are not written (the join finds no source).
+# A write is the document's content stored again: its fetch failures end.
+_UPSERT_SQL = f"""
+INSERT INTO source_documents (source_id, {_NAMES}, indexed_at)
+SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, now()
+FROM sources s
+CROSS JOIN jsonb_to_recordset(CAST(%(rows)s AS jsonb))
+    AS r({", ".join(f"{name} {kind}" for name, kind in _RECORD_COLUMNS)})
+WHERE s.id = CAST(%(source_id)s AS uuid)
+ON CONFLICT (id) DO UPDATE SET
+    {", ".join(f"{name} = EXCLUDED.{name}" for name, _ in _RECORD_COLUMNS if name != "id")},
+    indexed_at = EXCLUDED.indexed_at,
+    fetch_failures = 0,
+    last_fetch_error = NULL,
+    fetch_failing_since = NULL
+"""
+
+_PRUNE_SQL = """
+DELETE FROM source_documents
+WHERE source_id = CAST(%(source_id)s AS uuid)
+  AND id NOT IN (SELECT CAST(r ->> 'id' AS uuid) FROM jsonb_array_elements(CAST(%(rows)s AS jsonb)) AS r)
+"""
+
+
+def _rows_json(source_id: Any, records: Iterable[DocumentRecord]) -> str:
+    """The records as the JSON record set the write statements read, one per key (the last wins)."""
+    rows: Dict[str, Dict[str, Any]] = {}
+    for record in records:
+        row = {name: getattr(record, name, None) for name, _ in _RECORD_COLUMNS if name != "id"}
+        row["id"] = str(document_id(source_id, record.doc_key))
+        rows[record.doc_key] = row
+    return json.dumps(list(rows.values()), cls=PGNativeJSONEncoder)
+
+
+def upsert_statement(source_id: Any, records: Sequence[DocumentRecord]) -> Tuple[str, Dict[str, Any]]:
+    """The statement that writes ``records`` as the current rows of their documents.
+
+    Args:
+        source_id: The source (never a staging id).
+        records: The documents' rows.
+
+    Returns:
+        ``(sql, params)`` in the driver's ``%(name)s`` style.
+    """
+    return _UPSERT_SQL, {"source_id": str(uuid.UUID(str(source_id))), "rows": _rows_json(source_id, records)}
+
+
+def replace_statements(source_id: Any, records: Sequence[DocumentRecord]) -> List[Tuple[str, Dict[str, Any]]]:
+    """The statements that make ``records`` the source's whole catalog: write them, delete every other row.
+
+    Run in one transaction: the swap of a rebuilt index, so the catalog
+    changes with the index. Plain driver SQL, for a raw psycopg cursor as
+    much as for :meth:`SourceDocumentsRepository.replace_for_source`.
+
+    Args:
+        source_id: The source (never a staging id).
+        records: Every document the rebuilt index holds.
+
+    Returns:
+        ``[(sql, params), ...]``: the delete of the rows not in ``records``, then their write.
+    """
+    sql, params = upsert_statement(source_id, records)
+    prune = (_PRUNE_SQL, {"source_id": params["source_id"], "rows": params["rows"]})
+    return [prune, (sql, params)] if records else [prune]
+
+
+class SourceDocumentsRepository:
+    """Read/write helpers for ``source_documents``."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    def upsert(self, source_id: Any, records: Sequence[DocumentRecord]) -> int:
+        """Write ``records`` as the current rows of their documents (a file-by-file write, after their chunks).
+
+        Args:
+            source_id: The source.
+            records: The documents' rows; a key given twice is written once, the last one.
+
+        Returns:
+            How many rows were written: none when the source is gone.
+        """
+        if not records:
+            return 0
+        sql, params = upsert_statement(source_id, records)
+        return self._conn.exec_driver_sql(sql, params).rowcount
+
+    def replace_for_source(self, source_id: Any, records: Sequence[DocumentRecord]) -> Tuple[int, int]:
+        """Make ``records`` the source's whole catalog (a rebuild, in the step that swaps its index in).
+
+        Args:
+            source_id: The source.
+            records: Every document the rebuilt index holds.
+
+        Returns:
+            ``(written, removed)``.
+        """
+        prune, *write = replace_statements(source_id, records)
+        removed = self._conn.exec_driver_sql(*prune).rowcount
+        written = self._conn.exec_driver_sql(*write[0]).rowcount if write else 0
+        return written, removed
+
+    def delete_keys(self, source_id: Any, doc_keys: Iterable[str]) -> int:
+        """Delete the rows of the documents ``doc_keys`` (after their chunks are deleted).
+
+        Returns:
+            How many rows went.
+        """
+        keys = sorted({key for key in doc_keys if isinstance(key, str) and key})
+        if not keys:
+            return 0
+        return self._conn.execute(
+            text("DELETE FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND doc_key = ANY(:keys)"),
+            {"source_id": str(source_id), "keys": keys},
+        ).rowcount
+
+    def delete_ids(self, source_id: Any, doc_ids: Iterable[Any]) -> int:
+        """Delete the rows of the documents ``doc_ids`` of the source; ids that are no UUID match nothing.
+
+        Returns:
+            How many rows went.
+        """
+        ids = sorted({str(doc_id) for doc_id in doc_ids if looks_like_uuid(doc_id)})
+        if not ids:
+            return 0
+        return self._conn.execute(
+            text(
+                "DELETE FROM source_documents "
+                "WHERE source_id = CAST(:source_id AS uuid) AND id = ANY(CAST(:ids AS uuid[]))"
+            ),
+            {"source_id": str(source_id), "ids": ids},
+        ).rowcount
+
+    def delete_for_source(self, source_id: Any) -> int:
+        """Delete every row of the source (deleting the source does this too, by cascade).
+
+        Returns:
+            How many rows went.
+        """
+        return self._conn.execute(
+            text("DELETE FROM source_documents WHERE source_id = CAST(:source_id AS uuid)"),
+            {"source_id": str(source_id)},
+        ).rowcount
+
+    def list_for_source(self, source_id: Any) -> List[Dict[str, Any]]:
+        """Every row of the source, by key."""
+        result = self._conn.execute(
+            text("SELECT * FROM source_documents WHERE source_id = CAST(:source_id AS uuid) ORDER BY doc_key"),
+            {"source_id": str(source_id)},
+        )
+        return [row_to_dict(row) for row in result.fetchall()]
+
+    def count_for_source(self, source_id: Any) -> int:
+        """How many documents the source's catalog holds."""
+        return int(self._conn.execute(
+            text("SELECT count(*) FROM source_documents WHERE source_id = CAST(:source_id AS uuid)"),
+            {"source_id": str(source_id)},
+        ).scalar() or 0)
+
+    def get(self, source_id: Any, doc_id: Any) -> Optional[Dict[str, Any]]:
+        """The row of document ``doc_id`` when it belongs to the source, else ``None``."""
+        if not looks_like_uuid(doc_id):
+            return None
+        row = self._conn.execute(
+            text(
+                "SELECT * FROM source_documents "
+                "WHERE id = CAST(:id AS uuid) AND source_id = CAST(:source_id AS uuid)"
+            ),
+            {"id": str(doc_id), "source_id": str(source_id)},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
+    def get_by_key(self, source_id: Any, doc_key: str) -> Optional[Dict[str, Any]]:
+        """The row of the source's document ``doc_key``, or ``None``."""
+        row = self._conn.execute(
+            text("SELECT * FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND doc_key = :key"),
+            {"source_id": str(source_id), "key": doc_key},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None

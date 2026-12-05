@@ -1,0 +1,152 @@
+"""``SourceDocumentsRepository``: the document catalog of a source, written by id derived from its key."""
+
+import datetime
+
+import pytest
+from sqlalchemy import text
+
+from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository, replace_statements
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+WHEN = datetime.datetime(2026, 12, 1, 9, 30, tzinfo=datetime.timezone.utc)
+
+
+@pytest.fixture
+def source(pg_conn):
+    return SourcesRepository(pg_conn).create("docs", user_id="u")
+
+
+@pytest.fixture
+def repo(pg_conn):
+    return SourceDocumentsRepository(pg_conn)
+
+
+def _keys(repo, source):
+    return [row["doc_key"] for row in repo.list_for_source(source["id"])]
+
+
+@pytest.mark.unit
+class TestUpsert:
+    def test_a_record_is_written_with_its_fields_and_derived_id(self, repo, source):
+        record = DocumentRecord(
+            doc_key="guide/введение.md", path="guide/введение.md", filename="введение.md", title="Intro",
+            url=None, upstream_id="up-1", media_type="text/markdown", content_hash="h1", version="v1",
+            origin_created_at=WHEN, origin_modified_at=WHEN, author="Ann", fetched_at=WHEN,
+            parse={"engine": "markdown", "pages": 1},
+        )
+        assert repo.upsert(source["id"], [record]) == 1
+
+        row = repo.get(source["id"], document_id(source["id"], "guide/введение.md"))
+        assert row["id"] == str(document_id(source["id"], "guide/введение.md"))
+        assert row["source_id"] == str(source["id"])
+        assert {key: row[key] for key in ("doc_key", "path", "filename", "title", "url", "upstream_id",
+                                          "media_type", "content_hash", "version", "author")} == {
+            "doc_key": "guide/введение.md", "path": "guide/введение.md", "filename": "введение.md",
+            "title": "Intro", "url": None, "upstream_id": "up-1", "media_type": "text/markdown",
+            "content_hash": "h1", "version": "v1", "author": "Ann",
+        }
+        assert row["parse"] == {"engine": "markdown", "pages": 1}
+        assert row["custom"] == {}
+        assert row["fetched_at"] is not None and row["indexed_at"] is not None
+        assert row["origin_modified_at"] is not None
+
+    def test_a_second_write_of_the_key_updates_the_same_row(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="Old", content_hash="h1")])
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="New", content_hash="h2")])
+        rows = repo.list_for_source(source["id"])
+        assert [(row["doc_key"], row["title"], row["content_hash"]) for row in rows] == [("a.md", "New", "h2")]
+
+    def test_a_write_clears_the_fetch_failures_of_the_document(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
+        pg_conn.execute(text(
+            "UPDATE source_documents SET fetch_failures = 3, last_fetch_error = 'timeout', "
+            "fetch_failing_since = now()"
+        ))
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
+        row = repo.get_by_key(source["id"], "a.md")
+        assert (row["fetch_failures"], row["last_fetch_error"], row["fetch_failing_since"]) == (0, None, None)
+
+    def test_custom_is_never_written_by_a_writer(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
+        pg_conn.execute(text("UPDATE source_documents SET custom = '{\"acme\": {\"owner\": \"Ann\"}}'"))
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="Again")])
+        assert repo.get_by_key(source["id"], "a.md")["custom"] == {"acme": {"owner": "Ann"}}
+
+    def test_one_key_twice_in_a_write_is_written_once_last_wins(self, repo, source):
+        assert repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="1"),
+                                          DocumentRecord(doc_key="a.md", title="2")]) == 1
+        assert repo.get_by_key(source["id"], "a.md")["title"] == "2"
+
+    def test_nothing_to_write(self, repo, source):
+        assert repo.upsert(source["id"], []) == 0
+
+    def test_a_deleted_source_gets_no_rows(self, repo, source, pg_conn):
+        SourcesRepository(pg_conn).delete(str(source["id"]), "u")
+        assert repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")]) == 0
+        assert repo.list_for_source(source["id"]) == []
+
+
+@pytest.mark.unit
+class TestReplace:
+    def test_the_rows_become_exactly_the_given_set(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", title="A"), DocumentRecord(doc_key="gone.md")])
+        written, removed = repo.replace_for_source(
+            source["id"], [DocumentRecord(doc_key="a.md", title="A2"), DocumentRecord(doc_key="b.md")],
+        )
+        assert (written, removed) == (2, 1)
+        assert _keys(repo, source) == ["a.md", "b.md"]
+        assert repo.get_by_key(source["id"], "a.md")["title"] == "A2"
+
+    def test_an_empty_set_removes_every_row(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md")])
+        assert repo.replace_for_source(source["id"], []) == (0, 1)
+        assert _keys(repo, source) == []
+
+    def test_other_sources_are_left_alone(self, repo, source, pg_conn):
+        other = SourcesRepository(pg_conn).create("other", user_id="u")
+        repo.upsert(other["id"], [DocumentRecord(doc_key="a.md")])
+        repo.replace_for_source(source["id"], [DocumentRecord(doc_key="b.md")])
+        assert _keys(repo, other) == ["a.md"]
+
+    def test_the_statements_run_on_a_raw_driver_cursor(self, repo, source, pg_conn):
+        """The swap of a staged pgvector rebuild runs them on the store's own psycopg connection."""
+        repo.upsert(source["id"], [DocumentRecord(doc_key="old.md")])
+        cursor = pg_conn.connection.dbapi_connection.cursor()
+        try:
+            for statement, params in replace_statements(source["id"], [DocumentRecord(doc_key="new.md")]):
+                cursor.execute(statement, params)
+        finally:
+            cursor.close()
+        assert _keys(repo, source) == ["new.md"]
+
+
+@pytest.mark.unit
+class TestDeleteAndRead:
+    def test_delete_by_key(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key=key) for key in ("a.md", "b.md", "c.md")])
+        assert repo.delete_keys(source["id"], ["a.md", "c.md", "never.md"]) == 2
+        assert _keys(repo, source) == ["b.md"]
+        assert repo.delete_keys(source["id"], []) == 0
+
+    def test_delete_by_id(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key=key) for key in ("a.md", "b.md")])
+        assert repo.delete_ids(source["id"], [document_id(source["id"], "a.md"), "not-a-uuid"]) == 1
+        assert _keys(repo, source) == ["b.md"]
+
+    def test_delete_for_source(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key=key) for key in ("a.md", "b.md")])
+        assert repo.delete_for_source(source["id"]) == 2
+        assert repo.count_for_source(source["id"]) == 0
+
+    def test_listing_is_by_key_and_counted(self, repo, source):
+        repo.upsert(source["id"], [DocumentRecord(doc_key=key) for key in ("b/z.md", "a.md", "b/a.md")])
+        assert _keys(repo, source) == ["a.md", "b/a.md", "b/z.md"]
+        assert repo.count_for_source(source["id"]) == 3
+
+    def test_a_read_of_another_sources_document_finds_nothing(self, repo, source, pg_conn):
+        other = SourcesRepository(pg_conn).create("other", user_id="u")
+        repo.upsert(other["id"], [DocumentRecord(doc_key="a.md")])
+        assert repo.get(source["id"], document_id(other["id"], "a.md")) is None
+        assert repo.get_by_key(source["id"], "a.md") is None
+        assert repo.get(source["id"], "not-a-uuid") is None
