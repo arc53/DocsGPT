@@ -544,6 +544,37 @@ class TestGraphNodeReembedding:
             reembed.reembed_pgvector("s1", batch_size=64, dry_run=False)
         assert [c for c in cursor.executemany.call_args_list if "graph_edges" in str(c.args[0])]
 
+    @pytest.mark.parametrize("rewrite", ["nodes", "facts"])
+    def test_an_oversized_graph_text_is_clipped_for_embedding(self, monkeypatch, rewrite):
+        """A node's description grows with every chunk merged into it, past what a provider accepts.
+
+        OpenAI refuses an input over 8192 tokens, and by then the chunks are written:
+        the run would fail after them on every retry.
+        """
+        monkeypatch.setattr(reembed, "get_token_counter", _CharacterCounter)
+        huge = "x" * (reembed.MAX_CHUNK_TOKENS * 3)
+        store, conn, cursor = self._pgvector_mocks()
+        cursor, _ = paginating_cursor(
+            [(1, "alpha")],
+            graph_rows=[("n1", "Acme", "org", huge if rewrite == "nodes" else "short")],
+            fact_rows=[("e1", "Acme", "Beta", "supplies", huge if rewrite == "facts" else None)],
+        )
+        conn.cursor.return_value = cursor
+
+        def _embed(texts):
+            if any(len(text) > reembed.MAX_CHUNK_TOKENS for text in texts):
+                raise RuntimeError("input too long")
+            return [[0.5] * 4 for _ in texts]
+
+        store._embedding.embed_documents.side_effect = _embed
+        with patch.object(
+            reembed.VectorCreator, "create_vectorstore", return_value=store
+        ), patch.object(reembed.settings, "GRAPHRAG_ENABLED", True):
+            reembed.reembed_pgvector("s1", batch_size=64, dry_run=False)
+
+        table = "graph_nodes" if rewrite == "nodes" else "graph_edges"
+        assert [c for c in cursor.executemany.call_args_list if table in str(c.args[0])]
+
     @staticmethod
     def _pgvector_mocks():
         cursor, _ = paginating_cursor(

@@ -240,13 +240,16 @@ def _rewrite_vectors(
     """Embed ``(id, text)`` rows in batches and write each vector with ``statement``.
 
     Each batch commits on its own, so an interrupted run keeps what it wrote.
+    Texts are clipped for embedding as chunks are: a merged node's description
+    grows with every chunk it was merged from, past what a provider accepts.
 
     Returns:
         Number of rows rewritten.
     """
     written = 0
     for batch in _batched(rows, batch_size):
-        vectors = store._embedding.embed_documents([text for _, text in batch])
+        texts, _clipped = _bounded_embedding_texts([text for _, text in batch])
+        vectors = store._embedding.embed_documents(texts)
         _require_one_vector_each(vectors, len(batch), "rows")
         cursor = conn.cursor()
         try:
