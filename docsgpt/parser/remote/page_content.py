@@ -31,8 +31,10 @@ from docsgpt.parser.file.html_parser import (
     soup_to_markdown,
 )
 from docsgpt.parser.remote.base import normalize_page_url, url_to_virtual_path
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.security.safe_url import pinned_fetch_bytes
+from docsgpt.storage.db.document_identity import url_key
 
 logger = logging.getLogger(__name__)
 
@@ -1148,6 +1150,7 @@ def page_document(
         if title:
             metadata["title"] = title
         metadata["file_path"] = url_to_virtual_path(url, include_host)
+        metadata.update(remote_identity(url_key, url, url=url))
         return Document(text, extra_info=metadata)
     page = extract_page(body, url, keep_links=keep_links, encoding=header_charset(content_type))
     text = _without_nul(page.text)
@@ -1163,4 +1166,6 @@ def page_document(
         metadata["language"] = language
     # The worker keys the file tree by file_path; the chunks view filters by it.
     metadata["file_path"] = url_to_virtual_path(url, include_host)
+    # The page's identity is its normalised address: two hosts serving one path are two documents.
+    metadata.update(remote_identity(url_key, url, url=url))
     return Document(text, extra_info=metadata)

@@ -14,7 +14,9 @@ import urllib3
 from docsgpt.core.settings import settings
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote, fetch_failure
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import github_key
 
 logger = logging.getLogger(__name__)
 
@@ -718,12 +720,20 @@ class GitHubLoader(BaseRemote):
 
     @staticmethod
     def _document(repo_name: str, branch: str, file_path: str, text: str) -> Document:
+        """One file's document: in the tree at its repository path, keyed ``owner/repo:path``.
+
+        No title: a file has none upstream, so it is titled by its file name
+        when its identity is stamped (``stamp_remote_documents``).
+        """
+        url = f"https://github.com/{repo_name}/blob/{branch}/{file_path}"
+        owner, _, repo = repo_name.partition("/")
         return Document(
             text=text,
             doc_id=file_path,
             extra_info={
-                "title": file_path,
-                "source": f"https://github.com/{repo_name}/blob/{branch}/{file_path}",
+                "file_path": file_path,
+                "source": url,
+                **remote_identity(github_key, owner, repo, file_path, url=url),
             },
         )
 

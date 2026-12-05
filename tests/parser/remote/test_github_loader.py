@@ -125,14 +125,19 @@ class TestGitHubLoaderLoadData:
 
         assert len(docs) == 2
         assert docs[0].text == "content for README.md"
+        # Keyed by repository and path; titled by the file name when its identity is stamped.
         assert docs[0].extra_info == {
-            "title": "README.md",
+            "file_path": "README.md",
             "source": "https://github.com/owner/repo/blob/main/README.md",
+            "doc_key": "owner/repo:README.md",
+            "url": "https://github.com/owner/repo/blob/main/README.md",
         }
         assert docs[1].text == "content for src/main.py"
         assert docs[1].extra_info == {
-            "title": "src/main.py",
+            "file_path": "src/main.py",
             "source": "https://github.com/owner/repo/blob/main/src/main.py",
+            "doc_key": "owner/repo:src/main.py",
+            "url": "https://github.com/owner/repo/blob/main/src/main.py",
         }
 
 

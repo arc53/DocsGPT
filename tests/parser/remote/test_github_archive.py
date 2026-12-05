@@ -76,8 +76,10 @@ class TestArchiveIngest:
         assert [d.doc_id for d in docs] == ["README.md", "src/app.py"]
         assert docs[0].text == "# Repo"
         assert docs[1].extra_info == {
-            "title": "src/app.py",
+            "file_path": "src/app.py",
             "source": "https://github.com/owner/repo/blob/main/src/app.py",
+            "doc_key": "owner/repo:src/app.py",
+            "url": "https://github.com/owner/repo/blob/main/src/app.py",
         }
 
     def test_the_size_cap_applies_to_archive_members(self, monkeypatch):

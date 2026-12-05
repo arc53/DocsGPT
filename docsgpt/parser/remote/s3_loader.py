@@ -9,7 +9,9 @@ from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import s3_key
 
 try:
     import boto3
@@ -445,6 +447,8 @@ class S3Loader(BaseRemote):
                         "source": f"s3://{bucket}/{key}",
                         "bucket": bucket,
                         "key": key,
+                        # An ``s3://`` address is no link a reader can follow: no ``url``.
+                        **remote_identity(s3_key, bucket, key),
                     },
                 )
             )

@@ -475,6 +475,9 @@ class TestLoadData:
         assert docs[0].extra_info["bucket"] == "test-bucket"
         assert docs[0].extra_info["key"] == "readme.md"
         assert docs[0].extra_info["source"] == "s3://test-bucket/readme.md"
+        # Keyed by bucket and object key; an ``s3://`` address is no back-link.
+        assert docs[0].extra_info["doc_key"] == "s3://test-bucket/readme.md"
+        assert "url" not in docs[0].extra_info
 
     def test_load_data_from_json_string(self, s3_loader, mock_boto3):
         """Should load documents from JSON string input."""

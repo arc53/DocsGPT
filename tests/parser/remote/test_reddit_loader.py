@@ -68,8 +68,8 @@ class TestRedditPostsLoaderRemote:
             client_id="cid", client_secret="csecret", user_agent="ua"
         )
         reddit.subreddit.assert_called_with("python")
-        # Default categories are new + hot, so the single post arrives twice.
-        assert len(docs) == 2
+        # Default categories are new + hot: the post listed in both is one document.
+        assert len(docs) == 1
         assert docs[0].text == "Body one"
         assert docs[0].doc_id == "p1"
         assert docs[0].extra_info["title"] == "First"
@@ -125,3 +125,35 @@ class TestRedditPostsLoaderRemote:
         with patch.dict(sys.modules, {"praw": praw}):
             RedditPostsLoaderRemote().load_data(json.dumps(payload))
         listing.new.assert_called_once_with(limit=10)
+
+
+@pytest.mark.unit
+class TestRedditPostIdentity:
+    """Finding 18: a post is keyed by its id, never by its title."""
+
+    def _load(self, posts, **payload):
+        praw, _, _ = _fake_praw(posts)
+        with patch.dict(sys.modules, {"praw": praw}):
+            return RedditPostsLoaderRemote().load_data(json.dumps({**BASE_PAYLOAD, **payload}))
+
+    def test_two_posts_with_one_title_stay_two_documents(self):
+        docs = self._load([_post("abc1", "Weekly thread", "One"), _post("abc2", "Weekly thread", "Two")],
+                          categories=["new"])
+
+        assert [d.extra_info["doc_key"] for d in docs] == ["reddit:abc1", "reddit:abc2"]
+        assert [d.extra_info["file_path"] for d in docs] == ["Weekly thread (abc1).md", "Weekly thread (abc2).md"]
+        assert [d.extra_info["url"] for d in docs] == ["https://reddit.com/abc1", "https://reddit.com/abc2"]
+        # The title is the post's, as it was.
+        assert {d.extra_info["title"] for d in docs} == {"Weekly thread"}
+
+    def test_a_slash_in_a_title_makes_no_folder(self):
+        [doc] = self._load([_post("q9", "A/B testing: why/how", "Body")], categories=["new"])
+
+        assert "/" not in doc.extra_info["file_path"]
+        assert doc.extra_info["title"] == "A/B testing: why/how"
+
+    def test_a_post_listed_in_two_categories_is_one_document(self):
+        docs = self._load([_post("p1", "First", "Body one")])
+
+        assert [d.extra_info["doc_key"] for d in docs] == ["reddit:p1"]
+        assert docs[0].extra_info["post_category"] == "new"

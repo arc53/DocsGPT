@@ -82,6 +82,8 @@ class TestIssues:
         assert doc.extra_info["title"] == "ENG-1310: Fix the loader"
         assert doc.extra_info["source"] == ISSUE["url"]
         assert doc.extra_info["file_path"] == "ENG/ENG-1310.md"
+        # Keyed by the issue's id, linked to it.
+        assert (doc.extra_info["doc_key"], doc.extra_info["url"]) == ("linear:issue:ENG-1310", ISSUE["url"])
         assert session.called("list_comments") == [{"issueId": "ENG-1310"}]
 
     def test_pages_through_a_teams_issues(self):
@@ -229,6 +231,9 @@ class TestDocuments:
         assert "We ship on Monday." in doc.text
         assert doc.extra_info["source"] == "https://linear.app/acme/document/launch-plan-d1"
         assert doc.extra_info["file_path"] == "Acme/Documents/Launch plan.md"
+        assert (doc.extra_info["doc_key"], doc.extra_info["url"]) == (
+            "linear:doc:d1", "https://linear.app/acme/document/launch-plan-d1",
+        )
         assert session.called("list_documents") == [{"projectId": "project-1", "limit": 100}]
 
     def test_a_listed_document_with_its_content_is_not_read_again(self):
@@ -252,6 +257,9 @@ class TestDocuments:
         assert [d.extra_info["file_path"] for d in docs] == [
             "Acme/Documents/Notes.md", "Acme/Documents/Notes (d2bbbbbb).md",
         ]
+        assert [d.extra_info["doc_key"] for d in docs] == ["linear:doc:d1aaaaaaaa", "linear:doc:d2bbbbbbbb"]
+        # A document without a link has no ``url``.
+        assert "url" not in docs[0].extra_info
 
     def test_documents_are_left_out_when_not_wanted(self):
         session = FakeLinear({"list_issues": lambda args: []})

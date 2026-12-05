@@ -1,8 +1,10 @@
 import json
 from typing import Any, Iterable, List
 
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import BaseRemote, tree_segment
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import reddit_key
 
 REQUIRED_FIELDS = ["client_id", "client_secret", "user_agent", "search_queries"]
 
@@ -24,7 +26,9 @@ class RedditPostsLoaderRemote(BaseRemote):
                 ``categories`` and ``number_posts``.
 
         Returns:
-            One document per post, carrying the post body as text.
+            One document per post, carrying the post body as text; a post
+            listed under several queries or categories is one document, from
+            the first listing that had it.
         """
         try:
             data = json.loads(inputs)
@@ -62,22 +66,28 @@ class RedditPostsLoaderRemote(BaseRemote):
         )
 
         documents: List[Document] = []
+        seen = set()
         for search_query in search_queries:
             for category in categories:
                 if mode == "subreddit":
                     listing = reddit.subreddit(search_query)
                 else:
                     listing = reddit.redditor(search_query).submissions
-                documents.extend(
-                    self._posts_to_documents(
-                        getattr(listing, category)(limit=number_posts), category
-                    )
-                )
+                for document in self._posts_to_documents(getattr(listing, category)(limit=number_posts), category):
+                    if document.doc_id in seen:
+                        continue
+                    seen.add(document.doc_id)
+                    documents.append(document)
         return documents
 
     @staticmethod
     def _posts_to_documents(posts: Iterable[Any], category: str) -> List[Document]:
-        """Convert praw submissions into documents."""
+        """Convert praw submissions into documents.
+
+        A post is keyed ``reddit:<id>`` and filed in the tree under its title
+        and id (finding 18): two posts with one title are two files, and a
+        ``/`` in a title makes no folder.
+        """
         documents = []
         for post in posts:
             documents.append(
@@ -92,6 +102,8 @@ class RedditPostsLoaderRemote(BaseRemote):
                         "post_id": post.id,
                         "source": post.url,
                         "post_author": str(post.author),
+                        "file_path": f"{tree_segment(str(post.title or ''), 'Post')} ({post.id}).md",
+                        **remote_identity(reddit_key, post.id, url=post.url),
                     },
                 )
             )

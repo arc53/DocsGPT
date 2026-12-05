@@ -15,18 +15,16 @@ whole, so there is nothing to merge an incremental read into.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Optional
 
 from docsgpt.connectors import linear
 from docsgpt.connectors.mcp import MCPToolError, run_connection_session
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import BaseRemote, tree_segment
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import linear_key
 
 logger = logging.getLogger(__name__)
-
-_UNSAFE_PATH = re.compile(r"[\\/\x00-\x1f]+")
-
 
 def _connection(connection_id: str) -> Optional[dict]:
     from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
@@ -34,12 +32,6 @@ def _connection(connection_id: str) -> Optional[dict]:
 
     with db_readonly() as conn:
         return ConnectorSessionsRepository(conn).get(str(connection_id))
-
-
-def _segment(value: str, fallback: str) -> str:
-    """A file tree segment: no slashes or control characters, never empty."""
-    cleaned = _UNSAFE_PATH.sub(" ", value or "").strip().strip(".")
-    return cleaned[:120] or fallback
 
 
 def _day(value: Any) -> str:
@@ -161,9 +153,10 @@ class LinearLoader(BaseRemote):
             extra_info={
                 "title": heading,
                 "source": str(issue.get("url") or ""),
-                "file_path": f"{self._team_folder(issue, identifier, selection)}/{_segment(identifier, 'issue')}.md",
+                "file_path": f"{self._team_folder(issue, identifier, selection)}/{tree_segment(identifier, 'issue')}.md",
                 "linear_id": str(issue.get("id") or identifier),
                 "updated_at": str(issue.get("updatedAt") or ""),
+                **remote_identity(linear_key, "issue", issue.get("id") or identifier, url=issue.get("url")),
             },
         )
 
@@ -174,7 +167,7 @@ class LinearLoader(BaseRemote):
         key = team.get("key") if isinstance(team, dict) else None
         if not key and "-" in identifier:
             key = identifier.rsplit("-", 1)[0]
-        return _segment(str(key or linear.name_of(team) or ""), "Issues")
+        return tree_segment(str(key or linear.name_of(team) or ""), "Issues")
 
     async def _project_documents(self, session: Any, projects: list[dict]) -> list[Document]:
         """The Linear documents of ``projects``, each read in full, up to ``MAX_DOCUMENTS``."""
@@ -224,14 +217,16 @@ class LinearLoader(BaseRemote):
             lines.append(f"- Link: {record['url']}")
         if content:
             lines += ["", content]
-        folder = _segment(project_name or "", "Documents")
+        folder = tree_segment(project_name or "", "Documents")
         return Document(
             text="\n".join(lines).strip() + "\n",
             extra_info={
                 "title": title,
                 "source": str(record.get("url") or ""),
-                "file_path": f"{folder}/Documents/{_segment(title, 'Document')}.md",
+                "file_path": f"{folder}/Documents/{tree_segment(title, 'Document')}.md",
                 "linear_id": str(record.get("id") or ""),
                 "updated_at": str(record.get("updatedAt") or ""),
+                # A document Linear gave no id stays without identity (legacy).
+                **remote_identity(linear_key, "doc", record.get("id"), url=record.get("url")),
             },
         )

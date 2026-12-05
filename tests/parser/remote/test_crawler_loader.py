@@ -95,7 +95,9 @@ def test_load_data_accepts_list_input_and_adds_scheme():
 
     assert fetched == ["http://example.com"]
     assert [doc.text for doc in docs] == ["No links here"]
-    assert docs[0].extra_info == {"source": "http://example.com", "file_path": "index.md", "requested_urls": []}
+    assert docs[0].extra_info == {
+            "source": "http://example.com", "file_path": "index.md", "doc_key": "http://example.com/", "url": "http://example.com", "requested_urls": [],
+        }
 
 
 def test_load_data_respects_limit():

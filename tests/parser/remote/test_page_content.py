@@ -23,6 +23,7 @@ from docsgpt.parser.remote.page_content import (
     page_document,
 )
 from docsgpt.security.safe_url import UnsafeUserUrlError
+from docsgpt.storage.db.document_identity import url_key
 
 URL = "https://docs.example.com/guide/setup"
 
@@ -325,6 +326,8 @@ class TestPageDocument:
             "title": "Setup | Example",
             "language": "en",
             "file_path": "guide/setup.md",
+            "doc_key": url_key(URL),
+            "url": URL,
         }
 
     def test_host_prefixed_file_path_when_asked(self):

@@ -18,6 +18,23 @@ MAX_QUERY_SEGMENT_LENGTH = 64
 _QUERY_HASH_LENGTH = 10
 # Anything but letters, digits, ``_``, ``.`` and ``-`` in a query key or value.
 _UNSAFE_QUERY_CHARS = re.compile(r"[^\w.-]+")
+# Slashes and control characters, which a file tree name may not hold.
+_UNSAFE_TREE_CHARS = re.compile(r"[\\/\x00-\x1f]+")
+
+
+def tree_segment(value: str, fallback: str) -> str:
+    """A file tree segment made from upstream text (a title): no slashes or control characters, never empty.
+
+    Args:
+        value: The text, e.g. a post's or document's title.
+        fallback: The segment when nothing is left of ``value``.
+
+    Returns:
+        ``value`` with each run of slashes or control characters as one space,
+        stripped of surrounding spaces and dots, cut to 120 characters.
+    """
+    cleaned = _UNSAFE_TREE_CHARS.sub(" ", value or "").strip().strip(".")
+    return cleaned[:120] or fallback
 
 
 def _query_segment(query: str) -> str:
