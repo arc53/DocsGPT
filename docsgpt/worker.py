@@ -116,7 +116,13 @@ from docsgpt.quotas.payer import (
 )
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
-from docsgpt.storage.db.document_identity import DocumentRecord, records_from_chunks, url_key
+from docsgpt.storage.db.document_identity import (
+    DocumentRecord,
+    records_from_chunks,
+    stamp_chunk_metadata,
+    url_key,
+    wiki_page_key,
+)
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
 from docsgpt.storage.storage_creator import StorageCreator
@@ -9380,8 +9386,57 @@ def _purge_wiki_page_chunks(store: Any, path: str) -> int:
     return len(stale)
 
 
+def _wiki_page_document_key(page: Dict[str, Any]) -> Optional[str]:
+    """A page's document key (``wiki_page_key`` of its id), or None for a row without a page id."""
+    try:
+        return wiki_page_key(page.get("id")) if page.get("id") is not None and page.get("source_id") else None
+    except ValueError:
+        return None
+
+
+def _row_time(value: Any) -> Optional[datetime.datetime]:
+    """A page row's timestamp (a datetime, or ISO text as rows read back) as a datetime."""
+    if isinstance(value, datetime.datetime):
+        return value
+    try:
+        return datetime.datetime.fromisoformat(value) if isinstance(value, str) and value else None
+    except ValueError:
+        return None
+
+
+def _wiki_page_record(page: Dict[str, Any], tree_path: str) -> Optional[DocumentRecord]:
+    """A wiki page's catalog row: its key, path, file name, title, hash, version and the page's own times.
+
+    Args:
+        page: The page row embedded.
+        tree_path: Its path without the leading slash.
+
+    Returns:
+        The record, or None for a row without a page id.
+    """
+    key = _wiki_page_document_key(page)
+    if key is None:
+        return None
+    filename = posixpath.basename(tree_path) or tree_path
+    return DocumentRecord(
+        doc_key=key,
+        path=tree_path,
+        filename=filename,
+        title=page.get("title") or filename,
+        content_hash=page.get("content_hash"),
+        version=str(page["version"]) if page.get("version") is not None else None,
+        origin_created_at=_row_time(page.get("created_at")),
+        origin_modified_at=_row_time(page.get("updated_at")),
+    )
+
+
 def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[str, Any]) -> int:
     """Chunk a page and add its chunks to the store in one call; returns how many were added.
+
+    Each chunk carries the page's document identity (``doc_id`` of
+    ``wiki_page_key(page id)``, ``path`` = tree path, ``filename`` = its last
+    segment, ``title`` = the page title, else that file name) beside the
+    tree-path ``source``/``file_path`` the wiki's path lookups use.
 
     Args:
         store: The wiki's vector store.
@@ -9393,7 +9448,9 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
         The number of chunks added.
     """
     tree_path = wiki_tree_path(path)
-    title = page.get("title") or tree_path
+    filename = posixpath.basename(tree_path) or tree_path
+    title = page.get("title") or filename
+    doc_key = _wiki_page_document_key(page)
     chunker = ChunkerCreator.create_chunker(
         cfg.chunking.strategy,
         chunking_strategy=cfg.chunking.strategy,
@@ -9409,7 +9466,7 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
                 extra_info={
                     "source": tree_path,
                     "title": title,
-                    "filename": tree_path,
+                    "filename": filename,
                     "file_path": tree_path,
                 },
             )
@@ -9422,7 +9479,11 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
         # all, which the source viewer reads per chunk -- and let the
         # page's own identity win over anything stale it inherited.
         metadata = dict(chunk.extra_info or {})
-        metadata.update({"source": tree_path, "title": title, "filename": tree_path, "file_path": tree_path})
+        metadata.update({"source": tree_path, "title": title, "filename": filename, "file_path": tree_path})
+        if doc_key is not None:
+            stamp_chunk_metadata(
+                metadata, page["source_id"], doc_key, path=tree_path, filename=filename, title=title,
+            )
         # Which page and revision the chunk was cut from.
         metadata.update(
             {
@@ -9437,6 +9498,24 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
     if texts:
         store.add_chunks(texts, metadatas)
     return len(texts)
+
+
+def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], path: str, added: int) -> None:
+    """Keep the catalog in step with a page's chunks once they are stored or purged (D39); never raises.
+
+    The page's row is written when its chunks were added; any other row at
+    the page's path goes (a page deleted there, or one moved away and since
+    embedded at its new path keeps its row, which names the new path).
+
+    Args:
+        source_id: The wiki source.
+        page: The page embedded, or None when only its path was purged.
+        path: The page path the task ran for.
+        added: How many chunks were added.
+    """
+    tree_path = wiki_tree_path(path)
+    record = _wiki_page_record(page, tree_path) if page is not None and added else None
+    _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
 
 
 def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, done_path: str) -> List[str]:
@@ -9462,7 +9541,8 @@ def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, don
         status = "embedded"
         try:
             _purge_wiki_page_chunks(store, page["path"])
-            _add_wiki_page_chunks(store, cfg, page["path"], page)
+            added = _add_wiki_page_chunks(store, cfg, page["path"], page)
+            _write_wiki_page_document(source_id, page, page["path"], added)
         except Exception:
             logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
             failed.append(page["path"])
@@ -9514,12 +9594,15 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             page = WikiPagesRepository(conn).get_by_path(source_id, path)
 
         if page is None:
+            # The page's chunks are gone: so is its row (and any other row at the path).
+            _write_wiki_page_document(source_id, None, path, 0)
             _record_index_totals(store, source_id, user)
         else:
             version = page.get("version")
             page_id = page.get("id")
 
             added = _add_wiki_page_chunks(store, cfg, path, page)
+            _write_wiki_page_document(source_id, page, path, added)
 
             with db_session() as conn:
                 marked = WikiPagesRepository(conn).set_embed_status(
@@ -9976,7 +10059,7 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> Non
 
 
 def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: Iterable[str]) -> None:
-    """Record a Website page change in the catalog, once its new chunks are listed and its old ones deleted (D39).
+    """Record a Website or wiki page change in the catalog once its new chunks are stored and old ones deleted (D39).
 
     Args:
         source_id: The source.

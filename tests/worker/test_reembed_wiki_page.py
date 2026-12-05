@@ -100,7 +100,7 @@ class TestReembedWikiPageWorker:
         for metadata in metadatas:
             assert metadata["source"] == "guide/intro.md"
             assert metadata["title"] == "Page Title"
-            assert metadata["filename"] == "guide/intro.md"
+            assert metadata["filename"] == "intro.md"
         repo.set_embed_status.assert_called_once_with(
             source_id, "guide/intro.md", "embedded", version=None, page_id=None
         )
@@ -191,7 +191,7 @@ class TestReembedWikiPageWorker:
 
         metadata = store.add_chunks.call_args.args[1][0]
         assert metadata["source"] == "guide/intro.md"
-        assert metadata["filename"] == "guide/intro.md"
+        assert metadata["filename"] == "intro.md"
         assert metadata["title"] == "Page Title"
         assert metadata["token_count"] == 5
 
@@ -523,7 +523,9 @@ class TestOnePathForm:
         worker.reembed_wiki_page_worker(task_self, source_id, "/docs/setup.md", "h", "alice")
 
         metadata = store.add_chunks.call_args.args[1][0]
-        assert metadata["source"] == metadata["file_path"] == metadata["filename"] == "docs/setup.md"
+        assert metadata["source"] == metadata["file_path"] == metadata["path"] == "docs/setup.md"
+        # The document contract's file name is the last segment.
+        assert metadata["filename"] == "setup.md"
         tree = build_wiki_directory_structure(repo.list_for_source(source_id))
         assert "setup.md" in tree["docs"]
         # The chunk list's path filter and the store's file-path lookup both find it by the tree key.
@@ -802,3 +804,108 @@ class TestAStaleTaskAndARecreatedPage:
         page = repo.get_by_path(source_id, "/p.md")
         assert page["id"] != first["id"] and page["version"] == first["version"]
         assert page["embed_status"] == "pending"
+
+
+@pytest.mark.unit
+class TestWikiPagesInTheCatalog:
+    """A page's chunks carry its document id and the page has a catalog row while its chunks are stored (D39)."""
+
+    @pytest.fixture
+    def wiki(self, pg_conn, tmp_path, monkeypatch, held_lock):
+        from docsgpt.storage.local import LocalStorage
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        monkeypatch.setattr(worker.settings, "VECTOR_STORE", "faiss")
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings",
+            lambda self, name, key=None: _ThreeDimEmbeddings(),
+        )
+        monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
+        monkeypatch.setattr(
+            "docsgpt.worker.ChunkerCreator.create_chunker",
+            staticmethod(lambda strategy, **kw: MagicMock(chunk=lambda documents: list(documents))),
+        )
+        return _seed_source(pg_conn)
+
+    def _embed(self, task_self, source_id, path):
+        return worker.reembed_wiki_page_worker(task_self, source_id, path, "h", "alice")
+
+    def _chunks(self, source_id):
+        from docsgpt.vectorstore.faiss import FaissStore
+
+        return [chunk["metadata"] for chunk in FaissStore(source_id, "key").get_chunks()]
+
+    def _rows(self, pg_conn, source_id):
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        return SourceDocumentsRepository(pg_conn).list_for_source(source_id)
+
+    def test_a_page_embeds_with_its_document_id_and_gets_a_row(self, pg_conn, patch_worker_db, task_self, wiki):
+        from docsgpt.storage.db.document_identity import document_id, wiki_page_key
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        page = WikiPagesRepository(pg_conn).upsert(wiki, "/docs/setup.md", "body", title="Setup")
+        self._embed(task_self, wiki, "/docs/setup.md")
+
+        doc_id = str(document_id(wiki, wiki_page_key(page["id"])))
+        [chunk] = self._chunks(wiki)
+        assert (chunk["doc_id"], chunk["doc_key"], chunk["path"], chunk["filename"], chunk["title"]) == (
+            doc_id, str(page["id"]), "docs/setup.md", "setup.md", "Setup",
+        )
+        assert chunk["source"] == chunk["file_path"] == "docs/setup.md"
+        [row] = self._rows(pg_conn, wiki)
+        assert (row["id"], row["path"], row["filename"], row["title"]) == (doc_id, "docs/setup.md", "setup.md", "Setup")
+        assert (row["content_hash"], row["version"]) == (page["content_hash"], "1")
+        assert row["origin_modified_at"] is not None
+
+    def test_an_untitled_page_is_titled_by_its_file_name(self, pg_conn, patch_worker_db, task_self, wiki):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        WikiPagesRepository(pg_conn).upsert(wiki, "/docs/setup.md", "body")
+        self._embed(task_self, wiki, "/docs/setup.md")
+        assert self._chunks(wiki)[0]["title"] == "setup.md"
+
+    def test_the_row_goes_with_the_page(self, pg_conn, patch_worker_db, task_self, wiki):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(wiki, "/a.md", "body")
+        self._embed(task_self, wiki, "/a.md")
+        assert len(self._rows(pg_conn, wiki)) == 1
+
+        repo.delete_by_path(wiki, "/a.md")
+        assert self._embed(task_self, wiki, "/a.md")["status"] == "deleted"
+        assert self._chunks(wiki) == []
+        assert self._rows(pg_conn, wiki) == []
+
+    def test_a_renamed_page_keeps_its_document_at_its_new_path(self, pg_conn, patch_worker_db, task_self, wiki):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(wiki, "/a.md", "body")
+        self._embed(task_self, wiki, "/a.md")
+        [before] = self._rows(pg_conn, wiki)
+
+        repo.update_path(wiki, "/a.md", "/b.md")
+        # The new path embeds first; the old path's purge must not take the moved row with it.
+        self._embed(task_self, wiki, "/b.md")
+        self._embed(task_self, wiki, "/a.md")
+
+        [after] = self._rows(pg_conn, wiki)
+        assert (after["id"], after["path"]) == (before["id"], "b.md")
+        assert {chunk["path"] for chunk in self._chunks(wiki)} == {"b.md"}
+
+    def test_a_new_page_at_a_deleted_pages_path_is_another_document(self, pg_conn, patch_worker_db, task_self, wiki):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(wiki, "/a.md", "old")
+        self._embed(task_self, wiki, "/a.md")
+        [old] = self._rows(pg_conn, wiki)
+        repo.delete_by_path(wiki, "/a.md")
+        repo.upsert(wiki, "/a.md", "new")
+        self._embed(task_self, wiki, "/a.md")
+
+        [new] = self._rows(pg_conn, wiki)
+        assert new["id"] != old["id"]
+        assert {chunk["doc_id"] for chunk in self._chunks(wiki)} == {new["id"]}
