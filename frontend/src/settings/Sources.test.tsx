@@ -1464,6 +1464,17 @@ describe('Sources citation link', () => {
     expect(tree?.dataset.linked).toBe('c1|Leave');
   });
 
+  // A backend from before the listings agreed on `isNested` says `is_nested`.
+  it('reads the legacy folder flag of a source off this page', async () => {
+    knowledge.docs = [
+      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true } as Doc,
+    ];
+    await render(
+      '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
+    );
+    expect(viewOf('file-tree')?.dataset.initialPath).toBe('hr/leave.md');
+  });
+
   // The knowledge list (/api/sources) carries `website` and `files` too.
   it('opens a website source found only in the knowledge list in its page view', async () => {
     knowledge.docs = [

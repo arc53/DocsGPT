@@ -176,12 +176,19 @@ const selectEvents = (state: {
 
 /**
  * A knowledge-list source in the paginated listing's shape, so a source view
- * opened from it picks the same view as from its card: `website` and `files`
- * as given (absent from an older backend, which then opens a website in the
- * file view).
+ * opened from it picks the same view as from its card: `isNested`, read from
+ * `is_nested` where an older backend still names it so, and `website` and
+ * `files` as given (absent from an older backend, which then opens a website
+ * in the file view).
  */
-function asListedDoc(doc: Doc): Doc {
-  return { ...doc, website: doc.website ?? null, files: doc.files ?? null };
+function asListedDoc(doc: Doc & { is_nested?: boolean }): Doc {
+  const { is_nested: legacyNested, ...rest } = doc;
+  return {
+    ...rest,
+    isNested: doc.isNested ?? legacyNested,
+    website: doc.website ?? null,
+    files: doc.files ?? null,
+  };
 }
 
 /**
