@@ -465,6 +465,16 @@ class TestConvertMoveAgents:
         assert resp.json["success"] is False and resp.json["message"]
         delay.assert_not_called()
 
+    def test_editor_of_a_shared_blank_source_converts_it_without_moving_agents(self, app, pg_conn):
+        # The modal hides the switch for a blank source: asking for the move would refuse the conversion.
+        sid = _shared_source(pg_conn)
+        resp, _ = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 403
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 200
+        assert resp.json["enabled"] is True
+        delay.assert_not_called()
+
     def test_editor_of_a_shared_source_may_not_copy_it(self, app, pg_conn):
         # The copy is the owner's new source, which the editor could not open.
         sid = _shared_source(pg_conn, directory_structure=self.TREE)

@@ -5137,6 +5137,8 @@
           "inProgress": "Converting files into wiki pages…",
           "intro": "Copy \"{{name}}\" into a new living wiki of editable pages that agents can read and rewrite.",
           "introGeneric": "Copy this source into a new living wiki of editable pages that agents can read and rewrite.",
+          "introInPlace": "Turn \"{{name}}\" into a living wiki of editable pages that agents can read and rewrite. It stays the same source, so its agents and sharing carry on.",
+          "introInPlaceGeneric": "Turn this source into a living wiki of editable pages that agents can read and rewrite. It stays the same source, so its agents and sharing carry on.",
           "moveAgents": {
             "description": "Your agents that use the original will use the wiki once its pages are indexed. Shared links and team access stay on the original.",
             "label": "Move agents to the wiki"

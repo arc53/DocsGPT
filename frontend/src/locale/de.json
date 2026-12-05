@@ -5116,6 +5116,8 @@
           "inProgress": "Dateien werden in Wiki-Seiten umgewandelt…",
           "intro": "Kopiere \"{{name}}\" in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
           "introGeneric": "Kopiere diese Quelle in ein neues lebendiges Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können.",
+          "introInPlace": "Mache \"{{name}}\" zu einem lebendigen Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können. Es bleibt dieselbe Quelle, Agenten und Freigaben bleiben erhalten.",
+          "introInPlaceGeneric": "Mache diese Quelle zu einem lebendigen Wiki aus bearbeitbaren Seiten, die Agenten lesen und umschreiben können. Es bleibt dieselbe Quelle, Agenten und Freigaben bleiben erhalten.",
           "moveAgents": {
             "description": "Deine Agenten, die das Original nutzen, verwenden das Wiki, sobald seine Seiten indexiert sind. Geteilte Links und Teamzugriff bleiben beim Original.",
             "label": "Agenten in das Wiki verschieben"

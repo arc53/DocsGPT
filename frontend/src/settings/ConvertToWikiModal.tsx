@@ -44,6 +44,10 @@ export default function ConvertToWikiModal({
   const [moveAgents, setMoveAgents] = useState(false);
   const moveAgentsId = useId();
   const pollTimer = useRef<number | null>(null);
+  // A blank source becomes a wiki in place: no copy, no kept original, and
+  // its agents already use it. The server refuses move_agents to an editor
+  // of someone else's source, so the switch is never shown here.
+  const inPlace = Boolean(document?.blank);
   const isActiveRef = useRef(true);
 
   const clearPoll = () => {
@@ -109,7 +113,7 @@ export default function ConvertToWikiModal({
     setPhase('converting');
     setError(null);
     const start = await startWikiConversion(userService, document.id, token, {
-      moveAgents,
+      moveAgents: moveAgents && !inPlace,
     });
     if (start.status === 'enabled') {
       setSummary({
@@ -175,10 +179,17 @@ export default function ConvertToWikiModal({
       description={
         phase === 'confirm'
           ? document?.name
-            ? t('settings.sources.wiki.convert.intro', {
-                name: document.name,
-              })
-            : t('settings.sources.wiki.convert.introGeneric')
+            ? t(
+                inPlace
+                  ? 'settings.sources.wiki.convert.introInPlace'
+                  : 'settings.sources.wiki.convert.intro',
+                { name: document.name },
+              )
+            : t(
+                inPlace
+                  ? 'settings.sources.wiki.convert.introInPlaceGeneric'
+                  : 'settings.sources.wiki.convert.introGeneric',
+              )
           : undefined
       }
       footer={footer}
@@ -186,7 +197,7 @@ export default function ConvertToWikiModal({
       isPerformingTask={phase === 'converting'}
     >
       <div className="flex flex-col gap-5">
-        {phase === 'confirm' && (
+        {phase === 'confirm' && !inPlace && (
           <>
             <ul className="text-muted-foreground list-disc space-y-1.5 pl-5 text-sm">
               <li>{t('settings.sources.wiki.convert.costReparse')}</li>

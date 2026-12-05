@@ -5313,6 +5313,8 @@
           "inProgress": "Convirtiendo archivos en páginas de wiki…",
           "intro": "Copia \"{{name}}\" en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
           "introGeneric": "Copia esta fuente en una nueva wiki viva de páginas editables que los agentes pueden leer y reescribir.",
+          "introInPlace": "Convierte \"{{name}}\" en una wiki viva de páginas editables que los agentes pueden leer y reescribir. Sigue siendo la misma fuente, así que sus agentes y lo compartido se mantienen.",
+          "introInPlaceGeneric": "Convierte esta fuente en una wiki viva de páginas editables que los agentes pueden leer y reescribir. Sigue siendo la misma fuente, así que sus agentes y lo compartido se mantienen.",
           "moveAgents": {
             "description": "Tus agentes que usan el original usarán la wiki en cuanto sus páginas estén indexadas. Los enlaces compartidos y el acceso del equipo se quedan en el original.",
             "label": "Mover los agentes a la wiki"

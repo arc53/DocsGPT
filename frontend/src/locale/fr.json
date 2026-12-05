@@ -5313,6 +5313,8 @@
           "inProgress": "Conversion des fichiers en pages wiki…",
           "intro": "Copiez « {{name}} » dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
           "introGeneric": "Copiez cette source dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "introInPlace": "Transformez « {{name}} » en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire. La source reste la même : ses agents et ses partages sont conservés.",
+          "introInPlaceGeneric": "Transformez cette source en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire. La source reste la même : ses agents et ses partages sont conservés.",
           "moveAgents": {
             "description": "Vos agents qui utilisent l’original utiliseront le wiki dès que ses pages seront indexées. Les liens partagés et l’accès de l’équipe restent sur l’original.",
             "label": "Déplacer les agents vers le wiki"
