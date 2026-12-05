@@ -29,6 +29,7 @@ ROOT = "tool_results"
 FORMAT_JSON = "json"
 FORMAT_TEXT = "text"
 _REF_RE = re.compile(r"^res-(\d{8})-([0-9a-f]{12})$")
+_REF_IN_TEXT = re.compile(r"(?<![\w-])res-\d{8}-[0-9a-f]{12}(?![\w-])")
 # Days before the retention cutoff the sweep still looks at, so a sweep that did not run for a while catches up.
 SWEEP_LOOKBACK_DAYS = 90
 # Largest page a query returns, in tokens (also kept under TOOL_RESULT_MAX_TOKENS).
@@ -446,8 +447,10 @@ def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_to
     while _over(text, max_tokens) and preview_chars > 0:
         preview_chars = preview_chars // 2 if preview_chars > _MIN_PREVIEW_CHARS else 0
         text = ref_text(stored, head, preview_chars)
-    if _over(text, max_tokens):
-        text = ref_text(stored, head, 0, shape_chars=_MIN_SHAPE_CHARS)
+    for shape_chars in (_MIN_SHAPE_CHARS, 0):
+        if not _over(text, max_tokens):
+            break
+        text = ref_text(stored, head, 0, shape_chars=shape_chars)
     return text
 
 
@@ -467,7 +470,8 @@ def ref_text(stored: StoredResult, head: str, preview_chars: int, shape_chars: i
             f'Read it with query_tool_result(ref="{stored.ref}"): offset and limit page through its lines, '
             "pattern keeps only the lines matching a regular expression."
         )
-    return f"{head}\nShape: {describe_shape(stored.format, stored.data, shape_chars)}\nPreview:\n{preview}\n{how}"
+    shape = f"Shape: {describe_shape(stored.format, stored.data, shape_chars)}\n" if shape_chars > 0 else ""
+    return f"{head}\n{shape}Preview:\n{preview}\n{how}"
 
 
 def offload_job_result(
@@ -743,6 +747,11 @@ def history_has_refs(chat_history: Optional[Iterable[Any]]) -> bool:
             if isinstance(call, dict) and call.get("result_ref"):
                 return True
     return False
+
+
+def text_has_ref(text: Any) -> bool:
+    """Whether ``text`` names a stored result's ref, as a finished job's event does."""
+    return isinstance(text, str) and bool(_REF_IN_TEXT.search(text))
 
 
 def sweep_expired(days: Optional[int] = None, *, today: Optional[datetime] = None) -> Dict[str, Any]:

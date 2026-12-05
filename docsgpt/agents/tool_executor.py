@@ -344,15 +344,32 @@ def _scan_text(result: Any) -> str:
     return "\n".join(lines)
 
 
+_JSON_HEX = re.compile(r"\\u([0-9a-f]{4})")
+
+
+def _json_escaped_forms(value: str) -> List[str]:
+    """``value`` as common JSON encoders write it inside a string: Python's, Go's (``\\u0026``), ``\\/``, upper hex."""
+    forms = set()
+    for ascii_only in (True, False):
+        base = json.dumps(value, ensure_ascii=ascii_only)[1:-1]
+        for html in (False, True):
+            text = base.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e") if html else base
+            for slash in (False, True):
+                escaped = text.replace("/", "\\/") if slash else text
+                forms.add(escaped)
+                forms.add(_JSON_HEX.sub(lambda match: "\\u" + match.group(1).upper(), escaped))
+    forms.discard(value)
+    return sorted(forms)
+
+
 def with_json_escapes(secrets: Mapping[str, str]) -> Dict[str, str]:
     """``secrets`` plus each value as JSON text escapes it, so an echo inside a JSON string is put back too."""
     out = dict(secrets)
     for value, ref in secrets.items():
         if not isinstance(value, str) or not value:
             continue
-        for escaped in (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]):
-            if escaped != value:
-                out.setdefault(escaped, ref)
+        for escaped in _json_escaped_forms(value):
+            out.setdefault(escaped, ref)
     return out
 
 

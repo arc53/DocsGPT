@@ -592,6 +592,8 @@ class BaseAgent(ABC):
                 )
                 self.flush_guardrail_audit()
                 return
+            # A finished job's event in the query can name a stored result the replayed history has no entry for.
+            self._turn_query = query
             yield from self._gen_inner(query, log_context)
         except RoundDeferred:
             # No Responses metadata: the last response may hold calls whose
@@ -1228,7 +1230,10 @@ class BaseAgent(ABC):
             and getattr(executor, "allowed_tool_ids", None) is None
             and (not getattr(self, "json_schema", None) or bool(tools_dict))
             and self._llm_supports_tools()
-            and tool_result_refs.history_has_refs(getattr(self, "chat_history", None))
+            and (
+                tool_result_refs.history_has_refs(getattr(self, "chat_history", None))
+                or tool_result_refs.text_has_ref(getattr(self, "_turn_query", None))
+            )
         ):
             add_query_tool_result_tool(tools_dict)
         # A turn that can hand calls off to background jobs can also check on

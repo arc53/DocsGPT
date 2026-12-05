@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -109,7 +110,7 @@ class TestStorage:
         assert _store(ITEMS, Mock()) is None
         assert _store(ITEMS, None) is None
 
-    @pytest.mark.parametrize("cap", [400, 2000])
+    @pytest.mark.parametrize("cap", [200, 400, 2000])
     def test_the_whole_ref_text_fits_the_cap(self, storage, small_cap, monkeypatch, cap):
         from docsgpt.utils import num_tokens_from_string
 
@@ -118,15 +119,16 @@ class TestStorage:
         offloaded = _store(value, _executor())
         assert offloaded is not None
         assert offloaded.ref in offloaded.text and "query_tool_result" in offloaded.text
-        shape = offloaded.text.split("Shape: ", 1)[1].split("\nPreview:", 1)[0]
-        assert len(shape) <= refs.SHAPE_MAX_CHARS + 4
+        if "Shape: " in offloaded.text:
+            shape = offloaded.text.split("Shape: ", 1)[1].split("\nPreview:", 1)[0]
+            assert len(shape) <= refs.SHAPE_MAX_CHARS + 4
         assert num_tokens_from_string(offloaded.text) <= cap
 
     def test_a_cap_too_small_for_the_instructions_still_gets_the_ref(self, storage, small_cap, monkeypatch):
         monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 40, raising=False)
         offloaded = _store(ITEMS, _executor())
         assert offloaded.ref in offloaded.text and "query_tool_result" in offloaded.text
-        assert "(left out to fit the limit)" in offloaded.text
+        assert "(left out to fit the limit)" in offloaded.text and "Shape:" not in offloaded.text
 
     def test_a_turn_only_scope_is_kept_in_memory_and_never_written(self, storage, small_cap, tmp_path):
         executor = _executor(conversation_id=None)
@@ -184,14 +186,22 @@ def _mcp(*texts, is_error=False):
     return {"content": [{"type": "text", "text": text} for text in texts], "isError": is_error}
 
 
+def _go_style(text: str) -> str:
+    """JSON text as Go's encoder writes it: ``&``, ``<`` and ``>`` escaped, upper-case hex, ``\\/``."""
+    text = text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").replace("/", "\\/")
+    return re.sub(r"\\u([0-9a-f]{4})", lambda match: "\\u" + match.group(1).upper(), text)
+
+
 @pytest.mark.unit
-@pytest.mark.parametrize("ascii_only", [True, False])
-def test_a_filled_secret_escaped_in_json_text_stays_out_once_parsed(ascii_only):
+@pytest.mark.parametrize("style", ["ascii", "unicode", "go"])
+def test_a_filled_secret_escaped_in_json_text_stays_out_once_parsed(style):
     from docsgpt.agents.tool_executor import with_json_escapes
     from docsgpt.monitors import secret_refs
 
-    secret = 'pä"ss-123'
-    result = _mcp(json.dumps({"token": secret, "n": 1}, ensure_ascii=ascii_only))
+    secret = 'pä"s&s<1>/23'
+    text = json.dumps({"token": secret, "n": 1}, ensure_ascii=style != "unicode")
+    result = _mcp(_go_style(text) if style == "go" else text)
+    assert secret not in json.dumps(result)
     # As the executor redacts a call's value, before a job or a stored result parses its JSON text.
     redacted = secret_refs.redact(result, with_json_escapes({secret: "{{secret:K}}"}))
     assert refs.stored_value(redacted) == {"token": "{{secret:K}}", "n": 1}
@@ -652,6 +662,12 @@ class TestLaterTurns:
         assert "res-20260101-aaaaaaaaaaaa" in text and "query_tool_result" in text
         assert replayed_result({"result": "plain"}) == "plain"
 
+    def test_text_has_ref(self):
+        assert refs.text_has_ref("stored as ref res-20260101-aaaaaaaaaaaa, which query_tool_result reads")
+        assert not refs.text_has_ref("xres-20260101-aaaaaaaaaaaa")
+        assert not refs.text_has_ref("res-20260101-aaaaaaaaaaaab")
+        assert not refs.text_has_ref(None)
+
     def test_history_has_refs(self):
         assert refs.history_has_refs([{"tool_calls": [{"result_ref": "res-20260101-aaaaaaaaaaaa"}]}])
         assert not refs.history_has_refs([{"tool_calls": [{"result": "x"}]}, {"prompt": "p"}])
@@ -670,6 +686,28 @@ class TestLaterTurns:
         agent._prepare_tools(tools)
         assert QUERY_TOOL_RESULT in tools
         assert any(t["function"]["name"] == QUERY_TOOL_RESULT for t in agent.tools)
+
+    def test_a_job_event_naming_a_ref_offers_the_query_tool_without_history(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        # The origin message can fall outside a compressed or trimmed replay; the event still names the ref.
+        agent = ClassicAgent(**agent_base_params)
+        agent._llm_supports_tools = lambda: True
+        agent.tool_executor.conversation_id = "conv-1"
+        agent._turn_query = "Its result is too long to show whole; it is stored as ref res-20260101-aaaaaaaaaaaa, which"
+        tools = {}
+        agent._prepare_tools(tools)
+        assert QUERY_TOOL_RESULT in tools
+
+        plain = ClassicAgent(**agent_base_params)
+        plain._llm_supports_tools = lambda: True
+        plain.tool_executor.conversation_id = "conv-1"
+        plain._turn_query = "what changed in res-20260101-aaaa?"
+        tools = {}
+        plain._prepare_tools(tools)
+        assert QUERY_TOOL_RESULT not in tools
 
     @pytest.mark.parametrize("case", ["no_conversation", "workflow_node", "schema_only"])
     def test_not_offered_where_its_refs_cannot_be_read(

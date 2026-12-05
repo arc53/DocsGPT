@@ -214,6 +214,12 @@ def complete_from_tool(
             status="failed",
             error={"type": type(error).__name__, "message": str(error) or type(error).__name__},
         )
+    if secrets:
+        from docsgpt.agents.tool_executor import with_json_escapes
+        from docsgpt.monitors import secret_refs
+
+        # Every copy the job keeps (its text, the journal, the card) gets the reference, escaped echoes included.
+        value = secret_refs.redact(value, with_json_escapes(secrets))
     shape = getattr(tool, "job_result", None)
     if callable(shape):
         # What a job keeps can differ from what the turn would have seen (code_executor drops its banner).
@@ -362,7 +368,8 @@ def _guard_final(
         return result, output_tail
     if job is None or job.get("status") != "working":
         return result, output_tail
-    whole_text = result_text(whole) if whole is not None and isinstance(result, dict) else None
+    # Scanned as it would be stored: an MCP block's JSON text decoded, filled secrets put back.
+    whole_text = result_text(_decoded(whole, secrets)) if whole is not None and isinstance(result, dict) else None
     if whole_text is not None and _stores_whole(job, whole_text):
         return _guard_whole(job, result, whole, whole_text, output_tail, secrets)
     guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
@@ -370,6 +377,18 @@ def _guard_final(
         # A result the guardrails changed is not offered for a re-run.
         result = {**{k: v for k, v in result.items() if k != "script_error"}, "text": guarded_text}
     return result, guarded_tail
+
+
+def _decoded(whole: Any, secrets: Optional[Mapping[str, str]]) -> Any:
+    """A job's whole result as ``offload_job_result`` stores it, so the guardrails scan what a ref would hold."""
+    from docsgpt.agents.tool_result_refs import stored_value
+
+    value = stored_value(whole)
+    if not secrets:
+        return value
+    from docsgpt.monitors import secret_refs
+
+    return secret_refs.redact(value, dict(secrets))
 
 
 def _stores_whole(job: Dict[str, Any], text: str) -> bool:
