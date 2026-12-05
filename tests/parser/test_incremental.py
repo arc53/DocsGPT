@@ -265,6 +265,21 @@ class TestFileHashes:
         base = incremental.file_hashes(["x"], [meta])
         assert base == incremental.file_hashes(["x"], [{**meta, "post_score": 99, "fetched_at": "now"}])
 
+    def test_chunk_positions_are_in_neither_hash(self):
+        """A chunk's place (M05) follows its file's text: a source synced before it existed re-embeds nothing.
+
+        Chunks stored without ``ordinal``/``char_start``/``char_end``/``parent_id``/``loc`` hash the
+        same as the same text chunked now, so the next sync finds the file unchanged (no embedding, no
+        metadata rewrite); the chunks gain their places when their file's text or stable metadata changes.
+        """
+        from docsgpt.parser.chunk_locators import CHUNK_POSITION_FIELDS
+
+        old = {"title": "Guide", "source": "guide.md", "doc_id": "d", "doc_key": "guide.md"}
+        new = {**old, "ordinal": 0, "char_start": 0, "char_end": 1, "parent_id": "p",
+               "loc": {"heading_path": ["Guide"], "page_start": 1, "page_end": 1}}
+        assert set(CHUNK_POSITION_FIELDS).isdisjoint(incremental.STABLE_METADATA_KEYS)
+        assert incremental.file_hashes(["x"], [old]) == incremental.file_hashes(["x"], [new])
+
     @pytest.mark.parametrize("key", incremental.STABLE_METADATA_KEYS)
     def test_each_stable_field_is_in_the_metadata_hash_only(self, key):
         base = incremental.file_hashes(["x"], [{}])
