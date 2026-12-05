@@ -191,7 +191,7 @@ def test_a_wiki_page_reembed_replaces_only_that_page(
     ])
     faq_id = next(c["doc_id"] for c in store.get_chunks() if c["metadata"]["source"] == "guide/faq.md")
     repo = MagicMock(name="wiki_repo")
-    repo.get_by_path.return_value = {"content": "new intro", "title": "Intro"}
+    repo.get_by_path.return_value = {"content": "new intro", "title": "Intro", "version": 3}
     repo.set_embed_status.return_value = True
     monkeypatch.setattr("docsgpt.worker.WikiPagesRepository", lambda conn: repo)
     chunker = MagicMock(name="chunker")
@@ -205,7 +205,7 @@ def test_a_wiki_page_reembed_replaces_only_that_page(
     assert sorted(c["text"] for c in chunks.values()) == ["faq", "new intro part one", "new intro part two"]
     assert faq_id in chunks
     assert all(c["metadata"]["title"] == "Intro" for c in chunks.values() if c["metadata"]["source"] == "guide/intro.md")
-    repo.set_embed_status.assert_called_once_with(wiki_source, "guide/intro.md", "embedded")
+    repo.set_embed_status.assert_called_once_with(wiki_source, "guide/intro.md", "embedded", version=3)
 
 
 @pytest.fixture
