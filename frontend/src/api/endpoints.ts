@@ -168,7 +168,11 @@ const endpoints = {
       `/api/sources/${id}/wiki/revisions/${encodeURIComponent(revisionId)}`,
     WIKI_REVISION_RESTORE: (id: string, revisionId: string) =>
       `/api/sources/${id}/wiki/revisions/${encodeURIComponent(revisionId)}/restore`,
-    WIKI_DELETED_PAGES: (id: string) => `/api/sources/${id}/wiki/deleted`,
+    WIKI_DELETED_PAGES: (id: string, page: { limit: number; offset: number }) =>
+      `/api/sources/${id}/wiki/deleted?${new URLSearchParams({
+        limit: String(page.limit),
+        offset: String(page.offset),
+      }).toString()}`,
     GET_AVAILABLE_TOOLS: '/api/available_tools',
     GET_USER_TOOLS: '/api/get_tools',
     CREATE_TOOL: '/api/create_tool',

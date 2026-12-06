@@ -15,6 +15,7 @@ import { useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
 
 import userService from '../api/services/userService';
+import { useScrollSentinel } from '../hooks/useLoadMore';
 import { cn, fieldFrame } from '../lib/utils';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -24,6 +25,7 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { EmptyState } from './ui/empty-state';
 import { ListRow } from './ui/list-row';
+import { LoadMoreStatus } from './ui/load-more-status';
 import { SectionHeader } from './ui/section-header';
 import {
   PanelBody,
@@ -41,6 +43,25 @@ import {
 import { wikiPageLabel, type WikiPageNode } from './wikiViewerUtils';
 
 const KEY = 'settings.sources.wiki.history';
+
+/** Deleted pages per request; older ones load as the list's end scrolls into view. */
+const DELETED_PAGE_SIZE = 50;
+
+/** The deleted pages' later loads: the next offset (null at the end), and whether one is loading or failed. */
+interface MoreDeleted {
+  next: number | null;
+  loading: boolean;
+  error: boolean;
+  /** A later page was asked for, so the list ran past one page and its end is said. */
+  paged: boolean;
+}
+
+const NO_MORE: MoreDeleted = {
+  next: null,
+  loading: false,
+  error: false,
+  paged: false,
+};
 
 /** The mark before a revision: how it was made. */
 function revisionIcon(revision: WikiRevisionNode): LucideIcon {
@@ -137,6 +158,9 @@ export default function WikiHistoryPanel({
     state: 'loading',
   });
   const [listAttempt, setListAttempt] = useState(0);
+  const [more, setMore] = useState<MoreDeleted>(NO_MORE);
+  // Bumped by each first load, so an older page that lands after a reopen is dropped.
+  const listGeneration = useRef(0);
   const [selected, setSelected] = useState<WikiRevisionNode | null>(null);
   const [lastViewed, setLastViewed] = useState<string | null>(null);
   const [version, setVersion] = useState<Load<string>>({ state: 'loading' });
@@ -158,10 +182,16 @@ export default function WikiHistoryPanel({
     setLastViewed(null);
     setConfirming(false);
     let cancelled = false;
+    listGeneration.current += 1;
     setList({ state: 'loading' });
+    setMore(NO_MORE);
     const request =
       mode === 'deleted'
-        ? userService.getDeletedWikiPages(docId, tokenRef.current)
+        ? userService.getDeletedWikiPages(
+            docId,
+            { limit: DELETED_PAGE_SIZE, offset: 0 },
+            tokenRef.current,
+          )
         : userService.getWikiRevisions(
             docId,
             pageId ? { pageId } : { path: pagePath ?? '' },
@@ -177,6 +207,9 @@ export default function WikiHistoryPanel({
         const value: WikiRevisionNode[] =
           (mode === 'deleted' ? data?.pages : data?.revisions) ?? [];
         setList({ state: 'ready', value });
+        if (mode === 'deleted' && data?.has_more) {
+          setMore({ ...NO_MORE, next: value.length });
+        }
       })
       .catch((error) => {
         console.error('Error loading wiki history:', error);
@@ -186,6 +219,57 @@ export default function WikiHistoryPanel({
       cancelled = true;
     };
   }, [open, mode, docId, pageId, pagePath, listAttempt]);
+
+  // The next page of deleted pages, appended (a page already listed, shifted
+  // by a delete since, is skipped); a failure keeps the rows loaded.
+  const loadMoreDeleted = () => {
+    const offset = more.next;
+    if (mode !== 'deleted' || offset === null || more.loading) return;
+    const generation = listGeneration.current;
+    setMore((m) => ({ ...m, loading: true, error: false, paged: true }));
+    userService
+      .getDeletedWikiPages(
+        docId,
+        { limit: DELETED_PAGE_SIZE, offset },
+        tokenRef.current,
+      )
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((data) => {
+        if (generation !== listGeneration.current) return;
+        const batch: WikiRevisionNode[] = data?.pages ?? [];
+        setList((current) => {
+          if (current.state !== 'ready') return current;
+          const seen = new Set(current.value.map((r) => r.id));
+          return {
+            state: 'ready',
+            value: [...current.value, ...batch.filter((r) => !seen.has(r.id))],
+          };
+        });
+        setMore((m) => ({
+          ...m,
+          loading: false,
+          next: data?.has_more ? offset + batch.length : null,
+        }));
+      })
+      .catch((error) => {
+        console.error('Error loading deleted wiki pages:', error);
+        if (generation === listGeneration.current) {
+          setMore((m) => ({ ...m, loading: false, error: true }));
+        }
+      });
+  };
+  const sentinelRef = useScrollSentinel(
+    loadMoreDeleted,
+    mode === 'deleted' &&
+      list.state === 'ready' &&
+      more.next !== null &&
+      !more.loading &&
+      !more.error,
+    list.state === 'ready' ? list.value.length : 0,
+  );
 
   const selectedId = selected?.id;
   useEffect(() => {
@@ -341,6 +425,17 @@ export default function WikiHistoryPanel({
         <ul className="-mx-3 flex flex-col">{list.value.map(renderRow)}</ul>
         {mode === 'page' ? (
           <p className="text-muted-foreground text-xs">{t(`${KEY}.kept`)}</p>
+        ) : null}
+        {mode === 'deleted' && (more.next !== null || more.paged) ? (
+          <>
+            <div ref={sentinelRef} aria-hidden className="h-px" />
+            <LoadMoreStatus
+              loading={more.loading}
+              error={more.error}
+              done={more.next === null}
+              onRetry={loadMoreDeleted}
+            />
+          </>
         ) : null}
       </>
     );

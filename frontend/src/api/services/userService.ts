@@ -333,11 +333,13 @@ const userService = {
       data,
       token,
     ),
+  /** One page of a wiki's deleted pages, newest first; `has_more` says another follows. */
   getDeletedWikiPages: (
     sourceId: string,
+    page: { limit: number; offset: number },
     token: string | null,
   ): Promise<Response> =>
-    apiClient.get(endpoints.USER.WIKI_DELETED_PAGES(sourceId), token),
+    apiClient.get(endpoints.USER.WIKI_DELETED_PAGES(sourceId, page), token),
   getWikiSettings: (
     sourceId: string,
     token: string | null,

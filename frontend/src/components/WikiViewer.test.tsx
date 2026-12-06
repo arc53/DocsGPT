@@ -429,7 +429,11 @@ describe('WikiViewer', () => {
     await act(async () =>
       buttonByText('settings.sources.wiki.history.deletedMenu')!.click(),
     );
-    expect(service.getDeletedWikiPages).toHaveBeenCalledWith('doc', null);
+    expect(service.getDeletedWikiPages).toHaveBeenCalledWith(
+      'doc',
+      { limit: 50, offset: 0 },
+      null,
+    );
     expect(document.body.textContent).toContain(
       'settings.sources.wiki.history.deletedEmpty',
     );

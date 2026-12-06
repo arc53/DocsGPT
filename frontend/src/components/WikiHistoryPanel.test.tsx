@@ -283,6 +283,60 @@ describe('WikiHistoryPanel', () => {
     expect(link?.getAttribute('href')).toBe('/c/c1');
   });
 
+  it('loads older deleted pages as the list end scrolls into view', async () => {
+    let reach!: () => void;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          reach = () =>
+            cb(
+              [{ isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const tombstone = (n: number) => ({
+      id: `t${n}`,
+      page_id: `p${n}`,
+      path: `/old/${n}.md`,
+      title: `Old ${n}`,
+      version: 2,
+      action: 'delete',
+    });
+    service.getDeletedWikiPages
+      .mockResolvedValueOnce(
+        respond(200, {
+          pages: Array.from({ length: 50 }, (_, n) => tombstone(n)),
+          has_more: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        respond(200, {
+          pages: [tombstone(49), tombstone(50)],
+          has_more: false,
+        }),
+      );
+    try {
+      await render({ mode: 'deleted', page: null, content: '' });
+      expect(rows()).toHaveLength(50);
+      await act(async () => reach());
+      expect(service.getDeletedWikiPages).toHaveBeenLastCalledWith(
+        'doc',
+        { limit: 50, offset: 50 },
+        'tok',
+      );
+      expect(rows()).toHaveLength(51);
+      expect(rows()[50].textContent).toContain('Old 50');
+      expect(document.body.textContent).toContain('pagination.noOlder');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lists deleted pages and restores one only while it is still deleted', async () => {
     service.getDeletedWikiPages.mockResolvedValue(
       respond(200, {
@@ -309,6 +363,14 @@ describe('WikiHistoryPanel', () => {
     );
     await render({ mode: 'deleted', page: null, content: '' });
     expect(service.getWikiRevisions).not.toHaveBeenCalled();
+    expect(service.getDeletedWikiPages).toHaveBeenCalledWith(
+      'doc',
+      { limit: 50, offset: 0 },
+      'tok',
+    );
+    expect(
+      document.body.querySelector('[data-slot="load-more-status"]'),
+    ).toBeNull();
     const row = rows()[0];
     expect(row.textContent).toContain('Old notes');
     expect(row.textContent).toContain(

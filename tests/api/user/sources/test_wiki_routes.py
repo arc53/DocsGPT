@@ -1186,6 +1186,38 @@ class TestWikiDeletedPages:
         assert deleted[0]["actor_name"] == "owner@example.com"
         assert "content" not in deleted[0]
 
+    def test_pages_through_every_deleted_page_with_limit_and_offset(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-del-pages"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        pages = WikiPagesRepository(pg_conn)
+        edit = WikiEdit(actor=owner, channel="human")
+        for n in range(5):
+            pages.upsert(sid, f"/p{n}.md", str(n), edit=edit)
+            pages.delete_by_path(sid, f"/p{n}.md", edit=edit)
+
+        seen = []
+        offset = 0
+        while True:
+            response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?limit=2&offset={offset}")
+            assert response.status_code == 200
+            batch = response.json["pages"]
+            assert len(batch) <= 2
+            seen += [p["path"] for p in batch]
+            if not response.json["has_more"]:
+                break
+            offset += len(batch)
+        assert sorted(seen) == [f"/p{n}.md" for n in range(5)]
+        assert len(seen) == 5
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
+        assert len(response.json["pages"]) == 5
+        assert response.json["has_more"] is False
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?limit=0&offset=-3")
+        assert response.status_code == 200
+        assert len(response.json["pages"]) == 1
+
     def test_a_viewer_reads_them_and_a_stranger_gets_404(self, app, pg_conn):
         from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
 

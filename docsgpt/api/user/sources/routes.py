@@ -79,6 +79,7 @@ from docsgpt.storage.db.repositories.ingest_chunk_progress import (
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
+    WIKI_DELETED_LISTED,
     WikiEdit,
     WikiPageConflict,
     WikiPageRevisionsRepository,
@@ -2347,26 +2348,43 @@ class WikiRevisions(Resource):
 class WikiDeletedPages(Resource):
     @api.doc(
         description="A wiki's deleted pages, newest first (read access): each one's tombstone revision, without "
-        "the text. Its id restores the page; its page_id lists the page's history."
+        "the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: "
+        "has_more says whether another follows at offset + the number returned.",
+        params={
+            "limit": f"Pages per response (default and most {WIKI_DELETED_LISTED}).",
+            "offset": "Deleted pages skipped, newest first.",
+        },
     )
     def get(self, source_id):
         decoded_token = request.decoded_token
         if not decoded_token:
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
+        limit = min(max(1, _int_arg("limit", WIKI_DELETED_LISTED)), WIKI_DELETED_LISTED)
+        offset = max(0, _int_arg("offset", 0))
         try:
             with db_readonly() as conn:
                 try:
                     doc, _ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
-                tombstones = WikiPageRevisionsRepository(conn).list_deleted(str(doc["id"]))
+                # One past the page says whether another follows.
+                tombstones = WikiPageRevisionsRepository(conn).list_deleted(
+                    str(doc["id"]), limit=limit + 1, offset=offset,
+                )
+                has_more = len(tombstones) > limit
+                tombstones = tombstones[:limit]
                 names = _wiki_actor_names(conn, tombstones)
         except Exception as err:
             current_app.logger.error(f"Error listing deleted wiki pages for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
         return make_response(
-            jsonify({"success": True, "pages": [_wiki_revision_node(r, names) for r in tombstones]}), 200
+            jsonify({
+                "success": True,
+                "pages": [_wiki_revision_node(r, names) for r in tombstones],
+                "has_more": has_more,
+            }),
+            200,
         )
 
 

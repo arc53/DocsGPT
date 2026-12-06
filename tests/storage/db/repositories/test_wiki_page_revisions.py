@@ -170,6 +170,18 @@ class TestTombstones:
         restored = repo.restore(sid, tombstone["id"], HUMAN, expected_version=0)
         assert (restored["id"], restored["content"]) == (page["id"], "old")
 
+    def test_the_deleted_pages_list_pages_with_an_offset(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        revisions = WikiPageRevisionsRepository(pg_conn)
+        sid = _source(pg_conn)
+        for n in range(3):
+            repo.upsert(sid, f"/p{n}.md", str(n), edit=HUMAN)
+            repo.delete_by_path(sid, f"/p{n}.md", edit=HUMAN)
+        first = revisions.list_deleted(sid, limit=2)
+        rest = revisions.list_deleted(sid, limit=2, offset=2)
+        assert len(first) == 2 and len(rest) == 1
+        assert {r["path"] for r in first + rest} == {"/p0.md", "/p1.md", "/p2.md"}
+
     def test_another_wikis_revision_is_not_restored(self, pg_conn):
         repo = WikiPagesRepository(pg_conn)
         sid, other = _source(pg_conn), _source(pg_conn)

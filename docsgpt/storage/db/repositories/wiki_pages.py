@@ -851,15 +851,17 @@ class WikiPageRevisionsRepository:
         ).fetchall()
         return [row_to_dict(row) for row in rows]
 
-    def list_deleted(self, source_id: str, *, limit: int = WIKI_DELETED_LISTED) -> list[dict]:
+    def list_deleted(self, source_id: str, *, limit: int = WIKI_DELETED_LISTED, offset: int = 0) -> list[dict]:
         """The wiki's deleted pages: each one's tombstone, newest first, without its text.
 
         A page counts as deleted while its latest revision is a ``delete`` and
-        no page row has its id (a restore brings it back under that id).
+        no page row has its id (a restore brings it back under that id). The
+        order is total (ties broken by id), so ``offset`` pages through them.
 
         Args:
             source_id: The wiki source.
             limit: The most tombstones returned.
+            offset: The tombstones skipped, newest first.
 
         Returns:
             The tombstones, each naming its ``page_id``, ``path`` and ``title``.
@@ -875,11 +877,11 @@ class WikiPageRevisionsRepository:
                 )
                 AND r.action = 'delete'
                 AND NOT EXISTS (SELECT 1 FROM wiki_pages p WHERE p.id = r.page_id)
-                ORDER BY r.created_at DESC, r.version DESC
-                LIMIT :limit
+                ORDER BY r.created_at DESC, r.version DESC, r.id DESC
+                LIMIT :limit OFFSET :offset
                 """
             ),
-            {"source_id": source_id, "limit": int(limit)},
+            {"source_id": source_id, "limit": int(limit), "offset": max(0, int(offset))},
         ).fetchall()
         return [row_to_dict(row) for row in rows]
 
