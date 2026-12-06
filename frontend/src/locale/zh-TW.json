@@ -4528,6 +4528,16 @@
       "chunkCount_other": "{{formatted}} 個文本塊",
       "chunkCrumb": "第 {{n}} 個文本塊",
       "chunkCrumbUnplaced": "已編輯的文本塊",
+      "chunkDetails": {
+        "author": "作者",
+        "details": "詳細資料",
+        "document": "文件",
+        "hint": "回答引用此文本塊時會附上這些資訊。",
+        "link": "連結",
+        "location": "位置",
+        "modified": "修改時間",
+        "title": "標題"
+      },
       "chunkErrors": {
         "add": "無法新增文本塊",
         "busy": "此來源的另一項變更正在進行。請在其完成後再試一次。",
@@ -4584,6 +4594,7 @@
       },
       "editChunk": "編輯文本塊",
       "editChunkDescription": "{{file}} · 第 {{n}} 個文本塊 · {{tokens}} Token",
+      "editChunkDescriptionLoc": "{{file}} · 第 {{n}} 個文本塊 · {{location}} · {{tokens}} Token",
       "editChunkDescriptionUnplaced": "{{file}} · 已編輯的文本塊 · {{tokens}} Token",
       "editConfig": "設定",
       "editor": {

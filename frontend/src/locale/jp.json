@@ -4528,6 +4528,16 @@
       "chunkCount_other": "{{formatted}} 件のチャンク",
       "chunkCrumb": "チャンク {{n}}",
       "chunkCrumbUnplaced": "編集済みチャンク",
+      "chunkDetails": {
+        "author": "作成者",
+        "details": "詳細",
+        "document": "ドキュメント",
+        "hint": "回答はこれらの情報とともにこのチャンクを引用します。",
+        "link": "リンク",
+        "location": "位置",
+        "modified": "更新日",
+        "title": "タイトル"
+      },
       "chunkErrors": {
         "add": "チャンクを追加できませんでした",
         "busy": "このソースでは別の変更が実行中です。完了してからもう一度お試しください。",
@@ -4584,6 +4594,7 @@
       },
       "editChunk": "チャンクを編集",
       "editChunkDescription": "{{file}} · チャンク {{n}} · {{tokens}} トークン",
+      "editChunkDescriptionLoc": "{{file}} · チャンク {{n}} · {{location}} · {{tokens}} トークン",
       "editChunkDescriptionUnplaced": "{{file}} · 編集済みチャンク · {{tokens}} トークン",
       "editConfig": "設定",
       "editor": {

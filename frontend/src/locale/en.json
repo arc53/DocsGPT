@@ -4592,6 +4592,16 @@
       "chunkCount_other": "{{formatted}} chunks",
       "chunkCrumb": "Chunk {{n}}",
       "chunkCrumbUnplaced": "Edited chunk",
+      "chunkDetails": {
+        "author": "Author",
+        "details": "Details",
+        "document": "Document",
+        "hint": "Answers cite this chunk with these facts.",
+        "link": "Link",
+        "location": "Location",
+        "modified": "Modified",
+        "title": "Title"
+      },
       "chunkErrors": {
         "add": "Could not add the chunk",
         "busy": "Another change to this source is running. Try again once it’s done.",
@@ -4648,6 +4658,7 @@
       },
       "editChunk": "Edit chunk",
       "editChunkDescription": "{{file}} · chunk {{n}} · {{tokens}} tokens",
+      "editChunkDescriptionLoc": "{{file}} · chunk {{n}} · {{location}} · {{tokens}} tokens",
       "editChunkDescriptionUnplaced": "{{file}} · edited chunk · {{tokens}} tokens",
       "editConfig": "Settings",
       "editor": {

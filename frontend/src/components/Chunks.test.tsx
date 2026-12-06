@@ -332,6 +332,196 @@ describe('Chunks', () => {
     expect(onOpenChunkChange).toHaveBeenLastCalledWith(null);
   });
 
+  describe('the chunk inspector', () => {
+    const PDF_CHUNK = {
+      doc_id: 'c1',
+      text: '## 7.2 Limitation of liability',
+      metadata: {
+        token_count: 286,
+        doc_id: '0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a',
+        path: 'contracts/Halvorsen MSA.pdf',
+        title: 'Halvorsen MSA.pdf',
+        loc: {
+          page_start: 14,
+          heading_path: ['§ 7 Liability', '7.2 Limitation of liability'],
+        },
+        origin_modified_at: '2026-03-18T00:00:00+00:00',
+        author: 'Halvorsen Logistik AS',
+        url: 'https://example.com/msa.pdf',
+      },
+    };
+    const LOCATION = 'p. 14 · § § 7 Liability › 7.2 Limitation of liability';
+
+    const serve = (...chunks: Record<string, unknown>[]) =>
+      service.getDocumentChunks.mockImplementation(
+        async (_id: string, page: number, perPage: number) =>
+          chunksResponse(
+            perPage === 1
+              ? {
+                  page,
+                  per_page: 1,
+                  total: chunks.length,
+                  chunks: [chunks[page - 1]],
+                }
+              : { total: chunks.length, chunks },
+          ),
+      );
+
+    const details = () =>
+      container.querySelector<HTMLElement>('[data-testid="chunk-details"]');
+    const detailsToggle = () =>
+      buttonByText('settings.sources.chunkDetails.details')!;
+    const rows = () =>
+      Array.from(details()?.querySelectorAll('dt') ?? []).map((dt) => [
+        dt.textContent,
+        dt.nextElementSibling?.textContent,
+      ]);
+
+    it('shows the location under the position and the facts behind a closed Details', async () => {
+      serve(PDF_CHUNK);
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+
+      expect(
+        container.querySelector('[data-testid="chunk-location"]')?.textContent,
+      ).toBe(LOCATION);
+      expect(detailsToggle().getAttribute('aria-expanded')).toBe('false');
+      await act(async () => detailsToggle().click());
+      expect(detailsToggle().getAttribute('aria-expanded')).toBe('true');
+      expect(rows()).toEqual([
+        [
+          'settings.sources.chunkDetails.document',
+          'contracts/Halvorsen MSA.pdf',
+        ],
+        ['settings.sources.chunkDetails.title', 'Halvorsen MSA.pdf'],
+        ['settings.sources.chunkDetails.location', LOCATION],
+        ['settings.sources.chunkDetails.modified', '18/03/2026'],
+        ['settings.sources.chunkDetails.author', 'Halvorsen Logistik AS'],
+        [
+          'settings.sources.chunkDetails.link',
+          'https://example.com/msa.pdfconversation.opensInNewTab',
+        ],
+      ]);
+      const link = details()!.querySelector('a')!;
+      expect(link.getAttribute('href')).toBe('https://example.com/msa.pdf');
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(details()!.textContent).toContain(
+        'settings.sources.chunkDetails.hint',
+      );
+      // Read-only: the document is no control without a host to open it.
+      expect(buttonByText('contracts/Halvorsen MSA.pdf')).toBeUndefined();
+    });
+
+    it('hides the empty rows of a legacy chunk and draws no location', async () => {
+      serve({
+        doc_id: 'c1',
+        text: 'Schedule B.',
+        metadata: { token_count: 9, source: 'Nordic Freight Schedule B.pdf' },
+      });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+
+      expect(
+        container.querySelector('[data-testid="chunk-location"]'),
+      ).toBeNull();
+      await act(async () => detailsToggle().click());
+      expect(rows()).toEqual([
+        [
+          'settings.sources.chunkDetails.document',
+          'Nordic Freight Schedule B.pdf',
+        ],
+        [
+          'settings.sources.chunkDetails.title',
+          'Nordic Freight Schedule B.pdf',
+        ],
+      ]);
+    });
+
+    it('draws no Details for a chunk with nothing to show', async () => {
+      serve({ doc_id: 'c1', text: 'Note', metadata: { token_count: 1 } });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+      expect(details()).toBeNull();
+    });
+
+    it('marks a chunk added by hand in the meta line', async () => {
+      serve({
+        doc_id: 'c1',
+        text: 'Note',
+        metadata: { token_count: 1, title: 'Note', chunk_origin: 'manual' },
+      });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+      const meta = container.querySelector('[data-testid="chunk-location"]');
+      expect(meta).toBeNull();
+      expect(
+        Array.from(container.querySelectorAll('[data-slot="badge"]')).map(
+          (badge) => badge.textContent,
+        ),
+      ).toContain('settings.sources.addedByHand');
+    });
+
+    it('keeps Details open while stepping', async () => {
+      serve(PDF_CHUNK, {
+        ...PDF_CHUNK,
+        doc_id: 'c2',
+        metadata: { ...PDF_CHUNK.metadata, loc: { page_start: 15 } },
+      });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+      await act(async () => detailsToggle().click());
+      await act(async () =>
+        buttonByLabel('settings.sources.nextChunk')!.click(),
+      );
+      expect(detailsToggle().getAttribute('aria-expanded')).toBe('true');
+      expect(rows()).toContainEqual([
+        'settings.sources.chunkDetails.location',
+        'p. 15',
+      ]);
+    });
+
+    it('opens the document through the host', async () => {
+      serve(PDF_CHUNK);
+      const onOpenDocument = vi.fn();
+      await render({ embedded: true, onOpenDocument });
+      await act(async () => tile()!.click());
+      await act(async () => detailsToggle().click());
+      await act(async () =>
+        buttonByText('contracts/Halvorsen MSA.pdf')!.click(),
+      );
+      expect(onOpenDocument).toHaveBeenCalledWith({
+        path: 'contracts/Halvorsen MSA.pdf',
+        docId: '0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a',
+      });
+    });
+
+    it('names the location in the edit drawer, and a new text drops it', async () => {
+      serve(PDF_CHUNK);
+      service.updateChunk.mockImplementation(async () => ({
+        ok: true,
+        json: async () => ({ chunk_id: 'c1' }),
+      }));
+      await render({ embedded: true, path: 'contracts/Halvorsen MSA.pdf' });
+      await act(async () => tile()!.click());
+      await act(async () => buttonByText('modals.chunk.edit')!.click());
+      expect(drawer()!.textContent).toContain(
+        `settings.sources.editChunkDescriptionLoc {"file":"contracts/Halvorsen MSA.pdf","n":1,"location":"${LOCATION}"`,
+      );
+
+      // The saved copy is fetched again; until it lands the edit shows no
+      // place in the old text.
+      service.getDocumentChunks.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const field = drawer()!.querySelector('textarea')!;
+      await act(async () => setFieldValue(field, 'New text'));
+      await act(async () => buttonByText('modals.chunk.save')!.click());
+      expect(
+        container.querySelector('[data-testid="chunk-location"]'),
+      ).toBeNull();
+    });
+  });
+
   describe('a linked chunk (a citation opened in Knowledge)', () => {
     const twoHits = () =>
       chunksResponse({

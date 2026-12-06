@@ -46,6 +46,184 @@ export async function chunkSaveError(
   return 'failed';
 }
 
+/** Joins the parts of a chunk's location, and the facts on its meta line. */
+const LOCATION_SEPARATOR = ' · ';
+
+/** A value as one trimmed line; '' for anything but a string or a number. */
+function cleanText(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  return String(value).split(/\s+/).filter(Boolean).join(' ');
+}
+
+/** A value as a finite, non-negative number, or null (a store can hand back "14" or "inf"). */
+function locNumber(value: unknown): number | null {
+  const number =
+    typeof value === 'string' && value.trim() !== ''
+      ? Number(value)
+      : typeof value === 'number'
+        ? value
+        : NaN;
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+/** "3", "3–5", or null without a start; an end that reads as the start is no range. */
+function locSpan(
+  start: unknown,
+  end: unknown,
+  format: (value: number) => string,
+): { text: string; range: boolean } | null {
+  const first = locNumber(start);
+  if (first === null) return null;
+  const last = locNumber(end);
+  if (last === null || format(last) === format(first))
+    return { text: format(first), range: false };
+  return { text: `${format(first)}–${format(last)}`, range: true };
+}
+
+/** "m:ss", or "h:mm:ss" from an hour on. */
+function clock(seconds: number): string {
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = String(total % 60).padStart(2, '0');
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${secs}`
+    : `${minutes}:${secs}`;
+}
+
+const whole = (value: number) => String(Math.trunc(value));
+
+/**
+ * Where in its document a chunk sits, from its `loc`: pages, headings, a time
+ * range, a sheet and its rows. The parts and their wording are the ones the
+ * model and the citations read (`retriever/labels.py` `location_of`), joined
+ * with " · " for the meta line.
+ *
+ * @param metadata The chunk's metadata.
+ * @returns e.g. "p. 14 · § 7 Liability › 7.2 Limitation", or null.
+ */
+export function chunkLocation(metadata: ChunkType['metadata']): string | null {
+  const loc = metadata?.loc as unknown;
+  if (!loc || typeof loc !== 'object' || Array.isArray(loc)) return null;
+  const at = loc as Record<string, unknown>;
+  const parts: string[] = [];
+  const pages = locSpan(at.page_start, at.page_end, whole);
+  if (pages) parts.push(`${pages.range ? 'pp.' : 'p.'} ${pages.text}`);
+  if (Array.isArray(at.heading_path)) {
+    const names = at.heading_path.map(cleanText).filter(Boolean);
+    if (names.length) parts.push(`§ ${names.join(' › ')}`);
+  }
+  const times = locSpan(at.t_start, at.t_end, clock);
+  if (times) parts.push(times.text);
+  const sheet = cleanText(at.sheet);
+  if (sheet) parts.push(sheet);
+  const rows = locSpan(at.row_start, at.row_end, whole);
+  if (rows) parts.push(`${rows.range ? 'rows' : 'row'} ${rows.text}`);
+  return parts.length ? parts.join(LOCATION_SEPARATOR) : null;
+}
+
+/**
+ * The keys a chunk's origin date is read from, best first: the document's
+ * own, then the dates older loaders stored (`retriever/labels.py` `DATE_KEYS`).
+ */
+const DATE_KEYS = [
+  'origin_modified_at',
+  'origin_created_at',
+  'last_modified',
+  'updated_at',
+  'published_at',
+  'created_at',
+] as const;
+
+/**
+ * The document's date answers cite the chunk with: modified, else created,
+ * else an older loader's date, as its UTC day (the model's `date`).
+ *
+ * @param metadata The chunk's metadata.
+ * @returns "YYYY-MM-DD", or null when no key holds a readable date.
+ */
+export function chunkModified(metadata: ChunkType['metadata']): string | null {
+  for (const key of DATE_KEYS) {
+    const value = metadata?.[key];
+    if (typeof value !== 'string' || !value.trim()) continue;
+    const day = /^(\d{4}-\d{2}-\d{2})$/.exec(value.trim());
+    if (day) return day[1];
+    const moment = new Date(value.trim());
+    if (!Number.isNaN(moment.getTime()))
+      return moment.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+/**
+ * The document's author, several joined by ", ", on one line.
+ *
+ * @param metadata The chunk's metadata.
+ * @returns The author, or null.
+ */
+export function chunkAuthor(metadata: ChunkType['metadata']): string | null {
+  const value = metadata?.author;
+  const author = Array.isArray(value)
+    ? value.map(cleanText).filter(Boolean).join(', ')
+    : cleanText(value);
+  return author || null;
+}
+
+/**
+ * The chunk's document as its source's file tree names it: its path, else an
+ * older chunk's `file_path` or `source`, else its file name.
+ *
+ * @param metadata The chunk's metadata.
+ * @returns The path or name, or null.
+ */
+export function chunkDocument(metadata: ChunkType['metadata']): string | null {
+  for (const key of ['path', 'file_path', 'source', 'filename']) {
+    const value = cleanText(metadata?.[key]);
+    if (value) return value;
+  }
+  return null;
+}
+
+/**
+ * The title answers cite the chunk by: its own, else its file's name, as the
+ * model reads it (`retriever/labels.py` `display_title`).
+ *
+ * @param metadata The chunk's metadata.
+ * @returns The title, or null when the chunk names neither.
+ */
+export function chunkTitle(metadata: ChunkType['metadata']): string | null {
+  const title = cleanText(metadata?.title);
+  if (title) return title;
+  for (const key of ['filename', 'file_name', 'path', 'source']) {
+    const name = cleanText(metadata?.[key])
+      .replace(/\/+$/, '')
+      .split('/')
+      .pop();
+    if (name) return name;
+  }
+  return null;
+}
+
+/**
+ * The chunk's document's web address, when it is an http(s) one: anything
+ * else (a `javascript:` URL written through the chunk API) is never a link.
+ *
+ * @param metadata The chunk's metadata.
+ * @returns The address, or null.
+ */
+export function chunkLink(metadata: ChunkType['metadata']): string | null {
+  const value = metadata?.url;
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' || url.protocol === 'http:'
+      ? value.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What a chunk card shows when the token count is genuinely unknown. */
 export const UNKNOWN_TOKEN_COUNT = '-';
 

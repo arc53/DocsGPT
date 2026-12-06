@@ -25,8 +25,10 @@ import { ActiveState } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { selectToken } from '../preferences/preferenceSlice';
 import { ChunkInjection, ChunkType } from '../settings/types';
+import ChunkDetails from './ChunkDetails';
 import {
   abbreviateCount,
+  chunkLocation,
   chunkPreviewText,
   formatChunkTokens,
   chunkSaveError,
@@ -141,6 +143,12 @@ interface ChunksProps {
    * tree's "Added by hand" group) instead of a file's.
    */
   manual?: 'unattached';
+  /**
+   * Opens the open chunk's document (its path in the source, and its
+   * document id when it has one). Without it the reader's Details name the
+   * document as plain text.
+   */
+  onOpenDocument?: (document: { path: string; docId?: string }) => void;
 }
 
 type SheetMode = 'edit' | 'add';
@@ -194,6 +202,7 @@ const Chunks: React.FC<ChunksProps> = ({
   canEdit = true,
   linkedChunk,
   manual,
+  onOpenDocument,
 }) => {
   const { t } = useTranslation();
   const dispatch = useDispatch();
@@ -215,6 +224,8 @@ const Chunks: React.FC<ChunksProps> = ({
   const linkedFirstHitRef = useRef<ChunkType | null>(null);
   const debouncedSearchTerm = useDebouncedValue(searchTerm, 300);
   const [openChunk, setOpenChunk] = useState<ChunkType | null>(null);
+  // The reader's Details toggle: closed at first, kept while stepping.
+  const [detailsOpen, setDetailsOpen] = useState(false);
   // The open chunk's position in the whole filtered list (1-based).
   const [openPosition, setOpenPosition] = useState(0);
   // Set when a save leaves the open chunk off every probed position: its
@@ -363,7 +374,9 @@ const Chunks: React.FC<ChunksProps> = ({
   };
 
   /**
-   * After a save, find the edited chunk in the store's current order and show
+   * After a save, find the edited chunk in the list's current order (each
+   * document's chunks by their place in it, so an edit keeps its position
+   * unless it has none) and show
    * its stored copy (fresh metadata) at that position, so "n of total" and
    * previous / next follow the list as it now is. Checked in turn: the open
    * position (the chunk stayed), then the last one (a store that re-adds the
@@ -607,6 +620,8 @@ const Chunks: React.FC<ChunksProps> = ({
           ...chunk.metadata,
           ...(sendTitle ? { title: title.trim() } : {}),
           token_count: undefined,
+          // A new text drops its place in the old one, as the server does.
+          ...(text !== (chunk.text || '') ? { loc: undefined } : {}),
         },
       };
       setOpenChunk(edited);
@@ -890,17 +905,29 @@ const Chunks: React.FC<ChunksProps> = ({
   const renderOpenChunk = (chunk: ChunkType) => (
     <ReaderPanel
       meta={
-        <span>
-          {positionLost
-            ? t('settings.sources.chunkPositionUnplaced', {
-                tokens: formatChunkTokens(chunk.metadata),
-              })
-            : t('settings.sources.chunkPosition', {
-                n: openPosition,
-                total: totalChunks,
-                tokens: formatChunkTokens(chunk.metadata),
-              })}
-        </span>
+        <>
+          <span>
+            {positionLost
+              ? t('settings.sources.chunkPositionUnplaced', {
+                  tokens: formatChunkTokens(chunk.metadata),
+                })
+              : t('settings.sources.chunkPosition', {
+                  n: openPosition,
+                  total: totalChunks,
+                  tokens: formatChunkTokens(chunk.metadata),
+                })}
+          </span>
+          {chunkLocation(chunk.metadata) ? (
+            <span className="wrap-break-word" data-testid="chunk-location">
+              {chunkLocation(chunk.metadata)}
+            </span>
+          ) : null}
+          {chunk.metadata?.chunk_origin === 'manual' ? (
+            <Badge variant="neutral" className="mt-1">
+              {t('settings.sources.addedByHand')}
+            </Badge>
+          ) : null}
+        </>
       }
       actions={
         <>
@@ -992,6 +1019,12 @@ const Chunks: React.FC<ChunksProps> = ({
           onUndo={() => reviewInjection(chunk, 'clear')}
         />
       ) : null}
+      <ChunkDetails
+        metadata={chunk.metadata}
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        onOpenDocument={onOpenDocument}
+      />
       <SourceMarkdown content={chunk.text || ''} />
     </ReaderPanel>
   );
@@ -1041,12 +1074,20 @@ const Chunks: React.FC<ChunksProps> = ({
                   tokens: formatChunkTokens(openChunk.metadata),
                   interpolation: { escapeValue: false },
                 })
-              : t('settings.sources.editChunkDescription', {
-                  file: fileLabel,
-                  n: openPosition,
-                  tokens: formatChunkTokens(openChunk.metadata),
-                  interpolation: { escapeValue: false },
-                })
+              : chunkLocation(openChunk.metadata)
+                ? t('settings.sources.editChunkDescriptionLoc', {
+                    file: fileLabel,
+                    n: openPosition,
+                    location: chunkLocation(openChunk.metadata),
+                    tokens: formatChunkTokens(openChunk.metadata),
+                    interpolation: { escapeValue: false },
+                  })
+                : t('settings.sources.editChunkDescription', {
+                    file: fileLabel,
+                    n: openPosition,
+                    tokens: formatChunkTokens(openChunk.metadata),
+                    interpolation: { escapeValue: false },
+                  })
         }
         value={draft}
         onChange={setDraft}

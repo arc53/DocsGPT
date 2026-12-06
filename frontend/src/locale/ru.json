@@ -4903,6 +4903,16 @@
       "chunkCount_other": "{{formatted}} фрагмента",
       "chunkCrumb": "Фрагмент {{n}}",
       "chunkCrumbUnplaced": "Изменённый фрагмент",
+      "chunkDetails": {
+        "author": "Автор",
+        "details": "Подробнее",
+        "document": "Документ",
+        "hint": "С этими сведениями ответы ссылаются на этот фрагмент.",
+        "link": "Ссылка",
+        "location": "Расположение",
+        "modified": "Изменён",
+        "title": "Заголовок"
+      },
       "chunkErrors": {
         "add": "Не удалось добавить фрагмент",
         "busy": "Сейчас выполняется другое изменение этого источника. Попробуйте ещё раз, когда оно завершится.",
@@ -4963,6 +4973,7 @@
       },
       "editChunk": "Редактировать фрагмент",
       "editChunkDescription": "{{file}} · фрагмент {{n}} · токенов: {{tokens}}",
+      "editChunkDescriptionLoc": "{{file}} · фрагмент {{n}} · {{location}} · токенов: {{tokens}}",
       "editChunkDescriptionUnplaced": "{{file}} · изменённый фрагмент · токенов: {{tokens}}",
       "editConfig": "Настройки",
       "editor": {

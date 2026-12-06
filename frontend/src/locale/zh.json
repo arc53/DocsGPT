@@ -4525,6 +4525,16 @@
       "chunkCount_other": "{{formatted}} 个文本块",
       "chunkCrumb": "第 {{n}} 个文本块",
       "chunkCrumbUnplaced": "已编辑的文本块",
+      "chunkDetails": {
+        "author": "作者",
+        "details": "详情",
+        "document": "文档",
+        "hint": "回答引用此文本块时会附带这些信息。",
+        "link": "链接",
+        "location": "位置",
+        "modified": "修改时间",
+        "title": "标题"
+      },
       "chunkErrors": {
         "add": "无法添加文本块",
         "busy": "此来源的另一项更改正在进行。请在其完成后重试。",
@@ -4581,6 +4591,7 @@
       },
       "editChunk": "编辑文本块",
       "editChunkDescription": "{{file}} · 第 {{n}} 个文本块 · {{tokens}} 个令牌",
+      "editChunkDescriptionLoc": "{{file}} · 第 {{n}} 个文本块 · {{location}} · {{tokens}} 个令牌",
       "editChunkDescriptionUnplaced": "{{file}} · 已编辑的文本块 · {{tokens}} 个令牌",
       "editConfig": "设置",
       "editor": {

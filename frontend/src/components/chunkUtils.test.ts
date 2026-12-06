@@ -4,7 +4,13 @@ import i18next from 'i18next';
 
 import {
   abbreviateCount,
+  chunkAuthor,
+  chunkDocument,
+  chunkLink,
+  chunkLocation,
+  chunkModified,
   chunkPreviewText,
+  chunkTitle,
   formatChunkTokens,
   UNKNOWN_TOKEN_COUNT,
 } from './chunkUtils';
@@ -86,5 +92,105 @@ describe('abbreviateCount', () => {
   it('leaves counts under a thousand as they are', () => {
     expect(abbreviateCount(999, 'en')).toBe('999');
     expect(abbreviateCount(0, 'zh-TW')).toBe('0');
+  });
+});
+
+describe('chunkLocation', () => {
+  it('reads pages, headings, a time range and a sheet, as answers cite them', () => {
+    expect(
+      chunkLocation({
+        loc: {
+          page_start: 14,
+          page_end: 14,
+          heading_path: ['§ 7 Liability', ' 7.2  Limitation '],
+        },
+      }),
+    ).toBe('p. 14 · § § 7 Liability › 7.2 Limitation');
+    expect(chunkLocation({ loc: { page_start: 3, page_end: 5 } })).toBe(
+      'pp. 3–5',
+    );
+    expect(chunkLocation({ loc: { t_start: 724, t_end: 3771.5 } })).toBe(
+      '12:04–1:02:51',
+    );
+    expect(
+      chunkLocation({ loc: { sheet: 'Q1', row_start: 2, row_end: 40 } }),
+    ).toBe('Q1 · rows 2–40');
+    expect(chunkLocation({ loc: { row_start: '7' } })).toBe('row 7');
+  });
+
+  it('is null for a chunk without a readable place', () => {
+    expect(chunkLocation({})).toBeNull();
+    // A store can hand back anything a loader wrote.
+    expect(
+      chunkLocation({ loc: 'p. 3' } as unknown as ChunkMetadata),
+    ).toBeNull();
+    expect(
+      chunkLocation({
+        loc: { page_start: 'inf', heading_path: [' ', null], t_start: -1 },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('chunkModified', () => {
+  it("is the document's UTC day: modified, else created, else an older date", () => {
+    expect(
+      chunkModified({
+        origin_modified_at: '2026-03-18T23:30:00-02:00',
+        origin_created_at: '2026-01-01',
+      }),
+    ).toBe('2026-03-19');
+    expect(chunkModified({ origin_created_at: '2026-01-02T00:00:00Z' })).toBe(
+      '2026-01-02',
+    );
+    expect(
+      chunkModified({
+        origin_modified_at: 'soon',
+        last_modified: 'Tue, 02 Jan 2024 03:04:05 GMT',
+      }),
+    ).toBe('2024-01-02');
+  });
+
+  it('is null without a date', () => {
+    expect(chunkModified({ title: 'T' })).toBeNull();
+  });
+});
+
+describe('chunkAuthor, chunkDocument, chunkTitle and chunkLink', () => {
+  it('joins several authors and trims one', () => {
+    expect(chunkAuthor({ author: ['Ann', ' ', 'Bo  Li'] })).toBe('Ann, Bo Li');
+    expect(chunkAuthor({ author: '  ' })).toBeNull();
+  });
+
+  it("names the document by its path, else an older chunk's file", () => {
+    expect(
+      chunkDocument({ path: 'contracts/msa.pdf', source: 'x', filename: 'm' }),
+    ).toBe('contracts/msa.pdf');
+    expect(chunkDocument({ file_path: 'a/b.md', source: 'b.md' })).toBe(
+      'a/b.md',
+    );
+    expect(chunkDocument({ source: 'Nordic Freight Schedule B.pdf' })).toBe(
+      'Nordic Freight Schedule B.pdf',
+    );
+    expect(chunkDocument({})).toBeNull();
+  });
+
+  it("titles a chunk by its own title, else its file's name", () => {
+    expect(chunkTitle({ title: 'Halvorsen MSA', path: 'a/b.pdf' })).toBe(
+      'Halvorsen MSA',
+    );
+    expect(chunkTitle({ title: ' ', source: 'contracts/Schedule B.pdf' })).toBe(
+      'Schedule B.pdf',
+    );
+    expect(chunkTitle({})).toBeNull();
+  });
+
+  it('links only to a web address', () => {
+    expect(chunkLink({ url: 'https://example.com/a' })).toBe(
+      'https://example.com/a',
+    );
+    expect(chunkLink({ url: 'javascript:alert(1)' })).toBeNull();
+    expect(chunkLink({ url: 'not a url' })).toBeNull();
+    expect(chunkLink({})).toBeNull();
   });
 });

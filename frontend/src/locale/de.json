@@ -4571,6 +4571,16 @@
       "chunkCount_other": "{{formatted}} Chunks",
       "chunkCrumb": "Chunk {{n}}",
       "chunkCrumbUnplaced": "Bearbeiteter Chunk",
+      "chunkDetails": {
+        "author": "Autor",
+        "details": "Details",
+        "document": "Dokument",
+        "hint": "Mit diesen Angaben zitieren Antworten diesen Chunk.",
+        "link": "Link",
+        "location": "Fundstelle",
+        "modified": "Geändert",
+        "title": "Titel"
+      },
       "chunkErrors": {
         "add": "Der Chunk konnte nicht hinzugefügt werden",
         "busy": "Gerade läuft eine andere Änderung an dieser Quelle. Versuche es erneut, sobald sie fertig ist.",
@@ -4627,6 +4637,7 @@
       },
       "editChunk": "Chunk bearbeiten",
       "editChunkDescription": "{{file}} · Chunk {{n}} · {{tokens}} Tokens",
+      "editChunkDescriptionLoc": "{{file}} · Chunk {{n}} · {{location}} · {{tokens}} Tokens",
       "editChunkDescriptionUnplaced": "{{file}} · bearbeiteter Chunk · {{tokens}} Tokens",
       "editConfig": "Einstellungen",
       "editor": {

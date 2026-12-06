@@ -4737,6 +4737,16 @@
       "chunkCount_other": "{{formatted}} fragments",
       "chunkCrumb": "Fragment {{n}}",
       "chunkCrumbUnplaced": "Fragment modifié",
+      "chunkDetails": {
+        "author": "Auteur",
+        "details": "Détails",
+        "document": "Document",
+        "hint": "Les réponses citent ce fragment avec ces informations.",
+        "link": "Lien",
+        "location": "Emplacement",
+        "modified": "Modifié",
+        "title": "Titre"
+      },
       "chunkErrors": {
         "add": "Impossible d’ajouter le fragment",
         "busy": "Une autre modification de cette source est en cours. Réessayez une fois qu’elle est terminée.",
@@ -4795,6 +4805,7 @@
       },
       "editChunk": "Modifier le fragment",
       "editChunkDescription": "{{file}} · fragment {{n}} · {{tokens}} jetons",
+      "editChunkDescriptionLoc": "{{file}} · fragment {{n}} · {{location}} · {{tokens}} jetons",
       "editChunkDescriptionUnplaced": "{{file}} · fragment modifié · {{tokens}} jetons",
       "editConfig": "Paramètres",
       "editor": {
