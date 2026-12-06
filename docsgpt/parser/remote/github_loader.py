@@ -683,8 +683,55 @@ class GitHubLoader(BaseRemote):
             )
         return self.select_files(self.fetch_repo_entries(repo_name))
 
+    def _repository(self, inputs: Union[str, Dict[str, Any]]) -> str:
+        """``owner/name`` of the repository ``inputs`` names, the token it brings put to use.
+
+        Raises:
+            ValueError: ``inputs`` names no github.com repository.
+            PrivateRepositoryError: Only the instance-wide token is available
+                and the repository is not public.
+        """
+        repo_url, token = self._parse_inputs(inputs)
+        if token:
+            self._user_token = token
+            self._use_token(token)
+        repo_name = self.normalize_repo(repo_url)
+        if not repo_name or "/" not in repo_name:
+            raise ValueError(
+                f"Not a valid GitHub repository: {repo_url!r}. "
+                "Expected a github.com URL like https://github.com/owner/name."
+            )
+        self.ensure_instance_token_allowed(repo_name)
+        return repo_name
+
+    def sync_fingerprint(self, inputs: Union[str, Dict[str, Any]]) -> Optional[str]:
+        """The commit the repository's default branch points at, in two small requests (D22).
+
+        A sync whose stored fingerprint is this one downloads nothing: the
+        files are the ones it indexed. ``None`` when the commit can't be read.
+
+        Raises:
+            GitHubRateLimited: GitHub rate-limited the account.
+            GitHubTokenRejected: GitHub refused the connection's token.
+        """
+        repo_name = self._repository(inputs)
+        branch = self.get_default_branch(repo_name)
+        try:
+            response = self._make_request(f"https://api.github.com/repos/{repo_name}/branches/{branch}")
+            commit = (response.json().get("commit") or {}).get("sha")
+        except (GitHubRateLimited, GitHubTokenRejected):
+            raise
+        except Exception as e:
+            logger.warning("Could not read the head commit of %s@%s (%s)", repo_name, branch, e)
+            return None
+        return f"{repo_name}@{branch}:{commit}" if isinstance(commit, str) and _COMMIT_SHA.fullmatch(commit) else None
+
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Load every ingestable text file of a repository as a Document.
+
+        On the per-file path, a file whose blob id in the tree listing is the
+        one the index holds (``previous``, D22) is not fetched: it is named in
+        ``not_modified`` and left out.
 
         Args:
             inputs: The repository URL, or ``{"repo_url", "access_token"}``
@@ -697,20 +744,11 @@ class GitHubLoader(BaseRemote):
             GitHubTokenRejected: GitHub refused the connection's token.
         """
         self.fetch_failed = {}
+        self.not_modified = set()
         self.license = None
         self.commit = None
         self.blob_shas = {}
-        repo_url, token = self._parse_inputs(inputs)
-        if token:
-            self._user_token = token
-            self._use_token(token)
-        repo_name = self.normalize_repo(repo_url)
-        if not repo_name or "/" not in repo_name:
-            raise ValueError(
-                f"Not a valid GitHub repository: {repo_url!r}. "
-                "Expected a github.com URL like https://github.com/owner/name."
-            )
-        self.ensure_instance_token_allowed(repo_name)
+        repo_name = self._repository(inputs)
         branch = self.get_default_branch(repo_name)
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
@@ -719,8 +757,18 @@ class GitHubLoader(BaseRemote):
 
         files = self._list_candidate_files(repo_name, branch)
         check_file_count(len(files))
+        owner, _, repo = repo_name.partition("/")
+        unchanged = set()
+        for file_path in files:
+            key = github_key(owner, repo, file_path)
+            held = self.previous_validators(key).get("version")
+            # The listing's blob id is the one indexed: the same bytes, nothing to fetch.
+            if held and self.blob_shas.get(file_path) == held:
+                unchanged.add(file_path)
+                self.not_modified.add(key)
+        files = [file_path for file_path in files if file_path not in unchanged]
         logger.info(
-            "Fetching %d file(s) from %s@%s", len(files), repo_name, branch
+            "Fetching %d file(s) from %s@%s (%d unchanged)", len(files), repo_name, branch, len(unchanged),
         )
 
         # Fetch in parallel: this phase is pure network latency, and it was

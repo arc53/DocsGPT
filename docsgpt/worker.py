@@ -2848,10 +2848,31 @@ def remote_worker(
 
                 raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
 
+        # A sync fetches only what changed upstream where it can (D22): nothing
+        # at all when the source's fingerprint is the last complete sync's.
+        conditional = (
+            _conditional_sync(
+                source_id_for_events, user,
+                incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
+            )
+            if operation_mode == "sync" and doc_id else None
+        )
+        # The source's fingerprint as this run found it before loading (a first ingest's too).
+        fingerprinted: Dict[str, Optional[str]] = {"value": None}
+
         def _load(loader_input: Any, connection: Optional[str] = None) -> Tuple[Any, "ocr_usage.OcrTally"]:
-            """Load the remote's documents, billing the OCR a loader that parses files (S3) makes."""
+            """Load the remote's documents, billing the OCR a loader that parses files (S3) makes.
+
+            ``None`` for the documents when the source is unchanged since its last complete sync.
+            """
             with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
                 try:
+                    fingerprinted["value"] = _remote_fingerprint(remote_loader, loader_input, source_data)
+                    if conditional is not None:
+                        conditional.current = fingerprinted["value"]
+                        if conditional.unchanged():
+                            return None, tally
+                        remote_loader.previous = conditional.previous
                     return remote_loader.load_data(loader_input), tally
                 finally:
                     if operation_mode == "sync" and doc_id:
@@ -2885,6 +2906,14 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
+        if raw_docs is None:
+            return _remote_unchanged(self, user, actor_id, name_job, loader, source_id_for_events)
+        # The files the load found unchanged upstream and did not fetch: kept as they are.
+        not_modified = (
+            conditional.paths_of(getattr(remote_loader, "not_modified", None)) if conditional is not None else set()
+        )
+        # Stored only by a run that read the source whole: one with failures must look again next time.
+        fingerprint = fingerprinted["value"]
         check_file_count(_loaded_file_count(raw_docs))
         from docsgpt.parser.remote.remote_documents import stamp_remote_documents
 
@@ -3004,6 +3033,7 @@ def remote_worker(
                 cfg=cfg, tokens=tokens,
                 directory_structure=directory_structure, connection_id=connection_id,
                 remote_loader=remote_loader, fetched_at=fetched_at, content_hashes=content_hashes,
+                not_modified=not_modified, fingerprint=fingerprint,
             )
             if outcome is not None:
                 if outcome.get("incremental"):
@@ -3039,7 +3069,7 @@ def remote_worker(
                 source_id_for_events, user,
                 _kept_on_rebuild(
                     remote_loader, (before or {}).get("directory_structure"),
-                    content_files or {},
+                    content_files or {}, not_modified,
                 ),
                 lambda metadata: legacy_path_key(metadata) or "",
             )
@@ -3139,6 +3169,7 @@ def remote_worker(
                     source_id_for_events,
                     remote_files=incremental.build_manifest(
                         "content", content_key, {**_content_manifest(content_files), **carried.manifest},
+                        fingerprint=fingerprint if not carried.failed and not _refused_any(remote_loader) else None,
                     ),
                 )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
@@ -3265,6 +3296,12 @@ def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -
         if path and path not in gone_paths:
             out[path] = str(reason)
     return out
+
+
+def _refused_any(remote_loader: Any) -> bool:
+    """Whether the load left a file out because OCR was refused for it."""
+    refused = getattr(remote_loader, "ocr_refused", None)
+    return isinstance(refused, dict) and bool(refused)
 
 
 def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
@@ -3476,11 +3513,141 @@ def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
 
 
 def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """A content manifest's files: each path's text and metadata hashes and token count."""
-    return {
-        path: {"text_sha": group["text_sha"], "meta_sha": group["meta_sha"], "tokens": group["tokens"]}
-        for path, group in files.items()
-    }
+    """A content manifest's files: each path's text and metadata hashes, token count and fetch validators."""
+    out = {}
+    for path, group in files.items():
+        record = {"text_sha": group["text_sha"], "meta_sha": group["meta_sha"], "tokens": group["tokens"]}
+        docs = group.get("docs") or []
+        fetch = incremental.fetch_validators(dict(docs[0].metadata)) if docs else None
+        if fetch:
+            # What the next sync's fetch of the file can be conditional on (D22).
+            record["fetch"] = fetch
+        out[path] = record
+    return out
+
+
+@dataclass
+class _ConditionalSync:
+    """What a remote sync knows before it loads, to fetch only what changed (D22, M06b).
+
+    Attributes:
+        previous: ``{doc_key: validators}`` for the loader (``BaseRemote.previous``).
+        paths: The tree path of each of those documents, by ``doc_key``.
+        fingerprint: The source fingerprint the last complete sync stored.
+        clean: Whether that sync left nothing to retry: no file whose fetch
+            failed, none waiting for OCR, none half-written.
+        current: The fingerprint this sync computed, once it has.
+    """
+
+    previous: Dict[str, Dict[str, Any]]
+    paths: Dict[str, str]
+    fingerprint: Optional[str]
+    clean: bool
+    current: Optional[str] = None
+
+    def unchanged(self) -> bool:
+        """Whether the source is as the last complete sync left it: nothing to load."""
+        return bool(self.clean and self.current and self.current == self.fingerprint)
+
+    def paths_of(self, doc_keys: Any) -> set:
+        """The tree paths of the documents a load found unchanged."""
+        if not isinstance(doc_keys, (set, frozenset, list, tuple)):
+            return set()
+        return {self.paths[key] for key in doc_keys if key in self.paths}
+
+
+def _conditional_sync(
+    source_id: str, user: str, keys: Tuple[str, Optional[str]],
+) -> Optional[_ConditionalSync]:
+    """What a sync may skip fetching, from the manifest its last sync stored; ``None`` when it must load all.
+
+    Only a manifest a file-by-file sync can use (the current settings, the
+    current stable keys, an index it may edit in place) vouches for the
+    files: a sync that would rebuild the index must read every file. A file
+    waiting for OCR is always read again, so is every file of a source with
+    any (the OCR state counts them, it doesn't name them). Never raises.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        keys: The settings key and its legacy form (``incremental.settings_keys``).
+    """
+    try:
+        with db_readonly() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_any(source_id, user)
+            raw = repo.get_remote_files(source_id) if row is not None else None
+    except Exception as err:  # noqa: BLE001 - the sync then loads every file
+        logging.warning(f"Could not read what source {source_id} indexed; loading it whole: {err}")
+        return None
+    if row is None or not _can_edit_index_in_place(row):
+        return None
+    key, legacy = keys
+    manifest = incremental.load_manifest(raw, "content", (key, legacy) if legacy else key)
+    if manifest is None or incremental.manifest_meta_keys(raw) != incremental.stable_keys_tag():
+        return None
+    metadata = _json_object(row.get("metadata"))
+    if metadata.get("ocr_skipped"):
+        return None
+    previous: Dict[str, Dict[str, Any]] = {}
+    paths: Dict[str, str] = {}
+    pending = False
+    for path, record in manifest.items():
+        if not record.get("text_sha"):
+            pending = True
+            continue
+        fetch = record.get("fetch")
+        if isinstance(fetch, dict) and isinstance(fetch.get("doc_key"), str):
+            previous[fetch["doc_key"]] = {k: v for k, v in fetch.items() if k != "doc_key"}
+            paths[fetch["doc_key"]] = path
+    return _ConditionalSync(
+        previous=previous, paths=paths, fingerprint=incremental.manifest_fingerprint(raw),
+        clean=not pending and not metadata.get(FETCH_FAILURES_KEY),
+    )
+
+
+def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any) -> Optional[str]:
+    """A remote load's source fingerprint: the loader's, bound to its input and the release (M06b).
+
+    ``None`` when the loader gives none or fails to (logged): the sync loads.
+    Errors a load would stop on too (a rate limit, a rejected token) are raised.
+    """
+    from docsgpt.parser.remote.github_loader import GitHubRateLimited
+
+    try:
+        found = remote_loader.sync_fingerprint(loader_input)
+    except (GitHubRateLimited, GitHubTokenRejected):
+        raise
+    except Exception as err:  # noqa: BLE001 - the sync loads everything instead
+        logging.warning(f"Could not fingerprint a {type(remote_loader).__name__} load: {err}")
+        return None
+    if not found:
+        return None
+    from docsgpt.version import __version__
+
+    # A new release may read upstream differently (new metadata, a better extractor): its first sync loads.
+    payload = {"loader": found, "input": source_data, "release": __version__}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _remote_unchanged(
+    task: Any, user: str, actor_id: Optional[str], name_job: str, loader: str, source_id: str,
+) -> Dict[str, Any]:
+    """Close a remote sync whose fingerprint matches the last one: the index is kept, nothing was loaded."""
+    _mark_source_synced(source_id, user)
+    logging.info(f"Synced {loader} source {source_id}: unchanged upstream, nothing fetched")
+    task.update_state(state="PROGRESS", meta={"current": 100})
+    _publish_source_event(
+        user, actor_id,
+        "source.ingest.completed",
+        {
+            "source_id": source_id, "job_name": name_job, "loader": loader, "operation": "sync",
+            "limited": False, "incremental": True, "no_changes": True, **_task_id_field(task),
+        },
+        scope={"kind": "source", "id": source_id},
+    )
+    return {"id": source_id, "name_job": name_job, "user": user, "limited": False, "incremental": True,
+            "no_changes": True}
 
 
 def _discard_orphan_index(source_id: str) -> None:
@@ -3551,6 +3718,8 @@ def _sync_remote_changes(
     fetched_at: str,
     legacy_key: Optional[str] = None,
     content_hashes: Optional[Dict[str, str]] = None,
+    not_modified: Iterable[str] = (),
+    fingerprint: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Sync a remote source by re-embedding only the files whose text changed.
 
@@ -3570,6 +3739,11 @@ def _sync_remote_changes(
     its file's hashes are taken from the chunks the store holds (no
     embedding), as are those of a manifest hashed under another
     ``STABLE_METADATA_KEYS``.
+
+    A file the load found unchanged upstream without fetching it
+    (``not_modified``, D22) is kept as it is, with its record. The manifest
+    keeps ``fingerprint`` when nothing failed, so the next sync of an
+    unchanged source loads nothing.
 
     Returns:
         The sync's result, or ``None`` when there is no usable manifest (a
@@ -3616,7 +3790,11 @@ def _sync_remote_changes(
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = refused if isinstance(refused, dict) else {}
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
-    if not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None):
+    not_modified = {path for path in not_modified if path in manifest and path not in content_files}
+    if (
+        not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None)
+        and not not_modified
+    ):
         # A load of nothing that reports no failure, nor any page gone (a
         # listing that came back empty, say), is no proof every file is gone:
         # they are kept as failed.
@@ -3628,7 +3806,10 @@ def _sync_remote_changes(
     kept = {
         path: record for path, record in manifest.items()
         if path not in content_files
-        and ((path in refused and (record.get("text_sha") or record.get("sha256"))) or path in unfetched)
+        and (
+            (path in refused and (record.get("text_sha") or record.get("sha256")))
+            or path in unfetched or path in not_modified
+        )
     }
     fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
     plan = incremental.plan_content_sync(
@@ -3658,7 +3839,10 @@ def _sync_remote_changes(
         plan.metadata_changed = [path for path in plan.metadata_changed if path not in unmatched]
         plan.changed += sorted(unmatched)
     now = datetime.datetime.now(datetime.timezone.utc)
-    new_manifest = incremental.build_manifest("content", key, {**_content_manifest(content_files), **kept})
+    new_manifest = incremental.build_manifest(
+        "content", key, {**_content_manifest(content_files), **kept},
+        fingerprint=fingerprint if not fetch_failed and not refused else None,
+    )
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.
         tokens += sum(int(record.get("tokens") or 0) for record in kept.values())

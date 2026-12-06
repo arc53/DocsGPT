@@ -3,7 +3,8 @@ import hashlib
 import os
 import re
 from abc import abstractmethod
-from typing import Any, Dict, List, Optional
+from types import MappingProxyType
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from docsgpt.parser.schema.base import Document
@@ -266,7 +267,42 @@ def fetch_failure(error: BaseException) -> Optional[str]:
 
 
 class BaseRemote:
-    """Utilities for loading data from a directory."""
+    """Utilities for loading data from a directory.
+
+    Conditional fetches (D22, M06b): a sync sets ``previous`` before the load,
+    ``{doc_key: validators}`` of the documents the index holds, each with what
+    its last fetch kept (``version``: a GitHub blob sha, an S3 ETag;
+    ``http_etag`` / ``http_last_modified``: a web page's validators). A loader
+    that can tell a document unchanged upstream from them (a tree listing's
+    blob sha, a bucket listing's ETag, a ``304 Not Modified``) does not fetch
+    it, leaves it out of the documents it returns and names it in
+    ``not_modified``; the sync keeps that document's chunks as they are. An
+    upload, or a sync with nothing usable, leaves ``previous`` empty and the
+    loader reads everything.
+    """
+
+    #: What the index holds of each document, by ``doc_key`` (set by a sync before :meth:`load_data`).
+    previous: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
+    #: The ``doc_key`` of each document the last load found unchanged and did not fetch.
+    not_modified: AbstractSet[str] = frozenset()
+
+    def sync_fingerprint(self, inputs: Any) -> Optional[str]:
+        """A cheap fingerprint of everything a load of ``inputs`` would read, without reading it (M06b).
+
+        A sync compares it with the one stored at its last complete sync and,
+        when they match, keeps the index without loading anything (a GitHub
+        branch's head commit, an S3 listing's hash). ``None`` (the default)
+        when the loader can't tell cheaply: every sync loads.
+
+        Args:
+            inputs: What :meth:`load_data` would be given.
+        """
+        return None
+
+    def previous_validators(self, doc_key: Any) -> Mapping[str, Any]:
+        """What ``previous`` holds for a document, ``{}`` when nothing."""
+        found = self.previous.get(doc_key) if isinstance(doc_key, str) else None
+        return found if isinstance(found, Mapping) else {}
 
     @abstractmethod
     def load_data(self, *args: Any, **load_kwargs: Any) -> List[Document]:

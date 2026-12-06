@@ -263,7 +263,9 @@ class TestFetchFailures:
         assert repo.record_fetch_failures(source["id"], {}) == 0
 
     def test_failing_documents_are_read_by_path(self, repo, source, pg_conn):
-        repo.upsert(source["id"], [DocumentRecord(doc_key="k1", path="a.md"), DocumentRecord(doc_key="k2", path="b.md")])
+        repo.upsert(source["id"], [
+            DocumentRecord(doc_key="k1", path="a.md"), DocumentRecord(doc_key="k2", path="b.md"),
+        ])
         repo.record_fetch_failures(source["id"], {"a.md": (2, "timeout", WHEN)})
         failing = repo.failing_for_source(source["id"])
         assert [(row["path"], row["fetch_failures"]) for row in failing] == [("a.md", 2)]

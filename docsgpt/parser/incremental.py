@@ -471,11 +471,16 @@ def build_manifest(
     files: Dict[str, Dict[str, Any]],
     failed: Optional[Dict[str, "FailedFile"]] = None,
     skipped: Optional[Dict[str, "SkippedFile"]] = None,
+    fingerprint: Optional[str] = None,
 ) -> Dict[str, Any]:
     """A manifest to store in ``sources.remote_files``.
 
     A content manifest also names the stable metadata keys its ``meta_sha``
-    were taken over (``meta_keys``, :func:`stable_keys_tag`).
+    were taken over (``meta_keys``, :func:`stable_keys_tag`), and, after a
+    complete sync, the source fingerprint it was read at (``fingerprint``,
+    M06b): a later sync whose fingerprint matches keeps the index without
+    loading. Each of its file records may keep ``fetch``, the validators of
+    the file's last fetch (:func:`fetch_validators`).
 
     Args:
         kind: ``connector`` or ``content``.
@@ -485,10 +490,13 @@ def build_manifest(
             keeps only the first ``MAX_FAILED_FILES`` of them, for display.
         skipped: Every file left out on purpose (:class:`SkippedFile`), which
             a sync leaves alone until its reason no longer holds.
+        fingerprint: A content manifest's source fingerprint; ``None`` for none.
     """
     manifest = {"format": MANIFEST_FORMAT, "kind": kind, "settings": key, "files": files}
     if kind == "content":
         manifest["meta_keys"] = stable_keys_tag()
+        if fingerprint:
+            manifest["fingerprint"] = fingerprint
     if failed:
         manifest["failed"] = [f.to_dict() for f in sorted(failed.values(), key=lambda f: (f.path, f.id))]
     if skipped:
@@ -960,6 +968,30 @@ def manifest_meta_keys(raw: Any) -> Optional[str]:
     raw = _manifest_object(raw)
     tag = raw.get("meta_keys") if raw is not None else None
     return tag if isinstance(tag, str) else None
+
+
+def manifest_fingerprint(raw: Any) -> Optional[str]:
+    """The source fingerprint a stored content manifest was read at (M06b), or ``None``."""
+    raw = _manifest_object(raw)
+    found = raw.get("fingerprint") if raw is not None else None
+    return found if isinstance(found, str) and found else None
+
+
+#: The chunk metadata keys a remote file's next fetch can be made conditional on (D22): a GitHub blob sha
+#: or an S3 ETag (``version``), a web page's ``ETag`` and ``Last-Modified``.
+FETCH_VALIDATOR_KEYS: Tuple[str, ...] = ("version", "http_etag", "http_last_modified")
+
+
+def fetch_validators(metadata: Any) -> Optional[Dict[str, Any]]:
+    """A file's ``fetch`` record: its ``doc_key`` and the validators its chunk carries, or ``None``.
+
+    ``None`` when the chunk names no document or holds no validator: such a
+    file is always fetched again.
+    """
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("doc_key"), str):
+        return None
+    found = {name: metadata[name] for name in FETCH_VALIDATOR_KEYS if isinstance(metadata.get(name), str)}
+    return {"doc_key": metadata["doc_key"], **found} if found else None
 
 
 def pending_content_record(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:

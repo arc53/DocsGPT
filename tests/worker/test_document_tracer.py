@@ -698,18 +698,60 @@ def _blob(path: str) -> str:
     return f"https://github.com/Acme/Handbook/blob/{GITHUB_COMMIT}/{path}"
 
 
+class FakeGitHub(dict):
+    """A repository's files (edit the dict to change it), served as GitHub's API serves them.
+
+    The branch's head commit follows the files, so any edit is a new commit.
+    ``requests`` lists every URL asked for.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: List[str] = []
+
+    @property
+    def head(self) -> str:
+        return hashlib.sha1(json.dumps({k: v.hex() for k, v in sorted(self.items())}).encode()).hexdigest()
+
+    def get(self, url, *args, **kwargs):  # noqa: D401 - ``requests.get``'s signature
+        import base64
+
+        from docsgpt.parser.remote.github_loader import git_blob_sha
+
+        if not isinstance(url, str):
+            return super().get(url, *args)
+        self.requests.append(url)
+        if "/tarball/" in url:
+            return _archive_response(_tarball(dict(self)))
+        response = _archive_response(b"")
+        if "/branches/" in url:
+            response.json.return_value = {"commit": {"sha": self.head}}
+        elif "/git/trees/" in url:
+            response.json.return_value = {"tree": [
+                {"path": path, "type": "blob", "sha": git_blob_sha(data), "size": len(data)}
+                for path, data in sorted(self.items())
+            ]}
+        elif "/contents/" in url:
+            path = url.split("/contents/", 1)[1]
+            response.json.return_value = {
+                "encoding": "base64", "content": base64.b64encode(self[path]).decode(), "sha": git_blob_sha(self[path]),
+            }
+        return response
+
+    def downloads(self) -> List[str]:
+        """The requests that read file content (the tarball, or a file's contents)."""
+        return [url for url in self.requests if "/tarball/" in url or "/contents/" in url]
+
+
 @pytest.fixture
 def github_repo(monkeypatch):
     """The repository the GitHub loader reads, as one tarball; edit the dict to change it."""
     from docsgpt.parser.remote.github_loader import GitHubLoader
 
-    files: Dict[str, bytes] = {}
+    files = FakeGitHub()
     monkeypatch.setattr(settings, "GITHUB_ACCESS_TOKEN", None)
     monkeypatch.setattr(GitHubLoader, "get_default_branch", lambda self, repo: "main")
-    monkeypatch.setattr(
-        "docsgpt.parser.remote.github_loader.requests.get",
-        lambda *args, **kwargs: _archive_response(_tarball(files)),
-    )
+    monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", files.get)
     return files
 
 
@@ -770,6 +812,44 @@ class TestGitHubTracer:
         assert guide and all(chunk["metadata"]["url"] == new_link for chunk in guide)
         assert remote_world.rows()["acme/handbook:docs/guide.md"]["url"] == new_link
 
+    def test_a_sync_at_the_same_commit_downloads_nothing(self, remote_world, github_repo):
+        """D22: the branch's head commit is the one indexed: no tarball, no embedding, the index as it was."""
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        remote_world.ingest("github", GITHUB_REPO)
+        held = {cid: dict(chunk) for cid, chunk in remote_world.store().chunks.items()}
+        github_repo.requests.clear()
+        remote_world.embedded.clear()
+
+        result = remote_world.sync("github", GITHUB_REPO)
+
+        assert result["no_changes"] is True
+        assert github_repo.downloads() == []
+        assert remote_world.embedded == [] and remote_world.store().chunks == held
+
+        # A new commit is read again.
+        github_repo["docs/added.md"] = ADDED
+        result = remote_world.sync("github", GITHUB_REPO)
+        assert result["files_added"] == 1 and len(github_repo.downloads()) == 1
+
+    def test_without_the_tarball_only_files_whose_blob_changed_are_fetched(
+        self, remote_world, github_repo, monkeypatch,
+    ):
+        """D22 on the per-file path: the tree listing's blob ids are compared before any file is fetched."""
+        monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        remote_world.ingest("github", GITHUB_REPO)
+        readme = {cid: dict(chunk) for cid, chunk in remote_world.store().chunks.items()
+                  if chunk["metadata"]["path"] == "README.md"}
+        github_repo.requests.clear()
+
+        github_repo["docs/guide.md"] = NOTES_EDITED
+        result = remote_world.sync("github", GITHUB_REPO)
+
+        assert (result["files_changed"], result["files_added"], result["files_removed"]) == (1, 0, 0)
+        assert [url.rsplit("/contents/", 1)[1] for url in github_repo.downloads()] == ["docs/guide.md"]
+        assert {cid: c for cid, c in remote_world.store().chunks.items() if cid in readme} == readme
+        assert set(remote_world.rows()) == {"acme/handbook:README.md", "acme/handbook:docs/guide.md"}
+
     def test_an_existing_source_gains_its_identity_on_its_next_sync_without_embedding(
         self, remote_world, github_repo, monkeypatch,
     ):
@@ -785,6 +865,8 @@ class TestGitHubTracer:
         github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
         with monkeypatch.context() as before:
             before.setattr(GitHubLoader, "_document", staticmethod(_before))
+            # An older release: its fingerprint is not this one's, so the upgrade's first sync reads the files.
+            before.setattr("docsgpt.version.__version__", "0.0.1")
             remote_world.ingest("github", GITHUB_REPO)
         assert remote_world.rows() == {}
         assert not any("doc_id" in chunk["metadata"] for chunk in remote_world.store().get_chunks())
