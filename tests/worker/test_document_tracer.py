@@ -27,7 +27,7 @@ import sys
 import types
 import zipfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Dict, List, Optional
 from unittest.mock import patch
@@ -121,7 +121,10 @@ class Expected:
     record's engine for a document read by a file parser (``None``: not checked).
     ``facts`` are upstream facts (M04, ``document_facts``) the row and every
     chunk must hold, dates as ISO strings; ``origin`` the items every chunk's
-    ``origin`` object must hold.
+    ``origin`` object must hold. ``text`` is a phrase the document's stored
+    chunks must hold and ``gone`` one none may hold any more (a changed
+    document's new and old text): the store, not only the catalog's hash, has
+    the new text.
     """
 
     doc_key: str
@@ -135,6 +138,8 @@ class Expected:
     engine: Optional[str] = None
     facts: Optional[Dict[str, str]] = None
     origin: Optional[Dict[str, object]] = None
+    text: Optional[str] = None
+    gone: Optional[str] = None
 
 
 def _row_value(name: str, value):
@@ -192,6 +197,11 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
             # The citation keys on the document (D26), and a filter on the path finds it (D28).
             assert label["doc_id"] == doc_id
             assert DocumentFilter.parse(path_prefix=path).matches(meta)
+        stored_text = " ".join(chunk["text"] for chunk in chunks)
+        if doc.text is not None:
+            assert doc.text in stored_text, f"{doc.doc_key}: the new text is not in the store"
+        if doc.gone is not None:
+            assert doc.gone not in stored_text, f"{doc.doc_key}: the replaced text is still in the store"
     # No chunk claims a document the catalog doesn't have (one added by hand keeps the id of a document gone).
     claimed = {chunk["metadata"].get("doc_id") for chunk in store.get_chunks()
                if chunk["metadata"].get("chunk_origin") != "manual"}
@@ -315,7 +325,7 @@ class TestUploadTracer:
         # The new bytes are sam's; the untouched file is still ada's.
         notes_edited = Expected(
             "notes/plain.md", "plain.md", "plain.md", NOTES_EDITED, stored="notes/plain.md", engine="markdown",
-            origin={"uploaded_by": "sam"},
+            origin={"uploaded_by": "sam"}, text="moved to Thursday", gone="Nothing but notes",
         )
         added = Expected("гайд/добавлено.md", "добавлено.md", "добавлено.md", ADDED, stored=added_stored,
                          origin={"uploaded_by": "sam"})
@@ -875,7 +885,8 @@ class TestGitHubTracer:
         result = remote_world.sync("github", GITHUB_REPO)
 
         assert (result["files_added"], result["files_changed"], result["files_removed"]) == (1, 1, 1)
-        second = remote_world.check([_gh("docs/guide.md", NOTES_EDITED), _gh("docs/added.md", ADDED)])
+        edited = replace(_gh("docs/guide.md", NOTES_EDITED), text="moved to Thursday", gone="Nothing but notes")
+        second = remote_world.check([edited, _gh("docs/added.md", ADDED)])
         key = "acme/handbook:docs/guide.md"
         assert second[key]["id"] == first[key]["id"]
 
@@ -1600,7 +1611,8 @@ class TestGoogleDriveTracer:
         assert result["incremental"] and result["files_moved"] == 1 and result["files_removed"] == 1
         moved = Expected("n1", "rollout.md", "rollout.md", NOTES, url="https://drive/n1?moved",
                          stored="Team/Plans/rollout.md", path="Team/Plans/rollout.md", upstream_id="n1")
-        edited = Expected("g1", "guide.md", "guide.md", GUIDE_EDITED, path="Team/guide.md")
+        edited = Expected("g1", "guide.md", "guide.md", GUIDE_EDITED, path="Team/guide.md",
+                          text="rewritten upstream", gone="keeps a document's identity")
         second = _check_layers(pg_conn, world.store, SOURCE_ID, [moved, edited])
         # The renamed file is the same document, its chunks rewritten without embedding them again.
         assert second["n1"]["id"] == first["n1"]["id"]
@@ -1892,7 +1904,8 @@ class TestSharePointTracer:
 
         renamed = Expected("a", "Start here.html", "Getting started", HTML, url="https://sp/a?renamed",
                            stored="Docs/Start here.html", path="Docs/Start here.html")
-        edited = Expected("b", "plain.md", "plain.md", NOTES_EDITED, path="Docs/plain.md")
+        edited = Expected("b", "plain.md", "plain.md", NOTES_EDITED, path="Docs/plain.md",
+                          text="moved to Thursday", gone="Nothing but notes")
         second = _check_layers(pg_conn, world.store, SOURCE_ID, [renamed, edited])
         assert {key: row["id"] for key, row in second.items()} == {key: row["id"] for key, row in first.items()}
 
