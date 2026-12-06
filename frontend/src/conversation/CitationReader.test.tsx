@@ -5,7 +5,11 @@ import { MemoryRouter } from 'react-router-dom';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts && 'tokens' in opts ? `${key}:${opts.tokens}` : key,
+      opts && 'tokens' in opts
+        ? `${key}:${opts.tokens}`
+        : opts && 'date' in opts
+          ? `${key}:${opts.date}`
+          : key,
   }),
 }));
 
@@ -137,7 +141,6 @@ describe('CitationReader', () => {
     expect(rows).toEqual([
       'conversation.sources.reader.knowledge',
       'conversation.sources.reader.file',
-      'conversation.sources.reader.added',
       'conversation.sources.reader.length',
     ]);
     expect(body().textContent).toContain('hr/Leave_policy.docx');
@@ -145,6 +148,8 @@ describe('CitationReader', () => {
       'conversation.sources.reader.tokens:12',
     );
     expect(body().querySelector('[role="note"]')).toBeNull();
+    // The source's last sync is not when this passage was added.
+    expect(body().textContent).not.toContain('2026');
   });
 
   it("opens text other documents share in the cited one's copy", async () => {
@@ -467,5 +472,160 @@ describe('CitationReader › Open in Knowledge', () => {
     await render(FILE);
     expect(knowledgeLink()).toBeNull();
     expect(container.querySelector('[data-slot="panel-footer"]')).toBeNull();
+  });
+});
+
+describe('CitationReader › provenance', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    service.getSourceChunk.mockReset();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  const render = async (source: AnswerSource, answeredAt?: string) => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+            <CitationReader
+              source={source}
+              number={1}
+              onBack={vi.fn()}
+              answeredAt={answeredAt}
+            />
+          </SidePanel>
+        </MemoryRouter>,
+      );
+    });
+  };
+
+  const body = () => container.querySelector('[data-slot="panel-body"]')!;
+  const facts = () =>
+    Object.fromEntries(
+      [...body().querySelectorAll('dt')].map((dt) => [
+        dt.textContent!.replace('conversation.sources.reader.', ''),
+        dt.nextElementSibling?.textContent ?? '',
+      ]),
+    );
+  const changedAlert = () =>
+    [...body().querySelectorAll('[role="alert"]')].find((alert) =>
+      alert.textContent?.includes('conversation.sources.reader.changed'),
+    );
+
+  const LABELLED: AnswerSource = {
+    ...FILE,
+    location: 'p. 14, § 7 Liability',
+    date: '2026-03-18',
+    author: 'Halvorsen Logistik AS',
+  };
+
+  it('lists what the answer was told about the passage, and when its document was indexed', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'key',
+        indexed_at: '2026-11-28T10:00:00+00:00',
+        labels: {
+          location: 'p. 15',
+          date: '2026-04-01',
+          author: 'Someone else',
+        },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(Object.keys(facts())).toEqual([
+      'knowledge',
+      'file',
+      'location',
+      'modified',
+      'author',
+      'indexed',
+      'length',
+    ]);
+    // What the model was told wins over today's chunk.
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+    expect(facts().author).toBe('Halvorsen Logistik AS');
+    expect(facts().modified).toBe('18/03/2026');
+    expect(facts().indexed).toBe('28/11/2026');
+    expect(changedAlert()).toBeUndefined();
+  });
+
+  it("falls back on the current chunk's facts when the answer has none", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'key',
+        indexed_at: null,
+        labels: { location: 'p. 3', date: '2026-02-01' },
+      }),
+    );
+    await render(FILE);
+    expect(Object.keys(facts())).toEqual([
+      'knowledge',
+      'file',
+      'location',
+      'modified',
+      'length',
+    ]);
+    expect(facts().location).toBe('p. 3');
+    expect(facts().modified).toBe('01/02/2026');
+  });
+
+  it('says a passage found by its key but re-indexed later was indexed after the answer, without a warning', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'key',
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: {},
+      }),
+    );
+    await render(FILE, '2026-11-30T09:00:00');
+    expect(facts().indexed).toBe(
+      'conversation.sources.reader.indexedAfter:02/12/2026',
+    );
+    expect(changedAlert()).toBeUndefined();
+  });
+
+  it('warns that a passage found by its excerpt changed, and describes the current text', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { location: 'p. 14, § 7 Liability', date: '2026-12-01' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    const alert = changedAlert()!;
+    expect(alert.className).toContain('text-warning');
+    // The text shown is today's, so its facts are today's chunk's first.
+    expect(facts().modified).toBe('01/12/2026');
+    expect(facts().indexed).toBe(
+      'conversation.sources.reader.indexedAfter:02/12/2026',
+    );
+  });
+
+  it("keeps the answer's facts for a passage that is gone", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(404, { message: 'Chunk not found', reason: 'chunk_missing' }),
+    );
+    await render(LABELLED);
+    expect(body().querySelector('[role="note"]')?.textContent).toContain(
+      'conversation.sources.reader.missing',
+    );
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+    expect(facts().modified).toBe('18/03/2026');
+    expect(facts()).not.toHaveProperty('indexed');
+    expect(changedAlert()).toBeUndefined();
   });
 });

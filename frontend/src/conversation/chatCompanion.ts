@@ -24,6 +24,12 @@ export type AnswerSource = {
   chunk_key?: string;
   // The chunk's document; absent on chunks stored before documents had ids.
   doc_id?: string;
+  // What retrieval told the model about the passage (D27), when the chunk
+  // knew it: where in its document it sits (`p. 3, § Setup`), the document's
+  // origin date (`YYYY-MM-DD`) and its author. Absent on older answers.
+  location?: string;
+  date?: string;
+  author?: string;
   // A chunk synced from a connection names the service, never the account.
   connector_key?: string | null;
   connector_name?: string | null;
@@ -45,7 +51,12 @@ export type AnswerSource = {
  */
 export const ChatCompanionContext = createContext<{
   /** Unset where sources keep their modal panel (the builder preview). */
-  openSources?: (sources: AnswerSource[], index?: number) => void;
+  openSources?: (
+    sources: AnswerSource[],
+    index?: number,
+    /** When the answer was saved; see `CitationReader`. */
+    answeredAt?: string,
+  ) => void;
   /** The artifact (and version) the docked panel shows, so its card is marked open. */
   openArtifact?: { id: string; version?: number } | null;
   /**

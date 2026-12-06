@@ -139,6 +139,7 @@ export function mapServerQueryToClient(raw: any): Query {
     workflow_run_id: raw?.workflow_run_id ?? undefined,
     attachments: raw?.attachments ?? undefined,
     messageId: raw?.message_id ?? undefined,
+    timestamp: raw?.timestamp ?? undefined,
     messageStatus: status,
     requestId: raw?.request_id ?? undefined,
     lastHeartbeatAt: raw?.last_heartbeat_at ?? undefined,

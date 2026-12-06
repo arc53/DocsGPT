@@ -38,12 +38,14 @@ type Chunk = {
   metadata: Record<string, unknown>;
 };
 
+/** The provenance labels a chunk carries (`retriever/labels.py`). */
+type ChunkLabels = { location?: string; date?: string; author?: string };
+
 /** What `/api/sources/<id>/chunk` says about the chunk's source. */
 type ChunkSource = {
   id: string;
   name?: string;
   kind?: string;
-  date?: string;
 };
 
 // Why only the answer's excerpt is shown: the message predates chunk keys,
@@ -58,6 +60,15 @@ type ReaderState =
       source: ChunkSource | null;
       /** A wiki chunk's page, which Knowledge opens. */
       pagePath?: string | null;
+      /**
+       * How the chunk was found: by its key (the passage is the one the
+       * answer read) or by the answer's excerpt (its text changed since).
+       */
+      matched?: 'key' | 'excerpt';
+      /** When the chunk's document's current revision was indexed. */
+      indexedAt?: string | null;
+      /** The current chunk's location, origin date and author. */
+      labels?: ChunkLabels;
     }
   | { status: 'excerpt'; reason: ExcerptReason }
   | { status: 'error' };
@@ -69,17 +80,25 @@ type ReaderState =
  * labelled it with, in its own document when the citation names one; for a
  * re-chunked source the server searches the answer's excerpt in the same
  * call, and when neither finds it the excerpt is shown with a note saying why.
- * Render it inside the panel, keyed on the source.
+ * Its facts say where the passage came from (D37): its location, its
+ * document's origin date and author as the answer was told them (today's
+ * chunk fills in what the answer lacks), and when the document was indexed.
+ * A passage found only by its excerpt changed after the answer: a warning says
+ * so, and its facts are the current text's. Render it inside the panel, keyed
+ * on the source.
  */
 export default function CitationReader({
   source,
   number,
   onBack,
+  answeredAt,
 }: {
   source: AnswerSource;
   /** 1-based, the `[n]` the answer cites it by. */
   number: number;
   onBack: () => void;
+  /** When the answer was saved; unset for an answer still in this session. */
+  answeredAt?: string;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -121,6 +140,9 @@ export default function CitationReader({
             chunk: body.chunk,
             source: body.source,
             pagePath: body.page_path,
+            matched: body.matched,
+            indexedAt: body.indexed_at,
+            labels: body.labels,
           });
         }
         const body = await response.json().catch(() => ({}));
@@ -162,6 +184,23 @@ export default function CitationReader({
       : typeof metadata.source === 'string'
         ? metadata.source
         : source.source;
+  // A passage found only by the answer's excerpt is today's text, not the
+  // one the answer read: its facts come from today's chunk first.
+  const changed = ready?.matched === 'excerpt';
+  const told: ChunkLabels = {
+    location: source.location,
+    date: source.date,
+    author: source.author,
+  };
+  const current = ready?.labels ?? {};
+  const [first, second] = changed ? [current, told] : [told, current];
+  const location = first.location || second.location;
+  const modified = first.date || second.date;
+  const author = first.author || second.author;
+  const indexedAt = ready?.indexedAt || undefined;
+  const indexedAfter = Boolean(
+    indexedAt && answeredAt && Date.parse(indexedAt) > Date.parse(answeredAt),
+  );
   const tokens = formatChunkTokens(
     metadata as Parameters<typeof formatChunkTokens>[0],
   );
@@ -228,6 +267,13 @@ export default function CitationReader({
             </AlertDescription>
           </Alert>
         ) : null}
+        {changed ? (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t('conversation.sources.reader.changed')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {state.status === 'excerpt' ? (
           <Alert variant="info" role="note">
             <AlertDescription>
@@ -272,9 +318,29 @@ export default function CitationReader({
               <span className="wrap-anywhere">{path}</span>
             </DescriptionItem>
           ) : null}
-          {ready?.source?.date ? (
-            <DescriptionItem label={t('conversation.sources.reader.added')}>
-              {formatDateOnly(ready.source.date)}
+          {location ? (
+            <DescriptionItem label={t('conversation.sources.reader.location')}>
+              <span className="wrap-break-word">{location}</span>
+            </DescriptionItem>
+          ) : null}
+          {modified ? (
+            <DescriptionItem label={t('conversation.sources.reader.modified')}>
+              {formatDateOnly(modified)}
+            </DescriptionItem>
+          ) : null}
+          {author ? (
+            <DescriptionItem label={t('conversation.sources.reader.author')}>
+              <span className="wrap-break-word">{author}</span>
+            </DescriptionItem>
+          ) : null}
+          {indexedAt ? (
+            <DescriptionItem label={t('conversation.sources.reader.indexed')}>
+              {indexedAfter
+                ? t('conversation.sources.reader.indexedAfter', {
+                    date: formatDateOnly(indexedAt),
+                    interpolation: { escapeValue: false },
+                  })
+                : formatDateOnly(indexedAt)}
             </DescriptionItem>
           ) : null}
           {ready && tokens !== UNKNOWN_TOKEN_COUNT ? (

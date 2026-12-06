@@ -539,6 +539,19 @@ describe('mapServerQueryToClient compression summary', () => {
   });
 });
 
+describe('mapServerQueryToClient timestamp', () => {
+  // A citation's reader says a document was indexed after the answer.
+  it('keeps when the message was saved', () => {
+    const query = mapServerQueryToClient({
+      prompt: 'q',
+      response: 'a',
+      status: 'complete',
+      timestamp: '2026-11-30T09:00:00+00:00',
+    });
+    expect(query.timestamp).toBe('2026-11-30T09:00:00+00:00');
+  });
+});
+
 describe('mapServerQueryToClient feedback', () => {
   // The API stores feedback lowercase (analytics counts 'like'/'dislike'),
   // while the thumbs compare against the FEEDBACK union.

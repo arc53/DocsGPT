@@ -137,6 +137,9 @@ export interface Query {
   personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
+  // When the saved message was written (the server's ``timestamp``); unset
+  // on a turn streamed in this session until the chat reloads.
+  timestamp?: string;
   // A compression summary an earlier version stored as a message. Not shown,
   // but kept in place: edits and feedback address messages by index.
   compressionSummary?: boolean;
