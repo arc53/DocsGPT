@@ -2764,8 +2764,9 @@ class TestGraphEvidenceLive:
         """Boot links the graph tables to ``sources`` when they share a database, orphans deleted first."""
         conn = store._get_connection()
         with conn.cursor() as cursor:
-            cursor.execute("CREATE TABLE sources (id uuid PRIMARY KEY);")
-            cursor.execute("INSERT INTO sources (id) VALUES (%s);", (source_id,))
+            cursor.execute(
+                "INSERT INTO sources (id, user_id, name) VALUES (%s, 'alice', 'Graph');", (source_id,)
+            )
         conn.commit()
         orphan = str(uuid.uuid4())
         self._acquisition(store, source_id, "c1", "Acme acquired Globex.")
