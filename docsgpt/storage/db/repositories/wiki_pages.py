@@ -142,7 +142,9 @@ class WikiPagesRepository:
 
         Short-circuits (no write, returns the row unchanged) when an existing
         page already has the same ``content_hash`` and the same title (or no
-        title is given). Otherwise inserts, or on conflict updates
+        title is given), and is still at ``expected_version`` (and
+        ``expected_id``) when they are given: a stale versioned write is a
+        conflict even when it would change nothing. Otherwise inserts, or on conflict updates
         content/title/hash/updated_by, bumps ``version``, and resets
         ``embed_status`` to ``pending``. A title-only change is a write: the
         title is in every chunk's metadata, so the page re-embeds.
@@ -192,6 +194,7 @@ class WikiPagesRepository:
             existing is not None
             and existing.get("content_hash") == content_hash
             and (title is None or title == existing.get("title"))
+            and self._still_as_read(existing, expected_version, expected_id)
         ):
             return existing
 
@@ -299,6 +302,15 @@ class WikiPagesRepository:
         )
         row = result.fetchone()
         return written(row, created=bool(row._mapping["_inserted"]))
+
+    @staticmethod
+    def _still_as_read(page: dict, expected_version: Optional[int], expected_id: Optional[str]) -> bool:
+        """Whether ``page`` is still the row a versioned writer read (any row when no version is given)."""
+        if expected_version is None:
+            return True
+        if int(page.get("version") or 0) != expected_version:
+            return False
+        return expected_id is None or str(page.get("id")) == str(expected_id)
 
     def restore(
         self, source_id: str, revision_id: str, edit: WikiEdit, expected_version: Optional[int] = None,

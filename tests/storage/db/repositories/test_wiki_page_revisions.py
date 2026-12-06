@@ -344,3 +344,32 @@ class TestRestoreKeepsThePage:
 
         assert (restored["id"], restored["path"], restored["content"]) == (page["id"], "/b.md", "p one")
         assert repo.get_by_id(sid, str(other["id"]))["content"] == "q body"
+
+    def test_a_stale_restore_is_a_conflict_even_when_the_page_already_reads_as_the_revision(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "two", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "three", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        first = _history(pg_conn, page["id"])[-1]
+
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, first["id"], WikiEdit(actor="bob", channel="human"), expected_version=2)
+
+        # At the version read, the same restore changes nothing and keeps no revision.
+        unchanged = repo.restore(sid, first["id"], WikiEdit(actor="bob", channel="human"), expected_version=4)
+        assert (unchanged["version"], len(_history(pg_conn, page["id"]))) == (4, 4)
+
+    def test_a_stale_versioned_write_of_the_same_text_is_a_conflict(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "one", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "one more", edit=HUMAN)
+
+        with pytest.raises(WikiPageConflict):
+            repo.upsert(sid, "/a.md", "one more", expected_version=1, edit=HUMAN)
+        with pytest.raises(WikiPageConflict):
+            repo.upsert(sid, "/a.md", "one more", expected_version=2, expected_id=str(uuid.uuid4()), edit=HUMAN)
+        assert repo.upsert(sid, "/a.md", "one more", expected_version=2, edit=HUMAN)["version"] == 2
+        assert repo.get_by_id(sid, str(page["id"]))["version"] == 2
