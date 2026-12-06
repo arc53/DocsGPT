@@ -350,12 +350,43 @@ class GraphRAGRetriever(BaseRetriever):
                 graph.add_edge(src, dst, weight=edge_weight)
         return graph
 
-    def _rank_chunks(self, store, source_id, node_scores) -> List[str]:
-        """Score chunks by summed (PPR mass x IDF) of their linked nodes; top candidates.
+    def _top_candidates(
+        self, store, source_id, ranked: List[str], scope: Optional[FilterScope] = None
+    ) -> List[str]:
+        """The best-ranked chunks a retrieval goes on with.
 
-        Over-fetches beyond ``self.chunks`` so chunks with missing text don't drop
-        the final count below the budget; the budget loop caps the real total.
+        Over-fetches beyond ``self.chunks`` so chunks with missing text don't
+        drop the final count below the budget; the budget loop caps the real
+        total. With a document filter the count is taken among the chunks
+        inside it, read down the ranking batch by batch, so matches ranked
+        below the cut still fill the request.
+
+        Args:
+            store: The open graph store.
+            source_id: The source.
+            ranked: Chunk ids, best first.
+            scope: The source's document filter, if any.
+
+        Returns:
+            list: Up to the candidate count of chunk ids, best first.
         """
+        limit = max(1, self.chunks * 2, self.chunks + 5)
+        if scope is None:
+            return ranked[:limit]
+        kept: List[str] = []
+        for start in range(0, len(ranked), limit):
+            batch = ranked[start:start + limit]
+            data = store.get_chunk_texts(source_id, batch)
+            for chunk_id in batch:
+                chunk = data.get(chunk_id)
+                if chunk and chunk.get("text") and scope.keep(chunk.get("metadata") or {}):
+                    kept.append(chunk_id)
+                    if len(kept) == limit:
+                        return kept
+        return kept
+
+    def _rank_chunks(self, store, source_id, node_scores, scope: Optional[FilterScope] = None) -> List[str]:
+        """Score chunks by summed (PPR mass x IDF) of their linked nodes; top candidates (``_top_candidates``)."""
         node_ids = list(node_scores.keys())
         chunk_links = store.get_chunk_ids_for_nodes(source_id, node_ids)
         chunk_scores: Dict[str, float] = {}
@@ -364,11 +395,11 @@ class GraphRAGRetriever(BaseRetriever):
             for chunk_id in chunk_ids:
                 chunk_scores[chunk_id] = chunk_scores.get(chunk_id, 0.0) + node_score
         ranked = sorted(chunk_scores, key=lambda c: chunk_scores[c], reverse=True)
-        candidates = max(self.chunks * 2, self.chunks + 5)
-        return ranked[: max(1, candidates)]
+        return self._top_candidates(store, source_id, ranked, scope)
 
     def _rank_chunks_with_passages(
         self, store, source_id, subgraph, seeds, query_embedding, similarities_out=None,
+        scope: Optional[FilterScope] = None,
     ) -> List[str]:
         """Rank chunks by walking a graph that contains the chunks themselves.
 
@@ -389,6 +420,8 @@ class GraphRAGRetriever(BaseRetriever):
 
         ``similarities_out``, when given, receives every candidate's cosine
         similarity, so the caller scores the result without a second query.
+        ``scope`` (a document filter) is applied before the candidate cut
+        (``_top_candidates``).
         """
         node_ids = [node["id"] for node in subgraph.get("nodes", [])]
         chunk_links = store.get_chunk_ids_for_nodes(source_id, node_ids)
@@ -440,8 +473,7 @@ class GraphRAGRetriever(BaseRetriever):
             for passage_node, chunk_id in passage_of.items()
         }
         ranked = sorted(chunk_scores, key=lambda c: chunk_scores[c], reverse=True)
-        candidates = max(self.chunks * 2, self.chunks + 5)
-        return ranked[: max(1, candidates)]
+        return self._top_candidates(store, source_id, ranked, scope)
 
     def _source_top_k(self, source_id) -> int:
         """How many chunks this source may contribute — its own top-k.
@@ -590,8 +622,9 @@ class GraphRAGRetriever(BaseRetriever):
     ) -> List[Dict[str, Any]]:
         """Local PPR retrieval for one source (caller guarantees it has a graph).
 
-        A document filter (D28) keeps the graph's ranked chunks inside it, and
-        the vector ranking it fuses with is searched inside it too.
+        A document filter (D28) keeps the graph's ranked chunks inside it,
+        applied before the candidate cut, and the vector ranking it fuses with
+        is searched inside it too.
 
         Args:
             store: Open :class:`GraphStore` shared by every source of this run.
@@ -628,13 +661,13 @@ class GraphRAGRetriever(BaseRetriever):
         similarities: Dict[str, float] = {}
         if options.passage_nodes:
             chunk_ids = self._rank_chunks_with_passages(
-                store, source_id, subgraph, seeds, query_embedding, similarities_out=similarities,
+                store, source_id, subgraph, seeds, query_embedding, similarities_out=similarities, scope=scope,
             )
         else:
             node_scores = self._ppr_scores(subgraph, seeds)
             if not node_scores:
                 return []
-            chunk_ids = self._rank_chunks(store, source_id, node_scores)
+            chunk_ids = self._rank_chunks(store, source_id, node_scores, scope=scope)
         if not chunk_ids:
             return []
 
