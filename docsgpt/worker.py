@@ -3412,8 +3412,14 @@ def _carry_into_rebuild(
     tree entry and record, as a file-by-file sync keeps it: the rebuild
     embeds those chunks again beside the loaded ones. Every chunk added by
     hand (D23) is carried the same way. A file with no chunks left is not
-    kept. Never raises: a source whose index can't be read is rebuilt from
-    the load alone, as before.
+    kept.
+
+    An index that is not there, or that can never be read (index files out
+    of step with each other), has nothing to carry, and a store that cannot
+    list its chunks carries nothing: the rebuild goes on from the load
+    alone, as before (it is what repairs such an index). Any other failure
+    to read raises, so the rebuild stops before it replaces an index whose
+    hand-added chunks it could not read.
 
     Args:
         source_id: The source.
@@ -3424,23 +3430,26 @@ def _carry_into_rebuild(
 
     Returns:
         What to carry; empty when nothing is kept.
-    """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
 
+    Raises:
+        Exception: The source's row or its index could not be read for now.
+    """
     carried = _Carried()
+    with db_readonly() as conn:
+        repo = SourcesRepository(conn)
+        carried.row = repo.get_any(source_id, user)
+        stored = incremental._manifest_object(repo.get_remote_files(source_id)) if carried.row else None
+        rows = SourceDocumentsRepository(conn).list_for_source(source_id) if keep else []
+    if carried.row is None:
+        return carried
+    store = _open_index_to_carry(source_id)
+    if store is None:
+        return carried
     try:
-        with db_readonly() as conn:
-            repo = SourcesRepository(conn)
-            carried.row = repo.get_any(source_id, user)
-            stored = incremental._manifest_object(repo.get_remote_files(source_id)) if carried.row else None
-            rows = SourceDocumentsRepository(conn).list_for_source(source_id) if keep else []
-        if carried.row is None:
-            return carried
-        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         by_path, manual = incremental.carried_chunks(store, keep, key)
-    except Exception as err:  # noqa: BLE001 - the rebuild goes on from the load alone
-        logging.warning(f"Could not read what the rebuild of source {source_id} keeps: {err}")
-        return _Carried(row=carried.row)
+    except NotImplementedError as err:
+        logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
+        return carried
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
     for path, chunks in by_path.items():
@@ -3466,6 +3475,37 @@ def _carry_into_rebuild(
             f"and {len(manual)} chunk(s) added by hand"
         )
     return carried
+
+
+def _open_index_to_carry(source_id: str) -> Optional[Any]:
+    """The source's current index, opened to read what a rebuild keeps; ``None`` when it has none to read.
+
+    A store that builds index files (FAISS) is opened whatever embedding
+    model it was built with (its chunks are embedded again anyway, and a
+    model change is what makes the rebuild) and as empty when it has no
+    files. Its files missing or out of step with each other answer ``None``:
+    they can never be read, and the rebuild replaces them.
+
+    Raises:
+        Exception: Any other failure to open it (a storage error): the rebuild must not go on.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_cls = VectorCreator.store_class(settings.VECTOR_STORE)
+    builds_files = store_cls.builds_index_files()
+    extra = {"create_if_missing": True, "skip_dimension_check": True} if builds_files else {}
+    try:
+        return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
+    except Exception as err:
+        causes = []
+        cause: Optional[BaseException] = err
+        while cause is not None and len(causes) < 10:
+            causes.append(cause)
+            cause = cause.__cause__ or cause.__context__
+        if builds_files and any(isinstance(c, (FileNotFoundError, ValueError)) for c in causes):
+            logging.warning(f"The index of source {source_id} can't be read; the rebuild replaces it: {err}")
+            return None
+        raise
 
 
 def _kept_on_rebuild(

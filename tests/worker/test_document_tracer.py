@@ -2090,3 +2090,58 @@ class TestChangeDetectionEdges:
 
         texts = " ".join(_texts(remote_world))
         assert "moved to Thursday" not in texts, "the index still holds commit B while the branch is at A"
+
+    def test_a_rebuild_whose_old_index_cannot_be_read_loses_no_hand_added_chunk(
+        self, remote_world, fake_web, monkeypatch,
+    ):
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        _hand_chunk(remote_world, "A note added by hand about the setup page.", SETUP_URL, "guide/setup.md")
+
+        store = remote_world.store()
+        original = type(store).get_chunks
+        failed = {"n": 0}
+
+        def _flaky(self, *args, **kwargs):
+            if not failed["n"]:
+                failed["n"] += 1
+                raise RuntimeError("vector store timed out")
+            return original(self, *args, **kwargs)
+
+        remote_world.forget_manifest()
+        monkeypatch.setattr(type(store), "get_chunks", _flaky)
+        try:
+            remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+        except Exception:  # noqa: BLE001 - stopping the rebuild is one acceptable fix
+            pass
+        monkeypatch.setattr(type(store), "get_chunks", original)
+
+        assert failed["n"] == 1
+        assert "A note added by hand about the setup page." in _texts(remote_world)
+
+    def test_an_index_that_can_never_be_read_is_rebuilt_but_a_storage_error_stops_the_rebuild(self, monkeypatch):
+        """FAISS index files missing or out of step have nothing to carry; a storage outage is no such proof."""
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        opened = []
+
+        def _failing(error):
+            def _create(store_type, *args, **kwargs):
+                opened.append(kwargs)
+                try:
+                    raise error
+                except Exception as inner:
+                    raise Exception(f"Error loading FAISS index: {inner}")
+            return _create
+
+        monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+        for error in (FileNotFoundError("Index files not found"), ValueError("out of step with its sidecar")):
+            monkeypatch.setattr(VectorCreator, "create_vectorstore", _failing(error))
+            assert worker._open_index_to_carry(SOURCE_ID) is None
+        # Opened whatever model built it, and as empty when it has no files.
+        assert opened[0] == {"create_if_missing": True, "skip_dimension_check": True}
+
+        monkeypatch.setattr(VectorCreator, "create_vectorstore", _failing(ConnectionError("storage unreachable")))
+        with pytest.raises(Exception, match="storage unreachable"):
+            worker._open_index_to_carry(SOURCE_ID)
