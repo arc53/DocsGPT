@@ -328,6 +328,26 @@ class TestUploadTracer:
         assert SourcesRepository(pg_conn).delete(SOURCE_ID, OWNER)
         assert SourceDocumentsRepository(pg_conn).list_for_source(SOURCE_ID) == []
 
+    def test_a_chunk_added_by_hand_survives_a_reingest_of_its_file(self, pg_conn, upload_world, task_self):
+        """D23: the re-ingest replaces the edited file's chunks; the one added to it by hand stays."""
+        storage, store = upload_world
+        file_name_map, manifest, stored = _stage_upload(storage, {"notes/plain.md": NOTES})
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, sync_manifest=manifest, source_id=SOURCE_ID,
+        )
+        store.add_chunk("A note added by hand.", {
+            "source": "notes/plain.md", "title": "Mine", "chunk_origin": "manual", "doc_key": "notes/plain.md",
+            "doc_id": str(document_id(SOURCE_ID, "notes/plain.md")), "path": "notes/plain.md",
+        })
+
+        storage.files[f"{BASE}/notes/plain.md"] = NOTES_EDITED
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        texts = [chunk["text"] for chunk in store.get_chunks()]
+        assert "A note added by hand." in texts and any("Thursday" in text for text in texts)
+        assert not any("Nothing but notes" in text for text in texts)
+
     def test_the_parse_record_reaches_the_row_and_each_chunk_knows_its_place(
         self, pg_conn, upload_world, task_self, tmp_path,
     ):
