@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, joined_spans
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, section_spans
 from docsgpt.parser.file.base_parser import BaseParser
 
 
@@ -325,7 +325,7 @@ class RstParser(BaseParser):
                 results.append(value)
             else:
                 results.append(f"\n\n{header}\n{value}")
-        spans = [span for span in joined_spans(results, paths, PARSED_TEXT_JOINER) if span[2]]
+        spans = section_spans(results, paths, PARSED_TEXT_JOINER)
         self._last_layout = (Path(filepath), {"headings": spans})
         return results
 

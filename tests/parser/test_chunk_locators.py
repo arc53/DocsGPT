@@ -224,10 +224,12 @@ class TestLayoutsFromText:
         text = "intro\n# Guide\nbody\n## Install\n```\n# not a heading\n```\n### Linux\napt\n## Usage\nrun\n"
         spans = markdown_heading_spans(text)
 
+        # The intro is under no heading: an empty path, so a chunk taking it in names none.
         assert [path for _, _, path in spans] == [
-            ["Guide"], ["Guide", "Install"], ["Guide", "Install", "Linux"], ["Guide", "Usage"],
+            [], ["Guide"], ["Guide", "Install"], ["Guide", "Install", "Linux"], ["Guide", "Usage"],
         ]
-        assert text[spans[1][0]:spans[1][1]].startswith("## Install")
+        assert spans[0][:2] == [0, text.index("# Guide")]
+        assert text[spans[2][0]:spans[2][1]].startswith("## Install")
         assert spans[-1][1] == len(text)
 
     def test_spreadsheet_rows_are_numbered_as_the_sheet_numbers_them(self):

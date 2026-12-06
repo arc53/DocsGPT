@@ -189,6 +189,28 @@ def joined_spans(parts: Sequence[str], values: Sequence[Any], joiner: str) -> Li
     return spans
 
 
+def section_spans(sections: Sequence[str], paths: Sequence[Sequence[str]], joiner: str) -> List[Span]:
+    """Heading spans of a parser's sections, joined by ``joiner``, each with its heading path.
+
+    Text under no heading (before the first one) keeps its empty path, so a
+    chunk that takes it in shares no heading path with the rest. A file
+    without headings has no heading spans, and so no sections to merge.
+
+    Args:
+        sections: The parser's sections, in order.
+        paths: Each section's heading path (``[]`` for text under no heading).
+        joiner: What joined them.
+
+    Returns:
+        ``[[start, end, path], ...]``, JSON-ready for a parser's metadata.
+    """
+    spans = joined_spans(sections, [list(path) for path in paths], joiner)
+    if not any(path for _, _, path in spans):
+        return []
+    text = joiner.join(sections)
+    return [span for span in spans if span[2] or text[span[0]:span[1]].strip()]
+
+
 def page_spans(pages: Sequence[str], joiner: str, numbers: Optional[Sequence[int]] = None) -> List[Span]:
     """Page spans of a PDF whose pages' texts were joined by ``joiner`` (pages numbered from 1)."""
     return joined_spans(pages, list(numbers) if numbers is not None else range(1, len(pages) + 1), joiner)
@@ -209,7 +231,7 @@ def markdown_heading_spans(text: str) -> List[Span]:
     """Heading sections of Markdown text: from each ATX heading to the next, with its heading path.
 
     A ``#`` line inside a fenced code block is code. Text before the first
-    heading has no path and no span.
+    heading is under none: its span has an empty path (none when it is blank).
 
     Args:
         text: Markdown.
@@ -239,6 +261,8 @@ def markdown_heading_spans(text: str) -> List[Span]:
         level = len(heading.group(1))
         if current is not None and offset > current[0]:
             spans.append([current[0], offset, current[1]])
+        elif current is None and text[:offset].strip():
+            spans.append([0, offset, []])
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))

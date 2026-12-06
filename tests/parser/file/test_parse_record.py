@@ -356,3 +356,45 @@ def test_rst_sections_carry_their_title_path(tmp_path):
     assert [chunk.extra_info["loc"]["heading_path"] for chunk in chunks] == [
         ["Guide"], ["Guide", "Install"], ["Usage"],
     ]
+
+
+@pytest.mark.unit
+class TestTextBeforeTheFirstHeading:
+    """Text before a file's first heading is under no heading, so a chunk that takes it in names none."""
+
+    TEXT = "Intro words before any heading.\n\n# Guide\n\nShort guide.\n"
+
+    def test_a_markdown_preamble_merged_with_the_first_section(self, tmp_path):
+        (tmp_path / "b.md").write_text(self.TEXT)
+        _, docs = _read(tmp_path / "b.md", MarkdownParser())
+
+        merged = Chunker(max_tokens=500, min_tokens=150).chunk(docs)
+        apart = Chunker(max_tokens=500, min_tokens=1).chunk(docs)
+
+        assert len(merged) == 1 and "heading_path" not in (merged[0].extra_info.get("loc") or {})
+        assert [(chunk.extra_info.get("loc") or {}).get("heading_path") for chunk in apart] == [None, ["Guide"]]
+
+    def test_a_preamble_in_markdown_an_engine_produced(self):
+        from docsgpt.parser.chunk_locators import file_layout
+
+        layout = file_layout("b.docx", [self.TEXT], {"engine": "anydoc"}, {}, None)
+
+        assert layout.loc(0, len(self.TEXT)) is None
+        start = self.TEXT.index("# Guide")
+        assert layout.loc(start, len(self.TEXT)) == {"heading_path": ["Guide"]}
+
+    def test_an_rst_preamble_merged_with_the_first_section(self, tmp_path):
+        from docsgpt.parser.file.rst_parser import RstParser
+
+        (tmp_path / "guide.rst").write_text("Intro words before any title.\n\nGuide\n=====\n\nShort guide.\n")
+        _, docs = _read(tmp_path / "guide.rst", RstParser())
+
+        merged = Chunker(max_tokens=500, min_tokens=150).chunk(docs)
+
+        assert "heading_path" not in (merged[0].extra_info.get("loc") or {})
+
+    def test_a_file_without_headings_has_no_sections(self, tmp_path):
+        (tmp_path / "b.md").write_text("Just words.\n\nMore words.\n")
+        reader, docs = _read(tmp_path / "b.md", MarkdownParser())
+
+        assert all(not doc.layout.section for doc in docs)
