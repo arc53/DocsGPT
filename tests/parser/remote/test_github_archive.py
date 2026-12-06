@@ -87,6 +87,38 @@ class TestArchiveIngest:
             "revision": "0123abc",
         }
 
+    def test_a_load_after_the_fingerprint_reads_the_commit_it_saw_and_only_once(self, monkeypatch):
+        """The branch may move between the two: the fingerprint must describe what the load read."""
+        sha = "a" * 40
+        loader = _loader(monkeypatch)
+        branch = MagicMock()
+        branch.json.return_value = {"commit": {"sha": sha}}
+        monkeypatch.setattr(loader, "_make_request", lambda url, *a, **k: branch)
+        assert loader.sync_fingerprint("https://github.com/owner/repo") == f"owner/repo@main:{sha}"
+
+        with patch("docsgpt.parser.remote.github_loader.requests.get",
+                   return_value=_archive_response(_tarball({"README.md": b"# Repo"}))) as get:
+            loader.load_data("https://github.com/owner/repo")
+            loader.load_data("https://github.com/owner/repo")
+
+        assert [call.args[0] for call in get.call_args_list] == [
+            f"https://api.github.com/repos/owner/repo/tarball/{sha}",
+            "https://api.github.com/repos/owner/repo/tarball/main",
+        ]
+
+    def test_a_fingerprint_of_another_repository_pins_nothing(self, monkeypatch):
+        loader = _loader(monkeypatch)
+        branch = MagicMock()
+        branch.json.return_value = {"commit": {"sha": "b" * 40}}
+        monkeypatch.setattr(loader, "_make_request", lambda url, *a, **k: branch)
+        loader.sync_fingerprint("https://github.com/owner/other")
+
+        with patch("docsgpt.parser.remote.github_loader.requests.get",
+                   return_value=_archive_response(_tarball({"README.md": b"# Repo"}))) as get:
+            loader.load_data("https://github.com/owner/repo")
+
+        assert get.call_args.args[0] == "https://api.github.com/repos/owner/repo/tarball/main"
+
     def test_the_commit_is_the_pax_headers_full_id_and_the_licence_the_repositorys(self, monkeypatch):
         """M04: commit-pinned links and blob ids from the one tarball; the licence from the default-branch lookup."""
         commit = "9" * 40

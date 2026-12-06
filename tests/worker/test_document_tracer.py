@@ -783,12 +783,19 @@ class FakeGitHub(dict):
     """A repository's files (edit the dict to change it), served as GitHub's API serves them.
 
     The branch's head commit follows the files, so any edit is a new commit.
-    ``requests`` lists every URL asked for.
+    A request at a commit the branch lookup returned reads the files as they
+    were then; one at the branch reads them as they are. ``requests`` lists
+    every URL asked for.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.requests: List[str] = []
+        # The files at each head commit the branch lookup returned.
+        self.commits: Dict[str, Dict[str, bytes]] = {}
+
+    def _at(self, ref: str) -> Dict[str, bytes]:
+        return dict(self.commits.get(ref, self))
 
     @property
     def head(self) -> str:
@@ -803,19 +810,22 @@ class FakeGitHub(dict):
             return super().get(url, *args)
         self.requests.append(url)
         if "/tarball/" in url:
-            return _archive_response(_tarball(dict(self)))
+            return _archive_response(_tarball(self._at(url.split("/tarball/", 1)[1])))
         response = _archive_response(b"")
         if "/branches/" in url:
+            self.commits[self.head] = dict(self)
             response.json.return_value = {"commit": {"sha": self.head}}
         elif "/git/trees/" in url:
+            files = self._at(url.split("/git/trees/", 1)[1].split("?", 1)[0])
             response.json.return_value = {"tree": [
                 {"path": path, "type": "blob", "sha": git_blob_sha(data), "size": len(data)}
-                for path, data in sorted(self.items())
+                for path, data in sorted(files.items())
             ]}
         elif "/contents/" in url:
-            path = url.split("/contents/", 1)[1]
+            path, _, query = url.split("/contents/", 1)[1].partition("?ref=")
+            data = self._at(query)[path]
             response.json.return_value = {
-                "encoding": "base64", "content": base64.b64encode(self[path]).decode(), "sha": git_blob_sha(self[path]),
+                "encoding": "base64", "content": base64.b64encode(data).decode(), "sha": git_blob_sha(data),
             }
         return response
 
@@ -927,7 +937,10 @@ class TestGitHubTracer:
         result = remote_world.sync("github", GITHUB_REPO)
 
         assert (result["files_changed"], result["files_added"], result["files_removed"]) == (1, 0, 0)
-        assert [url.rsplit("/contents/", 1)[1] for url in github_repo.downloads()] == ["docs/guide.md"]
+        # Read at the commit the sync's fingerprint saw.
+        assert [url.rsplit("/contents/", 1)[1] for url in github_repo.downloads()] == [
+            f"docs/guide.md?ref={github_repo.head}",
+        ]
         assert {cid: c for cid, c in remote_world.store().chunks.items() if cid in readme} == readme
         assert set(remote_world.rows()) == {"acme/handbook:README.md", "acme/handbook:docs/guide.md"}
 
@@ -2051,3 +2064,29 @@ class TestChangeDetectionEdges:
         assert _row_value("origin_modified_at", row["origin_modified_at"]) == "2025-06-01T00:00:00+00:00"
         for chunk in remote_world.store().get_chunks():
             assert chunk["metadata"]["origin"]["metadata"] == [{"name": "department", "value": "legal"}]
+
+    def test_the_stored_github_fingerprint_is_the_commit_whose_files_were_read(
+        self, remote_world, github_repo, monkeypatch,
+    ):
+        """The branch moves between the head-commit check and the tarball, then is reset to the first commit."""
+        github_repo.update({"README.md": NOTES})
+        serve = github_repo.get
+        moved = {"done": False}
+
+        def _racing_get(url, *args, **kwargs):
+            if isinstance(url, str) and "/tarball/" in url and not moved["done"]:
+                # Pushed after the fingerprint read commit A: the tarball holds commit B.
+                moved["done"] = True
+                github_repo["README.md"] = NOTES_EDITED
+            return serve(url, *args, **kwargs)
+
+        monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", _racing_get)
+        remote_world.ingest("github", GITHUB_REPO)
+        assert moved["done"]
+
+        # Force-pushed back to commit A.
+        github_repo["README.md"] = NOTES
+        remote_world.sync("github", GITHUB_REPO)
+
+        texts = " ".join(_texts(remote_world))
+        assert "moved to Thursday" not in texts, "the index still holds commit B while the branch is at A"

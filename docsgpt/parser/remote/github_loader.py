@@ -213,6 +213,12 @@ class GitHubLoader(BaseRemote):
         self.license: Optional[str] = None
         self.commit: Optional[str] = None
         self.blob_shas: Dict[str, str] = {}
+        # ``(repo, branch, commit)`` :meth:`sync_fingerprint` saw: the next
+        # load of that branch reads that commit, so the fingerprint a sync
+        # stores is the commit its chunks came from, however the branch moves.
+        self._pinned: Optional[Tuple[str, str, str]] = None
+        # The commit the current load reads at, when pinned; ``None`` reads the branch.
+        self._ref: Optional[str] = None
 
     def _use_token(self, token: Optional[str]) -> None:
         """Send ``token`` (or nothing) on every following request."""
@@ -509,7 +515,7 @@ class GitHubLoader(BaseRemote):
 
     def fetch_file_content(self, repo_url: str, file_path: str) -> Optional[str]:
         """Fetch file content. Returns None if file should be skipped (binary files or empty files)."""
-        url = f"https://api.github.com/repos/{repo_url}/contents/{file_path}"
+        url = f"https://api.github.com/repos/{repo_url}/contents/{file_path}{self._ref_query()}"
         response = self._make_request(url)
 
         content = response.json()
@@ -639,7 +645,7 @@ class GitHubLoader(BaseRemote):
             :meth:`fetch_repo_tree`, so :meth:`select_files` can apply the
             size cap.
         """
-        url = f"https://api.github.com/repos/{repo_url}/contents/{path}"
+        url = f"https://api.github.com/repos/{repo_url}/contents/{path}{self._ref_query()}"
         response = self._make_request(url)
 
         contents = response.json()
@@ -667,7 +673,7 @@ class GitHubLoader(BaseRemote):
     def _list_candidate_files(self, repo_name: str, branch: str) -> List[str]:
         """Enumerate ingestable paths, preferring the single tree request."""
         try:
-            entries, truncated = self.fetch_repo_tree(repo_name, branch)
+            entries, truncated = self.fetch_repo_tree(repo_name, self._ref or branch)
             if not truncated:
                 return self.select_files(entries)
             logger.warning(
@@ -708,7 +714,9 @@ class GitHubLoader(BaseRemote):
         """The commit the repository's default branch points at, in two small requests (D22).
 
         A sync whose stored fingerprint is this one downloads nothing: the
-        files are the ones it indexed. ``None`` when the commit can't be read.
+        files are the ones it indexed. The next :meth:`load_data` of the same
+        branch reads this commit, not the branch's head then, so the
+        fingerprint describes what was read. ``None`` when the commit can't be read.
 
         Raises:
             GitHubRateLimited: GitHub rate-limited the account.
@@ -723,8 +731,17 @@ class GitHubLoader(BaseRemote):
             raise
         except Exception as e:
             logger.warning("Could not read the head commit of %s@%s (%s)", repo_name, branch, e)
+            self._pinned = None
             return None
-        return f"{repo_name}@{branch}:{commit}" if isinstance(commit, str) and _COMMIT_SHA.fullmatch(commit) else None
+        if not isinstance(commit, str) or not _COMMIT_SHA.fullmatch(commit):
+            self._pinned = None
+            return None
+        self._pinned = (repo_name, branch, commit)
+        return f"{repo_name}@{branch}:{commit}"
+
+    def _ref_query(self) -> str:
+        """The ``?ref=`` a contents request needs to read the pinned commit; empty to read the default branch."""
+        return f"?ref={self._ref}" if self._ref else ""
 
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Load every ingestable text file of a repository as a Document.
@@ -750,6 +767,8 @@ class GitHubLoader(BaseRemote):
         self.blob_shas = {}
         repo_name = self._repository(inputs)
         branch = self.get_default_branch(repo_name)
+        pinned, self._pinned = self._pinned, None
+        self._ref = pinned[2] if pinned is not None and pinned[:2] == (repo_name, branch) else None
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)
@@ -757,6 +776,8 @@ class GitHubLoader(BaseRemote):
 
         files = self._list_candidate_files(repo_name, branch)
         check_file_count(len(files))
+        # Read at the pinned commit: the links can point at it.
+        self.commit = self._ref
         owner, _, repo = repo_name.partition("/")
         unchanged = set()
         for file_path in files:
@@ -870,7 +891,7 @@ class GitHubLoader(BaseRemote):
 
         Args:
             repo_name: ``owner/name``.
-            branch: The ref to read.
+            branch: The branch read (its pinned commit's tarball when the load is pinned).
 
         Returns:
             The documents in path order, or None when the tarball can't be
@@ -884,7 +905,7 @@ class GitHubLoader(BaseRemote):
         max_archive = self._max_archive_bytes()
         if not max_archive:
             return None
-        url = f"https://api.github.com/repos/{repo_name}/tarball/{branch}"
+        url = f"https://api.github.com/repos/{repo_name}/tarball/{self._ref or branch}"
         try:
             response = self._get_waiting_out_short_limit(url, timeout=100, stream=True)
         except requests.RequestException as e:
