@@ -12088,6 +12088,15 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
         logging.warning("Could not record the stamp pass on source %s", row.get("id"), exc_info=True)
 
 
+def _repair_pending(source_id: str) -> bool:
+    """Whether a source's catalog waits for a repair, read without its lock (``request_catalog_repair``)."""
+    if not looks_like_uuid(source_id):
+        return False
+    with db_readonly() as conn:
+        row = SourcesRepository(conn).get_by_id(source_id)
+    return row is not None and _repair_requested(row)
+
+
 def _repair_requested(row: Dict[str, Any]) -> bool:
     """Whether a failed catalog write marked the source for a repair (``request_catalog_repair``)."""
     mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
@@ -12154,6 +12163,40 @@ def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict
     return report
 
 
+def _repair_rows_only(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict[str, Any]:
+    """A pending catalog repair on a store whose metadata rewrite embeds: the rows alone, from the chunks.
+
+    Run holding the source's index lock. The chunks are read, never written:
+    a chunk without identity stays legacy (stamping it would embed), and only
+    documents whose chunks already carry identity keep or gain a row.
+    """
+    from docsgpt.parser.document_stamp import plan_stamp
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    source_id = str(row["id"])
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+    chunks = store._scan_chunks()
+    plan = plan_stamp(
+        source_id, row, chunks, remote_files, _structure_files(_json_object(row.get("directory_structure"))),
+    )
+    # Not written here: those chunks keep no identity, so their documents get no row.
+    legacy = plan.legacy + len(plan.updates)
+    carried = {
+        metadata.get("doc_key")
+        for metadata in (chunk.get("metadata") if isinstance(chunk, dict) else None for chunk in chunks)
+        if isinstance(metadata, dict) and metadata.get("doc_id")
+    }
+    plan.records = [record for record in plan.records if record.doc_key in carried]
+    plan.updates = {}
+    counts = {"origin": plan.origin, "chunks_left_legacy": legacy, "documents": len(plan.records)}
+    if dry_run:
+        return {"status": "dry_run", **counts}
+    with db_session() as conn:
+        repaired = _repair_catalog(SourceDocumentsRepository(conn), source_id, plan, chunks)
+    _mark_stamped(row, done=True, legacy=legacy)
+    return {"status": "repaired", **counts, "documents_repaired": repaired}
+
+
 def stamp_source_documents(
     source_id: str, *, dry_run: bool = False, wait_seconds: float = WORKER_WAIT_SECONDS,
 ) -> Dict[str, Any]:
@@ -12164,8 +12207,10 @@ def stamp_source_documents(
     written with ``update_chunks_metadata``: no embedding, so it runs only
     where the store rewrites metadata in place (``metadata_rewrite``: pgvector,
     FAISS, Qdrant). On another store the source is skipped and its chunks keep
-    the legacy fallbacks until a sync or re-ingest writes them. Then each
-    document whose chunks carry identity and that has no row gets one. A
+    the legacy fallbacks until a sync or re-ingest writes them, unless a failed
+    catalog write marked it for a repair: its rows are then rebuilt from the
+    chunks that carry identity, writing no chunk (``_repair_rows_only``). Then
+    each document whose chunks carry identity and that has no row gets one. A
     second run writes nothing. A wiki's page chunks are keyed by their page id.
 
     Args:
@@ -12176,13 +12221,14 @@ def stamp_source_documents(
 
     Returns:
         ``{"source_id", "status", ...}``: ``status`` is ``stamped`` (with the
-        chunk and document counts), ``dry_run``, ``skipped`` (with a
+        chunk and document counts), ``repaired`` (rows only), ``dry_run``, ``skipped`` (with a
         ``reason``: ``store_reembeds``, ``not_found``, ``busy``) or
         ``failed`` (with the ``error``; the source is marked so the beat tries
         the others first).
     """
     report: Dict[str, Any] = {"source_id": str(source_id)}
-    if not _stamp_rewrites_in_place():
+    rewrites = _stamp_rewrites_in_place()
+    if not rewrites and not _repair_pending(str(source_id)):
         return {**report, "status": "skipped", "reason": "store_reembeds"}
     if not looks_like_uuid(str(source_id)):
         return {**report, "status": "skipped", "reason": "not_found"}
@@ -12196,7 +12242,12 @@ def stamp_source_documents(
                 remote_files = sources.get_remote_files(str(source_id)) if row else None
             if row is None:
                 return {**report, "status": "skipped", "reason": "not_found"}
+            if not rewrites and not _repair_requested(row):
+                # Repaired by another run while this one waited.
+                return {**report, "status": "skipped", "reason": "store_reembeds"}
             try:
+                if not rewrites:
+                    return {**report, **_repair_rows_only(row, remote_files, dry_run)}
                 return {**report, **_stamp_source(row, remote_files, dry_run)}
             except Exception as err:  # noqa: BLE001 - one source's failure is reported, the rest still run
                 logging.exception("The stamp pass failed on source %s", source_id)
@@ -12219,18 +12270,25 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
         limit: At most this many sources stamped or failed; None for all of them.
         dry_run: Report what would be written, writing nothing.
 
+    On a store whose metadata rewrite would embed, only sources a failed
+    catalog write marked for a repair are visited, for their rows alone.
+
     Returns:
-        ``{"sources": [per-source reports], "stamped", "skipped", "failed"}``, or
-        ``{"sources": [], "skipped": "store_reembeds"}`` on a store that would embed.
+        ``{"sources": [per-source reports], "stamped", "repaired", "skipped", "failed"}``, or
+        ``{"sources": [], "skipped": "store_reembeds"}`` on a store that would embed and no repair waiting.
     """
     from docsgpt.parser.document_stamp import STAMP_VERSION
 
-    if not _stamp_rewrites_in_place():
-        return {"sources": [], "skipped": "store_reembeds"}
+    rewrites = _stamp_rewrites_in_place()
+    candidates = limit * STAMP_CANDIDATES_PER_SOURCE if limit is not None else 2**31 - 1
     with db_readonly() as conn:
-        ids = SourcesRepository(conn).list_to_stamp(
-            DOCUMENTS_STAMPED, STAMP_VERSION, limit * STAMP_CANDIDATES_PER_SOURCE if limit is not None else 2**31 - 1,
-        )
+        sources = SourcesRepository(conn)
+        if rewrites:
+            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates)
+        else:
+            ids = sources.list_documents_repairs(candidates)
+    if not rewrites and not ids:
+        return {"sources": [], "skipped": "store_reembeds"}
     reports: List[Dict[str, Any]] = []
     worked = 0
     for source_id in ids:
@@ -12244,6 +12302,7 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
     return {
         "sources": reports,
         "stamped": statuses["stamped"],
+        "repaired": statuses["repaired"],
         "skipped": statuses["skipped"],
         "failed": statuses["failed"],
     }

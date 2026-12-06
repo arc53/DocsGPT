@@ -461,8 +461,9 @@ def _stamp_documents(args: argparse.Namespace) -> int:
     anything. With ``--source`` it runs on that source, finished or not, and
     waits for a sync holding it; without, on every source the pass has not
     finished, skipping busy ones. On a store that would embed again to rewrite
-    metadata (Milvus, Elasticsearch, MongoDB) it does nothing. ``--dry-run``
-    reports what it would write.
+    metadata (Milvus, Elasticsearch, MongoDB) it only rebuilds, from the
+    chunks, the rows of a source a failed catalog write marked for a repair.
+    ``--dry-run`` reports what it would write.
     """
     if args.source:
         try:
@@ -488,7 +489,8 @@ def _stamp_documents(args: argparse.Namespace) -> int:
     print(json.dumps(reports, indent=2, ensure_ascii=False))
     statuses = [report.get("status") for report in reports]
     print(
-        f"docsgpt: {statuses.count('stamped')} stamped, {statuses.count('dry_run')} checked, "
+        f"docsgpt: {statuses.count('stamped')} stamped, {statuses.count('repaired')} repaired, "
+        f"{statuses.count('dry_run')} checked, "
         f"{statuses.count('skipped')} skipped, {statuses.count('failed')} failed",
         file=sys.stderr,
     )

@@ -811,6 +811,26 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def list_documents_repairs(self, limit: int) -> list[str]:
+        """Ids of the sources whose catalog waits for a repair (:meth:`request_documents_repair`), oldest first.
+
+        Not scoped to an owner: the pass acts for none.
+
+        Args:
+            limit: At most this many.
+
+        Returns:
+            Source ids, as strings.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM sources WHERE jsonb_typeof(metadata) = 'object' "
+                "AND metadata -> 'documents_stamped' ->> 'repair' = 'true' ORDER BY created_at, id LIMIT :limit"
+            ),
+            {"limit": int(limit)},
+        )
+        return [str(row[0]) for row in rows]
+
     def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ()) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 

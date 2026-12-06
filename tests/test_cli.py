@@ -390,7 +390,7 @@ class TestStampDocuments:
 
         assert cli.main(["stamp-documents", "--limit", "7"]) == 1
         run.assert_called_once_with(limit=7, dry_run=False)
-        assert "1 stamped, 0 checked, 0 skipped, 1 failed" in capsys.readouterr().err
+        assert "1 stamped, 0 repaired, 0 checked, 0 skipped, 1 failed" in capsys.readouterr().err
 
     def test_a_store_that_would_embed_stamps_nothing(self, monkeypatch, capsys):
         from docsgpt import worker

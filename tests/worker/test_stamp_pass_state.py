@@ -18,7 +18,8 @@ from docsgpt import worker
 from docsgpt.parser.document_stamp import STAMP_VERSION
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.retriever.filters import DocumentFilter, lookup_documents
-from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+from docsgpt.core.settings import settings
+from docsgpt.storage.db.document_identity import DocumentRecord, document_id, stamp_chunk_metadata
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from tests.worker.test_stamp_documents import (  # noqa: F401 - the fixture is taken by name
     CONNECTOR_CHUNKS,
@@ -186,3 +187,68 @@ class TestCatalogRepair:
 
         assert "repair" not in _mark(pg_conn, source_id)
         assert str(document_id(source_id, "guide.md")) in {str(row["id"]) for row in _rows(pg_conn, source_id).values()}
+
+
+def _basic_store(monkeypatch, source_id):
+    """A Milvus-like store: it lists its chunks, and any metadata rewrite would embed (so none may happen)."""
+    guide = stamp_chunk_metadata(
+        {"source": "f3a9/guide.md"}, source_id, "Справка/guide.md",
+        path="Справка/guide.md", filename="guide.md", title="guide.md",
+    )
+    store = MagicMock(name="milvus")
+    store._scan_chunks.return_value = [
+        {"doc_id": "c1", "text": "Guide part one.", "metadata": guide},
+        {"doc_id": "c2", "text": "Notes body.", "metadata": {"source": "notes.html", "title": "Release notes"}},
+    ]
+    monkeypatch.setattr(settings, "VECTOR_STORE", "milvus")
+    monkeypatch.setattr("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **k: store)
+    return store
+
+
+@pytest.mark.unit
+class TestRowsOnlyRepair:
+    """On a store whose metadata rewrite embeds, a pending repair rebuilds the rows alone."""
+
+    def test_a_marked_source_gets_its_rows_from_its_chunks_without_any_chunk_written(
+        self, pg_conn, patch_worker_db, monkeypatch,
+    ):
+        source_id = _upload_source(pg_conn)
+        store = _basic_store(monkeypatch, source_id)
+        catalog = SourceDocumentsRepository(pg_conn)
+        catalog.upsert(source_id, [
+            DocumentRecord("Справка/guide.md", path="old/guide.md"), DocumentRecord("gone.md", path="gone.md"),
+        ])
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+
+        report = worker.stamp_source_documents(source_id)
+
+        assert report["status"] == "repaired", report
+        rows = _rows(pg_conn, source_id)
+        # The legacy chunk stays legacy (stamping it would embed): no row of its own.
+        assert set(rows) == {"Справка/guide.md"}
+        assert rows["Справка/guide.md"]["path"] == "Справка/guide.md"
+        store.update_chunks_metadata.assert_not_called()
+        store.add_texts.assert_not_called()
+        mark = _mark(pg_conn, source_id)
+        assert ("repair" in mark, mark["legacy"]) == (False, 1)
+
+    def test_an_unmarked_source_is_still_left_alone(self, pg_conn, patch_worker_db, monkeypatch):
+        source_id = _upload_source(pg_conn)
+        store = _basic_store(monkeypatch, source_id)
+
+        report = worker.stamp_source_documents(source_id)
+
+        assert (report["status"], report["reason"]) == ("skipped", "store_reembeds")
+        store._scan_chunks.assert_not_called()
+        assert _mark(pg_conn, source_id) is None
+
+    def test_the_beat_visits_only_the_marked_sources(self, pg_conn, patch_worker_db, monkeypatch):
+        marked = _upload_source(pg_conn)
+        _upload_source(pg_conn)
+        _basic_store(monkeypatch, marked)
+        SourcesRepository(pg_conn).request_documents_repair(marked)
+
+        report = worker.stamp_pending_sources()
+
+        assert [entry["source_id"] for entry in report["sources"]] == [marked]
+        assert report["repaired"] == 1
