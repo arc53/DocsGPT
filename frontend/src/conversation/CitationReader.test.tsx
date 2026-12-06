@@ -546,7 +546,7 @@ describe('CitationReader › provenance', () => {
       'knowledge',
       'file',
       'location',
-      'modified',
+      'date',
       'author',
       'indexed',
       'length',
@@ -554,7 +554,7 @@ describe('CitationReader › provenance', () => {
     // What the model was told wins over today's chunk.
     expect(facts().location).toBe('p. 14, § 7 Liability');
     expect(facts().author).toBe('Halvorsen Logistik AS');
-    expect(facts().modified).toBe('18/03/2026');
+    expect(facts().date).toBe('18/03/2026');
     expect(facts().indexed).toBe('28/11/2026');
     expect(changedAlert()).toBeUndefined();
   });
@@ -573,11 +573,11 @@ describe('CitationReader › provenance', () => {
       'knowledge',
       'file',
       'location',
-      'modified',
+      'date',
       'length',
     ]);
     expect(facts().location).toBe('p. 3');
-    expect(facts().modified).toBe('01/02/2026');
+    expect(facts().date).toBe('01/02/2026');
   });
 
   it('says a passage found by its key but re-indexed later was indexed after the answer, without a warning', async () => {
@@ -609,7 +609,7 @@ describe('CitationReader › provenance', () => {
     const alert = changedAlert()!;
     expect(alert.className).toContain('text-warning');
     // The text shown is today's, so its facts are today's chunk's first.
-    expect(facts().modified).toBe('01/12/2026');
+    expect(facts().date).toBe('01/12/2026');
     expect(facts().indexed).toBe(
       'conversation.sources.reader.indexedAfter:02/12/2026',
     );
@@ -630,7 +630,7 @@ describe('CitationReader › provenance', () => {
     expect(changedAlert()).toBeDefined();
     expect(facts()).not.toHaveProperty('location');
     // The document's own facts still hold for its edited text.
-    expect(facts().modified).toBe('01/12/2026');
+    expect(facts().date).toBe('01/12/2026');
     expect(facts().author).toBe('Halvorsen Logistik AS');
   });
 
@@ -643,7 +643,7 @@ describe('CitationReader › provenance', () => {
       'conversation.sources.reader.missing',
     );
     expect(facts().location).toBe('p. 14, § 7 Liability');
-    expect(facts().modified).toBe('18/03/2026');
+    expect(facts().date).toBe('18/03/2026');
     expect(facts()).not.toHaveProperty('indexed');
     expect(changedAlert()).toBeUndefined();
   });

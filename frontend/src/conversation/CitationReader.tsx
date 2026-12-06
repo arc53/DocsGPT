@@ -199,7 +199,8 @@ export default function CitationReader({
   const location = changed
     ? current.location
     : first.location || second.location;
-  const modified = first.date || second.date;
+  // The document's origin date: modified, else created or published.
+  const dated = first.date || second.date;
   const author = first.author || second.author;
   const indexedAt = ready?.indexedAt || undefined;
   const indexedAfter = Boolean(
@@ -327,9 +328,9 @@ export default function CitationReader({
               <span className="wrap-break-word">{location}</span>
             </DescriptionItem>
           ) : null}
-          {modified ? (
-            <DescriptionItem label={t('conversation.sources.reader.modified')}>
-              {formatDateOnly(modified)}
+          {dated ? (
+            <DescriptionItem label={t('conversation.sources.reader.date')}>
+              {formatDateOnly(dated)}
             </DescriptionItem>
           ) : null}
           {author ? (
