@@ -16,6 +16,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
+from docsgpt.retriever.labels import author_of, chunk_key, document_id_of, location_of, origin_date
 from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
@@ -549,6 +550,48 @@ def _citation_source(doc: dict, access: dict) -> dict:
     }
 
 
+def _citation_labels(metadata: dict) -> dict:
+    """The current chunk's provenance, as retrieval labels it: ``location``, ``date`` (origin) and ``author``.
+
+    Derived with the retriever's own label functions, so the reader shows what a
+    citation made today would carry, and allowlisted: nothing else of the stored
+    metadata is read here.
+
+    Args:
+        metadata: The chunk's stored metadata.
+
+    Returns:
+        dict: The labels the chunk knows; an unknown one is left out.
+    """
+    labels = {"location": location_of(metadata), "date": origin_date(metadata), "author": author_of(metadata)}
+    return {name: value for name, value in labels.items() if value}
+
+
+def _document_indexed_at(source_id: str, metadata: dict) -> Optional[str]:
+    """When the chunk's document's current revision was indexed, from the source's catalog.
+
+    Read by the chunk's own document id and the source it was found in, so an id
+    written into chunk metadata never reads another source's row.
+
+    Args:
+        source_id: The source the chunk was found in.
+        metadata: The chunk's stored metadata.
+
+    Returns:
+        str | None: The ISO time, or ``None`` for a legacy chunk or a document the catalog lacks.
+    """
+    doc_id = document_id_of(metadata)
+    if not doc_id:
+        return None
+    try:
+        with db_readonly() as conn:
+            row = SourceDocumentsRepository(conn).get(source_id, doc_id)
+    except Exception as e:
+        current_app.logger.warning(f"Error reading document {doc_id} of {source_id}: {e}", exc_info=True)
+        return None
+    return (row or {}).get("indexed_at") or None
+
+
 @sources_chunks_ns.route("/sources/<string:source_id>/chunk")
 class ChunkByKey(Resource):
     @api.doc(
@@ -558,7 +601,12 @@ class ChunkByKey(Resource):
             "excerpt, with what the reader needs about its source. 404 when the "
             "caller cannot see the source, or with reason chunk_missing when "
             "neither finds the chunk (the source was edited); 501 with reason "
-            "unsupported when the vector store cannot look chunks up."
+            "unsupported when the vector store cannot look chunks up. ``matched`` "
+            "says how it was found: ``key`` (the passage is unchanged since the "
+            "answer) or ``excerpt`` (its text changed). ``indexed_at`` is when its "
+            "document's current revision was indexed (null for a chunk without a "
+            "document), and ``labels`` the chunk's current location, origin date "
+            "and author."
         ),
         params={
             "chunk_key": "The citation's ``chunk_key``: the MD5 of the chunk text",
@@ -574,7 +622,8 @@ class ChunkByKey(Resource):
             source_id: The source the citation names.
 
         Returns:
-            Response: ``{"success", "chunk", "source", "page_path"}``, or an
+            Response: ``{"success", "chunk", "source", "page_path", "matched",
+            "indexed_at", "labels"}``, or an
             error with ``reason`` ``chunk_missing`` (404) or ``unsupported``
             (501) the reader tells apart from a source out of reach.
         """
@@ -615,6 +664,8 @@ class ChunkByKey(Resource):
             )
         source = _citation_source(doc, ra.payload())
         metadata = chunk.get("metadata") or {}
+        # The store falls back on the excerpt only when no chunk hashes to the key.
+        matched = "key" if chunk_key(chunk.get("text") or "") == key else "excerpt"
         return make_response(
             jsonify(
                 {
@@ -624,6 +675,9 @@ class ChunkByKey(Resource):
                     # A wiki chunk is cut from a page, and its ``source`` is that
                     # page's path, which the wiki viewer opens directly.
                     "page_path": metadata.get("source") if source["kind"] == "wiki" else None,
+                    "matched": matched,
+                    "indexed_at": _document_indexed_at(str(doc["id"]), metadata),
+                    "labels": _citation_labels(metadata),
                 }
             ),
             200,

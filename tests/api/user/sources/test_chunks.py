@@ -2088,6 +2088,115 @@ class TestChunkByKey:
         assert "edit" not in response.json["source"]["allowed_actions"]
 
 
+
+def _seed_document(pg_conn, source_id, doc_key="file:contracts/msa.pdf", **facts):
+    """Write one catalog row for ``source_id`` and return its id and ``indexed_at``."""
+    from docsgpt.storage.db.document_identity import DocumentRecord
+    from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+    repo = SourceDocumentsRepository(pg_conn)
+    repo.upsert(source_id, [DocumentRecord(doc_key=doc_key, path="contracts/msa.pdf", content_hash="h1", **facts)])
+    row = repo.get_by_key(source_id, doc_key)
+    return row["id"], row["indexed_at"]
+
+
+class TestChunkByKeyProvenance:
+    """What the citation reader says about where a cited passage came from (D37)."""
+
+    TEXT = "7.2 The Carrier's liability shall not exceed 8.33 SDR per kilogram."
+
+    def _store(self, text, metadata=None):
+        store = MagicMock()
+        store.get_chunk_by_key.return_value = {"doc_id": "7", "text": text, "metadata": metadata or {}}
+        return store
+
+    def test_a_chunk_found_by_its_key_is_matched_by_key(self, app, pg_conn):
+        from docsgpt.retriever.labels import chunk_key
+
+        src = _seed_source(pg_conn, user="u-prov")
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], "u-prov", key=chunk_key(self.TEXT), store=self._store(self.TEXT),
+        )
+        assert response.status_code == 200
+        assert response.json["matched"] == "key"
+
+    def test_a_chunk_found_by_the_excerpt_is_matched_by_excerpt(self, app, pg_conn):
+        # The key missed, so the passage's text changed after the answer.
+        src = _seed_source(pg_conn, user="u-prov")
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], "u-prov", store=self._store("7.2 ... shall not exceed 10 SDR"),
+            excerpt="7.2",
+        )
+        assert response.status_code == 200
+        assert response.json["matched"] == "excerpt"
+
+    def test_indexed_at_is_the_chunks_document_revision_time(self, app, pg_conn):
+        src = _seed_source(pg_conn, user="u-prov")
+        doc_id, indexed_at = _seed_document(pg_conn, src["id"])
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, {"doc_id": str(doc_id)}),
+        )
+        assert indexed_at
+        assert response.json["indexed_at"] == indexed_at
+
+    def test_a_legacy_chunk_has_no_indexed_time(self, app, pg_conn):
+        # Not the source's last sync: that is not when this passage was indexed.
+        src = _seed_source(pg_conn, user="u-prov")
+        _seed_document(pg_conn, src["id"])
+        response, _ = _get_by_key(app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT))
+        assert response.json["indexed_at"] is None
+
+    def test_a_document_of_another_source_gives_no_indexed_time(self, app, pg_conn):
+        # Chunk metadata is writable through the chunk API: a doc_id in it never reads another source's catalog.
+        src = _seed_source(pg_conn, user="u-prov")
+        other = _seed_source(pg_conn, user="u-other", name="other")
+        foreign_id, _ = _seed_document(pg_conn, other["id"])
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, {"doc_id": str(foreign_id)}),
+        )
+        assert response.json["indexed_at"] is None
+
+    def test_labels_are_the_current_chunks_allowlisted_facts(self, app, pg_conn):
+        src = _seed_source(pg_conn, user="u-prov")
+        metadata = {
+            "loc": {"page_start": 14, "heading_path": ["7 Liability", "7.2 Limitation of liability"]},
+            "origin_modified_at": "2026-03-18T09:30:00Z",
+            "author": "Halvorsen Logistik AS",
+        }
+        response, _ = _get_by_key(app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, metadata))
+        assert response.json["labels"] == {
+            "location": "p. 14, § 7 Liability › 7.2 Limitation of liability",
+            "date": "2026-03-18",
+            "author": "Halvorsen Logistik AS",
+        }
+
+    def test_labels_leave_out_what_the_chunk_does_not_know(self, app, pg_conn):
+        src = _seed_source(pg_conn, user="u-prov")
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, {"secret": "x", "source": "a.pdf"}),
+        )
+        assert response.json["labels"] == {}
+
+    def test_a_team_viewer_gets_the_provenance_too(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+        owner, viewer = "u-prov-owner", "u-prov-viewer"
+        src = _seed_source(pg_conn, user=owner)
+        doc_id, indexed_at = _seed_document(pg_conn, src["id"])
+        team = TeamsRepository(pg_conn).create("Acme", "acme-prov", owner)
+        TeamMembersRepository(pg_conn).add_member(team["id"], viewer, role="team_member")
+        TeamResourceGrantsRepository(pg_conn).grant(
+            team["id"], "source", str(src["id"]), owner_id=owner, granted_by=owner, access_level="viewer",
+        )
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], viewer, store=self._store(self.TEXT, {"doc_id": str(doc_id)}),
+        )
+        assert response.status_code == 200
+        assert response.json["indexed_at"] == indexed_at
+
+
 def _chunk_edit(app, pg_conn, kind: str, source_id: str, user: str):
     """Run one chunk add, update or delete against ``source_id``."""
     from docsgpt.api.user.sources import chunks
