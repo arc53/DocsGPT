@@ -378,9 +378,19 @@ const userService = {
     path?: string,
     search?: string,
     injection?: 'flagged',
+    /** `unattached`: only the chunks added by hand whose file is gone. */
+    manual?: 'unattached',
   ): Promise<any> =>
     throttledApiClient.get(
-      endpoints.USER.GET_CHUNKS(docId, page, perPage, path, search, injection),
+      endpoints.USER.GET_CHUNKS(
+        docId,
+        page,
+        perPage,
+        path,
+        search,
+        injection,
+        manual,
+      ),
       token,
     ),
   /** Mark a chunk text safe from prompt-injection screening for its source (`allow`), or undo it (`clear`). */

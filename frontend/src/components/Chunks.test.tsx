@@ -486,6 +486,7 @@ describe('Chunks', () => {
       'a/b.md',
       '',
       undefined,
+      undefined,
     );
     expect(container.querySelector('h1')?.textContent).toBe('Second');
     expect(container.textContent).toContain(
@@ -505,6 +506,7 @@ describe('Chunks', () => {
       null,
       'a/b.md',
       '',
+      undefined,
       undefined,
     );
     expect(container.querySelector('h1')?.textContent).toBe('Second');

@@ -219,12 +219,13 @@ const endpoints = {
       path?: string,
       search?: string,
       injection?: 'flagged',
+      manual?: 'unattached',
     ) =>
       `/api/get_chunks?id=${docId}&page=${page}&per_page=${per_page}${
         path ? `&path=${encodeURIComponent(path)}` : ''
       }${search ? `&search=${encodeURIComponent(search)}` : ''}${
         injection ? `&injection=${injection}` : ''
-      }`,
+      }${manual ? `&manual=${manual}` : ''}`,
     INJECTION_REVIEW: (sourceId: string) =>
       `/api/sources/${encodeURIComponent(sourceId)}/injection_review`,
     ADD_CHUNK: '/api/add_chunk',

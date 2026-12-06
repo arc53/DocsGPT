@@ -136,6 +136,11 @@ interface ChunksProps {
    * list behaves as usual.
    */
   linkedChunk?: Pick<LinkedChunk, 'id' | 'search'>;
+  /**
+   * `unattached`: list the chunks added by hand whose file is gone (the
+   * tree's "Added by hand" group) instead of a file's.
+   */
+  manual?: 'unattached';
 }
 
 type SheetMode = 'edit' | 'add';
@@ -188,6 +193,7 @@ const Chunks: React.FC<ChunksProps> = ({
   controllerRef,
   canEdit = true,
   linkedChunk,
+  manual,
 }) => {
   const { t } = useTranslation();
   const dispatch = useDispatch();
@@ -269,6 +275,7 @@ const Chunks: React.FC<ChunksProps> = ({
         path,
         debouncedSearchTerm,
         injection,
+        manual,
       );
 
       if (!response.ok) {
@@ -334,6 +341,7 @@ const Chunks: React.FC<ChunksProps> = ({
         path,
         debouncedSearchTerm,
         injection,
+        manual,
       );
       if (!response.ok) throw new Error('Failed to fetch chunk');
       const data = await response.json();
@@ -379,6 +387,7 @@ const Chunks: React.FC<ChunksProps> = ({
         path,
         debouncedSearchTerm,
         injection,
+        manual,
       );
       if (!response.ok) return null;
       const data = await response.json();
@@ -862,6 +871,11 @@ const Chunks: React.FC<ChunksProps> = ({
                       n: position,
                       tokens: formatChunkTokens(chunk.metadata),
                     })}
+                    {chunk.metadata?.chunk_origin === 'manual' && (
+                      <Badge variant="neutral">
+                        {t('settings.sources.addedByHand')}
+                      </Badge>
+                    )}
                     <InjectionBadge injection={chunk.injection} />
                   </CardFooter>
                 </button>
