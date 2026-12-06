@@ -95,7 +95,6 @@ function marksOf(data: unknown): TreeMarks {
   const body = (data && typeof data === 'object' ? data : {}) as {
     fetch_failures?: unknown;
     manual_chunks?: { unattached?: unknown; unattached_tokens?: unknown };
-    manual_chunks?: { unattached?: unknown };
     provider?: unknown;
   };
   const failures =
