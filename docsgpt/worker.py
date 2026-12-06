@@ -144,7 +144,12 @@ from docsgpt.vectorstore.index_lock import (
     record_job_finished,
     source_index_lock,
 )
-from docsgpt.vectorstore.staged_rebuild import discard_staged_index, promote_staged_index, staged_index_id
+from docsgpt.vectorstore.staged_rebuild import (
+    discard_staged_index,
+    promote_staged_index,
+    request_catalog_repair,
+    staged_index_id,
+)
 from docsgpt.utils import (
     count_tokens_docs,
     get_encoding,
@@ -590,14 +595,15 @@ def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> 
     """Make ``records`` the source's document catalog, once its whole index is stored (decision D39).
 
     For an index written whole (a first ingest, or one delivered again): the
-    rows follow the index. Best effort: a failure leaves chunks without rows,
-    read as legacy, never a row without chunks.
+    rows follow the index. Best effort: a failure leaves the source marked
+    for a catalog repair (``request_catalog_repair``).
     """
     try:
         with db_session() as conn:
             SourceDocumentsRepository(conn).replace_for_source(source_id, records)
     except Exception as e:
         logging.error(f"Error recording the documents of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _delete_documents(source_id: str, keys: Iterable[str]) -> None:
@@ -614,6 +620,7 @@ def _delete_documents(source_id: str, keys: Iterable[str]) -> None:
             SourceDocumentsRepository(conn).delete_keys(source_id, keys)
     except Exception as e:
         logging.error(f"Error removing documents of source {source_id} from its catalog: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _write_document_changes(
@@ -623,6 +630,8 @@ def _write_document_changes(
     moved: Iterable[DocumentRecord] = (),
 ) -> None:
     """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
+
+    A failure marks the source for a catalog repair (``request_catalog_repair``).
 
     Args:
         source_id: The source.
@@ -639,7 +648,10 @@ def _write_document_changes(
             repo.relocate(source_id, moved)
             repo.prune(source_id, {*keep_keys, *(record.doc_key for record in [*records, *moved])})
     except Exception as e:
+        # The chunks are stored and the manifest will say so: the stamp pass
+        # rebuilds the rows from them, embedding nothing.
         logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _normalize_file_name_map(file_name_map):
@@ -3826,7 +3838,10 @@ def _write_remote_document_changes(
             repo.upsert(source_id, records)
             repo.prune(source_id, {*loaded_keys, *kept_keys, *(record.doc_key for record in records)})
     except Exception as e:
+        # The chunks are stored and the manifest will say so: the stamp pass
+        # rebuilds the rows from them, embedding nothing.
         logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _sync_remote_changes(
@@ -12054,11 +12069,40 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
     }
     if legacy is not None:
         value["legacy"] = legacy
+    if not done and _repair_requested(row):
+        # A visit that failed leaves the repair a failed catalog write asked for pending.
+        value["repair"] = True
     try:
         with db_session() as conn:
             SourcesRepository(conn).set_metadata_key(str(row["id"]), row["user_id"], DOCUMENTS_STAMPED, value)
     except Exception:  # noqa: BLE001 - the pass is done; the next one finds nothing to write
         logging.warning("Could not record the stamp pass on source %s", row.get("id"), exc_info=True)
+
+
+def _repair_requested(row: Dict[str, Any]) -> bool:
+    """Whether a failed catalog write marked the source for a repair (``request_catalog_repair``)."""
+    mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
+    return isinstance(mark, dict) and mark.get("repair") is True
+
+
+def _repair_catalog(catalog: SourceDocumentsRepository, source_id: str, plan: Any, chunks: List[Any]) -> int:
+    """Rebuild a source's rows from its chunks after a catalog write failed (``request_catalog_repair``).
+
+    Each document whose chunks carry identity gets where it is, what it is
+    called and its listed facts from them (``relocate``: its hash, fetch
+    times and the facts the chunks leave out stay); a row whose document no
+    chunk names goes.
+
+    Returns:
+        How many rows were written or removed.
+    """
+    keep = {record.doc_key for record in plan.records}
+    for chunk in chunks:
+        metadata = chunk.get("metadata") if isinstance(chunk, dict) else getattr(chunk, "metadata", None)
+        if isinstance(metadata, dict) and isinstance(metadata.get("doc_key"), str):
+            # A chunk added by hand to a document keeps that document's row.
+            keep.add(metadata["doc_key"])
+    return catalog.relocate(source_id, plan.records) + catalog.prune(source_id, keep)
 
 
 def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict[str, Any]:
@@ -12084,13 +12128,21 @@ def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict
     # Chunks first, then rows (decision D39): a failure between leaves
     # chunks without a row, read as legacy, never a row without chunks.
     incremental.rewrite_chunks_metadata(store, plan.updates)
+    repaired = None
     with db_session() as conn:
         catalog = SourceDocumentsRepository(conn)
         have = {doc["doc_key"] for doc in catalog.list_for_source(source_id)}
         missing = [record for record in plan.records if record.doc_key not in have]
-        added = catalog.upsert(source_id, missing) if missing else 0
+        if _repair_requested(row):
+            repaired = _repair_catalog(catalog, source_id, plan, chunks)
+            added = len(missing)
+        else:
+            added = catalog.upsert(source_id, missing) if missing else 0
     _mark_stamped(row, done=True, legacy=plan.legacy)
-    return {"status": "stamped", **counts, "documents_added": added}
+    report = {"status": "stamped", **counts, "documents_added": added}
+    if repaired is not None:
+        report["documents_repaired"] = repaired
+    return report
 
 
 def stamp_source_documents(

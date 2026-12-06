@@ -151,6 +151,35 @@ class TestPromoteWithDocuments:
 
         assert [row["doc_key"] for row in SourceDocumentsRepository(pg_conn).list_for_source(source["id"])] == ["new"]
 
+    def test_a_catalog_write_that_fails_after_the_swap_leaves_the_source_marked_for_a_repair(
+        self, pg_conn, monkeypatch,
+    ):
+        """The old rows stay beside the new index, so document filters stop trusting them until the repair."""
+        from contextlib import contextmanager
+
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        @contextmanager
+        def _session():
+            yield pg_conn
+
+        monkeypatch.setattr(staged_rebuild, "db_session", _session)
+        sources = SourcesRepository(pg_conn)
+        source = sources.create("docs", user_id="u")
+        sources.set_metadata_key(source["id"], "u", "documents_stamped", {"version": 2, "done": True, "legacy": 0})
+        SourceDocumentsRepository(pg_conn).upsert(source["id"], [DocumentRecord(doc_key="old")])
+        monkeypatch.setattr(
+            SourceDocumentsRepository, "replace_for_source", MagicMock(side_effect=RuntimeError("deadlock")),
+        )
+
+        staged_rebuild._replace_catalog(source["id"], [DocumentRecord(doc_key="new")])
+
+        mark = sources.get_any(str(source["id"]), "u")["metadata"]["documents_stamped"]
+        assert (mark["done"], mark["repair"]) == (False, True)
+        assert [row["doc_key"] for row in SourceDocumentsRepository(pg_conn).list_for_source(source["id"])] == ["old"]
+
 
 @pytest.mark.unit
 class TestDiscard:

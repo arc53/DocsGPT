@@ -243,6 +243,11 @@ def _catalog_complete(mark: Any) -> bool:
     return isinstance(legacy, int) and not isinstance(legacy, bool) and legacy == 0
 
 
+def _repair_pending(mark: Any) -> bool:
+    """Whether a failed catalog write left the source's rows out of step with its chunks (``repair``)."""
+    return isinstance(mark, dict) and mark.get("repair") is True
+
+
 def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
     """The source's documents inside ``flt`` from its catalog, and whether the catalog covers every chunk.
 
@@ -255,7 +260,9 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
         whether the source is known to hold no legacy chunk (its stamp pass
         finished leaving none); ``None`` when the source has no catalog rows
         (chunks written before document identity) or the lookup failed, so
-        the caller filters on chunk metadata instead.
+        the caller filters on chunk metadata instead. ``None`` too while a
+        failed catalog write waits for its repair: the rows may then name
+        paths and dates the chunks no longer have.
     """
     from sqlalchemy import text
 
@@ -291,7 +298,7 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
     except Exception:
         logger.warning("document filter lookup failed for %s; filtering on chunk metadata", source_id, exc_info=True)
         return None
-    if not row.cataloged:
+    if not row.cataloged or _repair_pending(row.stamped):
         return None
     ids = frozenset(row.ids or ())
     return (ids & flt.doc_ids if flt.doc_ids else ids), _catalog_complete(row.stamped)

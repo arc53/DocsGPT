@@ -122,6 +122,13 @@ WHERE d.id = cur.id
   AND (f.path IS NOT NULL OR cur.fetch_failures > 0 OR cur.last_fetch_error IS NOT NULL)
 """
 
+# A write of the whole catalog ends a repair a failed write asked for
+# (``SourcesRepository.request_documents_repair``): the rows match the index again.
+_END_REPAIR_SQL = """
+UPDATE sources SET metadata = metadata #- '{documents_stamped,repair}'
+WHERE id = CAST(%(source_id)s AS uuid) AND metadata -> 'documents_stamped' ->> 'repair' = 'true'
+"""
+
 _PRUNE_SQL = """
 DELETE FROM source_documents
 WHERE source_id = CAST(%(source_id)s AS uuid)
@@ -164,11 +171,13 @@ def replace_statements(source_id: Any, records: Sequence[DocumentRecord]) -> Lis
         records: Every document the rebuilt index holds.
 
     Returns:
-        ``[(sql, params), ...]``: the delete of the rows not in ``records``, then their write.
+        ``[(sql, params), ...]``: the delete of the rows not in ``records``, their write, then the end of
+        any repair the source's catalog was marked for.
     """
     sql, params = upsert_statement(source_id, records)
     prune = (_PRUNE_SQL, {"source_id": params["source_id"], "rows": params["rows"]})
-    return [prune, (sql, params)] if records else [prune]
+    end_repair = (_END_REPAIR_SQL, {"source_id": params["source_id"]})
+    return [prune, (sql, params), end_repair] if records else [prune, end_repair]
 
 
 class SourceDocumentsRepository:
@@ -262,9 +271,11 @@ class SourceDocumentsRepository:
         Returns:
             ``(written, removed)``.
         """
-        prune, *write = replace_statements(source_id, records)
+        prune, *rest = replace_statements(source_id, records)
         removed = self._conn.exec_driver_sql(*prune).rowcount
-        written = self._conn.exec_driver_sql(*write[0]).rowcount if write else 0
+        written = self._conn.exec_driver_sql(*rest[0]).rowcount if records else 0
+        for statement in rest[1 if records else 0:]:
+            self._conn.exec_driver_sql(*statement)
         return written, removed
 
     def delete_keys(self, source_id: Any, doc_keys: Iterable[str]) -> int:

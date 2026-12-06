@@ -784,6 +784,33 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def request_documents_repair(self, source_id: str) -> bool:
+        """Mark a source's document catalog as out of step with its index, for the stamp pass to repair.
+
+        Set when a catalog write failed after the chunks it follows were
+        stored: ``metadata.documents_stamped`` becomes ``{"done": false,
+        "repair": true}``, with no visit time, so the pass visits the source
+        first; a document filter reads chunk metadata, not the catalog, until
+        the pass (or a write of the whole catalog) ends it. Not scoped to an
+        owner: the writers that fail act for none.
+
+        Args:
+            source_id: The source's UUID.
+
+        Returns:
+            bool: Whether a row was marked.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), "
+                "'{documents_stamped}', CAST(:value AS jsonb)) WHERE id = CAST(:sid AS uuid)"
+            ),
+            {"sid": str(source_id), "value": json.dumps({"done": False, "repair": True})},
+        )
+        return result.rowcount > 0
+
     def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ()) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 

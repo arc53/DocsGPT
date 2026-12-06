@@ -4,18 +4,30 @@ The pass reads the source under its index lock, works through busy sources
 to the ones it can stamp, and repairs a catalog a sync could not write.
 """
 
+# The FAISS fixture is imported from the stamp tests and taken by name (F811).
+# ruff: noqa: F811
+
 from __future__ import annotations
+
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from docsgpt import worker
 from docsgpt.parser.document_stamp import STAMP_VERSION
 from docsgpt.storage.db.repositories.sources import SourcesRepository
-from tests.worker.test_stamp_documents import (  # noqa: F401 - the fixture is used by name
+from docsgpt.retriever.filters import DocumentFilter, lookup_documents
+from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+from tests.worker.test_stamp_documents import (  # noqa: F401 - the fixture is taken by name
     CONNECTOR_CHUNKS,
     CONNECTOR_MANIFEST,
+    UPLOAD_CHUNKS,
     _connector_source,
+    _mark,
     _stamped_by_source,
+    _upload_source,
     faiss_store,
 )
 
@@ -23,7 +35,7 @@ from tests.worker.test_stamp_documents import (  # noqa: F401 - the fixture is u
 @pytest.mark.unit
 class TestStampReadsUnderTheLock:
     def test_a_manifest_a_sync_wrote_while_the_pass_waited_is_the_one_stamped_from(
-        self, faiss_store, pg_conn, patch_worker_db, held_lock,  # noqa: F811
+        self, faiss_store, pg_conn, patch_worker_db, held_lock,
     ):
         source_id = _connector_source(pg_conn)
         index = faiss_store(source_id, CONNECTOR_CHUNKS)
@@ -78,3 +90,99 @@ class TestBusySources:
         # Busy ones don't count toward the limit; the pass stops once it stamped two.
         assert visited == queue[:7]
         assert (report["stamped"], report["skipped"]) == (2, 5)
+
+
+def _yielding(pg_conn):
+    """A ``db_session`` / ``db_readonly`` stand-in that yields the test's connection."""
+
+    @contextmanager
+    def _yield():
+        yield pg_conn
+
+    return _yield
+
+
+def _filter_reads(pg_conn):
+    return patch("docsgpt.storage.db.session.db_readonly", _yielding(pg_conn))
+
+
+def _rows(pg_conn, source_id) -> dict:
+    return {row["doc_key"]: row for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
+
+
+@pytest.mark.unit
+class TestCatalogRepair:
+    """A catalog write that fails after the chunks were stored leaves the source marked for a repair."""
+
+    def test_a_failed_catalog_write_marks_the_source_for_a_repair_the_pass_visits_first(
+        self, pg_conn, patch_worker_db, monkeypatch,
+    ):
+        repo = SourcesRepository(pg_conn)
+        visited = _upload_source(pg_conn)
+        repo.set_metadata_key(visited, "alice", "documents_stamped", {"version": STAMP_VERSION, "done": False, "at": "x"})
+        source_id = _upload_source(pg_conn)
+        repo.set_metadata_key(
+            source_id, "alice", "documents_stamped", {"version": STAMP_VERSION, "done": True, "legacy": 0, "at": "y"},
+        )
+        monkeypatch.setattr(SourceDocumentsRepository, "upsert", MagicMock(side_effect=RuntimeError("deadlock")))
+        monkeypatch.setattr("docsgpt.vectorstore.staged_rebuild.db_session", _yielding(pg_conn))
+
+        worker._write_document_changes(source_id, [DocumentRecord(doc_key="guide.md", path="guide.md")], ["guide.md"])
+
+        mark = _mark(pg_conn, source_id)
+        assert (mark["done"], mark["repair"]) == (False, True)
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == [source_id, visited]
+
+    def test_a_document_filter_reads_chunk_metadata_while_a_repair_is_pending(self, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [DocumentRecord("old/guide.md", path="old/guide.md")])
+        repo.set_metadata_key(source_id, "alice", "documents_stamped", {"done": True, "legacy": 0})
+        flt = DocumentFilter.parse(path_prefix="old/")
+        with _filter_reads(pg_conn):
+            assert lookup_documents(source_id, flt)[1] is True
+            repo.set_metadata_key(source_id, "alice", "documents_stamped", {"done": False, "repair": True})
+            assert lookup_documents(source_id, flt) is None
+
+    def test_the_stamp_pass_repairs_the_catalog_from_the_chunks(self, faiss_store, pg_conn, patch_worker_db):
+        source_id = _upload_source(pg_conn)
+        faiss_store(source_id, UPLOAD_CHUNKS)
+        worker.stamp_source_documents(source_id)
+        catalog = SourceDocumentsRepository(pg_conn)
+        # What a rebuild whose catalog write failed leaves: a row at the path before, and one of a document gone.
+        catalog.relocate(source_id, [DocumentRecord("Справка/guide.md", path="old/guide.md", filename="guide.md")])
+        catalog.upsert(source_id, [DocumentRecord("gone.md", path="gone.md")])
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+
+        report = worker.stamp_source_documents(source_id)
+
+        # Both documents' rows written from their chunks, and the row of the one gone removed.
+        assert (report["status"], report["documents_repaired"]) == ("stamped", 3), report
+        rows = _rows(pg_conn, source_id)
+        assert set(rows) == {"Справка/guide.md", "notes.html"}
+        assert rows["Справка/guide.md"]["path"] == "Справка/guide.md"
+        assert rows["Справка/guide.md"]["content_hash"] == "sha-guide"
+        mark = _mark(pg_conn, source_id)
+        assert (mark["done"], mark["legacy"], "repair" in mark) == (True, 0, False)
+
+    def test_a_repair_that_fails_stays_pending(self, faiss_store, pg_conn, patch_worker_db, monkeypatch):
+        source_id = _upload_source(pg_conn)
+        faiss_store(source_id, UPLOAD_CHUNKS)
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+        monkeypatch.setattr(
+            worker.incremental, "rewrite_chunks_metadata", MagicMock(side_effect=RuntimeError("store down")),
+        )
+
+        assert worker.stamp_source_documents(source_id)["status"] == "failed"
+
+        mark = _mark(pg_conn, source_id)
+        assert (mark["done"], mark["repair"]) == (False, True)
+
+    def test_a_whole_catalog_written_ends_a_pending_repair(self, pg_conn):
+        source_id = _upload_source(pg_conn)
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+
+        SourceDocumentsRepository(pg_conn).replace_for_source(source_id, [DocumentRecord("guide.md", path="guide.md")])
+
+        assert "repair" not in _mark(pg_conn, source_id)
+        assert str(document_id(source_id, "guide.md")) in {str(row["id"]) for row in _rows(pg_conn, source_id).values()}

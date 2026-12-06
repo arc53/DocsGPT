@@ -141,16 +141,44 @@ def _catalog_writer(source_id: str, documents: Sequence[DocumentRecord]):
 def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord]) -> None:
     """Make ``documents`` the source's catalog, after a swap that could not include it. Never raises.
 
-    A failure leaves the previous rows beside the new index: chunks whose
-    document has no row read as legacy until the next rebuild or stamp pass.
+    A failure leaves the previous rows beside the new index, so the source
+    is marked for a catalog repair (:func:`request_catalog_repair`).
     """
     from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 
     try:
         with db_session() as conn:
             SourceDocumentsRepository(conn).replace_for_source(source_id, documents)
-    except Exception as err:  # noqa: BLE001 - the index is swapped; the catalog catches up next time
+    except Exception as err:  # noqa: BLE001 - the index is swapped; the catalog is repaired from it
         logger.error(f"Could not record the documents of the rebuilt source {source_id}: {err}", exc_info=True)
+        request_catalog_repair(source_id)
+
+
+def request_catalog_repair(source_id: str) -> bool:
+    """Mark a source whose catalog write failed after its chunks were stored for a repair. Never raises.
+
+    Its rows may then name paths, dates or documents its index no longer
+    holds: until the stamp pass rebuilds them from the chunks (or a write of
+    the whole catalog lands), a document filter reads chunk metadata instead
+    (``SourcesRepository.request_documents_repair``). The repair embeds
+    nothing, so the manifest and fingerprint the sync stores stay valid.
+
+    Args:
+        source_id: The source (never a staging id).
+
+    Returns:
+        Whether the mark was written. When it was not, the database refused
+        two writes in a row, and the sync's own writes after it most likely
+        fail as well, which withholds its fingerprint.
+    """
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    try:
+        with db_session() as conn:
+            return SourcesRepository(conn).request_documents_repair(str(source_id))
+    except Exception as err:  # noqa: BLE001 - logged; the catalog stays as the failed write left it
+        logger.error(f"Could not mark the catalog of source {source_id} for a repair: {err}", exc_info=True)
+        return False
 
 
 def _forget_checkpoint(source_id: str) -> None:
