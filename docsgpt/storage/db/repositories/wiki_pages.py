@@ -301,9 +301,11 @@ class WikiPagesRepository:
         """Write a revision's content and title back as a new write (a ``restore`` revision).
 
         A page that still exists is written at its current path (its title
-        kept when the revision has none). A deleted page is made again under
-        its own id at the revision's path, its version carrying on from its
-        history, unless another page holds that path now.
+        kept when the revision has none), locked and matched by id and
+        version, so a page that took its old path is never written. A
+        deleted page is made again under its own id at the revision's path,
+        its version carrying on from its history, unless another page holds
+        that path now.
 
         Args:
             source_id: The wiki source.
@@ -322,15 +324,17 @@ class WikiPagesRepository:
         revision = self._revisions.get(source_id, revision_id)
         if revision is None or revision.get("content") is None:
             raise LookupError(f"No revision {revision_id} to restore in wiki {source_id}")
-        current = self.get_by_id(source_id, revision["page_id"])
+        current = self.get_by_id(source_id, revision["page_id"], lock=True)
         if current is not None:
+            # Written to the row read, by its id and version: a page that moved
+            # since is a conflict, never the page now at its old path.
             return self.upsert(
                 source_id,
                 current["path"],
                 revision["content"],
                 title=revision.get("title"),
-                expected_version=expected_version,
-                expected_id=str(current["id"]) if expected_version is not None else None,
+                expected_version=expected_version if expected_version is not None else int(current["version"]),
+                expected_id=str(current["id"]),
                 edit=edit,
                 restored_from=str(revision["id"]),
             )
@@ -373,12 +377,23 @@ class WikiPagesRepository:
     def _revisions(self) -> "WikiPageRevisionsRepository":
         return WikiPageRevisionsRepository(self._conn)
 
-    def get_by_id(self, source_id: str, page_id: str) -> Optional[dict]:
-        """The page ``page_id`` of the wiki, or ``None``."""
+    def get_by_id(self, source_id: str, page_id: str, *, lock: bool = False) -> Optional[dict]:
+        """The page ``page_id`` of the wiki, or ``None``.
+
+        Args:
+            source_id: The wiki source.
+            page_id: The page.
+            lock: Hold the row (``FOR UPDATE``) until the transaction ends, so
+                no move or edit lands between this read and a write.
+
+        Returns:
+            The page row, or ``None``.
+        """
         if not looks_like_uuid(page_id):
             return None
+        sql = "SELECT * FROM wiki_pages WHERE source_id = CAST(:source_id AS uuid) AND id = CAST(:id AS uuid)"
         row = self._conn.execute(
-            text("SELECT * FROM wiki_pages WHERE source_id = CAST(:source_id AS uuid) AND id = CAST(:id AS uuid)"),
+            text(sql + (" FOR UPDATE" if lock else "")),
             {"source_id": source_id, "id": str(page_id)},
         ).fetchone()
         return row_to_dict(row) if row is not None else None

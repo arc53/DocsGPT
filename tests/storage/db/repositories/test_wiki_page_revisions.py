@@ -277,3 +277,38 @@ def test_a_page_keeps_its_last_50_revisions(pg_conn):
     assert len(history) == 50
     assert history[0]["content"] == str(WIKI_REVISIONS_KEPT + 4)
     assert history[-1]["content"] == "5"
+
+
+class TestRestoreKeepsThePage:
+    def test_a_restore_writes_the_page_it_read_not_the_one_now_at_its_old_path(self, pg_conn, monkeypatch):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "p one", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "p two", edit=HUMAN)
+        first = _history(pg_conn, page["id"])[-1]
+        stale = repo.get_by_id(sid, str(page["id"]))
+        # Between the restore's read and its write, P moves to /b.md and Q takes /a.md.
+        repo.update_path(sid, "/a.md", "/b.md", edit=HUMAN)
+        other = repo.upsert(sid, "/a.md", "q body", edit=HUMAN)
+        monkeypatch.setattr(WikiPagesRepository, "get_by_id", lambda self, source_id, page_id, **kwargs: dict(stale))
+
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, first["id"], WikiEdit(actor="bob", channel="human"))
+        monkeypatch.undo()
+
+        assert repo.get_by_id(sid, str(other["id"]))["content"] == "q body"
+        assert repo.get_by_id(sid, str(page["id"]))["content"] == "p two"
+
+    def test_a_restore_without_a_version_writes_the_page_where_it_is_now(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "p one", edit=HUMAN)
+        repo.upsert(sid, "/a.md", "p two", edit=HUMAN)
+        first = _history(pg_conn, page["id"])[-1]
+        repo.update_path(sid, "/a.md", "/b.md", edit=HUMAN)
+        other = repo.upsert(sid, "/a.md", "q body", edit=HUMAN)
+
+        restored = repo.restore(sid, first["id"], WikiEdit(actor="bob", channel="human"))
+
+        assert (restored["id"], restored["path"], restored["content"]) == (page["id"], "/b.md", "p one")
+        assert repo.get_by_id(sid, str(other["id"]))["content"] == "q body"
