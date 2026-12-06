@@ -2760,6 +2760,22 @@ class TestGraphEvidenceLive:
         store.delete_chunks(source_id, ["c9"])
         assert store.count_nodes(source_id) == 0
 
+    def test_a_node_kept_only_by_another_chunks_edge_loses_the_deleted_chunks_description(
+        self, store, source_id, embeddings
+    ):
+        """PR #3441 F15: c2 relates Acme to Globex without naming Globex as an entity; c1 alone described it."""
+        store.apply_chunk(source_id, "c1", [self._entity("Globex", "organization", "Secret buyer (c1)")], [], {})
+        store.apply_chunk(source_id, "c2", [self._entity("Acme", "organization", "A company")],
+                          [{"source": "Acme", "target": "Globex", "type": "acquired", "description": "d"}], {})
+
+        store.delete_chunks(source_id, ["c1"])
+
+        globex = store.get_node_by_normalized(source_id, "globex")
+        assert globex is not None  # c2's edge keeps the endpoint
+        assert "Secret buyer" not in (globex["description"] or "")
+        embedded = [text for call in embeddings.calls for text in call]
+        assert any(text.startswith("Globex") and "Secret buyer" not in text for text in embedded)
+
     def test_a_relationship_endpoint_spelled_as_one_of_two_same_named_entities_joins_that_one(
         self, store, source_id
     ):

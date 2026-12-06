@@ -2856,8 +2856,9 @@ class GraphStore:
         from the links left), the chunk ids leave every edge (an edge left
         with none goes), a touched node with no link and no edge left goes,
         the surviving nodes and edges are derived again from the assertions
-        left (D32; a graph without assertions keeps its text), and degrees
-        are recounted. The caller holds the source lock and decides what
+        left (D32; a graph without assertions keeps its text), a node that
+        had assertions and is kept only by another chunk's edge loses its
+        description, and degrees are recounted. The caller holds the source lock and decides what
         becomes of the chunks' checkpoint rows.
 
         Args:
@@ -2947,6 +2948,25 @@ class GraphStore:
         changed_nodes, changed_edges = GraphStore._derive_from_assertions(
             cursor, source_id, list(touched | asserted_nodes), list(set(stripped) | asserted_edges)
         )
+        # A node only another chunk's relationship keeps (an endpoint that
+        # chunk did not name as an entity) has nothing left to derive from:
+        # what the deleted chunks said about it goes. A node with no assertion
+        # ever (a graph built before them) is never in ``asserted_nodes``.
+        if asserted_nodes:
+            cursor.execute(
+                """
+                UPDATE graph_nodes n SET description = NULL
+                WHERE n.source_id = %s AND n.id = ANY(%s::uuid[])
+                  AND COALESCE(n.description, '') <> ''
+                  AND NOT EXISTS (SELECT 1 FROM graph_assertions a WHERE a.source_id = n.source_id AND a.node_id = n.id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM graph_node_chunks c WHERE c.source_id = n.source_id AND c.node_id = n.id
+                  )
+                RETURNING n.id;
+                """,
+                (source_id, sorted(asserted_nodes)),
+            )
+            changed_nodes = list(dict.fromkeys(changed_nodes + [str(row[0]) for row in cursor.fetchall()]))
         if changed is not None:
             changed["nodes"] = changed_nodes
             changed["edges"] = changed_edges
