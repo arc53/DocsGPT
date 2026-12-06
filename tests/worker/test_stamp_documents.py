@@ -183,14 +183,19 @@ class TestStampOnStores:
         assert len(chunks) == 3
         assert all(chunk["metadata"].get("doc_id") for chunk in chunks)
         by_source = _stamped_by_source(index.open())
-        guide = by_source["f3a9/guide.md"]
-        assert guide["doc_id"] == str(document_id(source_id, "Справка/guide.md"))
-        assert (guide["path"], guide["filename"], guide["title"]) == ("Справка/guide.md", "guide.md", "guide.md")
+        guide_id = str(document_id(source_id, "Справка/guide.md"))
+        # Both of the guide's chunks recover its identity, not only the one the by-source map keeps.
+        guides = [chunk["metadata"] for chunk in chunks if chunk["metadata"]["source"] == "f3a9/guide.md"]
+        assert len(guides) == 2
+        for guide in guides:
+            assert (guide["doc_id"], guide["path"], guide["filename"], guide["title"]) == (
+                guide_id, "Справка/guide.md", "guide.md", "guide.md",
+            )
         assert by_source["notes.html"]["title"] == "Release notes"
         rows = {row["doc_key"]: row for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
         assert set(rows) == {"Справка/guide.md", "notes.html"}
         assert rows["Справка/guide.md"]["content_hash"] == "sha-guide"
-        assert str(rows["Справка/guide.md"]["id"]) == guide["doc_id"]
+        assert str(rows["Справка/guide.md"]["id"]) == guide_id
         mark = _mark(pg_conn, source_id)
         assert (mark["version"], mark["done"], mark["legacy"]) == (STAMP_VERSION, True, 0)
 
