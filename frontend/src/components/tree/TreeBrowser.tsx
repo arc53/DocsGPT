@@ -18,7 +18,15 @@ import {
 } from '../../utils/dateTimeUtils';
 import { formatBytes } from '../../utils/stringUtils';
 import userService from '../../api/services/userService';
-import { ExternalLink, Eye, File, FileText, Folder, Hand } from 'lucide-react';
+import {
+  ExternalLink,
+  Eye,
+  File,
+  FileText,
+  Folder,
+  Hand,
+  Info,
+} from 'lucide-react';
 import { pageAddress, webHref, withPageTitles } from './pages';
 import { EmptyState } from '../ui/empty-state';
 import { useLoaderState } from '../../hooks';
@@ -29,6 +37,7 @@ import Chunks, {
 import type { LinkedChunk } from '../chunkUtils';
 import { FileFetchMark, FileFetchTag, FolderFetchMark } from './FetchMarks';
 import { folderFetchCounts } from './fetchLevels';
+import DocumentDetailsPanel from './DocumentDetailsPanel';
 import ItemBar from './ItemBar';
 import PathHeader, { type Crumb } from './PathHeader';
 import SourceNavigator from './SourceNavigator';
@@ -70,12 +79,15 @@ interface TreeMarks {
   addedByHand: number;
   /** Their tokens. */
   addedByHandTokens: number;
+  /** The source's provider ("google_drive", "github"), for a document's details. */
+  provider: string | null;
 }
 
 const NO_MARKS: TreeMarks = {
   fetchFailures: {},
   addedByHand: 0,
   addedByHandTokens: 0,
+  provider: null,
 };
 
 /** The marks in a `/api/directory_structure` response. */
@@ -83,6 +95,8 @@ function marksOf(data: unknown): TreeMarks {
   const body = (data && typeof data === 'object' ? data : {}) as {
     fetch_failures?: unknown;
     manual_chunks?: { unattached?: unknown; unattached_tokens?: unknown };
+    manual_chunks?: { unattached?: unknown };
+    provider?: unknown;
   };
   const failures =
     body.fetch_failures && typeof body.fetch_failures === 'object'
@@ -92,6 +106,7 @@ function marksOf(data: unknown): TreeMarks {
     fetchFailures: failures,
     addedByHand: Number(body.manual_chunks?.unattached) || 0,
     addedByHandTokens: Number(body.manual_chunks?.unattached_tokens) || 0,
+    provider: typeof body.provider === 'string' ? body.provider : null,
   };
 }
 
@@ -340,6 +355,12 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
   const [openChunkPosition, setOpenChunkPosition] =
     useState<OpenChunkPosition>(null);
   const chunksControllerRef = useRef<ChunksController | null>(null);
+  // The file whose details panel is open (D36); kept while it closes.
+  const [detailsFile, setDetailsFile] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   // Set on every mount: StrictMode unmounts and mounts again, and a flag
   // that only ever turned false dropped every later refresh.
@@ -608,6 +629,26 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     },
   });
 
+  /** A file's Details: its catalog row in a side panel (D36). */
+  const buildDetailsOption = (path: string, name: string): MenuOption => ({
+    icon: Info,
+    label: t('settings.sources.details.action'),
+    onClick: () => {
+      setDetailsFile({ id: path, name });
+      setDetailsOpen(true);
+    },
+  });
+
+  /** A file's options with Details after View (first when View isn't there). */
+  const withDetails = (
+    options: MenuOption[],
+    view: MenuOption,
+    details: MenuOption,
+  ): MenuOption[] => {
+    const at = options.indexOf(view) + 1;
+    return [...options.slice(0, at), details, ...options.slice(at)];
+  };
+
   const resolveRowMenuOptions = (
     name: string,
     isFile: boolean,
@@ -616,17 +657,22 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     node?: FileNode,
   ): MenuOption[] => {
     const defaultViewOption = buildDefaultViewOption(name, isFile, displayName);
-    if (getRowMenuOptions) {
-      return getRowMenuOptions({
-        name,
-        isFile,
-        itemId,
-        displayName,
-        node,
-        defaultViewOption,
-      });
-    }
-    return [defaultViewOption];
+    const options = getRowMenuOptions
+      ? getRowMenuOptions({
+          name,
+          isFile,
+          itemId,
+          displayName,
+          node,
+          defaultViewOption,
+        })
+      : [defaultViewOption];
+    if (!isFile) return options;
+    return withDetails(
+      options,
+      defaultViewOption,
+      buildDetailsOption([...currentPath, name].join('/'), displayName ?? name),
+    );
   };
 
   const renderRowActionsCell = (
@@ -774,6 +820,9 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         <TableRow
           key={itemId}
           onClick={() => handleFileClick(name, displayName)}
+          selected={
+            detailsOpen && detailsFile?.id === [...currentPath, name].join('/')
+          }
         >
           <TableCell width="40%" align="left">
             <div className="flex min-w-0 items-center gap-2">
@@ -996,6 +1045,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         option !== defaultViewOption &&
         !(singleFile && option.variant === 'destructive'),
     );
+    options.unshift(buildDetailsOption(file.id, file.name));
     const url = pages ? webHref(node?.url) : null;
     const tokens = node?.token_count ?? 0;
     const fetched =
@@ -1232,6 +1282,28 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         : renderPathNavigation()}
       {renderContent()}
       {extraContent}
+      <DocumentDetailsPanel
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        sourceId={docId}
+        path={detailsFile?.id ?? null}
+        name={detailsFile?.name ?? ''}
+        node={
+          detailsFile
+            ? (fileAt(directoryStructure, detailsFile.id) ?? undefined)
+            : undefined
+        }
+        chunks={
+          detailsFile && openFileChunks?.id === detailsFile.id
+            ? openFileChunks.total
+            : null
+        }
+        provider={marks.provider}
+        web={pages}
+        fetchFailure={
+          detailsFile ? marks.fetchFailures[detailsFile.id] : undefined
+        }
+      />
     </div>
   );
 };

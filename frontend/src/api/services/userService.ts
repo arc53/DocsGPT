@@ -464,6 +464,16 @@ const userService = {
       endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt, docId),
       token,
     ),
+  /** One document of a source by its tree path: its catalog row and failed fetches. */
+  getSourceDocument: (
+    sourceId: string,
+    path: string,
+    token: string | null,
+  ): Promise<Response> =>
+    throttledApiClient.get(
+      endpoints.USER.SOURCE_DOCUMENT(sourceId, path),
+      token,
+    ),
   addChunk: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.ADD_CHUNK, data, token),
   deleteChunk: (

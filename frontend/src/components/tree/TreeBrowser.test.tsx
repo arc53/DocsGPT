@@ -54,6 +54,14 @@ vi.mock('../../api/services/userService', () => ({
       ok: true,
       json: async () => ({ chunk_id: 'c1' }),
     })),
+    getSourceDocument: vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        document: { title: 'Master Services Agreement', path: 'readme.md' },
+        fetch_failure: null,
+      }),
+    })),
   },
 }));
 
@@ -200,6 +208,42 @@ describe('TreeBrowser', () => {
     expect(tag?.textContent).toBe('settings.sources.fetchFailing');
     expect(bar?.textContent).toContain('settings.sources.fetchFailingSince');
     expect(bar?.textContent).not.toContain('settings.sources.staleSince');
+  });
+
+  it("a file row's ⋯ has Details after View, which opens its panel and selects the row", async () => {
+    state.extra = { provider: 'google_drive' };
+    await render(NESTED, { getRowMenuOptions: rowMenu });
+    const row = () =>
+      Array.from(container.querySelectorAll('tbody tr')).find((tr) =>
+        tr.textContent?.includes('readme.md'),
+      ) as HTMLElement;
+    const trigger = row().querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.menuAlt"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger.click();
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    expect(items.map((el) => el.textContent)).toEqual([
+      'settings.sources.view',
+      'settings.sources.details.action',
+      'open readme.md',
+      'delete readme.md',
+    ]);
+    await act(async () => items[1].click());
+    expect(userService.getSourceDocument).toHaveBeenLastCalledWith(
+      'doc',
+      'readme.md',
+      null,
+    );
+    const panel = document.querySelector('[role="dialog"]')!;
+    expect(panel.textContent).toContain('Master Services Agreement');
+    expect(row().getAttribute('aria-current')).toBe('true');
   });
 
   it('lists the hand-added chunks whose file is gone under Added by hand, last in the table and the navigator', async () => {
@@ -643,6 +687,7 @@ describe('TreeBrowser', () => {
       bar.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(await openItemMenu()).toEqual([
+      'settings.sources.details.action',
       'open readme.md',
       'delete readme.md',
     ]);
@@ -663,7 +708,7 @@ describe('TreeBrowser', () => {
     );
   });
 
-  it('the last item has no Delete; with nothing else, no menu at all', async () => {
+  it('the last item has no Delete; Details stays', async () => {
     const deleteOnly = vi.fn(
       ({ defaultViewOption }: RowMenuContext): MenuOption[] => [
         defaultViewOption,
@@ -677,9 +722,12 @@ describe('TreeBrowser', () => {
       },
     );
     expect(itemBar()?.textContent).toContain('a.pdf');
-    expect(
-      itemBar()!.querySelector('button[aria-label="settings.sources.menuAlt"]'),
-    ).toBeNull();
+    expect(await openItemMenu()).toEqual(['settings.sources.details.action']);
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
 
     await render(
       { 'a.pdf': { type: 'pdf' } },
@@ -687,7 +735,10 @@ describe('TreeBrowser', () => {
         getRowMenuOptions: rowMenu,
       },
     );
-    expect(await openItemMenu()).toEqual(['open a.pdf']);
+    expect(await openItemMenu()).toEqual([
+      'settings.sources.details.action',
+      'open a.pdf',
+    ]);
   });
 
   it.each([

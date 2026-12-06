@@ -120,6 +120,8 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/sources/defaults',
     SOURCE_WORKSPACE: (id: string) =>
       `/api/sources/${encodeURIComponent(id)}/workspace`,
+    SOURCE_DOCUMENT: (id: string, path: string) =>
+      `/api/sources/${encodeURIComponent(id)}/documents?${new URLSearchParams({ path }).toString()}`,
     SOURCE_CHUNK: (
       id: string,
       chunkKey: string,
