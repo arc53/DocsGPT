@@ -4755,6 +4755,12 @@
         "reingest": "Esta fuente se indexó con otro modelo de embeddings. Vuelve a indexarla para editar sus fragmentos.",
         "save": "No se pudo guardar el fragmento"
       },
+      "chunkLocation": {
+        "page": "pág. {{value}}",
+        "pages": "págs. {{value}}",
+        "row": "fila {{value}}",
+        "rows": "filas {{value}}"
+      },
       "chunkPosition": "Fragmento {{n}} de {{total}} · {{tokens}} tokens",
       "chunkPositionUnplaced": "Fragmento editado · {{tokens}} tokens",
       "chunkRange_many": "{{from}}–{{to}} de {{formatted}} fragmentos",

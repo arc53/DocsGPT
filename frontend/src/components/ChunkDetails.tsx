@@ -44,7 +44,7 @@ export default function ChunkDetails({
 
   const documentPath = chunkDocument(metadata);
   const title = chunkTitle(metadata);
-  const location = chunkLocation(metadata);
+  const location = chunkLocation(metadata, t);
   const modified = chunkModified(metadata);
   const author = chunkAuthor(metadata);
   const link = chunkLink(metadata);

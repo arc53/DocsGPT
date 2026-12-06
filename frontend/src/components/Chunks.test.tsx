@@ -350,7 +350,9 @@ describe('Chunks', () => {
         url: 'https://example.com/msa.pdf',
       },
     };
-    const LOCATION = 'p. 14 · § § 7 Liability › 7.2 Limitation of liability';
+    // The page word is a key (the mock t prints it); the heading stays.
+    const LOCATION =
+      'settings.sources.chunkLocation.page {"value":"14"} · § § 7 Liability › 7.2 Limitation of liability';
 
     const serve = (...chunks: Record<string, unknown>[]) =>
       service.getDocumentChunks.mockImplementation(
@@ -476,7 +478,7 @@ describe('Chunks', () => {
       expect(detailsToggle().getAttribute('aria-expanded')).toBe('true');
       expect(rows()).toContainEqual([
         'settings.sources.chunkDetails.location',
-        'p. 15',
+        'settings.sources.chunkLocation.page {"value":"15"}',
       ]);
     });
 
@@ -505,7 +507,7 @@ describe('Chunks', () => {
       await act(async () => tile()!.click());
       await act(async () => buttonByText('modals.chunk.edit')!.click());
       expect(drawer()!.textContent).toContain(
-        `settings.sources.editChunkDescriptionLoc {"file":"contracts/Halvorsen MSA.pdf","n":1,"location":"${LOCATION}"`,
+        `settings.sources.editChunkDescriptionLoc {"file":"contracts/Halvorsen MSA.pdf","n":1,"location":${JSON.stringify(LOCATION)}`,
       );
 
       // The saved copy is fetched again; until it lands the edit shows no

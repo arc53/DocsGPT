@@ -4589,6 +4589,12 @@
         "reingest": "Diese Quelle wurde mit einem anderen Embedding-Modell indexiert. Indexiere sie neu, um ihre Chunks zu bearbeiten.",
         "save": "Der Chunk konnte nicht gespeichert werden"
       },
+      "chunkLocation": {
+        "page": "S. {{value}}",
+        "pages": "S. {{value}}",
+        "row": "Zeile {{value}}",
+        "rows": "Zeilen {{value}}"
+      },
       "chunkPosition": "Chunk {{n}} von {{total}} · {{tokens}} Tokens",
       "chunkPositionUnplaced": "Bearbeiteter Chunk · {{tokens}} Tokens",
       "chunkRange_one": "{{from}}–{{to}} von {{formatted}} Chunk",

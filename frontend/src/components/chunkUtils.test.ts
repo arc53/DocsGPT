@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import i18next from 'i18next';
 
+import i18n from '../locale/i18n';
 import {
   abbreviateCount,
   chunkAuthor,
@@ -96,6 +97,26 @@ describe('abbreviateCount', () => {
 });
 
 describe('chunkLocation', () => {
+  afterEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
+  it('words pages and rows in the app language; numbers, times and headings stay', async () => {
+    await i18n.changeLanguage('de');
+    expect(
+      chunkLocation({
+        loc: { page_start: 3, page_end: 5, heading_path: ['A'] },
+      }),
+    ).toBe('S. 3–5 · § A');
+    expect(chunkLocation({ loc: { page_start: 14 } })).toBe('S. 14');
+    expect(
+      chunkLocation({ loc: { sheet: 'Q1', row_start: 2, row_end: 40 } }),
+    ).toBe('Q1 · Zeilen 2–40');
+    expect(chunkLocation({ loc: { row_start: 7, t_start: 65 } })).toBe(
+      '1:05 · Zeile 7',
+    );
+  });
+
   it('reads pages, headings, a time range and a sheet, as answers cite them', () => {
     expect(
       chunkLocation({

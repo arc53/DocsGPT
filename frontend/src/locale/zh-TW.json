@@ -4546,6 +4546,12 @@
         "reingest": "此來源由其他嵌入模型建立索引。請重新索引後再編輯其分塊。",
         "save": "無法儲存文本塊"
       },
+      "chunkLocation": {
+        "page": "第 {{value}} 頁",
+        "pages": "第 {{value}} 頁",
+        "row": "第 {{value}} 列",
+        "rows": "第 {{value}} 列"
+      },
       "chunkPosition": "第 {{n}} 個文本塊，共 {{total}} 個 · {{tokens}} Token",
       "chunkPositionUnplaced": "已編輯的文本塊 · {{tokens}} Token",
       "chunkRange_one": "第 {{from}}–{{to}} 個，共 {{formatted}} 個文本塊",

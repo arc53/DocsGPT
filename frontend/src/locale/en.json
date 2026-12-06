@@ -4610,6 +4610,12 @@
         "reingest": "This source was indexed with a different embedding model. Re-ingest it to edit its chunks.",
         "save": "Could not save the chunk"
       },
+      "chunkLocation": {
+        "page": "p. {{value}}",
+        "pages": "pp. {{value}}",
+        "row": "row {{value}}",
+        "rows": "rows {{value}}"
+      },
       "chunkPosition": "Chunk {{n}} of {{total}} · {{tokens}} tokens",
       "chunkPositionUnplaced": "Edited chunk · {{tokens}} tokens",
       "chunkRange_one": "{{from}}–{{to}} of {{formatted}} chunk",

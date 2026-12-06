@@ -4546,6 +4546,12 @@
         "reingest": "このソースは別の埋め込みモデルでインデックス化されています。チャンクを編集するには再インデックスしてください。",
         "save": "チャンクを保存できませんでした"
       },
+      "chunkLocation": {
+        "page": "{{value}} ページ",
+        "pages": "{{value}} ページ",
+        "row": "{{value}} 行目",
+        "rows": "{{value}} 行目"
+      },
       "chunkPosition": "チャンク {{n}} / {{total}} · {{tokens}} トークン",
       "chunkPositionUnplaced": "編集済みチャンク · {{tokens}} トークン",
       "chunkRange_one": "チャンク {{formatted}}件中 {{from}}–{{to}}件",

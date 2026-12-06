@@ -3,7 +3,7 @@
  * the formatting rules are unit-testable in isolation.
  */
 
-import i18next from 'i18next';
+import i18next, { type TFunction } from 'i18next';
 
 import { ChunkType } from '../settings/types';
 import { formatCount, intlLocale } from '../utils/dateTimeUtils';
@@ -95,20 +95,31 @@ const whole = (value: number) => String(Math.trunc(value));
 
 /**
  * Where in its document a chunk sits, from its `loc`: pages, headings, a time
- * range, a sheet and its rows. The parts and their wording are the ones the
- * model and the citations read (`retriever/labels.py` `location_of`), joined
- * with " · " for the meta line.
+ * range, a sheet and its rows, joined with " · " for the meta line. The parts
+ * are the ones the model and the citations read (`retriever/labels.py`
+ * `location_of`); the page and row words are the UI language's here, while
+ * the model's labels stay English.
  *
  * @param metadata The chunk's metadata.
+ * @param t The translate function; a component passes its own, so the words
+ *   follow a language change.
  * @returns e.g. "p. 14 · § 7 Liability › 7.2 Limitation", or null.
  */
-export function chunkLocation(metadata: ChunkType['metadata']): string | null {
+export function chunkLocation(
+  metadata: ChunkType['metadata'],
+  t: TFunction = i18next.t,
+): string | null {
   const loc = metadata?.loc as unknown;
   if (!loc || typeof loc !== 'object' || Array.isArray(loc)) return null;
   const at = loc as Record<string, unknown>;
   const parts: string[] = [];
   const pages = locSpan(at.page_start, at.page_end, whole);
-  if (pages) parts.push(`${pages.range ? 'pp.' : 'p.'} ${pages.text}`);
+  if (pages)
+    parts.push(
+      t(`settings.sources.chunkLocation.${pages.range ? 'pages' : 'page'}`, {
+        value: pages.text,
+      }),
+    );
   if (Array.isArray(at.heading_path)) {
     const names = at.heading_path.map(cleanText).filter(Boolean);
     if (names.length) parts.push(`§ ${names.join(' › ')}`);
@@ -118,7 +129,12 @@ export function chunkLocation(metadata: ChunkType['metadata']): string | null {
   const sheet = cleanText(at.sheet);
   if (sheet) parts.push(sheet);
   const rows = locSpan(at.row_start, at.row_end, whole);
-  if (rows) parts.push(`${rows.range ? 'rows' : 'row'} ${rows.text}`);
+  if (rows)
+    parts.push(
+      t(`settings.sources.chunkLocation.${rows.range ? 'rows' : 'row'}`, {
+        value: rows.text,
+      }),
+    );
   return parts.length ? parts.join(LOCATION_SEPARATOR) : null;
 }
 

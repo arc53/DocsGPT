@@ -4755,6 +4755,12 @@
         "reingest": "Cette source a été indexée avec un autre modèle d’embeddings. Réindexez-la pour modifier ses fragments.",
         "save": "Impossible d’enregistrer le fragment"
       },
+      "chunkLocation": {
+        "page": "p. {{value}}",
+        "pages": "p. {{value}}",
+        "row": "ligne {{value}}",
+        "rows": "lignes {{value}}"
+      },
       "chunkPosition": "Fragment {{n}} sur {{total}} · {{tokens}} jetons",
       "chunkPositionUnplaced": "Fragment modifié · {{tokens}} jetons",
       "chunkRange_many": "{{from}}–{{to}} sur {{formatted}} fragments",

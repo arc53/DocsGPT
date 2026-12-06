@@ -979,9 +979,9 @@ const Chunks: React.FC<ChunksProps> = ({
                   tokens: formatChunkTokens(chunk.metadata),
                 })}
           </span>
-          {chunkLocation(chunk.metadata) ? (
+          {chunkLocation(chunk.metadata, t) ? (
             <span className="wrap-break-word" data-testid="chunk-location">
-              {chunkLocation(chunk.metadata)}
+              {chunkLocation(chunk.metadata, t)}
             </span>
           ) : null}
           {chunk.metadata?.chunk_origin === 'manual' ? (
@@ -1136,11 +1136,11 @@ const Chunks: React.FC<ChunksProps> = ({
                   tokens: formatChunkTokens(openChunk.metadata),
                   interpolation: { escapeValue: false },
                 })
-              : chunkLocation(openChunk.metadata)
+              : chunkLocation(openChunk.metadata, t)
                 ? t('settings.sources.editChunkDescriptionLoc', {
                     file: fileLabel,
                     n: openPosition,
-                    location: chunkLocation(openChunk.metadata),
+                    location: chunkLocation(openChunk.metadata, t),
                     tokens: formatChunkTokens(openChunk.metadata),
                     interpolation: { escapeValue: false },
                   })
