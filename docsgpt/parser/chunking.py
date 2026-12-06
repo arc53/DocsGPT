@@ -103,6 +103,12 @@ class Chunker:
         # Each chunk after the first starts with up to ``chunk_overlap`` tokens
         # of the text before it, so its own piece has that much less room.
         overlap = self.chunk_overlap
+        if duplicate_headers:
+            # The header and the overlap together must leave the same share for
+            # new text the header alone must, or each chunk adds a token or two
+            # of it: the overlap gives way, the header (checked above) stays.
+            min_body = int(self.max_tokens * _MIN_BODY_BUDGET_RATIO)
+            overlap = max(0, min(overlap, with_header_budget - min_body))
         rest_budget = max(1, (with_header_budget if duplicate_headers else self.max_tokens) - overlap)
         try:
             body_pieces = split_to_token_limit(

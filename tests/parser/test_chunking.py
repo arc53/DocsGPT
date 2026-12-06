@@ -482,3 +482,26 @@ class TestChunkerHeaderBudgetEdges:
         assert "".join(c.text for c in chunks) == text
         assert all(counter.count(c.text) <= 8 for c in chunks)
         assert all(c.extra_info["token_count"] == counter.count(c.text) for c in chunks)
+
+
+@pytest.mark.unit
+class TestChunkerOverlapWithDuplicatedHeader:
+    """Review F01: the header guard runs before the overlap is reserved."""
+
+    def test_header_plus_overlap_leave_room_for_new_text(self):
+        """A header of 56% plus the maximum overlap (50%) left a one-token body piece per chunk.
+
+        Scaled from the review's 1250 / 700 / 625 case: each chunk carried the header,
+        the overlap and a single new token, so a 2000-token body became ~2000 chunks.
+        """
+        chunker = Chunker(max_tokens=100, min_tokens=5, duplicate_headers=True, chunk_overlap=50)
+        chunker.counter = HuggingFaceCounter(CharTokenizer(), "char")
+        header = ("h" * 54) + "\n" + "\n" + "\n"  # 57 tokens: passes the 25% body guard on its own
+        body = "b" * 2000
+        doc = Document(text=f"{header}{body}", doc_id="doc1")
+
+        result = chunker.split_document(doc)
+
+        # Before the overlap change, the same header gave 2000 / 43 ~= 47 chunks.
+        assert len(result) <= 100, f"{len(result)} chunks for a 2000-token body"
+        assert all(c.extra_info["token_count"] <= chunker.max_tokens for c in result)
