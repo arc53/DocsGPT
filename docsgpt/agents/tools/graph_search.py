@@ -32,7 +32,7 @@ from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.graphrag import graphrag_available
-from docsgpt.retriever.labels import labels_from_metadata
+from docsgpt.retriever.labels import UNTITLED, labels_from_metadata, prompt_fields
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,24 @@ def _distance(row: Dict[str, Any]) -> float:
         return float(row.get("distance"))
     except (TypeError, ValueError):
         return float("inf")
+
+
+def prompt_title(doc: Dict[str, Any]) -> str:
+    """The name the model sees for a cited document: its screened title, else ``"Untitled"``.
+
+    Read through ``prompt_fields``, as a search hit's header is: a title a
+    retrieval control withheld is left out there, and so is its file-name
+    fallback, so a withheld title never reaches the model through the
+    ``filename`` label (which repeats the title when the chunk names no file).
+    The document keeps its labels for the client's citation.
+
+    Args:
+        doc: A screened citation document.
+
+    Returns:
+        str: The title, on one line.
+    """
+    return next((value for name, value in prompt_fields(doc) if name == "source"), "") or UNTITLED
 
 
 def citation_doc(source_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
@@ -257,7 +275,7 @@ class GraphSearchTool(Tool):
         for doc in docs:
             if doc not in self.retrieved_docs:
                 self.retrieved_docs.append(doc)
-            header = doc["filename"] or doc["title"]
+            header = prompt_title(doc)
             # Numbered from the answer's registry so a ``[n]`` the model
             # writes for this page opens it.
             number = register_citation(self.config.get("citation_registry"), doc)
@@ -274,7 +292,8 @@ class GraphSearchTool(Tool):
         like a page this tool reads, numbered from the answer's registry so a
         ``[n]`` the model writes opens it, and kept as a retrieved document.
         A fact's quote is shown only while the screened chunk still contains
-        it: a withheld chunk shows its label alone.
+        it: a withheld chunk shows its label alone. The label names the
+        document by its screened title (``prompt_title``).
 
         Args:
             source_id: The source.
@@ -282,8 +301,8 @@ class GraphSearchTool(Tool):
                 ``GraphStore.evidence_for``.
 
         Returns:
-            ``{node or edge id: ['[n] file: "quote"' or '[n] file']}``; without
-            a registry the label is the file alone.
+            ``{node or edge id: ['[n] title: "quote"' or '[n] title']}``; without
+            a registry the label is the title alone.
         """
         chunk_ids = list(dict.fromkeys(row["chunk_id"] for rows in evidence.values() for row in rows))
         if not chunk_ids:
@@ -298,7 +317,7 @@ class GraphSearchTool(Tool):
         for chunk_id, doc in zip(found, docs):
             if doc not in self.retrieved_docs:
                 self.retrieved_docs.append(doc)
-            header = doc.get("filename") or doc.get("title") or chunk_id
+            header = prompt_title(doc)
             number = register_citation(self.config.get("citation_registry"), doc)
             labels[chunk_id] = (f"[{number}] {header}" if number else header, doc)
         cited: Dict[str, List[str]] = {}
