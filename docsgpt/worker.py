@@ -12121,22 +12121,27 @@ def stamp_source_documents(
     report: Dict[str, Any] = {"source_id": str(source_id)}
     if not _stamp_rewrites_in_place():
         return {**report, "status": "skipped", "reason": "store_reembeds"}
-    with db_readonly() as conn:
-        sources = SourcesRepository(conn)
-        row = sources.get_by_id(str(source_id))
-        remote_files = sources.get_remote_files(str(source_id)) if row else None
-    if row is None:
+    if not looks_like_uuid(str(source_id)):
         return {**report, "status": "skipped", "reason": "not_found"}
     try:
-        with source_index_lock(str(row["id"]), wait_seconds=wait_seconds):
-            return {**report, **_stamp_source(row, remote_files, dry_run)}
+        # The lock first, then the row and manifest: read before it, they may
+        # predate a sync that finished meanwhile and wrote the chunks scanned.
+        with source_index_lock(str(uuid.UUID(str(source_id))), wait_seconds=wait_seconds):
+            with db_readonly() as conn:
+                sources = SourcesRepository(conn)
+                row = sources.get_by_id(str(source_id))
+                remote_files = sources.get_remote_files(str(source_id)) if row else None
+            if row is None:
+                return {**report, "status": "skipped", "reason": "not_found"}
+            try:
+                return {**report, **_stamp_source(row, remote_files, dry_run)}
+            except Exception as err:  # noqa: BLE001 - one source's failure is reported, the rest still run
+                logging.exception("The stamp pass failed on source %s", source_id)
+                if not dry_run:
+                    _mark_stamped(row, done=False)
+                return {**report, "status": "failed", "error": str(err)[:1024]}
     except SourceBusy:
         return {**report, "status": "skipped", "reason": "busy"}
-    except Exception as err:  # noqa: BLE001 - one source's failure is reported, the rest still run
-        logging.exception("The stamp pass failed on source %s", source_id)
-        if not dry_run:
-            _mark_stamped(row, done=False)
-        return {**report, "status": "failed", "error": str(err)[:1024]}
 
 
 def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run: bool = False) -> Dict[str, Any]:
