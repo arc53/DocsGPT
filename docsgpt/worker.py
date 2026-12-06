@@ -3709,7 +3709,9 @@ def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any)
         return None
     from docsgpt.version import __version__
 
-    # A new release may read upstream differently (new metadata, a better extractor): its first sync loads.
+    # A new release may read upstream differently (new metadata): its first sync loads instead of
+    # skipping the whole source. Files whose validators still match (an ETag, a blob sha, a 304) are
+    # not read again even then; a parser fix that changes their text bumps ``_REMOTE_INGEST_VERSION``.
     payload = {"loader": found, "input": source_data, "release": __version__}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
