@@ -10,6 +10,7 @@ where in it the chunk sits. Its link is added by the source's attribution
 from __future__ import annotations
 
 import email.utils
+import math
 import os
 import uuid
 from datetime import date, datetime, timezone
@@ -228,7 +229,11 @@ def author_of(metadata: Dict[str, Any]) -> Optional[str]:
 
 
 def _number(value: Any) -> Optional[float]:
-    """``value`` as a non-negative number, or ``None``."""
+    """``value`` as a finite, non-negative number, or ``None``.
+
+    ``loc`` is writable through the chunk API, so ``"inf"`` or ``"nan"`` can
+    reach here; formatting one would raise and stop the source's retrieval.
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, str):
@@ -236,8 +241,13 @@ def _number(value: Any) -> Optional[float]:
             value = float(value)
         except ValueError:
             return None
-    if isinstance(value, (int, float)) and value >= 0:
-        return float(value)
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        if math.isfinite(number) and number >= 0:
+            return number
     return None
 
 

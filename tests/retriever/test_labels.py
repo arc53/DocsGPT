@@ -151,6 +151,20 @@ class TestDocumentLabels:
         labels = labels_from_metadata({"loc": loc}, "t", "s")
         assert labels.get("location") == expected
 
+    @pytest.mark.parametrize("loc", [
+        {"t_start": "inf"},
+        {"t_start": float("inf"), "t_end": 10},
+        {"page_start": "Infinity"},
+        {"row_start": "-inf", "sheet": None},
+        {"t_start": "nan"},
+    ])
+    def test_a_location_that_is_no_finite_number_is_left_out(self, loc):
+        # ``loc`` is writable through the chunk API; labelling must never raise and stop a source's retrieval.
+        assert "location" not in labels_from_metadata({"loc": loc}, "t", "s")
+
+    def test_a_malformed_end_keeps_its_start(self):
+        assert labels_from_metadata({"loc": {"t_start": 60, "t_end": "inf"}}, "t", "s")["location"] == "1:00"
+
     def test_an_s3_object_shows_its_key_as_location(self):
         metadata = {"doc_key": "s3://bucket/reports/q1.pdf", "path": "reports/q1.pdf", "source": "s3://bucket/reports/q1.pdf",
                     "loc": {"page_start": 2, "page_end": 2}}
