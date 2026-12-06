@@ -97,7 +97,7 @@ export default function CitationReader({
   /** 1-based, the `[n]` the answer cites it by. */
   number: number;
   onBack: () => void;
-  /** When the answer was saved; unset for an answer still in this session. */
+  /** When the server saved the turn; unset when the server sent none. */
   answeredAt?: string;
 }) {
   const { t } = useTranslation();

@@ -549,6 +549,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -697,6 +698,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -1393,6 +1395,7 @@ async function sendToolActions(
             index: targetIndex,
             messageId: data.message_id,
             requestId: data.request_id,
+            timestamp: data.timestamp,
           }),
         );
       } else if (data.type === 'thought') {
@@ -1526,6 +1529,8 @@ export const conversationSlice = createSlice({
       delete state.queries[index].messageStatus;
       delete state.queries[index].requestId;
       delete state.queries[index].lastHeartbeatAt;
+      // The new answer's time comes with its stream's message_id event.
+      delete state.queries[index].timestamp;
       // Retry keeps the key so the server can dedupe; Edit drops it.
       if (!keepIdempotencyKey) {
         delete state.queries[index].idempotencyKey;
@@ -1797,13 +1802,16 @@ export const conversationSlice = createSlice({
         index: number;
         messageId?: string;
         requestId?: string;
+        /** The saved row's ``timestamp``; a resumed turn's stream has none. */
+        timestamp?: string;
       }>,
     ) {
-      const { index, messageId, requestId } = action.payload;
+      const { index, messageId, requestId, timestamp } = action.payload;
       const query = state.queries[index];
       if (!query) return;
       if (messageId) query.messageId = messageId;
       if (requestId) query.requestId = requestId;
+      if (timestamp) query.timestamp = timestamp;
       // Mirror the server-side default so a refresh sees 'pending'.
       if (!query.messageStatus) query.messageStatus = 'pending';
     },
