@@ -1834,7 +1834,35 @@ class TestDirectoryStructure:
 
         data = self._get(app, pg_conn, user, src, store)
 
-        assert data["manual_chunks"] == {"unattached": 2}
+        # m2 and m3 ("hand m2", "hand m3") have no file: three tokens each.
+        assert data["manual_chunks"] == {"total": 3, "unattached": 2, "unattached_tokens": 6}
+
+    def test_hand_added_chunks_all_tied_to_a_file_are_counted_with_none_unattached(self, app, pg_conn):
+        """The re-ingest prompt reads the total: a source whose hand-added chunks all have a file still says so."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-dir-manual-attached"
+        src = _seed_source(pg_conn, user, directory_structure={"a.md": {"type": "text/markdown"}})
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([_manual("m1", "a.md")])
+
+        data = self._get(app, pg_conn, user, src, store)
+
+        assert data["manual_chunks"] == {"total": 1, "unattached": 0, "unattached_tokens": 0}
+
+    def test_a_stored_token_count_is_used_for_the_group_total(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-dir-manual-tokens"
+        src = _seed_source(pg_conn, user, directory_structure={})
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        chunk = _manual("m1", "gone.md")
+        chunk["metadata"]["token_count"] = 41
+        store = _ManualStore([chunk])
+
+        data = self._get(app, pg_conn, user, src, store)
+
+        assert data["manual_chunks"]["unattached_tokens"] == 41
 
     def test_returns_structure(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import DirectoryStructure
@@ -2130,6 +2158,73 @@ class TestSourceConfigResource:
         from docsgpt.storage.db.repositories.sources import SourcesRepository
         row = SourcesRepository(pg_conn).get_any(str(src["id"]), user)
         assert row["metadata"]["rechunk_pending"] is True
+
+    def _patch_config(self, app, pg_conn, user, src, body, store=None):
+        from docsgpt.api.user.sources.routes import SourceConfigResource
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.get_vector_store", return_value=store,
+        ), app.test_request_context(f"/api/sources/{src['id']}/config", method="PATCH", json=body):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return SourceConfigResource().patch(str(src["id"]))
+
+    def test_a_reingest_prompt_carries_the_hand_added_chunk_counts(self, app, pg_conn):
+        """D23: the prompt offers "Also remove N chunks added by hand" only for a source that holds some."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-manual"
+        src = _seed_source(
+            pg_conn, user, name="cfg-manual", type="file", file_path="inputs/u-cfg-manual/x",
+            directory_structure={"a.md": {"type": "text/markdown"}},
+        )
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([_manual("m1", "a.md"), _manual("m2", "gone.md")])
+
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, store)
+
+        assert response.status_code == 200
+        assert response.json["requires_reingest"] is True
+        assert response.json["manual_chunks"] == {"total": 2, "unattached": 1}
+
+    def test_a_reingest_prompt_for_a_source_without_hand_added_chunks_counts_none(self, app, pg_conn):
+        user = "u-cfg-no-manual"
+        src = _seed_source(pg_conn, user, name="cfg-no-manual", type="file", file_path="inputs/u-cfg-no-manual/x")
+
+        # The store is never listed: the source's mark says it holds none.
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, store=None)
+
+        assert response.json["manual_chunks"] == {"total": 0, "unattached": 0}
+
+    def test_a_save_that_needs_no_reingest_carries_no_counts(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-manual-live"
+        src = _seed_source(pg_conn, user, name="cfg-manual-live", type="file", file_path="inputs/u-cfg-manual-live/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([_manual("m1")])
+
+        response = self._patch_config(app, pg_conn, user, src, {"retrieval": {"chunks": 4}}, store)
+
+        assert response.json["requires_reingest"] is False
+        assert "manual_chunks" not in response.json
+
+    def test_hand_added_chunks_that_cannot_be_listed_leave_the_counts_out(self, app, pg_conn):
+        """Unknown is not none: the prompt then offers the checkbox without a count."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        class _Broken:
+            def get_chunks(self):
+                raise RuntimeError("store down")
+
+        user = "u-cfg-manual-broken"
+        src = _seed_source(pg_conn, user, name="cfg-manual-broken", type="file", file_path="inputs/u-cfg-mb/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, _Broken())
+
+        assert response.status_code == 200
+        assert "manual_chunks" not in response.json
 
     def test_chunking_change_on_a_source_without_files_sets_no_flag(self, app, pg_conn):
         # Its reingest is a sync, which re-chunks everything anyway.

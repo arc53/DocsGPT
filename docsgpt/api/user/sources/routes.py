@@ -41,7 +41,7 @@ from docsgpt.api.user.sources.access import (
     load_source,
 )
 from docsgpt.api.user.base import get_vector_store
-from docsgpt.api.user.sources.chunks import remove_manual_chunks, unattached_manual_chunks
+from docsgpt.api.user.sources.chunks import manual_chunk_counts, remove_manual_chunks
 from docsgpt.api.user.sources.upload import (
     _claim_task_or_get_cached,
     _read_idempotency_key,
@@ -1567,16 +1567,34 @@ class ReingestSource(Resource):
         }), 200)
 
 
+def _manual_chunk_counts(doc: dict, structure: Any) -> Optional[Dict[str, int]]:
+    """The source's hand-added chunk counts (:func:`manual_chunk_counts`), or None when they can't be read.
+
+    A source without the ``manual_chunks`` mark holds none, so its store is
+    not listed. A listing that fails is logged and gives None: unknown, not
+    none.
+    """
+    if not SourceOperationalState.parse(doc.get("metadata")).manual_chunks:
+        return {"total": 0, "unattached": 0, "unattached_tokens": 0}
+    source_id = str(doc["id"])
+    try:
+        return manual_chunk_counts(get_vector_store(source_id).get_chunks() or [], structure)
+    except Exception as err:  # noqa: BLE001 - callers leave the counts out
+        current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
+        return None
+
+
 def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
     """What the file tree marks beside the files: failing fetches (D1) and orphaned hand-added chunks (D23).
 
     ``fetch_failures``: ``{path: {failures, error, since, stale}}`` for each
     file whose last syncs in a row could not fetch it (from its catalog row,
     else the source's own per-path count for a file with no row); ``stale``
-    from ``STALE_AFTER_FAILURES``. ``manual_chunks``: ``{"unattached": n}``,
-    the chunks added by hand whose document is gone, looked for only on a
-    source that holds some. Each key is left out when there is nothing to
-    say; a failure to read is logged and leaves it out.
+    from ``STALE_AFTER_FAILURES``. ``manual_chunks``: ``{"total", "unattached",
+    "unattached_tokens"}``, the chunks added by hand and those whose document
+    is gone (the tree's "Added by hand" group, with its tokens), looked for
+    only on a source that holds some. Each key is left out when there is
+    nothing to say; a failure to read is logged and leaves it out.
     """
     marks: Dict[str, Any] = {}
     source_id = str(doc["id"])
@@ -1599,15 +1617,9 @@ def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
         marks["fetch_failures"] = {
             path: {**entry, "stale": is_stale(entry.get("failures"))} for path, entry in failing.items()
         }
-    if state.manual_chunks:
-        try:
-            chunks = get_vector_store(source_id).get_chunks() or []
-            unattached = len(unattached_manual_chunks(chunks, structure))
-        except Exception as err:  # noqa: BLE001 - the group just isn't shown this time
-            current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
-            unattached = 0
-        if unattached:
-            marks["manual_chunks"] = {"unattached": unattached}
+    manual = _manual_chunk_counts(doc, structure) if state.manual_chunks else None
+    if manual and manual["total"]:
+        marks["manual_chunks"] = manual
     return marks
 
 
@@ -1616,8 +1628,9 @@ class DirectoryStructure(Resource):
     @api.doc(
         description=(
             "Get the directory structure for a document. Also fetch_failures ({path: {failures, error, since, "
-            "stale}}) for files whose last syncs could not fetch them, and manual_chunks ({unattached}) when "
-            "chunks added by hand outlived their document."
+            "stale}}) for files whose last syncs could not fetch them, and manual_chunks ({total, unattached, "
+            "unattached_tokens}) when the source holds chunks added by hand: unattached are those whose "
+            "document is gone, with their tokens."
         ),
         params={"id": "The document ID"},
     )
@@ -1699,7 +1712,10 @@ class SourceConfigResource(Resource):
         "files that were left out on the source's next sync or reingest. An "
         "upload has no sync, so the answer's `reingest_for_ocr` is true when "
         "turning it back to auto left files that only a reingest "
-        "(POST /api/sources/reingest) will read."
+        "(POST /api/sources/reingest) will read. When either asks for a "
+        "reingest, `manual_chunks` ({total, unattached}) counts the chunks "
+        "added by hand that its remove_manual would delete; it is left out "
+        "when they can't be counted."
     )
     def patch(self, source_id):
         decoded_token = request.decoded_token
@@ -1782,6 +1798,12 @@ class SourceConfigResource(Resource):
             )
             return make_response(jsonify({"success": False}), 400)
 
+        # The re-ingest prompt offers to remove the chunks added by hand, with
+        # how many there are; unreadable counts are left out (unknown).
+        manual = (
+            _manual_chunk_counts(doc, doc.get("directory_structure"))
+            if requires_reingest or reingest_for_ocr else None
+        )
         return make_response(
             jsonify(
                 {
@@ -1790,6 +1812,10 @@ class SourceConfigResource(Resource):
                     "requires_reingest": requires_reingest,
                     "reingest_for_ocr": reingest_for_ocr,
                     "warnings": _unsupported_retrieval_warnings(new_config),
+                    **(
+                        {"manual_chunks": {"total": manual["total"], "unattached": manual["unattached"]}}
+                        if manual is not None else {}
+                    ),
                 }
             ),
             200,

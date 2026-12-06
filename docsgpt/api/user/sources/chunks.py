@@ -220,6 +220,41 @@ def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
     ]
 
 
+def _chunk_tokens(chunk: dict) -> int:
+    """A chunk's token count: its stored ``token_count``, else counted from its text (a display figure)."""
+    metadata = chunk.get("metadata") or {}
+    if _has_usable_token_count(metadata):
+        return int(metadata["token_count"])
+    return num_tokens_from_string(chunk.get("text") or "")
+
+
+def manual_chunk_counts(chunks: List[dict], structure: Any) -> Dict[str, int]:
+    """How many chunks were added by hand, how many of them have no file in the tree, and those ones' tokens (D23).
+
+    The file tree's "Added by hand" group shows the unattached count and
+    tokens; the re-ingest prompt says how many chunks its "Also remove
+    chunks added by hand" would delete.
+
+    Args:
+        chunks: Every chunk of the source, from one listing of its store.
+        structure: The source's ``directory_structure``.
+
+    Returns:
+        ``{"total": n, "unattached": u, "unattached_tokens": t}``.
+    """
+    tree_paths = tree_file_paths(structure)
+    total = unattached = tokens = 0
+    for chunk in chunks:
+        metadata = chunk.get("metadata") or {}
+        if not is_manual_chunk(metadata):
+            continue
+        total += 1
+        if not _attached(metadata, tree_paths):
+            unattached += 1
+            tokens += _chunk_tokens(chunk)
+    return {"total": total, "unattached": unattached, "unattached_tokens": tokens}
+
+
 def remove_manual_chunks(doc: dict) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
