@@ -5318,7 +5318,7 @@
           "deletedTitle": "Gelöschte Seiten",
           "empty": "Von dieser Seite wurden keine Versionen aufbewahrt.",
           "fromPath": "von {{path}}",
-          "kept": "Die letzten 50 Versionen werden aufbewahrt. Die Änderungen eines Agenten in einem Chat zählen als eine.",
+          "kept": "Die letzten 50 Versionen werden aufbewahrt. Aufeinanderfolgende Änderungen eines Agenten in einem Chat zählen als eine.",
           "lastText": "Text beim Löschen",
           "legend": "Beim Wiederherstellen kommt <del>durchgestrichener Text</del> zurück und <ins>markierter Text</ins> wird entfernt.",
           "loadFailed": "Der Seitenverlauf konnte nicht geladen werden.",

@@ -5536,7 +5536,7 @@
           "deletedTitle": "Pages supprimées",
           "empty": "Aucune version de cette page n’a été conservée.",
           "fromPath": "depuis {{path}}",
-          "kept": "Les 50 dernières versions sont conservées. Les modifications d’un agent dans une même conversation comptent pour une seule.",
+          "kept": "Les 50 dernières versions sont conservées. Les modifications successives d’un agent dans une même conversation comptent pour une seule.",
           "lastText": "Texte au moment de la suppression",
           "legend": "La restauration rétablit le <del>texte barré</del> et retire le <ins>texte surligné</ins>.",
           "loadFailed": "Impossible de charger l’historique de la page.",

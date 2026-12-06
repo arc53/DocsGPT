@@ -5536,7 +5536,7 @@
           "deletedTitle": "Páginas eliminadas",
           "empty": "No se conservó ninguna versión de esta página.",
           "fromPath": "desde {{path}}",
-          "kept": "Se conservan las últimas 50 versiones. Las ediciones de un agente en un mismo chat cuentan como una.",
+          "kept": "Se conservan las últimas 50 versiones. Las ediciones seguidas de un agente en un mismo chat cuentan como una.",
           "lastText": "Texto al eliminarse",
           "legend": "Al restaurar vuelve el <del>texto tachado</del> y se quita el <ins>texto resaltado</ins>.",
           "loadFailed": "No se pudo cargar el historial de la página.",

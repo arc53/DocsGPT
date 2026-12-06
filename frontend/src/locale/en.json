@@ -5339,7 +5339,7 @@
           "deletedTitle": "Deleted pages",
           "empty": "No versions of this page were kept.",
           "fromPath": "from {{path}}",
-          "kept": "Keeps the last 50 versions. An agent’s edits in one chat count as one.",
+          "kept": "Keeps the last 50 versions. An agent’s edits in a row in one chat count as one.",
           "lastText": "Text when it was deleted",
           "legend": "Restoring brings back <del>struck text</del> and removes <ins>highlighted text</ins>.",
           "loadFailed": "Could not load the page history.",
