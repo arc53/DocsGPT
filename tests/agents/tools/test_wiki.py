@@ -920,6 +920,58 @@ class TestAgainstPostgres:
 
 
 @pytest.mark.unit
+class TestWhoLastEditedAPage:
+    """D38: a read and a listing say whether this run's user or another person made the last edit, never an id."""
+
+    def _page(self, pg_conn, source_id, updated_by, via="human"):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        WikiPagesRepository(pg_conn).upsert(source_id, "/a.md", "body", title="A", updated_by=updated_by,
+                                            updated_via=via)
+
+    def test_the_users_own_edit_reads_as_this_user(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "owner-sub")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="human" editor="this user"' in view
+        assert "by human (this user)" in listing
+        assert "owner-sub" not in view and "owner-sub" not in listing
+
+    def test_someone_elses_edit_reads_as_another_person(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "teammate-sub", via="agent")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="agent" editor="another person"' in view
+        assert "by agent (another person)" in listing
+        assert "teammate-sub" not in view and "teammate-sub" not in listing
+
+    def test_an_outside_run_is_never_the_owner_it_acts_as(self, pg_wiki, pg_conn):
+        from docsgpt.agents.tools.wiki import WikiTool
+
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "owner-sub")
+        outside = WikiTool({**tool.config, "outside_caller": True})
+
+        assert 'editor="another person"' in outside.execute_action("wiki_view", path="/a.md")
+
+    def test_an_edit_with_no_person_names_only_its_channel(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, None, via="widget")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="widget"' in view and "editor=" not in view
+        assert "by widget)" in listing
+
+
+@pytest.mark.unit
 class TestTheAgentWritesAtTheVersionItRead:
     """A human edit between the agent's read and its write is a conflict, not overwritten."""
 

@@ -34,6 +34,8 @@ The agent edits a wiki through an internal **Wiki tool** that is automatically s
 - **delete** a page,
 - **rename** a page.
 
+A page the agent views, and each page in a directory listing, comes with its title, its version, when it last changed, the channel of that change, and whether the person the agent works for or another person made it. The agent never sees who the other person is.
+
 Two safety properties matter:
 
 - **Provenance stamps.** Every page records who made its last change and through which channel: `human` (the wiki viewer or the API), `agent` (an agent in DocsGPT), `widget` or `api_key` (an agent used through its website widget or its API key), or `conversion` (a page made by [converting a source](#converting-an-existing-source-into-a-wiki)). An agent's change also names the agent, the conversation and the message, so the viewer reads "Edited by Support Bot (widget)" rather than naming the agent's owner. See [Page history](#page-history).
