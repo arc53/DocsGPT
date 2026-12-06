@@ -1216,11 +1216,14 @@ class TestAttribution:
         tool.execute_action("wiki_str_replace", path="/a.md", old_str="two", new_str="three")
         tool.execute_action("wiki_rename", old_path="/a.md", new_path="/b.md")
 
-        # One run's consecutive writes are one revision, holding the last state.
-        [revision] = self._history(pg_conn, source_id, "/b.md")
-        assert (revision["action"], revision["path"], revision["content"]) == ("create", "/b.md", "one three")
+        # One run's consecutive writes at a path are one revision, holding the last state; the move keeps its
+        # own, so the old path's history still finds the page.
+        revision, created = self._history(pg_conn, source_id, "/b.md")
+        assert (revision["action"], revision["path"], revision["content"]) == ("rename", "/b.md", "one three")
+        assert (created["action"], created["path"], created["content"]) == ("create", "/a.md", "one three")
         assert (revision["actor"], revision["channel"]) == ("owner-sub", "agent")
         assert {key: revision[key] for key in ids} == ids
+        assert [r["id"] for r in self._history(pg_conn, source_id, "/a.md")] == [revision["id"], created["id"]]
 
         tool.execute_action("wiki_delete", path="/b.md")
         tombstone = self._history(pg_conn, source_id, "/b.md")[0]

@@ -11,8 +11,8 @@ same transaction (decision D29): the page's full state, who wrote it and
 through which channel (:class:`WikiEdit`, D30). A delete keeps a tombstone
 holding the page's last content, so a deleted page can be restored. A page
 keeps its last :data:`WIKI_REVISIONS_KEPT` revisions; one agent run's
-consecutive edits of a page (same channel, actor, agent and conversation)
-are one revision, so a run doesn't push the human history out. Each write is
+consecutive edits of a page at one path (same channel, actor, agent and
+conversation) are one revision, so a run doesn't push the human history out. Each write is
 also audited (``source.wiki_page_<action>``), except a conversion's, which the
 copy's ``source.created`` event covers.
 """
@@ -652,7 +652,7 @@ class WikiPageRevisionsRepository:
         }
         latest = self._conn.execute(
             text(
-                "SELECT id, action, actor, channel, agent_id, conversation_id FROM wiki_page_revisions "
+                "SELECT id, path, action, actor, channel, agent_id, conversation_id FROM wiki_page_revisions "
                 "WHERE page_id = CAST(:page_id AS uuid) ORDER BY version DESC LIMIT 1"
             ),
             {"page_id": page_id},
@@ -693,8 +693,14 @@ class WikiPageRevisionsRepository:
 
     @staticmethod
     def _folds(latest: dict, action: str, fields: dict) -> bool:
-        """Whether a write folds into the page's latest revision: the same run's next edit or rename."""
+        """Whether a write folds into the page's latest revision: the same run's next edit or rename.
+
+        A write at another path than that revision's (a move) keeps its own
+        revision, so the history of the old path still finds the page.
+        """
         if action not in ("edit", "rename") or latest.get("action") not in _COLLAPSIBLE:
+            return False
+        if latest.get("path") != fields["path"]:
             return False
         if not fields["conversation_id"] or latest.get("conversation_id") != fields["conversation_id"]:
             return False

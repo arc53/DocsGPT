@@ -265,6 +265,23 @@ class TestCollapse:
         repo.delete_by_path(sid, "/a.md", edit=self._agent_edit(run))
         assert [r["action"] for r in _history(pg_conn, page["id"])] == ["delete", "create"]
 
+    def test_a_run_that_renames_a_page_keeps_its_old_path_in_the_history(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        run = str(uuid.uuid4())
+        page = repo.upsert(sid, "/draft.md", "0", edit=self._agent_edit(run))
+        repo.update_path(sid, "/draft.md", "/final.md", edit=self._agent_edit(run))
+        repo.upsert(sid, "/final.md", "1", edit=self._agent_edit(run))
+        repo.upsert(sid, "/final.md", "2", edit=self._agent_edit(run))
+
+        revisions = WikiPageRevisionsRepository(pg_conn)
+        assert [r["page_id"] for r in revisions.list_for_path(sid, "/draft.md")] != []
+        # The run's edits after the move still fold into one revision at the new path.
+        assert [(r["path"], r["action"], r["content"]) for r in _history(pg_conn, page["id"])] == [
+            ("/final.md", "rename", "2"),
+            ("/draft.md", "create", "0"),
+        ]
+
 
 def test_a_page_keeps_its_last_50_revisions(pg_conn):
     repo = WikiPagesRepository(pg_conn)
