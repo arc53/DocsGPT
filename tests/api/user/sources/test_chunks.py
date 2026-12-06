@@ -920,6 +920,10 @@ class TestGetChunksMetadataAllowlist:
         assert allowlisted_chunk_metadata(None) == {}
         assert allowlisted_chunk_metadata("x") == {}
         assert allowlisted_chunk_metadata({"title": "T", "secret": 1}) == {"title": "T"}
+        # An S3 chunk's path is its object key: "Open in Files" needs it.
+        assert allowlisted_chunk_metadata({"source": "s3://b/k.pdf", "key": "k.pdf"}) == {
+            "source": "s3://b/k.pdf", "key": "k.pdf",
+        }
 
 
 class TestGetChunksOrder:

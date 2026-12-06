@@ -363,12 +363,12 @@ def _has_usable_token_count(metadata: dict) -> bool:
 
 
 #: The chunk metadata a chunk route returns: the document a chunk belongs to (its id, path, file name, title,
-#: link and the older ``source`` / ``file_path`` / ``file_name``), where in it the chunk sits (``loc``,
+#: link, the older ``source`` / ``file_path`` / ``file_name`` and an S3 object's ``key``), where in it the chunk sits (``loc``,
 #: ``ordinal``), the document's dates and author (the facts answers cite it by, D27), whether it was added by
 #: hand, and its token count. Anything else a store holds (offsets, parent windows, upstream ``origin`` facts,
 #: whatever a loader or the chunk API wrote) stays in the store.
 CHUNK_METADATA_ALLOWLIST: tuple = (
-    "doc_id", "path", "filename", "title", "url", "source", "file_path", "file_name",
+    "doc_id", "path", "filename", "title", "url", "source", "file_path", "file_name", "key",
     "loc", "ordinal",
     *DATE_KEYS,
     "author",
