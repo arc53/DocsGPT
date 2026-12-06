@@ -468,8 +468,9 @@ class FaissStore(BaseVectorStore):
 
         Raises:
             FileNotFoundError: The index or every sidecar is missing.
-            ValueError: No sidecar matches the index; reading it would give
-                one chunk's text for another's vector.
+            ValueError: The stored index.faiss is not an index FAISS can read,
+                or no sidecar matches the index; reading it would give one
+                chunk's text for another's vector.
         """
         for attempt in range(2):
             if self._load_stored_pair(retry_allowed=attempt == 0):
@@ -486,7 +487,7 @@ class FaissStore(BaseVectorStore):
 
         Raises:
             FileNotFoundError: The index or every sidecar is missing.
-            ValueError: No sidecar matches the index.
+            ValueError: index.faiss can't be read as an index, or no sidecar matches it.
         """
         faiss = _dependable_faiss_import()
         faiss_path = f"{self.path}/{FAISS_INDEX}"
@@ -496,7 +497,11 @@ class FaissStore(BaseVectorStore):
         if not self.storage.file_exists(faiss_path):
             raise FileNotFoundError(f"Index files not found in storage at {self.path}")
         index_bytes = self.storage.get_file(faiss_path).read()
-        index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+        try:
+            index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+        except RuntimeError as error:
+            # The bytes were read: they are no index, however often they are read again.
+            raise ValueError(f"The FAISS index at {self.path} can't be read: {error}") from error
         fingerprint = hashlib.sha256(index_bytes).hexdigest()
 
         problems = []

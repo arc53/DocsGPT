@@ -2146,6 +2146,33 @@ class TestChangeDetectionEdges:
         with pytest.raises(Exception, match="storage unreachable"):
             worker._open_index_to_carry(SOURCE_ID)
 
+    def test_a_faiss_index_file_that_is_no_index_is_rebuilt_over_but_a_storage_error_is_not(
+        self, monkeypatch, tmp_path,
+    ):
+        """A real FaissStore: bytes that read back as no index can never be carried; a failed read may pass."""
+        from docsgpt.storage.local import LocalStorage
+        from tests.vectorstore.test_faiss import _FakeEmbeddings
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        folder = tmp_path / "indexes" / SOURCE_ID
+        folder.mkdir(parents=True)
+        (folder / "index.faiss").write_bytes(b"not an index")
+        (folder / "index.json").write_text("{}")
+        monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+        monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", lambda self, *a, **k: _FakeEmbeddings(),
+        )
+
+        assert worker._open_index_to_carry(SOURCE_ID) is None
+
+        def _unreachable(path):
+            raise ConnectionError("storage unreachable")
+
+        monkeypatch.setattr(storage, "get_file", _unreachable)
+        with pytest.raises(Exception, match="storage unreachable"):
+            worker._open_index_to_carry(SOURCE_ID)
+
     def test_an_s3_pdf_parsed_without_some_pages_is_read_again_on_the_next_sync(
         self, remote_world, bucket, monkeypatch,
     ):

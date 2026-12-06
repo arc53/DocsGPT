@@ -176,6 +176,13 @@ class TestFaissPersistence:
         with pytest.raises(Exception, match="Error loading FAISS index"):
             make_store(source_id="never-written")
 
+    def test_an_index_file_faiss_cannot_read_is_a_value_error(self, populated, make_store, tmp_path):
+        """Bytes that were read but are no index: unreadable for good, unlike a storage error."""
+        (tmp_path / "indexes" / "src" / "index.faiss").write_bytes(b"not an index")
+        with pytest.raises(Exception, match="Error loading FAISS index") as raised:
+            make_store()
+        assert isinstance(raised.value.__context__, ValueError)
+
     def test_create_if_missing_starts_an_empty_index_the_first_add_stores(self, make_store):
         store = make_store(source_id="new-wiki", create_if_missing=True)
         assert store.get_chunks() == []

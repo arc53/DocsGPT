@@ -3423,9 +3423,10 @@ def _carry_into_rebuild(
     kept.
 
     An index that is not there, or that can never be read (index files out
-    of step with each other), has nothing to carry, and a store that cannot
-    list its chunks carries nothing: the rebuild goes on from the load
-    alone, as before (it is what repairs such an index). Any other failure
+    of step with each other, or bytes that are no index), has nothing to
+    carry, and a store that cannot list its chunks carries nothing: the
+    rebuild goes on from the load alone, as before (it is what repairs such
+    an index). Any other failure
     to read raises, so the rebuild stops before it replaces an index whose
     hand-added chunks it could not read.
 
@@ -3491,8 +3492,9 @@ def _open_index_to_carry(source_id: str) -> Optional[Any]:
     A store that builds index files (FAISS) is opened whatever embedding
     model it was built with (its chunks are embedded again anyway, and a
     model change is what makes the rebuild) and as empty when it has no
-    files. Its files missing or out of step with each other answer ``None``:
-    they can never be read, and the rebuild replaces them.
+    files. Its files missing, out of step with each other, or an
+    ``index.faiss`` FAISS can't read as an index answer ``None``: they can
+    never be read, and the rebuild replaces them.
 
     Raises:
         Exception: Any other failure to open it (a storage error): the rebuild must not go on.
