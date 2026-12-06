@@ -939,7 +939,9 @@ def _wiki_with_page(pg_conn, owner, content="body", **edit):
 
 
 def _call(app, pg_conn, user, path, method="GET", body=None):
-    from docsgpt.api.user.sources.routes import WikiPage, WikiPages, WikiRevision, WikiRevisionRestore, WikiRevisions
+    from docsgpt.api.user.sources.routes import (
+        WikiDeletedPages, WikiPage, WikiPages, WikiRevision, WikiRevisionRestore, WikiRevisions,
+    )
 
     with _patch_db(pg_conn), patch(
         "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
@@ -951,6 +953,8 @@ def _call(app, pg_conn, user, path, method="GET", body=None):
         sid = parts[2]
         if parts[-1] == "restore":
             response = WikiRevisionRestore().post(sid, parts[-2])
+        elif parts[-1] == "deleted":
+            response = WikiDeletedPages().get(sid)
         elif parts[-2] == "revisions":
             response = WikiRevision().get(sid, parts[-1])
         elif parts[-1] == "revisions":
@@ -1081,3 +1085,106 @@ class TestWikiRevisions:
         assert response.status_code == 400
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?page_id={page['id']}")
         assert [r["version"] for r in response.json["revisions"]] == [1]
+
+
+class TestWikiRevisionNames:
+    def test_a_revision_names_its_person_by_their_email_and_none_without_one(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.users import UsersRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner, editor = "u-rev-name-owner", "u-rev-name-editor"
+        UsersRepository(pg_conn).upsert(editor, email="lena@example.com")
+        sid, _ = _wiki_with_page(pg_conn, owner, "one")
+        WikiPagesRepository(pg_conn).upsert(sid, "/a.md", "two", edit=WikiEdit(actor=editor, channel="human"))
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        names = [(r["actor"], r["actor_name"]) for r in response.json["revisions"]]
+        assert names == [(editor, "lena@example.com"), (owner, None)]
+
+        revision = response.json["revisions"][0]["id"]
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions/{revision}")
+        assert response.json["revision"]["actor_name"] == "lena@example.com"
+
+    def test_a_team_principal_is_named_by_its_team(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+        from docsgpt.storage.db.repositories.users import UsersRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-rev-team-owner"
+        team = TeamsRepository(pg_conn).create("Ops", f"ops-{uuid.uuid4().hex[:8]}", owner)
+        principal = UsersRepository(pg_conn).team_principal(str(team["id"])) or UsersRepository(
+            pg_conn
+        ).create_team_principal(str(team["id"]))
+        sid, _ = _wiki_with_page(pg_conn, owner, "one")
+        WikiPagesRepository(pg_conn).upsert(
+            sid, "/a.md", "two", edit=WikiEdit(actor=principal["user_id"], channel="human"),
+        )
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.json["revisions"][0]["actor_name"] == "Team Ops"
+
+    def test_a_revision_carries_the_conversions_origin_documents(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-rev-origin"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=owner, type="wiki", config={"kind": "wiki"})["id"])
+        origin = {"source_id": str(uuid.uuid4()), "path": "contracts/a.pdf", "title": "Contract A"}
+        WikiPagesRepository(pg_conn).upsert(
+            sid, "/a.md", "converted", edit=WikiEdit(actor=owner, channel="conversion"), origin_documents=[origin],
+        )
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.json["revisions"][0]["origin_documents"] == [origin]
+
+
+class TestWikiDeletedPages:
+    def test_lists_deleted_pages_newest_first_but_not_live_or_restored_ones(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.users import UsersRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-del-list"
+        UsersRepository(pg_conn).upsert(owner, email="owner@example.com")
+        sid, _ = _wiki_with_page(pg_conn, owner, "a")
+        pages = WikiPagesRepository(pg_conn)
+        edit = WikiEdit(actor=owner, channel="human")
+        pages.upsert(sid, "/b.md", "b", title="B", edit=edit)
+        pages.upsert(sid, "/c.md", "c", title="C", edit=edit)
+        pages.upsert(sid, "/live.md", "live", edit=edit)
+        pages.delete_by_path(sid, "/b.md", edit=edit)
+        pages.delete_by_path(sid, "/c.md", edit=edit)
+        pages.delete_by_path(sid, "/a.md", edit=edit)
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        pages.restore(sid, response.json["revisions"][0]["id"], edit)
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 200
+        deleted = response.json["pages"]
+        assert {(p["path"], p["title"], p["action"]) for p in deleted} == {
+            ("/b.md", "B", "delete"), ("/c.md", "C", "delete"),
+        }
+        assert deleted[0]["created_at"] >= deleted[1]["created_at"]
+        assert deleted[0]["actor_name"] == "owner@example.com"
+        assert "content" not in deleted[0]
+
+    def test_a_viewer_reads_them_and_a_stranger_gets_404(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner, viewer = "u-del-owner", "u-del-viewer"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        WikiPagesRepository(pg_conn).delete_by_path(sid, "/a.md", edit=WikiEdit(actor=owner, channel="human"))
+        _grant_team_access(pg_conn, owner, viewer, sid, "viewer")
+
+        response, _ = _call(app, pg_conn, viewer, f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 200
+        assert [p["path"] for p in response.json["pages"]] == ["/a.md"]
+        response, _ = _call(app, pg_conn, "u-del-stranger", f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 404
+
+    def test_another_wikis_deleted_pages_are_not_listed(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-del-other"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        other, _ = _wiki_with_page(pg_conn, owner)
+        WikiPagesRepository(pg_conn).delete_by_path(other, "/a.md", edit=WikiEdit(actor=owner, channel="human"))
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
+        assert response.json["pages"] == []

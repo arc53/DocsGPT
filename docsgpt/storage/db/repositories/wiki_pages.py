@@ -40,6 +40,9 @@ OUTSIDE_CHANNELS = ("api_key", "widget")
 #: How many revisions each page keeps (D29).
 WIKI_REVISIONS_KEPT = 50
 
+#: How many deleted pages a wiki's listing shows, newest first.
+WIKI_DELETED_LISTED = 200
+
 #: Revision actions that may absorb the next write of the same run.
 _COLLAPSIBLE = ("create", "edit", "rename")
 
@@ -842,6 +845,38 @@ class WikiPageRevisionsRepository:
                 """
             ),
             {"source_id": source_id, "path": path},
+        ).fetchall()
+        return [row_to_dict(row) for row in rows]
+
+    def list_deleted(self, source_id: str, *, limit: int = WIKI_DELETED_LISTED) -> list[dict]:
+        """The wiki's deleted pages: each one's tombstone, newest first, without its text.
+
+        A page counts as deleted while its latest revision is a ``delete`` and
+        no page row has its id (a restore brings it back under that id).
+
+        Args:
+            source_id: The wiki source.
+            limit: The most tombstones returned.
+
+        Returns:
+            The tombstones, each naming its ``page_id``, ``path`` and ``title``.
+        """
+        rows = self._conn.execute(
+            text(
+                f"""
+                SELECT {_columns(False)} {_FROM}
+                WHERE r.id IN (
+                    SELECT DISTINCT ON (page_id) id FROM wiki_page_revisions
+                    WHERE source_id = CAST(:source_id AS uuid)
+                    ORDER BY page_id, version DESC
+                )
+                AND r.action = 'delete'
+                AND NOT EXISTS (SELECT 1 FROM wiki_pages p WHERE p.id = r.page_id)
+                ORDER BY r.created_at DESC, r.version DESC
+                LIMIT :limit
+                """
+            ),
+            {"source_id": source_id, "limit": int(limit)},
         ).fetchall()
         return [row_to_dict(row) for row in rows]
 

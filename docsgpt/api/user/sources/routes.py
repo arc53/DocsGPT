@@ -73,6 +73,7 @@ from docsgpt.storage.db.repositories.ingest_chunk_progress import (
     IngestChunkProgressRepository,
 )
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WikiEdit,
     WikiPageConflict,
@@ -1920,8 +1921,34 @@ def _wiki_page_node(page, agents=None):
     }
 
 
-def _wiki_revision_node(revision):
-    """A page revision as the API shows it: its text only when read on its own."""
+def _wiki_actor_names(conn, revisions: list[dict]) -> dict[str, str]:
+    """The names the app shows for the people behind ``revisions``: an email on file, a team's "Team <name>".
+
+    Args:
+        conn: Open connection.
+        revisions: Revision rows (their ``actor``).
+
+    Returns:
+        ``{actor: name}`` for the actors with one; the rest are absent.
+    """
+    actors = {str(r["actor"]) for r in revisions if r.get("actor")}
+    if not actors:
+        return {}
+    users = UsersRepository(conn)
+    return {**users.emails_for(actors), **users.principal_labels(actors)}
+
+
+def _wiki_revision_node(revision: dict, names: dict | None = None) -> dict:
+    """A page revision as the API shows it: its text only when read on its own.
+
+    Args:
+        revision: The revision row.
+        names: ``_wiki_actor_names`` for the revisions shown; ``actor_name``
+            is ``None`` for an actor without one (the UI then says "Edited").
+
+    Returns:
+        The node.
+    """
     node = {
         key: revision.get(key)
         for key in (
@@ -1929,9 +1956,11 @@ def _wiki_revision_node(revision):
             "conversation_id", "message_id", "restored_from",
         )
     }
+    node["actor_name"] = (names or {}).get(str(revision.get("actor"))) if revision.get("actor") else None
     node["agent"] = (
         {"id": revision["agent_id"], "name": revision.get("agent_name")} if revision.get("agent_id") else None
     )
+    node["origin_documents"] = revision.get("origin_documents") or []
     node["created_at"] = iso_time(revision.get("created_at"))
     if "content" in revision:
         node["content"] = revision["content"]
@@ -2275,11 +2304,39 @@ class WikiRevisions(Resource):
                     ]
                 else:
                     revisions = revisions_repo.list_for_path(str(doc["id"]), path, content=False)
+                names = _wiki_actor_names(conn, revisions)
         except Exception as err:
             current_app.logger.error(f"Error listing wiki revisions for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
         return make_response(
-            jsonify({"success": True, "revisions": [_wiki_revision_node(r) for r in revisions]}), 200
+            jsonify({"success": True, "revisions": [_wiki_revision_node(r, names) for r in revisions]}), 200
+        )
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/deleted")
+class WikiDeletedPages(Resource):
+    @api.doc(
+        description="A wiki's deleted pages, newest first (read access): each one's tombstone revision, without "
+        "the text. Its id restores the page; its page_id lists the page's history."
+    )
+    def get(self, source_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, _ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                tombstones = WikiPageRevisionsRepository(conn).list_deleted(str(doc["id"]))
+                names = _wiki_actor_names(conn, tombstones)
+        except Exception as err:
+            current_app.logger.error(f"Error listing deleted wiki pages for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        return make_response(
+            jsonify({"success": True, "pages": [_wiki_revision_node(r, names) for r in tombstones]}), 200
         )
 
 
@@ -2298,12 +2355,13 @@ class WikiRevision(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 revision = WikiPageRevisionsRepository(conn).get(str(doc["id"]), revision_id)
+                names = _wiki_actor_names(conn, [revision]) if revision else {}
         except Exception as err:
             current_app.logger.error(f"Error reading wiki revision for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
         if revision is None:
             return make_response(jsonify({"success": False, "message": "Revision not found"}), 404)
-        return make_response(jsonify({"success": True, "revision": _wiki_revision_node(revision)}), 200)
+        return make_response(jsonify({"success": True, "revision": _wiki_revision_node(revision, names)}), 200)
 
 
 @sources_ns.route("/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore")
