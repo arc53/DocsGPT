@@ -3,6 +3,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  FileX,
+  Hand,
   Pencil,
   ShieldCheck,
   Trash2,
@@ -51,6 +53,7 @@ import { ActionMenu } from './ui/dropdown-menu';
 import { EmptyState } from './ui/empty-state';
 import { IconButton } from './ui/icon-button';
 import { Label } from './ui/label';
+import { MetaItem, MetaLine } from './ui/meta-line';
 import { Pagination, pageRangeParams } from './ui/pagination';
 import { Switch } from './ui/switch';
 
@@ -184,6 +187,61 @@ function InjectionBadge({ injection }: { injection?: ChunkInjection | null }) {
           : 'settings.sources.injection.suspected',
       )}
     </Badge>
+  );
+}
+
+/**
+ * The file a hand-added chunk was added to, by name: its stamped `filename`,
+ * else the last segment of its `path` or of the `source` it was added under.
+ * An add outside any file sends the source's own name as `source`: that is
+ * no file.
+ *
+ * @param metadata The chunk's metadata.
+ * @param sourceName The source's name.
+ * @returns The file name, or null.
+ */
+function addedToFile(
+  metadata: ChunkType['metadata'] | undefined,
+  sourceName?: string,
+): string | null {
+  const name = (value: unknown) =>
+    typeof value === 'string' && value.trim()
+      ? value.trim().split('/').pop() || null
+      : null;
+  const source = metadata?.source;
+  return (
+    name(metadata?.filename) ??
+    name(metadata?.path) ??
+    (source !== sourceName ? name(source) : null)
+  );
+}
+
+/**
+ * A hand-added chunk's kind on its tile's meta line (a kind, not a status:
+ * DESIGN.md › Status marks). Inside the Added by hand group every chunk is
+ * one, so the tile names the file it was added to instead, or "No file".
+ */
+function AddedByHandMeta({
+  chunk,
+  inGroup,
+  sourceName,
+}: {
+  chunk: ChunkType;
+  inGroup: boolean;
+  sourceName?: string;
+}) {
+  const { t } = useTranslation();
+  if (!inGroup)
+    return (
+      <MetaItem icon={<Hand />}>{t('settings.sources.addedByHand')}</MetaItem>
+    );
+  const file = addedToFile(chunk.metadata, sourceName);
+  return file ? (
+    <MetaItem icon={<FileX />} title={file}>
+      {file}
+    </MetaItem>
+  ) : (
+    <span>{t('settings.sources.noFile')}</span>
   );
 }
 
@@ -882,15 +940,19 @@ const Chunks: React.FC<ChunksProps> = ({
                     {chunkPreviewText(chunk.text)}
                   </p>
                   <CardFooter className="flex-wrap">
-                    {t('settings.sources.chunkTileMeta', {
-                      n: position,
-                      tokens: formatChunkTokens(chunk.metadata),
-                    })}
-                    {chunk.metadata?.chunk_origin === 'manual' && (
-                      <Badge variant="neutral">
-                        {t('settings.sources.addedByHand')}
-                      </Badge>
-                    )}
+                    <MetaLine>
+                      {t('settings.sources.chunkTileMeta', {
+                        n: position,
+                        tokens: formatChunkTokens(chunk.metadata),
+                      })}
+                      {chunk.metadata?.chunk_origin === 'manual' ? (
+                        <AddedByHandMeta
+                          chunk={chunk}
+                          inGroup={manual === 'unattached'}
+                          sourceName={documentName}
+                        />
+                      ) : null}
+                    </MetaLine>
                     <InjectionBadge injection={chunk.injection} />
                   </CardFooter>
                 </button>

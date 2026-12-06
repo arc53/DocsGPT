@@ -236,6 +236,57 @@ describe('TreeBrowser', () => {
     ).toContain('settings.sources.addedByHandHint');
   });
 
+  it('a hand-added chunk says so on its meta line, and inside the group names the file it was added to', async () => {
+    state.chunks = [
+      {
+        doc_id: 'm1',
+        text: 'note',
+        metadata: { chunk_origin: 'manual', source: 'readme.md' },
+      },
+    ];
+    await render(NESTED);
+    await act(async () => (tableRow('readme.md') as HTMLElement).click());
+    const tiles = () =>
+      Array.from(container.querySelectorAll('button[data-slot="card"]'));
+
+    // A kind, not a status: a meta item, no pill.
+    const meta = tiles()[0].querySelector('[data-slot="meta-line"]');
+    expect(meta?.textContent).toContain('settings.sources.addedByHand');
+    expect(tiles()[0].querySelector('[data-slot="badge"]')).toBeNull();
+
+    state.extra = { manual_chunks: { total: 2, unattached: 2 } };
+    state.chunks = [
+      {
+        doc_id: 'm2',
+        text: 'gone',
+        metadata: {
+          chunk_origin: 'manual',
+          filename: 'Rate Annex 2025.pdf',
+          path: 'annex/Rate Annex 2025.pdf',
+        },
+      },
+      {
+        doc_id: 'm3',
+        text: 'loose',
+        metadata: { chunk_origin: 'manual', source: 'Contracts' },
+      },
+    ];
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render(NESTED);
+    await act(async () =>
+      (tableRow('settings.sources.addedByHand') as HTMLElement).click(),
+    );
+
+    const [annex, loose] = tiles().map(
+      (tile) => tile.querySelector('[data-slot="meta-line"]')?.textContent,
+    );
+    expect(annex).toContain('Rate Annex 2025.pdf');
+    expect(annex).not.toContain('settings.sources.addedByHand');
+    // Added outside any file: the source's own name is no file.
+    expect(loose).toContain('settings.sources.noFile');
+  });
+
   it('with one file, the Added by hand group is a second thing to open: the table shows', async () => {
     state.extra = { manual_chunks: { total: 1, unattached: 1 } };
     await render({ 'readme.md': { type: 'md', size_bytes: 5 } });
