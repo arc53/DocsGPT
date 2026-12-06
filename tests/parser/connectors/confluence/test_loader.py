@@ -669,6 +669,24 @@ class TestDocumentIdentity:
         assert len({e.key for e in listing.entries}) == 6
 
     @pytest.mark.unit
+    def test_two_long_titles_that_collide_keep_two_files_a_disk_can_hold(self, loader, tmp_path):
+        """Each title fills a 255-byte name; the id still fits, the title is cut on a character boundary."""
+        title = "Ü" + "a" * 248  # 250 bytes in UTF-8, ``.html`` makes 255
+        site = (
+            _Site().page("11", title, body="<p>first</p>").page("12", title, body="<p>second</p>")
+            .space("S", ["11", "12"])
+        )
+        with site.patch():
+            listing = loader.list_selection({"folder_ids": ["S"]})
+            loader.download_to_directory(str(tmp_path), {"folder_ids": ["S"]})
+        paths = {e.id: e.path for e in listing.entries}
+        assert all(len(path.encode("utf-8")) <= 255 for path in paths.values())
+        assert paths["page:11"].endswith(" (11).html") and paths["page:12"].endswith(" (12).html")
+        assert paths["page:11"].startswith("Üaaa")
+        assert (tmp_path / paths["page:11"]).read_text() == "<p>first</p>"
+        assert (tmp_path / paths["page:12"]).read_text() == "<p>second</p>"
+
+    @pytest.mark.unit
     def test_a_page_picked_and_in_a_picked_space_is_one_file(self, loader):
         site = _Site().page("1", "One").space("S", ["1"])
         with site.patch():

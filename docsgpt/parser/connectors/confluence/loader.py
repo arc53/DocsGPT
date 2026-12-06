@@ -38,6 +38,10 @@ SUPPORTED_ATTACHMENT_TYPES = {
 }
 
 
+#: The longest file name, in UTF-8 bytes, most file systems hold (``NAME_MAX``).
+MAX_FILE_NAME_BYTES = 255
+
+
 def _page_file_name(title: Any) -> str:
     """The file a page is saved as: its title with unsafe characters replaced, plus ``.html``."""
     safe_name = "".join(c if c.isalnum() or c in " -_" else "_" for c in str(title))
@@ -80,7 +84,9 @@ def _distinct_paths(entries: List[FileEntry]) -> List[FileEntry]:
     at its later place; items whose names match, case aside as on a
     case-insensitive disk, each take their Confluence id before the
     extension: ``Overview (123456).html``. A sanitized name never has
-    brackets, so that name is no other item's.
+    brackets, so that name is no other item's. The name before the id is
+    cut (on a character boundary) so the file name stays within
+    :data:`MAX_FILE_NAME_BYTES`; the id is always whole.
     """
     by_id: Dict[str, FileEntry] = {}
     for entry in entries:
@@ -91,7 +97,10 @@ def _distinct_paths(entries: List[FileEntry]) -> List[FileEntry]:
     for entry in by_id.values():
         if names[entry.path.casefold()] > 1:
             stem, extension = os.path.splitext(entry.path)
-            entry = replace(entry, path=f"{stem} ({entry.id.split(':', 1)[-1]}){extension}")
+            suffix = f" ({entry.id.split(':', 1)[-1]}){extension}"
+            room = max(MAX_FILE_NAME_BYTES - len(suffix.encode("utf-8")), 0)
+            stem = stem.encode("utf-8")[:room].decode("utf-8", errors="ignore")
+            entry = replace(entry, path=f"{stem}{suffix}")
         distinct.append(entry)
     return distinct
 
