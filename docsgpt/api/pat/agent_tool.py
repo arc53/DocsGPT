@@ -429,7 +429,7 @@ CATALOG: tuple[Action, ...] = (
            {"source_id": _req(_SOURCE_ID), "file_paths": _list("File-tree paths of the pages to remove."),
             "directory_path": _param("File-tree path of a folder to remove.")}),
     Action("add_chunk", "POST", "/api/add_chunk", "Add a chunk of text to a source.", {},
-           {"id": _req(_SOURCE_ID), "text": _req("The chunk's text."), "metadata": _obj("Metadata to store with it, e.g. {\"title\": …}.")}),
+           {"id": _req(_SOURCE_ID), "text": _req("The chunk's text."), "metadata": _obj("{\"title\": …, \"path\": …}: its title and the file it belongs to. Other keys are ignored.")}),
     Action("update_chunk", "PUT", "/api/update_chunk", "Change a chunk's text or title.", {},
            {"id": _req(_SOURCE_ID), "chunk_id": _req("The chunk's id, from list_chunks."), "text": _param("New text."),
             "metadata": _obj("{\"title\": …}: the new title. Other keys are ignored.")}),

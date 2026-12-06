@@ -1142,7 +1142,7 @@ class TestAddChunk:
             response = AddChunk().post()
 
         assert response.status_code == 201
-        assert set(fake_store.add_chunk.call_args.args[1]) == {"token_count", "chunk_origin"}
+        assert set(fake_store.add_chunk.call_args.args[1]) == {"token_count", "chunk_origin", "source_id"}
 
     def _add(self, app, pg_conn, src, user, metadata):
         from docsgpt.api.user.sources.chunks import AddChunk
@@ -1278,6 +1278,45 @@ class TestAddChunk:
         assert meta["chunk_origin"] == "manual"
         assert "doc_id" not in meta and "doc_key" not in meta
         assert (meta["source"], meta["title"]) == ("notes.md", "Mine")
+
+    def test_a_chunk_added_by_hand_takes_only_its_title_and_file_from_the_caller(self, app, pg_conn):
+        """Its place, ordinal, dates, author and link are the ingest's; ``source_id`` is the source's own."""
+        user = "u-add-allow"
+        src = _seed_source(pg_conn, user=user)
+
+        meta = self._add(app, pg_conn, src, user, {
+            "title": "Mine", "source": "notes.md", "path": "notes.md", "filename": "notes.md",
+            "file_path": "notes.md", "source_id": "another-source",
+            "loc": {"page_start": 3}, "char_start": 1, "char_end": 9, "ordinal": 0, "parent_id": "p",
+            "author": "Someone", "url": "javascript:alert(1)", "origin_modified_at": "2026-01-01",
+            "created_at": "2026-01-01", "origin": {"x": 1}, "token_count": 1, "extra": "x",
+        })
+
+        assert meta == {
+            "title": "Mine", "source": "notes.md", "path": "notes.md", "filename": "notes.md",
+            "file_path": "notes.md", "source_id": str(src["id"]), "chunk_origin": "manual",
+            "token_count": meta["token_count"],
+        }
+        assert meta["token_count"] > 1
+
+    @pytest.mark.parametrize("metadata", [{"title": 42}, {"source": ["a.md"]}, {"path": {"p": 1}}])
+    def test_a_title_or_file_that_is_not_text_is_refused(self, app, pg_conn, metadata):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        user = "u-add-bad-field"
+        src = _seed_source(pg_conn, user=user)
+        fake_store = MagicMock()
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "t", "metadata": metadata},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 400
+        fake_store.add_chunk.assert_not_called()
 
     def test_metadata_that_is_not_an_object_is_refused(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk

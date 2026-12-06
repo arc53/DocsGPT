@@ -97,24 +97,42 @@ def _model_refusal(doc: dict):
     )
 
 
+#: The metadata a chunk added by hand takes from the caller: its title and the file it was added under.
+#: Its place in a document, its ordinal, its document's identity, dates, author and link are the
+#: ingest's and the catalog's; ``source_id`` is the source's own.
+MANUAL_CHUNK_FIELDS = ("title", "source", "path", "filename", "file_path", "file_name")
+
+
+def _manual_chunk_fields(metadata: dict) -> Optional[Dict[str, Any]]:
+    """The fields of :data:`MANUAL_CHUNK_FIELDS` the caller sent; ``None`` when one is neither text nor null."""
+    fields = {key: metadata[key] for key in MANUAL_CHUNK_FIELDS if key in metadata}
+    if any(value is not None and not isinstance(value, str) for value in fields.values()):
+        return None
+    return fields
+
+
 def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
     """A hand-added chunk's metadata: marked manual and tied to the document it was added to (D23).
 
-    The document is the one the caller names by ``doc_id`` when it is this
-    source's, else the one at the path the chunk was added under (``path``,
-    else ``source``). The chunk takes that document's identity (``doc_id``,
-    ``doc_key``, ``path``, ``filename``, ``url``) and its title when the
-    caller gave none. Without one it is unattached: an identity the caller
-    sent is dropped, never trusted. A lookup that fails leaves it unattached.
+    Only :data:`MANUAL_CHUNK_FIELDS` are taken from the caller; ``source_id``
+    is set to the source. The document is the one the caller names by
+    ``doc_id`` when it is this source's, else the one at the path the chunk
+    was added under (``path``, else ``source``). The chunk takes that
+    document's identity (``doc_id``, ``doc_key``, ``path``, ``filename``,
+    ``url``) and its title when the caller gave none. Without one it is
+    unattached: an identity the caller sent is dropped, never trusted. A
+    lookup that fails leaves it unattached.
 
     Args:
         source_id: The source.
-        metadata: The metadata the caller sent (with ``token_count``).
+        metadata: The metadata the caller sent, its fields already checked
+            (:func:`_manual_chunk_fields`).
 
     Returns:
-        The metadata to store.
+        The metadata to store, without ``token_count``.
     """
-    meta = {key: value for key, value in metadata.items() if key not in ("doc_id", "doc_key")}
+    meta = {key: metadata[key] for key in MANUAL_CHUNK_FIELDS if key in metadata}
+    meta["source_id"] = source_id
     meta[CHUNK_ORIGIN_FIELD] = MANUAL_ORIGIN
     row = None
     try:
@@ -773,13 +791,16 @@ class AddChunk(Resource):
                 "text": fields.String(required=True, description="Text of the chunk"),
                 "metadata": fields.Raw(
                     required=False,
-                    description="Metadata associated with the chunk",
+                    description="Only ``title`` and the file it is added under (``path``, ``source``, "
+                    "``filename``, ``file_path``, ``file_name``), each text or null, and ``doc_id`` to name its "
+                    "document are read; other keys are ignored",
                 ),
             },
         )
     )
     @api.doc(
-        description="Adds a new chunk to the document." + _BUSY_NOTE + _MODEL_NOTE,
+        description="Adds a new chunk to the document. 400 when ``metadata`` is not an object or its title or "
+        "file fields are not text." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -797,7 +818,10 @@ class AddChunk(Resource):
         metadata = data.get("metadata") or {}
         if not isinstance(metadata, dict):
             return make_response(jsonify({"success": False, "message": "metadata must be an object"}), 400)
-        metadata = {**metadata, "token_count": num_tokens_from_string(text)}
+        if _manual_chunk_fields(metadata) is None:
+            return make_response(
+                jsonify({"success": False, "message": "title and file fields must be text"}), 400
+            )
 
         try:
             doc = _resolve_source(doc_id, user, "edit")
@@ -809,7 +833,7 @@ class AddChunk(Resource):
         refusal = _model_refusal(doc)
         if refusal is not None:
             return refusal
-        metadata = _manual_chunk_metadata(str(doc["id"]), metadata)
+        metadata = {**_manual_chunk_metadata(str(doc["id"]), metadata), "token_count": num_tokens_from_string(text)}
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
