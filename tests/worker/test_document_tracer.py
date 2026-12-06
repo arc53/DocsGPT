@@ -890,14 +890,30 @@ class FakeBucket:
         self.objects: Dict[str, bytes] = {}
         # ``GetObject`` fields beside the body, by key (``ETag``, ``VersionId``, ``ContentType``...).
         self.heads: Dict[str, dict] = {}
+        # The keys ``GetObject`` was asked for, in order.
+        self.reads: List[str] = []
+        # Keys whose ``GetObject`` fails (``ClientError`` code), though they are listed.
+        self.failing: Dict[str, str] = {}
+
+    def etag(self, key: str) -> str:
+        """The object's ETag: what its head says, else one of its bytes, as S3 gives one per content."""
+        return self.heads.get(key, {}).get("ETag") or f'"{hashlib.md5(self.objects[key]).hexdigest()}"'
 
     def get_paginator(self, name):
         return SimpleNamespace(paginate=lambda Bucket, Prefix: [
-            {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}
+            {"Contents": [
+                {"Key": key, "ETag": self.etag(key), "Size": len(self.objects[key])}
+                for key in sorted(self.objects) if key.startswith(Prefix)
+            ]}
         ])
 
     def get_object(self, Bucket, Key):
-        return {**self.heads.get(Key, {}), "Body": io.BytesIO(self.objects[Key])}
+        from botocore.exceptions import ClientError
+
+        self.reads.append(Key)
+        if Key in self.failing:
+            raise ClientError({"Error": {"Code": self.failing[Key], "Message": "nope"}}, "GetObject")
+        return {"ETag": self.etag(Key), **self.heads.get(Key, {}), "Body": io.BytesIO(self.objects[Key])}
 
 
 S3_DATA = {"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "tracer-bucket"}
@@ -923,7 +939,8 @@ def bucket(monkeypatch):
 def _s3(key: str, content: bytes) -> Expected:
     name = key.rsplit("/", 1)[-1]
     address = f"s3://tracer-bucket/{key}"
-    return Expected(address, name, name, content.strip(), stored=address, path=key)
+    return Expected(address, name, name, content.strip(), stored=address, path=key,
+                    facts={"version": f'"{hashlib.md5(content).hexdigest()}"'})
 
 
 @pytest.mark.unit
@@ -945,6 +962,36 @@ class TestS3Tracer:
         assert second[key]["id"] == first[key]["id"]
 
         remote_world.delete()
+
+    def test_only_objects_whose_etag_changed_are_read(self, remote_world, bucket):
+        """D22: an unchanged listing reads no object; a changed one reads only the objects whose ETag moved."""
+        bucket.objects.update({"docs/plain.md": NOTES, "chapter.txt": CHAPTER})
+        remote_world.ingest("s3", S3_DATA)
+        bucket.reads.clear()
+        remote_world.embedded.clear()
+
+        assert remote_world.sync("s3", S3_DATA)["no_changes"] is True
+        assert bucket.reads == [] and remote_world.embedded == []
+
+        bucket.objects["docs/plain.md"] = NOTES_EDITED
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert bucket.reads == ["docs/plain.md"]
+        assert (result["files_changed"], result["files_removed"]) == (1, 0)
+        remote_world.check([_s3("docs/plain.md", NOTES_EDITED), _s3("chapter.txt", CHAPTER)])
+
+    def test_an_object_that_cannot_be_read_keeps_its_chunks(self, remote_world, bucket):
+        """D1 for S3: listed but unreadable (a permission, a throttle) is a failed fetch, not a removal."""
+        bucket.objects.update({"docs/plain.md": NOTES, "chapter.txt": CHAPTER})
+        remote_world.ingest("s3", S3_DATA)
+        bucket.objects["chapter.txt"] = CHAPTER + b"More.\n"
+        bucket.failing["chapter.txt"] = "SlowDown"
+
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert result["files_failed"] == 1 and result["files_removed"] == 0
+        assert remote_world.rows()["s3://tracer-bucket/chapter.txt"]["fetch_failures"] == 1
+        remote_world.check([_s3("docs/plain.md", NOTES), _s3("chapter.txt", CHAPTER)])
 
     def test_an_object_keeps_what_get_object_says_and_a_pdf_its_parser_metadata(self, remote_world, bucket, monkeypatch):
         """M04 and finding 6: ETag, VersionId, LastModified, ContentType, user metadata; a PDF's parser fields."""

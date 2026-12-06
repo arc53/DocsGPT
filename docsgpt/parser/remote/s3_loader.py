@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -171,6 +172,13 @@ class S3Loader(BaseRemote):
         self.parser_metadata: Dict[str, Dict[str, Any]] = {}
         self.parse_records: Dict[str, Dict[str, Any]] = {}
         self.object_facts: Dict[str, Dict[str, Any]] = {}
+        #: ``{key: reason}`` of the objects the last load listed but could not
+        #: read (not those S3 says are gone): a sync keeps their indexed chunks (D1).
+        self.fetch_failed: Dict[str, str] = {}
+        #: What the last listing said of each object, by key: ``ETag``, ``LastModified``, ``Size``.
+        self.listed: Dict[str, Dict[str, Any]] = {}
+        # ``(bucket, prefix, keys)`` of the last listing, reused by a load of the same objects.
+        self._listing: Optional[tuple] = None
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
         """
@@ -325,6 +333,7 @@ class S3Loader(BaseRemote):
             List of object keys
         """
         objects = []
+        self.listed = {}
         paginator = self.s3_client.get_paginator("list_objects_v2")
 
         logger.info(f"Listing objects in bucket: '{bucket}' with prefix: '{prefix}'")
@@ -340,6 +349,10 @@ class S3Loader(BaseRemote):
                         key = obj["Key"]
                         if not key.endswith("/"):
                             objects.append(key)
+                            # What the listing says, for a conditional read (D22).
+                            self.listed[key] = {
+                                name: obj.get(name) for name in ("ETag", "LastModified", "Size") if name in obj
+                            }
                             logger.debug(f"Found object: {key}")
                 else:
                     logger.info(f"Page {page_count} has no 'Contents' key - bucket may be empty or prefix not found")
@@ -415,12 +428,13 @@ class S3Loader(BaseRemote):
             error_code = e.response.get("Error", {}).get("Code", "")
             if error_code == "NoSuchKey":
                 return None
-            elif error_code == "AccessDenied":
-                print(f"Access denied to object: {key}")
-                return None
+            # Listed but unreadable for now: kept by a sync, not read as removed (D1).
+            self.fetch_failed[key] = (str(e) or error_code or "unreadable")[:300]
+            if error_code == "AccessDenied":
+                logger.warning(f"Access denied to object: {key}")
             else:
-                print(f"Error fetching object {key}: {e}")
-                return None
+                logger.warning(f"Error fetching object {key}: {e}")
+            return None
 
         return None
 
@@ -484,6 +498,57 @@ class S3Loader(BaseRemote):
         Returns:
             List of Document objects
         """
+        bucket, prefix = self._open(inputs)
+        self.ocr_refused = {}
+        self.parser_metadata = {}
+        self.parse_records = {}
+        self.object_facts = {}
+        self.fetch_failed = {}
+        self.not_modified = set()
+        objects = self._list(bucket, prefix)
+        check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
+        documents = []
+
+        for key in objects:
+            if self._unchanged(bucket, key):
+                # The listing's ETag is the one indexed: the same object, not read again (D22).
+                self.not_modified.add(s3_key(bucket, key))
+                continue
+            content = self.get_object_content(bucket, key)
+            if content is None:
+                continue
+
+            parsed = self.parser_metadata.get(key, {})
+            documents.append(
+                Document(
+                    text=content,
+                    doc_id=key,
+                    extra_info={
+                        # The parser's metadata first (finding 6): the loader's names and identity win.
+                        **parsed,
+                        "title": parsed.get("title") or os.path.basename(key),
+                        "source": f"s3://{bucket}/{key}",
+                        "bucket": bucket,
+                        "key": key,
+                        # An ``s3://`` address is no link a reader can follow: no ``url``.
+                        **remote_identity(s3_key, bucket, key),
+                        **self.object_facts.get(key, {}),
+                    },
+                    parse=self.parse_records.get(key),
+                )
+            )
+
+        logger.info(
+            f"Loaded {len(documents)} documents from S3 bucket '{bucket}' ({len(self.not_modified)} unchanged)"
+        )
+        return documents
+
+    def _open(self, inputs: Any) -> tuple:
+        """Read the inputs and open the client: ``(bucket, prefix)``.
+
+        Raises:
+            ValueError: The inputs aren't JSON, or lack a credential or the bucket.
+        """
         if isinstance(inputs, str):
             try:
                 data = json.loads(inputs)
@@ -516,39 +581,35 @@ class S3Loader(BaseRemote):
         if corrected_bucket and corrected_bucket != bucket:
             logger.info(f"Using corrected bucket name: '{corrected_bucket}' (original: '{bucket}')")
             bucket = corrected_bucket
+        return bucket, prefix
 
-        self.ocr_refused = {}
-        self.parser_metadata = {}
-        self.parse_records = {}
-        self.object_facts = {}
+    def _list(self, bucket: str, prefix: str) -> List[str]:
+        """The object keys under ``prefix``: the listing :meth:`sync_fingerprint` just made, else a new one."""
+        if self._listing is not None and self._listing[:2] == (bucket, prefix):
+            objects = self._listing[2]
+        else:
+            objects = self.list_objects(bucket, prefix)
+        self._listing = None
+        return objects
+
+    def _unchanged(self, bucket: str, key: str) -> bool:
+        """Whether the listing shows the object the index holds: the same ETag as its last read (D22)."""
+        held = self.previous_validators(s3_key(bucket, key)).get("version")
+        listed = self.listed.get(key, {}).get("ETag")
+        return bool(held) and isinstance(listed, str) and listed == held
+
+    def sync_fingerprint(self, inputs: Any) -> Optional[str]:
+        """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).
+
+        One listing, which the load that follows reuses; no object is read.
+        """
+        bucket, prefix = self._open(inputs)
         objects = self.list_objects(bucket, prefix)
-        check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
-        documents = []
-
-        for key in objects:
-            content = self.get_object_content(bucket, key)
-            if content is None:
-                continue
-
-            parsed = self.parser_metadata.get(key, {})
-            documents.append(
-                Document(
-                    text=content,
-                    doc_id=key,
-                    extra_info={
-                        # The parser's metadata first (finding 6): the loader's names and identity win.
-                        **parsed,
-                        "title": parsed.get("title") or os.path.basename(key),
-                        "source": f"s3://{bucket}/{key}",
-                        "bucket": bucket,
-                        "key": key,
-                        # An ``s3://`` address is no link a reader can follow: no ``url``.
-                        **remote_identity(s3_key, bucket, key),
-                        **self.object_facts.get(key, {}),
-                    },
-                    parse=self.parse_records.get(key),
-                )
-            )
-
-        logger.info(f"Loaded {len(documents)} documents from S3 bucket '{bucket}'")
-        return documents
+        self._listing = (bucket, prefix, objects)
+        listed = [
+            [key, str(self.listed.get(key, {}).get("ETag")), str(self.listed.get(key, {}).get("Size")),
+             str(self.listed.get(key, {}).get("LastModified"))]
+            for key in sorted(objects)
+        ]
+        payload = json.dumps({"bucket": bucket, "prefix": prefix, "objects": listed}, sort_keys=True)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
