@@ -248,6 +248,30 @@ def _build_extraction_llm(
     return llm
 
 
+def _answered_provenance(llm: Any, provenance: Dict[str, Any]) -> Dict[str, Any]:
+    """``provenance`` naming the model that answered ``llm``'s last call.
+
+    The run's model and provider, unless that call was answered by the
+    fallback (``BaseLLM.answered_by`` lists each change of responder, so its
+    last entry is the latest call's): then the fallback's registry id and the
+    provider that served it.
+
+    Args:
+        llm: The extraction LLM, right after a call it answered.
+        provenance: The run's provenance.
+
+    Returns:
+        dict: ``provenance``, or a copy naming the fallback.
+    """
+    answered = getattr(llm, "answered_by", None)
+    last = answered[-1] if isinstance(answered, list) and answered else None
+    if not isinstance(last, dict) or not last.get("fallback"):
+        return provenance
+    fallback = getattr(llm, "_fallback_llm", None)
+    model = getattr(fallback, "_canonical_model_id", None) or last.get("model") or None
+    return {**provenance, "model": model, "provider": last.get("provider") or None}
+
+
 def _chunk_id(chunk: Dict[str, Any]) -> Optional[str]:
     """The retrievable id of a chunk, matching what the vector store surfaces."""
     for key in _CHUNK_ID_KEYS:
@@ -500,7 +524,8 @@ def _build_graph(
     # chunk is touched; this instance serves the calling thread.
     thread_llm = threading.local()
     thread_llm.llm = _build_extraction_llm(model_id, user, request_id)
-    # What every assertion of this run records about where its fact came from.
+    # What every assertion of this run records about where its fact came from;
+    # a chunk the fallback answered names the fallback (``_answered_provenance``).
     provenance = {
         "model": model_id,
         "provider": getattr(thread_llm.llm, "_graph_provider", None),
@@ -560,9 +585,12 @@ def _build_graph(
         if not text:
             return chunk_id, "empty", None, digest
 
-        extracted = _extract_chunk(_llm(), text, chunk_id)
+        llm = _llm()
+        extracted = _extract_chunk(llm, text, chunk_id)
         if extracted is None:
             return chunk_id, "failed", None, digest
+        # Read on the thread that made the call, from the instance that made it.
+        answered = _answered_provenance(llm, provenance)
         try:
             entities = _build_entities(extracted["entities"], text)
             relationships = _build_relationships(extracted["relationships"], text)
@@ -571,7 +599,7 @@ def _build_graph(
                 "Graph extraction failed for chunk %s: %s", chunk_id, exc
             )
             return chunk_id, "failed", None, digest
-        return chunk_id, "ok", (entities, relationships), digest
+        return chunk_id, "ok", (entities, relationships, answered), digest
 
     def _write(chunk_id, status, payload, digest) -> bool:
         """Apply one prepared chunk to the graph; False when it did not land."""
@@ -583,7 +611,7 @@ def _build_graph(
         if status == "failed":
             return False
 
-        entities, relationships = payload
+        entities, relationships, answered = payload
         try:
             name_embeddings = _embed_names(embedding, entities, relationships)
             _embed_facts(embedding, relationships)
@@ -596,7 +624,7 @@ def _build_graph(
                 content_hash=digest,
                 extraction_key=fingerprint,
                 doc_id=doc_ids.get(chunk_id),
-                provenance=provenance,
+                provenance=answered,
                 stale=stale,
             )
         except Exception as exc:

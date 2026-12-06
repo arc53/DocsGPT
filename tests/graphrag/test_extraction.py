@@ -1514,6 +1514,58 @@ class TestAPageChangeExtractsOnlyItsChunks:
         assert sorted(c for c, s in _ProgressGraphStore.progress.items() if s == "done") == ["c0", "c1", "c2"]
 
 
+class _RescuedLLM:
+    """Answers every chunk; the chunk whose text says "rescued" is answered by the fallback model."""
+
+    model_id = "task-upstream"
+    _token_usage_source = None
+    _request_id = None
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.answered_by = []
+        self._fallback_llm = type("Fallback", (), {"model_id": "backup-upstream", "_canonical_model_id": "backup"})()
+
+    def gen(self, model=None, messages=None, **kwargs):
+        if "rescued" in messages[-1]["content"]:
+            entry = {"model": "backup-upstream", "provider": "anthropic", "fallback": True}
+        else:
+            entry = {"model": model, "provider": "openai", "fallback": False}
+        if not self.answered_by or self.answered_by[-1] != entry:
+            self.answered_by.append(entry)
+        return self.payload
+
+
+@pytest.mark.unit
+class TestProvenanceNamesTheModelThatAnswered:
+    def test_a_chunk_the_fallback_answered_records_the_fallback(self, monkeypatch, stub_embedding):
+        from unittest.mock import MagicMock
+
+        store = MagicMock(name="GraphStore")
+        store.pending_chunks.side_effect = lambda source_id, ids: list(ids)
+        store.apply_chunk.return_value = (1, 0)
+        store.count_nodes.return_value = 1
+        monkeypatch.setattr("docsgpt.graphrag.store.GraphStore", lambda *a, **k: store)
+        monkeypatch.setattr(model_utils, "get_provider_from_model_id", lambda *a, **k: "openai")
+        _install_stub_llm(monkeypatch, _RescuedLLM(
+            _extraction_json(entities=[{"name": "Ada", "type": "person", "description": "d"}], relationships=[])
+        ))
+
+        extract_graph_for_source(
+            str(uuid.uuid4()), "owner-1",
+            [_chunk("c1", "plain"), _chunk("c2", "rescued"), _chunk("c3", "plain again")],
+            config=SourceConfig(), request_id="req-9",
+        )
+
+        stamps = {c.args[1]: c.kwargs["provenance"] for c in store.apply_chunk.call_args_list}
+        shared = {"prompt_version": extraction_module.EXTRACTION_PROMPT_VERSION, "run_id": "req-9"}
+        assert stamps == {
+            "c1": {"model": "task-model", "provider": "openai", **shared},
+            "c2": {"model": "backup", "provider": "anthropic", **shared},
+            "c3": {"model": "task-model", "provider": "openai", **shared},
+        }
+
+
 @pytest.mark.unit
 class TestEvidenceQuotes:
     """The quote an extraction gives for a fact is kept only when the chunk says it (D32)."""
