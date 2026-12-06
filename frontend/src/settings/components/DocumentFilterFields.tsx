@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '../../components/ui/button';
 import { Calendar } from '../../components/ui/calendar';
+import { calendarLocale } from '../../components/ui/calendar-locale';
 import { FormField, useFormFieldControl } from '../../components/ui/form-field';
 import { Input } from '../../components/ui/input';
 import {
@@ -99,6 +100,7 @@ function DayPicker({
   max,
   id,
 }: DayPickerProps) {
+  const { i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const control = useFormFieldControl<{
     id?: string;
@@ -128,6 +130,7 @@ function DayPicker({
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar
           mode="single"
+          locale={calendarLocale(i18n?.language)}
           selected={selected}
           defaultMonth={selected}
           disabled={[

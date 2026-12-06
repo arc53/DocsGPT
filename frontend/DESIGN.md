@@ -955,7 +955,10 @@ and `showIcon={false}` drops the leading clock. Never a native
 `<input type="time">`, which ignores dark mode.
 
 `Calendar` is react-day-picker styled with the theme tokens, its days `ghost`
-Buttons; open it in a `Popover` from a field (ScheduleFormModal's date). Its
+Buttons; open it in a `Popover` from a field (ScheduleFormModal's date). Give
+it `locale={calendarLocale(i18n.language)}` (`ui/calendar-locale.ts`) so its
+month and weekday names, first weekday and screen-reader labels follow the UI
+language, English reading en-GB as `headingLocale()` does. Its
 day button carries the one approved lint exception in the file (see Approved
 exceptions).
 

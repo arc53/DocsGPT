@@ -1,10 +1,15 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+const ui = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string) => key,
+    i18n: { language: ui.language },
+  }),
 }));
 
+import { calendarLocale } from '../../components/ui/calendar-locale';
 import DocumentFilterFields, {
   type DocumentFilterValue,
   EMPTY_DOCUMENT_FILTER,
@@ -57,6 +62,7 @@ describe('DocumentFilterFields', () => {
     act(() => root.unmount());
     container.remove();
     document.body.innerHTML = '';
+    ui.language = 'en';
   });
 
   const render = (value: DocumentFilterValue, onChange = vi.fn()) => {
@@ -112,5 +118,45 @@ describe('DocumentFilterFields', () => {
       ...EMPTY_DOCUMENT_FILTER,
       date_from: '2026-03-12',
     });
+  });
+
+  it("shows the calendar's months, weekdays and labels in the UI language", () => {
+    ui.language = 'de';
+    render({ ...EMPTY_DOCUMENT_FILTER, date_from: '2026-03-10' });
+    const [from] = dateTriggers();
+    act(() => {
+      from.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      from.click();
+    });
+    const month = document.body.querySelector<HTMLSelectElement>(
+      'select[aria-label="Monat auswählen"]',
+    );
+    expect(month).not.toBeNull();
+    // CLDR's short stand-alone German name, not the English "Mar".
+    expect(month!.selectedOptions[0].textContent).toBe('Mär');
+    const weekdays = Array.from(
+      document.body.querySelectorAll('th[scope="col"]'),
+    ).map((th) => th.textContent);
+    // Monday first, as German weeks start.
+    expect(weekdays[0]).toBe('Mo');
+    expect(
+      document.body.querySelector('button[aria-label="Zum nächsten Monat"]'),
+    ).not.toBeNull();
+  });
+});
+
+describe('calendarLocale', () => {
+  it('maps each app language to its Calendar locale, en-GB otherwise', () => {
+    expect(calendarLocale('de').code).toBe('de');
+    expect(calendarLocale('fr').code).toBe('fr');
+    expect(calendarLocale('ja').code).toBe('ja');
+    expect(calendarLocale('jp').code).toBe('ja');
+    expect(calendarLocale('zh').code).toBe('zh-CN');
+    expect(calendarLocale('zh-TW').code).toBe('zh-TW');
+    expect(calendarLocale('en').code).toBe('en-GB');
+    expect(calendarLocale('pt-BR').code).toBe('en-GB');
+    expect(calendarLocale(undefined).code).toBe('en-GB');
   });
 });
