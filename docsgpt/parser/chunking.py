@@ -191,7 +191,16 @@ class Chunker:
         """
         if overlap <= 0 or piece_start <= 0:
             return piece_start
-        low, high = 0, piece_start
+        # The overlap lies within the shortest run back from ``piece_start``
+        # that holds more than ``overlap`` tokens: find one by doubling, so a
+        # chunk deep in a long document never tokenizes the text before it.
+        low, width = 0, overlap
+        while width < piece_start:
+            if self.counter.count(body[piece_start - width:piece_start]) > overlap:
+                low = piece_start - width
+                break
+            width *= 2
+        high = piece_start
         while low < high:
             middle = (low + high) // 2
             if self.counter.count(body[middle:piece_start]) <= overlap:

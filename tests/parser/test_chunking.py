@@ -505,3 +505,40 @@ class TestChunkerOverlapWithDuplicatedHeader:
         # Before the overlap change, the same header gave 2000 / 43 ~= 47 chunks.
         assert len(result) <= 100, f"{len(result)} chunks for a 2000-token body"
         assert all(c.extra_info["token_count"] <= chunker.max_tokens for c in result)
+
+
+@pytest.mark.unit
+class TestChunkerOverlapCost:
+    """Finding a chunk's overlap reads text near the chunk, not the text before it."""
+
+    def test_overlap_search_tokenizes_a_bounded_suffix(self):
+        tokenizer = CharTokenizer()
+        chunker = Chunker(max_tokens=100, min_tokens=1, chunk_overlap=20)
+        chunker.counter = HuggingFaceCounter(tokenizer, "spy")
+        body = "x" * 60_000
+        overlap_starts = []
+        search = chunker._overlap_start
+
+        def spy(text, piece_start, overlap):
+            before = sum(tokenizer.encode_lengths)
+            start = search(text, piece_start, overlap)
+            overlap_starts.append((piece_start, start, sum(tokenizer.encode_lengths) - before))
+            return start
+
+        chunker._overlap_start = spy
+        chunks = chunker.split_document(Document(text=body, doc_id="d"))
+
+        assert len(chunks) > 500
+        # Each search returns the same overlap as before: 20 one-character tokens.
+        assert all(piece_start - start == 20 for piece_start, start, _ in overlap_starts)
+        # ...reading a few overlaps' worth of text, wherever in the document the chunk sits.
+        assert max(encoded for _, _, encoded in overlap_starts) <= 20 * 20
+
+    def test_no_overlap_reads_nothing(self):
+        tokenizer = CharTokenizer()
+        chunker = Chunker(max_tokens=100, min_tokens=1)
+        chunker.counter = HuggingFaceCounter(tokenizer, "spy")
+
+        assert chunker._overlap_start("x" * 5_000, 4_000, 0) == 4_000
+        assert tokenizer.encode_lengths == []
+
