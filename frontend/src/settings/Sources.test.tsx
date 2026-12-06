@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 
 const {
   dispatch,
@@ -15,7 +15,10 @@ const {
   viewProps,
   changeModals,
   folderState,
+  mounts,
 } = vi.hoisted(() => ({
+  // Counts view mounts: each view instance carries its number.
+  mounts: { count: 0 },
   // The workspace's folder tree (`folders.tree`); undefined is unloaded.
   folderState: {
     items: undefined as unknown[] | undefined,
@@ -72,9 +75,11 @@ const {
         headerMenu,
       } = props;
       viewProps[testId] = props;
+      const [mount] = useState(() => ++mounts.count);
       return (
         <div
           data-testid={testId}
+          data-mount={mount}
           data-can-edit={String(canEdit)}
           data-linked={
             linkedChunk ? `${linkedChunk.id}|${linkedChunk.search}` : ''
@@ -1579,6 +1584,39 @@ describe('Sources citation link', () => {
     expect(tree?.dataset.initialPath).toBe('hr/leave.md');
     expect(tree?.dataset.linked).toBe('c1|Leave');
   });
+
+  // A link to another source while one is open swaps the source under the
+  // view; a tree of its own keeps no read or state of the last one.
+  it.each([
+    ['file-tree', {}],
+    ['connector-tree', { syncFrequency: 'daily' }],
+  ] as const)(
+    'a link to another folder source opens a new %s',
+    async (testId, fields) => {
+      knowledge.docs = [
+        { ...doc({ id: 'src-8', name: 'A', ...fields }), isNested: true },
+        { ...doc({ id: 'src-9', name: 'B', ...fields }), isNested: true },
+      ];
+      let go: (to: string) => void = () => undefined;
+      const Go = () => {
+        go = useNavigate();
+        return null;
+      };
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/settings/knowledge?source=src-8']}>
+            <Sources paginatedDocuments={[]} handleDeleteDocument={vi.fn()} />
+            <Go />
+          </MemoryRouter>,
+        );
+      });
+      const first = viewOf(testId)?.dataset.mount;
+      expect(first).toBeDefined();
+      await act(async () => go('/settings/knowledge?source=src-9'));
+      expect(viewProps[testId].docId).toBe('src-9');
+      expect(viewOf(testId)?.dataset.mount).not.toBe(first);
+    },
+  );
 
   // A backend from before the listings agreed on `isNested` says `is_nested`.
   it('reads the legacy folder flag of a source off this page', async () => {

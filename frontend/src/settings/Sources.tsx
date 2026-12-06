@@ -1574,6 +1574,9 @@ export default function Sources({
             // type (an S3 or GitHub source is typed by its loader): Sync now,
             // no Add file, since a sync replaces the files.
             <ConnectorTree
+              // One tree per source, as above: a link to another source
+              // must not hand it the last one's reads or state.
+              key={documentToView.id}
               {...treeProps}
               sourceType={documentToView.type}
               connection={viewConnection}
@@ -1582,7 +1585,7 @@ export default function Sources({
               syncedAt={lastSyncedAt(documentToView)}
             />
           ) : (
-            <FileTree {...treeProps} />
+            <FileTree key={documentToView.id} {...treeProps} />
           )
         ) : (
           <Chunks
