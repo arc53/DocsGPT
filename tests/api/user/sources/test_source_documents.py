@@ -174,6 +174,53 @@ class TestTheRow:
         assert response.status_code == 200 and response.json["document"] is None
 
 
+class TestTreePathToRow:
+    """An upload's tree names stored files; a root ``Q3 report.md`` is stored as ``Q3_report.md``."""
+
+    def _rows(self, pg_conn, sid):
+        _catalog(pg_conn, sid, doc_key="Q3 report.md", path="Q3 report.md", filename="Q3 report.md", url=None)
+        _catalog(pg_conn, sid, doc_key="guides/Q3_report.md", path="guides/Q3_report.md", filename="Q3_report.md",
+                 title="Guide", url=None)
+        repo = SourceDocumentsRepository(pg_conn)
+        return str(repo.get_by_key(sid, "Q3 report.md")["id"]), str(repo.get_by_key(sid, "guides/Q3_report.md")["id"])
+
+    def _path_of(self, app, pg_conn, sid, chunks, path="Q3_report.md"):
+        store = MagicMock()
+        store.get_chunks.return_value = chunks
+        with patch(f"{MODULE}.get_vector_store", return_value=store):
+            response = _get(app, pg_conn, sid, f"?path={path}")
+        document = response.json["document"]
+        return document["path"] if document else None
+
+    def test_the_file_itself_wins_over_a_nested_file_listed_first(self, app, pg_conn):
+        sid = _source(pg_conn)
+        root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "n", "metadata": {"source": "guides/Q3_report.md", "path": "guides/Q3_report.md",
+                                       "doc_id": nested}},
+            {"text": "r", "metadata": {"source": "Q3_report.md", "path": "Q3 report.md", "doc_id": root}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
+
+    def test_two_documents_that_only_end_with_the_path_name_none(self, app, pg_conn):
+        sid = _source(pg_conn)
+        root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "n", "metadata": {"source": "inputs/u/guides/Q3_report.md", "doc_id": nested}},
+            {"text": "r", "metadata": {"source": "inputs/u/Q3_report.md", "doc_id": root}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) is None
+
+    def test_one_document_that_ends_with_the_path_is_found(self, app, pg_conn):
+        sid = _source(pg_conn)
+        root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "r", "metadata": {"source": "inputs/u/Q3_report.md", "doc_id": root}},
+            {"text": "r2", "metadata": {"source": "inputs/u/Q3_report.md", "doc_id": root}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
+
+
 class TestFetchFailures:
     def test_the_rows_failures_are_returned_with_stale(self, app, pg_conn):
         sid = _source(pg_conn)

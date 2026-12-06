@@ -12,7 +12,7 @@ from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied
 from docsgpt.api.user.sources.access import denied_response, load_source
-from docsgpt.api.user.sources.chunks import _chunk_matches_path
+from docsgpt.api.user.sources.chunks import _chunk_matches_path, _keyed_by_title
 from docsgpt.api.user.sources.routes import sources_ns
 from docsgpt.api.user.utils import error_response
 from docsgpt.parser.parse_record import describe_warnings
@@ -103,26 +103,55 @@ def public_document(row: Dict[str, Any]) -> Dict[str, Any]:
     return document
 
 
+def _match_rank(metadata: Dict[str, Any], path: str) -> Optional[int]:
+    """How closely a chunk names the tree file at ``path``: lower is closer, None for not at all.
+
+    0: its ``source`` is the path (an upload's chunk names the stored file, as
+    the tree does). 1: another file field is the path, or a remote chunk's
+    title is. 2: a file field only ends with it (a legacy prefixed path), so
+    ``guides/Q3_report.md`` also ends with a root ``Q3_report.md``.
+    """
+    if not _chunk_matches_path(metadata, path):
+        return None
+    if metadata.get("source") == path:
+        return 0
+    if any(metadata.get(name) == path for name in ("path", "file_path")):
+        return 1
+    if _keyed_by_title(metadata) and metadata.get("title") == path:
+        return 1
+    return 2
+
+
 def _document_id_from_chunks(source_id: str, path: str) -> Optional[str]:
     """The ``doc_id`` the chunks of the tree file at ``path`` carry, matched as the chunk listing matches them.
 
     For a tree that names a file other than its row does: an upload's tree
-    holds the stored file name, its row the name it was uploaded under.
+    holds the stored file name, its row the name it was uploaded under. The
+    closest match wins (:func:`_match_rank`); when the closest chunks carry
+    more than one document, none is taken: a nested file that only ends with
+    the path is not the file.
 
     Args:
         source_id: The source.
         path: The file's path in the source's tree.
 
     Returns:
-        The id, or None when no stamped chunk names the file (a legacy document).
+        The id, or None when no stamped chunk names the file (a legacy
+        document) or the closest ones name several documents.
     """
+    best: Optional[int] = None
+    found: set = set()
     for chunk in get_vector_store(source_id).get_chunks() or []:
         metadata = chunk.get("metadata") if isinstance(chunk, dict) else None
         if not isinstance(metadata, dict) or is_manual_chunk(metadata) or not metadata.get("doc_id"):
             continue
-        if _chunk_matches_path(metadata, path):
-            return str(metadata["doc_id"])
-    return None
+        rank = _match_rank(metadata, path)
+        if rank is None or (best is not None and rank > best):
+            continue
+        if best is None or rank < best:
+            best, found = rank, set()
+        found.add(str(metadata["doc_id"]))
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _fetch_failure(row: Optional[Dict[str, Any]], doc: Dict[str, Any], path: str) -> Optional[Dict[str, Any]]:
@@ -147,12 +176,12 @@ class SourceDocument(Resource):
     @api.doc(
         description=(
             "One document of a source, by its path in the source's file tree (read access: owner or shared). "
-            "Returns {success, path, document, fetch_failure}: document is its catalog row (id, title, filename, "
-            "path, url, media_type, upstream_id, version, origin_created_at, origin_modified_at, author, "
-            "fetched_at, indexed_at, parse {engine, engine_version, parsed_at, duration_ms, cached, pages, partial, "
-            "ocr, transcript, warnings [{code, message, count}]}), or null for a document indexed before the "
-            "catalog; fetch_failure is {failures, error, since, stale} while its last syncs could not fetch it, "
-            "else null. 400 without a path."
+            "Returns {success, path, document, fetch_failure}: document is its catalog row (id, "
+            "title, filename, path, url, media_type, upstream_id, version, origin_created_at, origin_modified_at, "
+            "author, fetched_at, indexed_at, parse {engine, engine_version, parsed_at, duration_ms, cached, pages, "
+            "partial, ocr, transcript, warnings [{code, message, count}]}), or null for a document indexed before the "
+            "catalog; fetch_failure is {failures, error, since, stale} while "
+            "its last syncs could not fetch it, else null. 400 without a path."
         ),
         params={"path": "The file's path in the source's directory_structure"},
     )
