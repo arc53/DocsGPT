@@ -2567,3 +2567,14 @@ class TestChunkEditsTakeTheIndexLock:
         assert held.status_code == 409
         # The sync's lock is left alone.
         assert redis.get(lock_key(str(src["id"]))) == b"a-sync"
+
+
+class TestManualChunkCounts:
+    @pytest.mark.parametrize("stored, expected", [(41, 41), ("12", 12), ("12.0", 12), (12.6, 12)])
+    def test_a_stored_numeric_token_count_is_used_whatever_its_spelling(self, stored, expected):
+        """A store can hand ``token_count`` back as text; ``"12.0"`` passes the check, so it must convert too."""
+        from docsgpt.api.user.sources.chunks import manual_chunk_counts
+
+        chunk = {"text": "hand", "metadata": {"chunk_origin": "manual", "source": "gone.md", "token_count": stored}}
+
+        assert manual_chunk_counts([chunk], {}) == {"total": 1, "unattached": 1, "unattached_tokens": expected}

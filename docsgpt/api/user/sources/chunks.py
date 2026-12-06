@@ -224,7 +224,8 @@ def _chunk_tokens(chunk: dict) -> int:
     """A chunk's token count: its stored ``token_count``, else counted from its text (a display figure)."""
     metadata = chunk.get("metadata") or {}
     if _has_usable_token_count(metadata):
-        return int(metadata["token_count"])
+        # Through float: a store may hand the count back as text such as "12.0", which ``int`` refuses.
+        return int(float(metadata["token_count"]))
     return num_tokens_from_string(chunk.get("text") or "")
 
 
