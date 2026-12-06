@@ -171,15 +171,18 @@ export function chunkAuthor(metadata: ChunkType['metadata']): string | null {
 
 /**
  * The chunk's document as its source's file tree names it: its path, else an
- * older chunk's `file_path` or `source`, else its file name.
+ * older chunk's `file_path` or `source`, else its file name. Kept as stored
+ * (an upload's name can hold a double space), since the host looks the file
+ * up by it; only a blank value is skipped.
  *
  * @param metadata The chunk's metadata.
  * @returns The path or name, or null.
  */
 export function chunkDocument(metadata: ChunkType['metadata']): string | null {
   for (const key of ['path', 'file_path', 'source', 'filename']) {
-    const value = cleanText(metadata?.[key]);
-    if (value) return value;
+    const value = metadata?.[key];
+    if (typeof value === 'number') return String(value);
+    if (typeof value === 'string' && value.trim()) return value;
   }
   return null;
 }

@@ -175,6 +175,13 @@ describe('chunkAuthor, chunkDocument, chunkTitle and chunkLink', () => {
     expect(chunkDocument({})).toBeNull();
   });
 
+  it('keeps the path as stored, so the host finds the file by it', () => {
+    // An upload's name can keep a double space; folding it would ask the
+    // catalog for a file it doesn't hold.
+    expect(chunkDocument({ path: 'Q1  report.pdf' })).toBe('Q1  report.pdf');
+    expect(chunkDocument({ path: '  ', source: 'a  b.md' })).toBe('a  b.md');
+  });
+
   it("titles a chunk by its own title, else its file's name", () => {
     expect(chunkTitle({ title: 'Halvorsen MSA', path: 'a/b.pdf' })).toBe(
       'Halvorsen MSA',
