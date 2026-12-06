@@ -309,6 +309,8 @@ class TestUploadTracer:
                          origin=by_ada)
         chapter = Expected("chapter/one.txt", "one.txt", "one.txt", CHAPTER, engine="text", origin=by_ada)
         first = _check_layers(pg_conn, store, SOURCE_ID, [html, notes, chapter])
+        html_id = first["гайд/введение.html"]["id"]
+        html_chunks = {cid: c["text"] for cid, c in store.chunks.items() if c["metadata"].get("doc_id") == html_id}
 
         # Update: one file edited, one removed, one added to an existing folder as ``add`` does.
         storage.files[f"{BASE}/notes/plain.md"] = NOTES_EDITED
@@ -330,8 +332,13 @@ class TestUploadTracer:
         added = Expected("гайд/добавлено.md", "добавлено.md", "добавлено.md", ADDED, stored=added_stored,
                          origin={"uploaded_by": "sam"})
         second = _check_layers(pg_conn, store, SOURCE_ID, [html, notes_edited, added])
-        # The edited document is the same document; the untouched one was not rewritten.
+        # The edited document is the same document; the untouched one was not embedded again: its chunks are the
+        # ones the first ingest stored.
         assert second["notes/plain.md"]["id"] == first["notes/plain.md"]["id"]
+        assert html_chunks
+        assert {cid: c["text"] for cid, c in store.chunks.items() if c["metadata"].get("doc_id") == html_id} == (
+            html_chunks
+        )
         assert second["гайд/введение.html"]["indexed_at"] == first["гайд/введение.html"]["indexed_at"]
 
         # Delete: the catalog goes with its source.
