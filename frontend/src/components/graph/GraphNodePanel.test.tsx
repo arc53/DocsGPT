@@ -686,4 +686,28 @@ describe('GraphNodePanel', () => {
       'settings.sources.graphrag.view.mayHaveMore:12 {"formatted":"12"}',
     );
   });
+  it('names a citation whose document has no title with its own word', async () => {
+    const [first, ...rest] = EVIDENCE_DETAIL.relationships!;
+    await render({
+      detail: {
+        ...EVIDENCE_DETAIL,
+        relationships: [
+          {
+            ...first,
+            citations: [{ chunk_id: 'c9', quote: null, document_title: null }],
+          },
+          ...rest,
+        ],
+      },
+    });
+    await act(async () =>
+      (
+        container.querySelector(
+          'button[aria-label="settings.sources.graphrag.view.showEvidence"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    expect(bodyButton('settings.sources.graphrag.view.chunk')).toBeDefined();
+    expect(container.textContent).not.toContain('Untitled');
+  });
 });

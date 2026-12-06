@@ -131,14 +131,20 @@ def chunk_labels(metadata: Any) -> Dict[str, Optional[str]]:
         metadata: The chunk's metadata.
 
     Returns:
-        ``{document_title, location, doc_id}``; ``location`` and ``doc_id``
-        are ``None`` when the chunk does not know them.
+        ``{document_title, location, doc_id}``; each is ``None`` when the
+        chunk does not know it. A chunk with neither a title nor a file name
+        gets no title (not the retrievers' English ``"Untitled"``), so the UI
+        shows its own word.
     """
-    from docsgpt.retriever.labels import display_title, document_id_of, location_of
+    from docsgpt.retriever.labels import display_title, document_id_of, file_label, location_of
 
     metadata = metadata if isinstance(metadata, dict) else {}
+    named = file_label(metadata) or any(
+        isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip()
+        for value in (metadata.get("title"), metadata.get("post_title"))
+    )
     return {
-        "document_title": display_title(metadata),
+        "document_title": display_title(metadata) if named else None,
         "location": location_of(metadata),
         "doc_id": document_id_of(metadata),
     }

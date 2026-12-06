@@ -3035,3 +3035,22 @@ class TestNodeDetailEvidenceLive:
 
         assert fact["source_node_id"] == halvorsen and fact["target_node_id"] == meridian
         assert fact["weight"] == 9.0
+
+
+@pytest.mark.unit
+class TestChunkLabels:
+    """The graph view names a chunk by its document; one that names nothing gets no title, not English."""
+
+    def test_a_chunk_is_named_by_its_title_else_its_file(self):
+        assert store_module.chunk_labels({"title": "Account brief"})["document_title"] == "Account brief"
+        assert store_module.chunk_labels({"source": "inputs/notes/ada.md"})["document_title"] == "ada.md"
+        assert store_module.chunk_labels({"post_title": 2026})["document_title"] == "2026"
+
+    @pytest.mark.parametrize("metadata", [{}, None, {"title": "  "}, {"title": None, "source": ""}])
+    def test_a_chunk_that_names_nothing_has_no_title_for_the_ui_to_translate(self, metadata):
+        labels = store_module.chunk_labels(metadata)
+        assert labels["document_title"] is None
+        assert labels["location"] is None and labels["doc_id"] is None
+
+    def test_a_document_really_called_untitled_keeps_its_name(self):
+        assert store_module.chunk_labels({"title": "Untitled"})["document_title"] == "Untitled"
