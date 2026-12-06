@@ -2760,6 +2760,31 @@ class TestGraphEvidenceLive:
         store.delete_chunks(source_id, ["c9"])
         assert store.count_nodes(source_id) == 0
 
+    def test_a_chunks_relations_carry_what_that_chunk_asserted(self, store, source_id):
+        """PR #3441 F18: c1 said "in 2020" with weight 1; c2 and c3 said "for cash" with weight 5."""
+        for chunk_id, description, weight in (("c1", "in 2020", 1.0), ("c2", "for cash", 5.0),
+                                              ("c3", "for cash", 5.0)):
+            store.apply_chunk(
+                source_id, chunk_id,
+                [self._entity("Acme", "organization", "A"), self._entity("Globex", "organization", "B")],
+                [{"source": "Acme", "target": "Globex", "type": "acquired", "description": description,
+                  "weight": weight}],
+                {},
+            )
+
+        relations = store.relations_for_chunks(source_id, ["c1", "c2"])
+
+        assert (relations["c1"][0]["description"], relations["c1"][0]["weight"]) == ("in 2020", 1.0)
+        assert (relations["c2"][0]["description"], relations["c2"][0]["weight"]) == ("for cash", 5.0)
+
+        # A graph built before assertions shows the edge's own text.
+        legacy = str(uuid.uuid4())
+        ada = store.upsert_node(legacy, "Ada", "ada", "person", "Mathematician")
+        engine = store.upsert_node(legacy, "Engine", "engine", "machine", "A computer")
+        store.add_edge(legacy, ada, engine, "designed", "Ada designed it", weight=3.0, source_chunk_ids=["c1"])
+        [relation] = store.relations_for_chunks(legacy, ["c1"])["c1"]
+        assert (relation["description"], relation["weight"]) == ("Ada designed it", 3.0)
+
     def test_a_graph_in_the_app_database_goes_with_its_source(self, store, source_id):
         """Boot links the graph tables to ``sources`` when they share a database, orphans deleted first."""
         conn = store._get_connection()

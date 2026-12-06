@@ -2116,7 +2116,10 @@ class GraphStore:
         """The strongest relationships each chunk supports, for showing beside it.
 
         Read from the edges' chunk lists, which a graph built before
-        assertions has too.
+        assertions has too. Each relationship carries what that chunk asserted
+        about it (its description and weight, the strongest of the chunk's
+        assertions), and is ranked by it; an edge the chunk has no assertion
+        for (a graph built before assertions) shows its own.
 
         Args:
             source_id: The source.
@@ -2137,19 +2140,28 @@ class GraphStore:
             cursor.execute(
                 """
                 SELECT c.chunk_id, e.id, s.name, e.type, d.name, e.description, e.weight
-                FROM unnest(%s::text[]) AS c(chunk_id)
+                FROM unnest(%(ids)s::text[]) AS c(chunk_id)
                 CROSS JOIN LATERAL (
-                    SELECT id, src_node_id, dst_node_id, type, description, weight FROM graph_edges
-                    WHERE source_id = %s AND jsonb_typeof(source_chunk_ids) = 'array'
-                      AND source_chunk_ids @> jsonb_build_array(c.chunk_id)
-                    ORDER BY weight DESC NULLS LAST, id
-                    LIMIT %s
+                    SELECT g.id, g.src_node_id, g.dst_node_id, g.type,
+                           CASE WHEN own.edge_id IS NULL THEN g.description ELSE own.description END AS description,
+                           COALESCE(own.weight, g.weight) AS weight
+                    FROM graph_edges g
+                    LEFT JOIN LATERAL (
+                        SELECT a.edge_id, a.description, a.weight FROM graph_assertions a
+                        WHERE a.source_id = g.source_id AND a.edge_id = g.id AND a.chunk_id = c.chunk_id
+                        ORDER BY a.weight DESC NULLS LAST, a.created_at, a.description
+                        LIMIT 1
+                    ) own ON true
+                    WHERE g.source_id = %(source)s AND jsonb_typeof(g.source_chunk_ids) = 'array'
+                      AND g.source_chunk_ids @> jsonb_build_array(c.chunk_id)
+                    ORDER BY COALESCE(own.weight, g.weight) DESC NULLS LAST, g.id
+                    LIMIT %(limit)s
                 ) e
                 JOIN graph_nodes s ON s.id = e.src_node_id
                 JOIN graph_nodes d ON d.id = e.dst_node_id
                 ORDER BY c.chunk_id, e.weight DESC NULLS LAST, e.id;
                 """,
-                (ids, source_id, max(1, int(per_chunk))),
+                {"ids": ids, "source": source_id, "limit": max(1, int(per_chunk))},
             )
             relations: Dict[str, List[Dict[str, Any]]] = {}
             for chunk_id, edge_id, src, rel_type, dst, description, weight in cursor.fetchall():
