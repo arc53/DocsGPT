@@ -1,12 +1,25 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+/** Like i18next: an interpolated value is HTML-escaped unless the call turns escaping off. */
+const interpolated = (opts: Record<string, unknown>, name: string) => {
+  const value = String(opts[name]);
+  const escape = (opts.interpolation as { escapeValue?: boolean } | undefined)
+    ?.escapeValue;
+  return escape === false
+    ? value
+    : value.replace(/&/g, '&amp;').replace(/\//g, '&#x2F;');
+};
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      opts && key === 'settings.sources.wiki.byline'
-        ? `${opts.pages} pages · ${opts.tokens} tokens`
-        : key,
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (opts && key === 'settings.sources.wiki.byline')
+        return `${opts.pages} pages · ${opts.tokens} tokens`;
+      if (opts && key === 'settings.sources.wiki.stamp.editedBy')
+        return `Edited by ${interpolated(opts, 'who')}`;
+      return key;
+    },
   }),
 }));
 
@@ -526,6 +539,22 @@ describe('WikiViewer', () => {
     spy.mockRestore();
   });
 
+  it("shows an agent's name with / and & as written in the stamp", async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({
+        page: {
+          path,
+          content: 'Body text',
+          version: 2,
+          updated_via: 'agent',
+          updated_agent: { id: 'a1', name: 'Support / Bot & Co' },
+        },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain('Edited by Support / Bot & Co');
+  });
+
   it("shows a page's index status in its stamp", async () => {
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
       ok({
@@ -636,9 +665,7 @@ describe('WikiViewer', () => {
     );
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     await render();
-    expect(container.textContent).toContain(
-      'settings.sources.wiki.stamp.editedBy',
-    );
+    expect(container.textContent).toContain('Edited by');
     const home = Array.from(
       container.querySelectorAll<HTMLElement>('[data-slot="command-item"]'),
     ).find((el) => el.textContent?.includes('settings.sources.wiki.home'))!;
@@ -646,9 +673,7 @@ describe('WikiViewer', () => {
     expect(container.textContent).toContain(
       'settings.sources.wiki.pageLoadFailed',
     );
-    expect(container.textContent).not.toContain(
-      'settings.sources.wiki.stamp.editedBy',
-    );
+    expect(container.textContent).not.toContain('Edited by');
     expect(container.textContent).not.toContain('Body text');
     spy.mockRestore();
   });

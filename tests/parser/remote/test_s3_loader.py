@@ -475,6 +475,9 @@ class TestLoadData:
         assert docs[0].extra_info["bucket"] == "test-bucket"
         assert docs[0].extra_info["key"] == "readme.md"
         assert docs[0].extra_info["source"] == "s3://test-bucket/readme.md"
+        # Keyed by bucket and object key; an ``s3://`` address is no back-link.
+        assert docs[0].extra_info["doc_key"] == "s3://test-bucket/readme.md"
+        assert "url" not in docs[0].extra_info
 
     def test_load_data_from_json_string(self, s3_loader, mock_boto3):
         """Should load documents from JSON string input."""
@@ -962,3 +965,48 @@ class TestLoadDataFileCap:
         with pytest.raises(IngestTooLarge):
             s3_loader.load_data({"aws_access_key_id": "k", "aws_secret_access_key": "s", "bucket": "b"})
         mock_client.get_object.assert_not_called()
+
+
+@pytest.mark.unit
+class TestObjectFactsAndParserMetadata:
+    """M04 and finding 6: what ``GetObject`` and the parser say, kept on the object's document."""
+
+    def test_a_files_own_parser_metadata_is_carried_and_a_parts_is_not(self):
+        from docsgpt.parser.remote.s3_loader import carried_parser_metadata
+        from docsgpt.parser.schema.base import Document
+
+        pages = [
+            Document(text="one", extra_info={"title": "tmp1.pdf", "source": "tmp1.pdf", "token_count": 3,
+                                             "parse_engine": "pdfium", "pdf_pages": 2, "page": 1}),
+            Document(text="two", extra_info={"title": "tmp1.pdf", "source": "tmp1.pdf", "token_count": 3,
+                                             "parse_engine": "pdfium", "pdf_pages": 2, "page": 2}),
+        ]
+        assert carried_parser_metadata(pages, "tmp1.pdf") == {"parse_engine": "pdfium", "pdf_pages": 2}
+
+    def test_a_parsers_own_title_is_carried(self):
+        from docsgpt.parser.remote.s3_loader import carried_parser_metadata
+        from docsgpt.parser.schema.base import Document
+
+        page = Document(text="x", extra_info={"title": "Quarterly report", "source": "tmp1.html"})
+        assert carried_parser_metadata([page], "tmp1.html") == {"title": "Quarterly report"}
+        assert carried_parser_metadata([Document(text="x")], "tmp1.html") == {}
+
+    def test_object_facts_come_from_the_get_object_response(self):
+        import datetime
+
+        from docsgpt.parser.remote.s3_loader import object_facts
+
+        facts = object_facts({
+            "ETag": '"abc"', "VersionId": "null", "ContentType": "binary/octet-stream", "ContentLength": 12,
+            "LastModified": datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc), "Metadata": {},
+        })
+        # An unversioned bucket's "null" version and S3's default content type say nothing.
+        assert facts == {
+            "version": '"abc"', "origin_modified_at": "2024-01-02T00:00:00+00:00", "origin": {"size": 12},
+        }
+
+    def test_user_metadata_is_kept_as_name_value_pairs(self):
+        from docsgpt.parser.remote.s3_loader import object_facts
+
+        facts = object_facts({"Metadata": {"team": "ops", "author": "ada"}})
+        assert facts["origin"]["metadata"] == [{"name": "author", "value": "ada"}, {"name": "team", "value": "ops"}]

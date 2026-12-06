@@ -1,7 +1,7 @@
 import logging
 import math
 import re
-from typing import Iterable, List, Optional, Any, Dict, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from psycopg.types.json import Jsonb
 
@@ -380,40 +380,55 @@ class PGVectorStore(BaseVectorStore):
             )
         ]
 
-    def _nearest_sql(self) -> str:
+    def _scope_sql(self, doc_ids: Optional[List[str]]) -> Tuple[str, tuple]:
+        """The WHERE clause scoping a search to this source (and to ``doc_ids``' chunks), with its values."""
+        if doc_ids is None:
+            return "WHERE source_id = %s ", (self._source_id,)
+        return (
+            f"WHERE source_id = %s AND {self._metadata_column}->>'doc_id' = ANY(%s) ",
+            (self._source_id, doc_ids),
+        )
+
+    def _nearest_sql(self, doc_ids: Optional[List[str]] = None) -> str:
         """Build the nearest-neighbour SELECT for this store's table.
 
         Identifiers (table/column names) come from this instance's
         construction, never from a request, so they cannot be interpolated by a
-        caller; the query *values* are always bound parameters.
+        caller; the query *values* are always bound parameters. With
+        ``doc_ids`` the rows are those documents' chunks only (D28).
         """
+        scope, _ = self._scope_sql(doc_ids)
         return (
             f"SELECT id, {self._text_column}, {self._metadata_column}, "
             f"({self._vector_column} <=> %s::vector) AS distance "
             f"FROM {self._table_name} "
-            "WHERE source_id = %s "
+            f"{scope}"
             f"ORDER BY {self._vector_column} <=> %s::vector "
             "LIMIT %s;"
         )
 
-    def _exact_search(self, cursor, query_vector, k: int, ann_results: list) -> list:
-        """Redo a short indexed search exactly, when the source has more rows.
+    def _nearest_params(self, query_vector, k: int, doc_ids: Optional[List[str]] = None) -> tuple:
+        """The values of :meth:`_nearest_sql`, in placeholder order."""
+        _, scope = self._scope_sql(doc_ids)
+        return (query_vector, *scope, query_vector, k)
+
+    def _exact_search(self, cursor, query_vector, k: int, ann_results: list, doc_ids: Optional[List[str]] = None) -> list:
+        """Redo a short indexed search exactly, when the source (or its filtered documents) has more rows.
 
         Args:
             cursor: Open cursor on the search connection.
             query_vector: The embedded query.
             k: Requested top-k.
             ann_results: What the indexed search returned.
+            doc_ids: The documents the search is scoped to, if any.
 
         Returns:
             list: Exact rows when the indexed search under-returned, otherwise
             ``ann_results`` unchanged.
         """
         try:
-            cursor.execute(
-                f"SELECT count(*) FROM {self._table_name} WHERE source_id = %s",
-                (self._source_id,),
-            )
+            scope, values = self._scope_sql(doc_ids)
+            cursor.execute(f"SELECT count(*) FROM {self._table_name} {scope}", values)
             available = cursor.fetchone()[0]
             if len(ann_results) >= min(k, available):
                 return ann_results
@@ -421,8 +436,8 @@ class PGVectorStore(BaseVectorStore):
             cursor.execute("SET LOCAL enable_indexscan = off;")
             cursor.execute("SET LOCAL enable_bitmapscan = off;")
             cursor.execute(
-                self._nearest_sql(),
-                (query_vector, self._source_id, query_vector, k),
+                self._nearest_sql(doc_ids),
+                self._nearest_params(query_vector, k, doc_ids),
             )
             exact = cursor.fetchall()
             if len(exact) > len(ann_results):
@@ -471,7 +486,14 @@ class PGVectorStore(BaseVectorStore):
         Args:
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+            doc_ids: Search only these documents' chunks (``filtered_search``,
+                D28), in the query.
         """
+        doc_ids = kwargs.pop("doc_ids", None)
+        if doc_ids is not None:
+            doc_ids = sorted(str(doc_id) for doc_id in doc_ids)
+            if not doc_ids:
+                return []
         if query_vector is None:
             query_vector = self._embedding.embed_query(question)
 
@@ -480,9 +502,7 @@ class PGVectorStore(BaseVectorStore):
 
         try:
             # Use cosine distance for similarity search with proper vector formatting
-            search_query = self._nearest_sql()
-
-            cursor.execute(search_query, (query_vector, self._source_id, query_vector, k))
+            cursor.execute(self._nearest_sql(doc_ids), self._nearest_params(query_vector, k, doc_ids))
             results = cursor.fetchall()
 
             # An ANN index filters ``source_id`` *after* choosing candidates, so
@@ -492,7 +512,7 @@ class PGVectorStore(BaseVectorStore):
             # redo the query exactly: correctness is worth one extra scan, and a
             # silent empty result reaches the model as "no documents exist".
             if len(results) < k:
-                results = self._exact_search(cursor, query_vector, k, results)
+                results = self._exact_search(cursor, query_vector, k, results, doc_ids)
 
             max_distance = None
             if score_threshold is not None:
@@ -526,16 +546,32 @@ class PGVectorStore(BaseVectorStore):
         finally:
             cursor.close()
 
-    def keyword_search(self, question: str, k: int = 10) -> List[Document]:
+    def keyword_search(
+        self, question: str, k: int = 10, doc_ids: Optional[Iterable[str]] = None,
+    ) -> List[Document]:
         """Full-text keyword search using Postgres ``websearch_to_tsquery``.
 
         Returns the same ``Document`` shape as :meth:`search`. The question is
         bound as a query parameter (never interpolated) to prevent injection.
+
+        Args:
+            question: The search text.
+            k: How many hits at most.
+            doc_ids: Search only these documents' chunks, before the ``LIMIT``
+                (D28); an empty set finds nothing.
+
+        Returns:
+            The hits, best first.
         """
+        if doc_ids is not None:
+            doc_ids = sorted(str(doc_id) for doc_id in doc_ids)
+            if not doc_ids:
+                return []
         conn = self._get_connection()
         cursor = conn.cursor()
 
         try:
+            scope, scope_values = self._scope_sql(doc_ids)
             keyword_query = f"""
             SELECT {self._text_column}, {self._metadata_column},
                    ts_rank(
@@ -543,7 +579,7 @@ class PGVectorStore(BaseVectorStore):
                        websearch_to_tsquery('english', %s)
                    ) AS rank
             FROM {self._table_name}
-            WHERE source_id = %s
+            {scope}
               AND to_tsvector('english', {self._text_column})
                   @@ websearch_to_tsquery('english', %s)
             ORDER BY rank DESC
@@ -551,7 +587,7 @@ class PGVectorStore(BaseVectorStore):
             """
 
             cursor.execute(
-                keyword_query, (question, self._source_id, question, k)
+                keyword_query, (question, *scope_values, question, k)
             )
             results = cursor.fetchall()
 
@@ -665,7 +701,21 @@ class PGVectorStore(BaseVectorStore):
             if deleted < size:
                 return total
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def shares_catalog_transaction(self) -> bool:
+        """Whether this store's database is the app's, which holds the document catalog.
+
+        Compared as connection strings: the store's (``PGVECTOR_CONNECTION_STRING``,
+        or ``POSTGRES_URI`` when unset) and ``POSTGRES_URI``. Two spellings of
+        one database read as two, which costs only the single transaction.
+        """
+        from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+        app = normalize_pgvector_connection_string(settings.POSTGRES_URI) if settings.POSTGRES_URI else None
+        return bool(app) and app == self._connection_string
+
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's chunks with the ones embedded under ``staging_id``, in one transaction.
 
         The staged rows keep their ids, text, vectors and metadata (written
@@ -676,6 +726,10 @@ class PGVectorStore(BaseVectorStore):
             staging_id: The id the rebuild embedded under.
             expected: How many chunks the rebuild embedded; a staging id
                 holding another number changes nothing.
+            in_swap: Run with this transaction's cursor once the chunks have
+                moved, before the commit: the rebuild's document rows
+                (``source_documents.replace_statements``), so they become
+                current with the index. Its failure rolls the swap back.
 
         Returns:
             The number of chunks moved in.
@@ -705,6 +759,8 @@ class PGVectorStore(BaseVectorStore):
                 (self._source_id, staging_id),
             )
             moved = cursor.rowcount
+            if in_swap is not None:
+                in_swap(cursor)
             conn.commit()
             return moved
         except Exception:
@@ -765,51 +821,61 @@ class PGVectorStore(BaseVectorStore):
         count, size = rows[0]
         return int(count), int(size)
 
-    def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Find this source's chunk by its text's MD5 in one query.
+    def get_chunk_by_key(
+        self, key: str, excerpt: Optional[str] = None, doc_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Find this source's chunk by its text's MD5 in one query, document ``doc_id``'s copy first.
 
         The source_id index narrows the scan to one source and Postgres's own
-        ``md5()`` does the hashing, so no column or index is added. A miss with
-        an ``excerpt`` runs a second query for the first chunk containing it,
-        for a re-chunked source. Errors are raised, not read as "no chunk": a
-        citation that is merely unreachable must not tell the reader the
-        passage is gone.
+        ``md5()`` does the hashing, so no column or index is added. A chunk of
+        the citation's document (D26) sorts first; without one (an old
+        citation, a document gone) the lowest id with the text wins. A miss
+        with an ``excerpt`` runs a second query for the first chunk containing
+        it, for a re-chunked source. Errors are raised, not read as "no
+        chunk": a citation that is merely unreachable must not tell the reader
+        the passage is gone.
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
             excerpt: Text to fall back on, matched case-insensitively.
+            doc_id: The citation's document id, when it has one.
 
         Returns:
-            dict | None: ``{"doc_id", "text", "metadata"}``; the lowest id wins
-            for duplicate texts.
+            dict | None: ``{"doc_id", "text", "metadata"}``.
         """
-        row = self._first_chunk_where(f"md5({self._text_column}) = %s", key)
+        row = self._first_chunk_where(f"md5({self._text_column}) = %s", key, prefer_doc=doc_id)
         needle = (excerpt or "").strip().lower()
         if row is None and needle:
-            row = self._first_chunk_where(f"strpos(lower({self._text_column}), %s) > 0", needle)
+            row = self._first_chunk_where(f"strpos(lower({self._text_column}), %s) > 0", needle, prefer_doc=doc_id)
         if not row:
             return None
-        doc_id, text, metadata = row
-        return {"doc_id": str(doc_id), "text": text, "metadata": metadata or {}}
+        chunk_id, text, metadata = row
+        return {"doc_id": str(chunk_id), "text": text, "metadata": metadata or {}}
 
-    def _first_chunk_where(self, condition: str, value: str) -> Optional[tuple]:
+    def _first_chunk_where(self, condition: str, value: str, prefer_doc: Optional[str] = None) -> Optional[tuple]:
         """The lowest-id ``(id, text, metadata)`` row of this source matching ``condition``.
 
         Args:
             condition: A SQL predicate with one ``%s`` placeholder.
             value: The placeholder's value.
+            prefer_doc: A document id whose rows sort before the others.
 
         Returns:
             tuple | None: The row, or ``None``.
         """
+        order = "id"
+        params: tuple = (self._source_id, value)
+        if prefer_doc:
+            order = f"({self._metadata_column}->>'doc_id' = %s) DESC NULLS LAST, id"
+            params = (self._source_id, value, str(prefer_doc))
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute(
                 f"SELECT id, {self._text_column}, {self._metadata_column} "
                 f"FROM {self._table_name} "
-                f"WHERE source_id = %s AND {condition} ORDER BY id LIMIT 1;",
-                (self._source_id, value),
+                f"WHERE source_id = %s AND {condition} ORDER BY {order} LIMIT 1;",
+                params,
             )
             row = cursor.fetchone()
             conn.commit()

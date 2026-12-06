@@ -21,7 +21,7 @@ whether it was kept, so the model's choice can be read against the retriever's.
 import logging
 import math
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from flask import jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -34,6 +34,8 @@ from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
 from docsgpt.retriever.dispatcher import Dispatcher
+from docsgpt.retriever.filters import DocumentFilter
+from docsgpt.retriever.labels import PROMPT_FIELDS
 from docsgpt.retriever.stages.relevance import relevance_enabled
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import RetrievalConfig, SourceConfig, validation_message
@@ -59,6 +61,12 @@ USAGE_SOURCE = "retrieval_test"
 # Ceiling on the prescreen LLM calls a single test may trigger.
 MAX_PRESCREEN_BATCHES = 20
 
+# What a test's ``filter`` may name (``retriever.filters.DocumentFilter``).
+_FILTER_FIELDS = ("doc_ids", "path_prefix", "date_from", "date_to")
+
+# The allowlisted facts the model is shown with each chunk (D27), as the test returns them.
+_METADATA_FIELDS = tuple(key for key, _ in PROMPT_FIELDS)
+
 
 @sources_search_ns.route("/sources/<string:source_id>/search")
 class SourceSearch(Resource):
@@ -78,6 +86,14 @@ class SourceSearch(Resource):
                 description="Also return `candidates`: every chunk the stages "
                 "received, in retriever order, with its relevance and whether "
                 "it was kept.",
+            ),
+            "filter": fields.Raw(
+                required=False,
+                description="Narrow the search to documents: `doc_ids` (list), "
+                "`path_prefix` (a path in the source; ending in / names a folder), "
+                "`date_from` / `date_to` (YYYY-MM-DD, the document's origin date). "
+                "The response's `filter.applied` says whether the store applied it "
+                "in the search or it ran after the search on a wider pool.",
             ),
         },
     )
@@ -199,6 +215,18 @@ class SourceSearch(Resource):
                     400,
                 )
 
+        raw_filter = body.get("filter")
+        if raw_filter is not None and not isinstance(raw_filter, dict):
+            return make_response(jsonify({"success": False, "message": "filter must be an object"}), 400)
+        try:
+            raw_filter = raw_filter or {}
+            unknown = set(raw_filter) - set(_FILTER_FIELDS)
+            if unknown:
+                raise ValueError(f"filter has unknown fields: {', '.join(sorted(unknown))}")
+            document_filter = DocumentFilter.parse(**raw_filter)
+        except (TypeError, ValueError) as err:
+            return make_response(jsonify({"success": False, "message": f"Invalid filter: {err}"}), 400)
+
         # A test has no chat behind it, so no model was requested. Resolve the
         # same instance default the answer path falls back to: with a bogus id
         # the prescreen stage would call the provider, fail, and silently keep
@@ -233,6 +261,8 @@ class SourceSearch(Resource):
                 record_candidates=compare,
                 **dispatcher_kwargs,
             )
+            if document_filter.active:
+                retriever.document_filter = document_filter
             with record.activate(decisions_seen):
                 docs = retriever.search(query) or []
             latency_ms = int((time.monotonic() - started) * 1000)
@@ -252,6 +282,7 @@ class SourceSearch(Resource):
             "latency_ms": latency_ms,
             "chunks": chunks,
             "relevance": _relevance_summary(decisions_seen),
+            "filter": _filter_summary(document_filter, getattr(retriever, "last_filter_after", ())),
         }
         if compare:
             ranks = {id(d): idx for idx, d in enumerate(docs, start=1)}
@@ -269,19 +300,52 @@ class SourceSearch(Resource):
         return make_response(jsonify(payload), 200)
 
 
+def _filter_summary(document_filter: DocumentFilter, filtered_after: Any) -> Optional[dict]:
+    """The filter the test ran with and how it was applied, or ``None`` without one.
+
+    ``applied`` is ``in_search`` when the store searched only the filtered
+    documents, ``after_search`` when the filter ran after a wider search
+    (a store without ``filtered_search``, or a source with no document
+    catalog yet).
+    """
+    if not document_filter.active:
+        return None
+    after = isinstance(filtered_after, (tuple, list)) and bool(filtered_after)
+    return {
+        "doc_ids": sorted(document_filter.doc_ids),
+        "path_prefix": document_filter.path_prefix or None,
+        "date_from": document_filter.date_from.isoformat() if document_filter.date_from else None,
+        "date_to": document_filter.date_to.isoformat() if document_filter.date_to else None,
+        "applied": "after_search" if after else "in_search",
+    }
+
+
 def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
     """One retrieved chunk as the test returns it.
+
+    Besides the text and score it carries the chunk's identity (``doc_id``,
+    its document; ``chunk_key``, what a citation finds it by; ``source_id``),
+    the allowlisted ``metadata`` the model is shown with it (D27) and
+    ``parent_expanded``: whether a parent window replaced the chunk that
+    matched (``matched_text``).
 
     Args:
         doc: A retrieved doc.
         rank: Its 1-based place in the result, or ``None`` when it was not kept.
     """
-    return {
+    matched = doc.get("matched_text")
+    expanded = isinstance(matched, str) and bool(matched)
+    chunk = {
         "rank": rank,
         "text": doc.get("text", ""),
         "title": doc.get("title"),
         "filename": doc.get("filename"),
         "source": doc.get("source"),
+        "source_id": doc.get("source_id"),
+        "doc_id": doc.get("doc_id"),
+        "chunk_key": doc.get("chunk_key"),
+        "metadata": {key: doc[key] for key in _METADATA_FIELDS if doc.get(key)},
+        "parent_expanded": expanded,
         "tokens": num_tokens_from_string(doc.get("text", "")),
         # None for retrievers/stores that produce no comparable score
         # (graphrag's PPR ranking, stores without a score seam).
@@ -291,6 +355,9 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
         # result by it.
         "relevance": doc.get("relevance"),
     }
+    if expanded:
+        chunk["matched_text"] = matched
+    return chunk
 
 
 def _relevance_summary(rec: record.DecisionRecord) -> Optional[dict]:

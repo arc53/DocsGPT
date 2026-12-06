@@ -286,7 +286,7 @@ class TestClassicRAGGetData:
 
         assert len(docs) == 1
         assert docs[0]["text"] == "content here"
-        assert docs[0]["title"] == "Title"
+        assert docs[0]["title"] == "path/to/Title"  # a title stays whole (finding 10)
         assert docs[0]["filename"] == "file.txt"
         assert docs[0]["source"] == "http://example.com"
 

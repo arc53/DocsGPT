@@ -161,7 +161,9 @@ class CrawlerLoader(BaseRemote):
                 content_type = response.headers.get("Content-Type")
                 html = is_html(content_type)
                 try:
-                    document = page_document(body, content_type, page_url, keep_links=self.keep_links)
+                    document = page_document(
+                        body, content_type, page_url, keep_links=self.keep_links, headers=response.headers,
+                    )
                 except Exception as e:
                     if not html:
                         raise

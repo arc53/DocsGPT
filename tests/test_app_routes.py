@@ -169,10 +169,12 @@ class TestConfigRoute:
     @pytest.mark.unit
     @pytest.mark.parametrize("store, tier, capabilities", [
         ("pgvector", "full", [
-            "graphrag", "keyed_lookup", "keyword_search", "metadata_rewrite", "ops_tooling",
+            "filtered_search", "graphrag", "keyed_lookup", "keyword_search", "metadata_rewrite", "ops_tooling",
             "score_threshold", "stable_chunk_ids", "staged_rebuild",
         ]),
-        ("faiss", "standard", ["keyed_lookup", "metadata_rewrite", "ops_tooling", "stable_chunk_ids", "staged_rebuild"]),
+        ("faiss", "standard", [
+            "filtered_search", "keyed_lookup", "metadata_rewrite", "ops_tooling", "stable_chunk_ids", "staged_rebuild",
+        ]),
         ("elasticsearch", "basic", []),
     ])
     def test_says_which_vector_store_and_what_it_can_do(self, client, store, tier, capabilities):

@@ -118,11 +118,13 @@ describe('CitationReader', () => {
 
     // The excerpt's start rides along: a re-chunked source no longer has the
     // key, and the server searches it in the same pass.
+    // A citation saved before documents had ids opens by its key alone.
     expect(service.getSourceChunk).toHaveBeenCalledWith(
       'src-1',
       'a'.repeat(32),
       'tok',
       'Staff accrue 25 days',
+      undefined,
     );
     expect(header().querySelector('h2')?.textContent).toBe('Leave policy.docx');
     expect(header().textContent).toContain('HR handbook');
@@ -143,6 +145,43 @@ describe('CitationReader', () => {
       'conversation.sources.reader.tokens:12',
     );
     expect(body().querySelector('[role="note"]')).toBeNull();
+  });
+
+  it("opens text other documents share in the cited one's copy", async () => {
+    const docId = '0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a';
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: {
+          ...CHUNK.chunk,
+          metadata: {
+            source: 'stored/7f3a.docx',
+            path: 'hr/Leave policy.docx',
+            doc_id: docId,
+          },
+        },
+      }),
+    );
+    await render({
+      ...FILE,
+      title: 'API / Authentication',
+      doc_id: docId,
+    });
+
+    expect(service.getSourceChunk).toHaveBeenCalledWith(
+      'src-1',
+      'a'.repeat(32),
+      'tok',
+      'Staff accrue 25 days',
+      docId,
+    );
+    // A title is a name: shown whole.
+    expect(header().querySelector('h2')?.textContent).toBe(
+      'API / Authentication',
+    );
+    // The document's path, not the name it is stored under.
+    expect(body().textContent).toContain('hr/Leave policy.docx');
+    expect(body().textContent).not.toContain('stored/7f3a.docx');
   });
 
   it('goes back to the list from the header arrow', async () => {
@@ -283,6 +322,7 @@ describe('CitationReader', () => {
       'src-1',
       'a'.repeat(32),
       'tok',
+      undefined,
       undefined,
     );
     const note = container.querySelector<HTMLElement>(

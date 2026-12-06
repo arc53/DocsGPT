@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from docsgpt.retriever.labels import chunk_key
+from docsgpt.retriever.labels import chunk_key, normalize_source_id
 
 
-def citation_key(doc: Any) -> Tuple[Any, Any, Any]:
+def citation_key(doc: Any) -> Tuple[Any, ...]:
     """Identity of a retrieved chunk across retrievers and tools.
 
     The same chunk reached through the vector store and through the graph
@@ -26,16 +26,29 @@ def citation_key(doc: Any) -> Tuple[Any, Any, Any]:
     since: a retrieval guardrail redacts it, and a paused turn's sources come
     back trimmed. A document without a key (saved before keys) hashes its text.
 
+    Every retriever and tool labels a chunk with ``labels_from_metadata``, so
+    the source it came from (``source_id``) and its document (``doc_id``, D26)
+    are part of the identity: the same passage in two documents, or in two
+    sources, is two citations even when title and ``source`` agree, and each
+    opens its own document. A legacy chunk has no ``doc_id`` and is told apart
+    by the rest.
+
     Args:
         doc: A retrieved document dict.
 
     Returns:
-        tuple: ``(source, title, chunk_key)``; ``(None, None, id(doc))`` for
-        anything but a dict.
+        tuple: ``(source_id, doc_id, source, title, chunk_key)``, a missing id
+        as ``None``; ``(None, None, None, None, id(doc))`` for anything but a dict.
     """
     if isinstance(doc, dict):
-        return (doc.get("source"), doc.get("title"), doc.get("chunk_key") or chunk_key(doc.get("text")))
-    return (None, None, id(doc))
+        return (
+            normalize_source_id(doc.get("source_id")) or None,
+            doc.get("doc_id") or None,
+            doc.get("source"),
+            doc.get("title"),
+            doc.get("chunk_key") or chunk_key(doc.get("text")),
+        )
+    return (None, None, None, None, id(doc))
 
 
 def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int]:

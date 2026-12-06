@@ -5,14 +5,17 @@ import io
 import logging
 import re
 import zlib
-from typing import Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set
 
 import defusedxml.ElementTree as ET
 import requests
 
 from docsgpt.parser.remote.base import dedupe_virtual_paths, fetch_failure, spans_multiple_hosts
 from docsgpt.parser.remote.page_content import (
+    NOT_MODIFIED,
     FetchBudget,
+    conditional_headers,
+    document_key,
     fetch_page,
     final_url,
     has_userinfo,
@@ -240,6 +243,10 @@ class SitemapLoader:
         self.fetch_failed: Dict[str, str] = {}
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
+        # What the index holds of each page (``BaseRemote.previous``), and the
+        # pages that answered ``304 Not Modified`` to it, by ``doc_key`` (D22).
+        self.previous: Mapping[str, Mapping[str, Any]] = {}
+        self.not_modified: Set[str] = set()
         # Whether a sitemap of the last walk could not be fetched or read
         # whole, so a page it doesn't list may still be on the site.
         self.listing_failed = False
@@ -317,7 +324,15 @@ class SitemapLoader:
                 self.limit_reached = True
                 break
             try:
-                response = fetch_page(url, timeout=30, budget=self.budget)
+                held = document_key(url)
+                validators = self.previous.get(held) if held else None
+                headers = conditional_headers(validators)
+                response = fetch_page(url, timeout=30, budget=self.budget, **({"headers": headers} if headers else {}))
+                if response.status_code == NOT_MODIFIED and headers is not None and held:
+                    # Unchanged since its last fetch: kept as indexed, one of the site's pages all the same.
+                    self.not_modified.add(held)
+                    processed_urls += 1
+                    continue
                 response.raise_for_status()
                 page_url = final_url(response, url)
                 if page_url != url:
@@ -342,6 +357,7 @@ class SitemapLoader:
                     page_url,
                     include_host=include_host,
                     keep_links=self.keep_links,
+                    headers=response.headers,
                 )
                 if document is not None:
                     # The worker matches the tree entry by any address that led to it.

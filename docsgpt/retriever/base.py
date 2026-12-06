@@ -198,6 +198,14 @@ class BaseRetriever(ABC):
     # What the last ``search()`` searched and which of those sources failed;
     # None before the first search.
     last_outcome: Optional[SearchOutcome] = None
+    # The document filter the next ``search()`` applies (D28,
+    # ``retriever.filters.DocumentFilter``); None searches everything. Set by
+    # the caller, like the Dispatcher's ``base_chunks``.
+    document_filter: Any = None
+    # The sources whose filter ran after the search on a wider pool (their
+    # store can't filter, or they have no document catalog yet), so a caller
+    # can say matches ranked below the pool were not looked at.
+    last_filter_after: Tuple[str, ...] = ()
 
     @property
     def _connector_labels(self):

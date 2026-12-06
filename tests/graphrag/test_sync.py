@@ -169,6 +169,24 @@ class TestGraphSync:
         finally:
             store.delete_by_source(source_id)
 
+    def test_text_carried_over_into_another_document_cites_that_document(
+        self, store, source_id, llm, stub_embedding  # noqa: F811
+    ):
+        """One file replaced by another with the same text: the graph is reused and names the new file."""
+        old_doc, new_doc = str(uuid.uuid4()), str(uuid.uuid4())
+        try:
+            self._build(source_id, [{"doc_id": "a1", "text": ALPHA, "metadata": {"doc_id": old_doc}}])
+            llm.calls.clear()
+
+            self._sync(source_id, [{"doc_id": "a2", "text": ALPHA, "metadata": {"doc_id": new_doc}}])
+
+            assert llm.calls == []
+            alpha = store.get_node_by_normalized(source_id, "alpha")
+            evidence = store.evidence_for(source_id, node_ids=[alpha["id"]])[alpha["id"]]
+            assert [(item["chunk_id"], item["doc_id"]) for item in evidence] == [("a2", new_doc)]
+        finally:
+            store.delete_by_source(source_id)
+
     def test_an_extraction_config_change_rebuilds(self, store, source_id, llm, stub_embedding):  # noqa: F811
         try:
             self._build(source_id, _chunks(a1=ALPHA, b1=BETA))

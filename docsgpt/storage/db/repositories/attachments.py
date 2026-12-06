@@ -287,6 +287,47 @@ class AttachmentsRepository:
         """
         return self._with_archive_members(rows, user_id, "*")
 
+    def first_conversations(self, rows: list[dict], user_id: str) -> dict[str, str]:
+        """The conversation each attachment was first sent in, for its lineage (M04).
+
+        An archive member is sent with its archive
+        (``metadata.parent_attachment_id``), or on its own by its id: the
+        earlier of the two counts. Only the owner's messages count.
+
+        Args:
+            rows: Attachment rows (``id``, ``metadata``).
+            user_id: Their owner.
+
+        Returns:
+            ``{attachment id: conversation id}`` for the attachments sent in a
+            conversation; one never sent (or whose messages are gone) is absent.
+        """
+        sent_as: dict[str, list[str]] = {}
+        for row in rows:
+            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            parent = meta.get("parent_attachment_id")
+            sent_as[str(row["id"])] = [str(row["id"])] + ([str(parent)] if parent else [])
+        wanted = sorted({i for ids in sent_as.values() for i in ids if looks_like_uuid(i)})
+        if not wanted:
+            return {}
+        result = self._conn.execute(
+            text(
+                "SELECT DISTINCT ON (a.id) a.id::text AS attachment_id, m.conversation_id::text AS conversation_id, "
+                "m.timestamp, m.position "
+                "FROM unnest(CAST(:ids AS uuid[])) AS a(id) "
+                "JOIN conversation_messages m ON m.user_id = :user_id AND a.id = ANY(m.attachments) "
+                "ORDER BY a.id, m.timestamp, m.position"
+            ),
+            {"ids": wanted, "user_id": user_id},
+        )
+        first = {row.attachment_id: (row.timestamp, row.position, row.conversation_id) for row in result.fetchall()}
+        found: dict[str, str] = {}
+        for attachment, ids in sent_as.items():
+            sends = [first[i] for i in ids if i in first]
+            if sends:
+                found[attachment] = min(sends, key=lambda send: (send[0], send[1]))[2]
+        return found
+
     def _with_archive_members(self, rows: list[dict], user_id: str, columns: str) -> list[dict]:
         """Insert each archive's member rows after it (owner-scoped, archive order, no repeats)."""
         parent_ids = [str(r["id"]) for r in rows if is_archive_row(r)]

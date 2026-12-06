@@ -91,6 +91,7 @@ class TestSourceGraph:
         store.count_nodes.return_value = 3
         store.count_edges.return_value = 5
         store.count_unextracted_chunks.return_value = 0
+        store.lacks_evidence.return_value = False
         store.get_graph_overview.return_value = {
             "nodes": [
                 {"id": "n1", "name": "A", "type": "person",
@@ -117,7 +118,9 @@ class TestSourceGraph:
         assert {n["id"] for n in response.json["nodes"]} == {"n1", "n2"}
         assert response.json["edges"][0]["source"] == "n1"
         # Totals describe the whole graph, not the bounded overview.
-        assert response.json["stats"] == {"nodes": 3, "edges": 5, "not_extracted": 0}
+        assert response.json["stats"] == {
+            "nodes": 3, "edges": 5, "not_extracted": 0, "needs_evidence_rebuild": False,
+        }
         store.count_edges.assert_called_once_with(sid)
         # The store receives the source's resolved id and the clamped limit.
         args = store.get_graph_overview.call_args.args
@@ -144,8 +147,33 @@ class TestSourceGraph:
             request.decoded_token = {"sub": user}
             response = SourceGraph().get(sid)
 
-        assert response.json["stats"] == {"nodes": 0, "edges": 0, "not_extracted": 40}
+        assert response.json["stats"] == {
+            "nodes": 0, "edges": 0, "not_extracted": 40, "needs_evidence_rebuild": False,
+        }
         store.count_unextracted_chunks.assert_called_once_with(sid)
+
+    def test_a_graph_built_before_evidence_says_a_rebuild_would_add_it(self, app, pg_conn):
+        """D40: an existing graph keeps answering; its status tells the owner a rebuild adds evidence per fact."""
+        from docsgpt.api.user.sources.routes import SourceGraph
+
+        user = "u-graph-view-legacy"
+        sid = _graphrag_source(pg_conn, user)
+        store = MagicMock()
+        store.count_nodes.return_value = 2
+        store.count_edges.return_value = 1
+        store.count_unextracted_chunks.return_value = 0
+        store.lacks_evidence.return_value = True
+        store.get_graph_overview.return_value = {"nodes": [], "edges": []}
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=store
+        ), app.test_request_context(f"/api/sources/{sid}/graph"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceGraph().get(sid)
+
+        assert response.json["stats"]["needs_evidence_rebuild"] is True
+        store.lacks_evidence.assert_called_once_with(sid)
 
     def test_empty_graph_returns_empty_lists(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceGraph
@@ -167,9 +195,12 @@ class TestSourceGraph:
         assert response.status_code == 200
         assert response.json["nodes"] == []
         assert response.json["edges"] == []
-        assert response.json["stats"] == {"nodes": 0, "edges": 0, "not_extracted": 0}
-        # No graph rows → never query the overview.
+        assert response.json["stats"] == {
+            "nodes": 0, "edges": 0, "not_extracted": 0, "needs_evidence_rebuild": False,
+        }
+        # No graph rows → never query the overview, nor its evidence.
         store.get_graph_overview.assert_not_called()
+        store.lacks_evidence.assert_not_called()
 
     def test_non_owner_without_grant_404(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceGraph
@@ -202,6 +233,7 @@ class TestSourceGraph:
         store.count_nodes.return_value = 1
         store.count_edges.return_value = 0
         store.count_unextracted_chunks.return_value = 0
+        store.lacks_evidence.return_value = False
         store.get_graph_overview.return_value = {
             "nodes": [
                 {"id": "n1", "name": "A", "type": None,
@@ -219,7 +251,9 @@ class TestSourceGraph:
 
         assert response.status_code == 200
         assert {n["id"] for n in response.json["nodes"]} == {"n1"}
-        assert response.json["stats"] == {"nodes": 1, "edges": 0, "not_extracted": 0}
+        assert response.json["stats"] == {
+            "nodes": 1, "edges": 0, "not_extracted": 0, "needs_evidence_rebuild": False,
+        }
 
 
 def _node_list_store():

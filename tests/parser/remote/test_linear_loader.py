@@ -82,6 +82,8 @@ class TestIssues:
         assert doc.extra_info["title"] == "ENG-1310: Fix the loader"
         assert doc.extra_info["source"] == ISSUE["url"]
         assert doc.extra_info["file_path"] == "ENG/ENG-1310.md"
+        # Keyed by the issue's id, linked to it.
+        assert (doc.extra_info["doc_key"], doc.extra_info["url"]) == ("linear:issue:ENG-1310", ISSUE["url"])
         assert session.called("list_comments") == [{"issueId": "ENG-1310"}]
 
     def test_pages_through_a_teams_issues(self):
@@ -229,6 +231,9 @@ class TestDocuments:
         assert "We ship on Monday." in doc.text
         assert doc.extra_info["source"] == "https://linear.app/acme/document/launch-plan-d1"
         assert doc.extra_info["file_path"] == "Acme/Documents/Launch plan.md"
+        assert (doc.extra_info["doc_key"], doc.extra_info["url"]) == (
+            "linear:doc:d1", "https://linear.app/acme/document/launch-plan-d1",
+        )
         assert session.called("list_documents") == [{"projectId": "project-1", "limit": 100}]
 
     def test_a_listed_document_with_its_content_is_not_read_again(self):
@@ -252,6 +257,9 @@ class TestDocuments:
         assert [d.extra_info["file_path"] for d in docs] == [
             "Acme/Documents/Notes.md", "Acme/Documents/Notes (d2bbbbbb).md",
         ]
+        assert [d.extra_info["doc_key"] for d in docs] == ["linear:doc:d1aaaaaaaa", "linear:doc:d2bbbbbbbb"]
+        # A document without a link has no ``url``.
+        assert "url" not in docs[0].extra_info
 
     def test_documents_are_left_out_when_not_wanted(self):
         session = FakeLinear({"list_issues": lambda args: []})
@@ -541,3 +549,41 @@ class TestOneBadItemDoesNotStopTheSync:
                 "limit": linear.PAGE_SIZE,
             },
         ]
+
+
+@pytest.mark.unit
+class TestLinearFacts:
+    """D16: an issue's fields are structured facts on its document; a document keeps its author and project."""
+
+    def test_an_issues_fields_are_structured_and_its_times_full(self):
+        from docsgpt.parser.remote.linear_loader import issue_facts
+
+        facts = issue_facts({
+            **ISSUE, "dueDate": "2026-10-01", "creator": {"name": "Ada"},
+            "team": {"id": "t1", "name": "Engineering"}, "project": {"id": "p1", "name": "Acme"},
+        })
+        assert facts == {
+            "upstream_id": "ENG-1310",
+            "author": "Ada",
+            "origin_created_at": "2026-09-20T10:00:00+00:00",
+            "origin_modified_at": "2026-09-25T09:30:00+00:00",
+            "origin": {
+                "identifier": "ENG-1310", "state": "In Progress", "assignee": "Sam", "priority": "High",
+                "labels": ["bug", "ui"], "project": "Acme", "project_id": "p1", "team": "Engineering",
+                "team_id": "t1", "due_date": "2026-10-01",
+            },
+        }
+
+    def test_the_body_still_shows_the_fields(self):
+        doc = LinearLoader()._issue_document(ISSUE, [], {"include_comments": False})
+        assert "- State: In Progress" in doc.text and "- Labels: bug, ui" in doc.text
+        assert doc.extra_info["origin"]["state"] == "In Progress"
+
+    def test_a_document_keeps_its_author_created_time_and_project(self):
+        doc = LinearLoader._linear_document(
+            {"id": "d1", "title": "Plan", "content": "x", "createdAt": "2026-09-01T08:00:00Z",
+             "updatedAt": "2026-09-02T08:00:00Z", "creator": "Sam"},
+            {"id": "p1", "name": "Acme"},
+        )
+        assert (doc.extra_info["author"], doc.extra_info["origin_created_at"]) == ("Sam", "2026-09-01T08:00:00+00:00")
+        assert doc.extra_info["origin"] == {"project": "Acme", "project_id": "p1"}

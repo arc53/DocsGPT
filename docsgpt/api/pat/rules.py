@@ -329,6 +329,10 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/sources/<string:source_id>/wiki/pages", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/wiki/revisions", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>", "GET"): _rule(
+        "sources:read", (VIEW, "source_id")
+    ),
     ("/api/sources/<string:source_id>/graph", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/graph/node/<string:node_id>", "GET"): _rule(
         "sources:read", (VIEW, "source_id")
@@ -355,6 +359,9 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/sources/<string:source_id>/config", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/injection_review", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "PUT"): _rule("sources:write", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore", "POST"): _rule(
+        "sources:write", (VIEW, "source_id")
+    ),
     ("/api/sources/<string:source_id>/wiki/convert", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/graphrag/enable", "POST"): _rule(
         "sources:write", (VIEW, "source_id")

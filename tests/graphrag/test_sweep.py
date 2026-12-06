@@ -13,15 +13,21 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 
 
 class _FakeGraphStore:
-    def __init__(self, source_ids, fail_on=()):
+    def __init__(self, source_ids, fail_on=(), linked=False):
         self._ids = list(source_ids)
         self._fail_on = set(fail_on)
+        self._linked = linked
         self.deleted = []
         self.pruned_with = None
         self.closed = False
 
     def source_ids(self):
+        if self._linked:
+            raise AssertionError("a graph linked to its sources has no orphans to look for")
         return list(self._ids)
+
+    def sources_linked(self):
+        return self._linked
 
     def delete_by_source(self, source_id, keep_tombstones=True):
         if source_id in self._fail_on:
@@ -67,6 +73,15 @@ class TestSweepOrphanedGraphs:
         assert store.pruned_with == sweep.TOMBSTONE_RETENTION_DAYS == 30
         assert result == {"sources_deleted": 1, "tombstones_pruned": 4, "failed": 0}
         assert store.closed
+
+    def test_a_graph_that_follows_its_sources_by_fk_only_prunes_tombstones(self, graph_on):
+        """With the cascading source FK (M10b) a source delete takes its graph; the tombstones still age out."""
+        store = graph_on(_FakeGraphStore([str(uuid.uuid4())], linked=True))
+
+        result = sweep.sweep_orphaned_graphs()
+
+        assert store.deleted == []
+        assert result == {"sources_deleted": 0, "tombstones_pruned": 4, "failed": 0}
 
     def test_a_failed_delete_is_counted_and_the_rest_go_on(self, graph_on):
         first, second = str(uuid.uuid4()), str(uuid.uuid4())

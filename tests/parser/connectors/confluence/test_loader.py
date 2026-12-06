@@ -1,7 +1,5 @@
 """Tests for docsgpt/parser/connectors/confluence/loader.py"""
 
-import os
-import tempfile
 from tests.parser.connectors.token_patch import patch_tokens
 from unittest.mock import MagicMock, patch
 
@@ -496,418 +494,204 @@ class TestExtractCursor:
 
 
 # ---------------------------------------------------------------------------
-# download_to_directory
+# download_to_directory: the listing, downloaded
 # ---------------------------------------------------------------------------
+
+
+class _Site:
+    """Answers the Confluence GETs of one site by URL (and cursor), recording each URL asked for."""
+
+    API = "https://api.atlassian.com/ex/confluence/test_cloud/wiki/api/v2"
+    DOWNLOAD = "https://api.atlassian.com/ex/confluence/test_cloud/wiki"
+    BASE = "https://acme.atlassian.net/wiki"
+
+    def __init__(self, routes=None):
+        self.routes = dict(routes or {})
+        self.calls = []
+
+    def page(self, page_id, title, body="<p>x</p>", space="S1", webui=None, links=None, version=1):
+        """Serve a page, with (as Confluence does) its body whether or not it was asked for."""
+        page_links = dict(links or {})
+        if webui:
+            page_links["webui"] = webui
+        self.routes[f"{self.API}/pages/{page_id}"] = _mock_response({
+            "id": page_id, "title": title, "spaceId": space, "version": {"number": version},
+            "body": {"storage": {"value": body}}, "_links": page_links,
+        })
+        self.routes.setdefault(f"{self.API}/pages/{page_id}/attachments", _mock_response({"results": []}))
+        return self
+
+    def attachments(self, page_id, items, links=None):
+        results = []
+        for att_id, title, content in items:
+            results.append({
+                "id": att_id, "title": title, "mediaType": "text/plain", "pageId": page_id,
+                "version": {"number": 1},
+                "_links": {"download": f"/download/{att_id}", "webui": f"/pages/{page_id}/att/{att_id}"},
+            })
+            body = MagicMock(status_code=200)
+            body.iter_content.return_value = [content]
+            self.routes[f"{self.DOWNLOAD}/download/{att_id}"] = body
+        self.routes[f"{self.API}/pages/{page_id}/attachments"] = _mock_response(
+            {"results": results, "_links": links or {}},
+        )
+        return self
+
+    def space(self, space_id, page_ids):
+        self.routes[f"{self.API}/spaces/{space_id}/pages"] = _mock_response({
+            "results": [self.routes[f"{self.API}/pages/{pid}"].json.return_value for pid in page_ids],
+            "_links": {"base": self.BASE},
+        })
+        return self
+
+    def get(self, url, **kwargs):
+        self.calls.append(url)
+        return self.routes.get(url) or _mock_response({}, 404)
+
+    def patch(self):
+        return patch("docsgpt.parser.connectors.confluence.loader.requests.get", side_effect=self.get)
 
 
 class TestDownloadToDirectory:
-    pass
+    """A full download writes exactly the listed files, each at its listed path."""
 
     @pytest.mark.unit
-    def test_creates_directory(self, loader):
-        loader._download_page = MagicMock(return_value=True)
-        loader._download_page_attachments = MagicMock(return_value=0)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = os.path.join(tmpdir, "confluence_out")
-            result = loader.download_to_directory(
-                target, {"file_ids": ["p1"], "folder_ids": []}
-            )
-
+    def test_writes_pages_and_attachments_at_their_listed_paths(self, loader, tmp_path):
+        site = _Site().page("1", "Intro", body="<p>intro</p>").attachments("1", [("a1", "spec.txt", b"SPEC")])
+        with site.patch():
+            listing = loader.list_selection({"file_ids": ["1"]})
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
+        assert sorted(p.name for p in tmp_path.iterdir()) == sorted(e.path for e in listing.entries)
+        assert (tmp_path / "Intro.html").read_text() == "<p>intro</p>"
+        assert (tmp_path / "spec.txt").read_bytes() == b"SPEC"
+        assert result["files_downloaded"] == 2 and result["empty_result"] is False
         assert result["source_type"] == "confluence"
-        assert result["files_downloaded"] == 1
+        assert result["file_ids"] == {"Intro.html": "page:1", "spec.txt": "attachment:a1"}
 
     @pytest.mark.unit
-    def test_empty_result_when_nothing_downloaded(self, loader):
-        loader._download_page = MagicMock(return_value=False)
-        loader._download_page_attachments = MagicMock(return_value=0)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = os.path.join(tmpdir, "confluence_out")
-            result = loader.download_to_directory(
-                target, {"file_ids": ["p1"], "folder_ids": []}
-            )
-
-        assert result["empty_result"] is True
-        assert result["files_downloaded"] == 0
+    def test_a_selection_listed_already_is_not_listed_again(self, loader, tmp_path):
+        site = _Site().page("1", "Intro")
+        with site.patch():
+            loader.list_selection({"file_ids": ["1"]})
+            site.calls.clear()
+            loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
+        assert site.calls == [f"{_Site.API}/pages/1"], "only the body is fetched"
 
     @pytest.mark.unit
-    def test_string_file_ids_converted_to_list(self, loader):
-        loader._download_page = MagicMock(return_value=True)
-        loader._download_page_attachments = MagicMock(return_value=0)
-        loader._download_space = MagicMock(return_value=0)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = os.path.join(tmpdir, "out")
-            result = loader.download_to_directory(
-                target, {"file_ids": "p1", "folder_ids": "sp1"}
-            )
-
-        loader._download_page.assert_called_once_with("p1", target)
-        loader._download_space.assert_called_once_with("sp1", target)
-        assert result["files_downloaded"] == 1
+    def test_string_ids_and_a_space(self, loader, tmp_path):
+        site = _Site().page("1", "One").page("2", "Two").page("3", "Three").space("sp", ["2", "3"])
+        with site.patch():
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": "1", "folder_ids": "sp"})
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["One.html", "Three.html", "Two.html"]
+        assert result["files_downloaded"] == 3
 
     @pytest.mark.unit
-    def test_folder_ids_trigger_download_space(self, loader):
-        loader._download_space = MagicMock(return_value=5)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = os.path.join(tmpdir, "out")
-            result = loader.download_to_directory(
-                target, {"file_ids": [], "folder_ids": ["space1"]}
-            )
-
-        loader._download_space.assert_called_once_with("space1", target)
-        assert result["files_downloaded"] == 5
+    def test_uses_its_own_config_when_given_none(self, loader, tmp_path):
+        loader.config = {"file_ids": ["1"]}
+        with _Site().page("1", "Intro").patch():
+            result = loader.download_to_directory(str(tmp_path))
+        assert result["file_ids"] == {"Intro.html": "page:1"}
 
     @pytest.mark.unit
-    def test_attachments_counted(self, loader):
-        loader._download_page = MagicMock(return_value=True)
-        loader._download_page_attachments = MagicMock(return_value=3)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = os.path.join(tmpdir, "out")
-            result = loader.download_to_directory(
-                target, {"file_ids": ["p1"], "folder_ids": []}
-            )
-
-        assert result["files_downloaded"] == 4  # 1 page + 3 attachments
+    def test_nothing_to_download_is_an_empty_result(self, loader, tmp_path):
+        with _Site().patch():
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["gone"]})
+        assert result["empty_result"] is True and result["files_downloaded"] == 0
 
     @pytest.mark.unit
-    def test_uses_self_config_when_no_source_config(self, loader):
-        loader.config = {"file_ids": ["p2"], "folder_ids": []}
-        loader._download_page = MagicMock(return_value=True)
-        loader._download_page_attachments = MagicMock(return_value=0)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            target = os.path.join(tmpdir, "out")
-            loader.download_to_directory(target)
-
-        loader._download_page.assert_called_with("p2", target)
-
-
-# ---------------------------------------------------------------------------
-# _download_page
-# ---------------------------------------------------------------------------
-
-
-class TestDownloadFileUrls:
-    BASE = "https://acme.atlassian.net/wiki"
-
-    @staticmethod
-    def _file_resp(content=b"PDF"):
-        resp = MagicMock()
-        resp.raise_for_status = MagicMock()
-        resp.iter_content = MagicMock(return_value=[content])
-        return resp
-
-    def _page(self, links):
-        return _mock_response({
-            "id": "p1", "title": "My Page", "body": {"storage": {"value": "<p>x</p>"}}, "_links": links,
-        })
-
-    def _attachments(self, links):
-        return _mock_response({
-            "results": [{
-                "id": "att1", "title": "doc.pdf", "mediaType": "application/pdf",
-                "_links": {"download": "/download/att1", "webui": "/pages/viewpageattachments.action?pageId=p1"},
-            }],
-            "_links": links,
-        })
+    def test_a_file_that_fails_is_reported_and_the_rest_arrive(self, loader, tmp_path):
+        site = _Site().page("1", "Intro").attachments("1", [("a1", "spec.txt", b"SPEC")])
+        site.routes[f"{_Site.DOWNLOAD}/download/a1"] = _mock_response({}, 500)
+        with site.patch():
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
+        assert result["files_downloaded"] == 1 and result["files_failed"] == 1
+        assert result["failures"]["attachment:a1"]["kind"] == "transient"
 
     @pytest.mark.unit
-    def test_pages_and_attachments_get_their_web_links(self, loader):
-        responses = [
-            self._page({"webui": "/spaces/ENG/pages/p1/My+Page", "base": self.BASE}),
-            self._attachments({"base": self.BASE}),
-            self._file_resp(),
-        ]
-        with patch("requests.get", side_effect=responses):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader.download_to_directory(tmpdir, {"file_ids": ["p1"]})
-
+    def test_pages_and_attachments_get_their_web_links(self, loader, tmp_path):
+        site = _Site().page(
+            "1", "My Page", webui="/spaces/ENG/pages/1/My+Page", links={"base": _Site.BASE},
+        ).attachments("1", [("a1", "doc.txt", b"D")])
+        with site.patch():
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
         assert result["file_urls"] == {
-            "My Page.html": f"{self.BASE}/spaces/ENG/pages/p1/My+Page",
-            "doc.pdf": f"{self.BASE}/pages/viewpageattachments.action?pageId=p1",
+            "My Page.html": f"{_Site.BASE}/spaces/ENG/pages/1/My+Page",
+            "doc.txt": f"{_Site.BASE}/pages/1/att/a1",
         }
 
     @pytest.mark.unit
-    def test_page_without_base_takes_the_sites_from_a_listing(self, loader):
-        responses = [
-            self._page({"webui": "/spaces/ENG/pages/p1/My+Page"}),
-            self._attachments({"base": self.BASE}),
-            self._file_resp(),
-        ]
-        with patch("requests.get", side_effect=responses):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader.download_to_directory(tmpdir, {"file_ids": ["p1"]})
+    def test_sanitizes_the_file_name(self, loader, tmp_path):
+        with _Site().page("1", "File/With:Special*Chars").patch():
+            loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
+        assert [p.name for p in tmp_path.iterdir()] == ["File_With_Special_Chars.html"]
 
-        assert result["file_urls"]["My Page.html"] == f"{self.BASE}/spaces/ENG/pages/p1/My+Page"
+
+class TestDocumentIdentity:
+    """Each page and attachment is its own document, keyed ``cloud:space:page[/attachment]`` (finding 1)."""
 
     @pytest.mark.unit
-    def test_site_looked_up_once_when_no_response_names_it(self, loader):
-        responses = [
-            self._page({"webui": "/spaces/ENG/pages/p1/My+Page"}),
-            _mock_response({"results": [], "_links": {}}),
-            _mock_response({"results": [], "_links": {"base": self.BASE}}),
-        ]
-        with patch("requests.get", side_effect=responses) as get:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader.download_to_directory(tmpdir, {"file_ids": ["p1"]})
-
-        assert result["file_urls"] == {"My Page.html": f"{self.BASE}/spaces/ENG/pages/p1/My+Page"}
-        assert get.call_args_list[-1].args[0].endswith("/spaces")
+    def test_keys_and_titles(self, loader):
+        site = _Site().page("1", "Guide/Setup", space="77").attachments("1", [("a1", "spec.txt", b"S")])
+        with site.patch():
+            listing = loader.list_selection({"file_ids": ["1"]})
+        by_id = listing.by_id()
+        assert (by_id["page:1"].key, by_id["page:1"].title) == ("test_cloud:77:1", "Guide/Setup")
+        assert (by_id["attachment:a1"].key, by_id["attachment:a1"].title) == ("test_cloud:77:1/a1", None)
 
     @pytest.mark.unit
-    def test_no_links_without_a_site(self, loader):
-        responses = [
-            self._page({"webui": "/spaces/ENG/pages/p1/My+Page"}),
-            _mock_response({"results": [], "_links": {}}),
-            _mock_response({}, status_code=500),
-        ]
-        with patch("requests.get", side_effect=responses):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader.download_to_directory(tmpdir, {"file_ids": ["p1"]})
-
-        assert result["files_downloaded"] == 1
-        assert result["file_urls"] == {}
-
+    def test_a_page_listed_through_its_space_takes_the_space_when_the_page_does_not_name_it(self, loader):
+        site = _Site().page("1", "One")
+        site.routes[f"{_Site.API}/pages/1"].json.return_value.pop("spaceId")
+        site.space("SP", ["1"])
+        with site.patch():
+            listing = loader.list_selection({"folder_ids": ["SP"]})
+        assert listing.by_id()["page:1"].key == "test_cloud:SP:1"
 
     @pytest.mark.unit
-    def test_absolute_links_kept_without_a_site(self, loader):
-        responses = [
-            self._page({"webui": "https://acme.atlassian.net/wiki/spaces/ENG/pages/p1"}),
-            _mock_response({"results": [], "_links": {}}),
-        ]
-        with patch("requests.get", side_effect=responses) as get:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader.download_to_directory(tmpdir, {"file_ids": ["p1"]})
-
-        assert result["file_urls"] == {"My Page.html": "https://acme.atlassian.net/wiki/spaces/ENG/pages/p1"}
-        assert get.call_count == 2, "no site lookup when every link is absolute"
-
-
-class TestDownloadPage:
-    pass
-
-    @pytest.mark.unit
-    def test_downloads_and_writes_file(self, loader):
-        page_data = {
-            "id": "p1",
-            "title": "My Page",
-            "body": {"storage": {"value": "<p>Content here</p>"}},
+    def test_two_items_with_one_name_keep_two_files(self, loader, tmp_path):
+        site = (
+            _Site().page("11", "Overview", body="<p>first</p>").page("12", "Overview", body="<p>second</p>")
+            .attachments("11", [("a1", "notes.txt", b"one")]).attachments("12", [("a2", "notes.txt", b"two")])
+            .page("13", "overview", body="<p>third</p>").page("14", "Unique").space("S", ["11", "12", "13", "14"])
+        )
+        with site.patch():
+            listing = loader.list_selection({"folder_ids": ["S"]})
+            loader.download_to_directory(str(tmp_path), {"folder_ids": ["S"]})
+        paths = {e.id: e.path for e in listing.entries}
+        assert paths == {
+            "page:11": "Overview (11).html", "page:12": "Overview (12).html", "page:13": "overview (13).html",
+            "page:14": "Unique.html", "attachment:a1": "notes (a1).txt", "attachment:a2": "notes (a2).txt",
         }
-        with patch("requests.get", return_value=_mock_response(page_data)):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader._download_page("p1", tmpdir)
-                assert result is True
-                # Check file was created
-                files = os.listdir(tmpdir)
-                assert len(files) == 1
-                assert files[0].endswith(".html")
+        assert sorted(p.name for p in tmp_path.iterdir()) == sorted(paths.values())
+        assert (tmp_path / "Overview (11).html").read_text() == "<p>first</p>"
+        assert (tmp_path / "Overview (12).html").read_text() == "<p>second</p>"
+        assert (tmp_path / "notes (a2).txt").read_bytes() == b"two"
+        assert len({e.key for e in listing.entries}) == 6
 
     @pytest.mark.unit
-    def test_returns_false_on_http_error(self, loader):
-        err_resp = _mock_response({}, status_code=404)
-        with patch("requests.get", return_value=err_resp):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                result = loader._download_page("bad_id", tmpdir)
-        assert result is False
+    def test_two_long_titles_that_collide_keep_two_files_a_disk_can_hold(self, loader, tmp_path):
+        """Each title fills a 255-byte name; the id still fits, the title is cut on a character boundary."""
+        title = "Ü" + "a" * 248  # 250 bytes in UTF-8, ``.html`` makes 255
+        site = (
+            _Site().page("11", title, body="<p>first</p>").page("12", title, body="<p>second</p>")
+            .space("S", ["11", "12"])
+        )
+        with site.patch():
+            listing = loader.list_selection({"folder_ids": ["S"]})
+            loader.download_to_directory(str(tmp_path), {"folder_ids": ["S"]})
+        paths = {e.id: e.path for e in listing.entries}
+        assert all(len(path.encode("utf-8")) <= 255 for path in paths.values())
+        assert paths["page:11"].endswith(" (11).html") and paths["page:12"].endswith(" (12).html")
+        assert paths["page:11"].startswith("Üaaa")
+        assert (tmp_path / paths["page:11"]).read_text() == "<p>first</p>"
+        assert (tmp_path / paths["page:12"]).read_text() == "<p>second</p>"
 
     @pytest.mark.unit
-    def test_sanitizes_filename(self, loader):
-        page_data = {
-            "id": "p1",
-            "title": "File/With:Special*Chars",
-            "body": {"storage": {"value": "content"}},
-        }
-        with patch("requests.get", return_value=_mock_response(page_data)):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                loader._download_page("p1", tmpdir)
-                files = os.listdir(tmpdir)
-                assert len(files) == 1
-                # Special chars should be replaced with underscores
-                assert "/" not in files[0]
-                assert ":" not in files[0]
-
-
-# ---------------------------------------------------------------------------
-# _download_page_attachments
-# ---------------------------------------------------------------------------
-
-
-class TestDownloadPageAttachments:
-    pass
-
-    @pytest.mark.unit
-    def test_downloads_supported_attachment(self, loader):
-        att_data = {
-            "results": [
-                {
-                    "id": "att1",
-                    "title": "doc.pdf",
-                    "mediaType": "application/pdf",
-                    "_links": {"download": "/download/att1"},
-                }
-            ],
-            "_links": {},  # no cursor
-        }
-        file_content = b"PDF content bytes"
-        att_resp = _mock_response(att_data)
-        file_resp = MagicMock()
-        file_resp.raise_for_status = MagicMock()
-        file_resp.iter_content = MagicMock(return_value=[file_content])
-
-        with patch("requests.get", side_effect=[att_resp, file_resp]):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_page_attachments("p1", tmpdir)
-
-        assert count == 1
-
-    @pytest.mark.unit
-    def test_skips_unsupported_media_type(self, loader):
-        att_data = {
-            "results": [
-                {
-                    "id": "att1",
-                    "title": "file.xyz",
-                    "mediaType": "application/unknown",
-                    "_links": {"download": "/download/att1"},
-                }
-            ],
-            "_links": {},
-        }
-        with patch("requests.get", return_value=_mock_response(att_data)):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_page_attachments("p1", tmpdir)
-
-        assert count == 0
-
-    @pytest.mark.unit
-    def test_skips_attachment_without_download_link(self, loader):
-        att_data = {
-            "results": [
-                {
-                    "id": "att1",
-                    "title": "doc.pdf",
-                    "mediaType": "application/pdf",
-                    "_links": {},  # no download key
-                }
-            ],
-            "_links": {},
-        }
-        with patch("requests.get", return_value=_mock_response(att_data)):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_page_attachments("p1", tmpdir)
-
-        assert count == 0
-
-    @pytest.mark.unit
-    def test_paginated_attachments_follows_cursor(self, loader):
-        page1 = {
-            "results": [
-                {
-                    "id": "att1",
-                    "title": "doc1.pdf",
-                    "mediaType": "application/pdf",
-                    "_links": {"download": "/d/att1"},
-                }
-            ],
-            "_links": {"next": "/attachments?cursor=page2_cursor"},
-        }
-        page2 = {
-            "results": [
-                {
-                    "id": "att2",
-                    "title": "doc2.pdf",
-                    "mediaType": "application/pdf",
-                    "_links": {"download": "/d/att2"},
-                }
-            ],
-            "_links": {},  # no more pages
-        }
-        file_resp1 = MagicMock()
-        file_resp1.raise_for_status = MagicMock()
-        file_resp1.iter_content = MagicMock(return_value=[b"data1"])
-        file_resp2 = MagicMock()
-        file_resp2.raise_for_status = MagicMock()
-        file_resp2.iter_content = MagicMock(return_value=[b"data2"])
-
-        with patch("requests.get", side_effect=[
-            _mock_response(page1), file_resp1,
-            _mock_response(page2), file_resp2,
-        ]):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_page_attachments("p1", tmpdir)
-
-        assert count == 2
-
-    @pytest.mark.unit
-    def test_error_during_listing_returns_zero(self, loader):
-        err_resp = _mock_response({}, status_code=500)
-        with patch("requests.get", return_value=err_resp):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_page_attachments("p1", tmpdir)
-
-        assert count == 0
-
-
-# ---------------------------------------------------------------------------
-# _download_space
-# ---------------------------------------------------------------------------
-
-
-class TestDownloadSpace:
-    pass
-
-    @pytest.mark.unit
-    def test_downloads_all_pages_in_space(self, loader):
-        pages_data = {
-            "results": [
-                {"id": "p1"},
-                {"id": "p2"},
-            ],
-            "_links": {},  # no more pages
-        }
-        loader._download_page = MagicMock(return_value=True)
-        loader._download_page_attachments = MagicMock(return_value=0)
-
-        with patch("requests.get", return_value=_mock_response(pages_data)):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_space("space1", tmpdir)
-
-        assert count == 2
-        assert loader._download_page.call_count == 2
-
-    @pytest.mark.unit
-    def test_follows_pagination_cursor(self, loader):
-        page1 = {
-            "results": [{"id": "p1"}],
-            "_links": {"next": "/spaces/s1/pages?cursor=next_page"},
-        }
-        page2 = {
-            "results": [{"id": "p2"}],
-            "_links": {},
-        }
-        loader._download_page = MagicMock(return_value=True)
-        loader._download_page_attachments = MagicMock(return_value=0)
-
-        with patch("requests.get", side_effect=[_mock_response(page1), _mock_response(page2)]):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_space("space1", tmpdir)
-
-        assert count == 2
-
-    @pytest.mark.unit
-    def test_error_during_listing_breaks_loop(self, loader):
-        err_resp = _mock_response({}, status_code=500)
-        loader._download_page = MagicMock(return_value=False)
-
-        with patch("requests.get", return_value=err_resp):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                count = loader._download_space("bad_space", tmpdir)
-
-        assert count == 0
+    def test_a_page_picked_and_in_a_picked_space_is_one_file(self, loader):
+        site = _Site().page("1", "One").space("S", ["1"])
+        with site.patch():
+            listing = loader.list_selection({"file_ids": ["1"], "folder_ids": ["S"]})
+        assert [(e.id, e.path) for e in listing.entries] == [("page:1", "One.html")]
 
 
 # ---------------------------------------------------------------------------

@@ -177,7 +177,11 @@ export function useSourceActions({
     }
   };
 
-  const reingest = async (doc: Doc) => {
+  /** Re-ingests a source; `removeManual` also deletes its chunks added by hand (D23). */
+  const reingest = async (
+    doc: Doc,
+    { removeManual = false }: { removeManual?: boolean } = {},
+  ) => {
     if (!doc.id) return;
     const sourceId = doc.id;
     // Drop stale toast rows for this source (a finished/dismissed task
@@ -204,7 +208,10 @@ export function useSourceActions({
       );
     try {
       const response = await userService.reingestSource(
-        { source_id: sourceId },
+        {
+          source_id: sourceId,
+          ...(removeManual ? { remove_manual: true } : {}),
+        },
         token,
       );
       const data = await response.json().catch(() => ({}));
@@ -431,7 +438,7 @@ export function useSourceActions({
         modalState={toConfigure ? 'ACTIVE' : 'INACTIVE'}
         setModalState={(state) => state === 'INACTIVE' && setToConfigure(null)}
         document={toConfigure}
-        onReingest={(doc) => void reingest(doc)}
+        onReingest={(doc, options) => void reingest(doc, options)}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
         storeCapabilities={storeCapabilities}

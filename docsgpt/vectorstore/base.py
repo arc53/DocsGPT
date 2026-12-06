@@ -537,6 +537,11 @@ CAPABILITIES: FrozenSet[str] = frozenset({
     "keyword_search",
     # ``get_chunk_by_key`` finds a citation's chunk without scanning the source.
     "keyed_lookup",
+    # ``search``/``search_with_scores`` take ``doc_ids=`` (a set of document
+    # ids, M03) and return only those documents' chunks, the best k of them:
+    # in the query, or exactly in process. Without it a document filter (D28)
+    # runs after the search on a wider pool.
+    "filtered_search",
     # Graph sources and the graph tool.
     "graphrag",
     # The re-embed script, the orphan sweep and the boot dimension check.
@@ -567,11 +572,13 @@ class BaseVectorStore(ABC):
             raise NotImplementedError(f"{type(self).__name__} implements neither search nor search_with_scores")
         return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
 
-    def keyword_search(self, question, k=10):
+    def keyword_search(self, question, k=10, doc_ids=None):
         """Keyword/full-text search.
 
         Default returns no results so hybrid retrieval degrades to vector-only
-        on stores without keyword support. Override in stores that support it.
+        on stores without keyword support. Override in stores that support it;
+        a store that declares ``filtered_search`` applies ``doc_ids`` (D28)
+        before its limit, as its vector search does.
         """
         return []
 
@@ -876,7 +883,20 @@ class BaseVectorStore(ABC):
             and cls.promote_staged is not BaseVectorStore.promote_staged
         )
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def shares_catalog_transaction(self) -> bool:
+        """Whether :meth:`promote_staged` can run the document catalog's writes inside its own swap.
+
+        True only for a store whose chunks live in the database that holds
+        ``source_documents`` (pgvector on the app's own database): a rebuild's
+        document rows then become current in the transaction that swaps its
+        index in (decision D39). Other stores swap first and the catalog is
+        written right after.
+        """
+        return False
+
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's chunks with the ones a rebuild embedded under ``staging_id``.
 
         Stores that can swap a staged index in override this (see
@@ -890,6 +910,9 @@ class BaseVectorStore(ABC):
             staging_id: The id the rebuild embedded under; its chunks move to this source.
             expected: How many chunks the rebuild embedded; when the staging id
                 holds another number, nothing is changed.
+            in_swap: Run with the store's database cursor inside the swap,
+                before it commits; a failure rolls the swap back. Only for a
+                store whose :meth:`shares_catalog_transaction` is true.
 
         Returns:
             The number of chunks moved in.
@@ -1040,20 +1063,26 @@ class BaseVectorStore(ABC):
         chunks = self._scan_chunks()
         return len(chunks), sum(len((chunk.get("text") or "").encode("utf-8")) for chunk in chunks)
 
-    def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[dict]:
-        """Return the chunk whose text hashes to ``key``, or ``None``.
+    def get_chunk_by_key(
+        self, key: str, excerpt: Optional[str] = None, doc_id: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Return the chunk whose text hashes to ``key``, in document ``doc_id`` when one has it, or ``None``.
 
         ``key`` is a citation's ``chunk_key`` (the MD5 of the chunk text, see
-        ``docsgpt.retriever.labels.chunk_key``). Default implementation hashes
-        every chunk in one pass of :meth:`_scan_chunks`; override with a query
-        where the store can hash server-side. Duplicate texts share a key, and
-        the first copy wins. A re-chunked source no longer has the key, so the
-        same pass also notes the first chunk containing ``excerpt``, the start
-        of the passage the answer saved.
+        ``docsgpt.retriever.labels.chunk_key``) and ``doc_id`` its document
+        (D26), so text two documents share (a footer, a licence) reopens the
+        document the answer cited. A citation saved before documents had ids,
+        or whose document is gone, matches on the text alone, and the first
+        copy wins. Default implementation hashes every chunk in one pass of
+        :meth:`_scan_chunks`; override with a query where the store can hash
+        server-side. A re-chunked source no longer has the key, so the same
+        pass also notes the first chunk containing ``excerpt``, the start of
+        the passage the answer saved, its own document's first.
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
             excerpt: Text to fall back on, matched case-insensitively.
+            doc_id: The citation's document id, when it has one.
 
         Returns:
             dict | None: ``{"doc_id", "text", "metadata"}`` for the chunk.
@@ -1064,14 +1093,20 @@ class BaseVectorStore(ABC):
         from docsgpt.retriever.labels import chunk_key
 
         needle = (excerpt or "").strip().lower()
-        by_excerpt = None
+        by_key = by_excerpt = own_excerpt = None
         for chunk in self._scan_chunks():
             text = chunk.get("text") or ""
+            own = bool(doc_id) and (chunk.get("metadata") or {}).get("doc_id") == doc_id
             if chunk_key(text) == key:
-                return _chunk_row(chunk)
-            if needle and by_excerpt is None and needle in text.lower():
-                by_excerpt = chunk
-        return _chunk_row(by_excerpt) if by_excerpt else None
+                if own or not doc_id:
+                    return _chunk_row(chunk)
+                by_key = by_key or chunk
+            if needle and needle in text.lower():
+                by_excerpt = by_excerpt or chunk
+                if own:
+                    own_excerpt = own_excerpt or chunk
+        found = by_key or own_excerpt or by_excerpt
+        return _chunk_row(found) if found else None
 
     def is_azure_configured(self):
         """Kept for compatibility; delegates to the module-level check."""

@@ -109,7 +109,7 @@ def test_transcript_metadata_is_reset_for_each_file(mock_settings, mock_create_s
 
     stt.transcribe.return_value = {"text": "two", "language": "en"}
     parser.parse_file(second)
-    assert parser.get_file_metadata(second) == {"transcript_language": "en"}
+    assert parser.get_file_metadata(second) == {"parse_engine": "stt", "transcript_language": "en"}
     assert parser.get_file_metadata(first) == {}
 
     stt.transcribe.side_effect = RuntimeError("provider down")
@@ -137,7 +137,7 @@ def test_interleaved_parses_keep_each_files_metadata(mock_settings, mock_create_
     parser.parse_file(first)
     parser.parse_file(second)
 
-    assert parser.get_file_metadata(first) == {"transcript_language": "a"}
-    assert parser.get_file_metadata(second) == {"transcript_language": "b"}
+    assert parser.get_file_metadata(first) == {"parse_engine": "stt", "transcript_language": "a"}
+    assert parser.get_file_metadata(second) == {"parse_engine": "stt", "transcript_language": "b"}
     # A read hands the entry over, so nothing piles up on the shared instance.
     assert parser._transcript_metadata == {}

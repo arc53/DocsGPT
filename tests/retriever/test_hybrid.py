@@ -186,3 +186,57 @@ class TestHybridRegistration:
             decoded_token={"sub": "u"},
         )
         assert isinstance(retriever, HybridRetriever)
+
+
+# ── Document filter on the keyword half (D28) ───────────────────────────────
+
+
+class _RankedStore:
+    """A store whose keyword ranking puts many out-of-scope hits before the in-scope one."""
+
+    WANTED = "11111111-1111-5111-8111-111111111111"
+    OTHER = "22222222-2222-5222-8222-222222222222"
+
+    def __init__(self):
+        self.keyword = [_Hit(f"other {i}", self.OTHER) for i in range(150)] + [_Hit("in scope", self.WANTED)]
+
+    def search(self, question, k=4, doc_ids=None, **kwargs):
+        return []  # the vector half misses the exact term
+
+    def keyword_search(self, question, k=10, doc_ids=None):
+        hits = [hit for hit in self.keyword if doc_ids is None or hit.metadata["doc_id"] in doc_ids]
+        return hits[:k]  # LIMIT after the filter, as a store-side filter would
+
+
+class _Hit:
+    def __init__(self, text, doc_id):
+        self.page_content = text
+        self.metadata = {"source": text, "doc_id": doc_id}
+
+
+@pytest.mark.unit
+class TestHybridKeywordFilter:
+    def test_an_in_store_filter_narrows_the_keyword_half_before_its_limit(self, _patch_llm_creator):
+        from docsgpt.retriever.filters import FilterScope
+
+        wanted = frozenset({_RankedStore.WANTED})
+        scope = FilterScope(wanted, True, lambda metadata: metadata.get("doc_id") in wanted)
+
+        rag = _make_hybrid()
+        hits = rag._fetch_candidates(_RankedStore(), "term", 2, None, scope=scope)
+
+        assert [hit.page_content for hit in hits] == ["in scope"]
+
+    def test_a_filter_the_store_cannot_apply_widens_and_filters_the_keyword_half(self, _patch_llm_creator):
+        from docsgpt.retriever.filters import FilterScope
+
+        store = MagicMock()
+        store.search.return_value = []
+        store.keyword_search.return_value = [_Hit("in scope", _RankedStore.WANTED), _Hit("other", _RankedStore.OTHER)]
+        wanted = frozenset({_RankedStore.WANTED})
+        scope = FilterScope(wanted, False, lambda metadata: metadata.get("doc_id") in wanted)
+
+        hits = _make_hybrid()._fetch_candidates(store, "term", 2, None, scope=scope)
+
+        assert [hit.page_content for hit in hits] == ["in scope"]
+        assert store.keyword_search.call_args.kwargs == {"k": 100}

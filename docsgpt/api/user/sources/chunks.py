@@ -16,6 +16,8 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
+from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
@@ -92,6 +94,148 @@ def _model_refusal(doc: dict):
         source_model=built_with,
         current_model=settings.EMBEDDINGS_NAME,
     )
+
+
+def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
+    """A hand-added chunk's metadata: marked manual and tied to the document it was added to (D23).
+
+    The document is the one the caller names by ``doc_id`` when it is this
+    source's, else the one at the path the chunk was added under (``path``,
+    else ``source``). The chunk takes that document's identity (``doc_id``,
+    ``doc_key``, ``path``, ``filename``, ``url``) and its title when the
+    caller gave none. Without one it is unattached: an identity the caller
+    sent is dropped, never trusted. A lookup that fails leaves it unattached.
+
+    Args:
+        source_id: The source.
+        metadata: The metadata the caller sent (with ``token_count``).
+
+    Returns:
+        The metadata to store.
+    """
+    meta = {key: value for key, value in metadata.items() if key not in ("doc_id", "doc_key")}
+    meta[CHUNK_ORIGIN_FIELD] = MANUAL_ORIGIN
+    row = None
+    try:
+        with db_readonly() as conn:
+            repo = SourceDocumentsRepository(conn)
+            if metadata.get("doc_id"):
+                row = repo.get(source_id, metadata["doc_id"])
+            if row is None:
+                path = metadata.get("path") or metadata.get("source")
+                row = repo.get_by_path(source_id, path) if isinstance(path, str) else None
+    except Exception as err:  # noqa: BLE001 - the chunk is still added, unattached
+        current_app.logger.warning(f"Could not find the document of a chunk added to source {source_id}: {err}")
+    if row is None:
+        return meta
+    meta.update({"doc_id": str(row["id"]), "doc_key": row["doc_key"]})
+    for name in ("path", "filename", "url"):
+        if row.get(name):
+            meta[name] = row[name]
+    if not str(meta.get("title") or "").strip() and row.get("title"):
+        meta["title"] = row["title"]
+    return meta
+
+
+def _note_manual_chunks(doc: dict) -> None:
+    """Mark the source as holding chunks added by hand (``metadata.manual_chunks``); best effort.
+
+    Called holding the source's edit lock, and written every time: the row
+    the caller read before taking the lock may show a mark that a removal
+    cleared since.
+    """
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", True)
+    except Exception as err:  # noqa: BLE001 - the chunk is added; the tree just won't look for orphans yet
+        current_app.logger.warning(f"Could not mark source {doc.get('id')} as holding manual chunks: {err}")
+
+
+def tree_file_paths(structure: Any, prefix: str = "") -> set:
+    """The file paths of a source's ``directory_structure``: every node with a ``type``, as the file tree reads it."""
+    paths: set = set()
+    if not isinstance(structure, dict):
+        return paths
+    for name, node in structure.items():
+        path = f"{prefix}/{name}" if prefix else str(name)
+        if isinstance(node, dict) and node.get("type"):
+            paths.add(path)
+        elif isinstance(node, dict):
+            paths |= tree_file_paths(node, path)
+    return paths
+
+
+#: The chunk metadata fields that name the tree file a chunk belongs to (``path`` is the document's, D23).
+_FILE_FIELDS = ("path", "source", "file_path")
+
+
+def _keyed_by_title(metadata: dict) -> bool:
+    """Whether the tree can only know a chunk by its title: a remote ingest's, with no ``file_path`` or ``key``."""
+    source = metadata.get("source") or ""
+    return isinstance(source, str) and "://" in source and not metadata.get("file_path") and not metadata.get("key")
+
+
+def _attached(metadata: dict, tree_paths: set) -> bool:
+    """Whether a chunk names a file the tree still holds, matched as ``_chunk_matches_path`` matches one."""
+    for name in _FILE_FIELDS:
+        value = metadata.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        parts = value.split("/")
+        if any("/".join(parts[i:]) in tree_paths for i in range(len(parts))):
+            return True
+    title = metadata.get("title")
+    return _keyed_by_title(metadata) and isinstance(title, str) and title in tree_paths
+
+
+def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
+    """The chunks added by hand whose document the source's tree no longer holds, or that never had one (D23).
+
+    The file tree lists them under "Added by hand"; a hand-added chunk whose
+    file is still there is listed with that file's chunks.
+    """
+    tree_paths = tree_file_paths(structure)
+    return [
+        chunk for chunk in chunks
+        if is_manual_chunk(chunk.get("metadata")) and not _attached(chunk.get("metadata") or {}, tree_paths)
+    ]
+
+
+def remove_manual_chunks(doc: dict) -> int:
+    """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
+
+    Their graph links go with them and the source's totals drop; the
+    source's ``manual_chunks`` mark is cleared before the lock is released.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        How many chunks were deleted.
+
+    Raises:
+        SourceBusy: A sync or another edit holds the source.
+        Exception: Whatever listing or deleting raised.
+    """
+    with edit_lock(str(doc["id"])):
+        store = get_vector_store(str(doc["id"]))
+        manual = [chunk for chunk in (store.get_chunks() or []) if is_manual_chunk(chunk.get("metadata"))]
+        removed = 0
+        for chunk in manual:
+            if store.delete_chunk(chunk["doc_id"]):
+                removed += 1
+                _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
+                _delete_graph_chunk(doc, str(chunk["doc_id"]))
+        # Still under the lock: a chunk added right after it releases sets the mark again.
+        if removed == len(manual):
+            try:
+                with db_session() as conn:
+                    SourcesRepository(conn).remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
+            except Exception as err:  # noqa: BLE001 - the mark only makes the tree look; nothing is lost
+                current_app.logger.warning(
+                    f"Could not clear the manual-chunks mark of source {doc.get('id')}: {err}",
+                )
+    return removed
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -209,19 +353,17 @@ def _chunk_matches_path(metadata: dict, path: str) -> bool:
         path: The file's key path in the source's ``directory_structure``.
 
     Returns:
-        True when the chunk's ``source`` or ``file_path`` names that file, or
-        when the worker could only have keyed it by title: a remote ingest
-        (web page, Reddit post) whose chunks carry no ``file_path`` or ``key``
-        (see ``remote_worker``). Sources ingested that way stay browsable
-        without a re-ingest.
+        True when the chunk's document ``path``, ``source`` or ``file_path``
+        names that file, or when the worker could only have keyed it by
+        title: a remote ingest (web page, Reddit post) whose chunks carry no
+        ``file_path`` or ``key`` (see ``remote_worker``). Sources ingested that
+        way stay browsable without a re-ingest.
     """
-    source = metadata.get("source") or ""
-    file_path = metadata.get("file_path") or ""
-    if _path_ends_with(source, path) or _path_ends_with(file_path, path):
-        return True
-    if "://" in source and not file_path and not metadata.get("key"):
-        return metadata.get("title") == path
-    return False
+    for name in _FILE_FIELDS:
+        value = metadata.get(name)
+        if isinstance(value, str) and _path_ends_with(value, path):
+            return True
+    return _keyed_by_title(metadata) and metadata.get("title") == path
 
 
 def _injection_level(p) -> str | None:
@@ -279,6 +421,10 @@ class GetChunks(Resource):
                 "Optional: `flagged` keeps the chunks whose cached prompt-injection score is suspected or high "
                 "(marked safe ones included)"
             ),
+            "manual": (
+                "Optional: `unattached` lists only the chunks added by hand whose document the source no longer "
+                "holds (the file tree's Added by hand group)"
+            ),
         },
     )
     def get(self):
@@ -292,6 +438,7 @@ class GetChunks(Resource):
         path = request.args.get("path")
         search_term = request.args.get("search", "").strip().lower()
         flagged_only = request.args.get("injection") == "flagged"
+        unattached_only = request.args.get("manual") == "unattached"
 
         if not doc_id:
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
@@ -306,6 +453,8 @@ class GetChunks(Resource):
         try:
             store = get_vector_store(resolved_id)
             chunks = store.get_chunks()
+            if unattached_only:
+                chunks = unattached_manual_chunks(chunks or [], doc.get("directory_structure"))
 
             filtered_chunks = []
             for chunk in chunks:
@@ -361,6 +510,17 @@ _CHUNK_KEY = re.compile(r"[0-9a-f]{32}")
 _EXCERPT_MAX = 200
 
 
+def _document_id(raw: Optional[str]) -> Any:
+    """A citation's ``doc_id`` parameter as a canonical UUID; ``None`` when absent, ``False`` when malformed."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return False
+
+
 def _citation_source(doc: dict, access: dict) -> dict:
     """What a citation reader needs about the chunk's source.
 
@@ -393,7 +553,8 @@ def _citation_source(doc: dict, access: dict) -> dict:
 class ChunkByKey(Resource):
     @api.doc(
         description=(
-            "The chunk behind a citation, found by its content key, else by its "
+            "The chunk behind a citation, found by its content key (its document's "
+            "copy first, when the citation names its document), else by its "
             "excerpt, with what the reader needs about its source. 404 when the "
             "caller cannot see the source, or with reason chunk_missing when "
             "neither finds the chunk (the source was edited); 501 with reason "
@@ -401,6 +562,8 @@ class ChunkByKey(Resource):
         ),
         params={
             "chunk_key": "The citation's ``chunk_key``: the MD5 of the chunk text",
+            "doc_id": "Optional: the citation's ``doc_id``, its document, so text other documents share "
+            "reopens the one cited. Citations saved before documents had ids have none",
             "excerpt": "Optional: the start of the cited passage, searched when the key misses",
         },
     )
@@ -424,6 +587,9 @@ class ChunkByKey(Resource):
             return make_response(
                 jsonify({"success": False, "message": "chunk_key must be 32 hex characters"}), 400
             )
+        doc_id = _document_id(request.args.get("doc_id"))
+        if doc_id is False:
+            return make_response(jsonify({"success": False, "message": "doc_id must be a UUID"}), 400)
         excerpt = (request.args.get("excerpt") or "").strip()[:_EXCERPT_MAX] or None
         try:
             with db_readonly() as conn:
@@ -434,7 +600,7 @@ class ChunkByKey(Resource):
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
         try:
-            chunk = get_vector_store(str(doc["id"])).get_chunk_by_key(key, excerpt=excerpt)
+            chunk = get_vector_store(str(doc["id"])).get_chunk_by_key(key, excerpt=excerpt, doc_id=doc_id)
         except NotImplementedError:
             return make_response(
                 jsonify({"success": False, "message": "Chunk lookup not supported", "reason": "unsupported"}),
@@ -510,10 +676,12 @@ class AddChunk(Resource):
         refusal = _model_refusal(doc)
         if refusal is not None:
             return refusal
+        metadata = _manual_chunk_metadata(str(doc["id"]), metadata)
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
                 chunk_id = store.add_chunk(text, metadata)
+                _note_manual_chunks(doc)
                 _adjust_counts(doc, text_added=text, chunks=1)
                 _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
@@ -665,6 +833,10 @@ class UpdateChunk(Resource):
             return make_response(jsonify({"success": False}), 500)
 
 
+#: Metadata keys an edit never changes: the chunk's origin and its document identity.
+_EDIT_KEEPS = frozenset({CHUNK_ORIGIN_FIELD, "doc_id", "doc_key"})
+
+
 def _update_chunk(
     doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict], actor_id: Optional[str] = None,
 ):
@@ -697,7 +869,9 @@ def _update_chunk(
 
     if metadata is not None:
         new_metadata = existing_chunk["metadata"].copy()
-        new_metadata.update(metadata)
+        # Whether the chunk was added by hand is the add route's to say (D23), and which document it belongs to
+        # the catalog's: never an edit's.
+        new_metadata.update({key: value for key, value in metadata.items() if key not in _EDIT_KEEPS})
     else:
         new_metadata = existing_chunk["metadata"].copy()
     text_changed = text is not None and text != existing_chunk.get("text")

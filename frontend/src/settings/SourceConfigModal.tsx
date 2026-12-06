@@ -6,6 +6,8 @@ import userService from '../api/services/userService';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
+import { Checkbox } from '../components/ui/checkbox';
+import { Label } from '../components/ui/label';
 import { Modal, ModalActions } from '../components/ui/modal';
 import { SettingRows } from '../components/ui/setting-row';
 import {
@@ -59,7 +61,7 @@ interface SourceConfigModalProps {
   document: Doc | null;
   // Fired after a save that flips requires_reingest, when the user confirms
   // the re-ingest. Reuses the existing Sources.tsx reingest action.
-  onReingest: (document: Doc) => void;
+  onReingest: (document: Doc, options?: { removeManual?: boolean }) => void;
   hybridAvailable?: boolean;
   graphRAGAvailable?: boolean;
   // The vector store's capabilities (see RetrievalOptions).
@@ -160,6 +162,8 @@ export default function SourceConfigModal({
   const [reingestPrompt, setReingestPrompt] = useState<
     false | 'chunking' | 'ocr'
   >(false);
+  // The re-ingest also deletes the chunks added by hand (D23); off by default.
+  const [removeManual, setRemoveManual] = useState(false);
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
@@ -176,6 +180,7 @@ export default function SourceConfigModal({
       setSaving(false);
       setError(null);
       setReingestPrompt(false);
+      setRemoveManual(false);
     }
   }, [modalState, document, savedSchedule]);
 
@@ -353,7 +358,7 @@ export default function SourceConfigModal({
 
   const handleConfirmReingest = () => {
     if (document) {
-      onReingest(document);
+      onReingest(document, { removeManual });
     }
     closeModal();
   };
@@ -458,6 +463,16 @@ export default function SourceConfigModal({
                 )}
               </AlertDescription>
             </Alert>
+            <div className="flex items-center gap-3">
+              <Checkbox
+                id="reingest-remove-manual"
+                checked={removeManual}
+                onCheckedChange={(checked) => setRemoveManual(checked === true)}
+              />
+              <Label htmlFor="reingest-remove-manual">
+                {t('settings.sources.configModal.removeManualChunks')}
+              </Label>
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-4">

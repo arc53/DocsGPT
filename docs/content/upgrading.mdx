@@ -275,6 +275,54 @@ than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `
   Without the extra, the store fails at its first use with the install command. Install it with
   `uv sync --extra elasticsearch` (or `mongodb`), or build the image with `EXTRAS=elasticsearch`.
 
+#### Uploaded documents keep their title and path
+
+Migration `0073_document_identity` adds the `source_documents` table: one row per document of a source.
+An uploaded file (a folder file, an archive member or an attachment added to Knowledge too) now gets a
+row when it is indexed, and its chunks carry `doc_id`, `doc_key`, `path`, `filename` and `title`. `path`
+and `filename` are the names it was uploaded with, also when they are not in Latin letters. `title` is
+the document's own title (an HTML page's `<title>`, a PDF's) where it has one, and the file name
+otherwise; before, it was always the file name. `source` keeps the value it had. On pgvector, FAISS and
+Qdrant, files indexed before this release gain their rows and these fields from the periodic
+`stamp-documents` task (or `docsgpt stamp-documents`), which reads what the source already stores and
+embeds nothing. On Milvus, Elasticsearch and MongoDB, where rewriting chunk metadata embeds again, they
+keep their chunks as they are until they are indexed again.
+
+Web pages, GitHub files, S3 objects, Reddit posts and Linear issues and documents get the same rows and
+fields, plus `url` where the document has a link. A page is keyed by its address, so pages at one path
+on two hosts stay two documents. A GitHub file's `title` is now its file name (its path is in `path`).
+An existing source of these kinds gains its rows and fields on its next sync, without re-embedding on
+pgvector, FAISS and Qdrant. Reddit is the exception: a post is now filed under its title and id, so two
+posts with one title stay two documents and a `/` in a title no longer makes a folder, and each post is
+embedded again once.
+
+Google Drive, SharePoint and Confluence files get the same rows and fields, keyed by the provider's
+item id, so a file renamed or moved upstream stays the same document; `url` is its link in the service.
+A Confluence page is titled by its page title. Two Confluence pages or attachments with the same name
+used to overwrite each other in a source; each now keeps its own file, named with its Confluence id
+(`Overview (123456).html`). The next sync of such a source indexes the one that was lost.
+
+#### Each document keeps its parse record, and each chunk its place
+
+A file's row now keeps its parse record in `parse`: the engine that read it and its version, a
+fingerprint of the parse settings, when it was parsed, its page count, the PDF trust check's warnings,
+and the file's OCR (`pages`, `requests`, tokens, pages failed or refused) and transcript (language,
+duration, provider) numbers. These were copied onto every chunk as `ocr_*`, `transcript_*` (the whole
+timed transcript included), `pdf_pages`, `parse_engine` and `parse_warnings`; new chunks no longer carry
+them. Word, Excel, PowerPoint, OpenDocument and EPUB files also give their row the document's own title,
+author and dates. Each new chunk carries `ordinal` (its place in its document, from 0), `char_start` and
+`char_end` (its range of the parsed text), `parent_id` (parent-child chunking) and, where the format
+says, `loc`: `page_start`/`page_end` for PDFs read through pypdfium2, pypdf or native OCR (not anydoc,
+which does not mark pages), `heading_path` for Markdown, reStructuredText, HTML and other Markdown output,
+`t_start`/`t_end` for audio, and `sheet`/`row_start`/`row_end` for spreadsheets. Chunks stored before
+keep their metadata until their file is indexed again; a sync adds none of this to a file that did not
+change, and embeds nothing for it.
+
+Three changes alter chunk text, so an affected file is embedded again the next time it is indexed: a
+Markdown or reStructuredText file with heading sections smaller than `min_tokens` (they merge now),
+a source using `classic_chunk` with a `chunk_overlap` (it is applied now), and a workbook read by the
+fallback Excel parser (every sheet is read now, not the first).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

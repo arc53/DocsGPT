@@ -296,7 +296,30 @@ describe('SourceConfigModal: read scanned pages and images', () => {
       'settings.sources.configModal.reingestRequired',
     );
     await act(async () => button('settings.sources.reingest')!.click());
-    expect(onReingest).toHaveBeenCalledWith(upload);
+    // Chunks added by hand are kept unless asked otherwise (D23).
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
+  });
+
+  it('the re-ingest can also remove the chunks added by hand', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, requires_reingest: true }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    const option = document.body.querySelector<HTMLButtonElement>(
+      '#reingest-remove-manual',
+    )!;
+    expect(option.getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.removeManualChunks',
+    );
+    await act(async () => option.click());
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: true });
   });
 
   it('a chunking change saved with it keeps the chunking prompt', async () => {

@@ -24,6 +24,14 @@ def _patch_db(conn):
         yield
 
 
+def _yield_conn(conn):
+    @contextmanager
+    def _yield():
+        yield conn
+
+    return _yield
+
+
 def _seed_source(pg_conn, user="u", name="src"):
     from docsgpt.storage.db.repositories.sources import SourcesRepository
     return SourcesRepository(pg_conn).create(name, user_id=user)
@@ -82,6 +90,8 @@ class TestChunkMatchesPath:
         # Web and Reddit chunks carry no file_path/key: the tree keys them by title.
         ({"source": "https://docs.docsgpt.cloud/", "title": "Home - DocsGPT"}, "Home - DocsGPT"),
         ({"source": "https://reddit.com/r/x/comments/1", "title": "A post"}, "A post"),
+        # A hand-added chunk tied to a document by its id alone names it by the document's path.
+        ({"path": "guide/a.md", "chunk_origin": "manual"}, "guide/a.md"),
     ])
     def test_matches(self, metadata, path):
         from docsgpt.api.user.sources.chunks import _chunk_matches_path
@@ -408,6 +418,25 @@ def test_metadata_only_and_unchanged_text_edits_preserve_parent_text(app):
     assert metadata_response.status_code == unchanged_response.status_code == 200
     assert store.clear_parent_text.call_count == 0
     assert all(call.args[2]["parent_text"] == parent for call in store.update_chunk.call_args_list)
+
+
+def test_an_edit_does_not_change_a_chunks_document_identity(app):
+    """``doc_id``/``doc_key`` belong to the catalog; an edit's metadata can't rewrite them."""
+    from docsgpt.api.user.sources.chunks import _update_chunk
+
+    identity = {"doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "doc_key": "guide.md"}
+    original = {"doc_id": "chunk", "text": "child", "metadata": {**identity, "title": "Guide"}}
+    store = MagicMock()
+    store.get_chunks.return_value = [original]
+    store.update_chunk.return_value = "chunk"
+    with app.app_context(), patch("docsgpt.api.user.sources.chunks.get_vector_store", return_value=store):
+        response = _update_chunk(
+            {"id": "source"}, "chunk", None, {"doc_id": ["x"], "doc_key": {"k": 1}, "title": "New"},
+        )
+
+    assert response.status_code == 200
+    written = store.update_chunk.call_args.args[2]
+    assert (written["doc_id"], written["doc_key"], written["title"]) == (identity["doc_id"], identity["doc_key"], "New")
 
 
 def test_second_text_edit_does_not_clear_the_invalidated_parent_again(app):
@@ -771,6 +800,58 @@ class TestGetChunks:
         assert response.status_code == 500
 
 
+class TestGetChunksAddedByHand:
+    def test_the_hand_added_chunks_whose_document_is_gone_are_listed_on_their_own(self, app, pg_conn):
+        """D23: the file tree's "Added by hand" group."""
+        from docsgpt.api.user.sources.chunks import GetChunks
+
+        user = "u-get-manual"
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        src = SourcesRepository(pg_conn).create("src", user_id=user, directory_structure={"a.md": {"type": "t"}})
+        store = MagicMock()
+        store.get_chunks.return_value = [
+            {"doc_id": "m1", "text": "on a", "metadata": {"source": "a.md", "chunk_origin": "manual"}},
+            {"doc_id": "m2", "text": "orphan", "metadata": {"source": "gone.md", "chunk_origin": "manual"}},
+            {"doc_id": "f1", "text": "fetched", "metadata": {"source": "gone.md"}},
+        ]
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), app.test_request_context(f"/api/get_chunks?id={src['id']}&manual=unattached"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = GetChunks().get()
+
+        assert response.status_code == 200
+        assert [c["doc_id"] for c in response.json["chunks"]] == ["m2"]
+        assert response.json["total"] == 1
+
+    def test_a_chunk_tied_to_a_file_by_its_document_path_alone_is_listed_with_that_file(self, app, pg_conn):
+        """A chunk added with only a document id carries the document's ``path``: it is that file's, not orphaned."""
+        from docsgpt.api.user.sources.chunks import GetChunks
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-get-manual-path"
+        src = SourcesRepository(pg_conn).create(
+            "src", user_id=user, directory_structure={"guide": {"a.md": {"type": "t"}}},
+        )
+        store = MagicMock()
+        store.get_chunks.return_value = [
+            {"doc_id": "m1", "text": "by id", "metadata": {"path": "guide/a.md", "chunk_origin": "manual"}},
+        ]
+
+        def _listed(query):
+            with _patch_db(pg_conn), patch(
+                "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+            ), app.test_request_context(f"/api/get_chunks?id={src['id']}&{query}"):
+                from flask import request
+                request.decoded_token = {"sub": user}
+                return [c["doc_id"] for c in GetChunks().get().json["chunks"]]
+
+        assert _listed("path=guide/a.md") == ["m1"]
+        assert _listed("manual=unattached") == []
+
+
 class TestAddChunk:
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.sources.chunks import AddChunk
@@ -856,7 +937,142 @@ class TestAddChunk:
             response = AddChunk().post()
 
         assert response.status_code == 201
-        assert set(fake_store.add_chunk.call_args.args[1]) == {"token_count"}
+        assert set(fake_store.add_chunk.call_args.args[1]) == {"token_count", "chunk_origin"}
+
+    def _add(self, app, pg_conn, src, user, metadata):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        fake_store = MagicMock()
+        fake_store.add_chunk.return_value = "chunk-id-3"
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "by hand", "metadata": metadata},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+        assert response.status_code == 201
+        return fake_store.add_chunk.call_args.args[1]
+
+    def test_a_chunk_added_to_a_document_is_marked_by_hand_and_tied_to_it(self, app, pg_conn):
+        """D23: the chunk takes the document's identity, found by the path it was added under."""
+        from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-doc"
+        src = _seed_source(pg_conn, user=user)
+        SourceDocumentsRepository(pg_conn).upsert(src["id"], [DocumentRecord(
+            doc_key="guide/setup.md", path="guide/setup.md", filename="setup.md", title="Setup", url="https://x/s",
+        )])
+
+        meta = self._add(app, pg_conn, src, user, {"source": "guide/setup.md", "title": "My note"})
+
+        assert meta["chunk_origin"] == "manual"
+        assert meta["doc_id"] == str(document_id(src["id"], "guide/setup.md"))
+        assert (meta["doc_key"], meta["path"], meta["filename"], meta["url"]) == (
+            "guide/setup.md", "guide/setup.md", "setup.md", "https://x/s",
+        )
+        assert (meta["title"], meta["source"]) == ("My note", "guide/setup.md")
+        # The source now knows it holds chunks added by hand.
+        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] is True
+
+    def test_a_chunk_added_after_a_removal_cleared_the_mark_marks_the_source_again(self, app, pg_conn):
+        """The mark read before the edit lock may be stale: a removal can clear it before the add takes the lock."""
+        from docsgpt.api.user.sources.chunks import AddChunk
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-mark-race"
+        src = _seed_source(pg_conn, user=user)
+        repo = SourcesRepository(pg_conn)
+        repo.set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+
+        @contextmanager
+        def _removal_just_ran(source_id, **kwargs):
+            # The add read the source with the mark; a removal cleared it before the add got the lock.
+            repo.remove_metadata_key(str(src["id"]), user, "manual_chunks")
+            yield
+
+        fake_store = MagicMock()
+        fake_store.add_chunk.return_value = "chunk-id-4"
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _removal_just_ran,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "by hand", "metadata": {}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 201
+        assert repo.get(str(src["id"]), user)["metadata"].get("manual_chunks") is True
+
+    def test_a_removal_clears_the_mark_while_it_holds_the_edit_lock(self, app, pg_conn):
+        """Cleared after the lock, the mark could drop a chunk an add stored in between."""
+        from docsgpt.api.user.sources.chunks import remove_manual_chunks
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-remove-mark-lock"
+        src = _seed_source(pg_conn, user=user)
+        repo = SourcesRepository(pg_conn)
+        repo.set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = MagicMock()
+        store.get_chunks.return_value = [{"doc_id": "m1", "text": "x", "metadata": {"chunk_origin": "manual"}}]
+        store.delete_chunk.return_value = True
+        held = {"now": False, "at_clear": None}
+
+        @contextmanager
+        def _lock(source_id, **kwargs):
+            held["now"] = True
+            try:
+                yield
+            finally:
+                held["now"] = False
+
+        real_remove = SourcesRepository.remove_metadata_key
+
+        def _remove(self, *args, **kwargs):
+            held["at_clear"] = held["now"]
+            return real_remove(self, *args, **kwargs)
+
+        with app.app_context(), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _lock,
+        ), patch.object(SourcesRepository, "remove_metadata_key", _remove):
+            assert remove_manual_chunks(repo.get(str(src["id"]), user)) == 1
+
+        assert held["at_clear"] is True
+        assert "manual_chunks" not in (repo.get(str(src["id"]), user)["metadata"] or {})
+
+    def test_a_document_the_caller_names_by_id_is_used_when_it_is_the_sources(self, app, pg_conn):
+        from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        user = "u-add-docid"
+        src = _seed_source(pg_conn, user=user)
+        SourceDocumentsRepository(pg_conn).upsert(src["id"], [DocumentRecord(doc_key="k", path="a.md", title="A")])
+        doc = str(document_id(src["id"], "k"))
+
+        meta = self._add(app, pg_conn, src, user, {"doc_id": doc, "source": "elsewhere.md", "title": ""})
+
+        assert (meta["doc_id"], meta["path"], meta["title"]) == (doc, "a.md", "A")
+
+    def test_without_a_document_the_chunk_is_unattached_and_a_forged_identity_dropped(self, app, pg_conn):
+        user = "u-add-nodoc"
+        src = _seed_source(pg_conn, user=user)
+
+        meta = self._add(app, pg_conn, src, user, {
+            "source": "notes.md", "title": "Mine", "doc_id": "6a1f2c3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b", "doc_key": "x",
+            "chunk_origin": "fetched",
+        })
+
+        assert meta["chunk_origin"] == "manual"
+        assert "doc_id" not in meta and "doc_key" not in meta
+        assert (meta["source"], meta["title"]) == ("notes.md", "Mine")
 
     def test_metadata_that_is_not_an_object_is_refused(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk
@@ -1234,6 +1450,34 @@ class TestUpdateChunk:
             request.decoded_token = {"sub": user}
             response = UpdateChunk().put()
         assert response.status_code == 404
+
+    @pytest.mark.parametrize("held, sent, kept", [
+        ({"title": "T"}, {"chunk_origin": "manual"}, None),
+        ({"title": "T", "chunk_origin": "manual"}, {"chunk_origin": None}, "manual"),
+    ])
+    def test_an_edit_never_changes_whether_a_chunk_was_added_by_hand(self, app, pg_conn, held, sent, kept):
+        """D23: only the add route marks a chunk manual; an edit can't mark or unmark one."""
+        from docsgpt.api.user.sources.chunks import UpdateChunk
+
+        user = "u-upd-origin"
+        src = _seed_source(pg_conn, user=user)
+        fake_store = MagicMock()
+        fake_store.get_chunks.return_value = [{"doc_id": "c1", "text": "old", "metadata": held}]
+        fake_store.update_chunk.return_value = "c1"
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), app.test_request_context(
+            "/api/update_chunk", method="PUT",
+            json={"id": str(src["id"]), "chunk_id": "c1", "metadata": {**sent, "title": "New"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = UpdateChunk().put()
+
+        assert response.status_code == 200
+        stored = fake_store.update_chunk.call_args.args[2]
+        assert stored.get("chunk_origin") == kept and stored["title"] == "New"
 
     def test_updates_chunk(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import UpdateChunk
@@ -1680,12 +1924,14 @@ class TestChunkTextReextractsTheGraph:
 KEY = "0123456789abcdef" * 2
 
 
-def _get_by_key(app, pg_conn, source_id, user, key=KEY, store=None, excerpt=None):
+def _get_by_key(app, pg_conn, source_id, user, key=KEY, store=None, excerpt=None, doc_id=None):
     from docsgpt.api.user.sources.chunks import ChunkByKey
 
     query = {"chunk_key": key}
     if excerpt is not None:
         query["excerpt"] = excerpt
+    if doc_id is not None:
+        query["doc_id"] = doc_id
     with _patch_db(pg_conn), patch(
         "docsgpt.api.user.sources.chunks.get_vector_store",
         return_value=store or MagicMock(),
@@ -1717,14 +1963,30 @@ class TestChunkByKey:
         store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "t", "metadata": {}}
         response, _ = _get_by_key(app, pg_conn, src["id"], "u-key", key=KEY.upper(), store=store)
         assert response.status_code == 200
-        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt=None)
+        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt=None, doc_id=None)
 
     def test_hands_the_store_the_excerpt_to_fall_back_on(self, app, pg_conn):
         src = _seed_source(pg_conn, user="u-key")
         store = MagicMock()
         store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "t", "metadata": {}}
         _get_by_key(app, pg_conn, src["id"], "u-key", store=store, excerpt="  Late pickup ")
-        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt="Late pickup")
+        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt="Late pickup", doc_id=None)
+
+    def test_hands_the_store_the_citations_document(self, app, pg_conn):
+        # D26: the document id picks the cited file's copy of text other files share.
+        src = _seed_source(pg_conn, user="u-key")
+        store = MagicMock()
+        store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "t", "metadata": {}}
+        doc_id = "0C6F7D4E-6B1E-5B8E-9A51-6A3E0F1D2C3A"
+        response, _ = _get_by_key(app, pg_conn, src["id"], "u-key", store=store, doc_id=doc_id)
+        assert response.status_code == 200
+        store.get_chunk_by_key.assert_called_once_with(KEY, excerpt=None, doc_id=doc_id.lower())
+
+    @pytest.mark.parametrize("doc_id", ["nope", "1234", "x" * 36])
+    def test_rejects_a_malformed_document_id(self, app, pg_conn, doc_id):
+        response, get_store = _get_by_key(app, pg_conn, "s", "u", doc_id=doc_id)
+        assert response.status_code == 400
+        get_store.assert_not_called()
 
     def test_caps_the_excerpt(self, app, pg_conn):
         src = _seed_source(pg_conn, user="u-key")

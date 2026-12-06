@@ -922,3 +922,162 @@ class TestWikiSettings:
             )
         assert response.status_code == 404
         assert response.json["success"] is False
+
+
+# -- revisions (M09b: D29, D30) -------------------------------------------------
+
+
+def _wiki_with_page(pg_conn, owner, content="body", **edit):
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+    from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+    sid = str(SourcesRepository(pg_conn).create("wiki", user_id=owner, type="wiki", config={"kind": "wiki"})["id"])
+    page = WikiPagesRepository(pg_conn).upsert(
+        sid, "/a.md", content, title="A", edit=WikiEdit(**({"actor": owner, "channel": "human"} | edit)),
+    )
+    return sid, page
+
+
+def _call(app, pg_conn, user, path, method="GET", body=None):
+    from docsgpt.api.user.sources.routes import WikiPage, WikiPages, WikiRevision, WikiRevisionRestore, WikiRevisions
+
+    with _patch_db(pg_conn), patch(
+        "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+    ) as reembed, app.test_request_context(path, method=method, json=body):
+        from flask import request
+
+        request.decoded_token = {"sub": user}
+        parts = path.split("?")[0].strip("/").split("/")
+        sid = parts[2]
+        if parts[-1] == "restore":
+            response = WikiRevisionRestore().post(sid, parts[-2])
+        elif parts[-2] == "revisions":
+            response = WikiRevision().get(sid, parts[-1])
+        elif parts[-1] == "revisions":
+            response = WikiRevisions().get(sid)
+        elif parts[-1] == "pages":
+            response = WikiPages().get(sid)
+        else:
+            response = WikiPage().get(sid)
+    return response, reembed
+
+
+class TestWikiRevisions:
+    def test_lists_a_pages_history_without_content_and_reads_one(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        owner = "u-rev-list"
+        sid, _page = _wiki_with_page(pg_conn, owner, "one")
+        WikiPagesRepository(pg_conn).upsert(sid, "/a.md", "two", updated_by=owner, updated_via="human")
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.status_code == 200
+        revisions = response.json["revisions"]
+        assert [(r["version"], r["action"], r["channel"]) for r in revisions] == [
+            (2, "edit", "human"), (1, "create", "human"),
+        ]
+        assert "content" not in revisions[0]
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions/{revisions[1]['id']}")
+        assert response.status_code == 200
+        assert response.json["revision"]["content"] == "one"
+
+    def test_a_widget_edit_shows_the_widget_channel_and_the_agent(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-rev-widget"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        agent = str(AgentsRepository(pg_conn).create(owner, "Support Bot", "published")["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/a.md", "by the widget", edit=WikiEdit(
+            channel="widget", agent_id=agent, conversation_id=str(uuid.uuid4()),
+        ))
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/page?path=/a.md")
+        page = response.json["page"]
+        assert (page["updated_via"], page["updated_by"], page["created_by"]) == ("widget", None, owner)
+        assert page["updated_agent"] == {"id": agent, "name": "Support Bot"}
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/pages")
+        assert response.json["pages"][0]["updated_agent"]["name"] == "Support Bot"
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        latest = response.json["revisions"][0]
+        assert (latest["channel"], latest["actor"], latest["agent"]) == (
+            "widget", None, {"id": agent, "name": "Support Bot"},
+        )
+
+    def test_delete_then_restore_from_the_tombstone(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-rev-restore"
+        sid, page = _wiki_with_page(pg_conn, owner, "keep me")
+        WikiPagesRepository(pg_conn).delete_by_path(sid, "/a.md", edit=WikiEdit(channel="agent", actor=owner))
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        tombstone = response.json["revisions"][0]
+        assert tombstone["action"] == "delete"
+
+        response, reembed = _call(
+            app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions/{tombstone['id']}/restore", method="POST",
+        )
+        assert response.status_code == 200
+        restored = response.json["page"]
+        assert (restored["path"], restored["updated_via"], restored["updated_by"]) == ("/a.md", "human", owner)
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/a.md")["content"] == "keep me"
+        assert str(WikiPagesRepository(pg_conn).get_by_path(sid, "/a.md")["id"]) == str(page["id"])
+        reembed.assert_called_once()
+        assert reembed.call_args.kwargs["user"] == owner
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        tree = SourcesRepository(pg_conn).get_any(sid, owner)["directory_structure"]
+        assert "a.md" in tree
+
+    def test_a_stale_restore_is_409_and_a_taken_path_too(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        owner = "u-rev-stale"
+        sid, _ = _wiki_with_page(pg_conn, owner, "one")
+        WikiPagesRepository(pg_conn).upsert(sid, "/a.md", "two", updated_by=owner, updated_via="human")
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        first = response.json["revisions"][-1]
+
+        response, reembed = _call(
+            app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions/{first['id']}/restore", method="POST",
+            body={"expected_version": 1},
+        )
+        assert response.status_code == 409
+        reembed.assert_not_called()
+
+    def test_a_viewer_reads_history_but_cannot_restore(self, app, pg_conn):
+        owner, viewer = "u-rev-owner", "u-rev-viewer"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        _grant_team_access(pg_conn, owner, viewer, sid, "viewer")
+        response, _ = _call(app, pg_conn, viewer, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.status_code == 200
+        revision = response.json["revisions"][0]["id"]
+        response, _ = _call(app, pg_conn, viewer, f"/api/sources/{sid}/wiki/revisions/{revision}/restore",
+                            method="POST")
+        assert response.status_code == 403
+
+    def test_a_stranger_and_another_wikis_revision_are_404(self, app, pg_conn):
+        owner = "u-rev-404"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        other, _ = _wiki_with_page(pg_conn, owner)
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{other}/wiki/revisions?path=/a.md")
+        foreign = response.json["revisions"][0]["id"]
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions/{foreign}")
+        assert response.status_code == 404
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions/{foreign}/restore",
+                            method="POST")
+        assert response.status_code == 404
+        response, _ = _call(app, pg_conn, "u-stranger", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.status_code == 404
+
+    def test_a_list_needs_a_page_path_or_id(self, app, pg_conn):
+        owner = "u-rev-400"
+        sid, page = _wiki_with_page(pg_conn, owner)
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions")
+        assert response.status_code == 400
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?page_id={page['id']}")
+        assert [r["version"] for r in response.json["revisions"]] == [1]

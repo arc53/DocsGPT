@@ -478,6 +478,7 @@ def wiki_tool_config(
     *,
     outside_caller: bool = False,
     approval_required: bool = False,
+    channel: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The WikiTool config for the first wiki source the caller may edit, or None.
 
@@ -494,6 +495,9 @@ def wiki_tool_config(
             (API key, widget, webhook); it edits only when the wiki's owner
             allows outside edits, otherwise it gets only ``wiki_view``.
         approval_required: Every write waits for the caller's approval.
+        channel: What the run's writes are labelled as (D30): ``widget`` or
+            ``api_key`` for an outside caller, ``agent`` otherwise; ``None``
+            picks ``api_key`` for an outside caller and ``agent`` for the rest.
     """
     caller = (decoded_token or {}).get("sub")
     if not caller:
@@ -517,6 +521,7 @@ def wiki_tool_config(
             "outside_caller": outside_caller,
             "writes_allowed": not outside_caller or outside_edits_allowed(source_doc),
             "approval_required": approval_required,
+            "channel": channel or ("api_key" if outside_caller else "agent"),
         }
     return None
 
@@ -2494,6 +2499,11 @@ class StreamProcessor:
         outside_caller = bool(
             run_config.get("external_api_caller") or getattr(self, "external_caller", False)
         )
+        # The embeddable widget streams with the agent's key; ``/api/answer``
+        # and ``/v1`` are API clients. The label only, never a permission.
+        channel = None
+        if outside_caller:
+            channel = "widget" if getattr(self, "trace_source", None) == "stream" else "api_key"
         try:
             with db_readonly() as conn:
                 return wiki_tool_config(
@@ -2502,6 +2512,7 @@ class StreamProcessor:
                     self.decoded_token,
                     outside_caller=outside_caller,
                     approval_required=bool(run_config.get("public_link_caller")),
+                    channel=channel,
                 )
         except Exception:
             logger.exception("Failed to resolve wiki tool config")

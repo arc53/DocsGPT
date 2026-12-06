@@ -1,10 +1,14 @@
 """Removing graph rows no source owns, and old chunk tombstones.
 
-The graph tables live in the pgvector database, which may be another cluster
-than the one holding ``sources``, so they have no foreign key to it. A source
+The graph tables live in the pgvector database. Where that is the app
+database, every graph table has a cascading foreign key to ``sources``
+(``docsgpt/graphrag/schema.py``), so a source delete takes its graph and there
+are no orphans to look for. In another cluster there is no such key: a source
 delete removes its graph (``delete_source``), but a delete whose graph step
 failed, a build still writing after the delete, or a source deleted before
 that step existed leaves rows behind; this sweep, run by beat, removes them.
+Either way it prunes old ``deleted`` chunk tombstones, which a live source
+keeps collecting.
 """
 
 from __future__ import annotations
@@ -46,7 +50,8 @@ def _existing_source_ids(ids: List[str]) -> set:
 def sweep_orphaned_graphs() -> Dict[str, Any]:
     """Delete the graph rows of sources that no longer exist, then prune old tombstones.
 
-    Each orphaned source is deleted on its own; a failure is logged and
+    A graph whose tables carry the source FK is not scanned for orphans. Each
+    orphaned source is deleted on its own; a failure is logged and
     counted, and the source is tried again on the next run.
 
     Returns:
@@ -61,7 +66,7 @@ def sweep_orphaned_graphs() -> Dict[str, Any]:
 
     store = GraphStore()
     try:
-        graph_ids = store.source_ids()
+        graph_ids = [] if store.sources_linked() else store.source_ids()
         existing = _existing_source_ids(graph_ids)
         for source_id in graph_ids:
             if source_id in existing:

@@ -8,6 +8,8 @@ const { state } = vi.hoisted(() => ({
   state: {
     structure: {} as Record<string, unknown>,
     chunks: [] as Record<string, unknown>[],
+    // Beside the tree in the response: fetch_failures, manual_chunks.
+    extra: {} as Record<string, unknown>,
   },
 }));
 
@@ -34,7 +36,10 @@ vi.mock('../../hooks', () => ({
 vi.mock('../../api/services/userService', () => ({
   default: {
     getDirectoryStructure: vi.fn(async () => ({
-      json: async () => ({ directory_structure: state.structure }),
+      json: async () => ({
+        directory_structure: state.structure,
+        ...state.extra,
+      }),
     })),
     getDocumentChunks: vi.fn(async () => ({
       ok: true,
@@ -101,6 +106,7 @@ describe('TreeBrowser', () => {
   beforeEach(() => {
     onBack = vi.fn<() => void>();
     state.chunks = [];
+    state.extra = {};
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -115,6 +121,72 @@ describe('TreeBrowser', () => {
     Array.from(container.querySelectorAll('tbody tr')).map((tr) =>
       tr.querySelector('td')?.textContent?.trim(),
     );
+
+  it('marks a file the last five syncs could not fetch as stale', async () => {
+    state.extra = {
+      fetch_failures: {
+        'readme.md': {
+          failures: 5,
+          error: 'read timed out',
+          since: '2026-12-01T00:00:00+00:00',
+          stale: true,
+        },
+        'legal/2024/msa.pdf': { failures: 2, error: 'reset', stale: false },
+      },
+    };
+    await render(NESTED);
+
+    const readme = Array.from(container.querySelectorAll('tbody tr')).find(
+      (tr) => tr.textContent?.includes('readme.md'),
+    );
+    expect(readme?.textContent).toContain('settings.sources.stale');
+    // Only a stale file is marked; the folder row says nothing.
+    expect(
+      container.textContent?.match(/settings\.sources\.stale/g),
+    ).toHaveLength(1);
+  });
+
+  it('lists the hand-added chunks whose file is gone under Added by hand', async () => {
+    state.extra = { manual_chunks: { unattached: 2 } };
+    state.chunks = [
+      { doc_id: 'm1', text: 'one', metadata: {} },
+      { doc_id: 'm2', text: 'two', metadata: {} },
+    ];
+    await render({ 'readme.md': { type: 'md', size_bytes: 5 } });
+
+    // One file, but the group is a second thing to open: the table shows.
+    expect(rows()).toEqual([
+      'readme.md',
+      'settings.sources.addedByHandsettings.sources.addedByHandHint',
+    ]);
+    const group = Array.from(container.querySelectorAll('tbody tr')).find(
+      (tr) => tr.textContent?.includes('settings.sources.addedByHand'),
+    ) as HTMLElement;
+    await act(async () => group.click());
+
+    const call = vi.mocked(userService.getDocumentChunks).mock.calls.at(-1)!;
+    expect(call[4]).toBeUndefined();
+    expect(call[7]).toBe('unattached');
+  });
+
+  it('an emptied Added by hand group closes and leaves the root', async () => {
+    state.extra = { manual_chunks: { unattached: 1 } };
+    await render({
+      'readme.md': { type: 'md', size_bytes: 5 },
+      'notes.md': { type: 'md', size_bytes: 5 },
+    });
+    const group = Array.from(container.querySelectorAll('tbody tr')).find(
+      (tr) => tr.textContent?.includes('settings.sources.addedByHand'),
+    ) as HTMLElement;
+    // Its last chunk is gone by the time the list loads: the list reports a total of 0.
+    state.chunks = [];
+    await act(async () => group.click());
+
+    expect(container.textContent).not.toContain(
+      'settings.sources.addedByHandHint',
+    );
+    expect(rows()).toEqual(['readme.md', 'notes.md']);
+  });
 
   it('shows a refreshed structure under StrictMode', async () => {
     // StrictMode mounts, unmounts and mounts again; a mounted flag that only

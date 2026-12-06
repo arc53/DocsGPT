@@ -61,8 +61,7 @@ class TestInternalSearchToolSearch:
         tool._retriever = mock_retriever
 
         result = tool.execute_action("search", query="hello")
-        assert "doc1.md" in result
-        assert "Hello world" in result
+        assert '[1] "Doc1"\nHello world' in result
         assert len(tool.retrieved_docs) == 1
 
     def test_search_no_results(self):
@@ -103,29 +102,20 @@ class TestInternalSearchToolSearch:
 
         assert len(tool.retrieved_docs) == 1
 
-    def test_search_with_path_filter(self):
+    def test_search_hands_the_retriever_the_path_filter(self):
+        # D28: the retriever applies the filter (in the store where it can); ``path_filter`` is the old name.
         tool = self._make_tool()
+        seen = []
         mock_retriever = Mock()
-        mock_retriever.search.return_value = [
-            {"text": "A", "title": "T", "source": "src/main.py", "filename": "main.py"},
-            {"text": "B", "title": "T", "source": "docs/readme.md", "filename": "readme.md"},
+        mock_retriever.search.side_effect = lambda q: seen.append(mock_retriever.document_filter) or [
+            {"text": "A", "title": "main.py", "source": "src/main.py", "filename": "main.py"},
         ]
         tool._retriever = mock_retriever
 
         result = tool.execute_action("search", query="code", path_filter="src/")
         assert "main.py" in result
-        assert "readme.md" not in result
-
-    def test_search_path_filter_no_match(self):
-        tool = self._make_tool()
-        mock_retriever = Mock()
-        mock_retriever.search.return_value = [
-            {"text": "A", "title": "T", "source": "other/file.txt"},
-        ]
-        tool._retriever = mock_retriever
-
-        result = tool.execute_action("search", query="code", path_filter="src/")
-        assert "No documents found" in result
+        assert seen[0].path_prefix == "src/"
+        assert mock_retriever.document_filter is None, "the filter is the search's, not the next one's"
 
     def test_search_retriever_error(self):
         tool = self._make_tool()
@@ -197,9 +187,9 @@ class TestInternalSearchToolMetadata:
         assert "search" in action_names
         assert "list_files" not in action_names
 
-        # search should not have path_filter
+        # search should not have path_prefix
         search = meta[0]
-        assert "path_filter" not in search["parameters"]["properties"]
+        assert "path_prefix" not in search["parameters"]["properties"]
 
     def test_actions_with_directory_structure(self):
         tool = InternalSearchTool({"has_directory_structure": True})
@@ -209,9 +199,9 @@ class TestInternalSearchToolMetadata:
         assert "search" in action_names
         assert "list_files" in action_names
 
-        # search should have path_filter
+        # search should have path_prefix
         search = next(a for a in meta if a["name"] == "search")
-        assert "path_filter" in search["parameters"]["properties"]
+        assert "path_prefix" in search["parameters"]["properties"]
 
 
 @pytest.mark.unit
@@ -472,15 +462,15 @@ class TestInternalSearchToolAdditionalCoverage:
         assert count == 2
 
     def test_get_actions_metadata_with_directory_structure(self):
-        """Cover line 240+: actions include path_filter and list_files."""
+        """Cover line 240+: actions include path_prefix and list_files."""
         tool = InternalSearchTool({"source": {}, "has_directory_structure": True})
         actions = tool.get_actions_metadata()
         action_names = [a["name"] for a in actions]
         assert "search" in action_names
         assert "list_files" in action_names
-        # Check path_filter is in search params
+        # Check path_prefix is in search params
         search_action = next(a for a in actions if a["name"] == "search")
-        assert "path_filter" in search_action["parameters"]["properties"]
+        assert "path_prefix" in search_action["parameters"]["properties"]
 
     def test_get_actions_metadata_without_directory_structure(self):
         """Cover line 254: actions without directory structure."""
@@ -496,7 +486,7 @@ class TestInternalSearchToolAdditionalCoverage:
         action_names = [a["name"] for a in entry["actions"]]
         assert "list_files" in action_names
         search_action = next(a for a in entry["actions"] if a["name"] == "search")
-        assert "path_filter" in search_action["parameters"]["properties"]
+        assert "path_prefix" in search_action["parameters"]["properties"]
 
 
 # ---------------------------------------------------------------------------
@@ -560,9 +550,7 @@ class TestInternalSearchPathFilterNoMatch:
     def test_path_filter_no_match(self):
         tool = InternalSearchTool({"source": {}})
         mock_retriever = MagicMock()
-        mock_retriever.search.return_value = [
-            {"source": "other.txt", "text": "data", "title": "Other"}
-        ]
+        mock_retriever.search.return_value = []
         tool._get_retriever = MagicMock(return_value=mock_retriever)
         result = tool.execute_action(
             "search", query="hello", path_filter="nonexistent"

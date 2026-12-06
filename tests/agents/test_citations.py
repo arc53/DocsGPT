@@ -76,6 +76,25 @@ class TestRegisterCitation:
         other = {**_doc(2), "chunk_key": chunk_key("same")}
         assert register_citation(registry, other) == 2
 
+    def test_the_same_passage_in_two_documents_is_two_citations(self):
+        # Manual chunks of two documents, no ``source`` of their own: same title, same text, same source.
+        doc_a, doc_b = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
+        first = {**_doc(1, source="src-1", source_id="src-1", doc_id=doc_a), "chunk_key": chunk_key("same")}
+        second = {**first, "doc_id": doc_b}
+        registry = [first]
+        assert register_citation(registry, second) == 2
+        assert registry[1]["doc_id"] == doc_b
+        assert register_citation(registry, {**second, "score": 0.4}) == 2
+
+    def test_the_same_legacy_passage_in_two_sources_is_two_citations(self):
+        first = {**_doc(1, source_id="src-1"), "chunk_key": chunk_key("same")}
+        registry = [first]
+        assert register_citation(registry, {**first, "source_id": "src-2"}) == 2
+
+    def test_a_legacy_passage_keeps_its_number_without_document_ids(self):
+        registry = [_doc(1, source_id="src-1")]
+        assert register_citation(registry, _doc(1, source_id="docsgpt/indexes/src-1/")) == 1
+
 
 def _internal_tool(hits, registry):
     tool = InternalSearchTool({"source": {"active_docs": ["s1"]}, "citation_registry": registry})
@@ -89,8 +108,8 @@ class TestInternalSearchNumbering:
     def test_hits_continue_the_prefetched_numbering(self):
         registry = [_doc(1), _doc(2)]
         out = _internal_tool([_doc(3), _doc(4)], registry).execute_action("search", query="q")
-        assert "[3] doc3.pdf" in out
-        assert "[4] doc4.pdf" in out
+        assert '[3] "doc3.pdf"' in out
+        assert '[4] "doc4.pdf"' in out
         assert "[1]" not in out and "[2]" not in out
         assert len(registry) == 4
 
@@ -100,14 +119,14 @@ class TestInternalSearchNumbering:
         tool.execute_action("search", query="first")
         tool._retriever.search.return_value = [_doc(3), _doc(4)]
         out = tool.execute_action("search", query="second")
-        assert "[3] doc3.pdf" in out
-        assert "[4] doc4.pdf" in out
+        assert '[3] "doc3.pdf"' in out
+        assert '[4] "doc4.pdf"' in out
         assert [d["title"] for d in registry] == ["doc1.pdf", "doc2.pdf", "doc3.pdf", "doc4.pdf"]
 
     def test_without_a_registry_labels_are_per_call(self):
         out = _internal_tool([_doc(7), _doc(8)], None).execute_action("search", query="q")
-        assert "[1] doc7.pdf" in out
-        assert "[2] doc8.pdf" in out
+        assert '[1] "doc7.pdf"' in out
+        assert '[2] "doc8.pdf"' in out
 
     def test_the_description_the_model_sees_asks_for_n_markers(self):
         from docsgpt.agents.tools.internal_search import build_internal_tool_entry

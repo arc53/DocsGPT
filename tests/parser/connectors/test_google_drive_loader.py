@@ -1484,6 +1484,18 @@ class TestListSelection:
         assert _files(tmp_path) == []
 
     @pytest.mark.unit
+    def test_a_native_doc_is_titled_by_its_name_and_a_file_by_its_parser(self, drive_loader):
+        tree = copy.deepcopy(self.TREE)
+        tree["g1"] = {"name": "Roadmap", "mimeType": GDOC, "parent": "root"}
+        loader, _ = drive_loader(tree)
+        listing = loader.list_selection(self.CONFIG)
+        by_id = listing.by_id()
+        assert (by_id["g1"].path, by_id["g1"].title) == (os.path.join("R", "Roadmap.docx"), "Roadmap")
+        assert by_id["f1"].title is None
+        # Keyed by the item id, which survives a rename or a move.
+        assert {entry.key for entry in listing.entries} == {None}
+
+    @pytest.mark.unit
     def test_paths_match_the_full_download(self, drive_loader, tmp_path):
         loader, _ = drive_loader(copy.deepcopy(self.TREE))
         listing = loader.list_selection(self.CONFIG)

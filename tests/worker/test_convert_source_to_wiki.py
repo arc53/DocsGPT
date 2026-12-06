@@ -682,6 +682,27 @@ class TestConvertSourceToWikiWorker:
         by_path = _pages(pg_conn, result)
         assert by_path["/a.md"]["content"] == "first\n\nsecond"
 
+    def test_chunk_ordinals_put_a_pages_text_in_document_order(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("third", source="a.md", doc_id="a3", ordinal=2),
+                _chunk("first", source="a.md", doc_id="a1", ordinal=0),
+                _chunk("second", source="a.md", doc_id="a2", ordinal=1),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        by_path = _pages(pg_conn, result)
+        assert by_path["/a.md"]["content"] == "first\n\nsecond\n\nthird"
+
     def test_short_overlap_not_trimmed(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
@@ -872,6 +893,143 @@ class TestConvertSourceToWikiWorker:
         assert result["skipped"] == []
         assert set(_pages(pg_conn, result)) == {"/a/b"}
 
+    def test_two_hosts_with_one_path_convert_to_two_pages(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # Finding 1: the URL fallback dropped the host, so both became docs/setup.
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("site a", source="https://a.example/docs/setup", chunk_index=0),
+                _chunk("site b", source="https://b.example/docs/setup"),
+                # One page reached with its host in another case is the same page.
+                _chunk("site a again", source="https://A.example/docs/setup", chunk_index=1),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        pages = _pages(pg_conn, result)
+        assert result["pages_created"] == 2
+        assert set(pages) == {"/docs/setup", "/docs/setup-2"}
+        assert sorted(page["content"] for page in pages.values()) == ["site a\n\nsite a again", "site b"]
+
+    def test_two_hosts_with_one_file_path_convert_to_two_pages(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("site a", source="https://a.example/docs/setup", file_path="docs/setup.md"),
+                _chunk("site b", source="https://b.example/docs/setup", file_path="docs/setup.md"),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        assert set(_pages(pg_conn, result)) == {"/docs/setup.md", "/docs/setup-2.md"}
+
+    def test_two_urls_titled_alike_convert_to_two_pages(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # Finding 1: grouping fell back to the title, so both became "Overview".
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("first", source="https://x.example/one", title="Overview", filename="Overview"),
+                _chunk("second", source="https://x.example/two", title="Overview", filename="Overview"),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        pages = _pages(pg_conn, result)
+        assert set(pages) == {"/Overview", "/Overview-2"}
+        assert {page["content"] for page in pages.values()} == {"first", "second"}
+
+    def test_urls_differing_in_query_convert_to_two_pages(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("one", source="https://x.example/item?id=1&lang=en", chunk_index=0),
+                _chunk("two", source="https://x.example/item?id=2&lang=en"),
+                # The query's pairs in another order, and a fragment: the same page.
+                _chunk("one more", source="https://x.example/item?lang=en&id=1#part", chunk_index=1),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        assert result["pages_created"] == 2
+        assert sorted(page["content"] for page in _pages(pg_conn, result).values()) == ["one\n\none more", "two"]
+
+    def test_title_alone_never_groups_chunks(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [_chunk("one", title="Notes"), _chunk("two", title="Notes")],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        assert set(_pages(pg_conn, result)) == {"/Notes", "/Notes-2"}
+
+    def test_a_stamped_source_converts_by_document_id(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from docsgpt import worker
+        from docsgpt.storage.db.document_identity import stamp_chunk_metadata
+
+        source_id = _seed_source(pg_conn)
+
+        def stamped(text, doc_key, path, **legacy):
+            meta = stamp_chunk_metadata(
+                dict(legacy), source_id, doc_key, path=path, filename=path.rsplit("/", 1)[-1], title="Guide",
+            )
+            return {"doc_id": f"chunk-{text}", "text": text, "metadata": meta}
+
+        _patch_store(
+            monkeypatch,
+            [
+                # One document whose chunks carry two stored names (a legacy
+                # field that drifted): still one page, at its path as the user knows it.
+                stamped("part one", "Справка/guide.md", "Справка/guide.md", source="abc123/guide.md", chunk_index=0),
+                stamped("part two", "Справка/guide.md", "Справка/guide.md", source="abc124/guide.md", chunk_index=1),
+                # Another document with the same title: its own page.
+                stamped("other", "notes.md", "notes.md", source="notes.md"),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        pages = _pages(pg_conn, result)
+        assert set(pages) == {"/Справка/guide.md", "/notes.md"}
+        assert pages["/Справка/guide.md"]["content"] == "part one\n\npart two"
+
     def test_already_wiki_returns_early(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
@@ -906,3 +1064,62 @@ class TestConvertTakesTurns:
 
         assert worker.convert_source_to_wiki_worker(task_self, source_id, "alice")["status"] == "converted"
         assert held_lock == [source_id, "reading", "released"]
+
+
+@pytest.mark.unit
+class TestConversionProvenance:
+    """D31: a converted page is the conversion's, and keeps the documents it was made from."""
+
+    def test_a_converted_page_lists_its_origin_documents_and_keeps_chunk_order(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        from sqlalchemy import text
+
+        from docsgpt import worker
+        from docsgpt.storage.db.document_identity import DocumentRecord, document_id, stamp_chunk_metadata
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPageRevisionsRepository
+
+        source_id = _seed_source(pg_conn)
+        key = "https://docs.example.com/guide"
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [
+            DocumentRecord(doc_key=key, path="guide.md", url=key, upstream_id="page-42"),
+        ])
+
+        def stamped(text, ordinal):
+            meta = stamp_chunk_metadata(
+                {"ordinal": ordinal}, source_id, key, path="guide.md", filename="guide.md", title="Guide", url=key,
+            )
+            return {"doc_id": f"c{ordinal}", "text": text, "metadata": meta}
+
+        _patch_store(monkeypatch, [
+            stamped("second", 1), stamped("first", 0), stamped("third", 2),
+            # A legacy chunk: what its fields say of where it came from.
+            _chunk("legacy body", source="https://old.example.com/notes", file_path="notes.md"),
+        ])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", actor_id="alice")
+
+        pages = _pages(pg_conn, result)
+        guide = pages["/guide.md"]
+        assert guide["content"] == "first\n\nsecond\n\nthird"
+        assert guide["origin_documents"] == [{
+            "source_id": source_id,
+            "doc_id": str(document_id(source_id, key)),
+            "doc_key": key,
+            "path": "guide.md",
+            "title": "Guide",
+            "url": key,
+            "upstream_id": "page-42",
+        }]
+        assert pages["/notes.md"]["origin_documents"] == [{
+            "source_id": source_id, "path": "notes.md", "url": "https://old.example.com/notes",
+        }]
+        assert (guide["updated_via"], guide["updated_by"], guide["created_by"]) == ("conversion", "alice", "alice")
+        [revision] = WikiPageRevisionsRepository(pg_conn).list_for_page(str(guide["id"]))
+        assert (revision["action"], revision["channel"]) == ("create", "conversion")
+        # The copy's source.created event covers the pages: none per page.
+        assert pg_conn.execute(
+            text("SELECT count(*) FROM auth_events WHERE event LIKE 'source.wiki_page_%'")
+        ).scalar() == 0

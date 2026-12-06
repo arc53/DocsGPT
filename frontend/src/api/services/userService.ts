@@ -378,9 +378,19 @@ const userService = {
     path?: string,
     search?: string,
     injection?: 'flagged',
+    /** `unattached`: only the chunks added by hand whose file is gone. */
+    manual?: 'unattached',
   ): Promise<any> =>
     throttledApiClient.get(
-      endpoints.USER.GET_CHUNKS(docId, page, perPage, path, search, injection),
+      endpoints.USER.GET_CHUNKS(
+        docId,
+        page,
+        perPage,
+        path,
+        search,
+        injection,
+        manual,
+      ),
       token,
     ),
   /** Mark a chunk text safe from prompt-injection screening for its source (`allow`), or undo it (`clear`). */
@@ -401,15 +411,20 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.get(endpoints.USER.SOURCE_WORKSPACE(sourceId), token),
-  /** The chunk behind a citation, by the content key retrieval labelled it with. */
+  /**
+   * The chunk behind a citation, by the content key retrieval labelled it
+   * with and, when it has one, its document: text other documents share
+   * then reopens the one cited.
+   */
   getSourceChunk: (
     sourceId: string,
     chunkKey: string,
     token: string | null,
     excerpt?: string,
+    docId?: string,
   ): Promise<Response> =>
     throttledApiClient.get(
-      endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt),
+      endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt, docId),
       token,
     ),
   addChunk: (data: any, token: string | null): Promise<any> =>

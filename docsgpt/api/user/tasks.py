@@ -1372,6 +1372,23 @@ def cleanup_parsed_files(self):
 
 
 @celery.task(bind=True, acks_late=False)
+def stamp_documents(self):
+    """Stamp document identity on a few sources indexed before it (``worker.stamp_pending_sources``, D12).
+
+    Low priority and bounded: ``STAMP_SOURCES_PER_TICK`` sources a tick, never
+    waiting for a source a sync holds, and nothing at all on a store that
+    would embed again to rewrite metadata.
+    """
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"sources": [], "skipped": "POSTGRES_URI not set"}
+
+    from docsgpt.worker import stamp_pending_sources
+
+    return stamp_pending_sources()
+
+
+@celery.task(bind=True, acks_late=False)
 def cleanup_tool_results(self):
     """Delete large tool results stored for ``query_tool_result`` past ``TOOL_RESULT_REF_RETENTION_DAYS``."""
     from docsgpt.agents.tool_result_refs import sweep_expired

@@ -15,13 +15,19 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from docsgpt.core.settings import settings
+from docsgpt.graphrag.schema import (
+    ASSERTIONS_DDL,
+    SOURCE_LINKED_TABLES,
+    link_sources_statement,
+    sources_linked_query,
+)
 from docsgpt.storage.db.base_repository import like_escape
 from docsgpt.vectorstore import pgconn
 
@@ -49,10 +55,24 @@ GRAPH_NODE_LIST_MAX_PAGE = 1_000_000
 
 MAX_NODE_RELATIONSHIPS = 300
 
+# A node's derived description joins its most supported distinct descriptions,
+# at most this many, so a hub named in every chunk stays readable.
+MAX_NODE_DESCRIPTIONS = 10
+
+# Most nodes (and, separately, edges) re-embedded in one embedding call when a
+# build refreshes the vectors its derived text left behind.
+REFRESH_EMBEDDINGS_BATCH = 256
+
+# The unique key nodes merge on (D34): the name's merge key and the type's.
+NODE_KEY_INDEX = "graph_nodes_source_name_type_idx"
+# The key before D34, on the name alone; dropped once the new one exists.
+_LEGACY_NODE_KEY = "graph_nodes_source_id_normalized_name_key"
+
 PGVECTOR_SOURCE_COLUMN = "source_id"
 
 # Every table holding a source's graph rows.
 _GRAPH_TABLES = (
+    "graph_assertions",
     "graph_node_chunks",
     "graph_edges",
     "graph_nodes",
@@ -80,6 +100,22 @@ def graph_type_key(type_value: Optional[str]) -> str:
         missing type.
     """
     return "".join(ch for ch in (type_value or "").lower() if ch.isalnum())
+
+
+def entity_embedding_key(normalized_name: str, type_value: Optional[str]) -> Tuple[str, str]:
+    """The key an entity's seed vector is passed to ``apply_chunk`` under.
+
+    Its node's merge key (D34): one name with two types is two nodes, each
+    with its own vector.
+
+    Args:
+        normalized_name: The entity's name key.
+        type_value: The entity's type as extracted.
+
+    Returns:
+        ``(normalized_name, graph_type_key(type_value))``.
+    """
+    return normalized_name, graph_type_key(type_value)
 
 
 def _safe_identifier(name: str) -> str:
@@ -323,15 +359,23 @@ class GraphStore:
         return getattr(embedding, "dimension", None) or DEFAULT_NAME_EMBEDDING_DIM
 
     @staticmethod
-    def create_schema(conn, *, dimension: int = DEFAULT_NAME_EMBEDDING_DIM) -> None:
+    def create_schema(
+        conn, *, dimension: int = DEFAULT_NAME_EMBEDDING_DIM, link_sources: bool = False
+    ) -> None:
         """Create the graph tables and indexes on ``conn`` without committing.
 
         Shared by the boot hook (``ensure_vector_schema``) and the store's own
-        write-path safety net; the caller owns the transaction.
+        write-path safety net; the caller owns the transaction. Nodes merge on
+        name and type (``_migrate_node_key`` moves a graph built on the name
+        alone), and each chunk's contributions are kept as assertions
+        (``docsgpt/graphrag/schema.py``).
 
         Args:
             conn: Open psycopg connection to the pgvector database.
             dimension: Width of the node name-embedding vectors.
+            link_sources: The database is the app's, holding ``sources``: every
+                graph table gets its cascading source FK, its orphan rows
+                deleted first. Never set for a graph in another cluster.
         """
         cursor = conn.cursor()
         try:
@@ -349,7 +393,7 @@ class GraphStore:
                     degree INT DEFAULT 0,
                     doc_freq INT DEFAULT 0,
                     name_embedding vector({dimension}),
-                    UNIQUE (source_id, normalized_name)
+                    type_key TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
@@ -417,6 +461,7 @@ class GraphStore:
                 {"content_hash": "TEXT", "extraction_key": "TEXT", "deleted_at": "TIMESTAMPTZ"},
             )
 
+            GraphStore._migrate_node_key(cursor)
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS graph_nodes_source_id_idx "
                 "ON graph_nodes (source_id);"
@@ -437,6 +482,11 @@ class GraphStore:
                 "CREATE INDEX IF NOT EXISTS graph_node_chunks_node_id_idx "
                 "ON graph_node_chunks (node_id);"
             )
+            for statement in ASSERTIONS_DDL:
+                cursor.execute(statement)
+            if link_sources:
+                for table in SOURCE_LINKED_TABLES:
+                    cursor.execute(link_sources_statement(table))
             # No vector index here, deliberately: this runs at table-creation
             # time, so an IVFFlat index would be built on an EMPTY table and get
             # random centroids. Combined with the ``WHERE source_id = ...``
@@ -445,6 +495,80 @@ class GraphStore:
             # nodes. Add an index deliberately once a graph is large enough.
         finally:
             cursor.close()
+
+    @staticmethod
+    def _migrate_node_key(cursor) -> None:
+        """Move ``graph_nodes`` to the name + type merge key (D34), once.
+
+        A graph built before it has one node per name. Each node's
+        ``type_key`` is its type folded in Python (``graph_type_key``, never
+        SQL, which depends on the database locale), so the existing nodes keep
+        their identity under the new key and stay unique. The old name-only
+        key is dropped after the new one exists. Each step looks before it
+        locks, so a database already moved costs a few catalog reads.
+        """
+        _add_missing_columns(cursor, "graph_nodes", {"type_key": "TEXT"})
+        cursor.execute("SELECT DISTINCT type FROM graph_nodes WHERE type_key IS NULL;")
+        for (raw_type,) in cursor.fetchall() or []:
+            cursor.execute(
+                "UPDATE graph_nodes SET type_key = %s WHERE type_key IS NULL AND type IS NOT DISTINCT FROM %s;",
+                (graph_type_key(raw_type), raw_type),
+            )
+        cursor.execute(
+            "SELECT is_nullable FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'graph_nodes' AND column_name = 'type_key';"
+        )
+        row = cursor.fetchone()
+        if row is not None and row[0] == "YES":
+            cursor.execute("ALTER TABLE graph_nodes ALTER COLUMN type_key SET DEFAULT '';")
+            cursor.execute("UPDATE graph_nodes SET type_key = '' WHERE type_key IS NULL;")
+            cursor.execute("ALTER TABLE graph_nodes ALTER COLUMN type_key SET NOT NULL;")
+        cursor.execute(
+            sql.SQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS {} ON graph_nodes (source_id, normalized_name, type_key);"
+            ).format(sql.Identifier(NODE_KEY_INDEX))
+        )
+        cursor.execute(
+            "SELECT 1 FROM pg_constraint WHERE conname = %s AND conrelid = to_regclass('graph_nodes');",
+            (_LEGACY_NODE_KEY,),
+        )
+        if cursor.fetchone() is not None:
+            cursor.execute(
+                sql.SQL("ALTER TABLE graph_nodes DROP CONSTRAINT IF EXISTS {};").format(
+                    sql.Identifier(_LEGACY_NODE_KEY)
+                )
+            )
+
+    def shares_app_database(self) -> bool:
+        """Whether the graph lives in the app database, beside ``sources``.
+
+        Compared as connection strings, as ``PGVectorStore.shares_catalog_transaction``
+        does: two spellings of one database read as two, which only costs the
+        source FK (the orphan sweep then keeps the graph clean).
+        """
+        from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+        app = normalize_pgvector_connection_string(settings.POSTGRES_URI) if settings.POSTGRES_URI else None
+        return bool(app) and app == self._connection_string
+
+    def sources_linked(self) -> bool:
+        """Whether every graph table carries its cascading source FK.
+
+        Then a source delete takes its graph with it and the orphan sweep has
+        nothing to find. ``False`` when the check itself fails.
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sources_linked_query())
+            row = cursor.fetchone()
+            return bool(row and row[0])
+        except Exception as e:
+            logging.error(f"Error checking the graph's source keys: {e}")
+            return False
+        finally:
+            cursor.close()
+            conn.rollback()
 
     def _ensure_tables(self):
         """Create the graph schema under an advisory lock, then commit."""
@@ -461,7 +585,9 @@ class GraphStore:
                 )
             finally:
                 cursor.close()
-            self.create_schema(conn, dimension=self._embedding_dim())
+            self.create_schema(
+                conn, dimension=self._embedding_dim(), link_sources=self.shares_app_database()
+            )
             conn.commit()
             # The extension may have just been created; pick up its adapters.
             self._register_pgvector_types(conn)
@@ -494,19 +620,23 @@ class GraphStore:
     ) -> str:
         """Upsert a node on an open cursor (no commit). Returns the node id.
 
-        On conflict the description is concatenated (de-duped), the type is
+        Nodes merge on the name's key and the type's (``graph_type_key``,
+        D34): one name with two types is two nodes. On conflict the
+        description is concatenated (de-duped), the type's spelling is
         refreshed if previously empty, and the embedding is refreshed when
-        provided. ``doc_freq`` is not touched here: it is the node's linked
-        chunk count, recounted where links change (``_recount_doc_freq``).
+        provided. A node whose contributions all have assertions then has its
+        text derived from them (``_derive_from_assertions``). ``doc_freq`` is
+        not touched here: it is the node's linked chunk count, recounted where
+        links change (``_recount_doc_freq``).
         """
         node_id = str(uuid.uuid4())
         cursor.execute(
             """
             INSERT INTO graph_nodes
                 (id, source_id, name, normalized_name, type, description,
-                 doc_freq, name_embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, 0, %s)
-            ON CONFLICT (source_id, normalized_name) DO UPDATE SET
+                 doc_freq, name_embedding, type_key)
+            VALUES (%s, %s, %s, %s, %s, %s, 0, %s, %s)
+            ON CONFLICT (source_id, normalized_name, type_key) DO UPDATE SET
                 description = CASE
                     WHEN EXCLUDED.description IS NULL
                          OR EXCLUDED.description = '' THEN graph_nodes.description
@@ -535,6 +665,7 @@ class GraphStore:
                 type,
                 description,
                 name_embedding,
+                graph_type_key(type),
             ),
         )
         return str(cursor.fetchone()[0])
@@ -548,7 +679,7 @@ class GraphStore:
         description: Optional[str] = None,
         name_embedding: Optional[List[float]] = None,
     ) -> str:
-        """Insert a node or merge into the existing one for ``(source_id, normalized_name)``.
+        """Insert a node or merge into the existing one for its source, name key and type key.
 
         On conflict the description is concatenated (de-duped), the type is
         refreshed if previously empty, and the embedding is refreshed when
@@ -721,6 +852,211 @@ class GraphStore:
         )
 
     @staticmethod
+    def _insert_assertion(
+        cursor,
+        source_id: str,
+        stamp: Dict[str, Any],
+        *,
+        node_id: Optional[str] = None,
+        edge_id: Optional[str] = None,
+        name: Optional[str] = None,
+        type: Optional[str] = None,
+        description: Optional[str] = None,
+        evidence: Optional[str] = None,
+        weight: Optional[float] = None,
+    ) -> None:
+        """Record one contribution of a chunk to a node or an edge, on an open cursor (no commit).
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            stamp: What every assertion of the chunk shares: ``chunk_id``,
+                ``doc_id`` and the provenance keys ``model``, ``provider``,
+                ``prompt_version``, ``run_id`` (any may be missing).
+            node_id: The node an entity contributed to; or
+            edge_id: the edge a relationship contributed to.
+            name: The entity's name as the chunk wrote it (an alias when it
+                is not the node's name).
+            type: The entity's type or the relationship's.
+            description: What the chunk said about it.
+            evidence: The quote from the chunk that says it, when the
+                extraction gave one that is in the chunk.
+            weight: The relationship's strength.
+        """
+        cursor.execute(
+            """
+            INSERT INTO graph_assertions
+                (id, source_id, chunk_id, doc_id, node_id, edge_id, name, type, description, evidence, weight,
+                 model, provider, prompt_version, run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+            """,
+            (
+                str(uuid.uuid4()), source_id, stamp["chunk_id"], stamp.get("doc_id"), node_id, edge_id,
+                name, type, description, evidence, weight,
+                stamp.get("model"), stamp.get("provider"), stamp.get("prompt_version"), stamp.get("run_id"),
+            ),
+        )
+
+    @staticmethod
+    def _derive_from_assertions(
+        cursor, source_id: str, node_ids: List[str], edge_ids: List[str]
+    ) -> tuple[List[str], List[str]]:
+        """Re-derive nodes' and edges' text from their surviving assertions, on an open cursor (no commit).
+
+        Only a node or edge whose every chunk has an assertion for it is
+        derived; one still backed by a chunk extracted before assertions
+        existed keeps its text as it is (D40). Deterministic (D32):
+
+        * a node's name and type are its most asserted spellings, and its
+          description joins its distinct descriptions, most asserted first
+          (at most ``MAX_NODE_DESCRIPTIONS``);
+        * an edge's description is its most asserted one, its weight the
+          strongest asserted, and its chunk list the chunks asserting it.
+
+        Ties go to the earliest asserted, then the text. ``doc_freq`` is
+        recounted from chunk links by the caller.
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            node_ids: Nodes to derive.
+            edge_ids: Edges to derive.
+
+        Returns:
+            ``(node_ids, edge_ids)`` whose embedded text changed: a node's
+            name, type or description, an edge's description.
+        """
+        nodes = sorted({str(node_id) for node_id in node_ids if node_id})
+        edges = sorted({str(edge_id) for edge_id in edge_ids if edge_id})
+        changed_nodes: List[str] = []
+        changed_edges: List[str] = []
+        if nodes:
+            cursor.execute(
+                """
+                WITH support AS (
+                    SELECT node_id, chunk_id, name, type, description, created_at
+                    FROM graph_assertions
+                    WHERE source_id = %(source)s AND node_id = ANY(%(ids)s::uuid[])
+                ),
+                evidenced AS (
+                    SELECT n.id, n.name, n.type, n.description FROM graph_nodes n
+                    WHERE n.source_id = %(source)s AND n.id = ANY(%(ids)s::uuid[])
+                      AND EXISTS (SELECT 1 FROM support s WHERE s.node_id = n.id)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM graph_node_chunks c
+                          WHERE c.source_id = n.source_id AND c.node_id = n.id
+                            AND NOT EXISTS (
+                                SELECT 1 FROM support s WHERE s.node_id = n.id AND s.chunk_id = c.chunk_id
+                            )
+                      )
+                ),
+                names AS (
+                    SELECT DISTINCT ON (node_id) node_id, name FROM (
+                        SELECT node_id, name, count(*) AS hits, min(created_at) AS first_at
+                        FROM support WHERE COALESCE(name, '') <> '' GROUP BY node_id, name
+                    ) ranked ORDER BY node_id, hits DESC, first_at, name
+                ),
+                types AS (
+                    SELECT DISTINCT ON (node_id) node_id, type FROM (
+                        SELECT node_id, type, count(*) AS hits, min(created_at) AS first_at
+                        FROM support WHERE COALESCE(type, '') <> '' GROUP BY node_id, type
+                    ) ranked ORDER BY node_id, hits DESC, first_at, type
+                ),
+                descriptions AS (
+                    SELECT node_id, string_agg(description, ' ' ORDER BY hits DESC, first_at, description)
+                           AS description
+                    FROM (
+                        SELECT node_id, description, hits, first_at,
+                               row_number() OVER (
+                                   PARTITION BY node_id ORDER BY hits DESC, first_at, description
+                               ) AS place
+                        FROM (
+                            SELECT node_id, description, count(*) AS hits, min(created_at) AS first_at
+                            FROM support WHERE COALESCE(description, '') <> '' GROUP BY node_id, description
+                        ) counted
+                    ) ranked
+                    WHERE place <= %(cap)s
+                    GROUP BY node_id
+                ),
+                derived AS (
+                    SELECT e.id, COALESCE(names.name, e.name) AS name, COALESCE(types.type, e.type) AS type,
+                           descriptions.description, e.name AS old_name, e.type AS old_type,
+                           e.description AS old_description
+                    FROM evidenced e
+                    LEFT JOIN names ON names.node_id = e.id
+                    LEFT JOIN types ON types.node_id = e.id
+                    LEFT JOIN descriptions ON descriptions.node_id = e.id
+                )
+                UPDATE graph_nodes n
+                SET name = d.name, type = d.type, description = d.description
+                FROM derived d
+                WHERE n.id = d.id
+                  AND (d.name IS DISTINCT FROM d.old_name OR d.type IS DISTINCT FROM d.old_type
+                       OR d.description IS DISTINCT FROM d.old_description)
+                RETURNING n.id;
+                """,
+                {"source": source_id, "ids": nodes, "cap": MAX_NODE_DESCRIPTIONS},
+            )
+            changed_nodes = [str(row[0]) for row in cursor.fetchall()]
+        if edges:
+            cursor.execute(
+                """
+                WITH support AS (
+                    SELECT edge_id, chunk_id, description, weight, created_at
+                    FROM graph_assertions
+                    WHERE source_id = %(source)s AND edge_id = ANY(%(ids)s::uuid[])
+                ),
+                evidenced AS (
+                    SELECT e.id, e.description, e.weight, e.source_chunk_ids FROM graph_edges e
+                    WHERE e.source_id = %(source)s AND e.id = ANY(%(ids)s::uuid[])
+                      AND EXISTS (SELECT 1 FROM support s WHERE s.edge_id = e.id)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM jsonb_array_elements_text(
+                              CASE WHEN jsonb_typeof(e.source_chunk_ids) = 'array'
+                                   THEN e.source_chunk_ids ELSE '[]'::jsonb END
+                          ) AS c(chunk_id)
+                          WHERE NOT EXISTS (
+                              SELECT 1 FROM support s WHERE s.edge_id = e.id AND s.chunk_id = c.chunk_id
+                          )
+                      )
+                ),
+                best AS (
+                    SELECT DISTINCT ON (edge_id) edge_id, description FROM (
+                        SELECT edge_id, description, count(*) AS hits, min(created_at) AS first_at
+                        FROM support WHERE COALESCE(description, '') <> '' GROUP BY edge_id, description
+                    ) ranked ORDER BY edge_id, hits DESC, first_at, description
+                ),
+                chunks AS (
+                    SELECT edge_id, max(weight) AS weight,
+                           jsonb_agg(chunk_id ORDER BY first_at, chunk_id) AS chunk_ids
+                    FROM (
+                        SELECT edge_id, chunk_id, max(weight) AS weight, min(created_at) AS first_at
+                        FROM support GROUP BY edge_id, chunk_id
+                    ) per_chunk
+                    GROUP BY edge_id
+                ),
+                derived AS (
+                    SELECT v.id, best.description, COALESCE(chunks.weight, v.weight) AS weight, chunks.chunk_ids,
+                           v.description AS old_description, v.weight AS old_weight,
+                           v.source_chunk_ids AS old_chunk_ids
+                    FROM evidenced v
+                    LEFT JOIN best ON best.edge_id = v.id
+                    JOIN chunks ON chunks.edge_id = v.id
+                )
+                UPDATE graph_edges e
+                SET description = d.description, weight = d.weight, source_chunk_ids = d.chunk_ids
+                FROM derived d
+                WHERE e.id = d.id
+                  AND (d.description IS DISTINCT FROM d.old_description OR d.weight IS DISTINCT FROM d.old_weight
+                       OR d.chunk_ids IS DISTINCT FROM d.old_chunk_ids)
+                RETURNING e.id, d.description IS DISTINCT FROM d.old_description;
+                """,
+                {"source": source_id, "ids": edges},
+            )
+            changed_edges = [str(row[0]) for row in cursor.fetchall() if row[1]]
+        return changed_nodes, changed_edges
+
+    @staticmethod
     def _recount_doc_freq(cursor, source_id: str, node_ids: Optional[List[str]] = None) -> None:
         """Set ``doc_freq`` to each node's linked chunk count, on an open cursor (no commit).
 
@@ -790,18 +1126,32 @@ class GraphStore:
         chunk_id: str,
         entities: List[Dict[str, Any]],
         relationships: List[Dict[str, Any]],
-        name_embeddings: Dict[str, List[float]],
+        name_embeddings: Dict[Any, List[float]],
         content_hash: Optional[str] = None,
         extraction_key: Optional[str] = None,
+        doc_id: Optional[str] = None,
+        provenance: Optional[Dict[str, Optional[str]]] = None,
+        stale: Optional[Dict[str, set]] = None,
     ) -> tuple[int, int]:
         """Write one chunk's extracted entities and relationships in one transaction.
 
-        ``entities`` are ``{name, normalized_name, type, description}`` dicts;
-        each is upserted and linked to ``chunk_id``. ``relationships`` are
-        ``{source, target, type, description, weight}`` dicts keyed by entity
-        name; an endpoint not among the chunk's entities is upserted edge-only
-        (not linked to the chunk), mirroring the per-call path.
-        ``name_embeddings`` maps ``normalized_name`` to its embedding. Degrees
+        ``entities`` are ``{name, normalized_name, type, description,
+        evidence}`` dicts; each is upserted (merged on name and type) and
+        linked to ``chunk_id``. ``relationships`` are ``{source, target, type,
+        description, weight, evidence}`` dicts keyed by entity name; an
+        endpoint is the chunk's entity of that name, else the source's node of
+        that name, else upserted untyped edge-only (not linked to the chunk).
+
+        Each entity and relationship is also written as an assertion
+        (``graph_assertions``) carrying ``doc_id`` (the chunk's document, when
+        it has one), its ``evidence`` quote and ``provenance`` (``model``,
+        ``provider``, ``prompt_version``, ``run_id``). The nodes and edges it
+        touched then have their text, weight and chunk list derived from their
+        assertions (``_derive_from_assertions``).
+        ``name_embeddings`` maps an entity's ``entity_embedding_key`` (name
+        and type) to its embedding, and a ``normalized_name`` to the one a
+        relationship endpoint of that name gets (an entity missing its typed
+        key falls back to it). Degrees
         are not bumped here — the caller runs ``set_node_degrees`` once at the
         end. Reconnects and retries once if the connection died while the
         extraction was waiting on the model.
@@ -813,13 +1163,26 @@ class GraphStore:
         deleted (its tombstone), checked under the same source lock. The row
         records ``content_hash`` and ``extraction_key``, which a sync matches
         the re-embedded chunks against.
+
+        A vector is embedded from the text of one chunk, while the node or
+        edge ends up with text derived from every chunk: a node whose seed
+        text is no longer the one its vector came from, and an edge whose
+        description the derivation changed, are added to ``stale`` (``nodes``
+        and ``edges`` sets) once the write commits, for the caller to
+        re-embed once per build (``refresh_embeddings``).
         Returns ``(nodes_upserted, edges_added)``.
         """
+        from docsgpt.graphrag.extraction import _seed_text
+
         self._ensure_tables_once()
 
         def _write(conn):
             cursor = conn.cursor()
             node_ids: Dict[str, str] = {}
+            exact_ids: Dict[str, str] = {}
+            # The text each node's vector was just embedded from (the last
+            # upsert that carried one wins, as in ``_upsert_node``).
+            embedded_text: Dict[str, str] = {}
             edges_added = 0
             try:
                 # ``commit()`` can report connection loss *after* the server
@@ -843,8 +1206,15 @@ class GraphStore:
                     conn.rollback()
                     return 0, 0
 
+                stamp = {"chunk_id": str(chunk_id), "doc_id": doc_id, **(provenance or {})}
+                asserted: set = set()
+                linked: List[str] = []
                 for entity in entities:
                     normalized_name = entity["normalized_name"]
+                    vector = name_embeddings.get(
+                        entity_embedding_key(normalized_name, entity.get("type")),
+                        name_embeddings.get(normalized_name),
+                    )
                     node_id = self._upsert_node(
                         cursor,
                         source_id,
@@ -852,37 +1222,75 @@ class GraphStore:
                         normalized_name,
                         entity.get("type"),
                         entity.get("description"),
-                        name_embeddings.get(normalized_name),
+                        vector,
                     )
-                    node_ids[normalized_name] = node_id
+                    if vector is not None:
+                        embedded_text[node_id] = _seed_text(entity)
+                    # A relationship names its endpoint without a type: the
+                    # chunk's first entity spelled that way is the one it
+                    # means, else its first entity of that name's key.
+                    exact_ids.setdefault(str(entity["name"]).strip(), node_id)
+                    node_ids.setdefault(normalized_name, node_id)
+                    linked.append(node_id)
                     self._link_node_chunk(cursor, source_id, node_id, chunk_id)
+                    claim = (node_id, entity["name"], entity.get("type"), entity.get("description"))
+                    if claim not in asserted:
+                        asserted.add(claim)
+                        self._insert_assertion(
+                            cursor, source_id, stamp, node_id=node_id, name=entity["name"],
+                            type=entity.get("type"), description=entity.get("description"),
+                            evidence=entity.get("evidence"),
+                        )
 
+                edge_ids: List[str] = []
                 for rel in relationships:
                     src_id = self._resolve_endpoint(
-                        cursor, source_id, rel.get("source"), node_ids, name_embeddings
+                        cursor, source_id, rel.get("source"), node_ids, name_embeddings, exact_ids
                     )
                     dst_id = self._resolve_endpoint(
-                        cursor, source_id, rel.get("target"), node_ids, name_embeddings
+                        cursor, source_id, rel.get("target"), node_ids, name_embeddings, exact_ids
                     )
                     if src_id is None or dst_id is None:
                         continue
-                    _, created = self._add_edge(
+                    # Only a missing weight defaults: 0 is a real one, and
+                    # the ranker drops non-positive edges.
+                    weight = 1.0 if rel.get("weight") is None else float(rel["weight"])
+                    edge_id, created = self._add_edge(
                         cursor,
                         source_id,
                         src_id,
                         dst_id,
                         type=rel.get("type"),
                         description=rel.get("description"),
-                        # Only a missing weight defaults: 0 is a real one,
-                        # and the ranker drops non-positive edges.
-                        weight=1.0 if rel.get("weight") is None else float(rel["weight"]),
+                        weight=weight,
                         source_chunk_ids=[chunk_id],
                         fact_embedding=rel.get("fact_embedding"),
                     )
                     if created:
                         edges_added += 1
+                    claim = (edge_id, rel.get("type"), rel.get("description"), weight)
+                    if edge_id is not None and claim not in asserted:
+                        asserted.add(claim)
+                        edge_ids.append(edge_id)
+                        self._insert_assertion(
+                            cursor, source_id, stamp, edge_id=edge_id, type=rel.get("type"),
+                            description=rel.get("description"), evidence=rel.get("evidence"), weight=weight,
+                        )
 
-                self._recount_doc_freq(cursor, source_id, list(node_ids.values()))
+                _, changed_edges = self._derive_from_assertions(cursor, source_id, linked, edge_ids)
+                stale_nodes: List[str] = []
+                if embedded_text:
+                    cursor.execute(
+                        "SELECT id, name, type, description FROM graph_nodes "
+                        "WHERE source_id = %s AND id = ANY(%s::uuid[]);",
+                        (source_id, list(embedded_text)),
+                    )
+                    stale_nodes = [
+                        str(row[0]) for row in cursor.fetchall()
+                        if _seed_text({"name": row[1], "type": row[2], "description": row[3]})
+                        != embedded_text[str(row[0])]
+                    ]
+                self._recount_doc_freq(cursor, source_id, linked)
                 cursor.execute(
                     """
                     INSERT INTO graph_ingest_progress (source_id, chunk_id, status, content_hash, extraction_key)
@@ -894,6 +1302,9 @@ class GraphStore:
                     (source_id, str(chunk_id), content_hash, extraction_key),
                 )
                 conn.commit()
+                if stale is not None:
+                    stale.setdefault("nodes", set()).update(stale_nodes)
+                    stale.setdefault("edges", set()).update(changed_edges)
                 return len(entities), edges_added
             except Exception:
                 _safe_rollback(conn)
@@ -910,19 +1321,52 @@ class GraphStore:
         name: Any,
         node_ids: Dict[str, str],
         name_embeddings: Dict[str, List[float]],
+        exact_ids: Optional[Dict[str, str]] = None,
     ) -> Optional[str]:
-        """Resolve a relationship endpoint to a node id, upserting if unseen this chunk."""
+        """Resolve a relationship endpoint to a node id.
+
+        The chunk's own entity spelled exactly so first (one name can be two
+        entities of different types, D34), then its entity of that name's
+        key, then the source's node of that name (the most mentioned, when
+        several types share it), else a new untyped node.
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            name: The endpoint as the relationship names it.
+            node_ids: The chunk's nodes by name key, filled with what is resolved here.
+            name_embeddings: Name embeddings by name key, for a new node.
+            exact_ids: The chunk's entities by their stripped spelling.
+
+        Returns:
+            The node id, or ``None`` for an empty name.
+        """
         if name is None:
             return None
         clean = str(name).strip()
         if not clean:
             return None
+        if exact_ids and clean in exact_ids:
+            return exact_ids[clean]
         from docsgpt.graphrag.naming import normalize_entity_name
 
         normalized_name = normalize_entity_name(clean)
         if not normalized_name:
             return None
         if normalized_name in node_ids:
+            return node_ids[normalized_name]
+        cursor.execute(
+            """
+            SELECT id FROM graph_nodes
+            WHERE source_id = %s AND normalized_name = %s
+            ORDER BY doc_freq DESC, degree DESC, id
+            LIMIT 1;
+            """,
+            (source_id, normalized_name),
+        )
+        existing = cursor.fetchone()
+        if existing is not None:
+            node_ids[normalized_name] = str(existing[0])
             return node_ids[normalized_name]
         node_id = self._upsert_node(
             cursor,
@@ -935,8 +1379,13 @@ class GraphStore:
         return node_id
 
     def get_node_by_normalized(
-        self, source_id: str, normalized_name: str
+        self, source_id: str, normalized_name: str, type: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
+        """A source's node by its name key, and by its type when given.
+
+        Without ``type`` the most mentioned node of that name is returned: one
+        name can hold several nodes of different types (D34).
+        """
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
@@ -944,9 +1393,11 @@ class GraphStore:
                 """
                 SELECT id, name, normalized_name, type, description, degree, doc_freq
                 FROM graph_nodes
-                WHERE source_id = %s AND normalized_name = %s;
+                WHERE source_id = %s AND normalized_name = %s AND (%s::text IS NULL OR type_key = %s)
+                ORDER BY doc_freq DESC, degree DESC, id
+                LIMIT 1;
                 """,
-                (source_id, normalized_name),
+                (source_id, normalized_name, type, None if type is None else graph_type_key(type)),
             )
             row = cursor.fetchone()
             if row is None:
@@ -1258,14 +1709,18 @@ class GraphStore:
     def search_nodes_by_embedding(
         self, source_id: str, query_embedding: List[float], k: int = 10
     ) -> List[Dict[str, Any]]:
-        """Cosine NN over ``graph_nodes.name_embedding`` scoped to a source."""
+        """Cosine NN over ``graph_nodes.name_embedding`` scoped to a source.
+
+        Returns:
+            ``[{id, name, type, description, distance}]``, nearest first.
+        """
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute(
                 """
                 SELECT id, name, description,
-                       (name_embedding <=> %s::vector) AS distance
+                       (name_embedding <=> %s::vector) AS distance, type
                 FROM graph_nodes
                 WHERE source_id = %s AND name_embedding IS NOT NULL
                 ORDER BY name_embedding <=> %s::vector
@@ -1278,6 +1733,7 @@ class GraphStore:
                 {
                     "id": str(row[0]),
                     "name": row[1],
+                    "type": row[4],
                     "description": row[2],
                     "distance": row[3],
                 }
@@ -1566,6 +2022,10 @@ class GraphStore:
         *named* thing an entity is connected to. Matching is on the name rather
         than a node id because the caller is an LLM holding a name it read in
         the text, not an id.
+
+        Returns:
+            ``[{id, source, type, target, description, source_node_id,
+            target_node_id}]``: ``id`` is the edge's.
         """
         clean = (name or "").strip()
         if not clean:
@@ -1577,7 +2037,7 @@ class GraphStore:
         try:
             cursor.execute(
                 """
-                SELECT s.name, e.type, d.name, e.description
+                SELECT s.name, e.type, d.name, e.description, e.id, s.id, d.id
                 FROM graph_edges e
                 JOIN graph_nodes s ON s.id = e.src_node_id
                 JOIN graph_nodes d ON d.id = e.dst_node_id
@@ -1589,12 +2049,253 @@ class GraphStore:
                 (source_id, f"%{pattern}%", f"%{pattern}%", max(1, int(limit))),
             )
             return [
-                {"source": row[0], "type": row[1], "target": row[2], "description": row[3]}
+                {
+                    "id": str(row[4]), "source": row[0], "type": row[1], "target": row[2],
+                    "description": row[3], "source_node_id": str(row[5]), "target_node_id": str(row[6]),
+                }
                 for row in cursor.fetchall()
             ]
         except Exception as e:
             logging.error(f"Error reading relationships for {name!r}: {e}")
             return []
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def evidence_for(
+        self,
+        source_id: str,
+        node_ids: Optional[List[str]] = None,
+        edge_ids: Optional[List[str]] = None,
+        per_item: int = 2,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """The chunks behind each node and edge, with the quote each one gave (D38).
+
+        From the assertions, earliest first; a node or edge with none (a graph
+        built before them, D40) falls back to the chunks the graph links it to,
+        with no quote.
+
+        Args:
+            source_id: The source.
+            node_ids: Nodes to read.
+            edge_ids: Edges to read.
+            per_item: Most chunks per node or edge.
+
+        Returns:
+            ``{node or edge id: [{chunk_id, evidence, doc_id}]}``; an id with
+            nothing behind it is left out. Empty when the read fails.
+        """
+        nodes = [str(n) for n in node_ids or [] if n]
+        edges = [str(e) for e in edge_ids or [] if e]
+        if not nodes and not edges:
+            return {}
+        limit = max(1, int(per_item))
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                WITH asserted AS (
+                    SELECT COALESCE(node_id, edge_id)::text AS item, chunk_id,
+                           max(evidence) AS evidence, max(doc_id::text) AS doc_id, min(created_at) AS first_at
+                    FROM graph_assertions
+                    WHERE source_id = %(source)s
+                      AND (node_id = ANY(%(nodes)s::uuid[]) OR edge_id = ANY(%(edges)s::uuid[]))
+                    GROUP BY 1, 2
+                ),
+                linked AS (
+                    SELECT c.node_id::text AS item, c.chunk_id, NULL::text AS evidence, NULL::text AS doc_id,
+                           NULL::timestamptz AS first_at
+                    FROM graph_node_chunks c
+                    WHERE c.source_id = %(source)s AND c.node_id = ANY(%(nodes)s::uuid[])
+                      AND NOT EXISTS (SELECT 1 FROM asserted a WHERE a.item = c.node_id::text)
+                    UNION ALL
+                    SELECT e.id::text, ids.chunk_id, NULL, NULL, NULL
+                    FROM graph_edges e
+                    CROSS JOIN LATERAL jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(e.source_chunk_ids) = 'array' THEN e.source_chunk_ids
+                             ELSE '[]'::jsonb END
+                    ) AS ids(chunk_id)
+                    WHERE e.source_id = %(source)s AND e.id = ANY(%(edges)s::uuid[])
+                      AND NOT EXISTS (SELECT 1 FROM asserted a WHERE a.item = e.id::text)
+                ),
+                ranked AS (
+                    SELECT item, chunk_id, evidence, doc_id,
+                           row_number() OVER (
+                               PARTITION BY item ORDER BY first_at NULLS LAST, length(chunk_id), chunk_id
+                           ) AS place
+                    FROM (SELECT * FROM asserted UNION ALL SELECT * FROM linked) every_item
+                )
+                SELECT item, chunk_id, evidence, doc_id FROM ranked
+                WHERE place <= %(limit)s
+                ORDER BY item, place;
+                """,
+                {"source": source_id, "nodes": nodes, "edges": edges, "limit": limit},
+            )
+            result: Dict[str, List[Dict[str, Any]]] = {}
+            for item, chunk_id, evidence, doc_id in cursor.fetchall():
+                result.setdefault(str(item), []).append(
+                    {"chunk_id": str(chunk_id), "evidence": evidence, "doc_id": doc_id}
+                )
+            return result
+        except Exception as e:
+            logging.error(f"Error reading graph evidence: {e}")
+            return {}
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def node_aliases(self, source_id: str, node_ids: List[str]) -> Dict[str, List[str]]:
+        """The other names chunks gave each node, most asserted first (D34).
+
+        Args:
+            source_id: The source.
+            node_ids: The nodes.
+
+        Returns:
+            ``{node id: [alias]}``; a node with no other name is left out.
+            Empty when the read fails.
+        """
+        ids = [str(n) for n in node_ids or [] if n]
+        if not ids:
+            return {}
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT a.node_id::text, a.name
+                FROM graph_assertions a
+                JOIN graph_nodes n ON n.id = a.node_id
+                WHERE a.source_id = %s AND a.node_id = ANY(%s::uuid[])
+                  AND COALESCE(a.name, '') <> '' AND a.name IS DISTINCT FROM n.name
+                GROUP BY a.node_id, a.name
+                ORDER BY a.node_id, count(*) DESC, min(a.created_at), a.name;
+                """,
+                (source_id, ids),
+            )
+            aliases: Dict[str, List[str]] = {}
+            for node_id, alias in cursor.fetchall():
+                aliases.setdefault(str(node_id), []).append(alias)
+            return aliases
+        except Exception as e:
+            logging.error(f"Error reading node aliases: {e}")
+            return {}
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def relations_for_chunks(
+        self, source_id: str, chunk_ids: List[str], per_chunk: int = 3
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """The strongest relationships each chunk supports, for showing beside it.
+
+        Read from the edges' chunk lists, which a graph built before
+        assertions has too. Each relationship carries what that chunk asserted
+        about it (its description and weight, the strongest of the chunk's
+        assertions), and is ranked by it; an edge the chunk has no assertion
+        for (a graph built before assertions) shows its own.
+
+        Args:
+            source_id: The source.
+            chunk_ids: The chunks.
+            per_chunk: Most relationships per chunk.
+
+        Returns:
+            ``{chunk id: [{id, source, type, target, description, weight}]}``,
+            strongest first; a chunk with none is left out. Empty when the read
+            fails.
+        """
+        ids = list(dict.fromkeys(str(c) for c in chunk_ids or [] if c))
+        if not ids:
+            return {}
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT c.chunk_id, e.id, s.name, e.type, d.name, e.description, e.weight
+                FROM unnest(%(ids)s::text[]) AS c(chunk_id)
+                CROSS JOIN LATERAL (
+                    SELECT g.id, g.src_node_id, g.dst_node_id, g.type,
+                           CASE WHEN own.edge_id IS NULL THEN g.description ELSE own.description END AS description,
+                           COALESCE(own.weight, g.weight) AS weight
+                    FROM graph_edges g
+                    LEFT JOIN LATERAL (
+                        SELECT a.edge_id, a.description, a.weight FROM graph_assertions a
+                        WHERE a.source_id = g.source_id AND a.edge_id = g.id AND a.chunk_id = c.chunk_id
+                        ORDER BY a.weight DESC NULLS LAST, a.created_at, a.description
+                        LIMIT 1
+                    ) own ON true
+                    WHERE g.source_id = %(source)s AND jsonb_typeof(g.source_chunk_ids) = 'array'
+                      AND g.source_chunk_ids @> jsonb_build_array(c.chunk_id)
+                    ORDER BY COALESCE(own.weight, g.weight) DESC NULLS LAST, g.id
+                    LIMIT %(limit)s
+                ) e
+                JOIN graph_nodes s ON s.id = e.src_node_id
+                JOIN graph_nodes d ON d.id = e.dst_node_id
+                ORDER BY c.chunk_id, e.weight DESC NULLS LAST, e.id;
+                """,
+                {"ids": ids, "source": source_id, "limit": max(1, int(per_chunk))},
+            )
+            relations: Dict[str, List[Dict[str, Any]]] = {}
+            for chunk_id, edge_id, src, rel_type, dst, description, weight in cursor.fetchall():
+                relations.setdefault(str(chunk_id), []).append(
+                    {"id": str(edge_id), "source": src, "type": rel_type, "target": dst,
+                     "description": description, "weight": weight}
+                )
+            return relations
+        except Exception as e:
+            logging.error(f"Error reading the relationships behind chunks: {e}")
+            return {}
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def lacks_evidence(self, source_id: str) -> bool:
+        """Whether some fact of the source's graph has no assertion behind it (D40).
+
+        True for a graph built before assertions existed, or partly so (a sync
+        extracted only its new chunks): an edge with a chunk that asserted
+        nothing for it, or a node linked to such a chunk. Its owner can
+        rebuild to get evidence for each fact. ``False`` for no graph, and
+        when the read fails.
+
+        Args:
+            source_id: The source.
+
+        Returns:
+            bool: Whether a rebuild would add evidence.
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM graph_node_chunks c
+                    WHERE c.source_id = %(source)s AND NOT EXISTS (
+                        SELECT 1 FROM graph_assertions a
+                        WHERE a.source_id = c.source_id AND a.chunk_id = c.chunk_id AND a.node_id = c.node_id
+                    )
+                ) OR EXISTS (
+                    SELECT 1 FROM graph_edges e
+                    CROSS JOIN LATERAL jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(e.source_chunk_ids) = 'array' THEN e.source_chunk_ids
+                             ELSE '[]'::jsonb END
+                    ) AS ids(chunk_id)
+                    WHERE e.source_id = %(source)s AND NOT EXISTS (
+                        SELECT 1 FROM graph_assertions a WHERE a.edge_id = e.id AND a.chunk_id = ids.chunk_id
+                    )
+                );
+                """,
+                {"source": source_id},
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0])
+        except Exception as e:
+            logging.error(f"Error checking the graph's evidence: {e}")
+            return False
         finally:
             cursor.close()
             conn.rollback()
@@ -1772,7 +2473,8 @@ class GraphStore:
             dict | None: ``{id, name, type, description, degree, doc_freq,
             relationships: [{id, name, type, degree, edge_type, direction,
             edge_description, edge_weight, edge_chunk_ids}], relationships_total,
-            chunks: [{chunk_id, text, metadata}], chunks_total}``; ``None`` when
+            chunks: [{chunk_id, text, metadata}], chunks_total, aliases}``
+            (``aliases``: the other names chunks gave it); ``None`` when
             the node does not belong to the source or the read fails.
         """
         conn = self._get_connection()
@@ -1826,6 +2528,7 @@ class GraphStore:
                 }
                 for cid in chunk_ids
             ]
+            node["aliases"] = self.node_aliases(source_id, [node_id]).get(str(node_id), [])
             return node
         except Exception as e:
             logging.error(f"Error getting node detail: {e}")
@@ -2106,7 +2809,9 @@ class GraphStore:
 
         return self._write_with_reconnect(_write)
 
-    def remap_chunks(self, source_id: str, mapping: Dict[str, str]) -> None:
+    def remap_chunks(
+        self, source_id: str, mapping: Dict[str, str], doc_ids: Optional[Dict[str, Optional[str]]] = None
+    ) -> None:
         """Point every graph reference to each old chunk id at its new id, in one transaction.
 
         Node links, edge provenance and the extraction checkpoint all move,
@@ -2117,6 +2822,10 @@ class GraphStore:
         Args:
             source_id: Source the chunks belong to.
             mapping: Old chunk id to the id of the chunk that replaced it.
+            doc_ids: The document of each new chunk id (``None``: none), for a
+                remap that pairs chunks by text, where the replacement can
+                belong to another document; its assertions then cite that one.
+                A new id left out keeps the old chunk's document.
 
         Raises:
             Exception: The underlying write failure, after a rollback.
@@ -2130,7 +2839,7 @@ class GraphStore:
             cursor = conn.cursor()
             try:
                 _lock_source(cursor, source_id)
-                self._remap_chunks_with_cursor(cursor, source_id, dict(pairs))
+                self._remap_chunks_with_cursor(cursor, source_id, dict(pairs), doc_ids)
                 conn.commit()
             except Exception as e:
                 _safe_rollback(conn)
@@ -2142,13 +2851,31 @@ class GraphStore:
         return self._write_with_reconnect(_write)
 
     @staticmethod
-    def _remap_chunks_with_cursor(cursor, source_id: str, mapping: Dict[str, str]) -> None:
-        """Move graph node, edge, and checkpoint references using an open transaction."""
+    def _remap_chunks_with_cursor(
+        cursor, source_id: str, mapping: Dict[str, str], doc_ids: Optional[Dict[str, Optional[str]]] = None
+    ) -> None:
+        """Move graph node, edge, assertion and checkpoint references using an open transaction.
+
+        ``doc_ids`` (new chunk id to its document) re-points the moved
+        assertions' document too; see :meth:`remap_chunks`.
+        """
         pairs = [(old, new) for old, new in mapping.items() if old != new]
         if not pairs:
             return
         old_ids = [old for old, _new in pairs]
         new_ids = [new for _old, new in pairs]
+        doc_ids = doc_ids or {}
+        known = [new in doc_ids for new in new_ids]
+        new_docs = [str(doc_ids[new]) if doc_ids.get(new) else None for new in new_ids]
+        cursor.execute(
+            """
+            UPDATE graph_assertions a
+            SET chunk_id = m.new_id, doc_id = CASE WHEN m.known THEN m.doc_id::uuid ELSE a.doc_id END
+            FROM unnest(%s::text[], %s::text[], %s::boolean[], %s::text[]) AS m(old_id, new_id, known, doc_id)
+            WHERE a.source_id = %s AND a.chunk_id = m.old_id;
+            """,
+            (old_ids, new_ids, known, new_docs, source_id),
+        )
         cursor.execute(
             """
             UPDATE graph_node_chunks c SET chunk_id = m.new_id
@@ -2193,18 +2920,44 @@ class GraphStore:
         )
 
     @staticmethod
-    def _take_out_chunks(cursor, source_id: str, ids: List[str]) -> Dict[str, int]:
+    def _take_out_chunks(
+        cursor, source_id: str, ids: List[str], changed: Optional[Dict[str, List[str]]] = None
+    ) -> Dict[str, int]:
         """Remove chunks' contributions from a source's graph on an open cursor (no commit).
 
-        The chunks' node links go (``doc_freq`` is recounted from the links
-        left), the chunk ids leave every edge (an edge left with none goes), a
-        touched node with no link and no edge left goes, and degrees are
-        recounted. The caller holds the
-        source lock and decides what becomes of the chunks' checkpoint rows.
+        The chunks' assertions and node links go (``doc_freq`` is recounted
+        from the links left), the chunk ids leave every edge (an edge left
+        with none goes), a touched node with no link and no edge left goes,
+        the surviving nodes and edges are derived again from the assertions
+        left (D32; a graph without assertions keeps its text), a node that
+        had assertions and is kept only by another chunk's edge loses its
+        description, and degrees are recounted. The caller holds the source lock and decides what
+        becomes of the chunks' checkpoint rows.
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            ids: The chunk ids.
+            changed: Filled with the ``nodes`` and ``edges`` whose embedded
+                text the derivation changed, for the caller to re-embed.
 
         Returns:
             ``{"nodes": n, "edges": n}``: how many nodes and edges were deleted.
         """
+        cursor.execute(
+            """
+            DELETE FROM graph_assertions
+            WHERE source_id = %s AND chunk_id = ANY(%s)
+            RETURNING node_id, edge_id;
+            """,
+            (source_id, ids),
+        )
+        asserted_nodes, asserted_edges = set(), set()
+        for node_id, edge_id in cursor.fetchall():
+            if node_id is not None:
+                asserted_nodes.add(str(node_id))
+            if edge_id is not None:
+                asserted_edges.add(str(edge_id))
         cursor.execute(
             """
             DELETE FROM graph_node_chunks
@@ -2265,6 +3018,31 @@ class GraphStore:
             (source_id, candidates),
         )
         nodes_deleted = len(cursor.fetchall())
+        changed_nodes, changed_edges = GraphStore._derive_from_assertions(
+            cursor, source_id, list(touched | asserted_nodes), list(set(stripped) | asserted_edges)
+        )
+        # A node only another chunk's relationship keeps (an endpoint that
+        # chunk did not name as an entity) has nothing left to derive from:
+        # what the deleted chunks said about it goes. A node with no assertion
+        # ever (a graph built before them) is never in ``asserted_nodes``.
+        if asserted_nodes:
+            cursor.execute(
+                """
+                UPDATE graph_nodes n SET description = NULL
+                WHERE n.source_id = %s AND n.id = ANY(%s::uuid[])
+                  AND COALESCE(n.description, '') <> ''
+                  AND NOT EXISTS (SELECT 1 FROM graph_assertions a WHERE a.source_id = n.source_id AND a.node_id = n.id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM graph_node_chunks c WHERE c.source_id = n.source_id AND c.node_id = n.id
+                  )
+                RETURNING n.id;
+                """,
+                (source_id, sorted(asserted_nodes)),
+            )
+            changed_nodes = list(dict.fromkeys(changed_nodes + [str(row[0]) for row in cursor.fetchall()]))
+        if changed is not None:
+            changed["nodes"] = changed_nodes
+            changed["edges"] = changed_edges
         cursor.execute(
             """
             UPDATE graph_nodes n
@@ -2286,8 +3064,10 @@ class GraphStore:
         stays and only new chunks need extracting. In one transaction the
         chunks' node links go (``doc_freq`` follows them), the chunk ids leave
         every edge (an edge left with none goes), a touched node with no link
-        and no edge left goes, and degrees are recounted. A merged node's
-        description keeps the deleted chunks' text; only a rebuild clears it.
+        and no edge left goes, the nodes and edges left are derived again from
+        their assertions (D32) and re-embedded, and degrees are recounted. A
+        node or edge extracted before assertions existed keeps the deleted
+        chunks' text; only a rebuild clears it (D40).
 
         Each chunk's ``graph_ingest_progress`` row becomes a ``deleted``
         tombstone, so a build that listed the chunk before it was deleted
@@ -2310,12 +3090,14 @@ class GraphStore:
             return {"nodes": 0, "edges": 0}
         self._ensure_tables_once()
 
+        changed: Dict[str, List[str]] = {}
+
         def _write(conn):
             cursor = conn.cursor()
             try:
                 # Not in the middle of a build's chunk, nor of another delete.
                 _lock_source(cursor, source_id)
-                result = self._take_out_chunks(cursor, source_id, ids)
+                result = self._take_out_chunks(cursor, source_id, ids, changed)
                 # A tombstone per chunk rather than no row: a build that listed
                 # the chunks before they were deleted skips them in apply_chunk.
                 cursor.execute(
@@ -2335,7 +3117,9 @@ class GraphStore:
             finally:
                 cursor.close()
 
-        return self._write_with_reconnect(_write)
+        result = self._write_with_reconnect(_write)
+        self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
+        return result
 
     def reset_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
         """Take changed chunks' contributions out of the graph and make them pending again.
@@ -2361,11 +3145,13 @@ class GraphStore:
             return {"nodes": 0, "edges": 0}
         self._ensure_tables_once()
 
+        changed: Dict[str, List[str]] = {}
+
         def _write(conn):
             cursor = conn.cursor()
             try:
                 _lock_source(cursor, source_id)
-                result = self._take_out_chunks(cursor, source_id, ids)
+                result = self._take_out_chunks(cursor, source_id, ids, changed)
                 cursor.execute(
                     """
                     DELETE FROM graph_ingest_progress
@@ -2383,7 +3169,124 @@ class GraphStore:
             finally:
                 cursor.close()
 
-        return self._write_with_reconnect(_write)
+        result = self._write_with_reconnect(_write)
+        self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
+        return result
+
+    def refresh_embeddings(
+        self, source_id: str, node_ids: List[str], edge_ids: List[str], embedding=None
+    ) -> None:
+        """Re-embed nodes and edges from the text they hold now, in batches, best effort.
+
+        For a build's ``apply_chunk`` ``stale`` ids: one pass at the end of
+        the build rather than one per chunk, so an entity many chunks
+        describe is embedded again once.
+
+        Args:
+            source_id: The source.
+            node_ids: Nodes to re-embed.
+            edge_ids: Edges to re-embed.
+            embedding: The embeddings model; the configured one when omitted.
+        """
+        nodes, edges = sorted(set(node_ids or [])), sorted(set(edge_ids or []))
+        size = REFRESH_EMBEDDINGS_BATCH
+        for start in range(0, max(len(nodes), len(edges)), size):
+            self._refresh_embeddings(
+                source_id, nodes[start:start + size], edges[start:start + size], embedding=embedding
+            )
+
+    def _refresh_embeddings(
+        self, source_id: str, node_ids: List[str], edge_ids: List[str], embedding=None
+    ) -> None:
+        """Re-embed nodes and edges whose derived text changed, best effort.
+
+        A node's vector is taken from ``name (type): description`` and an
+        edge's from the sentence it asserts (extraction's ``_seed_text`` and
+        ``_fact_text``), so text a deletion took out of them must leave their
+        vectors too, or retrieval keeps matching the deleted claim. One batched
+        embedding call, after the graph change committed; a failure is logged
+        and leaves the old vectors.
+
+        No lock is held while the model embeds, so each vector is written only
+        if its row still holds the text it was computed from: a row another
+        writer changed meanwhile (an extraction, a later deletion) keeps the
+        vector that writer gives it.
+
+        Args:
+            source_id: The source.
+            node_ids: Nodes to re-embed.
+            edge_ids: Edges to re-embed.
+            embedding: The embeddings model; the configured one when omitted.
+        """
+        if not node_ids and not edge_ids:
+            return
+        try:
+            from docsgpt.graphrag.extraction import _fact_text, _seed_text
+            from docsgpt.vectorstore.base import get_embeddings
+
+            conn = self._get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id, name, type, description FROM graph_nodes "
+                    "WHERE source_id = %s AND id = ANY(%s::uuid[]);",
+                    (source_id, list(node_ids)),
+                )
+                nodes = [
+                    (str(row[0]), _seed_text({"name": row[1], "type": row[2], "description": row[3]}), row[1:])
+                    for row in cursor.fetchall()
+                ]
+                cursor.execute(
+                    "SELECT e.id, s.name, d.name, e.type, e.description FROM graph_edges e "
+                    "JOIN graph_nodes s ON s.id = e.src_node_id JOIN graph_nodes d ON d.id = e.dst_node_id "
+                    "WHERE e.source_id = %s AND e.id = ANY(%s::uuid[]);",
+                    (source_id, list(edge_ids)),
+                )
+                edges = [
+                    (str(row[0]), _fact_text({"source": row[1], "target": row[2], "type": row[3],
+                                              "description": row[4]}), row[1:])
+                    for row in cursor.fetchall()
+                ]
+            conn.rollback()
+            nodes = [row for row in nodes if row[1]]
+            edges = [row for row in edges if row[1]]
+            if not nodes and not edges:
+                return
+            vectors = (embedding or get_embeddings()).embed_documents([text for _, text, _ in nodes + edges])
+
+            # Each write names the columns its text was built from, as read.
+            node_write = (
+                "UPDATE graph_nodes SET name_embedding = %s::vector WHERE source_id = %s AND id = %s "
+                "AND name IS NOT DISTINCT FROM %s AND type IS NOT DISTINCT FROM %s "
+                "AND description IS NOT DISTINCT FROM %s;"
+            )
+            edge_write = (
+                "UPDATE graph_edges e SET fact_embedding = %s::vector FROM graph_nodes s, graph_nodes d "
+                "WHERE e.source_id = %s AND e.id = %s AND s.id = e.src_node_id AND d.id = e.dst_node_id "
+                "AND s.name IS NOT DISTINCT FROM %s AND d.name IS NOT DISTINCT FROM %s "
+                "AND e.type IS NOT DISTINCT FROM %s AND e.description IS NOT DISTINCT FROM %s;"
+            )
+            updates = (
+                (node_write, nodes, vectors[: len(nodes)]),
+                (edge_write, edges, vectors[len(nodes):]),
+            )
+
+            def _write(conn):
+                with conn.cursor() as cursor:
+                    for statement, rows, row_vectors in updates:
+                        if not rows:
+                            continue
+                        cursor.executemany(
+                            statement,
+                            [(vector, source_id, row_id, *read)
+                             for (row_id, _, read), vector in zip(rows, row_vectors)],
+                        )
+                conn.commit()
+
+            self._write_with_reconnect(_write)
+        except Exception as exc:  # noqa: BLE001 - the graph change stands; only the vectors lag
+            logging.warning("Could not re-embed the graph of source %s after a change: %s", source_id, exc)
+            if self._connection is not None:
+                _safe_rollback(self._connection)
 
     def pending_chunks(self, source_id: str, all_chunk_ids: List[str]) -> List[str]:
         """Chunk ids from ``all_chunk_ids`` not yet marked ``done`` (nor deleted) for the source."""
@@ -2474,6 +3377,7 @@ class GraphStore:
             _lock_source(cursor, source_id)
             every_row = "DELETE FROM {} WHERE source_id = %s;"
             for table, statement in (
+                ("graph_assertions", every_row),
                 ("graph_node_chunks", every_row),
                 ("graph_edges", every_row),
                 ("graph_nodes", every_row),

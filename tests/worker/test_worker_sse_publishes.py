@@ -25,6 +25,7 @@ import pytest
 
 from docsgpt.parser.schema.base import Document
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from tests.worker.conftest import stub_catalog_repair
 
 
 # ── helpers ──────────────────────────────────────────────────────────────
@@ -111,6 +112,7 @@ def _patch_ingest_pipeline_min(monkeypatch, *, raise_in_pipeline: bool = False):
     monkeypatch.setattr(
         worker, "upload_index", lambda full_path, file_data: None
     )
+    stub_catalog_repair(monkeypatch)
 
 
 # ── ingest_worker ────────────────────────────────────────────────────────
@@ -396,6 +398,7 @@ def _stub_remote_pipeline(monkeypatch, *, raise_in_pipeline: bool = False):
     monkeypatch.setattr(
         worker, "upload_index", lambda full_path, file_data: None
     )
+    stub_catalog_repair(monkeypatch)
 
 
 @pytest.mark.unit
@@ -513,6 +516,7 @@ def _stub_connector_pipeline(
     monkeypatch.setattr(
         worker, "upload_index", lambda full_path, file_data: None
     )
+    stub_catalog_repair(monkeypatch)
 
 
 @pytest.mark.unit

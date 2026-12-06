@@ -52,11 +52,11 @@ class TestCapabilities:
 
     def test_faiss(self):
         assert FaissStore.capabilities() == {
-            "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
+            "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search",
         }
 
     def test_qdrant_matches_faiss_and_has_a_threshold_only_on_cosine(self, monkeypatch):
-        standard = {"metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling"}
+        standard = {"metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search"}
         assert QdrantStore.capabilities(SimpleNamespace(QDRANT_DISTANCE_FUNC="Cosine")) == standard | {
             "score_threshold",
         }
