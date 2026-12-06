@@ -847,6 +847,30 @@ class TestReingestThatDiesPartWay:
         }
         assert old["a.md"]["sha256"] == "h-a" and new["docs"]["new"]["c.md"]["sha256"] == "h-c"
 
+    def test_a_retry_after_a_replacement_keeps_the_replacing_uploader(self):
+        """Review F26: bob replaces alice's file and the run dies after saving the pending structure.
+
+        The retry finds no old hash (pending) and keeps the old entry's facts, so bob's bytes
+        must already be bob's in the pending entry. A re-chunk of unchanged bytes keeps alice.
+        """
+        from docsgpt.parser.upload_documents import note_uploads
+
+        old = {"a.md": {"type": "t", "size_bytes": 1, "sha256": "h-a", "uploaded_by": "alice"},
+               "same.md": {"type": "t", "size_bytes": 1, "sha256": "h-s", "uploaded_by": "alice"}}
+        new = {"a.md": {"type": "t", "size_bytes": 2, "sha256": "h-a2"},
+               "same.md": {"type": "t", "size_bytes": 1, "sha256": "h-s"}}
+        note_uploads(worker._structure_files(new), "bob", worker._structure_files(old))
+        assert new["a.md"]["uploaded_by"] == "bob" and new["same.md"]["uploaded_by"] == "alice"
+
+        # Edited and re-chunked files are both pending (a rechunk lists every file as changed).
+        pending = worker._structure_with_pending(old, new, [], ["a.md", "same.md"])
+
+        retry = {"a.md": {"type": "t", "size_bytes": 2, "sha256": "h-a2"},
+                 "same.md": {"type": "t", "size_bytes": 1, "sha256": "h-s"}}
+        note_uploads(worker._structure_files(retry), None, worker._structure_files(pending))
+        assert retry["a.md"].get("uploaded_by") == "bob"
+        assert retry["same.md"].get("uploaded_by") == "alice"
+
     def test_structure_with_pending_keeps_removed_files_listed_without_a_hash(self):
         old = {"a.md": {"type": "t", "size_bytes": 1, "sha256": "h-a"}, "gone.md": {
             "type": "t", "size_bytes": 1, "sha256": "h-gone",

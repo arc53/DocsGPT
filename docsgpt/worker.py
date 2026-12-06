@@ -81,6 +81,7 @@ from docsgpt.parser.connector_documents import (
 )
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.upload_documents import (
+    UPLOAD_FACT_KEYS,
     note_uploads,
     stamp_upload_documents,
     upload_content_hashes,
@@ -775,7 +776,9 @@ def _structure_with_pending(old: Any, new: Any, added: List[str], changed: List[
     stored without a hash counts as edited, so if the run dies between
     changing the chunks and saving the final structure, the next run deletes
     whatever chunks those files have and, where the file is (still, or
-    again) stored, embeds it again.
+    again) stored, embeds it again. An edited file's entry takes its upload
+    facts (who uploaded it, :data:`UPLOAD_FACT_KEYS`) from ``new``, which
+    holds the replacing upload's: a retry has no hash to tell the bytes apart by.
 
     An added file is left out when a file or folder ``old`` lists is in its
     way (``guide`` was a file and is a folder now): the old entries are the
@@ -811,7 +814,16 @@ def _structure_with_pending(old: Any, new: Any, added: List[str], changed: List[
         if entry is None:
             entry = new_files.get(rel_path)
         if _is_file_entry(entry):
-            node[parts[-1]] = {key: value for key, value in entry.items() if key != "sha256"}
+            entry = {key: value for key, value in entry.items() if key != "sha256"}
+            replacement = new_files.get(rel_path)
+            if _is_file_entry(replacement):
+                # Who uploaded the bytes now stored (``note_uploads``): a retry finds no
+                # hash to compare and keeps the pending entry's, so they must be the new ones.
+                for key in UPLOAD_FACT_KEYS:
+                    entry.pop(key, None)
+                    if key in replacement:
+                        entry[key] = replacement[key]
+            node[parts[-1]] = entry
     return pending
 
 
