@@ -380,6 +380,48 @@ describe('WikiViewer', () => {
     expect(service.getWikiPage.mock.calls.length).toBeGreaterThan(loads);
   });
 
+  it('reloads the open page when a restore from the deleted pages brings back its own path', async () => {
+    let text = 'stale text';
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({ page: { id: 'p1', path, content: text, version: 2 } }),
+    );
+    service.getDeletedWikiPages.mockResolvedValue(
+      ok({
+        pages: [
+          {
+            id: 't1',
+            page_id: 'p1',
+            path: 'index.md',
+            version: 4,
+            action: 'delete',
+          },
+        ],
+      }),
+    );
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 't1', content: 'restored text' } }),
+    );
+    service.restoreWikiRevision.mockImplementation(async () => {
+      text = 'restored text';
+      return ok({ page: { id: 'p1', path: 'index.md', version: 5 } });
+    });
+    await render(true, 'index.md');
+    expect(container.textContent).toContain('stale text');
+    await openReaderMenuItem('settings.sources.wiki.history.deletedMenu');
+    const row = document.body.querySelector<HTMLButtonElement>(
+      '[data-slot="list-row"] button',
+    );
+    await act(async () => row!.click());
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.restore')!.click(),
+    );
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.confirmSubmit')!.click(),
+    );
+    expect(container.textContent).toContain('restored text');
+    expect(container.textContent).not.toContain('stale text');
+  });
+
   it('reaches the deleted pages from an empty wiki', async () => {
     service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
     service.getDeletedWikiPages.mockResolvedValue(ok({ pages: [] }));

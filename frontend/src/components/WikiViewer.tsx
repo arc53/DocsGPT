@@ -322,11 +322,13 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   };
 
   // A restore is a new write: reload the page (and, for a deleted page, the
-  // list it comes back to), then open it.
+  // list it comes back to), then open it. The page reloads even when it is
+  // the one already open (deleted under the reader), whose path is unchanged.
   const handleRestored = (restored: WikiPageNode) => {
     if (historyMode === 'deleted') {
       setSelectedPath(restored.path);
       setPagesAttempt((n) => n + 1);
+      setContentAttempt((n) => n + 1);
     } else {
       setPages((list) =>
         list.map((p) =>
