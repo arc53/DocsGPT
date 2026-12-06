@@ -80,8 +80,8 @@ class HybridRetriever(ClassicRAG):
         more of both lists, but a longer list changes every fused score, so the
         usual fetch's fusion comes first, unchanged, and the extra hits follow.
 
-        A document filter (``scope``, D28) narrows the vector half in the store
-        where it can, and the keyword half (widened) after its search.
+        A document filter (``scope``, D28) narrows both halves in the store
+        where it can; elsewhere each half is fetched wider and filtered after.
         """
         usual_k = min(max(src_k * 2, 20), 500)
         fetch_k = min(max(usual_k, candidate_k or 0), 500)
@@ -92,6 +92,8 @@ class HybridRetriever(ClassicRAG):
         vector_hits = docsearch.search(question, **vector_kwargs)
         if scope is None:
             keyword_hits = docsearch.keyword_search(question, k=fetch_k)
+        elif scope.in_store:
+            keyword_hits = docsearch.keyword_search(question, k=fetch_k, doc_ids=scope.doc_ids)
         else:
             vector_hits = keep_hits(vector_hits, scope) if post_filter else vector_hits
             keyword_hits = keep_hits(

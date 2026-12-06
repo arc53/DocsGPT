@@ -233,6 +233,21 @@ class TestStoreRoundTrip:
         assert store._connection is None
 
 
+class TestKeywordSearchFilter:
+    def test_a_document_filter_applies_before_the_keyword_limit(self, live_dsn, stub_embeddings):
+        ensure_vector_schema()
+        store = _store(live_dsn)
+        wanted, other = "11111111-1111-5111-8111-111111111111", "22222222-2222-5222-8222-222222222222"
+        texts = ["alpha alpha alpha"] * 5 + ["alpha in scope"]
+        metadatas = [{"source": "o.txt", "doc_id": other}] * 5 + [{"source": "w.txt", "doc_id": wanted}]
+        store.add_texts(texts, metadatas)
+
+        assert all(doc.metadata["doc_id"] == other for doc in store.keyword_search("alpha", k=2))
+        hits = store.keyword_search("alpha", k=2, doc_ids=frozenset({wanted}))
+        assert [doc.page_content for doc in hits] == ["alpha in scope"]
+        store.close()
+
+
 class TestUpdateChunkInPlace:
     def test_update_keeps_id_and_list_position(self, live_dsn, stub_embeddings):
         ensure_vector_schema()

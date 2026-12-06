@@ -165,6 +165,21 @@ class TestPGVectorStoreKeywordSearch:
         # Question is bound twice (rank + WHERE), then source_id and k.
         assert params == ("DROP TABLE documents; --", "src1", "DROP TABLE documents; --", 7)
 
+    def test_keyword_search_scopes_documents_before_its_limit(self):
+        store, _, mock_cursor, _ = _make_store(source_id="src1")
+        mock_cursor.fetchall.return_value = []
+
+        store.keyword_search("rates", k=7, doc_ids=frozenset({"b", "a"}))
+
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "->>'doc_id' = ANY(%s)" in sql
+        assert params == ("rates", "src1", ["a", "b"], "rates", 7)
+
+    def test_keyword_search_in_no_document_finds_nothing(self):
+        store, _, mock_cursor, _ = _make_store()
+        assert store.keyword_search("rates", doc_ids=frozenset()) == []
+        mock_cursor.execute.assert_not_called()
+
     def test_keyword_search_handles_null_metadata(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [("text", None, 0.5)]

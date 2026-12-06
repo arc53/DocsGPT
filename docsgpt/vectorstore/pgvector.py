@@ -546,16 +546,32 @@ class PGVectorStore(BaseVectorStore):
         finally:
             cursor.close()
 
-    def keyword_search(self, question: str, k: int = 10) -> List[Document]:
+    def keyword_search(
+        self, question: str, k: int = 10, doc_ids: Optional[Iterable[str]] = None,
+    ) -> List[Document]:
         """Full-text keyword search using Postgres ``websearch_to_tsquery``.
 
         Returns the same ``Document`` shape as :meth:`search`. The question is
         bound as a query parameter (never interpolated) to prevent injection.
+
+        Args:
+            question: The search text.
+            k: How many hits at most.
+            doc_ids: Search only these documents' chunks, before the ``LIMIT``
+                (D28); an empty set finds nothing.
+
+        Returns:
+            The hits, best first.
         """
+        if doc_ids is not None:
+            doc_ids = sorted(str(doc_id) for doc_id in doc_ids)
+            if not doc_ids:
+                return []
         conn = self._get_connection()
         cursor = conn.cursor()
 
         try:
+            scope, scope_values = self._scope_sql(doc_ids)
             keyword_query = f"""
             SELECT {self._text_column}, {self._metadata_column},
                    ts_rank(
@@ -563,7 +579,7 @@ class PGVectorStore(BaseVectorStore):
                        websearch_to_tsquery('english', %s)
                    ) AS rank
             FROM {self._table_name}
-            WHERE source_id = %s
+            {scope}
               AND to_tsvector('english', {self._text_column})
                   @@ websearch_to_tsquery('english', %s)
             ORDER BY rank DESC
@@ -571,7 +587,7 @@ class PGVectorStore(BaseVectorStore):
             """
 
             cursor.execute(
-                keyword_query, (question, self._source_id, question, k)
+                keyword_query, (question, *scope_values, question, k)
             )
             results = cursor.fetchall()
 

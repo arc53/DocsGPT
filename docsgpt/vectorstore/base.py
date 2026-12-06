@@ -572,11 +572,13 @@ class BaseVectorStore(ABC):
             raise NotImplementedError(f"{type(self).__name__} implements neither search nor search_with_scores")
         return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
 
-    def keyword_search(self, question, k=10):
+    def keyword_search(self, question, k=10, doc_ids=None):
         """Keyword/full-text search.
 
         Default returns no results so hybrid retrieval degrades to vector-only
-        on stores without keyword support. Override in stores that support it.
+        on stores without keyword support. Override in stores that support it;
+        a store that declares ``filtered_search`` applies ``doc_ids`` (D28)
+        before its limit, as its vector search does.
         """
         return []
 
