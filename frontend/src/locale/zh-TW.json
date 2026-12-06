@@ -4626,7 +4626,8 @@
         "model": "嵌入模型",
         "noDescription": "尚無描述。",
         "notCounted": "文本塊數量和大小將在下次重新匯入時統計。",
-        "olderModel": "使用較舊的嵌入模型建立索引。重新匯入後才能編輯其文本塊。"
+        "olderModel": "使用較舊的嵌入模型建立索引。重新匯入後才能編輯其文本塊。",
+        "zeroBytes": "0 位元組"
       },
       "documentDetails": {
         "author": "作者",

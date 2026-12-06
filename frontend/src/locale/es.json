@@ -4842,7 +4842,8 @@
         "model": "Modelo de embeddings",
         "noDescription": "Todavía no hay descripción.",
         "notCounted": "Los fragmentos y el tamaño se cuentan en la próxima reingesta.",
-        "olderModel": "Indexada con un modelo de embeddings anterior. Vuelve a ingerirla para editar sus fragmentos."
+        "olderModel": "Indexada con un modelo de embeddings anterior. Vuelve a ingerirla para editar sus fragmentos.",
+        "zeroBytes": "0 bytes"
       },
       "documentDetails": {
         "author": "Autor",

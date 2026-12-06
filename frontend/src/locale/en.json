@@ -4690,7 +4690,8 @@
         "model": "Embedding model",
         "noDescription": "No description yet.",
         "notCounted": "Chunks and size are counted at the next re-ingest.",
-        "olderModel": "Indexed with an older embedding model. Re-ingest to edit its chunks."
+        "olderModel": "Indexed with an older embedding model. Re-ingest to edit its chunks.",
+        "zeroBytes": "0 Bytes"
       },
       "documentDetails": {
         "author": "Author",

@@ -4669,7 +4669,8 @@
         "model": "Embedding-Modell",
         "noDescription": "Noch keine Beschreibung.",
         "notCounted": "Chunks und Größe werden beim nächsten Neuimport gezählt.",
-        "olderModel": "Mit einem älteren Embedding-Modell indexiert. Neu importieren, um die Chunks zu bearbeiten."
+        "olderModel": "Mit einem älteren Embedding-Modell indexiert. Neu importieren, um die Chunks zu bearbeiten.",
+        "zeroBytes": "0 Byte"
       },
       "documentDetails": {
         "author": "Autor",

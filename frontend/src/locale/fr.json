@@ -4842,7 +4842,8 @@
         "model": "Modèle d’embeddings",
         "noDescription": "Pas encore de description.",
         "notCounted": "Les fragments et la taille sont comptés à la prochaine réingestion.",
-        "olderModel": "Indexée avec un ancien modèle d’embeddings. Réingérez-la pour modifier ses fragments."
+        "olderModel": "Indexée avec un ancien modèle d’embeddings. Réingérez-la pour modifier ses fragments.",
+        "zeroBytes": "0 octet"
       },
       "documentDetails": {
         "author": "Auteur",

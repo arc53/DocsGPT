@@ -119,8 +119,10 @@ const countValue = (value?: number | null, format = formatCount): string =>
  * The indexed text's size, or the em dash while it is unknown. Zero (every
  * chunk deleted) says so: `formatBytes` leaves it blank.
  */
-export const indexedTextValue = (value?: number | null): string =>
-  countValue(value, (bytes) => (bytes === 0 ? '0 Bytes' : formatBytes(bytes)));
+export const indexedTextValue = (t: TFunction, value?: number | null): string =>
+  countValue(value, (bytes) =>
+    bytes === 0 ? t(`${KEY}.zeroBytes`) : formatBytes(bytes),
+  );
 
 interface SourceDetailsPanelProps {
   /** The source; the panel keeps the last one while it closes. */
@@ -244,7 +246,7 @@ export default function SourceDetailsPanel({
             </DescriptionItem>
             <DescriptionItem label={t(`${KEY}.indexedText`)}>
               <span className="tabular-nums">
-                {indexedTextValue(doc.byte_size)}
+                {indexedTextValue(t, doc.byte_size)}
               </span>
             </DescriptionItem>
             <DescriptionItem label={t(`${KEY}.model`)} mono>

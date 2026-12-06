@@ -45,10 +45,10 @@ describe('SourceDetailsPanel helpers', () => {
   });
 
   it('says the indexed text size, zero included; a dash while unknown', () => {
-    expect(indexedTextValue(0)).toBe('0 Bytes');
-    expect(indexedTextValue(2048)).toBe('2 KB');
-    expect(indexedTextValue(null)).toBe('—');
-    expect(indexedTextValue(undefined)).toBe('—');
+    expect(indexedTextValue(t, 0)).toBe('settings.sources.details.zeroBytes');
+    expect(indexedTextValue(t, 2048)).toBe('2 KB');
+    expect(indexedTextValue(t, null)).toBe('—');
+    expect(indexedTextValue(t, undefined)).toBe('—');
   });
 
   it('shortens a model to its last segment', () => {
