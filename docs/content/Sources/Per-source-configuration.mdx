@@ -296,10 +296,13 @@ The panel also shows the relevance model's cost on this server and, while `DECIS
 **Test retrieval** shows the chunks a query actually retrieves from one source, so you can tune the retrieval settings without asking questions in a chat. Open it from **Settings → Knowledge**, either with **Test retrieval** in a source's menu or with the **Test retrieval** button at the top of an open source. Anyone who can use the source can run it, including team viewers.
 
 1. Type a query the source should answer.
-2. Adjust the retrieval settings under the query if you want to try something else. They start from the source's saved settings.
-3. Click **Run**.
+2. Optionally narrow it under **Filter**: **Path starts with** keeps documents whose path in the source starts with that text (a trailing `/` names a folder), and **From** and **To** keep documents whose origin date falls in that range (a document whose date is unknown is left out).
+3. Adjust the retrieval settings under **Advanced settings** if you want to try something else. They start from the source's saved settings.
+4. Click **Run**. The result comes into view.
 
-The result lists the chunks in rank order with their file name, token count, score and text, plus the retriever used, the number of chunks and the latency. The settings you try are used for that test only and are **not saved**; change them in the source's settings to keep them.
+The result lists the chunks in rank order. Each shows its document's title (the file name when it has none), its score, where in the document it sits (a page, a section) when that is known, its token count and its text, with **Show full chunk** when the text is cut. Above them are the number of chunks, the retriever used and the latency. On a vector store that can't filter in the search (see [Vector Stores](/Deploying/Vector-Stores#capabilities)) a line under the filter says that it runs after the search, so fewer chunks may come back. Whenever a filter did run on a wider search afterwards (on such a store, or on a source indexed before documents had ids), the summary says **filtered after the search**.
+
+The settings you try are used for that test only. Users who can edit the source see **Save to source** and **Reset** at the bottom while the settings differ from the saved ones. **Save to source** stores the retrieval settings on the source, and is enabled only once the result shown was run with exactly those settings, so an untested change is never saved; **Reset** puts the saved settings back. The filter is never saved.
 
 The test runs the same retrieval pipeline as an answer: the same retriever, `chunks`, `score_threshold`, pre-screening and token budget. It differs in three ways:
 
@@ -307,7 +310,7 @@ The test runs the same retrieval pipeline as an answer: the same retriever, `chu
 - It applies the source's settings even when `PER_SOURCE_RETRIEVAL_ENABLED=false`, where answers use the classic retriever. `DECISION_RELEVANCE_ENABLED` still applies, but not `DECISION_RELEVANCE_ROLLOUT_PERCENT`: a test has no conversation to put in an arm.
 - Pre-screening without its own `model` uses the instance's default model, since a test has no chat model behind it. Settings that differ from the saved ones may use at most 20 pre-screening LLM calls (`candidate_k` / `batch_size`) and at most `DECISION_RELEVANCE_MAX_PASSAGES` (100) chunks scored by the decision model.
 
-While `DECISION_RELEVANCE_ENABLED` is on, a strictness picker next to the query (Off, Reorder, Loose, Balanced, Strict) runs the test again with that relevance setting. Each chunk shows its **relevance**, the summary says whether the model ordered the result, and **Compare with retriever order** lists every candidate in the order the retriever ranked it, with its relevance and what became of it: kept, promoted from past the retriever's own top-k, or dropped. Users who can edit the source can keep the tested setting with **Save to source**.
+While `DECISION_RELEVANCE_ENABLED` is on, **Relevance for this test** under **Advanced settings** (Off, Reorder, Loose, Balanced, Strict) runs the test again with that relevance setting. Each chunk shows its **relevance**, the summary says whether the model ordered the result, and **Compare with retriever order** lists every candidate in the order the retriever ranked it, with its relevance and what became of it: kept, promoted from past the retriever's own top-k, or dropped.
 
 ### Reading the scores
 
