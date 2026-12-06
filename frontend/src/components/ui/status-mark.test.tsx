@@ -27,6 +27,21 @@ describe('StatusMark', () => {
     expect(glyph(html)).toBe(icon);
   });
 
+  // A navigator item mutes every svg without a text-* class of its own
+  // (command.tsx), so the tone goes on the icon, not only on its wrapper.
+  it.each([
+    ['danger', 'text-destructive'],
+    ['warning', 'text-warning'],
+    ['info', 'text-info'],
+    ['success', 'text-success'],
+  ] as const)('the %s icon carries %s itself', (level, tone) => {
+    const html = renderToStaticMarkup(
+      <StatusMark level={level} label="Word" />,
+    );
+    const svgClass = html.match(/<svg[^>]*class="([^"]*)"/)?.[1] ?? '';
+    expect(svgClass.split(' ')).toContain(tone);
+  });
+
   it('is named by its word for screen readers, and is a tab stop', () => {
     const html = renderToStaticMarkup(
       <StatusMark level="warning" label="Couldn't fetch" hint="Since 1/12" />,

@@ -60,8 +60,13 @@ function StatusMark({
             className,
           )}
         >
-          {Icon ? (
-            <Icon aria-hidden="true" className="size-4" />
+          {Icon && tone ? (
+            // The tone on the icon too: a navigator item mutes any svg
+            // without a text-* class of its own.
+            <Icon
+              aria-hidden="true"
+              className={cn('size-4', TONE_TEXT[tone])}
+            />
           ) : (
             <Spinner size="xs" aria-hidden="true" />
           )}
