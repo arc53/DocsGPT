@@ -326,20 +326,23 @@ export function scoreThresholdHidden(
 }
 
 /**
- * Which retrievers the vector store can't run, for the "needs pgvector" line
- * under the retriever picker: hybrid needs `keyword_search`, GraphRAG
- * `graphrag`. Null when it can run both, or while the store is unknown.
+ * Whether to leave the retriever picker out: the store can run Classic only
+ * (no `keyword_search`, so no Hybrid, and so no GraphRAG either) and the source
+ * uses nothing else. A control the store can't run is simply absent, with no
+ * reason line: the store is the operator's choice, not the reader's. Shown
+ * while the store is unknown, and on a store with `keyword_search`, whose
+ * Hybrid option arrives with /api/config after the capabilities.
+ *
+ * @param retrievers The options `availableRetrievers` offers.
+ * @param storeCapabilities The vector store's capabilities, or null/undefined while unknown.
  */
-export function pgvectorNote(
+export function retrieverRowHidden(
+  retrievers: string[],
   storeCapabilities: StoreCapabilities,
-): 'both' | 'hybrid' | 'graphrag' | null {
-  if (!storeCapabilities) return null;
-  const hybrid = !storeCapabilities.includes('keyword_search');
-  const graphrag = !storeCapabilities.includes('graphrag');
-  if (hybrid && graphrag) return 'both';
-  if (hybrid) return 'hybrid';
-  if (graphrag) return 'graphrag';
-  return null;
+): boolean {
+  if (!storeCapabilities || storeCapabilities.includes('keyword_search'))
+    return false;
+  return retrievers.length === 1;
 }
 
 /**
@@ -576,8 +579,10 @@ type RetrievalOptionsProps = {
   // supports it (pgvector + GRAPHRAG_ENABLED, from /api/config).
   graphRAGAvailable?: boolean;
   // The vector store's capabilities (/api/config `vector_store`): the
-  // similarity threshold shows only with `score_threshold` or once set, and the picker
-  // says which retrievers need pgvector. Unknown (the default) hides nothing.
+  // similarity threshold shows only with `score_threshold` or once set, and the
+  // retriever picker only where there is more than Classic to pick. What the
+  // store can't run is left out with no reason line. Unknown (the default)
+  // hides nothing.
   storeCapabilities?: StoreCapabilities;
   // Models for the graph extraction-model picker, same shape as the agent form.
   availableModels?: Model[];
@@ -754,7 +759,7 @@ export default function RetrievalOptions({
     value.retrieval.retriever,
     storeCapabilities,
   );
-  const needsPgvector = pgvectorNote(storeCapabilities);
+  const showRetriever = !retrieverRowHidden(retrievers, storeCapabilities);
 
   const relevanceGroup = decision.relevance && (
     <div className="flex flex-col gap-3">
@@ -1026,42 +1031,35 @@ export default function RetrievalOptions({
         <GroupHeader title={tr('retrieval.title')} tag={tag('retrieval.tag')} />
 
         <SettingRows>
-          <SettingRow
-            label={tr('retrieval.retriever')}
-            htmlFor="retrieval-retriever"
-            description={
-              needsPgvector ? (
-                <>
-                  {tr('retrieval.retrieverHint')}{' '}
-                  {tr(`retrieval.needsPgvector.${needsPgvector}`)}
-                </>
-              ) : (
-                tr('retrieval.retrieverHint')
-              )
-            }
-            alignStart
-          >
-            <Select
-              value={value.retrieval.retriever}
-              disabled={disabled}
-              onValueChange={(v) => setRetrieval({ retriever: v })}
+          {showRetriever && (
+            <SettingRow
+              label={tr('retrieval.retriever')}
+              htmlFor="retrieval-retriever"
+              description={tr('retrieval.retrieverHint')}
+              alignStart
             >
-              <SelectTrigger
-                id="retrieval-retriever"
-                className="w-52"
-                size="field"
+              <Select
+                value={value.retrieval.retriever}
+                disabled={disabled}
+                onValueChange={(v) => setRetrieval({ retriever: v })}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {retrievers.map((r) => (
-                  <SelectItem key={r} value={r}>
-                    {tr(`retrieval.retrievers.${r}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </SettingRow>
+                <SelectTrigger
+                  id="retrieval-retriever"
+                  className="w-52"
+                  size="field"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {retrievers.map((r) => (
+                    <SelectItem key={r} value={r}>
+                      {tr(`retrieval.retrievers.${r}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+          )}
 
           <SettingRow label={tr('retrieval.chunks')} htmlFor="retrieval-chunks">
             <Input

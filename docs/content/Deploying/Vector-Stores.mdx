@@ -55,7 +55,7 @@ FAISS reports cosine similarity for an index whose vectors are all unit length, 
 
 The app asks the store what it can do, never its name:
 
-- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, or once one is set, with a note that it may do nothing here, so you can clear it; the retriever picker says when hybrid or GraphRAG needs pgvector. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
+- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, or once one is set, with a note that it may do nothing here, so you can clear it; the **Retriever** picker is left out where the store runs only `classic`, unless the source already uses another retriever. Nothing says why a control is missing: the store is the operator's choice. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
 - Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored. On FAISS the threshold depends on the index, so the source settings show it only once one is set; a saved one applies wherever the index reports cosine, and **Test retrieval** labels each score.
 - `docsgpt doctor` prints the store and its tier, and warns when a setting asks for something the store can't do, such as `GRAPHRAG_ENABLED` on FAISS or Qdrant.
 

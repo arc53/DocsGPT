@@ -4839,11 +4839,6 @@
             "agentic_tool": "オンデマンド検索ツール",
             "prefetch": "コンテキストに事前取得"
           },
-          "needsPgvector": {
-            "both": "ハイブリッドと GraphRAG には pgvector ベクトルストアが必要です。",
-            "graphrag": "GraphRAG には pgvector ベクトルストアが必要です。",
-            "hybrid": "ハイブリッドには pgvector ベクトルストアが必要です。"
-          },
           "note": "これらの変更は即時に反映されます。再インデックスは不要です。",
           "rephraseQuery": "検索前にクエリを言い換える",
           "retriever": "リトリーバー",

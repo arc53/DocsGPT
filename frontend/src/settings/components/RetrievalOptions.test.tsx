@@ -7,7 +7,7 @@ import {
   optionsToConfig,
   isPrescreenConfigValid,
   chunkingChanged,
-  pgvectorNote,
+  retrieverRowHidden,
   scoreThresholdHidden,
   sourceHasFileLinks,
   sourceOcrMode,
@@ -498,17 +498,26 @@ describe('scoreThresholdHidden', () => {
   });
 });
 
-describe('pgvectorNote', () => {
-  it('says which retrievers the store lacks', () => {
-    expect(pgvectorNote([])).toBe('both');
-    expect(pgvectorNote(['keyword_search'])).toBe('graphrag');
-    expect(pgvectorNote(['graphrag'])).toBe('hybrid');
-    expect(pgvectorNote(['graphrag', 'keyword_search'])).toBeNull();
+describe('retrieverRowHidden', () => {
+  it('hides the picker where the store can run Classic only', () => {
+    expect(retrieverRowHidden(['classic'], [])).toBe(true);
+    expect(retrieverRowHidden(['classic'], ['score_threshold'])).toBe(true);
   });
 
-  it('says nothing while the store is unknown', () => {
-    expect(pgvectorNote(null)).toBeNull();
-    expect(pgvectorNote(undefined)).toBeNull();
+  it('keeps it where there is another retriever to pick', () => {
+    expect(retrieverRowHidden(['classic', 'hybrid'], [])).toBe(false);
+    // A source already on Hybrid after a store change keeps the row.
+    expect(retrieverRowHidden(['classic', 'hybrid'], ['score_threshold'])).toBe(
+      false,
+    );
+  });
+
+  it('keeps it while hybrid may still turn up', () => {
+    // pgvector: the hybrid flag arrives with /api/config, after the store.
+    expect(retrieverRowHidden(['classic'], ['keyword_search'])).toBe(false);
+    // The store is unknown (an older backend, or not loaded yet).
+    expect(retrieverRowHidden(['classic'], null)).toBe(false);
+    expect(retrieverRowHidden(['classic'], undefined)).toBe(false);
   });
 });
 

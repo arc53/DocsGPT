@@ -4882,11 +4882,6 @@
             "agentic_tool": "Suchwerkzeug auf Abruf",
             "prefetch": "Vorab in den Kontext laden"
           },
-          "needsPgvector": {
-            "both": "Hybrid und GraphRAG brauchen den Vektorspeicher pgvector.",
-            "graphrag": "GraphRAG braucht den Vektorspeicher pgvector.",
-            "hybrid": "Hybrid braucht den Vektorspeicher pgvector."
-          },
           "note": "Diese Änderungen wirken sofort, kein erneutes Indexieren nötig.",
           "rephraseQuery": "Anfrage vor der Suche umformulieren",
           "retriever": "Retriever",

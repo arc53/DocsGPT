@@ -5064,11 +5064,6 @@
             "agentic_tool": "Outil de recherche à la demande",
             "prefetch": "Préchargement dans le contexte"
           },
-          "needsPgvector": {
-            "both": "Hybride et GraphRAG nécessitent la base vectorielle pgvector.",
-            "graphrag": "GraphRAG nécessite la base vectorielle pgvector.",
-            "hybrid": "Hybride nécessite la base vectorielle pgvector."
-          },
           "note": "Ces modifications prennent effet immédiatement, sans réindexation.",
           "rephraseQuery": "Reformuler la requête avant la recherche",
           "retriever": "Moteur de récupération",

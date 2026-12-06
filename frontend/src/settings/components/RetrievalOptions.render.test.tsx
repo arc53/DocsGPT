@@ -211,17 +211,43 @@ describe('RetrievalOptions disclosure', () => {
     const threshold = () =>
       container.querySelector('#retrieval-score-threshold');
 
+    const retriever = () => container.querySelector('#retrieval-retriever');
+
+    // A basic store: Classic is the only retriever and there is no threshold,
+    // so both rows are absent, with no line saying why.
     render(['keyed_lookup']);
     expect(threshold()).toBeNull();
-    expect(container.textContent).toContain('retrieval.needsPgvector.both');
+    expect(retriever()).toBeNull();
+    expect(container.textContent).not.toContain('pgvector');
 
     render(['score_threshold', 'keyword_search', 'graphrag']);
     expect(threshold()).not.toBeNull();
-    expect(container.textContent).not.toContain('retrieval.needsPgvector');
+    expect(retriever()).not.toBeNull();
+    expect(container.textContent).not.toContain('pgvector');
 
     render(null);
     expect(threshold()).not.toBeNull();
-    expect(container.textContent).not.toContain('retrieval.needsPgvector');
+    expect(retriever()).not.toBeNull();
+  });
+
+  it('keeps the retriever picker for a source already on another retriever', () => {
+    act(() => {
+      root.render(
+        <RetrievalOptions
+          value={{
+            ...DEFAULT_RETRIEVAL_OPTIONS,
+            retrieval: {
+              ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+              retriever: 'hybrid',
+            },
+          }}
+          onChange={vi.fn()}
+          alwaysOpen
+          storeCapabilities={['keyed_lookup']}
+        />,
+      );
+    });
+    expect(container.querySelector('#retrieval-retriever')).not.toBeNull();
   });
 
   it('keeps a saved threshold the store may not apply visible and clearable', () => {
