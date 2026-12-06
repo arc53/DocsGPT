@@ -5,6 +5,8 @@ This module provides minimal abstract base classes that define the essential
 interface for external knowledge base connectors.
 """
 
+import hashlib
+import json
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -362,6 +364,20 @@ class BaseConnectorLoader(ABC):
             A string that changes whenever the selected content changes, or ``None``.
         """
         return None
+
+    @staticmethod
+    def listing_fingerprint(listing: Optional[SelectionListing]) -> Optional[str]:
+        """A stable hash of every listed file's path, id, version and link (M06b), or ``None``.
+
+        ``None`` when the listing is missing or incomplete: it would not
+        describe the whole selection. For a loader whose :meth:`sync_fingerprint`
+        is its listing (SharePoint, Confluence: neither offers a change token
+        a selection of files and folders can use without broader access).
+        """
+        if listing is None or not listing.complete:
+            return None
+        rows = sorted([entry.path, entry.id, entry.version, entry.url] for entry in listing.entries)
+        return hashlib.sha256(json.dumps(rows, default=str).encode("utf-8")).hexdigest()
 
     def list_selection(self, source_config: Dict[str, Any]) -> Optional[SelectionListing]:
         """List the selected files from metadata alone, without downloading them.

@@ -404,6 +404,13 @@ class ConfluenceLoader(BaseConnectorLoader):
         self._listing = (_selection_key(config), listing)
         return listing
 
+    def sync_fingerprint(self, source_config: Dict[str, Any]) -> Optional[str]:
+        """The selection's listing, hashed (``listing_fingerprint``): changes when a page or attachment is
+        added, removed, renamed or gets a new version. ``None`` when part of it could not be listed. The
+        download that follows reuses the listing.
+        """
+        return self.listing_fingerprint(self.list_selection(source_config))
+
     def _authorized_get(self, url: str, **kwargs: Any) -> requests.Response:
         """GET with the connection's token; on 401 the token is refreshed once and the GET sent again.
 

@@ -3,6 +3,7 @@ SharePoint/OneDrive loader for DocsGPT.
 Loads documents from SharePoint/OneDrive using Microsoft Graph API.
 """
 
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -24,6 +25,13 @@ from docsgpt.parser.schema.base import Document
 
 
 DownloadStatus = Literal['downloaded', 'skipped', 'failed']
+
+
+def _selection_key(config: Dict[str, Any]) -> str:
+    """A selection's identity, to tell whether a listing was made for it."""
+    return json.dumps(
+        {key: config.get(key) for key in ("file_ids", "folder_ids", "recursive")}, sort_keys=True, default=str,
+    )
 
 
 @dataclass
@@ -97,6 +105,8 @@ class SharePointLoader(BaseConnectorLoader):
         self._file_urls: Dict[str, str] = {}
         # The last listed selection's files by id, for ``download_files``.
         self._listed: Dict[str, FileEntry] = {}
+        # ``(selection, listing)`` of the last listing, which ``sync_fingerprint`` reuses.
+        self._listing: Optional[Tuple[str, SelectionListing]] = None
         # What a listing or a download leaves out before download; each walk starts a new one.
         self._filter = ListingFilter.from_settings()
 
@@ -793,7 +803,18 @@ class SharePointLoader(BaseConnectorLoader):
         listing.skipped = self._filter.counts()
         listing = listing.deduplicated()
         self._listed = listing.by_id()
+        self._listing = (_selection_key(config), listing)
         return listing
+
+    def sync_fingerprint(self, source_config: Dict[str, Any]) -> Optional[str]:
+        """The selection's listing, hashed (``listing_fingerprint``): changes when a file is added, removed,
+        moved or gets a new version. ``None`` when part of it could not be listed. The listing this
+        loader just made for the same selection is reused (the one a sync downloaded from).
+        """
+        config = source_config or {}
+        if self._listing is not None and self._listing[0] == _selection_key(config):
+            return self.listing_fingerprint(self._listing[1])
+        return self.listing_fingerprint(self.list_selection(config))
 
     def download_files(self, local_dir: str, file_ids) -> Dict[str, Any]:
         """Download the given files of the last listed selection, each to its listed path.
