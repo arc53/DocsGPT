@@ -893,7 +893,8 @@ class TestWikiPagesInTheCatalog:
 
         [after] = self._rows(pg_conn, wiki)
         assert (after["id"], after["path"]) == (before["id"], "b.md")
-        assert {chunk["path"] for chunk in self._chunks(wiki)} == {"b.md"}
+        # Retrieval sees the catalog's document: the one chunk left carries the row's id at the new path.
+        assert [(chunk["path"], chunk["doc_id"]) for chunk in self._chunks(wiki)] == [("b.md", str(before["id"]))]
 
     def test_a_new_page_at_a_deleted_pages_path_is_another_document(self, pg_conn, patch_worker_db, task_self, wiki):
         from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
