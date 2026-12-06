@@ -1049,16 +1049,31 @@ def manifest_fingerprint(raw: Any) -> Optional[str]:
 FETCH_VALIDATOR_KEYS: Tuple[str, ...] = ("version", "http_etag", "http_last_modified", "origin_modified_at")
 
 
+def origin_tag(origin: Any) -> Optional[str]:
+    """A 16-hex hash of a document's origin facts (``document_identity.ORIGIN_FIELD``), or ``None`` without any.
+
+    Kept beside a file's validators (:func:`fetch_validators`): a loader whose
+    origin facts are the source's own (a GitHub repository's licence and
+    branch) compares it to tell a file whose bytes are unchanged but whose
+    facts moved on, and reads it again.
+    """
+    return _facts_hash(origin) if isinstance(origin, dict) and origin else None
+
+
 def fetch_validators(metadata: Any) -> Optional[Dict[str, Any]]:
     """A file's ``fetch`` record: its ``doc_key`` and the validators its chunk carries, or ``None``.
 
     ``None`` when the chunk names no document or holds no validator: such a
-    file is always fetched again.
+    file is always fetched again. With a validator, the record also keeps
+    the chunk's :func:`origin_tag` (``origin_tag``).
     """
     if not isinstance(metadata, dict) or not isinstance(metadata.get("doc_key"), str):
         return None
     found = {name: metadata[name] for name in FETCH_VALIDATOR_KEYS if isinstance(metadata.get(name), str)}
-    return {"doc_key": metadata["doc_key"], **found} if found else None
+    if not found:
+        return None
+    tag = origin_tag(metadata.get("origin"))
+    return {"doc_key": metadata["doc_key"], **found, **({"origin_tag": tag} if tag else {})}
 
 
 def pending_content_record(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:

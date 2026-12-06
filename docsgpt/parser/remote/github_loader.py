@@ -14,11 +14,12 @@ import requests
 import urllib3
 
 from docsgpt.core.settings import settings
+from docsgpt.parser.incremental import origin_tag
 from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote, fetch_failure
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
-from docsgpt.storage.db.document_identity import REVISION_FIELD, document_facts, github_key
+from docsgpt.storage.db.document_identity import ORIGIN_FIELD, REVISION_FIELD, document_facts, github_key
 
 logger = logging.getLogger(__name__)
 
@@ -779,12 +780,18 @@ class GitHubLoader(BaseRemote):
         # Read at the pinned commit: the links can point at it.
         self.commit = self._ref
         owner, _, repo = repo_name.partition("/")
+        # The repository's own facts (branch, licence) are every file's: a file
+        # indexed under others is read again, its text kept, its metadata rewritten.
+        facts_now = origin_tag(self._facts(branch, "").get(ORIGIN_FIELD))
         unchanged = set()
         for file_path in files:
             key = github_key(owner, repo, file_path)
-            held = self.previous_validators(key).get("version")
-            # The listing's blob id is the one indexed: the same bytes, nothing to fetch.
-            if held and self.blob_shas.get(file_path) == held:
+            validators = self.previous_validators(key)
+            held = validators.get("version")
+            # The listing's blob id is the one indexed: the same bytes, nothing to fetch. A record
+            # from before origin tags were kept says nothing about the facts, and is not read again for them.
+            held_facts = validators.get("origin_tag")
+            if held and self.blob_shas.get(file_path) == held and (held_facts is None or held_facts == facts_now):
                 unchanged.add(file_path)
                 self.not_modified.add(key)
         files = [file_path for file_path in files if file_path not in unchanged]
