@@ -64,6 +64,7 @@ export function stampWho(
   if (key === 'widget' || key === 'apiKey') {
     return t(`settings.sources.wiki.stamp.${key}`, {
       name: agentName ?? t('settings.sources.wiki.stamp.agent'),
+      interpolation: { escapeValue: false },
     });
   }
   return t(`settings.sources.wiki.stamp.${key}`);

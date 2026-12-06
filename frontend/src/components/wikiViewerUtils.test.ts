@@ -42,8 +42,11 @@ describe('provenanceKey', () => {
 });
 
 describe('stampWho', () => {
+  // The values a key is given; how it is interpolated is not part of the label.
   const t = (key: string, opts?: Record<string, unknown>) =>
-    opts ? `${key}(${JSON.stringify(opts)})` : key;
+    opts
+      ? `${key}(${JSON.stringify(opts, (name, value) => (name === 'interpolation' ? undefined : value))})`
+      : key;
   const page = (
     via: string,
     agent?: { id: string; name: string } | null,
@@ -69,6 +72,27 @@ describe('stampWho', () => {
     expect(stampWho(page('widget', null, null), 'owner', t)).toBe(
       'settings.sources.wiki.stamp.widget({"name":"settings.sources.wiki.stamp.agent"})',
     );
+  });
+
+  it('keeps a widget agent name with / and & as written', async () => {
+    const { createInstance } = await import('i18next');
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'en',
+      resources: {
+        en: {
+          translation: {
+            settings: {
+              sources: { wiki: { stamp: { widget: '{{name}} (widget)' } } },
+            },
+          },
+        },
+      },
+    });
+    const named = { id: 'a1', name: 'Support / Bot & Co' };
+    expect(
+      stampWho(page('widget', named, null), 'owner', i18n.t.bind(i18n)),
+    ).toBe('Support / Bot & Co (widget)');
   });
 
   it("names an agent's own edit by the agent", () => {

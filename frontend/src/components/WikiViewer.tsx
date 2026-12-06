@@ -312,7 +312,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     const parts = [
       page.updated_via === 'conversion'
         ? who
-        : t('settings.sources.wiki.stamp.editedBy', { who }),
+        : t('settings.sources.wiki.stamp.editedBy', {
+            who,
+            interpolation: { escapeValue: false },
+          }),
     ];
     if (when) parts.push(when);
     // Version 0 is a deleted page the next save recreates.
