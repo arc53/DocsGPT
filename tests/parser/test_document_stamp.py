@@ -151,6 +151,42 @@ class TestRemote:
         assert plan.updates["a"]["path"] == "reports/q1.txt"
         assert plan.updates["b"]["doc_key"] == "s3://bucket/b.txt"
 
+    def test_s3_objects_named_apart_by_a_leading_slash_or_space_stay_two_documents(self):
+        """F19: the key after the bucket's ``/`` is the object's own, from its fields or its address."""
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "s3"},
+            [
+                _chunk("a", source="s3://bucket/a.txt"),
+                _chunk("b", source="s3://bucket//a.txt"),
+                _chunk("c", source="s3://bucket/ a.txt"),
+                _chunk("d", source="s3://bucket/q?x#y.txt"),
+                _chunk("e", bucket="bucket", key="/a.txt", source="s3://bucket//a.txt"),
+            ],
+        )
+
+        keys = {chunk: plan.updates[chunk]["doc_key"] for chunk in "abcde"}
+        assert keys == {
+            "a": s3_key("bucket", "a.txt"), "b": s3_key("bucket", "/a.txt"), "c": s3_key("bucket", " a.txt"),
+            "d": s3_key("bucket", "q?x#y.txt"), "e": s3_key("bucket", "/a.txt"),
+        }
+        assert plan.updates["b"]["path"] == "/a.txt"
+
+    def test_github_files_named_apart_by_a_space_stay_two_documents(self):
+        """F20: a git name's leading space is its own."""
+        plan = plan_stamp(
+            SOURCE,
+            {"type": "github"},
+            [
+                _chunk("a", source="https://github.com/o/r/blob/main/notes.md", file_path="notes.md"),
+                _chunk("b", source="https://github.com/o/r/blob/main/ notes.md", file_path=" notes.md"),
+            ],
+        )
+
+        assert plan.updates["a"]["doc_key"] == github_key("o", "r", "notes.md")
+        assert plan.updates["b"]["doc_key"] == github_key("o", "r", " notes.md")
+        assert plan.updates["b"]["filename"] == " notes.md"
+
     def test_reddit_posts_with_one_title_stay_two_documents(self):
         plan = plan_stamp(
             SOURCE,

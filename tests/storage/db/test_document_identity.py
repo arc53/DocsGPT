@@ -92,9 +92,10 @@ class TestOriginKeys:
         assert ident.github_key("Arc53", "DocsGPT", "/docs/README.md") == "arc53/docsgpt:docs/README.md"
 
     def test_s3(self):
-        assert ident.s3_key("my-bucket", "/reports/2026/q1.pdf") == "s3://my-bucket/reports/2026/q1.pdf"
-        # A key is the object's name: case and inner slashes are its own.
+        assert ident.s3_key("my-bucket", "reports/2026/q1.pdf") == "s3://my-bucket/reports/2026/q1.pdf"
+        # A key is the object's name: case, inner and leading slashes and spaces are its own.
         assert ident.s3_key("b", "A//b.txt") == "s3://b/A//b.txt"
+        assert ident.s3_key("b", "/reports/q1.pdf") == "s3://b//reports/q1.pdf"
 
     @pytest.mark.parametrize("post_id", ["1abcde", "t3_1abcde", " 1ABCDE "])
     def test_reddit(self, post_id):
@@ -290,3 +291,34 @@ class TestManualChunksAndStaleness:
 
         meta = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="Mine")
         assert ident.records_from_chunks([{"text": "x", "metadata": {**meta, CHUNK_ORIGIN_FIELD: MANUAL_ORIGIN}}]) == []
+
+
+@pytest.mark.unit
+class TestDistinctUpstreamNamesKeepDistinctKeys:
+    """Review F19 / F20: two objects or files the origin keeps apart must not share a ``doc_key``."""
+
+    @pytest.mark.parametrize("one, other", [
+        ("reports/a.txt", "/reports/a.txt"),  # S3 keys may begin with "/"
+        ("a.txt", " a.txt"),
+        ("a.txt", "a.txt "),
+    ])
+    def test_s3_object_keys(self, one, other):
+        assert ident.s3_key("b", one) != ident.s3_key("b", other)
+
+    @pytest.mark.parametrize("one, other", [
+        ("notes.md", " notes.md"),  # git allows a leading space in a name
+        ("docs/notes.md", "docs/notes.md "),
+        ("a/b.md", "a\\b.md"),  # a backslash is an ordinary character in a git path
+    ])
+    def test_git_paths(self, one, other):
+        assert ident.github_key("o", "r", one) != ident.github_key("o", "r", other)
+
+    def test_merged_keys_lose_a_catalog_record(self):
+        """What the collision costs: one row for two documents."""
+        source = "3f0c9b1e-8d2a-4c5b-9e6f-7a8b9c0d1e2f"
+        chunks = []
+        for name in ("notes.md", " notes.md"):
+            key = ident.github_key("o", "r", name)
+            meta = ident.stamp_chunk_metadata({}, source, key, path=name, filename=name, title=name)
+            chunks.append({"text": f"text of {name!r}", "metadata": meta})
+        assert len(ident.records_from_chunks(chunks)) == 2

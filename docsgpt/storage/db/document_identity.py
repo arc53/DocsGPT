@@ -124,19 +124,28 @@ def url_key(url: Any) -> str:
 
 def github_key(owner: Any, repo: Any, path: Any) -> str:
     """The key of a file in a GitHub repository: ``owner/repo:path`` (owner and repo lower-cased, as GitHub
-    treats them; the path as git stores it)."""
-    file_path = "/".join(_path_parts(_required(path, "a path")))
+    treats them; the path as git stores it).
+
+    Only empty, ``.`` and ``..`` parts, which git never stores, are dropped: a
+    name's spaces and backslashes are its own (``" notes.md"`` and ``notes.md``
+    are two files).
+    """
+    parts = path.split("/") if isinstance(path, str) else []
+    file_path = "/".join(part for part in parts if part not in ("", ".", ".."))
     if not file_path:
         raise ValueError("A document key needs a path")
     return f"{_required(owner, 'an owner').lower()}/{_required(repo, 'a repository').lower()}:{file_path}"
 
 
 def s3_key(bucket: Any, key: Any) -> str:
-    """The key of an S3 object: ``s3://bucket/key``, the object key as S3 stores it (leading ``/`` dropped)."""
-    object_key = _required(key, "an object key").lstrip("/")
-    if not object_key:
+    """The key of an S3 object: ``s3://bucket/key``, the object key exactly as S3 stores it.
+
+    A leading ``/`` and surrounding spaces are part of an object's key
+    (``/a.txt``, `` a.txt`` and ``a.txt`` are three objects), so none is dropped.
+    """
+    if not isinstance(key, str) or not key:
         raise ValueError("A document key needs an object key")
-    return f"s3://{_required(bucket, 'a bucket')}/{object_key}"
+    return f"s3://{_required(bucket, 'a bucket')}/{key}"
 
 
 def reddit_key(post_id: Any) -> str:

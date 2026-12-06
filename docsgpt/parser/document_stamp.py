@@ -119,6 +119,11 @@ def _text(value: Any) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _verbatim(value: Any) -> Optional[str]:
+    """A non-blank string as it is (an upstream name whose spaces are its own); None for anything else."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _title(metadata: Mapping[str, Any], filename: Optional[str]) -> Optional[str]:
     """The chunk's own title when it has one, else the file name."""
     return _text(metadata.get("title")) or filename
@@ -182,12 +187,13 @@ def _github(metadata: Mapping[str, Any]) -> Optional[Identity]:
     The link's branch may hold ``/``, so the path is the one the loader also
     put in the chunk (``title``), checked to end the link.
     """
-    link = _text(metadata.get("source"))
+    link = _verbatim(metadata.get("source"))
     parts = urlsplit(link) if link else None
     segments = parts.path.strip("/").split("/") if parts else []
     if not parts or len(segments) < 4 or segments[2] != "blob":
         return None
-    file_path = _text(metadata.get("file_path")) or _text(metadata.get("title"))
+    # As git stores it: a name's own spaces count (``github_key``).
+    file_path = _verbatim(metadata.get("file_path")) or _verbatim(metadata.get("title"))
     if not file_path or not parts.path.endswith("/" + file_path.lstrip("/")):
         return None
     try:
@@ -202,12 +208,15 @@ def _github(metadata: Mapping[str, Any]) -> Optional[Identity]:
 def _s3(metadata: Mapping[str, Any]) -> Optional[Identity]:
     """An S3 object's key: the chunk's ``bucket`` and ``key``, else its ``s3://bucket/key`` source."""
     bucket, key = metadata.get("bucket"), metadata.get("key")
-    if not (_text(bucket) and _text(key)):
-        source = _text(metadata.get("source")) or ""
-        parts = urlsplit(source)
-        if parts.scheme != "s3" or not parts.netloc:
+    if not (_text(bucket) and isinstance(key, str) and key):
+        # The loader writes ``s3://{bucket}/{key}`` with the key as it is: everything after the
+        # one ``/`` that ends the bucket, a leading ``/``, a ``?`` or a ``#`` of the key's own included.
+        source = metadata.get("source")
+        if not isinstance(source, str) or not source.startswith("s3://"):
             return None
-        bucket, key = parts.netloc, parts.path
+        bucket, _, key = source[len("s3://"):].partition("/")
+        if not bucket:
+            return None
     try:
         doc_key = s3_key(bucket, key)
     except ValueError:
