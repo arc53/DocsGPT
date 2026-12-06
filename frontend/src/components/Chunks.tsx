@@ -128,6 +128,11 @@ interface ChunksProps {
    * or the flagged filter narrows it): the host's item bar shows it.
    */
   onTotalChange?: (total: number) => void;
+  /**
+   * A chunk was added, edited or deleted: the host reads its own totals
+   * again (the tree's token counts).
+   */
+  onChunksChanged?: () => void;
   controllerRef?: React.MutableRefObject<ChunksController | null>;
   /**
    * Whether the caller may change the source (`can(source, 'edit')`). False
@@ -256,6 +261,7 @@ const Chunks: React.FC<ChunksProps> = ({
   embedded = false,
   onOpenChunkChange,
   onTotalChange,
+  onChunksChanged,
   controllerRef,
   canEdit = true,
   linkedChunk,
@@ -628,6 +634,7 @@ const Chunks: React.FC<ChunksProps> = ({
       }
       closeSheet();
       fetchChunks();
+      onChunksChanged?.();
     } catch (e) {
       console.error(e);
       setSaveError('failed');
@@ -685,6 +692,7 @@ const Chunks: React.FC<ChunksProps> = ({
       setOpenChunk(edited);
       locateOpenChunk(edited);
       fetchChunks();
+      onChunksChanged?.();
     } catch (e) {
       console.error(e);
       setSaveError('failed');
@@ -707,6 +715,7 @@ const Chunks: React.FC<ChunksProps> = ({
     }
     // A page change fetches by itself; otherwise refresh this page.
     if (!closeChunk(Math.max(0, totalChunks - 1))) fetchChunks();
+    onChunksChanged?.();
   };
 
   const confirmDeleteChunk = (chunk: ChunkType) => {

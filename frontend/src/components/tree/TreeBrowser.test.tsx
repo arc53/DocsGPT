@@ -54,6 +54,7 @@ vi.mock('../../api/services/userService', () => ({
       ok: true,
       json: async () => ({ chunk_id: 'c1' }),
     })),
+    deleteChunk: vi.fn(async () => ({ ok: true })),
     getSourceDocument: vi.fn(async () => ({
       ok: true,
       json: async () => ({
@@ -399,6 +400,67 @@ describe('TreeBrowser', () => {
     expect(container.querySelector('table')?.className).toContain(
       'table-fixed',
     );
+  });
+
+  it("Added by hand's token total follows an edit and a delete inside it", async () => {
+    state.extra = { manual_chunks: { unattached: 2, unattached_tokens: 300 } };
+    state.chunks = [
+      { doc_id: 'm1', text: 'one', metadata: { token_count: 100 } },
+      { doc_id: 'm2', text: 'two', metadata: { token_count: 200 } },
+    ];
+    await render(NESTED);
+    await act(async () =>
+      (tableRow('settings.sources.addedByHand') as HTMLElement).click(),
+    );
+    const bar = () =>
+      container.querySelector('[data-testid="item-bar"]')?.textContent ?? '';
+    expect(bar()).toContain('"tokens":"300"');
+    const button = (text: string) =>
+      Array.from(document.body.querySelectorAll('button')).find(
+        (el) => el.textContent?.trim() === text,
+      )!;
+
+    // An edit that changes a chunk's length: the count stays, the tokens move.
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[data-slot="card"]')!
+        .click(),
+    );
+    await act(async () => button('modals.chunk.edit').click());
+    const field = document.body.querySelector<HTMLTextAreaElement>(
+      '[role="dialog"] textarea',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(field, 'one, longer now');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    state.extra = { manual_chunks: { unattached: 2, unattached_tokens: 350 } };
+    await act(async () => button('modals.chunk.save').click());
+    expect(bar()).toContain('"tokens":"350"');
+
+    // A delete: one chunk and its tokens leave the group.
+    const trigger = document.body.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.menuAlt"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger.click();
+    });
+    const del = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent === 'modals.chunk.delete')!;
+    await act(async () => del.click());
+    state.chunks = state.chunks.slice(1);
+    state.extra = { manual_chunks: { unattached: 1, unattached_tokens: 200 } };
+    await act(async () => button('modals.chunk.delete').click());
+    expect(userService.deleteChunk).toHaveBeenCalled();
+    expect(bar()).toContain('"tokens":"200"');
+    state.chunks = [];
   });
 
   it('an emptied Added by hand group closes and leaves the root', async () => {

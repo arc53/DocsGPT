@@ -1150,6 +1150,9 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
                 : { ...current, addedByHand: total },
             );
         }}
+        // The tree's token counts (a file's, Added by hand's) move with an
+        // add, an edit or a delete.
+        onChunksChanged={() => void refreshDirectory()}
         canEdit={canEdit}
         linkedChunk={file.id === linkedFile ? linkedChunk : undefined}
       />
