@@ -161,6 +161,17 @@ class TestPositions:
         for texts in by_parent.values():
             assert len(set(texts)) == 1
 
+    def test_children_of_repeated_text_keep_their_own_ranges(self):
+        text = "a" * 8 + " " + "a" * 8
+        chunker = _chars(ParentChildChunker(max_tokens=8, min_tokens=4))
+        chunks = chunker.chunk([Document(text=text, extra_info={"source": "x"})])
+
+        ranges = [(chunk.extra_info["char_start"], chunk.extra_info["char_end"]) for chunk in chunks]
+        assert ranges[:2] == [(0, 4), (4, 8)]
+        assert ranges == sorted(set(ranges))
+        for chunk in chunks:
+            assert text[chunk.extra_info["char_start"]:chunk.extra_info["char_end"]] == chunk.text
+
 
 @pytest.mark.unit
 class TestMergeSmallSections:

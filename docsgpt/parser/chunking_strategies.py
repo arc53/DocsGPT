@@ -357,12 +357,20 @@ class ParentChildChunker(_BaseStrategyChunker):
         child_size = self._child_size()
         for doc in documents:
             part_index = 0
+            # Parents and children are consecutive, lossless cuts of the text,
+            # so each child's range is known exactly: searching the text for it
+            # finds an earlier copy of a repeated passage instead.
+            parent_start = 0
             for parent_index, parent_text in enumerate(self._split_by_tokens(doc.text)):
+                child_start = parent_start
+                parent_start += len(parent_text)
                 if not parent_text.strip():
                     continue
                 for child_text in split_to_token_limit(
                     self.counter, parent_text, child_size
                 ):
+                    span = (child_start, child_start + len(child_text))
+                    child_start = span[1]
                     if not child_text.strip():
                         continue
                     child = Document(
@@ -376,7 +384,7 @@ class ParentChildChunker(_BaseStrategyChunker):
                             "token_count": self.counter.count(child_text),
                             "parent_text": parent_text,
                         },
-                        layout={"parent": parent_index},
+                        layout={"parent": parent_index, "span": span},
                     )
                     processed.append(child)
                     part_index += 1
