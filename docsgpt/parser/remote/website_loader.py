@@ -651,10 +651,10 @@ class WebsiteLoader(BaseRemote):
 
         Returns:
             One document per page: the pages first, then each site's, in entry
-            order. ``WEB_MAX_PAGES`` caps the total, so sites get what the
-            pages leave; page entries past it (a stored config read after the
-            cap was lowered) are left out in entry order, and ``report``
-            says so. Every fetch, discovery included, is charged to one
+            order. ``WEB_MAX_PAGES`` caps the total, pages kept unchanged (D22)
+            included, so sites get what the pages leave; page entries past it
+            (a stored config read after the cap was lowered) are left out in
+            entry order, and ``report`` says so. Every fetch, discovery included, is charged to one
             budget (``fetch_budget_for``), so failed or non-HTML fetches can't
             multiply across sites; no fetch starts after the load's deadline
             (``load_deadline_for``), and what is left then is reported like
@@ -694,7 +694,7 @@ class WebsiteLoader(BaseRemote):
                     continue
                 if key in seen:
                     continue
-                if len(documents) >= cap:
+                if self._page_count(seen) >= cap:
                     pages_cut += 1
                     continue
                 if fetches.deadline is not None and time.monotonic() >= fetches.deadline:
@@ -707,7 +707,7 @@ class WebsiteLoader(BaseRemote):
                 self.gone.update(page_loader.gone)
                 self.not_modified.update(page_loader.not_modified)
             else:
-                pages_left = 0 if fetches.spent() else min(cap - len(documents), fetches.remaining)
+                pages_left = 0 if fetches.spent() else min(cap - self._page_count(seen), fetches.remaining)
                 if pages_left < 1:
                     site_reports.append({
                         "url": entry["url"], "found_with": None, "pages": 0, "limit_reached": True,
@@ -755,6 +755,26 @@ class WebsiteLoader(BaseRemote):
             "limit_reached": bool(pages_cut or pages_late) or any(site["limit_reached"] for site in site_reports),
         }
         return dedupe_virtual_paths(documents)
+
+    def _page_count(self, loaded: Mapping[str, Any]) -> int:
+        """The pages the load holds so far: those it fetched and those kept unchanged (D22), each once.
+
+        A page kept on ``304 Not Modified`` stays in the source, so it counts
+        toward ``WEB_MAX_PAGES`` like a fetched one.
+
+        Args:
+            loaded: The fetched pages' documents, by ``page_key``.
+
+        Returns:
+            How many distinct pages that is.
+        """
+        held = set()
+        for doc_key in self.not_modified:
+            try:
+                held.add(page_key(doc_key))
+            except ValueError:
+                held.add(doc_key)
+        return len(held | set(loaded))
 
     @staticmethod
     def _load_site(

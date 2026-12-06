@@ -1853,3 +1853,50 @@ class TestFetchFailuresAreReported:
 
         assert loader.gone == {"https://x.io/gone", "https://x.io/old", "https://y.io/missing"}
         assert list(loader.fetch_failed) == ["https://x.io/down"]
+
+
+class TestCapCountsUnchangedPages:
+    """A page kept on ``304 Not Modified`` is one of the source's pages, so it counts toward WEB_MAX_PAGES."""
+
+    ETAG = {"ETag": '"v1"'}
+
+    @staticmethod
+    def _held(*urls):
+        from docsgpt.storage.db.document_identity import url_key
+
+        return {url_key(url): {"http_etag": '"v1"'} for url in urls}
+
+    def test_a_page_entry_past_the_cap_is_not_fetched_after_an_unchanged_one(self, web):
+        a, b = "https://x.io/a", "https://x.io/b"
+        fake = web({a: page("A") + (self.ETAG,), b: page("B")})
+        loader = WebsiteLoader()
+        loader.previous = self._held(a)
+        with patch("docsgpt.parser.remote.website_loader.settings") as fake_settings:
+            fake_settings.WEB_MAX_PAGES = 1
+            fake_settings.WEB_DEFAULT_PAGES = 1
+            docs = loader.load_data({"entries": [{"url": a, "mode": "page"}, {"url": b, "mode": "page"}]})
+
+        assert len(loader.not_modified) == 1
+        assert docs == [] and b not in fake.fetched
+        assert loader.report["limit_reached"] is True
+
+    def test_a_second_site_gets_only_what_an_unchanged_first_site_leaves(self, web):
+        first = [f"https://x.io/p{i}" for i in range(2)]
+        sites = {"https://x.io/sitemap.xml": urlset(*first)}
+        sites.update({url: page(url[-2:]) + (self.ETAG,) for url in first})
+        sites["https://y.io/"] = page("Y home", links=["/q"])
+        sites["https://y.io/q"] = page("Q")
+        web(sites)
+        loader = WebsiteLoader()
+        loader.previous = self._held(*first)
+        with patch("docsgpt.parser.remote.website_loader.settings") as fake_settings:
+            fake_settings.WEB_MAX_PAGES = 2
+            fake_settings.WEB_DEFAULT_PAGES = 2
+            docs = loader.load_data({"entries": [
+                {"url": "https://x.io/sitemap.xml", "mode": "site"},
+                {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+            ]})
+
+        assert len(loader.not_modified) == 2
+        # Two unchanged pages fill the 2-page cap: the second site adds none.
+        assert docs == []
