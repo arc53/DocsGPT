@@ -841,3 +841,67 @@ class TestSourceGraphChunk:
 
         assert response.status_code == 400
         mock_store.assert_not_called()
+
+
+#: Stored chunk metadata with keys no chunk route may return beside allowlisted ones.
+_LEAKY_METADATA = {
+    "title": "Account brief", "source": "inputs/brief.docx", "token_count": 170,
+    "loc": {"heading_path": ["Commercial"]},
+    "parent_text": "the whole parent section", "origin": {"state": "open"}, "api_token": "sk-secret",
+}
+
+
+@pytest.mark.unit
+class TestGraphRoutesAllowlistChunkMetadata:
+    """A graph route returns a chunk's allowlisted metadata only, as the citation ``/chunk`` route does."""
+
+    @staticmethod
+    def _assert_allowlisted(metadata):
+        assert metadata == {
+            "title": "Account brief", "source": "inputs/brief.docx", "token_count": 170,
+            "loc": {"heading_path": ["Commercial"]},
+        }
+
+    def test_the_node_detail_drops_unlisted_chunk_metadata(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceGraphNode
+
+        user = "u-graph-node-allowlist"
+        sid = _graphrag_source(pg_conn, user)
+        store = MagicMock()
+        store.count_unextracted_chunks.return_value = 0
+        store.get_node_detail.return_value = {
+            "id": "n1", "name": "Ada", "type": None, "description": None, "degree": 0, "doc_freq": 1,
+            "relationships": [], "relationships_total": 0,
+            "chunks": [{"chunk_id": "5", "text": "body", "metadata": dict(_LEAKY_METADATA),
+                        "document_title": "Account brief", "location": "§ Commercial", "doc_id": None}],
+        }
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=store
+        ), app.test_request_context(f"/api/sources/{sid}/graph/node/n1"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceGraphNode().get(sid, "n1")
+
+        assert response.status_code == 200
+        self._assert_allowlisted(response.json["node"]["chunks"][0]["metadata"])
+        assert "sk-secret" not in response.get_data(as_text=True)
+
+    def test_the_graph_chunk_drops_unlisted_chunk_metadata(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceGraphChunk
+
+        user = "u-graph-chunk-allowlist"
+        sid = _graphrag_source(pg_conn, user)
+        store = _chunk_store()
+        store.get_chunk_texts.return_value = {"7": {"text": "body", "metadata": dict(_LEAKY_METADATA)}}
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=store
+        ), app.test_request_context(f"/api/sources/{sid}/graph/chunk/7"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceGraphChunk().get(sid, "7")
+
+        assert response.status_code == 200
+        self._assert_allowlisted(response.json["chunk"]["metadata"])
+        assert "sk-secret" not in response.get_data(as_text=True)

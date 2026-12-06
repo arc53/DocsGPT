@@ -41,7 +41,11 @@ from docsgpt.api.user.sources.access import (
     load_source,
 )
 from docsgpt.api.user.base import get_vector_store
-from docsgpt.api.user.sources.chunks import manual_chunk_counts, remove_manual_chunks
+from docsgpt.api.user.sources.chunks import (
+    allowlisted_chunk_metadata,
+    manual_chunk_counts,
+    remove_manual_chunks,
+)
 from docsgpt.api.user.sources.upload import (
     _claim_task_or_get_cached,
     _read_idempotency_key,
@@ -3137,6 +3141,9 @@ class SourceGraphNode(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Node not found"}), 404
             )
+        for chunk in node.get("chunks") or []:
+            # Stored metadata can hold anything a loader or the chunk API wrote.
+            chunk["metadata"] = allowlisted_chunk_metadata(chunk.get("metadata"))
         _title_by_catalog(
             resolved_source_id,
             [*(node.get("chunks") or []),
@@ -3160,8 +3167,9 @@ class SourceGraphChunk(Resource):
             chunk_id: The chunk's id in the vector store.
 
         Returns:
-            Response: ``{"success", "chunk": {chunk_id, text, metadata,
-            document_title, location, doc_id}, "facts": [{id, source, type,
+            Response: ``{"success", "chunk": {chunk_id, text, metadata
+            (allowlisted, ``allowlisted_chunk_metadata``), document_title,
+            location, doc_id}, "facts": [{id, source, type,
             target, description, weight, source_node_id, target_node_id}]}``.
         """
         decoded_token = request.decoded_token
@@ -3201,7 +3209,12 @@ class SourceGraphChunk(Resource):
         if not found:
             return make_response(jsonify({"success": False, "message": "Chunk not found"}), 404)
         metadata = found.get("metadata") or {}
-        chunk = {"chunk_id": chunk_id, "text": found.get("text") or "", "metadata": metadata, **chunk_labels(metadata)}
+        chunk = {
+            "chunk_id": chunk_id,
+            "text": found.get("text") or "",
+            "metadata": allowlisted_chunk_metadata(metadata),
+            **chunk_labels(metadata),
+        }
         _title_by_catalog(resolved_source_id, [chunk])
         fact_keys = ("id", "source", "type", "target", "description", "weight", "source_node_id", "target_node_id")
         return make_response(
