@@ -167,6 +167,31 @@ class TestRetrieval:
         assert source["text"] == "Clean expanded parent context."
         assert child not in repr(source)
 
+    def test_a_blocked_child_takes_its_graph_relations_with_it_when_the_parent_passes(self, fake):
+        # GraphRAG attaches the relations of the child's row (the embedded chunk), so they were read from the
+        # blocked child, not from the parent that passed.
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Vault", "description": None}
+        doc = {**DOCS[0], "text": "Clean expanded parent context.", "matched_text": PAYLOAD,
+               "graph_relations": [edge]}
+        agent = _agent(rules(), retrieved_docs=[doc])
+
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert "Clean expanded parent context." in turn
+        assert '"Vault"' not in turn
+        assert "graph_relations" not in agent.retrieved_docs[0]
+
+    def test_a_passing_child_keeps_its_graph_relations(self, fake):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Vault", "description": None}
+        doc = {**DOCS[0], "text": "Clean expanded parent context. Refunds are issued within 30 days.",
+               "matched_text": "Refunds are issued within 30 days.", "graph_relations": [edge]}
+        agent = _agent(rules(), retrieved_docs=[doc])
+
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert '"Alder" --"streams_to"--> "Vault"' in turn
+        assert agent.retrieved_docs[0]["graph_relations"] == [edge]
+
     def test_the_verdict_carries_the_chunk_ref(self, fake):
         agent = _agent(rules(), retrieved_docs=[dict(d) for d in DOCS])
         agent._build_messages("system prompt", "q")

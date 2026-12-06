@@ -2203,8 +2203,10 @@ class BaseAgent(ABC):
                 if child_decision is not None and child_decision.blocked and not (
                     decision is not None and decision.blocked
                 ):
+                    # The graph relations are the child's row's, read from the blocked child text.
                     doc = {**doc}
                     doc.pop("matched_text", None)
+                    doc.pop("graph_relations", None)
             if decision is not None and decision.blocked and not doc.get("withheld"):
                 matched_text = doc.get("matched_text")
                 if isinstance(matched_text, str) and matched_text:
