@@ -171,9 +171,12 @@ def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
     return {**PAGE_HEADERS, **headers} if headers else None
 
 
+_CONDITIONAL_HEADERS = ("If-None-Match", "If-Modified-Since")
+
+
 def _is_conditional(headers: Optional[Dict[str, str]]) -> bool:
     """Whether request headers ask for the page only if it changed: a 304 is an answer only then."""
-    return bool(headers) and any(name in headers for name in ("If-None-Match", "If-Modified-Since"))
+    return bool(headers) and any(name in headers for name in _CONDITIONAL_HEADERS)
 
 
 def document_key(url: str) -> Optional[str]:
@@ -209,7 +212,8 @@ def fetch_page(
         max_bytes: The byte ceiling; ``None`` for a page's (``page_fetch_bytes``).
             A ``304 Not Modified`` to a conditional request
             (``conditional_headers``) is returned as it is, with no body.
-        headers: Request headers; ``None`` for ``PAGE_HEADERS``.
+        headers: Request headers; ``None`` for ``PAGE_HEADERS``. Its validators
+            go with the first request only: a redirect target is fetched whole.
         timeout: Seconds per connect and read.
         truncate: Keep the first ``max_bytes`` of a larger body; ``False``
             raises ``ResponseTooLargeError`` instead.
@@ -234,16 +238,21 @@ def fetch_page(
         raise CredentialsInUrlError(f"{without_userinfo(url)} has credentials in its address; not fetching it")
     current = url
     seen = {url}
+    sent = PAGE_HEADERS if headers is None else headers
     for hop in range(MAX_REDIRECTS + 1):
+        if hop:
+            # The validators name the page asked for, never where it now leads:
+            # another page must not answer 304 to them.
+            sent = {name: value for name, value in sent.items() if name not in _CONDITIONAL_HEADERS}
         body, response = pinned_fetch_bytes(
             current,
             max_bytes=page_fetch_bytes() if max_bytes is None else max_bytes,
-            headers=PAGE_HEADERS if headers is None else headers,
+            headers=sent,
             timeout=timeout,
             truncate=truncate,
         )
         status = response.status_code
-        if status == NOT_MODIFIED and _is_conditional(headers):
+        if status == NOT_MODIFIED and _is_conditional(sent):
             # The answer to a conditional request (``conditional_headers``): no body, nothing to follow.
             response._content = b""
             response.url = current

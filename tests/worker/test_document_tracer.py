@@ -2203,3 +2203,51 @@ class TestChangeDetectionEdges:
         bucket.reads.clear()
         assert remote_world.sync("s3", S3_DATA)["no_changes"] is True
         assert bucket.reads == []
+
+
+def _texts_by_url(world: "RemoteWorld") -> Dict[str, str]:
+    """Each stored page's text (its chunks joined), by the address its chunks carry."""
+    out: Dict[str, List[str]] = {}
+    for chunk in world.store().get_chunks():
+        meta = chunk["metadata"]
+        out.setdefault(meta.get("url") or meta.get("source"), []).append(chunk["text"])
+    return {url: " ".join(texts) for url, texts in out.items()}
+
+
+@pytest.mark.unit
+class TestWebsiteConditionalSyncEdges:
+    """A Website sync that fetches only what changed (D22): what a 304, a refresh or a setting may leave stale."""
+
+    LAST_MODIFIED = "Tue, 05 Mar 2024 10:00:00 GMT"
+
+    def test_a_page_that_now_redirects_is_not_kept_on_its_targets_304(self, remote_world, fake_web):
+        """Page A now redirects to page B; B must not answer A's validators and leave A's old text indexed."""
+        old, new = "https://docs.example.com/old", "https://docs.example.com/new"
+        sites = {old: page("Old", "The old page explains the retired setup in a full sentence.") + (
+            {"Last-Modified": self.LAST_MODIFIED},
+        )}
+        fake_web(sites)
+        remote_world.ingest("website", _site(old))
+
+        sites[old] = (301, new)
+        # B carries the same Last-Modified (a server comparing If-Modified-Since answers 304 to it).
+        sites[new] = page("New", "The new page explains the current setup in a full sentence.") + (
+            {"Last-Modified": self.LAST_MODIFIED},
+        )
+        remote_world.sync("website", _site(old))
+
+        texts = " ".join(_texts_by_url(remote_world).values())
+        assert "current setup" in texts
+        assert "retired setup" not in texts
+
+
+def _leaf_paths(tree: dict, prefix: str = "") -> List[str]:
+    """Every leaf path of a directory structure."""
+    out = []
+    for name, node in tree.items():
+        path = f"{prefix}{name}"
+        if isinstance(node, dict) and ("type" in node or "url" in node or "token_count" in node):
+            out.append(path)
+        elif isinstance(node, dict):
+            out.extend(_leaf_paths(node, f"{path}/"))
+    return out

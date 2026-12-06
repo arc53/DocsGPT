@@ -850,3 +850,36 @@ class TestPageFacts:
     def test_plain_text_keeps_the_response_facts(self):
         doc = page_document(b"# Notes\nplain", "text/markdown", URL, headers={"ETag": '"v1"'})
         assert (doc.extra_info["http_etag"], doc.extra_info["media_type"]) == ('"v1"', "text/markdown")
+
+
+class TestConditionalRedirects:
+    """A page's validators name that page; a redirect target never answers 304 to them."""
+
+    def test_a_redirect_target_is_fetched_without_the_original_pages_validators(self):
+        from docsgpt.parser.remote.page_content import conditional_headers
+
+        sent = {}
+
+        def hops(url, *, max_bytes, headers=None, timeout=10.0, total_timeout=None, truncate=False):
+            sent[url] = dict(headers or {})
+            response = requests.Response()
+            response.url = "http://93.184.216.34/pinned"
+            if url == "https://x.io/a":
+                response.status_code = 301
+                response.headers["Location"] = "/b"
+                return b"", response
+            # Page B happens to carry A's old Last-Modified: an Apache-style server answers 304 to it.
+            if (headers or {}).get("If-Modified-Since") == "Tue, 05 Mar 2024 10:00:00 GMT":
+                response.status_code = 304
+                return b"", response
+            response.status_code = 200
+            response.headers["Content-Type"] = "text/html"
+            return b"<html><body>Page B</body></html>", response
+
+        headers = conditional_headers({"http_last_modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
+        with patch("docsgpt.parser.remote.page_content.pinned_fetch_bytes", hops):
+            response = fetch_page("https://x.io/a", headers=headers)
+
+        assert "If-Modified-Since" not in sent["https://x.io/b"]
+        assert (response.status_code, response.url) == (200, "https://x.io/b")
+        assert b"Page B" in response.content
