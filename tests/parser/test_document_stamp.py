@@ -86,6 +86,51 @@ class TestStampedChunks:
         assert plan.stamped == 1
         assert {record.doc_key for record in plan.records} == {"a.md", "b.md"}
 
+    def test_an_upload_stamped_before_keeps_its_stored_hash_in_its_row(self):
+        """A visit after one whose row write failed: the chunks carry identity, the row still gets the file's hash."""
+        manifest = {"files": {"Справка/guide.md": {"path": "f3a9/guide.md"}}}
+        structure = {"f3a9/guide.md": {"type": "text/markdown", "size_bytes": 4, "sha256": "abc"}}
+        meta = stamp_chunk_metadata(
+            {"source": "f3a9/guide.md"}, SOURCE, "Справка/guide.md",
+            path="Справка/guide.md", filename="guide.md", title="Guide",
+        )
+
+        plan = plan_stamp(
+            SOURCE, {"type": "local", "sync_manifest": manifest}, [_chunk("a", **meta)], structure_files=structure,
+        )
+
+        assert plan.updates == {} and plan.stamped == 1
+        [record] = plan.records
+        assert (record.doc_key, record.title, record.content_hash) == ("Справка/guide.md", "Guide", "abc")
+
+    def test_a_connector_file_stamped_before_keeps_its_listed_id_and_version_in_its_row(self):
+        manifest = {"kind": "connector", "files": {"drive-1": {"path": "Team/plan.docx", "version": "v3"}}}
+        meta = stamp_chunk_metadata(
+            {"source": "Team/plan.docx"}, SOURCE, "drive-1", path="Team/plan.docx", filename="plan.docx", title="Plan",
+        )
+
+        plan = plan_stamp(
+            SOURCE, {"type": "connector:file", "remote_data": {"provider": "google_drive"}}, [_chunk("a", **meta)],
+            remote_files=manifest,
+        )
+
+        [record] = plan.records
+        assert (record.upstream_id, record.version) == ("drive-1", "v3")
+
+    def test_a_stamped_chunk_whose_key_another_rule_would_give_differently_keeps_its_own(self):
+        """Its identity is never rewritten; facts recovered under another key are not borrowed."""
+        manifest = {"files": {"renamed.md": {"path": "a.md"}}}
+        structure = {"a.md": {"type": "text/markdown", "size_bytes": 4, "sha256": "abc"}}
+        meta = stamp_chunk_metadata({"source": "a.md"}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+
+        plan = plan_stamp(
+            SOURCE, {"type": "local", "sync_manifest": manifest}, [_chunk("a", **meta)], structure_files=structure,
+        )
+
+        assert plan.updates == {}
+        [record] = plan.records
+        assert (record.doc_key, record.content_hash) == ("a.md", None)
+
     def test_a_chunk_added_by_hand_is_left_alone(self):
         """D23: it keeps what the chunk API gave it, and makes no document of its own."""
         plan = plan_stamp(SOURCE, {"type": "local"}, [_chunk("a", source="a.md", chunk_origin="manual")])

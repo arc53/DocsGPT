@@ -391,7 +391,8 @@ def plan_stamp(
 ) -> StampPlan:
     """What stamping a source writes: identity onto its legacy chunks, and its documents' rows.
 
-    A chunk that carries ``doc_id``, or was added by hand, is left alone. Every other chunk gets the
+    A chunk that carries ``doc_id``, or was added by hand, is left alone (the row of a chunk that
+    carries it still gains the facts its origin's rule recovers for the same key). Every other chunk gets the
     identity its origin's rule recovers (``stamp_chunk_metadata``; ``source``
     and every other key kept) or, without one, stays legacy.
 
@@ -406,8 +407,8 @@ def plan_stamp(
         The plan; ``records`` covers the documents stamped before as well.
     """
     listed = [_chunk_parts(chunk) for chunk in chunks]
-    legacy_meta = [meta for _, _, meta in listed if not meta.get("doc_id") and not is_manual_chunk(meta)]
-    origin, resolve = resolver_for(source, legacy_meta, remote_files, structure_files)
+    origin_meta = [meta for _, _, meta in listed if not is_manual_chunk(meta)]
+    origin, resolve = resolver_for(source, origin_meta, remote_files, structure_files)
     plan = StampPlan(origin=origin)
     identities: Dict[str, Identity] = {}
     with_identity: List[Dict[str, Any]] = []
@@ -418,6 +419,12 @@ def plan_stamp(
         if metadata.get("doc_id") and isinstance(metadata.get("doc_key"), str):
             plan.stamped += 1
             with_identity.append({"text": text, "metadata": metadata})
+            # Its identity stays; the facts its rule knows beside it (an upload's
+            # hash, a listed id and version) still reach the row, when the rule
+            # gives the same key (a visit after one whose row write failed).
+            known = resolve(metadata) if resolve and chunk_id else None
+            if known is not None and known.doc_key == metadata["doc_key"]:
+                identities.setdefault(known.doc_key, known)
             continue
         identity = resolve(metadata) if resolve and chunk_id else None
         if identity is None:
@@ -432,12 +439,10 @@ def plan_stamp(
         with_identity.append({"text": text, "metadata": stamped})
     records = records_from_chunks(with_identity)
     plan.records = [
-        replace(
-            record,
-            upstream_id=identities[record.doc_key].upstream_id,
-            version=identities[record.doc_key].version,
-            content_hash=identities[record.doc_key].content_hash,
-        ) if record.doc_key in identities else record
+        replace(record, **{
+            name: getattr(identities[record.doc_key], name) or getattr(record, name)
+            for name in ("upstream_id", "version", "content_hash")
+        }) if record.doc_key in identities else record
         for record in records
     ]
     return plan
