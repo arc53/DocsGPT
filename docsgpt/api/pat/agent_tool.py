@@ -492,8 +492,13 @@ CATALOG: tuple[Action, ...] = (
     Action("list_source_graph_nodes", "GET", "/api/sources/<string:source_id>/graph/nodes",
            "List a page of a source's knowledge-graph nodes, most connected first.", {"source_id": _req(_SOURCE_ID)}),
     Action("get_source_graph_node", "GET", "/api/sources/<string:source_id>/graph/node/<string:node_id>",
-           "Read one knowledge-graph node: its description and the chunks it links to.",
+           "Read one knowledge-graph node: its description, its relationships with the chunks cited behind each, "
+           "and the chunks it links to.",
            {"source_id": _req(_SOURCE_ID), "node_id": _req("The node's id, from get_source_graph.")}),
+    Action("get_source_graph_chunk", "GET", "/api/sources/<string:source_id>/graph/chunk/<string:chunk_id>",
+           "Read one chunk a knowledge-graph citation names, with the relationships it supports.",
+           {"source_id": _req(_SOURCE_ID),
+            "chunk_id": _req("The chunk's id, from a citation in get_source_graph_node.")}),
     # --- Folders (agents and knowledge) ---
     Action("list_folders", "GET", "/api/folders",
            "List this account's folders: one tree holding agents, sources, tools and prompts, with counts of each "

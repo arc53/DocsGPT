@@ -3060,11 +3060,46 @@ class SourceGraphNodes(Resource):
         )
 
 
+#: Most relationships a chunk reader lists as the chunk's facts.
+GRAPH_CHUNK_FACTS = 10
+#: Longest chunk id the graph chunk route looks up (pgvector's are serial numbers).
+_GRAPH_CHUNK_ID_MAX = 64
+
+
+def _title_by_catalog(source_id: str, items: list) -> None:
+    """Name each chunk or citation by its document's catalog title, where the catalog holds it.
+
+    ``items`` carry ``doc_id`` and ``document_title`` (``chunk_labels``); one
+    whose document the catalog doesn't hold, or a failed read, keeps the
+    chunk's own title.
+
+    Args:
+        source_id: The resolved source id.
+        items: Chunks and citations, changed in place.
+    """
+    doc_ids = {item.get("doc_id") for item in items if item.get("doc_id")}
+    if not doc_ids:
+        return
+    try:
+        with db_readonly() as conn:
+            titles = SourceDocumentsRepository(conn).titles(source_id, doc_ids)
+    except Exception as err:
+        current_app.logger.warning(f"Could not read document titles for {source_id}: {err}")
+        return
+    for item in items:
+        title = titles.get(item.get("doc_id") or "")
+        if title:
+            item["document_title"] = title
+
+
 @sources_ns.route("/sources/<string:source_id>/graph/node/<string:node_id>")
 class SourceGraphNode(Resource):
     @api.doc(
-        description="A graph node's description and its linked chunks (read "
-        "access: owner or shared)."
+        description="A graph node's description, its relationships with the "
+        "chunks cited behind each edge (quote, document, extraction model and "
+        "run), its linked chunks named by their document, how many documents "
+        "they come from and how many of the source's chunks are not extracted "
+        "(read access: owner or shared)."
     )
     def get(self, source_id, node_id):
         decoded_token = request.decoded_token
@@ -3087,7 +3122,11 @@ class SourceGraphNode(Resource):
         try:
             from docsgpt.graphrag.store import GraphStore
 
-            node = GraphStore().get_node_detail(resolved_source_id, node_id)
+            store = GraphStore()
+            node = store.get_node_detail(resolved_source_id, node_id)
+            if node is not None:
+                # Source-wide: the entity may be named in chunks not read yet.
+                node["not_extracted"] = store.count_unextracted_chunks(resolved_source_id)
         except Exception as err:
             current_app.logger.error(
                 f"Error fetching graph node {node_id} for {source_id}: {err}",
@@ -3098,4 +3137,78 @@ class SourceGraphNode(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Node not found"}), 404
             )
+        _title_by_catalog(
+            resolved_source_id,
+            [*(node.get("chunks") or []),
+             *(c for rel in node.get("relationships") or [] for c in rel.get("citations") or [])],
+        )
         return make_response(jsonify({"success": True, "node": node}), 200)
+
+
+@sources_ns.route("/sources/<string:source_id>/graph/chunk/<string:chunk_id>")
+class SourceGraphChunk(Resource):
+    @api.doc(
+        description="One chunk of a graphrag source, named by its document, "
+        "with the strongest relationships it supports (read access: owner or "
+        "shared). 404 when the source holds no such chunk."
+    )
+    def get(self, source_id, chunk_id):
+        """Return a chunk a graph citation opens, and its facts.
+
+        Args:
+            source_id: The source.
+            chunk_id: The chunk's id in the vector store.
+
+        Returns:
+            Response: ``{"success", "chunk": {chunk_id, text, metadata,
+            document_title, location, doc_id}, "facts": [{id, source, type,
+            target, description, weight, source_node_id, target_node_id}]}``.
+        """
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        if not chunk_id or len(chunk_id) > _GRAPH_CHUNK_ID_MAX:
+            return make_response(jsonify({"success": False, "message": "Invalid chunk id"}), 400)
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, _ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                resolved_source_id = str(doc["id"])
+        except Exception as err:
+            current_app.logger.error(
+                f"Error resolving source {source_id} for graph chunk: {err}",
+                exc_info=True,
+            )
+            return make_response(jsonify({"success": False}), 400)
+        try:
+            from docsgpt.graphrag.store import GraphStore, chunk_labels
+
+            store = GraphStore()
+            found = store.get_chunk_texts(resolved_source_id, [chunk_id]).get(chunk_id)
+            facts = (
+                store.relations_for_chunks(resolved_source_id, [chunk_id], per_chunk=GRAPH_CHUNK_FACTS).get(chunk_id)
+                if found else None
+            )
+        except Exception as err:
+            current_app.logger.error(
+                f"Error fetching graph chunk {chunk_id} for {source_id}: {err}",
+                exc_info=True,
+            )
+            return make_response(jsonify({"success": False}), 400)
+        if not found:
+            return make_response(jsonify({"success": False, "message": "Chunk not found"}), 404)
+        metadata = found.get("metadata") or {}
+        chunk = {"chunk_id": chunk_id, "text": found.get("text") or "", "metadata": metadata, **chunk_labels(metadata)}
+        _title_by_catalog(resolved_source_id, [chunk])
+        fact_keys = ("id", "source", "type", "target", "description", "weight", "source_node_id", "target_node_id")
+        return make_response(
+            jsonify({
+                "success": True,
+                "chunk": chunk,
+                "facts": [{key: fact.get(key) for key in fact_keys} for fact in facts or []],
+            }),
+            200,
+        )

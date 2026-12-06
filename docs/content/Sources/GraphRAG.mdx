@@ -173,14 +173,17 @@ curl -X PATCH https://your-docsgpt/api/sources/<source_id>/config \
 
 ## Visualizing the graph
 
-GraphRAG sources expose a **graph view** in the UI — an interactive network of the extracted entities and relationships. It is backed by two read endpoints:
+GraphRAG sources expose a **graph view** in the UI — an interactive network of the extracted entities and relationships. It is backed by three read endpoints:
 
 ```text
 GET /api/sources/<source_id>/graph                    # bounded {nodes, edges} overview
 GET /api/sources/<source_id>/graph/node/<node_id>     # one node and its neighbors
+GET /api/sources/<source_id>/graph/chunk/<chunk_id>   # one chunk and the relationships it supports
 ```
 
-The overview is bounded to a default node limit to keep large graphs responsive. Its `stats` carry the whole graph's `nodes` and `edges` counts, `not_extracted`, the source's chunks the graph does not cover (past the cap, failed, or still to come in a running build), and `needs_evidence_rebuild`, true when some fact was extracted before facts were kept per chunk. The node detail lists each relationship with its description, weight and the chunks it came from, the node's chunks in the order they were ingested, and its `aliases`.
+The overview is bounded to a default node limit to keep large graphs responsive. Its `stats` carry the whole graph's `nodes` and `edges` counts, `not_extracted`, the source's chunks the graph does not cover (past the cap, failed, or still to come in a running build), and `needs_evidence_rebuild`, true when some fact was extracted before facts were kept per chunk. The node detail lists each relationship with its description, weight and the chunks it came from, the node's chunks in the order they were ingested, and its `aliases`. Each relationship also cites up to three chunks behind it (`citations`), each with the quote that states it, its document's title and where in the document it sits, and the model and run that extracted it. A relationship from a graph built before facts were kept cites its chunks with no quote. The node detail also counts the documents its chunks come from (`documents_total`) and repeats `not_extracted`.
+
+In the entity panel, a relationship's arrow opens its links to that entity: each link's direction, strength out of 10, description and quote, and the document it came from. Opening a citation shows its chunk with the quote marked and the other facts the chunk supports.
 
 ## Related
 

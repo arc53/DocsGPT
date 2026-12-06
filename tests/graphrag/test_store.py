@@ -513,17 +513,19 @@ class TestGraphStoreLive:
         # Neighbour degree DESC, then neighbour id: alan and acme tie on 2.
         assert [r["id"] for r in rels[:2]] == sorted([ids["alan"], ids["acme"]])
         by_id = {r["id"]: r for r in rels}
+        # Each row names its edge too, apart from the neighbour.
+        assert len({r.pop("edge_id") for r in rels} - set(ids.values())) == 3
         assert by_id[ids["alan"]] == {
             "id": ids["alan"], "name": "Alan Turing", "type": "Person",
             "degree": 2, "edge_type": "knows", "direction": "out",
-            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [],
+            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [], "citations": [],
         }
         assert by_id[ids["acme"]]["edge_type"] == "works_at"
         assert by_id[ids["acme"]]["direction"] == "out"
         assert rels[2] == {
             "id": ids["grace"], "name": "Grace Hopper", "type": "PERSON",
             "degree": 1, "edge_type": "cites", "direction": "in",
-            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [],
+            "edge_description": None, "edge_weight": 1.0, "edge_chunk_ids": [], "citations": [],
         }
 
         assert detail["relationships_total"] == 3
@@ -1217,10 +1219,12 @@ class TestGraphStoreParameterization:
         sid = str(uuid.uuid4())
         nid = str(uuid.uuid4())
         other = str(uuid.uuid4())
+        edge = str(uuid.uuid4())
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
-            [(other, "Alan", "person", 2, "knows", "out", "met at a lecture", 2.0, ["c1"])],  # relationships
+            [(other, "Alan", "person", 2, "knows", "out", "met at a lecture", 2.0, ["c1"], edge)],  # relationships
             [],  # chunk ids
+            [],  # evidence behind the edges
             [],  # aliases
         ]
 
@@ -1229,7 +1233,8 @@ class TestGraphStoreParameterization:
         assert detail["relationships"] == [
             {"id": other, "name": "Alan", "type": "person", "degree": 2,
              "edge_type": "knows", "direction": "out",
-             "edge_description": "met at a lecture", "edge_weight": 2.0, "edge_chunk_ids": ["c1"]},
+             "edge_description": "met at a lecture", "edge_weight": 2.0, "edge_chunk_ids": ["c1"],
+             "edge_id": edge, "citations": []},
         ]
         rel_call = next(
             c for c in cursor.execute.call_args_list if "direction" in c.args[0]
@@ -1250,12 +1255,12 @@ class TestGraphStoreParameterization:
         monkeypatch.setattr(store_module, "MAX_NODE_RELATIONSHIPS", 2)
         sid = str(uuid.uuid4())
         nid = str(uuid.uuid4())
-        rel = (str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)
+        rel = (str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None, str(uuid.uuid4()))
         cursor.fetchone.side_effect = [
             (nid, "Ada", "person", "d", 1, 1),  # the node
             (1204,),  # relationships total
         ]
-        cursor.fetchall.side_effect = [[rel, rel], [], []]
+        cursor.fetchall.side_effect = [[rel, rel], [], [], []]
 
         detail = store.get_node_detail(sid, nid)
 
@@ -1276,7 +1281,8 @@ class TestGraphStoreParameterization:
         nid = str(uuid.uuid4())
         cursor.fetchone.return_value = (nid, "Ada", "person", "d", 1, 1)
         cursor.fetchall.side_effect = [
-            [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None)],
+            [(str(uuid.uuid4()), "Alan", "person", 2, "knows", "out", None, 1.0, None, str(uuid.uuid4()))],
+            [],
             [],
             [],
         ]
@@ -2759,7 +2765,9 @@ class TestGraphEvidenceLive:
         evidence = store.evidence_for(source_id, node_ids=[acme["id"]], edge_ids=[str(edge_id)], per_item=5)
 
         assert [item["chunk_id"] for item in evidence[acme["id"]]] == ["c1", "c2"]
-        assert evidence[str(edge_id)][0] == {"chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": None}
+        assert evidence[str(edge_id)][0] == {
+            "chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": None, "model": "gpt-x", "run_id": "run-1",
+        }
         relationships = store.entity_relationships(source_id, "Acme")
         assert relationships[0]["id"] == str(edge_id)
         assert relationships[0]["source_node_id"] == acme["id"]
@@ -2776,8 +2784,8 @@ class TestGraphEvidenceLive:
         assert store.entity_relationships(source_id, "Ada")[0]["id"] == edge
         # Without assertions the citation falls back to the chunks the graph links.
         evidence = store.evidence_for(source_id, node_ids=[ada], edge_ids=[edge])
-        assert evidence == {ada: [{"chunk_id": "c1", "evidence": None, "doc_id": None}],
-                            edge: [{"chunk_id": "c1", "evidence": None, "doc_id": None}]}
+        bare = {"chunk_id": "c1", "evidence": None, "doc_id": None, "model": None, "run_id": None}
+        assert evidence == {ada: [bare], edge: [bare]}
         # A delete keeps the old text, as before (D40).
         store.link_node_chunk(source_id, ada, "c2")
         store.delete_chunks(source_id, ["c1"])
@@ -2900,3 +2908,130 @@ class TestGraphEvidenceLive:
             cursor.execute("DELETE FROM sources WHERE id = %s;", (source_id,))
         conn.commit()
         assert store.source_ids() == []
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
+class TestNodeDetailEvidenceLive:
+    """M11 row 8: the node panel's evidence per relationship, and its chunks named by their document."""
+
+    PROVENANCE = {"model": "gpt-x", "provider": "openai", "prompt_version": "graph-extract-2", "run_id": "run-1"}
+    DOC = "6f1c3c1e-8a0d-4c55-9d8e-2b1c6a9b7d10"
+
+    @pytest.fixture
+    def store(self, postgresql, monkeypatch):
+        monkeypatch.setattr("docsgpt.vectorstore.base.get_embeddings", lambda: _FakeEmbeddings())
+        store = GraphStore(connection_string=_ephemeral_dsn(postgresql.info))
+        try:
+            store._ensure_tables()
+        except Exception as exc:
+            pytest.skip(f"pgvector extension unavailable: {exc}")
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS documents (id SERIAL PRIMARY KEY, text TEXT, metadata JSONB, source_id TEXT);"
+            )
+        conn.commit()
+        yield store
+        store.close()
+
+    @pytest.fixture
+    def source_id(self):
+        return str(uuid.uuid4())
+
+    @staticmethod
+    def _chunk(store, source_id, text, metadata):
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO documents (text, metadata, source_id) VALUES (%s, %s, %s) RETURNING id;",
+                (text, Jsonb(metadata), source_id),
+            )
+            chunk_id = str(cursor.fetchone()[0])
+        conn.commit()
+        return chunk_id
+
+    @staticmethod
+    def _entity(name):
+        from docsgpt.graphrag.naming import normalize_entity_name
+
+        return {"name": name, "normalized_name": normalize_entity_name(name), "type": "organization",
+                "description": f"{name}, a company"}
+
+    def _brief(self, store, source_id):
+        return self._chunk(
+            store, source_id, "Halvorsen has bought freight from Meridian since 2023.",
+            {"title": "Account brief", "source": "inputs/brief.docx", "doc_id": self.DOC,
+             "loc": {"heading_path": ["Commercial"]}},
+        )
+
+    def test_each_relationship_cites_its_chunk_with_the_quote_document_and_run(self, store, source_id):
+        chunk_id = self._brief(store, source_id)
+        store.apply_chunk(
+            source_id, chunk_id, [self._entity("Halvorsen"), self._entity("Meridian")],
+            [{"source": "Halvorsen", "target": "Meridian", "type": "customer_of", "weight": 9.0,
+              "description": "Halvorsen buys freight from Meridian.",
+              "evidence": "Halvorsen has bought freight from Meridian"}],
+            {}, provenance=self.PROVENANCE, doc_id=self.DOC,
+        )
+        halvorsen = store.get_node_by_normalized(source_id, "halvorsen")["id"]
+
+        detail = store.get_node_detail(source_id, halvorsen)
+
+        [rel] = detail["relationships"]
+        assert rel["edge_id"] and rel["edge_id"] != rel["id"]
+        assert rel["citations"] == [{
+            "chunk_id": chunk_id, "quote": "Halvorsen has bought freight from Meridian", "doc_id": self.DOC,
+            "document_title": "Account brief", "location": "§ Commercial", "model": "gpt-x", "run_id": "run-1",
+        }]
+        [chunk] = detail["chunks"]
+        assert chunk["document_title"] == "Account brief"
+        assert chunk["location"] == "§ Commercial"
+        assert chunk["doc_id"] == self.DOC
+        assert detail["documents_total"] == 1
+
+    def test_an_edge_built_before_evidence_cites_its_chunk_without_a_quote(self, store, source_id):
+        chunk_id = self._chunk(store, source_id, "Ada designed it.", {"source": "inputs/notes/ada.md"})
+        ada = store.upsert_node(source_id, "Ada", "ada")
+        engine = store.upsert_node(source_id, "Engine", "engine")
+        store.add_edge(source_id, ada, engine, "designed", weight=7.0, source_chunk_ids=[chunk_id])
+
+        [rel] = store.get_node_detail(source_id, ada)["relationships"]
+
+        assert rel["citations"] == [{
+            "chunk_id": chunk_id, "quote": None, "doc_id": None, "document_title": "ada.md",
+            "location": None, "model": None, "run_id": None,
+        }]
+
+    def test_documents_total_counts_every_chunk_past_the_cap(self, store, source_id):
+        node = store.upsert_node(source_id, "Ada", "ada")
+        other = "0b8e7a43-35d4-4a8a-8f87-6d6e0d4c1f21"
+        for index, doc_id in enumerate([self.DOC, self.DOC, other]):
+            store.link_node_chunk(
+                source_id, node, self._chunk(store, source_id, f"chunk {index}", {"doc_id": doc_id})
+            )
+        store.link_node_chunk(
+            source_id, node, self._chunk(store, source_id, "legacy", {"source": "inputs/legacy.md"})
+        )
+
+        detail = store.get_node_detail(source_id, node, max_chunks=1)
+
+        assert len(detail["chunks"]) == 1 and detail["chunks_total"] == 4
+        assert detail["documents_total"] == 3
+
+    def test_relations_for_chunks_name_each_endpoint_node(self, store, source_id):
+        chunk_id = self._brief(store, source_id)
+        store.apply_chunk(
+            source_id, chunk_id, [self._entity("Halvorsen"), self._entity("Meridian")],
+            [{"source": "Halvorsen", "target": "Meridian", "type": "customer_of", "weight": 9.0,
+              "description": "Halvorsen buys freight from Meridian."}],
+            {}, provenance=self.PROVENANCE, doc_id=self.DOC,
+        )
+        halvorsen = store.get_node_by_normalized(source_id, "halvorsen")["id"]
+        meridian = store.get_node_by_normalized(source_id, "meridian")["id"]
+
+        [fact] = store.relations_for_chunks(source_id, [chunk_id])[chunk_id]
+
+        assert fact["source_node_id"] == halvorsen and fact["target_node_id"] == meridian
+        assert fact["weight"] == 9.0

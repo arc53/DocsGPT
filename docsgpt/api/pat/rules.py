@@ -341,6 +341,9 @@ RULES: dict[tuple[str, str], Rule] = {
         "sources:read", (VIEW, "source_id")
     ),
     ("/api/sources/<string:source_id>/graph/nodes", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/graph/chunk/<string:chunk_id>", "GET"): _rule(
+        "sources:read", (VIEW, "source_id")
+    ),
     # Ingestion and attachment extraction both report through this poll.
     ("/api/task_status", "GET"): _rule(any_of=("sources:read", "sources:write", "chat:run"), open=True),
     ("/api/upload", "POST"): _rule("sources:write"),

@@ -236,6 +236,26 @@ class TestDeleteAndRead:
 
 
 @pytest.mark.unit
+class TestTitles:
+    def test_each_document_is_named_by_its_title_else_its_file_name(self, repo, source):
+        other = SourcesRepository(repo._conn).create("other", user_id="u")
+        repo.upsert(source["id"], [
+            DocumentRecord(doc_key="a.md", filename="a.md", title="Alpha"),
+            DocumentRecord(doc_key="b.md", filename="b.md", title="  "),
+            DocumentRecord(doc_key="c.md"),
+        ])
+        repo.upsert(other["id"], [DocumentRecord(doc_key="d.md", title="Delta")])
+        a, b, c = (str(document_id(source["id"], key)) for key in ("a.md", "b.md", "c.md"))
+        d = str(document_id(other["id"], "d.md"))
+
+        titles = repo.titles(source["id"], [a, b.upper(), c, d, "not-a-uuid"])
+
+        # Another source's document and one with no name are left out.
+        assert titles == {a: "Alpha", b: "b.md"}
+        assert repo.titles(source["id"], []) == {}
+
+
+@pytest.mark.unit
 class TestFetchFailures:
     """D1 (M06b): each document's failed syncs in a row, mirrored from the sync's per-path count."""
 

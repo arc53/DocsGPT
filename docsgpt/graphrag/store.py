@@ -54,6 +54,8 @@ GRAPH_NODE_LIST_MAX_LIMIT = 100
 GRAPH_NODE_LIST_MAX_PAGE = 1_000_000
 
 MAX_NODE_RELATIONSHIPS = 300
+# Chunks cited behind each relationship in a node's detail (the panel's evidence).
+EDGE_CITATIONS = 3
 
 # A node's derived description joins its most supported distinct descriptions,
 # at most this many, so a hub named in every chunk stays readable.
@@ -116,6 +118,30 @@ def entity_embedding_key(normalized_name: str, type_value: Optional[str]) -> Tup
         ``(normalized_name, graph_type_key(type_value))``.
     """
     return normalized_name, graph_type_key(type_value)
+
+
+def chunk_labels(metadata: Any) -> Dict[str, Optional[str]]:
+    """What the graph view names a chunk by: its document's title, where in it the chunk sits, its document id.
+
+    The labels the retrievers give a citation (``retriever.labels``), so a
+    chunk card, a relationship's citation and a chat citation read alike;
+    the route may replace the title with the document's catalog title.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        ``{document_title, location, doc_id}``; ``location`` and ``doc_id``
+        are ``None`` when the chunk does not know them.
+    """
+    from docsgpt.retriever.labels import display_title, document_id_of, location_of
+
+    metadata = metadata if isinstance(metadata, dict) else {}
+    return {
+        "document_title": display_title(metadata),
+        "location": location_of(metadata),
+        "doc_id": document_id_of(metadata),
+    }
 
 
 def _safe_identifier(name: str) -> str:
@@ -2082,8 +2108,10 @@ class GraphStore:
             per_item: Most chunks per node or edge.
 
         Returns:
-            ``{node or edge id: [{chunk_id, evidence, doc_id}]}``; an id with
-            nothing behind it is left out. Empty when the read fails.
+            ``{node or edge id: [{chunk_id, evidence, doc_id, model, run_id}]}``
+            (``model`` and ``run_id``: what extracted it, ``None`` for a chunk
+            with no assertion); an id with nothing behind it is left out.
+            Empty when the read fails.
         """
         nodes = [str(n) for n in node_ids or [] if n]
         edges = [str(e) for e in edge_ids or [] if e]
@@ -2097,7 +2125,8 @@ class GraphStore:
                 """
                 WITH asserted AS (
                     SELECT COALESCE(node_id, edge_id)::text AS item, chunk_id,
-                           max(evidence) AS evidence, max(doc_id::text) AS doc_id, min(created_at) AS first_at
+                           max(evidence) AS evidence, max(doc_id::text) AS doc_id, max(model) AS model,
+                           max(run_id) AS run_id, min(created_at) AS first_at
                     FROM graph_assertions
                     WHERE source_id = %(source)s
                       AND (node_id = ANY(%(nodes)s::uuid[]) OR edge_id = ANY(%(edges)s::uuid[]))
@@ -2105,12 +2134,12 @@ class GraphStore:
                 ),
                 linked AS (
                     SELECT c.node_id::text AS item, c.chunk_id, NULL::text AS evidence, NULL::text AS doc_id,
-                           NULL::timestamptz AS first_at
+                           NULL::text AS model, NULL::text AS run_id, NULL::timestamptz AS first_at
                     FROM graph_node_chunks c
                     WHERE c.source_id = %(source)s AND c.node_id = ANY(%(nodes)s::uuid[])
                       AND NOT EXISTS (SELECT 1 FROM asserted a WHERE a.item = c.node_id::text)
                     UNION ALL
-                    SELECT e.id::text, ids.chunk_id, NULL, NULL, NULL
+                    SELECT e.id::text, ids.chunk_id, NULL, NULL, NULL, NULL, NULL
                     FROM graph_edges e
                     CROSS JOIN LATERAL jsonb_array_elements_text(
                         CASE WHEN jsonb_typeof(e.source_chunk_ids) = 'array' THEN e.source_chunk_ids
@@ -2120,22 +2149,23 @@ class GraphStore:
                       AND NOT EXISTS (SELECT 1 FROM asserted a WHERE a.item = e.id::text)
                 ),
                 ranked AS (
-                    SELECT item, chunk_id, evidence, doc_id,
+                    SELECT item, chunk_id, evidence, doc_id, model, run_id,
                            row_number() OVER (
                                PARTITION BY item ORDER BY first_at NULLS LAST, length(chunk_id), chunk_id
                            ) AS place
                     FROM (SELECT * FROM asserted UNION ALL SELECT * FROM linked) every_item
                 )
-                SELECT item, chunk_id, evidence, doc_id FROM ranked
+                SELECT item, chunk_id, evidence, doc_id, model, run_id FROM ranked
                 WHERE place <= %(limit)s
                 ORDER BY item, place;
                 """,
                 {"source": source_id, "nodes": nodes, "edges": edges, "limit": limit},
             )
             result: Dict[str, List[Dict[str, Any]]] = {}
-            for item, chunk_id, evidence, doc_id in cursor.fetchall():
+            for item, chunk_id, evidence, doc_id, model, run_id in cursor.fetchall():
                 result.setdefault(str(item), []).append(
-                    {"chunk_id": str(chunk_id), "evidence": evidence, "doc_id": doc_id}
+                    {"chunk_id": str(chunk_id), "evidence": evidence, "doc_id": doc_id,
+                     "model": model, "run_id": run_id}
                 )
             return result
         except Exception as e:
@@ -2202,9 +2232,9 @@ class GraphStore:
             per_chunk: Most relationships per chunk.
 
         Returns:
-            ``{chunk id: [{id, source, type, target, description, weight}]}``,
-            strongest first; a chunk with none is left out. Empty when the read
-            fails.
+            ``{chunk id: [{id, source, type, target, description, weight,
+            source_node_id, target_node_id}]}``, strongest first; a chunk with
+            none is left out. Empty when the read fails.
         """
         ids = list(dict.fromkeys(str(c) for c in chunk_ids or [] if c))
         if not ids:
@@ -2214,7 +2244,7 @@ class GraphStore:
         try:
             cursor.execute(
                 """
-                SELECT c.chunk_id, e.id, s.name, e.type, d.name, e.description, e.weight
+                SELECT c.chunk_id, e.id, s.name, e.type, d.name, e.description, e.weight, s.id, d.id
                 FROM unnest(%(ids)s::text[]) AS c(chunk_id)
                 CROSS JOIN LATERAL (
                     SELECT g.id, g.src_node_id, g.dst_node_id, g.type,
@@ -2239,10 +2269,11 @@ class GraphStore:
                 {"ids": ids, "source": source_id, "limit": max(1, int(per_chunk))},
             )
             relations: Dict[str, List[Dict[str, Any]]] = {}
-            for chunk_id, edge_id, src, rel_type, dst, description, weight in cursor.fetchall():
+            for chunk_id, edge_id, src, rel_type, dst, description, weight, src_id, dst_id in cursor.fetchall():
                 relations.setdefault(str(chunk_id), []).append(
                     {"id": str(edge_id), "source": src, "type": rel_type, "target": dst,
-                     "description": description, "weight": weight}
+                     "description": description, "weight": weight,
+                     "source_node_id": str(src_id), "target_node_id": str(dst_id)}
                 )
             return relations
         except Exception as e:
@@ -2418,6 +2449,37 @@ class GraphStore:
         ids are pgvector document ids (SERIAL) cast to text to match the
         JSONB-sourced string ids without per-id round trips.
         """
+        return self._read_chunks(source_id, chunk_ids, with_text=True)
+
+    def get_chunk_metadata(self, source_id: str, chunk_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Map chunk ids to their metadata, without reading their text.
+
+        Args:
+            source_id: The source the chunks must belong to.
+            chunk_ids: The chunks.
+
+        Returns:
+            ``{chunk id: metadata}``; a chunk not found is left out. Empty
+            when the read fails.
+        """
+        return {
+            chunk_id: chunk["metadata"]
+            for chunk_id, chunk in self._read_chunks(source_id, chunk_ids, with_text=False).items()
+        }
+
+    def _read_chunks(
+        self, source_id: str, chunk_ids: List[str], with_text: bool
+    ) -> Dict[str, Dict[str, Any]]:
+        """Read chunks of the source from the pgvector table (see :meth:`get_chunk_texts`).
+
+        Args:
+            source_id: The source the chunks must belong to.
+            chunk_ids: The chunks.
+            with_text: Whether to read the text too (``None`` when not).
+
+        Returns:
+            ``{chunk id: {"text", "metadata"}}``; empty when the read fails.
+        """
         if not chunk_ids:
             return {}
         table, text_col, metadata_col, source_col = _pgvector_identifiers()
@@ -2431,7 +2493,7 @@ class GraphStore:
                     WHERE {source} = %s AND id::text = ANY(%s);
                     """
                 ).format(
-                    text=_identifier(text_col),
+                    text=_identifier(text_col) if with_text else sql.SQL("NULL"),
                     metadata=_identifier(metadata_col),
                     table=_identifier(table),
                     source=_identifier(source_col),
@@ -2445,6 +2507,52 @@ class GraphStore:
         except Exception as e:
             logging.error(f"Error getting chunk texts: {e}")
             return {}
+        finally:
+            cursor.close()
+            conn.rollback()
+
+    def count_chunk_documents(self, source_id: str, chunk_ids: List[str]) -> Optional[int]:
+        """How many documents the chunks come from.
+
+        A chunk counts by its document id; one stamped before documents had
+        ids counts by the file it names, and one naming neither by itself.
+
+        Args:
+            source_id: The source the chunks must belong to.
+            chunk_ids: The chunks.
+
+        Returns:
+            int | None: The count; ``None`` when the read fails.
+        """
+        if not chunk_ids:
+            return 0
+        table, _text_col, metadata_col, source_col = _pgvector_identifiers()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                sql.SQL(
+                    """
+                    SELECT count(DISTINCT COALESCE(
+                        'doc:' || NULLIF({metadata} ->> 'doc_id', ''),
+                        'file:' || NULLIF({metadata} ->> 'source', ''),
+                        'chunk:' || id::text
+                    ))
+                    FROM {table}
+                    WHERE {source} = %s AND id::text = ANY(%s);
+                    """
+                ).format(
+                    metadata=_identifier(metadata_col),
+                    table=_identifier(table),
+                    source=_identifier(source_col),
+                ),
+                (source_id, [str(c) for c in chunk_ids]),
+            )
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:
+            logging.error(f"Error counting the documents behind chunks: {e}")
+            return None
         finally:
             cursor.close()
             conn.rollback()
@@ -2469,13 +2577,24 @@ class GraphStore:
             node_id: The node's id.
             max_chunks: Most linked chunks to return.
 
+        Each relationship cites up to ``EDGE_CITATIONS`` chunks behind its
+        edge (``citations``), with the quote, document and extraction run of
+        its assertion; an edge from a graph built before assertions cites the
+        chunks it came from, with no quote (D40). Chunks and citations are
+        named by their document (:func:`chunk_labels`), and
+        ``documents_total`` counts the documents behind every linked chunk,
+        past the cap (``None`` when the count fails).
+
         Returns:
             dict | None: ``{id, name, type, description, degree, doc_freq,
             relationships: [{id, name, type, degree, edge_type, direction,
-            edge_description, edge_weight, edge_chunk_ids}], relationships_total,
-            chunks: [{chunk_id, text, metadata}], chunks_total, aliases}``
-            (``aliases``: the other names chunks gave it); ``None`` when
-            the node does not belong to the source or the read fails.
+            edge_description, edge_weight, edge_chunk_ids, edge_id,
+            citations: [{chunk_id, quote, doc_id, document_title, location,
+            model, run_id}]}], relationships_total, chunks: [{chunk_id, text,
+            metadata, document_title, location, doc_id}], chunks_total,
+            documents_total, aliases}`` (``aliases``: the other names chunks
+            gave it); ``None`` when the node does not belong to the source or
+            the read fails.
         """
         conn = self._get_connection()
         try:
@@ -2525,9 +2644,12 @@ class GraphStore:
                     "chunk_id": cid,
                     "text": texts.get(cid, {}).get("text", ""),
                     "metadata": texts.get(cid, {}).get("metadata", {}),
+                    **chunk_labels(texts.get(cid, {}).get("metadata")),
                 }
                 for cid in chunk_ids
             ]
+            node["documents_total"] = self.count_chunk_documents(source_id, all_chunk_ids)
+            self._cite_relationships(source_id, relationships)
             node["aliases"] = self.node_aliases(source_id, [node_id]).get(str(node_id), [])
             return node
         except Exception as e:
@@ -2535,6 +2657,37 @@ class GraphStore:
             return None
         finally:
             conn.rollback()
+
+    def _cite_relationships(self, source_id: str, relationships: List[Dict[str, Any]]) -> None:
+        """Add each relationship's ``citations``: the chunks behind its edge, named by their document.
+
+        A chunk the vector index no longer holds is left out.
+
+        Args:
+            source_id: The source.
+            relationships: Rows of :meth:`_node_relationships`, changed in place.
+        """
+        edge_ids = [rel["edge_id"] for rel in relationships if rel.get("edge_id")]
+        evidence = self.evidence_for(source_id, edge_ids=edge_ids, per_item=EDGE_CITATIONS) if edge_ids else {}
+        cited = list(dict.fromkeys(row["chunk_id"] for rows in evidence.values() for row in rows))
+        metadata = self.get_chunk_metadata(source_id, cited) if cited else {}
+        for rel in relationships:
+            citations = []
+            for row in evidence.get(rel.get("edge_id"), []):
+                # A chunk the index no longer holds can't be opened: no citation.
+                if row["chunk_id"] not in metadata:
+                    continue
+                labels = chunk_labels(metadata[row["chunk_id"]])
+                citations.append({
+                    "chunk_id": row["chunk_id"],
+                    "quote": row.get("evidence") or None,
+                    "doc_id": row.get("doc_id") or labels["doc_id"],
+                    "document_title": labels["document_title"],
+                    "location": labels["location"],
+                    "model": row.get("model"),
+                    "run_id": row.get("run_id"),
+                })
+            rel["citations"] = citations
 
     def _node_relationships(
         self, conn, source_id: str, node_id: str
@@ -2548,7 +2701,8 @@ class GraphStore:
 
         Returns:
             list: ``[{id, name, type, degree, edge_type, direction,
-            edge_description, edge_weight, edge_chunk_ids}]`` where
+            edge_description, edge_weight, edge_chunk_ids, edge_id}]`` where
+            ``id`` is the neighbour's, ``edge_id`` the edge's,
             ``direction`` is ``"out"`` when the node is the edge's source and
             ``edge_chunk_ids`` are the chunks the edge was extracted from,
             ordered by neighbour degree descending, neighbour id, edge type.
@@ -2560,7 +2714,7 @@ class GraphStore:
                 """
                 SELECT o.id, o.name, o.type, o.degree, e.type,
                        CASE WHEN e.src_node_id = %s THEN 'out' ELSE 'in' END AS direction,
-                       e.description, e.weight, e.source_chunk_ids
+                       e.description, e.weight, e.source_chunk_ids, e.id
                 FROM graph_edges e
                 JOIN graph_nodes o
                   ON o.id = CASE WHEN e.src_node_id = %s
@@ -2588,6 +2742,7 @@ class GraphStore:
                     "edge_description": row[6],
                     "edge_weight": row[7],
                     "edge_chunk_ids": [str(c) for c in row[8]] if isinstance(row[8], list) else [],
+                    "edge_id": str(row[9]),
                 }
                 for row in cursor.fetchall()
             ]

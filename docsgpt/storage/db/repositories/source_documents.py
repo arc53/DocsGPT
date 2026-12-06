@@ -363,6 +363,30 @@ class SourceDocumentsRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def titles(self, source_id: Any, doc_ids: Iterable[Any]) -> Dict[str, str]:
+        """The name each of the source's documents goes by: its title, else its file name.
+
+        Args:
+            source_id: The source.
+            doc_ids: Document ids; anything but a UUID is skipped.
+
+        Returns:
+            ``{doc id: name}``; a document the catalog doesn't hold, or with
+            neither, is left out.
+        """
+        ids = sorted({str(uuid.UUID(str(d))) for d in doc_ids if looks_like_uuid(d)})
+        if not ids:
+            return {}
+        result = self._conn.execute(
+            text(
+                "SELECT id::text, COALESCE(NULLIF(btrim(title), ''), NULLIF(btrim(filename), '')) "
+                "FROM source_documents WHERE source_id = CAST(:source_id AS uuid) "
+                "AND id = ANY(CAST(:ids AS uuid[]))"
+            ),
+            {"source_id": str(source_id), "ids": ids},
+        )
+        return {row[0]: row[1] for row in result.fetchall() if row[1]}
+
     def get_by_key(self, source_id: Any, doc_key: str) -> Optional[Dict[str, Any]]:
         """The row of the source's document ``doc_key``, or ``None``."""
         row = self._conn.execute(
