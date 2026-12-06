@@ -5167,23 +5167,31 @@
         "errors": {
           "failed": "Échec du test de récupération. Veuillez réessayer."
         },
+        "filter": {
+          "afterSearch": "Sur ce magasin vectoriel, le filtre s’applique après la recherche, donc moins de fragments peuvent revenir.",
+          "anyDate": "N’importe quelle date",
+          "from": "Du",
+          "path": "Le chemin commence par",
+          "title": "Filtre",
+          "to": "Au"
+        },
+        "filteredAfterSearch": "filtré après la recherche",
         "latency": "{{ms}} ms",
         "noScore": "aucun score",
         "noScoreHint": "Ce moteur de récupération classe les fragments sans produire de score comparable par fragment.",
-        "notSavedHint": "Ces paramètres ne servent qu’à ce test — ils ne sont pas enregistrés dans la source. Modifiez-les dans les paramètres de la source pour les rendre permanents.",
-        "notSavedHintEditor": "Ces paramètres ne servent qu’à ce test tant que vous ne les enregistrez pas dans la source.",
         "queryPlaceholder": "Posez une question à laquelle cette source devrait répondre…",
         "relevance": "pertinence",
         "relevanceRun": {
           "applied": "ordonnés par pertinence en {{ms}} ms",
           "fallback": "modèle de pertinence non utilisé ({{reason}}), ordre du moteur de récupération conservé"
         },
+        "reset": "Réinitialiser",
         "resultSummary_many": "{{count}} fragments récupérés · {{retriever}}",
         "resultSummary_one": "{{count}} fragment récupéré · {{retriever}}",
         "resultSummary_other": "{{count}} fragments récupérés · {{retriever}}",
         "run": "Exécuter",
+        "runToSave": "Lancez le test pour enregistrer ces paramètres.",
         "saveToSource": "Enregistrer dans la source",
-        "savedToSource": "Enregistré. La source utilise désormais les paramètres testés.",
         "scoreKinds": {
           "cosine_similarity": "similarité",
           "l2_distance": "distance",
@@ -5193,9 +5201,10 @@
         "showLess": "Afficher moins",
         "showMore": "Afficher le fragment entier",
         "strictness": "Pertinence pour ce test",
-        "subtitle": "Visualisez les fragments qu’une requête récupère réellement depuis « {{name}} », avec le véritable pipeline de récupération.",
-        "subtitleGeneric": "Visualisez les fragments qu’une requête récupère réellement, avec le véritable pipeline de récupération.",
-        "title": "Tester la récupération"
+        "subtitle": "Voyez quels fragments une requête récupère depuis « {{name}} ».",
+        "subtitleGeneric": "Voyez quels fragments une requête récupère.",
+        "title": "Tester la récupération",
+        "unsavedChanges": "Modifications non enregistrées"
       },
       "title": "Gérez ici tous les fichiers sources auxquels vous avez accès et ceux que vous avez importés.",
       "tokenCount": "{{tokens}} jetons",

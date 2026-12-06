@@ -4936,21 +4936,29 @@
         "errors": {
           "failed": "检索测试失败，请重试。"
         },
+        "filter": {
+          "afterSearch": "在此向量存储上，筛选在搜索之后进行，因此返回的文本块可能会更少。",
+          "anyDate": "任意日期",
+          "from": "起始日期",
+          "path": "路径开头为",
+          "title": "筛选",
+          "to": "结束日期"
+        },
+        "filteredAfterSearch": "搜索后筛选",
         "latency": "{{ms}} 毫秒",
         "noScore": "无得分",
         "noScoreHint": "此检索器对文本块进行排序，但不会产生可比较的单块得分。",
-        "notSavedHint": "这些设置仅用于本次测试，不会保存到来源。如需永久生效，请在来源设置中修改。",
-        "notSavedHintEditor": "这些设置在保存到来源之前仅用于本次测试。",
         "queryPlaceholder": "输入一个此来源应能回答的问题...",
         "relevance": "相关度",
         "relevanceRun": {
           "applied": "已在 {{ms}} ms 内按相关度排序",
           "fallback": "未使用相关度模型（{{reason}}），保留检索器顺序"
         },
+        "reset": "重置",
         "resultSummary": "检索到 {{count}} 个文本块 · {{retriever}}",
         "run": "运行",
+        "runToSave": "运行测试以保存这些设置。",
         "saveToSource": "保存到来源",
-        "savedToSource": "已保存。该来源现在使用你测试过的设置。",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距离",
@@ -4960,9 +4968,10 @@
         "showLess": "收起",
         "showMore": "显示完整文本块",
         "strictness": "本次测试的相关度",
-        "subtitle": "使用真实的检索流程，查看查询实际从“{{name}}”检索到的文本块。",
-        "subtitleGeneric": "使用真实的检索流程，查看查询实际检索到的文本块。",
-        "title": "测试检索"
+        "subtitle": "查看查询从“{{name}}”检索到哪些文本块。",
+        "subtitleGeneric": "查看查询检索到哪些文本块。",
+        "title": "测试检索",
+        "unsavedChanges": "未保存的更改"
       },
       "title": "在这里您可以管理所有可用的源文件以及您上传的文件。",
       "tokenCount": "{{tokens}} 个令牌",

@@ -5003,22 +5003,30 @@
         "errors": {
           "failed": "Retrieval test failed. Please try again."
         },
+        "filter": {
+          "afterSearch": "On this vector store the filter runs after the search, so fewer chunks may come back.",
+          "anyDate": "Any date",
+          "from": "From",
+          "path": "Path starts with",
+          "title": "Filter",
+          "to": "To"
+        },
+        "filteredAfterSearch": "filtered after the search",
         "latency": "{{ms}} ms",
         "noScore": "no score",
         "noScoreHint": "This retriever ranks chunks without producing a comparable per-chunk score.",
-        "notSavedHint": "These settings are only used for this test — they are not saved to the source. Change them in Source settings to make them permanent.",
-        "notSavedHintEditor": "These settings are only used for this test until you save them to the source.",
         "queryPlaceholder": "Ask something this source should answer...",
         "relevance": "relevance",
         "relevanceRun": {
           "applied": "ordered by relevance in {{ms}} ms",
           "fallback": "relevance model not used ({{reason}}), retriever order kept"
         },
+        "reset": "Reset",
         "resultSummary_one": "{{count}} chunk retrieved · {{retriever}}",
         "resultSummary_other": "{{count}} chunks retrieved · {{retriever}}",
         "run": "Run",
+        "runToSave": "Run the test to save these settings.",
         "saveToSource": "Save to source",
-        "savedToSource": "Saved. The source now uses the settings you tested.",
         "scoreKinds": {
           "cosine_similarity": "similarity",
           "l2_distance": "distance",
@@ -5028,9 +5036,10 @@
         "showLess": "Show less",
         "showMore": "Show full chunk",
         "strictness": "Relevance for this test",
-        "subtitle": "See the chunks a query actually retrieves from \"{{name}}\", using the real retrieval pipeline.",
-        "subtitleGeneric": "See the chunks a query actually retrieves, using the real retrieval pipeline.",
-        "title": "Test retrieval"
+        "subtitle": "See which chunks a query retrieves from \"{{name}}\".",
+        "subtitleGeneric": "See which chunks a query retrieves.",
+        "title": "Test retrieval",
+        "unsavedChanges": "Unsaved changes"
       },
       "title": "Here you can manage all of the source file that are available to you and those you have uploaded.",
       "tokenCount": "{{tokens}} tokens",

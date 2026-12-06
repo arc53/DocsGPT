@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -9,7 +9,8 @@ import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { EmptyState } from '../components/ui/empty-state';
 import { Input } from '../components/ui/input';
-import { Modal } from '../components/ui/modal';
+import { MetaItem, MetaLine } from '../components/ui/meta-line';
+import { Modal, ModalActions } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
 import { SettingRow, SettingRows } from '../components/ui/setting-row';
 import { Switch } from '../components/ui/switch';
@@ -30,6 +31,13 @@ import { selectToken } from '../preferences/preferenceSlice';
 import { can } from '../utils/accessUtils';
 import { EMPTY_VALUE } from '../utils/dateTimeUtils';
 
+import DocumentFilterFields, {
+  type DocumentFilterPayload,
+  type DocumentFilterValue,
+  EMPTY_DOCUMENT_FILTER,
+  documentFilterPayload,
+} from './components/DocumentFilterFields';
+
 import RetrievalOptions, {
   configToOptions,
   type DecisionFeatures,
@@ -43,6 +51,7 @@ import RetrievalOptions, {
   strictnessOf,
   withStrictness,
 } from './components/RetrievalOptions';
+import { revealElement } from './logsLinks';
 
 /** One retrieved chunk as returned by POST /api/sources/<id>/search. */
 export type RetrievedChunk = {
@@ -59,6 +68,15 @@ export type RetrievedChunk = {
   // The decision model's p(relevant), when a relevance stage ordered the
   // result by it.
   relevance?: number | null;
+  // The allowlisted facts the model is shown with the chunk (D27): its
+  // document's title, where in the document it sits, and so on.
+  metadata?: {
+    title?: string;
+    url?: string;
+    date?: string;
+    author?: string;
+    location?: string;
+  };
 };
 
 /** A chunk the stages received, as `compare` lists them in retriever order. */
@@ -88,6 +106,13 @@ type RetrievalResult = {
   chunks: RetrievedChunk[];
   relevance?: RelevanceRun | null;
   candidates?: RetrievalCandidate[];
+  // The document filter the test ran with, and whether the store applied it
+  // in the search or after a wider one; null without a filter.
+  filter?:
+    | (DocumentFilterPayload & {
+        applied: 'in_search' | 'after_search';
+      })
+    | null;
 };
 
 interface TestRetrievalModalProps {
@@ -266,6 +291,109 @@ export function CandidateComparison({
   );
 }
 
+/**
+ * A chunk's text, clamped to three lines, with "Show full chunk" only when
+ * the clamp cuts something off. Measured while clamped, so the link stays
+ * (as "Show less") once the chunk is open.
+ */
+function ChunkPreview({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const ref = useRef<HTMLParagraphElement>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, text]);
+
+  return (
+    <>
+      {/* Chunks routinely start and end with blank lines; left in, the
+          collapsed clamp spends its 3 lines on nothing and the preview looks
+          empty. */}
+      <p
+        ref={ref}
+        className={cn(
+          'text-muted-foreground text-sm whitespace-pre-wrap',
+          !open && 'line-clamp-3',
+        )}
+      >
+        {text.trim()}
+      </p>
+      {(cut || open) && (
+        <Button
+          type="button"
+          variant="link"
+          size="xs"
+          onClick={() => setOpen((o) => !o)}
+          className="-ml-2 self-start"
+        >
+          {open
+            ? t('settings.sources.testRetrieval.showLess')
+            : t('settings.sources.testRetrieval.showMore')}
+        </Button>
+      )}
+    </>
+  );
+}
+
+/**
+ * One retrieved chunk: rank, its document's title (the file name for a
+ * chunk without one), the score on the right, then a meta line with where in
+ * the document it sits and its tokens.
+ */
+export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
+  const { t } = useTranslation();
+  const name =
+    chunk.metadata?.title || chunk.filename || chunk.title || chunk.source;
+  return (
+    <Card variant="outline" className="gap-2">
+      <div className="flex flex-row items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-row items-center gap-2">
+          <Badge variant="neutral" className="font-mono">
+            #{chunk.rank}
+          </Badge>
+          <span
+            className="text-foreground truncate text-sm font-medium"
+            title={chunk.source ?? undefined}
+          >
+            {name}
+          </span>
+        </div>
+        <div className="flex shrink-0 flex-row items-center gap-3 pt-0.5">
+          <ScoreBadge chunk={chunk} />
+          <RelevanceScore relevance={chunk.relevance} />
+        </div>
+      </div>
+      {/* The muted 12px type a CardFooter gives a MetaLine elsewhere. */}
+      <div className="text-muted-foreground text-xs">
+        <MetaLine>
+          {chunk.metadata?.location ? (
+            <MetaItem>{chunk.metadata.location}</MetaItem>
+          ) : null}
+          <MetaItem>
+            {chunk.tokens} {t('settings.sources.tokensUnit')}
+          </MetaItem>
+        </MetaLine>
+      </div>
+      <ChunkPreview text={chunk.text} />
+    </Card>
+  );
+}
+
+/** Two retrieval blocks hold the same settings. */
+const sameRetrieval = (
+  a: SourceRetrievalConfig | null | undefined,
+  b: SourceRetrievalConfig | null | undefined,
+) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
 export default function TestRetrievalModal({
   modalState,
   setModalState,
@@ -283,19 +411,24 @@ export default function TestRetrievalModal({
     t(`settings.sources.testRetrieval.${key}`, opts ?? {});
 
   const [query, setQuery] = useState('');
-  const [options, setOptions] = useState<RetrievalOptionsValue>(() =>
+  // The source's settings as saved: where the form starts, what Reset puts
+  // back and what the form is compared with. A save moves it to the form.
+  const [saved, setSaved] = useState<RetrievalOptionsValue>(() =>
     configToOptions(document?.config),
+  );
+  const [options, setOptions] = useState<RetrievalOptionsValue>(saved);
+  const [filter, setFilter] = useState<DocumentFilterValue>(
+    EMPTY_DOCUMENT_FILTER,
   );
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RetrievalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [compare, setCompare] = useState(false);
   // The retrieval block the shown result ran with: what "Save to source" saves.
   const [tested, setTested] = useState<SourceRetrievalConfig | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const summaryRef = useRef<HTMLDivElement>(null);
   // Comparing with retriever order and picking a strictness show what the
   // relevance model changes, so they are offered only where it is on.
   const relevanceAvailable = decision.relevance;
@@ -303,39 +436,46 @@ export default function TestRetrievalModal({
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
-      setOptions(configToOptions(document?.config));
+      const initial = configToOptions(document?.config);
+      setSaved(initial);
+      setOptions(initial);
+      setFilter(EMPTY_DOCUMENT_FILTER);
       setQuery('');
       setResult(null);
       setError(null);
       setRunning(false);
-      setExpanded(new Set());
       setCompare(false);
       setTested(null);
       setSaving(false);
-      setSaved(false);
       setSaveError(null);
     }
   }, [modalState, document]);
+
+  // A run brings its result summary into view: with the settings open the
+  // results start below the fold.
+  useEffect(() => {
+    if (result) revealElement(summaryRef.current, 'start');
+  }, [result]);
 
   const closeModal = () => setModalState('INACTIVE');
 
   const prescreenValid = isPrescreenConfigValid(options);
   const canRun = !!document?.id && !!query.trim() && !running && prescreenValid;
   const retrieval = optionsToConfig(options).retrieval;
+  // The form differs from the source's saved retrieval settings.
+  const changed = !sameRetrieval(retrieval, optionsToConfig(saved).retrieval);
   // Saves only what the shown result ran with, so a form edited since does
   // not land on the source untested.
   const testedShown =
-    !!result &&
-    tested !== null &&
-    JSON.stringify(tested) === JSON.stringify(retrieval);
+    !!result && tested !== null && sameRetrieval(tested, retrieval);
 
   const handleRun = async (next: RetrievalOptionsValue = options) => {
     if (!document?.id || !query.trim() || running) return;
     if (!isPrescreenConfigValid(next)) return;
     const ran = optionsToConfig(next).retrieval ?? null;
+    const documentFilter = documentFilterPayload(filter);
     setRunning(true);
     setError(null);
-    setSaved(false);
     setSaveError(null);
     try {
       const response = await userService.testSourceRetrieval(
@@ -345,6 +485,7 @@ export default function TestRetrievalModal({
           // Send the form's retrieval block as an ad-hoc override — the backend
           // never persists it, so the source's saved config is untouched.
           retrieval: ran,
+          ...(documentFilter ? { filter: documentFilter } : {}),
           ...(relevanceAvailable && compare ? { compare: true } : {}),
         },
         token,
@@ -358,7 +499,6 @@ export default function TestRetrievalModal({
       }
       setResult(data as RetrievalResult);
       setTested(ran);
-      setExpanded(new Set());
     } catch {
       setError(tr('errors.failed'));
       setResult(null);
@@ -375,12 +515,16 @@ export default function TestRetrievalModal({
     handleRun(next);
   };
 
+  const reset = () => {
+    setOptions(saved);
+    setSaveError(null);
+  };
+
   // The PATCH keeps the sections it is not sent, so the tested retrieval
   // block goes alone and chunking and graph stay as saved.
   const handleSave = async () => {
-    if (!document?.id || !testedShown || !canSave) return;
+    if (!document?.id || !testedShown || !canSave || !tested) return;
     setSaving(true);
-    setSaved(false);
     setSaveError(null);
     try {
       const response = await userService.updateSourceConfig(
@@ -398,7 +542,8 @@ export default function TestRetrievalModal({
         );
         return;
       }
-      setSaved(true);
+      // The form is the source's now, so the footer goes away.
+      setSaved(options);
       onSaved?.(tested);
     } catch {
       setSaveError(t('settings.sources.configModal.errors.saveFailed'));
@@ -409,15 +554,6 @@ export default function TestRetrievalModal({
 
   const strictness = strictnessOf(options);
 
-  const toggleExpanded = (rank: number) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(rank)) next.delete(rank);
-      else next.add(rank);
-      return next;
-    });
-  };
-
   // A threshold that filtered everything out is the single most likely reason
   // for an empty result, so say so instead of a bare "no chunks". Read the
   // threshold off the completed run, not the live form — editing the field
@@ -426,6 +562,44 @@ export default function TestRetrievalModal({
   const emptyMessage = ranThreshold
     ? tr('emptyWithThreshold', { threshold: ranThreshold })
     : tr('empty');
+
+  const summary = result
+    ? [
+        tr('resultSummary', {
+          count: result.total,
+          retriever: t(
+            `settings.sources.retrievalOptions.retrieval.retrievers.${result.retriever}`,
+            { defaultValue: result.retriever },
+          ),
+        }),
+        result.filter?.applied === 'after_search'
+          ? tr('filteredAfterSearch')
+          : null,
+        result.relevance ? relevanceRunText(result.relevance, tr) : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+
+  // Shown to an editor while the form differs from the saved settings; Save
+  // waits until the shown result ran with exactly this form.
+  const footer =
+    canSave && changed ? (
+      <ModalActions
+        cancelLabel={tr('reset')}
+        onCancel={reset}
+        cancelProps={{ disabled: saving }}
+        submitLabel={tr('saveToSource')}
+        onSubmit={handleSave}
+        pending={saving}
+        disabled={!testedShown}
+        footerStart={
+          <p className="text-muted-foreground text-sm">
+            {testedShown ? tr('unsavedChanges') : tr('runToSave')}
+          </p>
+        }
+      />
+    ) : undefined;
 
   return (
     <Modal
@@ -443,78 +617,91 @@ export default function TestRetrievalModal({
       }
       // xl: room for the retrieved passages.
       size="xl"
+      footer={footer}
     >
-      <div className="flex flex-col">
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-row items-center gap-2">
-            <Input
-              type="text"
-              value={query}
-              placeholder={tr('queryPlaceholder')}
-              className="flex-1"
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleRun();
-              }}
-            />
-            <Button
-              type="button"
-              disabled={!canRun}
-              onClick={() => handleRun()}
-              size="field"
-              loading={running}
-              className="shrink-0"
-            >
-              {tr('run')}
-            </Button>
-          </div>
-
-          {relevanceAvailable && (
-            <ToggleGroup
-              type="single"
-              value={strictness}
-              aria-label={tr('strictness')}
-              onValueChange={(v) =>
-                v && v !== 'custom' && pickStrictness(v as RelevanceStrictness)
-              }
-            >
-              {STRICTNESS.map((s) => (
-                <ToggleGroupItem key={s} value={s}>
-                  {s === 'off' || s === 'reorder'
-                    ? t(
-                        `settings.sources.retrievalOptions.relevance.modes.${s}`,
-                      )
-                    : t(
-                        `settings.sources.retrievalOptions.relevance.presets.${s}`,
-                      )}
-                </ToggleGroupItem>
-              ))}
-              {strictness === 'custom' && (
-                <ToggleGroupItem value="custom">
-                  {t(
-                    'settings.sources.retrievalOptions.relevance.presets.custom',
-                    {
-                      value: options.retrieval.reranker.min_relevance,
-                    },
-                  )}
-                </ToggleGroupItem>
-              )}
-            </ToggleGroup>
-          )}
-
-          <RetrievalOptions
-            value={options}
-            onChange={setOptions}
-            queryOnly
-            hybridAvailable={hybridAvailable}
-            graphRAGAvailable={graphRAGAvailable}
-            storeCapabilities={storeCapabilities}
-            availableModels={availableModels}
-            decision={decision}
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-row items-center gap-2">
+          <Input
+            type="text"
+            value={query}
+            placeholder={tr('queryPlaceholder')}
+            aria-label={tr('queryPlaceholder')}
+            className="flex-1"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleRun();
+            }}
           />
+          <Button
+            type="button"
+            disabled={!canRun}
+            onClick={() => handleRun()}
+            size="field"
+            loading={running}
+            className="shrink-0"
+          >
+            {tr('run')}
+          </Button>
+        </div>
 
+        <DocumentFilterFields
+          value={filter}
+          onChange={setFilter}
+          storeCapabilities={storeCapabilities}
+        />
+
+        <RetrievalOptions
+          value={options}
+          onChange={setOptions}
+          queryOnly
+          hybridAvailable={hybridAvailable}
+          graphRAGAvailable={graphRAGAvailable}
+          storeCapabilities={storeCapabilities}
+          availableModels={availableModels}
+          decision={decision}
+        >
           {relevanceAvailable && (
             <SettingRows>
+              <SettingRow
+                label={tr('strictness')}
+                htmlFor="test-retrieval-strictness"
+                alignStart
+                stack
+              >
+                <ToggleGroup
+                  id="test-retrieval-strictness"
+                  type="single"
+                  value={strictness}
+                  aria-label={tr('strictness')}
+                  onValueChange={(v) =>
+                    v &&
+                    v !== 'custom' &&
+                    pickStrictness(v as RelevanceStrictness)
+                  }
+                >
+                  {STRICTNESS.map((s) => (
+                    <ToggleGroupItem key={s} value={s}>
+                      {s === 'off' || s === 'reorder'
+                        ? t(
+                            `settings.sources.retrievalOptions.relevance.modes.${s}`,
+                          )
+                        : t(
+                            `settings.sources.retrievalOptions.relevance.presets.${s}`,
+                          )}
+                    </ToggleGroupItem>
+                  ))}
+                  {strictness === 'custom' && (
+                    <ToggleGroupItem value="custom">
+                      {t(
+                        'settings.sources.retrievalOptions.relevance.presets.custom',
+                        {
+                          value: options.retrieval.reranker.min_relevance,
+                        },
+                      )}
+                    </ToggleGroupItem>
+                  )}
+                </ToggleGroup>
+              </SettingRow>
               <SettingRow
                 label={tr('compare')}
                 htmlFor="test-retrieval-compare"
@@ -529,128 +716,53 @@ export default function TestRetrievalModal({
               </SettingRow>
             </SettingRows>
           )}
+        </RetrievalOptions>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <p className="text-muted-foreground text-xs">
-              {tr(canSave ? 'notSavedHintEditor' : 'notSavedHint')}
-            </p>
-            {canSave && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!testedShown || saved}
-                loading={saving}
-                onClick={handleSave}
-              >
-                {tr('saveToSource')}
-              </Button>
+        {saveError && (
+          <Alert variant="destructive">
+            <AlertDescription>{saveError}</AlertDescription>
+          </Alert>
+        )}
+
+        {!prescreenValid && (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t('settings.sources.configModal.prescreenInvalidHint')}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {result && (
+          <div className="flex flex-col gap-3">
+            <div
+              ref={summaryRef}
+              className="text-muted-foreground flex scroll-mt-3 flex-row items-center justify-between gap-3 text-xs"
+            >
+              <span>{summary}</span>
+              <span className="shrink-0">
+                {tr('latency', { ms: result.latency_ms })}
+              </span>
+            </div>
+
+            {result.chunks.length === 0 ? (
+              <EmptyState size="sm" illustration="none" title={emptyMessage} />
+            ) : (
+              result.chunks.map((chunk) => (
+                <RetrievedChunkCard key={chunk.rank} chunk={chunk} />
+              ))
+            )}
+
+            {result.candidates && result.candidates.length > 0 && (
+              <CandidateComparison candidates={result.candidates} />
             )}
           </div>
-
-          {saved && (
-            <Alert variant="success">
-              <AlertDescription>{tr('savedToSource')}</AlertDescription>
-            </Alert>
-          )}
-
-          {saveError && (
-            <Alert variant="destructive">
-              <AlertDescription>{saveError}</AlertDescription>
-            </Alert>
-          )}
-
-          {!prescreenValid && (
-            <Alert variant="warning">
-              <AlertDescription>
-                {t('settings.sources.configModal.prescreenInvalidHint')}
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {error && (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-
-          {result && (
-            <div className="flex flex-col gap-3">
-              <div className="text-muted-foreground flex flex-row items-center justify-between text-xs">
-                <span>
-                  {tr('resultSummary', {
-                    count: result.total,
-                    retriever: result.retriever,
-                  })}
-                  {result.relevance
-                    ? ` · ${relevanceRunText(result.relevance, tr)}`
-                    : null}
-                </span>
-                <span>{tr('latency', { ms: result.latency_ms })}</span>
-              </div>
-
-              {result.chunks.length === 0 ? (
-                <EmptyState
-                  size="sm"
-                  illustration="none"
-                  title={emptyMessage}
-                />
-              ) : (
-                result.chunks.map((chunk) => {
-                  const isOpen = expanded.has(chunk.rank);
-                  return (
-                    <Card key={chunk.rank} variant="outline" className="gap-2">
-                      <div className="flex flex-row items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-row items-center gap-2">
-                          <Badge variant="neutral" className="font-mono">
-                            #{chunk.rank}
-                          </Badge>
-                          <span
-                            className="text-foreground truncate text-sm font-medium"
-                            title={chunk.source ?? undefined}
-                          >
-                            {chunk.filename || chunk.title || chunk.source}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 flex-row items-center gap-3">
-                          <ScoreBadge chunk={chunk} />
-                          <RelevanceScore relevance={chunk.relevance} />
-                          <span className="text-muted-foreground text-xs">
-                            {chunk.tokens} {t('settings.sources.tokensUnit')}
-                          </span>
-                        </div>
-                      </div>
-                      {/* Chunks routinely start and end with blank lines; left
-                          in, the collapsed clamp spends its 3 lines on nothing
-                          and the preview looks empty. */}
-                      <p
-                        className={cn(
-                          'text-muted-foreground text-sm whitespace-pre-wrap',
-                          !isOpen && 'line-clamp-3',
-                        )}
-                      >
-                        {chunk.text.trim()}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="xs"
-                        onClick={() => toggleExpanded(chunk.rank)}
-                        className="-ml-2 self-start"
-                      >
-                        {isOpen ? tr('showLess') : tr('showMore')}
-                      </Button>
-                    </Card>
-                  );
-                })
-              )}
-
-              {result.candidates && result.candidates.length > 0 && (
-                <CandidateComparison candidates={result.candidates} />
-              )}
-            </div>
-          )}
-        </div>
+        )}
       </div>
     </Modal>
   );

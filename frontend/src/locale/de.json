@@ -4982,22 +4982,30 @@
         "errors": {
           "failed": "Retrieval-Test fehlgeschlagen. Bitte versuche es erneut."
         },
+        "filter": {
+          "afterSearch": "Bei diesem Vektorspeicher läuft der Filter nach der Suche, daher kommen eventuell weniger Chunks zurück.",
+          "anyDate": "Beliebiges Datum",
+          "from": "Von",
+          "path": "Pfad beginnt mit",
+          "title": "Filter",
+          "to": "Bis"
+        },
+        "filteredAfterSearch": "nach der Suche gefiltert",
         "latency": "{{ms}} ms",
         "noScore": "kein Score",
         "noScoreHint": "Dieser Retriever ordnet Chunks, ohne einen vergleichbaren Score pro Chunk zu erzeugen.",
-        "notSavedHint": "Diese Einstellungen gelten nur für diesen Test – sie werden nicht in der Quelle gespeichert. Ändere sie in den Quelleneinstellungen, um sie dauerhaft zu übernehmen.",
-        "notSavedHintEditor": "Diese Einstellungen gelten nur für diesen Test, bis du sie in der Quelle speicherst.",
         "queryPlaceholder": "Frage etwas, das diese Quelle beantworten sollte...",
         "relevance": "Relevanz",
         "relevanceRun": {
           "applied": "in {{ms}} ms nach Relevanz geordnet",
           "fallback": "Relevanzmodell nicht verwendet ({{reason}}), Reihenfolge des Retrievers beibehalten"
         },
+        "reset": "Zurücksetzen",
         "resultSummary_one": "{{count}} Chunk abgerufen · {{retriever}}",
         "resultSummary_other": "{{count}} Chunks abgerufen · {{retriever}}",
         "run": "Ausführen",
+        "runToSave": "Führe den Test aus, um diese Einstellungen zu speichern.",
         "saveToSource": "In Quelle speichern",
-        "savedToSource": "Gespeichert. Die Quelle verwendet jetzt die getesteten Einstellungen.",
         "scoreKinds": {
           "cosine_similarity": "Ähnlichkeit",
           "l2_distance": "Distanz",
@@ -5007,9 +5015,10 @@
         "showLess": "Weniger anzeigen",
         "showMore": "Ganzen Chunk anzeigen",
         "strictness": "Relevanz für diesen Test",
-        "subtitle": "Sieh dir an, welche Chunks eine Anfrage tatsächlich aus \"{{name}}\" abruft – mit der echten Retrieval-Pipeline.",
-        "subtitleGeneric": "Sieh dir an, welche Chunks eine Anfrage tatsächlich abruft – mit der echten Retrieval-Pipeline.",
-        "title": "Retrieval testen"
+        "subtitle": "Sieh dir an, welche Chunks eine Anfrage aus \"{{name}}\" abruft.",
+        "subtitleGeneric": "Sieh dir an, welche Chunks eine Anfrage abruft.",
+        "title": "Retrieval testen",
+        "unsavedChanges": "Nicht gespeicherte Änderungen"
       },
       "title": "Hier kannst du alle verfügbaren Quelldateien verwalten, die dir zur Verfügung stehen und die du hochgeladen hast.",
       "tokenCount": "{{tokens}} Tokens",

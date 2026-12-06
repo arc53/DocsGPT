@@ -231,7 +231,16 @@ const userService = {
     apiClient.get(endpoints.USER.SOURCE_DEFAULTS, token),
   testSourceRetrieval: (
     sourceId: string,
-    data: { query: string; retrieval?: any },
+    data: {
+      query: string;
+      retrieval?: any;
+      compare?: boolean;
+      filter?: {
+        path_prefix?: string;
+        date_from?: string;
+        date_to?: string;
+      };
+    },
     token: string | null,
   ): Promise<Response> =>
     apiClient.post(endpoints.USER.SOURCE_SEARCH(sourceId), data, token),

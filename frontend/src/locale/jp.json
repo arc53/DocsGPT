@@ -4939,21 +4939,29 @@
         "errors": {
           "failed": "検索テストに失敗しました。もう一度お試しください。"
         },
+        "filter": {
+          "afterSearch": "このベクトルストアではフィルターが検索の後に適用されるため、返されるチャンクが少なくなることがあります。",
+          "anyDate": "指定なし",
+          "from": "開始日",
+          "path": "パスの先頭",
+          "title": "フィルター",
+          "to": "終了日"
+        },
+        "filteredAfterSearch": "検索後にフィルター",
         "latency": "{{ms}} ms",
         "noScore": "スコアなし",
         "noScoreHint": "このリトリーバーは、比較可能なチャンクごとのスコアを生成せずにチャンクをランク付けします。",
-        "notSavedHint": "これらの設定はこのテストにのみ使用され、ソースには保存されません。恒久的に変更するにはソース設定で変更してください。",
-        "notSavedHintEditor": "これらの設定は、ソースに保存するまでこのテストにのみ使用されます。",
         "queryPlaceholder": "このソースが回答できそうな質問を入力...",
         "relevance": "関連度",
         "relevanceRun": {
           "applied": "{{ms}} ms で関連度順に並べ替え",
           "fallback": "関連度モデルは未使用（{{reason}}）、リトリーバーの順序のまま"
         },
+        "reset": "リセット",
         "resultSummary": "{{count}}件のチャンクを取得 · {{retriever}}",
         "run": "実行",
+        "runToSave": "この設定を保存するには、テストを実行してください。",
         "saveToSource": "ソースに保存",
-        "savedToSource": "保存しました。ソースはテストした設定を使用します。",
         "scoreKinds": {
           "cosine_similarity": "類似度",
           "l2_distance": "距離",
@@ -4963,9 +4971,10 @@
         "showLess": "折りたたむ",
         "showMore": "チャンク全体を表示",
         "strictness": "このテストの関連度",
-        "subtitle": "実際の検索パイプラインを使用して、クエリが「{{name}}」から実際に取得するチャンクを確認します。",
-        "subtitleGeneric": "実際の検索パイプラインを使用して、クエリが実際に取得するチャンクを確認します。",
-        "title": "検索テスト"
+        "subtitle": "クエリが「{{name}}」から取得するチャンクを確認します。",
+        "subtitleGeneric": "クエリが取得するチャンクを確認します。",
+        "title": "検索テスト",
+        "unsavedChanges": "未保存の変更"
       },
       "title": "ここでは、利用可能なすべてのソースファイルとアップロードしたファイルを管理できます。",
       "tokenCount": "{{tokens}} トークン",

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { type ReactNode, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -619,6 +619,9 @@ type RetrievalOptionsProps = {
   // deployment (see `SourceOcrMode`), for a source that reads files.
   // `off`, the default, leaves it out: there is nothing to switch.
   sourceOcr?: SourceOcrMode;
+  // Rows the caller adds at the end of the body, inside the disclosure (the
+  // retrieval tester's relevance pick and comparison switch).
+  children?: ReactNode;
 };
 
 /**
@@ -644,6 +647,7 @@ export default function RetrievalOptions({
   variant = 'default',
   linksAvailable = false,
   sourceOcr = 'off',
+  children,
 }: RetrievalOptionsProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -1439,6 +1443,8 @@ export default function RetrievalOptions({
       {creating && !showFiltering && (
         <p className="text-muted-foreground text-xs">{tr('createHint')}</p>
       )}
+
+      {children}
     </div>
   );
 

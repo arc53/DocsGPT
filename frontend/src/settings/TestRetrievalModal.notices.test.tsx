@@ -350,11 +350,15 @@ describe('TestRetrievalModal notices', () => {
       (b) => b.textContent === 'settings.sources.testRetrieval.saveToSource',
     );
 
-  it('re-runs the test with the strictness picked next to the query', async () => {
+  it('re-runs the test with the strictness picked in the settings', async () => {
     okRun();
     renderWith(doc(undefined));
     typeQuery('insurance');
     expect(pick('modes.off').getAttribute('data-state')).toBe('on');
+    // A SettingRow inside Advanced settings, not a loose row by the query.
+    expect(
+      pick('modes.off').closest('[data-slot="collapsible"]'),
+    ).not.toBeNull();
     await act(async () => pick('presets.strict').click());
     expect(testSourceRetrieval).toHaveBeenCalledTimes(1);
     expect(testSourceRetrieval.mock.calls[0][1].retrieval.reranker).toEqual({
@@ -377,6 +381,83 @@ describe('TestRetrievalModal notices', () => {
     ).toBeNull();
   });
 
+  const footer = () =>
+    document.body.querySelector<HTMLElement>('[data-slot="modal-footer"]');
+
+  const setChunks = (value: string) => {
+    const input =
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!;
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setValue?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  const run = async () => {
+    const input =
+      document.body.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+  };
+
+  it('offers no Save after a run with the settings as saved', async () => {
+    okRun();
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    expect(footer()).toBeNull();
+    typeQuery('insurance');
+    await run();
+    expect(testSourceRetrieval).toHaveBeenCalledTimes(1);
+    expect(footer()).toBeNull();
+    expect(saveButton()).toBeUndefined();
+  });
+
+  it('enables Save only once the shown result ran with the changed settings', async () => {
+    okRun();
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    typeQuery('insurance');
+
+    setChunks('8');
+    // The footer appears with the change, but Save waits for a run.
+    expect(footer()).not.toBeNull();
+    expect(saveButton()?.disabled).toBe(true);
+    expect(footer()!.textContent).toContain(
+      'settings.sources.testRetrieval.runToSave',
+    );
+
+    await run();
+    expect(saveButton()?.disabled).toBe(false);
+    expect(footer()!.textContent).toContain(
+      'settings.sources.testRetrieval.unsavedChanges',
+    );
+
+    // Edited since the run: the shown result no longer matches the form.
+    setChunks('9');
+    expect(saveButton()?.disabled).toBe(true);
+    expect(footer()!.textContent).toContain(
+      'settings.sources.testRetrieval.runToSave',
+    );
+  });
+
+  it('puts the saved settings back with Reset', async () => {
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    setChunks('8');
+    const reset = Array.from(
+      footer()!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === 'settings.sources.testRetrieval.reset')!;
+    act(() => reset.click());
+    expect(
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
+    ).toBe('4');
+    expect(footer()).toBeNull();
+  });
+
   it('saves the tested retrieval block to the source for an editor', async () => {
     okRun();
     updateSourceConfig.mockResolvedValue({
@@ -386,8 +467,8 @@ describe('TestRetrievalModal notices', () => {
     const onSaved = renderWith(
       doc({ retrieval: { chunks: 4 }, chunking: { max_tokens: 900 } }),
     );
-    // Nothing tested yet, so nothing to save.
-    expect(saveButton()?.disabled).toBe(true);
+    // Nothing changed, so nothing to save.
+    expect(saveButton()).toBeUndefined();
     typeQuery('insurance');
     await act(async () => pick('presets.balanced').click());
     expect(saveButton()?.disabled).toBe(false);
@@ -403,21 +484,157 @@ describe('TestRetrievalModal notices', () => {
     expect(body.retrieval.chunks).toBe(4);
     expect(body.retrieval.reranker.min_relevance).toBe(0.3);
     expect(onSaved).toHaveBeenCalledWith(body.retrieval);
-    expect(document.body.textContent).toContain(
-      'settings.sources.testRetrieval.savedToSource',
-    );
+    // The form is the source's now: the footer goes, with no "Saved" Alert.
+    expect(footer()).toBeNull();
+    expect(alerts()).toHaveLength(0);
   });
 
-  it('offers no Save to source to a viewer', () => {
+  it('offers no Save to source to a viewer, and no hint line', () => {
     renderWith(
       doc(undefined, {
         access: 'viewer',
         allowed_actions: ['use', 'view_config'],
       }),
     );
+    setChunks('8');
+    expect(footer()).toBeNull();
     expect(saveButton()).toBeUndefined();
+    expect(document.body.textContent).not.toContain('notSavedHint');
+  });
+
+  const renderStore = (storeCapabilities: string[] | null) =>
+    act(() => {
+      root.render(
+        <TestRetrievalModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+          document={doc(undefined)}
+          storeCapabilities={storeCapabilities}
+        />,
+      );
+    });
+
+  it('says the filter runs after the search only where the store lacks filtered_search', () => {
+    const line = 'settings.sources.testRetrieval.filter.afterSearch';
+    renderStore(['keyed_lookup']);
+    expect(document.body.textContent).toContain(line);
+    renderStore(['filtered_search', 'score_threshold']);
+    expect(document.body.textContent).not.toContain(line);
+    renderStore(null);
+    expect(document.body.textContent).not.toContain(line);
+    // The filter itself is offered on every store.
     expect(document.body.textContent).toContain(
-      'settings.sources.testRetrieval.notSavedHint',
+      'settings.sources.testRetrieval.filter.path',
     );
+  });
+
+  it('sends the document filter with the run, and says when it ran after the search', async () => {
+    testSourceRetrieval.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        chunks: [],
+        total: 0,
+        retriever: 'classic',
+        latency_ms: 50,
+        filter: {
+          doc_ids: [],
+          path_prefix: 'contracts/',
+          date_from: null,
+          date_to: null,
+          applied: 'after_search',
+        },
+      }),
+    });
+    render(doc(undefined));
+    typeQuery('insurance');
+    await run();
+    // No filter set: none is sent.
+    expect(testSourceRetrieval.mock.calls[0][1]).not.toHaveProperty('filter');
+
+    const path = Array.from(
+      document.body.querySelectorAll<HTMLInputElement>('input'),
+    ).find(
+      (el) =>
+        el.labels?.[0]?.textContent ===
+        'settings.sources.testRetrieval.filter.path',
+    )!;
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setValue?.call(path, ' contracts/ ');
+      path.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await run();
+    expect(testSourceRetrieval.mock.calls[1][1].filter).toEqual({
+      path_prefix: 'contracts/',
+    });
+    expect(document.body.textContent).toContain(
+      'settings.sources.testRetrieval.filteredAfterSearch',
+    );
+  });
+
+  it("shows each chunk's document title and location, and the retriever's label", async () => {
+    testSourceRetrieval.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        chunks: [
+          {
+            rank: 1,
+            text: '4.2 Demurrage.',
+            title: 'cma-2026.pdf',
+            filename: 'cma-2026.pdf',
+            source: 'cma-2026.pdf',
+            tokens: 193,
+            score: 0.84,
+            score_kind: 'cosine_similarity',
+            metadata: {
+              title: 'Carrier Master Agreement 2026',
+              location: 'p. 14, § 4 Charges › 4.2 Demurrage',
+            },
+          },
+          {
+            rank: 2,
+            text: 'Reefer surcharge 2025.',
+            title: null,
+            filename: 'reefer-surcharges-2025.txt',
+            source: 'reefer-surcharges-2025.txt',
+            tokens: 61,
+            score: 0.73,
+            score_kind: 'cosine_similarity',
+            metadata: {},
+          },
+        ],
+        total: 2,
+        retriever: 'classic',
+        latency_ms: 412,
+      }),
+    });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(doc(undefined));
+    typeQuery('demurrage');
+    await run();
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Carrier Master Agreement 2026');
+    expect(text).toContain('p. 14, § 4 Charges › 4.2 Demurrage');
+    // A chunk with no title or location: its file name, and no location item.
+    expect(text).toContain('reefer-surcharges-2025.txt');
+    const cards = document.body.querySelectorAll('[data-slot="card"]');
+    expect(cards[1].querySelectorAll('[data-slot="meta-item"]')).toHaveLength(
+      1,
+    );
+    expect(text).toContain(
+      'settings.sources.retrievalOptions.retrieval.retrievers.classic',
+    );
+    // Nothing is cut in jsdom (no layout), so no "Show full chunk".
+    expect(text).not.toContain('settings.sources.testRetrieval.showMore');
+    // The run brings its summary into view.
+    expect(scrolled).toHaveBeenCalled();
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
   });
 });

@@ -4939,21 +4939,29 @@
         "errors": {
           "failed": "檢索測試失敗。請再試一次。"
         },
+        "filter": {
+          "afterSearch": "在此向量儲存上，篩選會在搜尋之後執行，因此傳回的區塊可能較少。",
+          "anyDate": "任意日期",
+          "from": "起始日期",
+          "path": "路徑開頭為",
+          "title": "篩選",
+          "to": "結束日期"
+        },
+        "filteredAfterSearch": "搜尋後篩選",
         "latency": "{{ms}} ms",
         "noScore": "無分數",
         "noScoreHint": "此檢索器對區塊排序時，不會產生可比較的個別區塊分數。",
-        "notSavedHint": "這些設定僅用於此次測試，不會儲存到來源。若要永久生效，請至來源設定中修改。",
-        "notSavedHintEditor": "這些設定在儲存到來源之前僅用於此次測試。",
         "queryPlaceholder": "輸入此來源應能回答的問題...",
         "relevance": "相關度",
         "relevanceRun": {
           "applied": "已在 {{ms}} ms 內依相關度排序",
           "fallback": "未使用相關度模型（{{reason}}），保留檢索器順序"
         },
+        "reset": "重設",
         "resultSummary": "檢索到 {{count}} 個區塊 · {{retriever}}",
         "run": "執行",
+        "runToSave": "執行測試以儲存這些設定。",
         "saveToSource": "儲存到來源",
-        "savedToSource": "已儲存。此來源現在使用你測試過的設定。",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距離",
@@ -4963,9 +4971,10 @@
         "showLess": "收合",
         "showMore": "顯示完整區塊",
         "strictness": "此次測試的相關度",
-        "subtitle": "使用實際的檢索管線，查看查詢實際從「{{name}}」檢索到的區塊。",
-        "subtitleGeneric": "使用實際的檢索管線，查看查詢實際檢索到的區塊。",
-        "title": "測試檢索"
+        "subtitle": "查看查詢從「{{name}}」檢索到哪些區塊。",
+        "subtitleGeneric": "查看查詢檢索到哪些區塊。",
+        "title": "測試檢索",
+        "unsavedChanges": "未儲存的變更"
       },
       "title": "在這裡您可以管理所有可用的來源檔案以及您上傳的檔案。",
       "tokenCount": "{{tokens}} Token",
