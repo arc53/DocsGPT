@@ -382,6 +382,23 @@ class TestDocumentProperties:
             "modified": "2021-06-07T08:09:10+00:00",
         }
 
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("2026-12-06", "2026-12-06T00:00:00+00:00"),
+            ("2026-12-06T10:11:12Z", "2026-12-06T10:11:12+00:00"),
+            ("2026-12-06T10:11:12+02:00", "2026-12-06T10:11:12+02:00"),
+            ("2026-12-06T99:99:99", None),
+            ("2026-12-06 sometime", None),
+            ("not a date", None),
+        ],
+    )
+    def test_a_property_date_is_read_whole_or_not_at_all(self, value, expected):
+        from docsgpt.parser.file.properties import parse_timestamp
+
+        parsed = parse_timestamp(value)
+        assert (parsed.isoformat() if parsed else None) == expected
+
     def test_other_formats_and_broken_files_have_none(self, tmp_path):
         (tmp_path / "x.docx").write_bytes(b"not a zip")
         (tmp_path / "x.pdf").write_bytes(b"%PDF")

@@ -59,7 +59,11 @@ def _iso(value: Optional[str]) -> Optional[str]:
 
 
 def parse_timestamp(value: Optional[str]) -> Optional[datetime.datetime]:
-    """A property's date as an aware datetime (naive ones are UTC); None when it is not a date."""
+    """A property's date as an aware datetime (naive ones are UTC); None when it is not a date.
+
+    The whole value must be an ISO 8601 date or timestamp: a timestamp with an
+    impossible time is no date, rather than its day at midnight.
+    """
     if not value:
         return None
     text = value.strip()
@@ -68,10 +72,7 @@ def parse_timestamp(value: Optional[str]) -> Optional[datetime.datetime]:
     try:
         parsed = datetime.datetime.fromisoformat(text)
     except ValueError:
-        try:
-            parsed = datetime.datetime.combine(datetime.date.fromisoformat(text[:10]), datetime.time())
-        except ValueError:
-            return None
+        return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
 
 
