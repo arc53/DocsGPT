@@ -711,7 +711,9 @@ def sync_graph_to_chunks(
 
     A sync re-embeds every chunk under a new id. A chunk whose text the graph
     already holds (matched by ``content_hash``, one-to-one) has its node links,
-    edge provenance and checkpoint re-pointed to the new id, with no LLM call.
+    edge provenance, assertions and checkpoint re-pointed to the new id, with
+    no LLM call; its assertions cite the new chunk's document, another one
+    when a file was replaced by one with the same text.
     The contributions of chunks whose text is gone are deleted, and the new
     text's chunk ids are returned for ``extract_graph_for_source(chunk_ids=)``.
 
@@ -741,10 +743,12 @@ def sync_graph_to_chunks(
         return None
 
     current: Dict[str, str] = {}
+    documents: Dict[str, Optional[str]] = {}
     for chunk in chunks:
         chunk_id = _chunk_id(chunk)
         if chunk_id is not None:
             current[chunk_id] = content_hash(_chunk_text(chunk))
+            documents[chunk_id] = _chunk_doc_id(chunk)
     held_by_hash: Dict[str, List[str]] = defaultdict(list)
     kept = set()
     for row in done:
@@ -771,7 +775,7 @@ def sync_graph_to_chunks(
 
     # Re-point first, so a node an unchanged chunk shares with a removed one
     # survives the delete.
-    store.remap_chunks(source_id, remap)
+    store.remap_chunks(source_id, remap, doc_ids={new: documents[new] for new in remap.values()})
     if gone:
         store.delete_chunks(source_id, gone)
     logger.info(

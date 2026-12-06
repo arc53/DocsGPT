@@ -2809,7 +2809,9 @@ class GraphStore:
 
         return self._write_with_reconnect(_write)
 
-    def remap_chunks(self, source_id: str, mapping: Dict[str, str]) -> None:
+    def remap_chunks(
+        self, source_id: str, mapping: Dict[str, str], doc_ids: Optional[Dict[str, Optional[str]]] = None
+    ) -> None:
         """Point every graph reference to each old chunk id at its new id, in one transaction.
 
         Node links, edge provenance and the extraction checkpoint all move,
@@ -2820,6 +2822,10 @@ class GraphStore:
         Args:
             source_id: Source the chunks belong to.
             mapping: Old chunk id to the id of the chunk that replaced it.
+            doc_ids: The document of each new chunk id (``None``: none), for a
+                remap that pairs chunks by text, where the replacement can
+                belong to another document; its assertions then cite that one.
+                A new id left out keeps the old chunk's document.
 
         Raises:
             Exception: The underlying write failure, after a rollback.
@@ -2833,7 +2839,7 @@ class GraphStore:
             cursor = conn.cursor()
             try:
                 _lock_source(cursor, source_id)
-                self._remap_chunks_with_cursor(cursor, source_id, dict(pairs))
+                self._remap_chunks_with_cursor(cursor, source_id, dict(pairs), doc_ids)
                 conn.commit()
             except Exception as e:
                 _safe_rollback(conn)
@@ -2845,20 +2851,30 @@ class GraphStore:
         return self._write_with_reconnect(_write)
 
     @staticmethod
-    def _remap_chunks_with_cursor(cursor, source_id: str, mapping: Dict[str, str]) -> None:
-        """Move graph node, edge, assertion and checkpoint references using an open transaction."""
+    def _remap_chunks_with_cursor(
+        cursor, source_id: str, mapping: Dict[str, str], doc_ids: Optional[Dict[str, Optional[str]]] = None
+    ) -> None:
+        """Move graph node, edge, assertion and checkpoint references using an open transaction.
+
+        ``doc_ids`` (new chunk id to its document) re-points the moved
+        assertions' document too; see :meth:`remap_chunks`.
+        """
         pairs = [(old, new) for old, new in mapping.items() if old != new]
         if not pairs:
             return
         old_ids = [old for old, _new in pairs]
         new_ids = [new for _old, new in pairs]
+        doc_ids = doc_ids or {}
+        known = [new in doc_ids for new in new_ids]
+        new_docs = [str(doc_ids[new]) if doc_ids.get(new) else None for new in new_ids]
         cursor.execute(
             """
-            UPDATE graph_assertions a SET chunk_id = m.new_id
-            FROM unnest(%s::text[], %s::text[]) AS m(old_id, new_id)
+            UPDATE graph_assertions a
+            SET chunk_id = m.new_id, doc_id = CASE WHEN m.known THEN m.doc_id::uuid ELSE a.doc_id END
+            FROM unnest(%s::text[], %s::text[], %s::boolean[], %s::text[]) AS m(old_id, new_id, known, doc_id)
             WHERE a.source_id = %s AND a.chunk_id = m.old_id;
             """,
-            (old_ids, new_ids, source_id),
+            (old_ids, new_ids, known, new_docs, source_id),
         )
         cursor.execute(
             """
