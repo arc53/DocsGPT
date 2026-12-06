@@ -8605,7 +8605,11 @@ def _apply_connector_plan(
     # A file at a new path takes its new path and name, one with only a new
     # link (finding 5) the link; both keep a title of their own, and their
     # document identity (``Relocation``), with no embedding where the store allows.
-    relocations = {old_path: Relocation(source_id, entry) for old_path, entry in moved_from.items()}
+    # A file the index holds at an older version than listed (it failed for good) keeps that version's facts.
+    holds_listed = {entry.id: incremental.holds_listed_version(record, entry) for record, entry in plan.moved}
+    relocations = {
+        old_path: Relocation(source_id, entry, facts=holds_listed[entry.id]) for old_path, entry in moved_from.items()
+    }
     moved_chunks = incremental.rewrite_chunk_paths(
         store,
         {old_path: (ids[old_path], relocations[old_path]) for old_path in moved_from if old_path in ids},
@@ -8627,10 +8631,7 @@ def _apply_connector_plan(
             # it fits when it was left out for the limit (it is listed as skipped).
             new_manifest.pop(entry.id, None)
     for record, entry in plan.moved:
-        new_manifest[entry.id] = {
-            **record, "path": entry.path, "url": entry.url, **({"key": entry.key} if entry.key else {}),
-            "facts": incremental.connector_facts_tag(entry),
-        }
+        new_manifest[entry.id] = incremental.moved_record(record, entry)
     for entry in to_download:
         if entry.id in read:
             new_manifest[entry.id] = incremental.connector_record(entry, tokens_by_path.get(entry.path, 0))

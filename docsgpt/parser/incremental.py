@@ -750,6 +750,28 @@ def _relocated(record: Dict[str, Any], entry: FileEntry, facts: bool = True) -> 
     )
 
 
+def holds_listed_version(record: Dict[str, Any], entry: FileEntry) -> bool:
+    """Whether the index holds the version a file is listed at, so the listing's facts describe what it holds.
+
+    A file whose newer version failed for good (left at the version it was
+    indexed at) can still be moved: its listing then describes the newer one.
+    """
+    return record.get("version") == entry.version
+
+
+def moved_record(record: Dict[str, Any], entry: FileEntry) -> Dict[str, Any]:
+    """A moved file's manifest record: its new path, link and key, and its listed facts' tag.
+
+    The tag (``connector_facts_tag``) is the listing's only when the index
+    holds the listed version (:func:`holds_listed_version`); otherwise the
+    record keeps the one of the version it holds, as it keeps that version.
+    """
+    moved = {**record, "path": entry.path, "url": entry.url, **({"key": entry.key} if entry.key else {})}
+    if holds_listed_version(record, entry):
+        moved["facts"] = connector_facts_tag(entry)
+    return moved
+
+
 def facts_only(record: Dict[str, Any], entry: FileEntry) -> bool:
     """Whether a planned move changes only the file's listed facts, not where it is nor its link."""
     return record.get("path") == entry.path and record.get("url") == entry.url
@@ -861,7 +883,7 @@ def plan_connector_sync(
             # not read. The index keeps what it has of the file.
             plan.skipped[entry.id] = replace(skip, path=entry.path)
             # Its listed facts are the index's only when the index holds this version.
-            if record is not None and _relocated(record, entry, facts=record.get("version") == entry.version):
+            if record is not None and _relocated(record, entry, facts=holds_listed_version(record, entry)):
                 plan.moved.append((record, entry))
             else:
                 plan.unchanged += 1

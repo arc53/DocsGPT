@@ -164,13 +164,18 @@ class Relocation:
     not change for a key that survives moves; a legacy chunk gains it.
     """
 
-    def __init__(self, source_id: Any, entry: FileEntry):
+    def __init__(self, source_id: Any, entry: FileEntry, facts: bool = True):
         """Args:
             source_id: The source.
             entry: The file as listed now.
+            facts: Write the listing's facts (version, dates, author, ...) too.
+                Off for a file the index holds at an older version than the
+                listed one (it failed for good): those facts describe the
+                version not stored, and the chunks and row keep their own.
         """
         self.source_id = source_id
         self.entry = entry
+        self.facts = facts
         self.changes: Optional[Dict[str, Any]] = None
 
     def __call__(self, metadata: Mapping[str, Any]) -> Dict[str, Any]:
@@ -185,8 +190,9 @@ class Relocation:
             path=path, filename=filename, title=title,
         )
         changes["url"] = self.entry.url
-        # A move changes the listing's facts too (its parents); a legacy chunk gains them.
-        changes.update(connector_facts(self.entry))
+        if self.facts:
+            # A move changes the listing's facts too (its parents); a legacy chunk gains them.
+            changes.update(connector_facts(self.entry))
         if self.changes is None:
             self.changes = changes
         return changes
@@ -195,7 +201,8 @@ class Relocation:
         """The file's catalog row as the move leaves it; ``None`` when no chunk of it was rewritten."""
         if self.changes is None:
             return None
-        facts = connector_facts(self.entry)
+        # Left out, the row keeps the facts it has (``SourceDocumentsRepository.relocate``).
+        facts = connector_facts(self.entry) if self.facts else {}
         return DocumentRecord(
             doc_key=self.changes["doc_key"],
             path=self.changes["path"],
