@@ -1052,6 +1052,27 @@ class TestWikiRevisions:
         assert response.status_code == 409
         reembed.assert_not_called()
 
+    def test_a_restore_from_the_deleted_list_sends_version_0_and_is_409_once_the_page_is_back(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+        owner = "u-rev-zero"
+        sid, _ = _wiki_with_page(pg_conn, owner, "old")
+        pages = WikiPagesRepository(pg_conn)
+        pages.delete_by_path(sid, "/a.md", edit=WikiEdit(actor=owner, channel="human"))
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
+        tombstone = response.json["pages"][0]["id"]
+        path = f"/api/sources/{sid}/wiki/revisions/{tombstone}/restore"
+
+        response, _ = _call(app, pg_conn, owner, path, method="POST", body={"expected_version": 0})
+        assert response.status_code == 200
+        pages.upsert(sid, "/a.md", "later edit", edit=WikiEdit(actor=owner, channel="human"))
+        response, reembed = _call(app, pg_conn, owner, path, method="POST", body={"expected_version": 0})
+        assert response.status_code == 409
+        reembed.assert_not_called()
+        assert pages.get_by_path(sid, "/a.md")["content"] == "later edit"
+        response, _ = _call(app, pg_conn, owner, path, method="POST", body={"expected_version": -1})
+        assert response.status_code == 400
+
     def test_a_viewer_reads_history_but_cannot_restore(self, app, pg_conn):
         owner, viewer = "u-rev-owner", "u-rev-viewer"
         sid, _ = _wiki_with_page(pg_conn, owner)

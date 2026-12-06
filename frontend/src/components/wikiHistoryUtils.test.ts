@@ -165,18 +165,23 @@ describe('restoreWikiRevision', () => {
     );
   });
 
-  it('sends no version for a deleted page, and maps 409 and 403', async () => {
+  it('sends version 0 (a page read as deleted), none when unknown, and maps 409 and 403', async () => {
     const service = {
       restoreWikiRevision: vi
         .fn()
+        .mockResolvedValueOnce(jsonResponse(409))
         .mockResolvedValueOnce(jsonResponse(409))
         .mockResolvedValueOnce(jsonResponse(403))
         .mockResolvedValueOnce(jsonResponse(500)),
     };
     await expect(
-      restoreWikiRevision(service, 'doc', 'r1', undefined, null),
+      restoreWikiRevision(service, 'doc', 'r1', 0, null),
     ).resolves.toEqual({ status: 'conflict' });
-    expect(service.restoreWikiRevision.mock.calls[0][2]).toEqual({});
+    expect(service.restoreWikiRevision.mock.calls[0][2]).toEqual({
+      expected_version: 0,
+    });
+    await restoreWikiRevision(service, 'doc', 'r1', undefined, null);
+    expect(service.restoreWikiRevision.mock.calls[1][2]).toEqual({});
     await expect(
       restoreWikiRevision(service, 'doc', 'r1', 1, null),
     ).resolves.toEqual({ status: 'forbidden' });

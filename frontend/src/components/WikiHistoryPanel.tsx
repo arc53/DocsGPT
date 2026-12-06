@@ -245,7 +245,7 @@ export default function WikiHistoryPanel({
       userService,
       docId,
       selected.id,
-      mode === 'page' ? page?.version : undefined,
+      mode === 'page' ? page?.version : 0,
       tokenRef.current,
     );
     if (outcome.status !== 'restored') throw outcome.status;

@@ -150,12 +150,13 @@ interface WikiRestoreService {
 
 /**
  * Restore a revision: a new write, checked against the version the reader
- * opened (none for a deleted page, which comes back at its old path).
+ * opened (0 for a deleted page, which comes back at its old path, so a page
+ * someone brought back meanwhile is a conflict).
  *
  * @param service The user service.
  * @param sourceId The wiki source.
  * @param revisionId The revision to restore.
- * @param expectedVersion The open page's version, or undefined for a deleted page.
+ * @param expectedVersion The open page's version, 0 for a deleted page, or undefined for no check.
  * @param token The session token.
  * @returns The outcome; `conflict` when the page changed since, or its path is taken.
  */
@@ -169,7 +170,7 @@ export async function restoreWikiRevision(
   const response = await service.restoreWikiRevision(
     sourceId,
     revisionId,
-    expectedVersion ? { expected_version: expectedVersion } : {},
+    expectedVersion !== undefined ? { expected_version: expectedVersion } : {},
     token,
   );
   if (response.ok) {

@@ -148,6 +148,28 @@ class TestTombstones:
             repo.restore(sid, tombstone["id"], HUMAN)
         assert repo.get_by_path(sid, "/a.md")["content"] == "new"
 
+    def test_a_stale_deleted_view_restore_does_not_overwrite_a_page_brought_back_and_edited(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "old", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        tombstone = _history(pg_conn, page["id"])[0]
+        # Someone else restores the page and edits it; this reader still sees it deleted.
+        repo.restore(sid, tombstone["id"], HUMAN)
+        repo.upsert(sid, "/a.md", "later edit", edit=HUMAN)
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, tombstone["id"], HUMAN, expected_version=0)
+        assert repo.get_by_path(sid, "/a.md")["content"] == "later edit"
+
+    def test_a_deleted_page_restores_with_expected_version_zero(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "old", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        tombstone = _history(pg_conn, page["id"])[0]
+        restored = repo.restore(sid, tombstone["id"], HUMAN, expected_version=0)
+        assert (restored["id"], restored["content"]) == (page["id"], "old")
+
     def test_another_wikis_revision_is_not_restored(self, pg_conn):
         repo = WikiPagesRepository(pg_conn)
         sid, other = _source(pg_conn), _source(pg_conn)

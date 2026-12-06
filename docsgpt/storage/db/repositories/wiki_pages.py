@@ -338,7 +338,8 @@ class WikiPagesRepository:
             source_id: The wiki source.
             revision_id: The revision to restore (a tombstone restores the page it deleted).
             edit: Who restores it (the human channel for the UI).
-            expected_version: The live page's version the restorer last read, or ``None``.
+            expected_version: The live page's version the restorer last read, ``0`` when it read
+                the page as deleted (a page back since is a conflict), or ``None``.
 
         Returns:
             The page row as written (unchanged when it already has that content and title).
@@ -353,6 +354,8 @@ class WikiPagesRepository:
         if revision is None or revision.get("content") is None:
             raise LookupError(f"No revision {revision_id} to restore in wiki {source_id}")
         current = self.get_by_id(source_id, revision["page_id"], lock=True)
+        if current is not None and expected_version == 0:
+            raise WikiPageConflict(f"Page {revision['path']} was restored meanwhile; read its history again.")
         if current is not None:
             # Written to the row read, by its id and version: a page that moved
             # since is a conflict, never the page now at its old path.

@@ -2401,7 +2401,8 @@ class WikiRevisionRestore(Resource):
             "WikiRevisionRestoreModel",
             {
                 "expected_version": fields.Integer(
-                    description="The live page's version from the last read; a stale one returns 409"
+                    description="The live page's version from the last read, or 0 when the page was read as "
+                    "deleted; a stale one returns 409"
                 ),
             },
         )
@@ -2409,7 +2410,7 @@ class WikiRevisionRestore(Resource):
     @api.doc(
         description="Restore a page to a revision's text and title: a new human write (write access). "
         "A tombstone restores the deleted page under its id and path; 409 when another page holds that "
-        "path now, or expected_version is stale."
+        "path now, or expected_version is stale (0 for a deleted page: 409 once it is back)."
     )
     def post(self, source_id, revision_id):
         decoded_token = request.decoded_token
@@ -2419,10 +2420,11 @@ class WikiRevisionRestore(Resource):
         data = request.get_json(silent=True) or {}
         expected_version = data.get("expected_version")
         if expected_version is not None and (
-            not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 1
+            not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0
         ):
             return make_response(
-                jsonify({"success": False, "message": "expected_version must be a positive whole number"}), 400
+                jsonify({"success": False, "message": "expected_version must be a whole number, 0 for a deleted page"}),
+                400,
             )
         try:
             with db_session() as conn:

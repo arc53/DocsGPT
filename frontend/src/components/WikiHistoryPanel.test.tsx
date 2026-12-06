@@ -258,7 +258,7 @@ describe('WikiHistoryPanel', () => {
     expect(link?.getAttribute('href')).toBe('/c/c1');
   });
 
-  it('lists deleted pages and restores one without a version', async () => {
+  it('lists deleted pages and restores one only while it is still deleted', async () => {
     service.getDeletedWikiPages.mockResolvedValue(
       respond(200, {
         pages: [
@@ -296,7 +296,7 @@ describe('WikiHistoryPanel', () => {
     expect(service.restoreWikiRevision).toHaveBeenCalledWith(
       'doc',
       't1',
-      {},
+      { expected_version: 0 },
       'tok',
     );
     expect(onRestored).toHaveBeenCalledWith({ path: '/old/notes.md' });
