@@ -4008,6 +4008,8 @@ def staged(harness, monkeypatch):
         return upload(full_path, file_data)
 
     monkeypatch.setattr(worker, "upload_index", _upload)
+    # The swap writes the catalog through its own session: keep it in the test's transaction.
+    monkeypatch.setattr("docsgpt.vectorstore.staged_rebuild.db_session", worker.db_session)
     table.view(harness.source_id).add_texts(["old chunk"], [{"source_id": harness.source_id}])
     harness.table, harness.seen = table, seen
     harness.staging = f"{harness.source_id}:staging"
@@ -4028,6 +4030,16 @@ class TestStagedFullRebuild:
         assert "old chunk" not in live and len(live) >= 5
         assert staged.table.texts(staged.staging) == []
         assert {row["metadata"]["source_id"] for row in staged.table.rows.values()} == {staged.source_id}
+
+    def test_a_swapped_in_rebuild_writes_its_catalog_rows(self, staged, pg_conn):
+        """The swap makes the rebuild's documents the source's catalog (D39)."""
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        result = staged.sync()
+
+        assert result["status"] == "complete"
+        rows = SourceDocumentsRepository(pg_conn).list_for_source(staged.source_id)
+        assert {row["upstream_id"] for row in rows} == {f"id{i}" for i in range(5)}
 
     def test_a_rebuild_cut_at_the_token_limit_is_swapped_in_whole(self, staged, monkeypatch):
         each = _file_tokens(staged)
@@ -4128,7 +4140,6 @@ class TestStagedFullRebuild:
             return len(docs) + 1
 
         monkeypatch.setattr(worker, "embed_and_store_documents", _embed)
-        monkeypatch.setattr("docsgpt.vectorstore.staged_rebuild.db_session", worker.db_session)
 
         with pytest.raises(StagedIndexIncomplete):
             staged.sync()
