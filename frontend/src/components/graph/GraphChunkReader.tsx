@@ -99,28 +99,31 @@ export default function GraphChunkReader({
   const tokenText = hasTokens
     ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
     : '';
-  const located = [(chunk.location ?? '').trim(), tokenText]
-    .filter(Boolean)
-    .join(' · ');
+  const location = (chunk.location ?? '').trim();
+  const located = [location, tokenText].filter(Boolean).join(' · ');
   const title =
     documentTitle ||
     heading ||
     file ||
     t('settings.sources.graphrag.view.chunk');
+  // A chunk that names no document still says where it sits; an older one
+  // without a location keeps the file and token line.
   const meta = documentTitle
     ? located
-    : file && hasTokens
-      ? t('settings.sources.graphrag.view.chunkMeta', {
-          file,
-          tokens,
-          interpolation: { escapeValue: false },
-        })
-      : hasTokens
-        ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
-        : file;
+    : location
+      ? [file, located].filter(Boolean).join(' · ')
+      : file && hasTokens
+        ? t('settings.sources.graphrag.view.chunkMeta', {
+            file,
+            tokens,
+            interpolation: { escapeValue: false },
+          })
+        : hasTokens
+          ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
+          : file;
   // When the file name is already the title, the read header shows only the
-  // token count; the edit drawer keeps the full line.
-  const readMeta = documentTitle || heading || !file ? meta : tokenText;
+  // location and token count; the edit drawer keeps the full line.
+  const readMeta = documentTitle || heading || !file ? meta : located;
   const relatedTo = t('settings.sources.graphrag.view.relatedTo');
 
   const showOpenInFiles = !!onOpenInFiles && !!path;

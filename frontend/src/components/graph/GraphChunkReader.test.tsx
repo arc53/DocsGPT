@@ -224,6 +224,54 @@ describe('GraphChunkReader', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  const headerDescription = () =>
+    document.body.querySelector('[data-slot="panel-header"]')?.textContent ??
+    '';
+
+  it('shows the location when the chunk names no document', async () => {
+    await act(async () => {
+      root.render(
+        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <GraphChunkReader
+            docId="doc"
+            chunk={{
+              chunk_id: 'c1',
+              text: '# Brief\n\nBody',
+              metadata: {},
+              document_title: null,
+              location: 'p. 3',
+            }}
+            highlight=""
+            onBack={vi.fn()}
+          />
+        </SidePanel>,
+      );
+    });
+    expect(headerDescription()).toContain('p. 3');
+  });
+
+  it('shows the location when the file name is the title', async () => {
+    await act(async () => {
+      root.render(
+        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <GraphChunkReader
+            docId="doc"
+            chunk={{
+              chunk_id: 'c1',
+              text: 'Body',
+              metadata: { source: 'a.md' },
+              document_title: null,
+              location: 'p. 3',
+            }}
+            highlight=""
+            onBack={vi.fn()}
+          />
+        </SidePanel>,
+      );
+    });
+    expect(headerDescription()).toContain('p. 3');
+  });
+
   it('heads the reader with a Back arrow, in the docked panel', async () => {
     const onBack = vi.fn();
     await act(async () => {
