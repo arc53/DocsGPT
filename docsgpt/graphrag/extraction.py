@@ -75,26 +75,41 @@ _WHITESPACE = re.compile(r"\s+")
 
 
 def _evidence_quote(quote: Any, text: str) -> Optional[str]:
-    """The model's quote for a fact, when the chunk really says it.
+    """The passage of the chunk a fact's quote names, when the chunk really says it.
 
     Compared with case and runs of whitespace folded, since a model copying a
     passage rejoins its line breaks. A quote the chunk does not contain is a
-    paraphrase or an invention, and a citation must never show one.
+    paraphrase or an invention, and a citation must never show one. What is
+    returned is the chunk's own spelling of the match, not the model's: case
+    folding equates words that differ (``Masse`` and ``Maße``).
 
     Args:
         quote: What the model put in ``evidence``.
         text: The chunk's text.
 
     Returns:
-        The quote (whitespace collapsed, at most ``MAX_EVIDENCE_CHARS``), or
-        ``None``.
+        The chunk's passage (whitespace collapsed, at most
+        ``MAX_EVIDENCE_CHARS``), or ``None``.
     """
     if not isinstance(quote, str):
         return None
-    clean = _WHITESPACE.sub(" ", quote).strip()
-    if not clean or clean.casefold() not in _WHITESPACE.sub(" ", text or "").casefold():
+    needle = _WHITESPACE.sub(" ", quote).strip().casefold()
+    if not needle:
         return None
-    return clean[:MAX_EVIDENCE_CHARS]
+    source = _WHITESPACE.sub(" ", text or "")
+    # Folding can lengthen a character (``ß`` -> ``ss``): keep, for every
+    # folded character, the index of the source character it came from.
+    folded: List[str] = []
+    origin: List[int] = []
+    for index, char in enumerate(source):
+        piece = char.casefold()
+        folded.append(piece)
+        origin.extend([index] * len(piece))
+    start = "".join(folded).find(needle)
+    if start < 0:
+        return None
+    end = start + len(needle) - 1
+    return source[origin[start]:origin[end] + 1].strip()[:MAX_EVIDENCE_CHARS]
 
 
 def _disabled_in_registry(model_id: str, user: Optional[str]) -> bool:

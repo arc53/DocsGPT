@@ -1520,11 +1520,18 @@ class TestEvidenceQuotes:
 
     TEXT = "Acme   acquired\nGlobex in 2020. The deal closed in March."
 
-    def test_a_quote_the_chunk_contains_is_kept_whatever_its_spacing_and_case(self):
+    def test_a_quote_the_chunk_contains_is_kept_in_the_chunks_own_spelling(self):
         built = extraction_module._build_entities(
             [{"name": "Acme", "type": "org", "evidence": "acme acquired Globex"}], self.TEXT
         )
-        assert built[0]["evidence"] == "acme acquired Globex"
+        assert built[0]["evidence"] == "Acme acquired Globex"
+
+    def test_a_quote_that_matches_only_once_folded_shows_what_the_chunk_says(self):
+        """Case folding makes ``Masse`` match ``Maße``; the citation must show the chunk's word."""
+        built = extraction_module._build_entities(
+            [{"name": "Raum", "evidence": "die  Masse des"}], "Hier stehen die Maße des\nRaums."
+        )
+        assert built[0]["evidence"] == "die Maße des"
 
     @pytest.mark.parametrize("quote", ["Acme bought Globex", "", None, 42])
     def test_a_quote_the_chunk_does_not_contain_is_dropped(self, quote):
