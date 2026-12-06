@@ -2,7 +2,6 @@ import type { TFunction } from 'i18next';
 
 import {
   documentTypeLabel,
-  fetchLevel,
   mediaTypeLabel,
   parseSeconds,
   versionLabel,
@@ -75,12 +74,5 @@ describe('documentDetails', () => {
     expect(parseSeconds(4210)).toBe(4.2);
     expect(parseSeconds(125_400)).toBe(125);
     expect(parseSeconds(undefined)).toBeNull();
-  });
-
-  it('warns from five failed fetches and retries below', () => {
-    expect(fetchLevel({ failures: 6, stale: true })).toBe('warning');
-    expect(fetchLevel({ failures: 2, stale: false })).toBe('info');
-    expect(fetchLevel({ failures: 0 })).toBeNull();
-    expect(fetchLevel(null)).toBeNull();
   });
 });

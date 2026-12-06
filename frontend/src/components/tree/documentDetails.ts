@@ -183,12 +183,3 @@ export function originTitle(
     });
   return t('settings.sources.documentDetails.originFile');
 }
-
-/** The fetch-failure level a document shows: five failed syncs or more warn, fewer retry. */
-export function fetchLevel(
-  failure?: FetchFailure | null,
-): 'warning' | 'info' | null {
-  const failures = Number(failure?.failures) || 0;
-  if (failures <= 0) return null;
-  return failure?.stale ? 'warning' : 'info';
-}

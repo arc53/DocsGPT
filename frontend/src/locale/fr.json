@@ -4844,7 +4844,6 @@
         "document": "Document",
         "exportedAs": "{{type}} (exporté en {{format}})",
         "fetch": {
-          "failing": "Récupération impossible",
           "failingRuns_many": "{{formatted}} synchronisations d’affilée.",
           "failingRuns_one": "{{formatted}} synchronisation d’affilée.",
           "failingRuns_other": "{{formatted}} synchronisations d’affilée.",
@@ -4852,7 +4851,6 @@
           "keptCopy": "Les réponses utilisent la copie indexée le {{when}}.",
           "lastError": "Dernière erreur : {{error}}.",
           "retryNext": "La prochaine synchronisation réessaiera.",
-          "retrying": "Nouvel essai",
           "retryingRuns_many": "Les {{formatted}} dernières synchronisations n’ont pas pu récupérer ce fichier.",
           "retryingRuns_one": "La {{formatted}} dernière synchronisation n’a pas pu récupérer ce fichier.",
           "retryingRuns_other": "Les {{formatted}} dernières synchronisations n’ont pas pu récupérer ce fichier."
@@ -5213,7 +5211,6 @@
       "shareWithTeam": "Partager",
       "size": "Taille",
       "staleHint": "Récupération impossible depuis le {{when}}. Dernière erreur : {{error}}",
-      "staleSince": "Récupération impossible depuis le {{when}}",
       "status": {
         "ocrSkippedBudgetHint": "Le reste est indexé. Ces fichiers seront relus quand le quota sera réinitialisé ou augmenté.",
         "ocrSkippedBudget_many": "OCR ignoré sur {{files}} fichiers : votre quota d’utilisation est épuisé.",

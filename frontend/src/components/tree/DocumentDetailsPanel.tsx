@@ -1,4 +1,4 @@
-import { ExternalLink, Info, TriangleAlert } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -12,22 +12,23 @@ import {
 } from '../../utils/dateTimeUtils';
 import { formatBytes } from '../../utils/stringUtils';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { DescriptionItem, DescriptionList } from '../ui/description-list';
 import { IconButton } from '../ui/icon-button';
 import { LoadingState } from '../ui/loading-state';
 import { SectionHeader } from '../ui/section-header';
 import { PanelBody, PanelHeader, SidePanel } from '../ui/side-panel';
+import { STATUS_LEVELS } from '../ui/status-level';
 import {
   documentTypeLabel,
-  fetchLevel,
   originTitle,
   parseSeconds,
   type SourceDocumentResponse,
   versionLabel,
   warningText,
 } from './documentDetails';
+import { FileFetchTag } from './FetchMarks';
+import { fetchLevel } from './fetchLevels';
 import { pageAddress } from './pages';
 import { providerLabel, WEB_PROVIDERS } from './providerLabel';
 import type { FetchFailure, FileNode } from './types';
@@ -141,16 +142,9 @@ export default function DocumentDetailsPanel({
   const providerName = provider && !webOrigin ? providerLabel(provider) : null;
   const synced = !!providerName || webOrigin;
 
-  const fetchBadge = level ? (
-    <Badge variant={level}>
-      {level === 'warning' ? <TriangleAlert /> : <Info />}
-      {t(
-        level === 'warning'
-          ? `${label}.fetch.failing`
-          : `${label}.fetch.retrying`,
-      )}
-    </Badge>
-  ) : null;
+  // The tag and the Alert take the fetch level's look (DESIGN.md › Status marks).
+  const fetchBadge = level ? <FileFetchTag failure={failure} /> : null;
+  const alertTone = level ? STATUS_LEVELS[level].tone : null;
 
   const openLink = url ? (
     <IconButton
@@ -174,8 +168,8 @@ export default function DocumentDetailsPanel({
   ) : null;
 
   const failureAlert =
-    level && failure ? (
-      <Alert variant={level} role={level === 'info' ? 'note' : 'alert'}>
+    level && alertTone && failure ? (
+      <Alert variant={alertTone} role={level === 'info' ? 'note' : 'alert'}>
         {level === 'warning' && failure.since ? (
           <AlertTitle>
             {t(`${label}.fetch.failingSince`, {

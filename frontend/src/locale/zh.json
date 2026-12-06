@@ -4625,14 +4625,12 @@
         "document": "文档",
         "exportedAs": "{{type}}（导出为 {{format}}）",
         "fetch": {
-          "failing": "无法获取",
           "failingRuns_one": "已连续 {{formatted}} 次同步失败。",
           "failingRuns_other": "已连续 {{formatted}} 次同步失败。",
           "failingSince": "自 {{when}} 起无法获取",
           "keptCopy": "回答使用 {{when}} 索引的副本。",
           "lastError": "最后的错误：{{error}}。",
           "retryNext": "下次同步将重试。",
-          "retrying": "正在重试",
           "retryingRuns_one": "最近 {{formatted}} 次同步无法获取此文件。",
           "retryingRuns_other": "最近 {{formatted}} 次同步无法获取此文件。"
         },
@@ -4972,7 +4970,6 @@
       "shareWithTeam": "分享",
       "size": "大小",
       "staleHint": "自 {{when}} 起无法获取。最后的错误：{{error}}",
-      "staleSince": "自 {{when}} 起无法获取",
       "status": {
         "ocrSkippedBudgetHint": "其余部分已索引。配额重置或提高后会重新读取这些文件。",
         "ocrSkippedBudget_one": "已跳过 {{files}} 个文件的 OCR：您的使用配额已用完。",

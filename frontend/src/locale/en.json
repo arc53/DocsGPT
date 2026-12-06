@@ -4692,14 +4692,12 @@
         "document": "Document",
         "exportedAs": "{{type}} (exported as {{format}})",
         "fetch": {
-          "failing": "Couldn’t fetch",
           "failingRuns_one": "{{formatted}} sync in a row.",
           "failingRuns_other": "{{formatted}} syncs in a row.",
           "failingSince": "Couldn’t fetch since {{when}}",
           "keptCopy": "Answers use the copy indexed on {{when}}.",
           "lastError": "Last error: {{error}}.",
           "retryNext": "The next sync tries again.",
-          "retrying": "Retrying",
           "retryingRuns_one": "The last {{formatted}} sync couldn’t fetch this file.",
           "retryingRuns_other": "The last {{formatted}} syncs couldn’t fetch this file."
         },
@@ -5039,7 +5037,6 @@
       "shareWithTeam": "Share",
       "size": "Size",
       "staleHint": "Couldn't fetch since {{when}}. Last error: {{error}}",
-      "staleSince": "Couldn't fetch since {{when}}",
       "status": {
         "ocrSkippedBudgetHint": "The rest is indexed. These files are read again once the quota resets or is raised.",
         "ocrSkippedBudget_one": "OCR skipped on {{files}} file: your usage quota is used up.",

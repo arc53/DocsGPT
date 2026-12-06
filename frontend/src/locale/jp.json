@@ -4628,14 +4628,12 @@
         "document": "ドキュメント",
         "exportedAs": "{{type}}（{{format}} としてエクスポート）",
         "fetch": {
-          "failing": "取得できません",
           "failingRuns_one": "{{formatted}} 回連続の同期で失敗しました。",
           "failingRuns_other": "{{formatted}} 回連続の同期で失敗しました。",
           "failingSince": "{{when}}から取得できません",
           "keptCopy": "回答には {{when}} にインデックスされたコピーが使われます。",
           "lastError": "最後のエラー: {{error}}。",
           "retryNext": "次回の同期で再試行します。",
-          "retrying": "再試行中",
           "retryingRuns_one": "直近 {{formatted}} 回の同期でこのファイルを取得できませんでした。",
           "retryingRuns_other": "直近 {{formatted}} 回の同期でこのファイルを取得できませんでした。"
         },
@@ -4975,7 +4973,6 @@
       "shareWithTeam": "共有",
       "size": "サイズ",
       "staleHint": "{{when}}から取得できません。最後のエラー: {{error}}",
-      "staleSince": "{{when}}から取得できません",
       "status": {
         "ocrSkippedBudgetHint": "残りはインデックス済みです。利用枠がリセットまたは引き上げられると、これらのファイルを再度読み取ります。",
         "ocrSkippedBudget_one": "{{files}} 件のファイルで OCR をスキップしました：利用枠を使い切っています。",

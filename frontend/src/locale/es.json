@@ -4844,7 +4844,6 @@
         "document": "Documento",
         "exportedAs": "{{type}} (exportado como {{format}})",
         "fetch": {
-          "failing": "No se pudo obtener",
           "failingRuns_many": "{{formatted}} sincronizaciones seguidas.",
           "failingRuns_one": "{{formatted}} sincronización seguida.",
           "failingRuns_other": "{{formatted}} sincronizaciones seguidas.",
@@ -4852,7 +4851,6 @@
           "keptCopy": "Las respuestas usan la copia indexada el {{when}}.",
           "lastError": "Último error: {{error}}.",
           "retryNext": "La próxima sincronización lo volverá a intentar.",
-          "retrying": "Reintentando",
           "retryingRuns_many": "Las últimas {{formatted}} sincronizaciones no pudieron obtener este archivo.",
           "retryingRuns_one": "La última {{formatted}} sincronización no pudo obtener este archivo.",
           "retryingRuns_other": "Las últimas {{formatted}} sincronizaciones no pudieron obtener este archivo."
@@ -5213,7 +5211,6 @@
       "shareWithTeam": "Compartir",
       "size": "Tamaño",
       "staleHint": "No se pudo obtener desde {{when}}. Último error: {{error}}",
-      "staleSince": "No se pudo obtener desde {{when}}",
       "status": {
         "ocrSkippedBudgetHint": "El resto está indexado. Estos archivos se leen de nuevo cuando la cuota se restablezca o se amplíe.",
         "ocrSkippedBudget_many": "OCR omitido en {{files}} archivos: tu cuota de uso está agotada.",

@@ -190,8 +190,8 @@ describe('DocumentDetailsPanel', () => {
   });
 
   it.each([
-    [6, true, 'warning', `${KEY}.fetch.failing`, 'alert'],
-    [2, false, 'info', `${KEY}.fetch.retrying`, 'note'],
+    [6, true, 'warning', 'settings.sources.fetchFailing', 'alert'],
+    [2, false, 'info', 'settings.sources.fetchRetrying', 'note'],
   ])(
     '%i failed fetches show a %s… badge and alert',
     async (failures, stale, variant, word, role) => {

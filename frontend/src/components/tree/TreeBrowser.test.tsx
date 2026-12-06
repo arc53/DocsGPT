@@ -207,7 +207,6 @@ describe('TreeBrowser', () => {
     expect(tag?.getAttribute('data-variant')).toBe('warning');
     expect(tag?.textContent).toBe('settings.sources.fetchFailing');
     expect(bar?.textContent).toContain('settings.sources.fetchFailingSince');
-    expect(bar?.textContent).not.toContain('settings.sources.staleSince');
   });
 
   it("a file row's ⋯ has Details after View, which opens its panel and selects the row", async () => {
