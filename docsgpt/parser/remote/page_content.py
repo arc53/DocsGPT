@@ -146,6 +146,44 @@ def _header_text(value: str) -> str:
         return value
 
 
+#: ``304 Not Modified``: a conditional request's answer that the page is the one the validators name.
+NOT_MODIFIED = 304
+
+
+def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
+    """The request headers that ask for a page only when it changed since its last fetch (D22), or ``None``.
+
+    Built from the ``ETag`` and ``Last-Modified`` the page's last response
+    sent (``http_etag``, ``http_last_modified``); ``None`` when it sent
+    neither, so the page is fetched as usual.
+
+    Args:
+        validators: What the index holds of the page (``BaseRemote.previous``).
+    """
+    if not isinstance(validators, dict):
+        validators = dict(validators or {}) if hasattr(validators, "items") else {}
+    headers = {}
+    etag, modified = validators.get("http_etag"), validators.get("http_last_modified")
+    if isinstance(etag, str) and etag.strip():
+        headers["If-None-Match"] = _header_text(etag)
+    if isinstance(modified, str) and modified.strip():
+        headers["If-Modified-Since"] = _header_text(modified)
+    return {**PAGE_HEADERS, **headers} if headers else None
+
+
+def _is_conditional(headers: Optional[Dict[str, str]]) -> bool:
+    """Whether request headers ask for the page only if it changed: a 304 is an answer only then."""
+    return bool(headers) and any(name in headers for name in ("If-None-Match", "If-Modified-Since"))
+
+
+def document_key(url: str) -> Optional[str]:
+    """A page address's ``doc_key`` (``url_key``), or ``None`` when it has none."""
+    try:
+        return url_key(url)
+    except ValueError:
+        return None
+
+
 def fetch_page(
     url: str,
     max_bytes: Optional[int] = None,
@@ -169,6 +207,8 @@ def fetch_page(
     Args:
         url: The address to fetch.
         max_bytes: The byte ceiling; ``None`` for a page's (``page_fetch_bytes``).
+            A ``304 Not Modified`` to a conditional request
+            (``conditional_headers``) is returned as it is, with no body.
         headers: Request headers; ``None`` for ``PAGE_HEADERS``.
         timeout: Seconds per connect and read.
         truncate: Keep the first ``max_bytes`` of a larger body; ``False``
@@ -203,6 +243,11 @@ def fetch_page(
             truncate=truncate,
         )
         status = response.status_code
+        if status == NOT_MODIFIED and _is_conditional(headers):
+            # The answer to a conditional request (``conditional_headers``): no body, nothing to follow.
+            response._content = b""
+            response.url = current
+            return response
         if 300 <= status < 400:
             location = _header_text(response.headers.get("Location") or "").strip()
             if status not in _REDIRECT_STATUSES or not location:

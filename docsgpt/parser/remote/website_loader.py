@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 from urllib.parse import SplitResult, urljoin, urlparse, urlsplit
 
 import requests
@@ -664,6 +664,9 @@ class WebsiteLoader(BaseRemote):
             merged into its document instead of dropped.
         """
         self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
+        # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
+        # fetches every page: it needs the links of each.
+        self.not_modified = set()
         # A stored config: the write limits don't apply, the fetch budget does.
         config = parse_website_config(inputs, enforce_page_cap=False)
         keep_links = config["keep_links"]
@@ -682,6 +685,7 @@ class WebsiteLoader(BaseRemote):
         entries = sorted(config["entries"], key=lambda entry: entry["mode"] != "page")
         for entry in entries:
             report = None
+            unchanged_before = len(self.not_modified)
             if entry["mode"] == "page":
                 try:
                     key = page_key(entry["url"])
@@ -697,9 +701,11 @@ class WebsiteLoader(BaseRemote):
                     pages_late += 1
                     continue
                 page_loader = WebLoader(keep_links=keep_links, budget=fetches)
+                page_loader.previous = self.previous
                 docs = page_loader.load_data([entry["url"]])
                 self.fetch_failed.update(page_loader.fetch_failed)
                 self.gone.update(page_loader.gone)
+                self.not_modified.update(page_loader.not_modified)
             else:
                 pages_left = 0 if fetches.spent() else min(cap - len(documents), fetches.remaining)
                 if pages_left < 1:
@@ -709,7 +715,7 @@ class WebsiteLoader(BaseRemote):
                     continue
                 docs, report = self._load_site(
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
-                    self.gone,
+                    self.gone, previous=self.previous, not_modified=self.not_modified,
                 )
                 site_reports.append(report)
             added = 0
@@ -724,6 +730,8 @@ class WebsiteLoader(BaseRemote):
                 seen[key] = doc
                 documents.append(doc)
                 added += 1
+            # A page found unchanged is one of the entry's pages too, kept as indexed.
+            added += len(self.not_modified) - unchanged_before
             if report is not None:
                 # A page already loaded (by a page entry or an earlier site)
                 # isn't this site's.
@@ -735,7 +743,8 @@ class WebsiteLoader(BaseRemote):
             logger.warning(f"Website load: {pages_late} page entries left out when the load ran out of time")
         # Name pages after the whole load, so one host stays path-only and
         # several hosts get a folder each.
-        include_host = spans_multiple_hosts([d.extra_info["source"] for d in documents])
+        # The pages kept unchanged count: naming them otherwise would move every other page.
+        include_host = spans_multiple_hosts([d.extra_info["source"] for d in documents] + sorted(self.not_modified))
         for doc in documents:
             doc.extra_info["file_path"] = url_to_virtual_path(doc.extra_info["source"], include_host)
         self.report = {
@@ -753,6 +762,8 @@ class WebsiteLoader(BaseRemote):
         fetch_failed: Optional[Dict[str, str]] = None,
         incomplete_scopes: Optional[List[Callable[[str], bool]]] = None,
         gone: Optional[Set[str]] = None,
+        previous: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        not_modified: Optional[Set[str]] = None,
     ) -> Tuple[List[Document], Dict[str, Any]]:
         """Load one whole-site entry through its sitemap, else by following links.
 
@@ -772,6 +783,10 @@ class WebsiteLoader(BaseRemote):
                 nothing loaded at all. A page of the site the load left out
                 may then still be there.
             gone: Collects the pages that answered 404 or 410.
+            previous: What the index holds of each page, so a sitemap's pages
+                are asked for only if they changed (D22); a crawl fetches all.
+            not_modified: Collects the ``doc_key`` of the pages that answered
+                ``304 Not Modified``.
 
         Returns:
             The pages, and a report: the start URL, ``found_with`` (``sitemap``,
@@ -798,18 +813,24 @@ class WebsiteLoader(BaseRemote):
         else:
             sitemaps = []
         incomplete = bool(undiscovered)
+        # Whether the sitemap's pages were found, unchanged since their last fetch (D22).
+        sitemap_unchanged = False
         if sitemaps:
             loader = SitemapLoader(limit=limit, accept=scope.accepts, keep_links=keep_links, budget=fetches)
+            loader.previous = previous or {}
             urls = loader.collect_urls(sitemaps)
             if urls:
                 docs = loader.load_pages(urls)
+                sitemap_unchanged = bool(loader.not_modified)
+                if not_modified is not None:
+                    not_modified.update(loader.not_modified)
                 found_with = "sitemap"
                 limit_reached = loader.limit_reached
                 failed.update(loader.fetch_failed)
                 if gone is not None:
                     gone.update(loader.gone)
             incomplete = incomplete or loader.listing_failed
-        if not docs and discovery != "sitemap" and not pasted_sitemap:
+        if not docs and not sitemap_unchanged and discovery != "sitemap" and not pasted_sitemap:
             loader = CrawlerLoader(scope.accepts, limit=limit, keep_links=keep_links, budget=fetches)
             docs = loader.load_data(url)
             found_with = "links" if docs else None
@@ -820,12 +841,12 @@ class WebsiteLoader(BaseRemote):
             # Pages the crawl reaches are updated, but it can't confirm a
             # page gone that only a sitemap it could not read would list.
             incomplete = incomplete or bool(loader.fetch_failed)
-        if not docs and not incomplete and not failed:
+        if not docs and not sitemap_unchanged and not incomplete and not failed:
             # Nothing loaded and nothing reported why: no proof the site's pages are gone.
             logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")
             incomplete = True
         if fetch_failed is not None:
             fetch_failed.update(failed)
-        if incomplete_scopes is not None and (incomplete or (not docs and failed)):
+        if incomplete_scopes is not None and (incomplete or (not docs and not sitemap_unchanged and failed)):
             incomplete_scopes.append(scope.accepts)
         return docs, {"url": url, "found_with": found_with, "pages": len(docs), "limit_reached": limit_reached}

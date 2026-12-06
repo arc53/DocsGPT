@@ -774,6 +774,17 @@ class TestFetchPageRedirects:
         with pytest.raises(RedirectError):
             self._fetch({"https://x.io/docs": (status, headers, b"<h1>Moved</h1>")})
 
+    def test_a_304_to_a_conditional_request_is_the_answer_not_a_failure(self):
+        """D22: the page is the one the validators name; it comes back with no body."""
+        from docsgpt.parser.remote.page_content import conditional_headers
+
+        headers = conditional_headers({"http_etag": '"v1"'})
+        assert headers["If-None-Match"] == '"v1"' and "User-Agent" in headers
+        response, _ = self._fetch({"https://x.io/docs": (304, {}, b"")}, headers=headers)
+
+        assert (response.status_code, response.content, response.url) == (304, b"", "https://x.io/docs")
+        assert conditional_headers({}) is None and conditional_headers(None) is None
+
     def test_every_hop_passes_the_ssrf_guard(self, monkeypatch):
         def send(self, prepared, **kwargs):
             response = requests.Response()

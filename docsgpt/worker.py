@@ -3621,7 +3621,7 @@ def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any)
     except Exception as err:  # noqa: BLE001 - the sync loads everything instead
         logging.warning(f"Could not fingerprint a {type(remote_loader).__name__} load: {err}")
         return None
-    if not found:
+    if not isinstance(found, str) or not found:
         return None
     from docsgpt.version import __version__
 

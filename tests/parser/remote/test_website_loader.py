@@ -94,6 +94,15 @@ class FakeWeb:
             response.headers["Location"] = body
             return b"<html><head><title>301 Moved Permanently</title></head></html>", response
         content = body if isinstance(body, bytes) else body.encode()
+        sent = more[0] if more else {}
+        asked = headers or {}
+        if (sent.get("ETag") and asked.get("If-None-Match") == sent["ETag"]) or (
+            sent.get("Last-Modified") and asked.get("If-Modified-Since") == sent["Last-Modified"]
+        ):
+            # A conditional request for the page as it still is (D22).
+            response.status_code = 304
+            response.headers.update(sent)
+            return b"", response
         if len(content) > max_bytes:
             if not truncate:
                 raise ResponseTooLargeError(f"response body exceeds the {max_bytes}-byte limit")

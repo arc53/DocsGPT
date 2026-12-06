@@ -646,6 +646,38 @@ class TestWebsiteTracer:
         assert result.get("files_metadata_updated", 0) == 0 and result.get("files_changed", 0) == 0
         assert remote_world.store().chunks == held
 
+    def test_a_page_that_answers_not_modified_is_kept_without_reading_it(self, remote_world, fake_web):
+        """D22: the page's last ETag and Last-Modified are sent back; a 304 keeps its chunks and row as they are."""
+        validators = {"ETag": '"v1"', "Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"}
+        sites = {
+            SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents.") + (validators,),
+            NOTES_URL: _notes_page(),
+        }
+        web = fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        setup = {cid: dict(c) for cid, c in remote_world.store().chunks.items() if c["metadata"]["url"] == SETUP_URL}
+        before = remote_world.rows()[SETUP_URL]
+        remote_world.embedded.clear()
+
+        sites[NOTES_URL] = page("Notes", "The rollout plan moved to Thursday, written out in full.")
+        result = remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+
+        assert (web.headers[SETUP_URL]["If-None-Match"], web.headers[SETUP_URL]["If-Modified-Since"]) == (
+            '"v1"', validators["Last-Modified"],
+        )
+        # No validator from the notes page: asked for as usual.
+        assert "If-None-Match" not in (web.headers[NOTES_URL] or {})
+        assert (result["files_changed"], result["files_removed"], result.get("files_failed", 0)) == (1, 0, 0)
+        assert {cid: c for cid, c in remote_world.store().chunks.items() if cid in setup} == setup
+        assert remote_world.rows()[SETUP_URL] == before
+        assert "guide" in remote_world.tree() and remote_world.tree()["guide"]["setup.md"]["url"] == SETUP_URL
+
+        # Unchanged again: still kept, and still asked for with its validators next time.
+        remote_world.embedded.clear()
+        result = remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+        assert (result["files_changed"], result["files_removed"]) == (0, 0) and remote_world.embedded == []
+        assert set(remote_world.rows()) == {SETUP_URL, NOTES_URL}
+
     def test_an_existing_page_gains_its_facts_on_its_next_sync_without_embedding(
         self, remote_world, fake_web, monkeypatch,
     ):
