@@ -839,8 +839,9 @@ class TestReingestThatDiesPartWay:
 
         pending = worker._structure_with_pending(old, new, [os.path.join("docs", "new", "c.md")], ["a.md"])
 
+        # The edited file has the size of the bytes now stored, which a retry compares without a hash.
         assert pending == {
-            "a.md": {"type": "t", "size_bytes": 1},
+            "a.md": {"type": "t", "size_bytes": 2},
             "docs": {"b.md": {"type": "t", "size_bytes": 1, "sha256": "h-b"}, "new": {"c.md": {
                 "type": "t", "size_bytes": 3,
             }}},

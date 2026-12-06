@@ -39,10 +39,11 @@ def note_uploads(
     """Record on each file entry who uploaded its bytes, in place.
 
     A file this run stored new bytes for (one ``previous`` lacks, or whose
-    ``sha256`` changed) was uploaded by ``uploaded_by``; any other keeps what
-    its previous entry recorded (:data:`UPLOAD_FACT_KEYS`), so a reingest that
-    reads it again (a chunking change) does not claim it. A file whose
-    bytes can't be told apart (no hash on either side) keeps what it had.
+    ``sha256`` or, without a hash on one side, ``size_bytes`` changed) was
+    uploaded by ``uploaded_by``; any other keeps what its previous entry
+    recorded (:data:`UPLOAD_FACT_KEYS`), so a reingest that reads it again (a
+    chunking change) does not claim it. A file whose bytes can't be told
+    apart (no hash on one side, the same size) keeps what it had.
 
     Args:
         entries: The file entries by stored path, as this run built them.
@@ -55,7 +56,10 @@ def note_uploads(
         old = previous.get(path) if previous is not None else None
         old = old if isinstance(old, Mapping) else None
         new_bytes = old is None or (
-            bool(old.get("sha256")) and bool(entry.get("sha256")) and old.get("sha256") != entry.get("sha256")
+            old.get("sha256") != entry.get("sha256")
+            if old.get("sha256") and entry.get("sha256")
+            # No hash to compare (an incomplete read kept none): bytes of another size are still new ones.
+            else _known_size(old) and _known_size(entry) and old["size_bytes"] != entry["size_bytes"]
         )
         if new_bytes:
             if uploaded_by:
@@ -64,6 +68,12 @@ def note_uploads(
         for key in UPLOAD_FACT_KEYS:
             if key in old and key not in entry:
                 entry[key] = old[key]
+
+
+def _known_size(entry: Mapping[str, Any]) -> bool:
+    """Whether a file entry records its size in bytes."""
+    size = entry.get("size_bytes")
+    return isinstance(size, int) and not isinstance(size, bool)
 
 
 def upload_facts(entry: Any) -> Dict[str, Any]:

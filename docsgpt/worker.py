@@ -789,8 +789,9 @@ def _structure_with_pending(old: Any, new: Any, added: List[str], changed: List[
     changing the chunks and saving the final structure, the next run deletes
     whatever chunks those files have and, where the file is (still, or
     again) stored, embeds it again. An edited file's entry takes its upload
-    facts (who uploaded it, :data:`UPLOAD_FACT_KEYS`) from ``new``, which
-    holds the replacing upload's: a retry has no hash to tell the bytes apart by.
+    facts (who uploaded it, :data:`UPLOAD_FACT_KEYS`) and its size from
+    ``new``, which holds the replacing upload's: a retry has no hash to tell
+    the bytes apart by.
 
     An added file is left out when a file or folder ``old`` lists is in its
     way (``guide`` was a file and is a folder now): the old entries are the
@@ -830,8 +831,9 @@ def _structure_with_pending(old: Any, new: Any, added: List[str], changed: List[
             replacement = new_files.get(rel_path)
             if _is_file_entry(replacement):
                 # Who uploaded the bytes now stored (``note_uploads``): a retry finds no
-                # hash to compare and keeps the pending entry's, so they must be the new ones.
-                for key in UPLOAD_FACT_KEYS:
+                # hash to compare and keeps the pending entry's, so they must be the new ones;
+                # so must their size, which it compares instead.
+                for key in (*UPLOAD_FACT_KEYS, "size_bytes"):
                     entry.pop(key, None)
                     if key in replacement:
                         entry[key] = replacement[key]

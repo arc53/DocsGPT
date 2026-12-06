@@ -164,6 +164,21 @@ class TestUploadFacts:
         assert entries["kept.md"]["attachment_id"] == "att-1"
         assert "attachment_id" not in entries["edited.md"]
 
+    def test_a_file_stored_without_a_hash_and_replaced_by_one_of_another_size_is_the_new_uploaders(self):
+        """The previous entry kept no hash (its read was incomplete), but bytes of another size are new bytes."""
+        previous = {
+            "replaced.md": {"size_bytes": 10, "uploaded_by": "ada", "attachment_id": "att-1"},
+            "reread.md": {"size_bytes": 10, "uploaded_by": "ada"},
+        }
+        entries = {"replaced.md": {"sha256": "2", "size_bytes": 12}, "reread.md": {"sha256": "3", "size_bytes": 10}}
+
+        note_uploads(entries, "sam", previous)
+
+        assert {path: entry.get("uploaded_by") for path, entry in entries.items()} == {
+            "replaced.md": "sam", "reread.md": "ada",
+        }
+        assert "attachment_id" not in entries["replaced.md"]
+
     def test_the_facts_are_the_uploader_and_the_attachment_lineage(self):
         entry = {"type": "text/markdown", "uploaded_by": "ada", "attachment_id": "att-1",
                  "conversation_id": "conv-1", "attachment_media_type": "application/pdf"}
