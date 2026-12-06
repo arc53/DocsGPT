@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
 from psycopg import sql
@@ -96,6 +96,22 @@ def graph_type_key(type_value: Optional[str]) -> str:
         missing type.
     """
     return "".join(ch for ch in (type_value or "").lower() if ch.isalnum())
+
+
+def entity_embedding_key(normalized_name: str, type_value: Optional[str]) -> Tuple[str, str]:
+    """The key an entity's seed vector is passed to ``apply_chunk`` under.
+
+    Its node's merge key (D34): one name with two types is two nodes, each
+    with its own vector.
+
+    Args:
+        normalized_name: The entity's name key.
+        type_value: The entity's type as extracted.
+
+    Returns:
+        ``(normalized_name, graph_type_key(type_value))``.
+    """
+    return normalized_name, graph_type_key(type_value)
 
 
 def _safe_identifier(name: str) -> str:
@@ -1106,7 +1122,7 @@ class GraphStore:
         chunk_id: str,
         entities: List[Dict[str, Any]],
         relationships: List[Dict[str, Any]],
-        name_embeddings: Dict[str, List[float]],
+        name_embeddings: Dict[Any, List[float]],
         content_hash: Optional[str] = None,
         extraction_key: Optional[str] = None,
         doc_id: Optional[str] = None,
@@ -1127,7 +1143,10 @@ class GraphStore:
         ``provider``, ``prompt_version``, ``run_id``). The nodes and edges it
         touched then have their text, weight and chunk list derived from their
         assertions (``_derive_from_assertions``).
-        ``name_embeddings`` maps ``normalized_name`` to its embedding. Degrees
+        ``name_embeddings`` maps an entity's ``entity_embedding_key`` (name
+        and type) to its embedding, and a ``normalized_name`` to the one a
+        relationship endpoint of that name gets (an entity missing its typed
+        key falls back to it). Degrees
         are not bumped here — the caller runs ``set_node_degrees`` once at the
         end. Reconnects and retries once if the connection died while the
         extraction was waiting on the model.
@@ -1182,7 +1201,10 @@ class GraphStore:
                         normalized_name,
                         entity.get("type"),
                         entity.get("description"),
-                        name_embeddings.get(normalized_name),
+                        name_embeddings.get(
+                            entity_embedding_key(normalized_name, entity.get("type")),
+                            name_embeddings.get(normalized_name),
+                        ),
                     )
                     # A relationship names its endpoint without a type: the
                     # chunk's first entity spelled that way is the one it

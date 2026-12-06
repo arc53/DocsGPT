@@ -297,7 +297,7 @@ class TestSeedText:
         result = extraction_module._embed_names(_Embedding(), [self._entity()], [])
 
         assert captured["texts"] == ["Quill (store): A write-ahead store."]
-        assert set(result) == {"quill"}
+        assert set(result) == {"quill", ("quill", "store")}
 
 
 @pytest.mark.integration
@@ -1577,6 +1577,79 @@ class TestExtractionWritesAssertions:
                 (None, "Acme acquired Globex", *stamp),
             ]
             assert store.lacks_evidence(source_id) is False
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
+
+
+class _TextEmbedding:
+    """Embeddings whose vector is a fingerprint of the text, so a stored vector names the text it came from."""
+
+    def __init__(self):
+        self.dimension = TEST_EMBEDDING_DIM
+        self.calls = []
+
+    @staticmethod
+    def vector(text):
+        import hashlib
+
+        return [float(b) for b in hashlib.md5(text.encode()).digest()[:TEST_EMBEDDING_DIM]]
+
+    def embed_documents(self, documents):
+        self.calls.append(list(documents))
+        return [self.vector(d) for d in documents]
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
+class TestSeedVectorsFollowTheText:
+    """A node's or an edge's vector is the embedding of the text it ends up with (PR #3441 F14, F17)."""
+
+    @pytest.fixture
+    def embedding(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "EMBEDDINGS_BASE_URL", None)
+        embedding = _TextEmbedding()
+        monkeypatch.setattr(
+            extraction_module.EmbeddingsSingleton, "get_instance", staticmethod(lambda *a, **k: embedding)
+        )
+        monkeypatch.setattr("docsgpt.vectorstore.base.get_embeddings", lambda: embedding)
+        return embedding
+
+    @staticmethod
+    def _rows(store, sql, source_id):
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(sql, (source_id,))
+            rows = cursor.fetchall()
+        conn.rollback()
+        return rows
+
+    def _nodes(self, store, source_id):
+        rows = self._rows(
+            store, "SELECT name, type, description, name_embedding::text FROM graph_nodes WHERE source_id = %s;",
+            source_id,
+        )
+        return {(name, type_): (description, json.loads(vector) if vector else None)
+                for name, type_, description, vector in rows}
+
+    def test_one_name_with_two_types_gets_a_vector_per_node(self, monkeypatch, postgresql, embedding):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id = str(uuid.uuid4())
+        payload = _extraction_json(
+            entities=[{"name": "Mercury", "type": "planet", "description": "Closest to the sun"},
+                      {"name": "Mercury", "type": "element", "description": "A liquid metal"}],
+            relationships=[],
+        )
+        _install_stub_llm(monkeypatch, _StubLLM([payload]))
+        try:
+            extract_graph_for_source(source_id, "owner-1", [_chunk("c1", "Mercury and mercury.")],
+                                     config=SourceConfig())
+            nodes = self._nodes(store, source_id)
+            assert nodes[("Mercury", "planet")][1] == embedding.vector("Mercury (planet): Closest to the sun")
+            assert nodes[("Mercury", "element")][1] == embedding.vector("Mercury (element): A liquid metal")
         finally:
             store.delete_by_source(source_id)
             store.close()

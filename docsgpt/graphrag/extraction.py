@@ -891,15 +891,30 @@ def _embed_names(
     embedding,
     entities: List[Dict[str, Any]],
     relationships: List[Dict[str, Any]],
-) -> Dict[str, List[float]]:
+) -> Dict[Any, List[float]]:
     """Embed every distinct name in a chunk (entities + endpoints) in one call.
 
-    Returns a ``normalized_name -> embedding`` map. One batched ``embed_documents``
-    per chunk instead of a call per relationship endpoint.
+    One batched ``embed_documents`` per chunk instead of a call per
+    relationship endpoint, each distinct text embedded once.
+
+    Args:
+        embedding: The embeddings model.
+        entities: The chunk's built entities.
+        relationships: The chunk's built relationships.
+
+    Returns:
+        Each entity's vector under ``entity_embedding_key`` (its name key and
+        type key: one name with two types is two nodes, D34), and each name
+        key's vector, the first entity's of that name or the bare endpoint
+        name's, for a relationship endpoint.
     """
-    name_by_norm: Dict[str, str] = {}
+    from docsgpt.graphrag.store import entity_embedding_key
+
+    text_by_key: Dict[Any, str] = {}
     for entity in entities:
-        name_by_norm.setdefault(entity["normalized_name"], _seed_text(entity))
+        seed = _seed_text(entity)
+        text_by_key.setdefault(entity_embedding_key(entity["normalized_name"], entity.get("type")), seed)
+        text_by_key.setdefault(entity["normalized_name"], seed)
     for rel in relationships:
         for endpoint in (rel.get("source"), rel.get("target")):
             if endpoint is None:
@@ -908,10 +923,10 @@ def _embed_names(
             if clean:
                 # Same key the store resolves endpoints by, or the embedding
                 # computed here never reaches the node it was computed for.
-                name_by_norm.setdefault(normalize_entity_name(clean), clean)
+                text_by_key.setdefault(normalize_entity_name(clean), clean)
 
-    if not name_by_norm:
+    if not text_by_key:
         return {}
-    norms = list(name_by_norm.keys())
-    vectors = embedding.embed_documents([name_by_norm[n] for n in norms])
-    return {norm: vector for norm, vector in zip(norms, vectors)}
+    texts = list(dict.fromkeys(text_by_key.values()))
+    vector_by_text = dict(zip(texts, embedding.embed_documents(texts)))
+    return {key: vector_by_text[text] for key, text in text_by_key.items()}
