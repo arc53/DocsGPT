@@ -959,6 +959,20 @@ class TestGetChunksOrder:
 
         assert [c["doc_id"] for c in chunks] == ["c3", "c1", "c4", "c0", "c2"]
 
+    def test_chunks_without_a_document_keep_the_stores_order_whatever_their_ordinals(self, app, pg_conn):
+        """Ordinals restart per document, so the no-document group would interleave documents by them."""
+        user = "u-get-order-nodoc"
+        src = _seed_source(pg_conn, user=user)
+        stored = [
+            {"doc_id": "p1", "text": "p1", "metadata": {"source": "p.md", "ordinal": 1}},
+            {"doc_id": "q0", "text": "q0", "metadata": {"source": "q.md", "ordinal": 0}},
+            {"doc_id": "p0", "text": "p0", "metadata": {"source": "p.md", "ordinal": 0}},
+        ]
+
+        chunks = _list_chunks(app, pg_conn, src, user, stored)
+
+        assert [c["doc_id"] for c in chunks] == ["p1", "q0", "p0"]
+
     def test_an_unreadable_ordinal_counts_as_none(self, app, pg_conn):
         user = "u-get-order-odd"
         src = _seed_source(pg_conn, user=user)

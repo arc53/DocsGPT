@@ -426,7 +426,8 @@ def in_document_order(chunks: List[dict]) -> List[dict]:
         metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
         document = metadata.get("doc_id") if isinstance(metadata.get("doc_id"), str) else None
         group = groups.setdefault(document, len(groups))
-        ordinal = _ordinal(metadata)
+        # Ordinals restart per document: in the no-document group they would interleave documents.
+        ordinal = _ordinal(metadata) if document is not None else None
         keyed.append(((group, ordinal is None, ordinal or 0.0, index), chunk))
     keyed.sort(key=lambda pair: pair[0])
     return [chunk for _, chunk in keyed]
