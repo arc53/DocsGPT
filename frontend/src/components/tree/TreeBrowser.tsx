@@ -22,19 +22,18 @@ import { ExternalLink, Eye, File, FileText, Folder, Hand } from 'lucide-react';
 import { pageAddress, webHref, withPageTitles } from './pages';
 import { EmptyState } from '../ui/empty-state';
 import { useLoaderState } from '../../hooks';
-import { cn, focusRing } from '../../lib/utils';
 import Chunks, {
   type ChunksController,
   type OpenChunkPosition,
 } from '../Chunks';
 import type { LinkedChunk } from '../chunkUtils';
+import { FileFetchMark, FileFetchTag, FolderFetchMark } from './FetchMarks';
+import { folderFetchCounts } from './fetchLevels';
 import ItemBar from './ItemBar';
 import PathHeader, { type Crumb } from './PathHeader';
 import SourceNavigator from './SourceNavigator';
 import SkeletonLoader from '../SkeletonLoader';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import {
   Table,
   TableBody,
@@ -67,16 +66,23 @@ const ADDED_BY_HAND = '\u0000added-by-hand';
 /** What the structure response says beside the tree: failing files and orphaned hand-added chunks. */
 interface TreeMarks {
   fetchFailures: Record<string, FetchFailure>;
+  /** The chunks added by hand whose file is gone (the "Added by hand" group). */
   addedByHand: number;
+  /** Their tokens. */
+  addedByHandTokens: number;
 }
 
-const NO_MARKS: TreeMarks = { fetchFailures: {}, addedByHand: 0 };
+const NO_MARKS: TreeMarks = {
+  fetchFailures: {},
+  addedByHand: 0,
+  addedByHandTokens: 0,
+};
 
 /** The marks in a `/api/directory_structure` response. */
 function marksOf(data: unknown): TreeMarks {
   const body = (data && typeof data === 'object' ? data : {}) as {
     fetch_failures?: unknown;
-    manual_chunks?: { unattached?: unknown };
+    manual_chunks?: { unattached?: unknown; unattached_tokens?: unknown };
   };
   const failures =
     body.fetch_failures && typeof body.fetch_failures === 'object'
@@ -85,6 +91,7 @@ function marksOf(data: unknown): TreeMarks {
   return {
     fetchFailures: failures,
     addedByHand: Number(body.manual_chunks?.unattached) || 0,
+    addedByHandTokens: Number(body.manual_chunks?.unattached_tokens) || 0,
   };
 }
 
@@ -288,34 +295,6 @@ function calculateDirectoryStats(structure: DirectoryStructure): {
   return { totalSize, totalTokens };
 }
 
-/**
- * A file the last five or more syncs could not fetch (D1): still indexed,
- * maybe out of date. The tooltip says since when and the last error.
- */
-function StaleBadge({ failure }: { failure: FetchFailure }) {
-  const { t } = useTranslation();
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          tabIndex={0}
-          className={cn('shrink-0 rounded-full outline-none', focusRing)}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Badge variant="warning">{t('settings.sources.stale')}</Badge>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        {t('settings.sources.staleHint', {
-          when: failure.since ? formatDateOnly(failure.since) : EMPTY_VALUE,
-          error: failure.error || EMPTY_VALUE,
-          interpolation: { escapeValue: false },
-        })}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 const TreeBrowser: React.FC<TreeBrowserProps> = ({
   docId,
   sourceName,
@@ -497,6 +476,15 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     // With an "Added by hand" group there are two things to open: no shortcut.
     return leaves.length === 1 && !marks.addedByHand ? leaves[0] : null;
   }, [navigatorNodes, marks.addedByHand]);
+  // A folder carries its worst file's fetch mark (files the tree still holds).
+  const folderFetch = useMemo(
+    () =>
+      folderFetchCounts(
+        marks.fetchFailures,
+        new Set(collectLeaves(navigatorNodes).map((leaf) => leaf.path)),
+      ),
+    [marks.fetchFailures, navigatorNodes],
+  );
   const openFile = singleFile
     ? { id: singleFile.path, name: singleFile.label }
     : selectedFile;
@@ -718,6 +706,15 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     );
   };
 
+  /** Opens the "Added by hand" group: its chunks in place of a file's, at the root. */
+  const openAddedByHand = () => {
+    setCurrentPath([]);
+    setSelectedFile({
+      id: ADDED_BY_HAND,
+      name: t('settings.sources.addedByHand'),
+    });
+  };
+
   const renderFileTree = (structure: DirectoryStructure): React.ReactNode[] => {
     const entries = Object.entries(structure);
 
@@ -738,6 +735,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     const directoryRows = directories.map(([name, node]) => {
       const itemId = `dir-${name}`;
       const dirStats = calculateDirectoryStats(node as DirectoryStructure);
+      const fetchCounts = folderFetch.get([...currentPath, name].join('/'));
 
       return (
         <TableRow key={itemId} onClick={() => navigateToDirectory(name)}>
@@ -747,6 +745,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
               <span className="truncate" title={name}>
                 {name}
               </span>
+              <FolderFetchMark counts={fetchCounts} />
             </div>
           </TableCell>
           {renderColumnPair(dirStats.totalSize, dirStats.totalTokens)}
@@ -784,7 +783,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
                   <span className="truncate" title={displayName}>
                     {displayName}
                   </span>
-                  {failure?.stale ? <StaleBadge failure={failure} /> : null}
+                  <FileFetchMark failure={failure} />
                 </span>
                 {address ? (
                   <span
@@ -815,29 +814,22 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     const handRows =
       currentPath.length === 0 && marks.addedByHand > 0
         ? [
-            <TableRow
-              key="added-by-hand"
-              onClick={() =>
-                setSelectedFile({
-                  id: ADDED_BY_HAND,
-                  name: t('settings.sources.addedByHand'),
-                })
-              }
-            >
+            <TableRow key="added-by-hand" onClick={openAddedByHand}>
               <TableCell width="40%" align="left">
                 <div className="flex min-w-0 items-center gap-2">
                   <Hand className="text-muted-foreground size-4 shrink-0" />
-                  <div className="flex min-w-0 flex-col">
-                    <span className="truncate">
-                      {t('settings.sources.addedByHand')}
-                    </span>
-                    <span className="text-muted-foreground truncate text-xs">
-                      {t('settings.sources.addedByHandHint')}
-                    </span>
-                  </div>
+                  <span className="truncate">
+                    {t('settings.sources.addedByHand')}
+                  </span>
+                  <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                    {t('settings.sources.chunkCount', {
+                      count: marks.addedByHand,
+                      formatted: formatCount(marks.addedByHand),
+                    })}
+                  </span>
                 </div>
               </TableCell>
-              {renderColumnPair(0, 0)}
+              {renderColumnPair(0, marks.addedByHandTokens)}
               <TableCell width="10%" align="right" />
             </TableRow>,
           ]
@@ -961,12 +953,21 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
           name={file.name}
           description={t('settings.sources.addedByHandHint')}
           meta={
-            total !== null
-              ? t('settings.sources.chunkCount', {
-                  count: total,
-                  formatted: formatCount(total),
-                })
-              : undefined
+            [
+              total !== null
+                ? t('settings.sources.chunkCount', {
+                    count: total,
+                    formatted: formatCount(total),
+                  })
+                : null,
+              marks.addedByHandTokens > 0
+                ? t('settings.sources.item.tokens', {
+                    tokens: formatCount(marks.addedByHandTokens),
+                  })
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · ') || undefined
           }
           options={[]}
         />
@@ -1018,30 +1019,44 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
             interpolation: { escapeValue: false },
           })
         : null,
-      failure?.stale && failure.since
-        ? t('settings.sources.staleSince', {
-            when: formatDateOnly(failure.since),
-            interpolation: { escapeValue: false },
-          })
-        : null,
     ]
       .filter(Boolean)
       .join(' · ');
+    // A file that couldn't be fetched says since when (the first failure of
+    // the run) beside its size; the tag after its name says the state.
+    const since =
+      failure?.stale && failure.since
+        ? t('settings.sources.fetchFailingSince', {
+            when: formatDateOnly(failure.since),
+            interpolation: { escapeValue: false },
+          })
+        : null;
+    const address = url ? (
+      <Button variant="link" size="inline" asChild>
+        <a href={url} target="_blank" rel="noopener noreferrer">
+          {pageAddress(url)}
+          <ExternalLink />
+        </a>
+      </Button>
+    ) : null;
+    const size = node?.size_bytes ? formatBytes(node.size_bytes) : null;
     return (
       <ItemBar
         icon={pages ? FileText : File}
         name={file.name}
+        status={<FileFetchTag failure={failure} />}
         description={
-          url ? (
-            <Button variant="link" size="inline" asChild>
-              <a href={url} target="_blank" rel="noopener noreferrer">
-                {pageAddress(url)}
-                <ExternalLink />
-              </a>
-            </Button>
-          ) : node?.size_bytes ? (
-            formatBytes(node.size_bytes)
-          ) : undefined
+          address ? (
+            since ? (
+              <>
+                {address} · {since}
+              </>
+            ) : (
+              address
+            )
+          ) : (
+            [size, since].filter(Boolean).join(' · ') || undefined
+          )
         }
         meta={meta || undefined}
         options={options}
@@ -1086,9 +1101,11 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     );
   };
 
+  // Fixed layout holds the columns to their widths, so a long name truncates
+  // instead of pushing Tokens and Size out of view.
   const renderTable = () => (
     <TableContainer>
-      <Table>
+      <Table className="table-fixed">
         <TableHead>
           <TableRow>
             <TableHeader width="40%" align="left">
@@ -1171,6 +1188,30 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
               : t('settings.sources.filterFiles')
           }
           emptyLabel={t('settings.sources.noResults')}
+          renderMark={(node) =>
+            node.kind === 'leaf' ? (
+              <FileFetchMark
+                failure={marks.fetchFailures[node.path]}
+                focusable={false}
+              />
+            ) : (
+              <FolderFetchMark
+                counts={folderFetch.get(node.path)}
+                focusable={false}
+              />
+            )
+          }
+          trailingItem={
+            marks.addedByHand > 0
+              ? {
+                  id: ADDED_BY_HAND,
+                  label: t('settings.sources.addedByHand'),
+                  icon: Hand,
+                  count: marks.addedByHand,
+                  onSelect: openAddedByHand,
+                }
+              : undefined
+          }
           title={
             pages
               ? t('settings.sources.website.pages')

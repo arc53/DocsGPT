@@ -122,51 +122,133 @@ describe('TreeBrowser', () => {
       tr.querySelector('td')?.textContent?.trim(),
     );
 
-  it('marks a file the last five syncs could not fetch as stale', async () => {
-    state.extra = {
-      fetch_failures: {
-        'readme.md': {
-          failures: 5,
-          error: 'read timed out',
-          since: '2026-12-01T00:00:00+00:00',
-          stale: true,
-        },
-        'legal/2024/msa.pdf': { failures: 2, error: 'reset', stale: false },
+  /** The status mark after a row's or an item's name, by its level. */
+  const markIn = (el: Element | null | undefined) =>
+    el
+      ?.querySelector('[data-slot="status-mark"]')
+      ?.getAttribute('data-level') ?? null;
+  const tableRow = (text: string) =>
+    Array.from(container.querySelectorAll('tbody tr')).find((tr) =>
+      tr.querySelector('td')?.textContent?.includes(text),
+    );
+  const FAILURES = {
+    fetch_failures: {
+      'readme.md': {
+        failures: 5,
+        error: 'read timed out',
+        since: '2026-12-01T00:00:00+00:00',
+        stale: true,
       },
-    };
+      'legal/2024/msa.pdf': { failures: 2, error: 'reset', stale: false },
+    },
+  };
+
+  it("marks a file five syncs couldn't fetch with a warning icon, one still retrying with an info icon", async () => {
+    state.extra = FAILURES;
     await render(NESTED);
 
-    const readme = Array.from(container.querySelectorAll('tbody tr')).find(
-      (tr) => tr.textContent?.includes('readme.md'),
+    const readme = tableRow('readme.md');
+    expect(markIn(readme)).toBe('warning');
+    const mark = readme?.querySelector('[data-slot="status-mark"]');
+    // Named by its word, not drawn as a pill.
+    expect(mark?.getAttribute('aria-label')).toBe(
+      'settings.sources.fetchFailing',
     );
-    expect(readme?.textContent).toContain('settings.sources.stale');
-    // Only a stale file is marked; the folder row says nothing.
+    expect(mark?.getAttribute('tabindex')).toBe('0');
+    expect(readme?.querySelector('[data-slot="badge"]')).toBeNull();
+    // The folder holding the retrying file carries its mark.
+    expect(markIn(tableRow('legal'))).toBe('info');
+    // The navigator mirrors the table, with no tab stop inside its list.
+    expect(markIn(navItem('readme.md'))).toBe('warning');
+    expect(markIn(navItem('legal'))).toBe('info');
     expect(
-      container.textContent?.match(/settings\.sources\.stale/g),
-    ).toHaveLength(1);
+      navItem('readme.md')
+        ?.querySelector('[data-slot="status-mark"]')
+        ?.hasAttribute('tabindex'),
+    ).toBe(false);
   });
 
-  it('lists the hand-added chunks whose file is gone under Added by hand', async () => {
-    state.extra = { manual_chunks: { unattached: 2 } };
+  it('a folder carries its worst file: a stale one over a retrying one', async () => {
+    state.extra = {
+      fetch_failures: {
+        'legal/2024/msa.pdf': { failures: 7, error: 'gone', stale: true },
+        'legal/nda.pdf': { failures: 1, error: 'reset', stale: false },
+        // A path the tree no longer holds marks nothing.
+        'gone/old.pdf': { failures: 9, stale: true },
+      },
+    };
+    await render({
+      legal: {
+        '2024': { 'msa.pdf': { type: 'pdf' } },
+        'nda.pdf': { type: 'pdf' },
+      },
+      'readme.md': { type: 'md' },
+    });
+
+    expect(markIn(tableRow('legal'))).toBe('warning');
+    expect(markIn(tableRow('readme.md'))).toBeNull();
+  });
+
+  it("the open file says couldn't fetch as a tag after its name, with since when beside its size", async () => {
+    state.extra = FAILURES;
+    await render(NESTED);
+    await act(async () => (tableRow('readme.md') as HTMLElement).click());
+
+    const bar = container.querySelector('[data-testid="item-bar"]');
+    const tag = bar?.querySelector('[data-slot="badge"]');
+    expect(tag?.getAttribute('data-variant')).toBe('warning');
+    expect(tag?.textContent).toBe('settings.sources.fetchFailing');
+    expect(bar?.textContent).toContain('settings.sources.fetchFailingSince');
+    expect(bar?.textContent).not.toContain('settings.sources.staleSince');
+  });
+
+  it('lists the hand-added chunks whose file is gone under Added by hand, last in the table and the navigator', async () => {
+    state.extra = {
+      manual_chunks: { total: 3, unattached: 2, unattached_tokens: 94 },
+    };
     state.chunks = [
       { doc_id: 'm1', text: 'one', metadata: {} },
       { doc_id: 'm2', text: 'two', metadata: {} },
     ];
-    await render({ 'readme.md': { type: 'md', size_bytes: 5 } });
+    await render(NESTED);
 
-    // One file, but the group is a second thing to open: the table shows.
-    expect(rows()).toEqual([
-      'readme.md',
-      'settings.sources.addedByHandsettings.sources.addedByHandHint',
-    ]);
-    const group = Array.from(container.querySelectorAll('tbody tr')).find(
-      (tr) => tr.textContent?.includes('settings.sources.addedByHand'),
-    ) as HTMLElement;
-    await act(async () => group.click());
+    // One line, with its chunk count and its tokens; no mark (a kind).
+    const group = tableRow('settings.sources.addedByHand') as HTMLElement;
+    expect(rows().at(-1)).toContain('settings.sources.addedByHand');
+    expect(group.textContent).toContain('settings.sources.chunkCount');
+    expect(group.textContent).toContain('94');
+    expect(group.textContent).not.toContain('settings.sources.addedByHandHint');
+    expect(markIn(group)).toBeNull();
+    const items = Array.from(
+      container.querySelectorAll('[data-slot="command-item"]'),
+    );
+    expect(items.at(-1)?.textContent).toBe('settings.sources.addedByHand2');
+
+    await act(async () => (items.at(-1) as HTMLElement).click());
 
     const call = vi.mocked(userService.getDocumentChunks).mock.calls.at(-1)!;
     expect(call[4]).toBeUndefined();
     expect(call[7]).toBe('unattached');
+    expect(items.at(-1)?.getAttribute('data-checked')).toBe('true');
+    // The hint moves to the open group's bar.
+    expect(
+      container.querySelector('[data-testid="item-bar"]')?.textContent,
+    ).toContain('settings.sources.addedByHandHint');
+  });
+
+  it('with one file, the Added by hand group is a second thing to open: the table shows', async () => {
+    state.extra = { manual_chunks: { total: 1, unattached: 1 } };
+    await render({ 'readme.md': { type: 'md', size_bytes: 5 } });
+
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0]).toBe('readme.md');
+  });
+
+  it('holds its columns so a long name truncates instead of pushing Tokens out', async () => {
+    await render(NESTED);
+    expect(container.querySelector('table')?.className).toContain(
+      'table-fixed',
+    );
   });
 
   it('an emptied Added by hand group closes and leaves the root', async () => {
