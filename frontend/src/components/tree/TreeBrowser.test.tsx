@@ -176,6 +176,32 @@ describe('TreeBrowser', () => {
     ).toBe(false);
   });
 
+  it("a click on a row's mark stays on the mark; in the navigator it still opens the item", async () => {
+    state.extra = FAILURES;
+    await render(NESTED);
+    const bar = () => container.querySelector('[data-testid="item-bar"]');
+
+    await act(async () =>
+      tableRow('readme.md')!
+        .querySelector<HTMLElement>('[data-slot="status-mark"]')!
+        .click(),
+    );
+    expect(bar()).toBeNull();
+    await act(async () =>
+      tableRow('legal')!
+        .querySelector<HTMLElement>('[data-slot="status-mark"]')!
+        .click(),
+    );
+    expect(rows()).toContain('legal');
+
+    await act(async () =>
+      navItem('readme.md')!
+        .querySelector<HTMLElement>('[data-slot="status-mark"]')!
+        .click(),
+    );
+    expect(bar()?.textContent).toContain('readme.md');
+  });
+
   it('a folder carries its worst file: a stale one over a retrying one', async () => {
     state.extra = {
       fetch_failures: {

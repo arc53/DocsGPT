@@ -20,7 +20,9 @@ type StatusMarkProps = {
   hint?: React.ReactNode;
   /**
    * `false` inside a list that is one tab stop itself (a cmdk navigator):
-   * the tooltip still opens on hover and the word is still read.
+   * the tooltip still opens on hover and the word is still read, and a click
+   * on the mark selects the item. A focusable mark is a control of its own:
+   * its click stays on it, so it never opens the row it sits in.
    */
   focusable?: boolean;
   className?: string;
@@ -53,6 +55,7 @@ function StatusMark({
           tabIndex={focusable ? 0 : undefined}
           data-slot="status-mark"
           data-level={level}
+          onClick={focusable ? (event) => event.stopPropagation() : undefined}
           className={cn(
             'inline-grid size-4 shrink-0 place-items-center rounded-full',
             tone ? TONE_TEXT[tone] : 'text-muted-foreground',
