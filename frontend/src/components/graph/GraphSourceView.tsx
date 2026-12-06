@@ -23,6 +23,7 @@ import ConnectorTree from '../ConnectorTree';
 import FileTree from '../FileTree';
 import GraphView, { type GraphLoadStatus } from '../GraphView';
 import PathHeader, { type Crumb } from '../tree/PathHeader';
+import { useDocumentDetails } from '../tree/useDocumentDetails';
 import WebsiteTree from '../WebsiteTree';
 import { type WebsiteSync, useWebsiteChanges } from '../tree/useWebsiteChanges';
 import { Badge } from '../ui/badge';
@@ -161,6 +162,8 @@ export default function GraphSourceView({
   const [openChunkPosition, setOpenChunkPosition] =
     useState<OpenChunkPosition>(null);
   const chunksControllerRef = useRef<ChunksController | null>(null);
+  // A flat source's chunk names its document: its Details open here.
+  const documentDetails = useDocumentDetails(docId);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,6 +287,7 @@ export default function GraphSourceView({
       controllerRef={chunksControllerRef}
       onOpenChunkChange={setOpenChunkPosition}
       linkedChunk={linked}
+      onOpenDocument={documentDetails.open}
     />
   ) : website ? (
     // Before the connector tree: a website on a schedule is synced too, but
@@ -459,6 +463,7 @@ export default function GraphSourceView({
           <div key={filesPath ?? ''}>{files}</div>
         </TabsContent>
       </Tabs>
+      {documentDetails.panel}
     </div>
   );
 }

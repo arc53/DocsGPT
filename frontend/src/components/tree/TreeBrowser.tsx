@@ -1126,6 +1126,19 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         fileName={file.name}
         controllerRef={chunksControllerRef}
         onOpenChunkChange={setOpenChunkPosition}
+        // A chunk's document is the open file; in Added by hand, the file
+        // the chunk was added to, by the path it names.
+        onOpenDocument={({ path }) => {
+          const id = file.id === ADDED_BY_HAND ? path : file.id;
+          setDetailsFile({
+            id,
+            name:
+              file.id === ADDED_BY_HAND
+                ? path.split('/').pop() || path
+                : file.name,
+          });
+          setDetailsOpen(true);
+        }}
         onTotalChange={(total) => {
           setOpenFileChunks({ id: file.id, total });
           // The group's own list is the newer count: emptied, it closes and

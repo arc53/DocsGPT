@@ -245,6 +245,36 @@ describe('TreeBrowser', () => {
     expect(row().getAttribute('aria-current')).toBe('true');
   });
 
+  it("a chunk's Document row opens the open file's Details", async () => {
+    state.chunks = [
+      { doc_id: 'c1', text: 'a', metadata: { path: 'legal/2024/msa.pdf' } },
+    ];
+    await render(NESTED);
+    await act(async () => (tableRow('legal') as HTMLElement).click());
+    await act(async () => (tableRow('2024') as HTMLElement).click());
+    await act(async () => (tableRow('msa.pdf') as HTMLElement).click());
+    const button = (text: string) =>
+      Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((el) => el.textContent?.trim() === text)!;
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[data-slot="card"]')!
+        .click(),
+    );
+    await act(async () =>
+      button('settings.sources.chunkDetails.details').click(),
+    );
+    await act(async () => button('legal/2024/msa.pdf').click());
+    expect(userService.getSourceDocument).toHaveBeenLastCalledWith(
+      'doc',
+      'legal/2024/msa.pdf',
+      null,
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    state.chunks = [];
+  });
+
   it('lists the hand-added chunks whose file is gone under Added by hand, last in the table and the navigator', async () => {
     state.extra = {
       manual_chunks: { total: 3, unattached: 2, unattached_tokens: 94 },
