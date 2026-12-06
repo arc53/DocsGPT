@@ -20,6 +20,7 @@ from docsgpt.storage.db.document_identity import is_manual_chunk, is_stale
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_record import SourceOperationalState
+from docsgpt.vectorstore.base import BaseVectorStore
 
 #: Longest tree path the route reads.
 MAX_PATH_CHARS = 2048
@@ -138,10 +139,17 @@ def _document_id_from_chunks(source_id: str, path: str) -> Optional[str]:
     Returns:
         The id, or None when no stamped chunk names the file (a legacy
         document) or the closest ones name several documents.
+
+    Raises:
+        Exception: The store could not list its chunks. A real store is read
+            with ``_scan_chunks``: its lenient ``get_chunks`` answers ``[]`` on
+            an error, which would read as a legacy document.
     """
+    store = get_vector_store(source_id)
+    chunks = store._scan_chunks() if isinstance(store, BaseVectorStore) else store.get_chunks()
     best: Optional[int] = None
     found: set = set()
-    for chunk in get_vector_store(source_id).get_chunks() or []:
+    for chunk in chunks or []:
         metadata = chunk.get("metadata") if isinstance(chunk, dict) else None
         if not isinstance(metadata, dict) or is_manual_chunk(metadata) or not metadata.get("doc_id"):
             continue

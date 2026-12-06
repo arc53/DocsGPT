@@ -189,6 +189,22 @@ class TestTheRow:
         assert response.status_code == 200 and response.json["document"] is None
         assert response.json["unavailable"] is True
 
+    @pytest.mark.parametrize("store_path", [
+        "docsgpt.vectorstore.pgvector.PGVectorStore",
+        "docsgpt.vectorstore.qdrant.QdrantStore",
+    ])
+    def test_a_chunk_listing_that_fails_says_the_details_are_unavailable(self, app, pg_conn, store_path):
+        """A store whose lenient ``get_chunks`` answers ``[]`` on an error must not read as a legacy file."""
+        module_name, class_name = store_path.rsplit(".", 1)
+        store_class = getattr(__import__(module_name, fromlist=[class_name]), class_name)
+        store = object.__new__(store_class)
+        sid = _source(pg_conn)
+        with patch.object(store_class, "_scan_chunks", side_effect=RuntimeError("down")), \
+                patch(f"{MODULE}.get_vector_store", return_value=store):
+            response = _get(app, pg_conn, sid, "?path=old.pdf")
+        assert response.status_code == 200 and response.json["document"] is None
+        assert response.json["unavailable"] is True
+
 
 class TestTreePathToRow:
     """An upload's tree names stored files; a root ``Q3 report.md`` is stored as ``Q3_report.md``."""
