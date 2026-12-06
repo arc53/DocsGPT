@@ -237,6 +237,65 @@ class TestSpreadsheets:
 
 
 @pytest.mark.unit
+class TestRowsAreTheSheetsOwn:
+    """A row locator is the row a spreadsheet shows, or absent when the read options hide it."""
+
+    def _sheet(self, path: Path, rows) -> Path:
+        import openpyxl
+
+        workbook = openpyxl.Workbook()
+        for row in rows:
+            workbook.active.append(row)
+        workbook.save(path)
+        return path
+
+    def _rows(self, parser, path: Path):
+        text = parser.parse_file(path)
+        spans = parser.get_file_metadata(path)["layout"]["rows"]
+        return {text[start:end]: value[1] for start, end, value in spans}
+
+    def test_the_default_read_numbers_the_header_row_1(self, tmp_path):
+        path = self._sheet(tmp_path / "s.xlsx", [["name", "qty"], ["apple", 1], ["pear", 2]])
+
+        rows = self._rows(ExcelParser(header_period=0), path)
+
+        assert rows["HEADERS: name, qty"] == 1 and rows["apple, 1"] == 2 and rows["pear, 2"] == 3
+
+    def test_no_header_row(self, tmp_path):
+        path = self._sheet(tmp_path / "s.xlsx", [["apple", 1], ["pear", 2]])
+
+        rows = self._rows(ExcelParser(header_period=0, pandas_config={"header": None}), path)
+
+        assert rows == {"apple, 1": 1, "pear, 2": 2}
+
+    def test_a_header_further_down(self, tmp_path):
+        path = self._sheet(tmp_path / "s.xlsx", [["Report"], [None], ["name", "qty"], ["apple", 1]])
+
+        for config in ({"header": 2}, {"skiprows": 2}, {"skiprows": 1, "header": 1}):
+            rows = self._rows(ExcelParser(header_period=0, pandas_config=config), path)
+            assert rows == {"HEADERS: name, qty": 3, "apple, 1": 4}, config
+
+    def test_rows_skipped_by_list_have_no_numbers(self, tmp_path):
+        path = self._sheet(tmp_path / "s.xlsx", [["name", "qty"], ["skip", 0], ["apple", 1]])
+
+        parser = ExcelParser(header_period=0, pandas_config={"skiprows": [1]})
+        text = parser.parse_file(path)
+
+        assert "apple, 1" in text and "skip" not in text
+        assert parser.get_file_metadata(path)["layout"]["rows"] == []
+
+    def test_a_csv_without_a_header_row(self, tmp_path):
+        from docsgpt.parser.file.tabular_parser import PandasCSVParser
+
+        path = tmp_path / "s.csv"
+        path.write_text("apple,1\npear,2\n")
+
+        for config in ({"header": None}, {"names": ["name", "qty"]}):
+            rows = self._rows(PandasCSVParser(header_period=0, pandas_config=config), path)
+            assert rows["apple, 1"] == 1 and rows["pear, 2"] == 2, config
+
+
+@pytest.mark.unit
 class TestOcrAccountingLeavesTheChunks:
     def test_the_parse_record_holds_the_file_totals_and_no_chunk_does(self, tmp_path):
         engine = FakeEngine()

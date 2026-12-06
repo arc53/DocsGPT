@@ -202,17 +202,69 @@ def _row_to_texts(row: Any) -> List[str]:
 _Line = Tuple[str, Optional[int]]
 
 
-def _table_lines(df: Any, col_joiner: str, header_period: int, header_prefix: str) -> List[_Line]:
-    """A DataFrame as text lines: the header line (row 1), then each row (2, 3, ...).
+#: Where the default read finds the header row and the first data row of a sheet.
+_DEFAULT_ROWS: Tuple[Optional[int], Optional[int]] = (1, 2)
+
+
+def _source_rows(options: Mapping[str, Any], header_default: Any = 0) -> Tuple[Optional[int], Optional[int]]:
+    """Which rows of the sheet a read took its header and first data row from (1-based).
+
+    Args:
+        options: The ``read_excel`` / ``read_csv`` options.
+        header_default: The reader's default ``header`` (``"infer"`` for ``read_csv``).
+
+    Returns:
+        ``(header_row, first_row)``; ``header_row`` None when the read takes no
+        header row. Both None when the options hide which rows were read (rows
+        skipped by a list or a callable, a header of several rows, comment
+        lines): no row is numbered rather than one numbered wrongly.
+    """
+    skip = options.get("skiprows")
+    if skip is None:
+        skip = 0
+    elif not _is_position(skip) or skip < 0:
+        return None, None
+    if options.get("comment") is not None:
+        return None, None
+    header = options.get("header", header_default)
+    if header == "infer":
+        header = None if options.get("names") is not None else 0
+    if header is None:
+        return None, skip + 1
+    if not _is_position(header) or header < 0:
+        return None, None
+    return skip + header + 1, skip + header + 2
+
+
+def _table_lines(
+    df: Any,
+    col_joiner: str,
+    header_period: int,
+    header_prefix: str,
+    rows: Tuple[Optional[int], Optional[int]] = _DEFAULT_ROWS,
+) -> List[_Line]:
+    """A DataFrame as text lines: the header line, then each data row.
 
     ``header_period`` repeats the header: 0 only at the top, 1 after every
     row, N > 1 before every N-th row.
+
+    Args:
+        df: The table.
+        col_joiner: Joins a row's cells.
+        header_period: How often the header line repeats.
+        header_prefix: Starts a header line.
+        rows: The sheet's rows the header and the first data row were read
+            from (:func:`_source_rows`); a None leaves those lines unnumbered.
+
+    Returns:
+        ``(line, sheet row or None)`` per line.
     """
+    header_number, first_number = rows
     headers = [cell_to_text(h) for h in df.columns.tolist()]
     header_row = f"{header_prefix}{col_joiner.join(headers)}"
     lines: List[_Line] = []
     if header_period != 1:
-        lines.append((header_row, 1))
+        lines.append((header_row, header_number))
     # ``df.iterrows()`` yields the DataFrame's index *label*, which is a row
     # number only under the default ``RangeIndex``. With ``index_col`` (a
     # documented ``pandas_config`` option) the label is a data value, so
@@ -222,7 +274,8 @@ def _table_lines(df: Any, col_joiner: str, header_period: int, header_prefix: st
     for position, (_, row) in enumerate(df.iterrows()):
         if header_period > 1 and position > 0 and position % header_period == 0:
             lines.append((header_row, None))
-        lines.append((col_joiner.join(_row_to_texts(row)), position + 2))
+        number = None if first_number is None else first_number + position
+        lines.append((col_joiner.join(_row_to_texts(row)), number))
         if header_period == 1 and position < len(df) - 1:
             lines.append((header_row, None))
     return lines
@@ -413,13 +466,16 @@ class PandasCSVParser(BaseParser):
                 lambda row: (self._col_joiner).join(_row_to_texts(row)), axis=1
             ).tolist()
 
-        lines = _table_lines(df, self._col_joiner, self._header_period, self._header_prefix)
+        lines = _table_lines(
+            df, self._col_joiner, self._header_period, self._header_prefix,
+            _source_rows(pandas_config, header_default="infer"),
+        )
         text, spans = _joined_with_rows([(None, lines)], self._row_joiner)
         self._last_layout = (Path(file), {"rows": spans})
         return text
 
     def get_file_metadata(self, file: Path) -> Dict:
-        """The row layout of the file just parsed (the header is row 1)."""
+        """The row layout of the file just parsed: each line's row in the file (none where the options hide it)."""
         last = getattr(self, "_last_layout", None)
         return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}
 
@@ -533,10 +589,11 @@ class ExcelParser(BaseParser):
                 for text in df.apply(lambda row: (self._col_joiner).join(_row_to_texts(row)), axis=1).tolist()
             ]
 
+        rows = _source_rows(options)
         text, spans = _joined_with_rows(
             [
                 (None if name is None else str(name),
-                 _table_lines(df, self._col_joiner, self._header_period, self._header_prefix))
+                 _table_lines(df, self._col_joiner, self._header_period, self._header_prefix, rows))
                 for name, df in sheets
             ],
             self._row_joiner,
@@ -545,6 +602,6 @@ class ExcelParser(BaseParser):
         return text
 
     def get_file_metadata(self, file: Path) -> Dict:
-        """The row layout of the workbook just parsed: each row's sheet and number (the header is row 1)."""
+        """The row layout of the workbook just parsed: each row's sheet and its number there (see ``_source_rows``)."""
         last = getattr(self, "_last_layout", None)
         return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}
