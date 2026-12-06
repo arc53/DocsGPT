@@ -21,6 +21,7 @@ vi.mock('react-i18next', () => ({
       return key;
     },
   }),
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
 
 const auth = vi.hoisted(() => ({ token: null as string | null }));
@@ -55,6 +56,10 @@ vi.mock('../api/services/userService', () => ({
     getWikiPages: vi.fn(),
     getWikiPage: vi.fn(),
     updateWikiPage: vi.fn(),
+    getWikiRevisions: vi.fn(),
+    getWikiRevision: vi.fn(),
+    restoreWikiRevision: vi.fn(),
+    getDeletedWikiPages: vi.fn(),
   },
 }));
 
@@ -70,6 +75,10 @@ const service = userService as unknown as {
   getWikiPages: ReturnType<typeof vi.fn>;
   getWikiPage: ReturnType<typeof vi.fn>;
   updateWikiPage: ReturnType<typeof vi.fn>;
+  getWikiRevisions: ReturnType<typeof vi.fn>;
+  getWikiRevision: ReturnType<typeof vi.fn>;
+  restoreWikiRevision: ReturnType<typeof vi.fn>;
+  getDeletedWikiPages: ReturnType<typeof vi.fn>;
 };
 
 describe('WikiViewer', () => {
@@ -81,6 +90,10 @@ describe('WikiViewer', () => {
     service.getWikiPages.mockReset();
     service.getWikiPage.mockReset();
     service.updateWikiPage.mockReset();
+    service.getWikiRevisions.mockReset();
+    service.getWikiRevision.mockReset();
+    service.restoreWikiRevision.mockReset();
+    service.getDeletedWikiPages.mockReset();
     service.getWikiPages.mockResolvedValue(ok({ pages: PAGES }));
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
       ok({ page: { path, content: '# Hello\n\nBody text', version: 1 } }),
@@ -289,6 +302,95 @@ describe('WikiViewer', () => {
 
     await render(false);
     expect(menu()).not.toBeNull();
+  });
+
+  const openReaderMenuItem = async (label: string) => {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.menuAlt"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger.click();
+    });
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent === label);
+    expect(item).toBeTruthy();
+    await act(async () => item!.click());
+  };
+
+  // M09: history sits in the reader's ⋯ for viewers too; a restore reloads the page.
+  it('opens the page history from the reader ⋯ and reloads the page after a restore', async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({ page: { id: 'p1', path, content: 'now', version: 2 } }),
+    );
+    service.getWikiRevisions.mockResolvedValue(
+      ok({
+        revisions: [
+          {
+            id: 'r2',
+            page_id: 'p1',
+            path: 'index.md',
+            version: 2,
+            action: 'edit',
+          },
+          {
+            id: 'r1',
+            page_id: 'p1',
+            path: 'index.md',
+            version: 1,
+            action: 'create',
+          },
+        ],
+      }),
+    );
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'before' } }),
+    );
+    service.restoreWikiRevision.mockResolvedValue(
+      ok({ page: { id: 'p1', path: 'index.md', version: 3 } }),
+    );
+    await render(true, 'index.md');
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    expect(service.getWikiRevisions).toHaveBeenCalledWith(
+      'doc',
+      { pageId: 'p1' },
+      null,
+    );
+    const rows = document.body.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="list-row"] button',
+    );
+    expect(rows).toHaveLength(2);
+    const loads = service.getWikiPage.mock.calls.length;
+    await act(async () => rows[1].click());
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.restore')!.click(),
+    );
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.confirmSubmit')!.click(),
+    );
+    expect(service.restoreWikiRevision).toHaveBeenCalledWith(
+      'doc',
+      'r1',
+      { expected_version: 2 },
+      null,
+    );
+    expect(service.getWikiPage.mock.calls.length).toBeGreaterThan(loads);
+  });
+
+  it('reaches the deleted pages from an empty wiki', async () => {
+    service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
+    service.getDeletedWikiPages.mockResolvedValue(ok({ pages: [] }));
+    await render(false);
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.deletedMenu')!.click(),
+    );
+    expect(service.getDeletedWikiPages).toHaveBeenCalledWith('doc', null);
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.deletedEmpty',
+    );
   });
 
   it('renders the page body as markdown through SourceMarkdown, tables included', async () => {

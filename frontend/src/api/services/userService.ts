@@ -301,6 +301,34 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.put(endpoints.USER.WIKI_PAGE(sourceId, data.path), data, token),
+  getWikiRevisions: (
+    sourceId: string,
+    query: { path?: string; pageId?: string },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.WIKI_REVISIONS(sourceId, query), token),
+  getWikiRevision: (
+    sourceId: string,
+    revisionId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.WIKI_REVISION(sourceId, revisionId), token),
+  restoreWikiRevision: (
+    sourceId: string,
+    revisionId: string,
+    data: { expected_version?: number },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.WIKI_REVISION_RESTORE(sourceId, revisionId),
+      data,
+      token,
+    ),
+  getDeletedWikiPages: (
+    sourceId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.WIKI_DELETED_PAGES(sourceId), token),
   getWikiSettings: (
     sourceId: string,
     token: string | null,

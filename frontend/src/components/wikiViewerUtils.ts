@@ -1,6 +1,7 @@
 import type { NavigatorNode } from './tree/navigatorUtils';
 
 export interface WikiPageNode {
+  id?: string | null;
   path: string;
   title?: string | null;
   token_count?: number;

@@ -1,0 +1,549 @@
+import {
+  AppWindow,
+  ArrowRightLeft,
+  Bot,
+  KeyRound,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  User,
+  type LucideIcon,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Trans, useTranslation } from 'react-i18next';
+import { useSelector } from 'react-redux';
+import { Link } from 'react-router-dom';
+
+import userService from '../api/services/userService';
+import { cn, fieldFrame } from '../lib/utils';
+import ConfirmationModal from '../modals/ConfirmationModal';
+import { selectToken } from '../preferences/preferenceSlice';
+import { formatDateTime } from '../utils/dateTimeUtils';
+import { countDiffChanges, diffText } from '../utils/textDiff';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { EmptyState } from './ui/empty-state';
+import { ListRow } from './ui/list-row';
+import { SectionHeader } from './ui/section-header';
+import {
+  PanelBody,
+  PanelFooter,
+  PanelHeader,
+  SidePanel,
+} from './ui/side-panel';
+import { Skeleton } from './ui/skeleton';
+import {
+  restoreWikiRevision,
+  revisionDetail,
+  revisionLabel,
+  type WikiRevisionNode,
+} from './wikiHistoryUtils';
+import { wikiPageLabel, type WikiPageNode } from './wikiViewerUtils';
+
+const KEY = 'settings.sources.wiki.history';
+
+/** The mark before a revision: how it was made. */
+function revisionIcon(revision: WikiRevisionNode): LucideIcon {
+  if (revision.action === 'delete') return Trash2;
+  if (revision.action === 'restore') return RotateCcw;
+  switch (revision.channel) {
+    case 'agent':
+      return Bot;
+    case 'widget':
+      return AppWindow;
+    case 'api_key':
+      return KeyRound;
+    case 'conversion':
+      return ArrowRightLeft;
+    case 'human':
+      return User;
+    default:
+      return Pencil;
+  }
+}
+
+function RevisionIcon({ revision }: { revision: WikiRevisionNode }) {
+  const Icon = revisionIcon(revision);
+  return (
+    <span className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-full">
+      <Icon className="size-4" aria-hidden />
+    </span>
+  );
+}
+
+function ListBars() {
+  return (
+    <div className="flex flex-col gap-3" data-testid="wiki-history-loading">
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex items-center gap-3">
+          <Skeleton className="size-8 rounded-full" />
+          <div className="flex flex-1 flex-col gap-1.5">
+            <Skeleton className="h-4 w-2/3" />
+            <Skeleton className="h-3 w-1/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type Load<T> =
+  { state: 'loading' } | { state: 'failed' } | { state: 'ready'; value: T };
+
+export interface WikiHistoryPanelProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /**
+   * `page`: the open page's history, each version against its text now.
+   * `deleted`: the wiki's deleted pages, each one's last text.
+   */
+  mode: 'page' | 'deleted';
+  docId: string;
+  /** Editors restore; viewers read. */
+  canEdit: boolean;
+  /** The reader's user id, to name their own edits "you". */
+  readerId?: string;
+  /** The open page (`page` mode). */
+  page: WikiPageNode | null;
+  /** The open page's text as the reader sees it (`page` mode). */
+  content: string;
+  /** The name of the wiki's root index page. */
+  homeLabel: string;
+  /** A restore wrote this page (the panel then closes). */
+  onRestored: (page: WikiPageNode) => void;
+}
+
+/**
+ * A wiki page's history (or the wiki's deleted pages) in a modal side panel:
+ * the versions newest first, then one version against the page's text now,
+ * then Restore (editors only) behind a confirm. A restore is a new write, so
+ * it loses nothing; a page changed meanwhile is refused (409) and the
+ * confirm says so.
+ */
+export default function WikiHistoryPanel({
+  open,
+  onOpenChange,
+  mode,
+  docId,
+  canEdit,
+  readerId,
+  page,
+  content,
+  homeLabel,
+  onRestored,
+}: WikiHistoryPanelProps) {
+  const { t } = useTranslation();
+  const [list, setList] = useState<Load<WikiRevisionNode[]>>({
+    state: 'loading',
+  });
+  const [listAttempt, setListAttempt] = useState(0);
+  const [selected, setSelected] = useState<WikiRevisionNode | null>(null);
+  const [lastViewed, setLastViewed] = useState<string | null>(null);
+  const [version, setVersion] = useState<Load<string>>({ state: 'loading' });
+  const [versionAttempt, setVersionAttempt] = useState(0);
+  const [confirming, setConfirming] = useState(false);
+  // Read through a ref: a token refresh is the same reader and must not refetch.
+  const token = useSelector(selectToken);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+
+  const pageId = page?.id;
+  const pagePath = page?.path;
+
+  useEffect(() => {
+    // Reset as it opens, not as it closes, so the panel keeps its content
+    // while it slides out.
+    if (!open) return;
+    setSelected(null);
+    setLastViewed(null);
+    setConfirming(false);
+    let cancelled = false;
+    setList({ state: 'loading' });
+    const request =
+      mode === 'deleted'
+        ? userService.getDeletedWikiPages(docId, tokenRef.current)
+        : userService.getWikiRevisions(
+            docId,
+            pageId ? { pageId } : { path: pagePath ?? '' },
+            tokenRef.current,
+          );
+    request
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        const value: WikiRevisionNode[] =
+          (mode === 'deleted' ? data?.pages : data?.revisions) ?? [];
+        setList({ state: 'ready', value });
+      })
+      .catch((error) => {
+        console.error('Error loading wiki history:', error);
+        if (!cancelled) setList({ state: 'failed' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, docId, pageId, pagePath, listAttempt]);
+
+  const selectedId = selected?.id;
+  useEffect(() => {
+    if (!selectedId) return;
+    let cancelled = false;
+    setVersion({ state: 'loading' });
+    userService
+      .getWikiRevision(docId, selectedId, tokenRef.current)
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setVersion({ state: 'ready', value: data?.revision?.content ?? '' });
+      })
+      .catch((error) => {
+        console.error('Error loading wiki revision:', error);
+        if (!cancelled) setVersion({ state: 'failed' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docId, selectedId, versionAttempt]);
+
+  const revisions = list.state === 'ready' ? list.value : [];
+  const label = (revision: WikiRevisionNode) =>
+    revisionLabel(revision, revisions, readerId, t);
+  const when = (revision: WikiRevisionNode) =>
+    revision.created_at ? formatDateTime(revision.created_at) : null;
+  const isCurrent = (revision: WikiRevisionNode) =>
+    mode === 'page' &&
+    !!page?.version &&
+    revision.version === page.version &&
+    (!page.id || revision.page_id === page.id);
+
+  const parts = useMemo(
+    () =>
+      mode === 'page' && version.state === 'ready'
+        ? diffText(version.value, content)
+        : [],
+    [mode, version, content],
+  );
+  const changes = countDiffChanges(parts);
+
+  const pageLabel = page ? wikiPageLabel(page, homeLabel) : '';
+  const noEscape = { interpolation: { escapeValue: false } };
+
+  const openRevision = (revision: WikiRevisionNode) => {
+    setSelected(revision);
+    setLastViewed(revision.id);
+  };
+
+  const restore = async () => {
+    if (!selected) return;
+    const outcome = await restoreWikiRevision(
+      userService,
+      docId,
+      selected.id,
+      mode === 'page' ? page?.version : undefined,
+      tokenRef.current,
+    );
+    if (outcome.status !== 'restored') throw outcome.status;
+    if (outcome.page) onRestored(outcome.page);
+    onOpenChange(false);
+  };
+
+  const restoreError = (reason: unknown) => {
+    if (reason === 'conflict') {
+      return mode === 'deleted'
+        ? t(`${KEY}.conflictDeleted`)
+        : t(`${KEY}.conflict`);
+    }
+    if (reason === 'forbidden') return t('settings.sources.wiki.forbidden');
+    return t('common.actionFailed');
+  };
+
+  const renderRow = (revision: WikiRevisionNode) => {
+    const { fromPath, origins } = revisionDetail(revision, revisions);
+    const meta =
+      mode === 'deleted'
+        ? [revision.path, label(revision), when(revision)]
+        : [
+            when(revision),
+            t('settings.sources.wiki.stamp.version', {
+              version: revision.version,
+            }),
+            fromPath
+              ? t(`${KEY}.fromPath`, { path: fromPath, ...noEscape })
+              : null,
+            origins.length ? origins.join(', ') : null,
+          ];
+    const long = Boolean(fromPath || origins.length);
+    return (
+      <ListRow
+        key={revision.id}
+        asChild
+        interactive
+        size="md"
+        wrap={long}
+        selected={revision.id === lastViewed}
+        leading={<RevisionIcon revision={revision} />}
+        title={
+          mode === 'deleted'
+            ? wikiPageLabel(revision, homeLabel)
+            : label(revision)
+        }
+        description={meta.filter(Boolean).join(' · ')}
+        trailing={
+          isCurrent(revision) ? (
+            <Badge variant="neutral">{t(`${KEY}.current`)}</Badge>
+          ) : null
+        }
+      >
+        <button type="button" onClick={() => openRevision(revision)} />
+      </ListRow>
+    );
+  };
+
+  const renderList = () => {
+    if (list.state === 'loading') return <ListBars />;
+    if (list.state === 'failed') {
+      return (
+        <EmptyState
+          size="xs"
+          tone="destructive"
+          illustration="none"
+          title={t(`${KEY}.loadFailed`)}
+          onRetry={() => setListAttempt((n) => n + 1)}
+        />
+      );
+    }
+    if (list.value.length === 0) {
+      return (
+        <EmptyState
+          size="xs"
+          illustration="none"
+          title={
+            mode === 'deleted' ? t(`${KEY}.deletedEmpty`) : t(`${KEY}.empty`)
+          }
+        />
+      );
+    }
+    return (
+      <>
+        <ul className="-mx-3 flex flex-col">{list.value.map(renderRow)}</ul>
+        {mode === 'page' ? (
+          <p className="text-muted-foreground text-xs">{t(`${KEY}.kept`)}</p>
+        ) : null}
+      </>
+    );
+  };
+
+  const diffBox = cn(
+    fieldFrame,
+    'bg-background rounded-2xl px-4 py-3 text-sm wrap-break-word whitespace-pre-wrap',
+  );
+
+  const renderVersion = (revision: WikiRevisionNode) => {
+    if (version.state === 'loading') {
+      return (
+        <div className="flex flex-col gap-3" data-testid="wiki-version-loading">
+          <Skeleton className="h-4 w-1/2" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      );
+    }
+    if (version.state === 'failed') {
+      return (
+        <EmptyState
+          size="xs"
+          tone="destructive"
+          illustration="none"
+          title={t(`${KEY}.versionLoadFailed`)}
+          onRetry={() => setVersionAttempt((n) => n + 1)}
+        />
+      );
+    }
+    // The chat an agent edited in, for the person whose chat it is.
+    const chat =
+      revision.channel === 'agent' &&
+      revision.conversation_id &&
+      readerId &&
+      revision.actor === readerId ? (
+        <Button variant="link" size="text" className="self-start" asChild>
+          <Link to={`/c/${revision.conversation_id}`}>
+            {t(`${KEY}.openChat`)}
+          </Link>
+        </Button>
+      ) : null;
+    if (mode === 'deleted') {
+      return (
+        <>
+          {chat}
+          <section className="flex flex-col gap-2">
+            <SectionHeader as="h4" size="xs" title={t(`${KEY}.lastText`)} />
+            <div className={diffBox}>{version.value}</div>
+          </section>
+        </>
+      );
+    }
+    if (changes === 0) {
+      return (
+        <>
+          {chat}
+          <p className="text-muted-foreground text-sm">
+            {t(`${KEY}.noChanges`)}
+          </p>
+        </>
+      );
+    }
+    return (
+      <>
+        {chat}
+        <section className="flex flex-col gap-2">
+          <SectionHeader
+            as="h4"
+            size="xs"
+            title={t(`${KEY}.changesSince`)}
+            count={changes}
+          />
+          <p className="text-muted-foreground text-xs">
+            <Trans
+              t={t}
+              i18nKey={`${KEY}.legend`}
+              components={{
+                del: <del className="line-through" />,
+                ins: (
+                  <ins className="bg-secondary text-foreground rounded-sm no-underline" />
+                ),
+              }}
+            />
+          </p>
+          <div
+            role="region"
+            aria-label={t(`${KEY}.changesSince`)}
+            tabIndex={0}
+            className={diffBox}
+            data-testid="wiki-version-diff"
+          >
+            {parts.map((part, index) =>
+              part.kind === 'same' ? (
+                <span key={index}>{part.text}</span>
+              ) : part.kind === 'del' ? (
+                <del key={index} className="text-muted-foreground line-through">
+                  <span className="sr-only">{t(`${KEY}.removedText`)}</span>
+                  {part.text}
+                </del>
+              ) : (
+                <ins
+                  key={index}
+                  className="bg-secondary text-foreground rounded-sm no-underline"
+                >
+                  <span className="sr-only">{t(`${KEY}.addedText`)}</span>
+                  {part.text}
+                </ins>
+              ),
+            )}
+          </div>
+        </section>
+      </>
+    );
+  };
+
+  const canRestore =
+    canEdit &&
+    !!selected &&
+    version.state === 'ready' &&
+    (mode === 'deleted' || changes > 0);
+
+  const listHeader =
+    mode === 'deleted' ? (
+      <PanelHeader
+        title={t(`${KEY}.deletedTitle`)}
+        description={t(`${KEY}.deletedDescription`)}
+      />
+    ) : (
+      <PanelHeader
+        title={t(`${KEY}.title`)}
+        description={
+          <>
+            {pageLabel} ·{' '}
+            <span className="font-mono text-xs wrap-anywhere">
+              {page?.path}
+            </span>
+          </>
+        }
+      />
+    );
+
+  const versionHeader = (revision: WikiRevisionNode) => (
+    <PanelHeader
+      onBack={() => setSelected(null)}
+      title={
+        mode === 'deleted'
+          ? wikiPageLabel(revision, homeLabel)
+          : t(`${KEY}.versionTitle`, { version: revision.version })
+      }
+      description={[
+        mode === 'deleted' ? revision.path : null,
+        label(revision),
+        when(revision),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+    />
+  );
+
+  return (
+    <>
+      <SidePanel open={open} onOpenChange={onOpenChange}>
+        {selected ? versionHeader(selected) : listHeader}
+        <PanelBody>
+          {selected ? renderVersion(selected) : renderList()}
+        </PanelBody>
+        {canRestore ? (
+          <PanelFooter>
+            <Button
+              type="button"
+              shape="pill"
+              size="lg"
+              onClick={() => setConfirming(true)}
+            >
+              <RotateCcw />
+              {t(`${KEY}.restore`)}
+            </Button>
+          </PanelFooter>
+        ) : null}
+      </SidePanel>
+      {selected ? (
+        <ConfirmationModal
+          modalState={confirming ? 'ACTIVE' : 'INACTIVE'}
+          setModalState={(state) => setConfirming(state === 'ACTIVE')}
+          message={
+            mode === 'deleted'
+              ? t(`${KEY}.confirmDeletedTitle`, {
+                  title: wikiPageLabel(selected, homeLabel),
+                  ...noEscape,
+                })
+              : t(`${KEY}.confirmTitle`, {
+                  version: selected.version,
+                  title: pageLabel,
+                  ...noEscape,
+                })
+          }
+          description={
+            mode === 'deleted'
+              ? t(`${KEY}.confirmDeletedDescription`, {
+                  path: selected.path,
+                  ...noEscape,
+                })
+              : t(`${KEY}.confirmDescription`)
+          }
+          submitLabel={t(`${KEY}.confirmSubmit`)}
+          handleSubmit={restore}
+          error={restoreError}
+        />
+      ) : null}
+    </>
+  );
+}

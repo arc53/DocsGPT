@@ -1,5 +1,12 @@
 import copy from 'copy-to-clipboard';
-import { BookOpen, Copy, FileText, Pencil } from 'lucide-react';
+import {
+  ArchiveRestore,
+  BookOpen,
+  Copy,
+  FileText,
+  History,
+  Pencil,
+} from 'lucide-react';
 import React, {
   useCallback,
   useEffect,
@@ -15,6 +22,7 @@ import { selectToken } from '../preferences/preferenceSlice';
 import { formatCount, formatRelative } from '../utils/dateTimeUtils';
 import { decodeJwtPayload } from '../utils/jwtUtils';
 import SourceMarkdown from './SourceMarkdown';
+import WikiHistoryPanel from './WikiHistoryPanel';
 import PathHeader from './tree/PathHeader';
 import ReaderPanel from './tree/ReaderPanel';
 import SourceEditSheet from './tree/SourceEditSheet';
@@ -99,6 +107,15 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   const [draft, setDraft] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<EditError>(null);
+  // The history panel: the open page's versions, or the wiki's deleted
+  // pages. The mode outlives a close, so the panel keeps its content as it
+  // slides out.
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyMode, setHistoryMode] = useState<'page' | 'deleted'>('page');
+  const openHistory = (mode: 'page' | 'deleted') => {
+    setHistoryMode(mode);
+    setHistoryOpen(true);
+  };
 
   // The loads read the token through a ref: a refresh (setToken during SSE
   // 401 recovery) is the same user, so it must not refetch, and above all not
@@ -304,6 +321,30 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     }
   };
 
+  // A restore is a new write: reload the page (and, for a deleted page, the
+  // list it comes back to), then open it.
+  const handleRestored = (restored: WikiPageNode) => {
+    if (historyMode === 'deleted') {
+      setSelectedPath(restored.path);
+      setPagesAttempt((n) => n + 1);
+    } else {
+      setPages((list) =>
+        list.map((p) =>
+          p.path === restored.path
+            ? { ...p, ...restored, content: p.content }
+            : p,
+        ),
+      );
+      setContentAttempt((n) => n + 1);
+    }
+    dispatch(
+      showActionToast({
+        variant: 'success',
+        message: t('settings.sources.wiki.history.restoredToast'),
+      }),
+    );
+  };
+
   const stamp = (): string | null => {
     if (!page) return null;
     const who = stampWho(page, currentUserSub, t);
@@ -397,6 +438,16 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
                 );
               },
             },
+            {
+              icon: History,
+              label: t('settings.sources.wiki.history.menu'),
+              onClick: () => openHistory('page'),
+            },
+            {
+              icon: ArchiveRestore,
+              label: t('settings.sources.wiki.history.deletedMenu'),
+              onClick: () => openHistory('deleted'),
+            },
           ]}
         />
       </>
@@ -478,6 +529,18 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           size="xs"
           illustration="none"
           title={t('settings.sources.wiki.empty')}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              shape="pill"
+              onClick={() => openHistory('deleted')}
+            >
+              <ArchiveRestore />
+              {t('settings.sources.wiki.history.deletedMenu')}
+            </Button>
+          }
         />
       );
     }
@@ -533,6 +596,18 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         menu={headerMenu}
       />
       {renderBody()}
+      <WikiHistoryPanel
+        open={historyOpen}
+        onOpenChange={setHistoryOpen}
+        mode={historyMode}
+        docId={docId}
+        canEdit={canEdit}
+        readerId={currentUserSub ?? undefined}
+        page={page}
+        content={content}
+        homeLabel={homeLabel}
+        onRestored={handleRestored}
+      />
       {canEdit && selectedPath ? (
         <SourceEditSheet
           open={editorOpen}

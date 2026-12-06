@@ -156,6 +156,15 @@ const endpoints = {
     WIKI_PAGE: (id: string, path: string) =>
       `/api/sources/${id}/wiki/page?path=${encodeURIComponent(path)}`,
     WIKI_SETTINGS: (id: string) => `/api/sources/${id}/wiki/settings`,
+    WIKI_REVISIONS: (id: string, query: { path?: string; pageId?: string }) =>
+      query.pageId
+        ? `/api/sources/${id}/wiki/revisions?page_id=${encodeURIComponent(query.pageId)}`
+        : `/api/sources/${id}/wiki/revisions?path=${encodeURIComponent(query.path ?? '')}`,
+    WIKI_REVISION: (id: string, revisionId: string) =>
+      `/api/sources/${id}/wiki/revisions/${encodeURIComponent(revisionId)}`,
+    WIKI_REVISION_RESTORE: (id: string, revisionId: string) =>
+      `/api/sources/${id}/wiki/revisions/${encodeURIComponent(revisionId)}/restore`,
+    WIKI_DELETED_PAGES: (id: string) => `/api/sources/${id}/wiki/deleted`,
     GET_AVAILABLE_TOOLS: '/api/available_tools',
     GET_USER_TOOLS: '/api/get_tools',
     CREATE_TOOL: '/api/create_tool',
