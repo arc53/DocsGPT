@@ -435,12 +435,15 @@ export default function TestRetrievalModal({
   // Counts openings: the modal stays mounted from one source to the next, so
   // a save that lands after another opening must leave the form alone.
   const opening = useRef(0);
+  // The source the open modal shows, for a save that lands after a reopening.
+  const shown = useRef<Doc | null>(null);
   // Comparing with retriever order and picking a strictness show what the
   // relevance model changes, so they are offered only where it is on.
   const relevanceAvailable = decision.relevance;
   const canSave = !!document && can(document, 'edit');
 
   useEffect(() => {
+    shown.current = modalState === 'ACTIVE' ? document : null;
     if (modalState === 'ACTIVE') {
       opening.current += 1;
       const initial = configToOptions(document?.config);
@@ -555,8 +558,13 @@ export default function TestRetrievalModal({
         return;
       }
       // The form is the source's now, so the footer goes away; the list
-      // entry updates even when another source is open by now.
+      // entry updates even when another source is open by now. Reopened
+      // meanwhile, the same source moves its baseline and keeps the form.
       if (stillOpen()) setSaved(options);
+      else if (shown.current?.id === sourceId)
+        setSaved(
+          configToOptions({ ...shown.current.config, retrieval: tested }),
+        );
       onSaved?.(tested, source);
     } catch {
       if (stillOpen())

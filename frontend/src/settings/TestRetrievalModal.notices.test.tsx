@@ -773,4 +773,46 @@ describe('TestRetrievalModal notices', () => {
     expect(retrieval.chunks).toBe(8);
     expect(saved.id).toBe('src-1');
   });
+
+  // Reopening the same source while its save is in flight shows the list's
+  // copy, from before the save; the save that lands is that source's.
+  it('moves the baseline when the same source reopened during its save', async () => {
+    okRun();
+    let finish: (value: unknown) => void = () => undefined;
+    updateSourceConfig.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const onSaved = renderWith(doc({ retrieval: { chunks: 4 } }));
+    typeQuery('insurance');
+    setChunks('8');
+    await run();
+    await act(async () => saveButton()!.click());
+
+    act(() => {
+      root.render(
+        <TestRetrievalModal
+          modalState="INACTIVE"
+          setModalState={() => undefined}
+          document={null}
+        />,
+      );
+    });
+    renderWith(doc({ retrieval: { chunks: 4 } }), onSaved);
+    await act(async () => {
+      finish({ ok: true, json: async () => ({ success: true }) });
+    });
+
+    // The form keeps what the reopened modal shows; the source holds 8 now,
+    // so 4 is a change to test and save.
+    expect(
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
+    ).toBe('4');
+    expect(footer()).not.toBeNull();
+    typeQuery('insurance');
+    await run();
+    expect(saveButton()?.disabled).toBe(false);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
 });
