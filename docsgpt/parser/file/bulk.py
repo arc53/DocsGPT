@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from docsgpt.parser.file.base import BaseReader
-from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, TransientParseError, module_available
+from docsgpt.parser.file.base_parser import (
+    BaseParser,
+    DocumentParseError,
+    NoTextLayerError,
+    TransientParseError,
+    module_available,
+)
 from docsgpt.parser.file.docs_parser import DocxParser, PDFParser
 from docsgpt.parser.file.epub_parser import EpubParser
 from docsgpt.parser.file.html_parser import HTMLParser
@@ -24,8 +30,13 @@ from docsgpt.core.settings import settings
 from docsgpt.core.optional_deps import install_hint
 
 
+#: The clock a wait is measured on; replaced in tests.
+_monotonic = time.monotonic
+
+
 def _sleep(seconds: float) -> None:
-    """The cool-down before rate-limited files are parsed again; a module attribute so tests can skip it."""
+    """A wait: the cool-down before rate-limited files are parsed again, and between two looks for a parse another
+    job is running. A module attribute so tests can skip it."""
     time.sleep(seconds)
 
 
@@ -363,6 +374,28 @@ def get_default_file_extractor(
 # For backwards compatibility
 DEFAULT_FILE_EXTRACTOR: Dict[str, BaseParser] = get_default_file_extractor()
 
+#: The default parsers with OCR off, built the first time a source with OCR
+#: turned off is read (``ocr_usage.ocr_turned_off``).
+_text_only_extractor: Optional[Dict[str, BaseParser]] = None
+
+
+def _extractor_without_ocr() -> Dict[str, BaseParser]:
+    """The default parser map with no OCR in it: text layers only, and no OCR engine to build."""
+    global _text_only_extractor
+    if _text_only_extractor is None:
+        _text_only_extractor = get_default_file_extractor(ocr_enabled=False)
+    return _text_only_extractor
+
+
+def _scanned_pages(path: Path) -> int:
+    """How many pages of a PDF have no text layer to read (``ocr_parser.scanned_page_indices``); 0 if unknown."""
+    try:
+        from docsgpt.parser.file.ocr_parser import scanned_page_indices
+
+        return len(scanned_page_indices(path))
+    except Exception:  # noqa: BLE001 - a probe: without it the file is taken as read whole
+        return 0
+
 
 class SimpleDirectoryReader(BaseReader):
     """Simple directory reader.
@@ -388,6 +421,9 @@ class SimpleDirectoryReader(BaseReader):
         file_metadata (Optional[Callable[str, Dict]]): A function that takes
             in a filename and returns a Dict of metadata for the Document.
             Default is None.
+        base_dir (Optional[str]): With ``input_files``, the directory they
+            are under: each document's ``source`` is its path relative to it,
+            and ``directory_structure`` is built from it, as for ``input_dir``.
         parse_cache_user (Optional[str]): The user whose stored parses
             (``docsgpt.parser.parse_cache``) are reused and added to: a file
             whose bytes and parser settings match one they already parsed is
@@ -407,6 +443,7 @@ class SimpleDirectoryReader(BaseReader):
             num_files_limit: Optional[int] = None,
             file_metadata: Optional[Callable[[str], Dict]] = None,
             parse_cache_user: Optional[str] = None,
+            base_dir: Optional[str] = None,
     ) -> None:
         """Initialize with parameters."""
         super().__init__()
@@ -430,6 +467,11 @@ class SimpleDirectoryReader(BaseReader):
                 print(path)
                 input_file = Path(path)
                 self.input_files.append(input_file)
+            if base_dir:
+                # The files are read in the order given, and need not exist
+                # yet (``load_data``'s ``before_file`` fetches them); their
+                # sources and the directory structure are relative to it.
+                self.input_dir = Path(base_dir)
         elif input_dir:
             self.input_dir = Path(input_dir)
             self.input_files = self._add_files(self.input_dir)
@@ -490,6 +532,8 @@ class SimpleDirectoryReader(BaseReader):
         self,
         concatenate: bool = False,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        budget: Optional[Any] = None,
+        before_file: Optional[Callable[[Path], bool]] = None,
     ) -> List[Document]:
         """Load data from the input directory.
 
@@ -502,6 +546,28 @@ class SimpleDirectoryReader(BaseReader):
                 Lets callers surface parse/OCR progress before embedding
                 begins. Exceptions raised by the callback are swallowed so
                 progress reporting can never fail ingestion.
+            budget: A token budget (``ingest_limits.TokenBudget``) the files
+                are read against, in ``input_files`` order. A file is parsed,
+                then admitted when its text fits. The first that only lacks
+                room reaches the budget, and from then on no file is opened,
+                so no parser or OCR runs for the rest; one over the whole
+                limit on its own is left out and reading goes on. The files
+                left out are in ``over_budget``, with the tokens of those
+                that were parsed in ``over_budget_tokens``; they are not
+                failures.
+            before_file: Called with each file just before it is opened, so a
+                caller can fetch files as they are needed rather than all up
+                front. Returning False passes the file over (it could not be
+                fetched; the caller knows why). Never called once the budget
+                is reached.
+
+        A source with OCR turned off (the load runs inside
+        ``ocr_usage.ocr_turned_off``) is read without OCR: the default
+        parsers are swapped for the ones with no OCR in them, so no engine is
+        built; an image or a PDF with no text layer is left out
+        (``ocr_refused``, reason ``off``) rather than failed; and a PDF with
+        some scanned pages keeps its text pages and says how many were not
+        read (``ocr_refused`` and ``ocr_pages_refused`` in its metadata).
 
         A file whose OCR ran out of its rate-limit budget
         (``OcrRateLimitedError``) is not given up on: after every other file,
@@ -529,6 +595,13 @@ class SimpleDirectoryReader(BaseReader):
         self.failed_files = []
         self.transient_failures = set()
         self.cache_hits = 0
+        # Files left unread, or read and left out, because the budget was reached.
+        self.over_budget: List[Path] = []
+        self.over_budget_tokens: Dict[str, int] = {}
+        # Files left out because OCR was refused for the run and they have
+        # no text without it: resolved path -> the reason. Not failures.
+        self.ocr_refused: Dict[str, str] = {}
+        first_refusal: Optional[DocumentParseError] = None
         # Files whose OCR ran out of its rate-limit budget: parsed again,
         # one at a time, after every other file and a cool-down.
         deferred: List[Path] = []
@@ -553,19 +626,115 @@ class SimpleDirectoryReader(BaseReader):
                 self.transient_failures.add(input_file)
             first_error = first_error or error
 
-        from docsgpt.parser.file.ocr_parser import OcrRateLimitedError, OcrUnavailableError
+        from docsgpt.parser.file.ocr_parser import (
+            IMAGE_SUFFIXES,
+            OcrRateLimitedError,
+            OcrRefusedError,
+            OcrUnavailableError,
+        )
+        from docsgpt.parser.file.ocr_usage import OCR_OFF_MESSAGE, REFUSED_OFF, ocr_is_off
 
-        for file_index, input_file in enumerate(self.input_files):
+        # OCR turned off for the source: text layers only, through parsers
+        # that have no OCR in them (a reader given its own parsers keeps them).
+        ocr_off = ocr_is_off()
+        self._extractor_in_use = (
+            _extractor_without_ocr() if ocr_off and self.file_extractor is DEFAULT_FILE_EXTRACTOR
+            else self.file_extractor
+        )
+
+        def off_refusal() -> OcrRefusedError:
+            return OcrRefusedError(REFUSED_OFF, OCR_OFF_MESSAGE)
+
+        def record_refusal(input_file: Path, error: OcrRefusedError) -> None:
+            nonlocal first_refusal
+            logging.info(f"Leaving out {input_file.name}: {error}")
+            self.ocr_refused[str(input_file.resolve())] = error.reason
+            first_refusal = first_refusal or error
+            from docsgpt.parser.file.ocr_usage import note_refused_file
+
+            note_refused_file(error.reason)
+
+        def add(input_file: Path, data: Union[str, List[str]], parser_metadata: Dict[str, Any]) -> None:
+            """Keep a parsed file when its text fits the budget; one that does not is noted and left out."""
+            if ocr_off and input_file.suffix.lower() == ".pdf" and not (parser_metadata or {}).get("ocr_refused"):
+                # Read from its text layer alone. The pages that have none
+                # are counted, so the file is read again once OCR is back on.
+                unread = _scanned_pages(input_file)
+                if unread:
+                    text = "".join(str(part) for part in data) if isinstance(data, list) else str(data or "")
+                    if not text.strip():
+                        record_refusal(input_file, off_refusal())
+                        return
+                    parser_metadata = {
+                        **(parser_metadata or {}), "ocr_refused": REFUSED_OFF, "ocr_pages_refused": unread,
+                    }
+            tokens = self._count_tokens(data)
+            if budget is not None and not budget.admit(tokens):
+                self.over_budget.append(input_file)
+                self.over_budget_tokens[str(input_file.resolve())] = tokens
+                return
+            if (parser_metadata or {}).get("ocr_refused"):
+                # Kept, from the text it has without OCR: counted for the run's source.
+                from docsgpt.parser.file.ocr_usage import note_refused_file
+
+                note_refused_file(parser_metadata.get("ocr_refused"))
+            self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list, tokens)
+
+        def left_out(input_file: Path) -> bool:
+            """Whether a file is not to be opened: the budget is reached, or it could not be fetched."""
+            if budget is not None and budget.reached:
+                self.over_budget.append(input_file)
+                return True
+            return before_file is not None and not before_file(input_file)
+
+        from docsgpt.parser.parse_cache import ParseInProgress
+
+        # Files another parse of the same bytes (the same user's) is reading
+        # now: read after the others, by when its result is likely stored.
+        in_progress: List[Path] = []
+
+        def read(input_file: Path, wait: bool) -> None:
+            """Read one file into the lists, or note why it is not there."""
             try:
-                data, parser_metadata = self._read_file(input_file)
+                data, parser_metadata = self._read_file(input_file, wait=wait)
+            except ParseInProgress:
+                logging.info(f"{input_file.name} is being parsed by another job; coming back to it after the others")
+                in_progress.append(input_file)
             except OcrRateLimitedError as e:
                 logging.info(f"OCR of {input_file.name} is rate limited; parsing it again after the other files: {e}")
                 deferred.append(input_file)
+            except OcrRefusedError as e:
+                record_refusal(input_file, e)
+            except NoTextLayerError as e:
+                if ocr_off:
+                    # A scan: it has no text without OCR, which is off. Not the file's fault.
+                    record_refusal(input_file, off_refusal())
+                else:
+                    record_failure(input_file, e)
             except DocumentParseError as e:
                 record_failure(input_file, e)
             else:
-                self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list)
+                add(input_file, data, parser_metadata)
+
+        for file_index, input_file in enumerate(self.input_files):
+            if left_out(input_file):
+                report_progress(file_index + 1)
+                continue
+            if ocr_off and input_file.suffix.lower() in IMAGE_SUFFIXES:
+                # An image has nothing to read but what OCR would: not opened.
+                record_refusal(input_file, off_refusal())
+                report_progress(file_index + 1)
+                continue
+            read(input_file, wait=False)
             report_progress(file_index + 1)
+
+        # The files another job was parsing: its result if it is stored by
+        # now, else a wait for it (``_parse_one``).
+        for input_file in list(in_progress):
+            if budget is not None and budget.reached:
+                self.over_budget.append(input_file)
+                continue
+            read(input_file, wait=True)
 
         if deferred:
             from docsgpt.core.settings import settings
@@ -576,17 +745,23 @@ class SimpleDirectoryReader(BaseReader):
             )
             _sleep(cooldown)
             for input_file in deferred:
+                if budget is not None and budget.reached:
+                    self.over_budget.append(input_file)
+                    continue
                 try:
                     data, parser_metadata = self._read_file(input_file)
+                except OcrRefusedError as e:
+                    record_refusal(input_file, e)
                 except DocumentParseError as e:
                     record_failure(input_file, e)
                 else:
-                    self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list)
+                    add(input_file, data, parser_metadata)
 
         # Every file failed: there is nothing to ingest, so this is a failed
         # read rather than an empty one. Callers (the attachment worker, the
-        # ingest tasks) treat it as terminal and tell the user.
-        if self.failed_files and not data_list:
+        # ingest tasks) treat it as terminal and tell the user. Not when files
+        # were left out for the budget: that is the caller's to report.
+        if self.failed_files and not data_list and not self.over_budget:
             if len(self.failed_files) == 1:
                 # Single-file read (the attachment path): re-raise the parser's
                 # own exception, so its message reaches the user verbatim and
@@ -598,6 +773,12 @@ class SimpleDirectoryReader(BaseReader):
                 f"{names}{'…' if len(self.failed_files) > 5 else ''} "
                 f"({self.failed_files[0][1]})"
             )
+        if first_refusal is not None and not data_list and not self.over_budget:
+            # Nothing to ingest, and not for any file's fault: OCR may not
+            # run for this run, and no file has text without it. The refusal
+            # says why, in the words its caller shows (an attachment's
+            # message, an ingest's error).
+            raise first_refusal
 
         # Build directory structure if input_dir is provided
         if hasattr(self, 'input_dir'):
@@ -613,18 +794,26 @@ class SimpleDirectoryReader(BaseReader):
         else:
             return [Document(d) for d in data_list]
 
-    def _read_file(self, input_file: Path) -> Tuple[Union[str, List[str]], Dict[str, Any]]:
+    def _read_file(self, input_file: Path, wait: bool = True) -> Tuple[Union[str, List[str]], Dict[str, Any]]:
         """Parse one file with the parser for its suffix, or read it as text.
+
+        Args:
+            input_file: The file.
+            wait: Whether to wait for another parse of the same bytes that is
+                running (``_parse_one``), rather than raise.
 
         Returns:
             ``(data, parser_metadata)``: the text (or rows) and the parser's metadata for the file.
 
         Raises:
             DocumentParseError: The file could not be parsed.
+            ParseInProgress: Another parse of it is running, and ``wait`` is off.
         """
         suffix_lower = input_file.suffix.lower()
-        if suffix_lower in self.file_extractor:
-            return self._parse_one(self.file_extractor[suffix_lower], input_file)
+        # The parsers of the load in progress: without OCR for a source that has it off.
+        extractor = getattr(self, "_extractor_in_use", None) or self.file_extractor
+        if suffix_lower in extractor:
+            return self._parse_one(extractor[suffix_lower], input_file, wait=wait)
         from docsgpt.parser.file.anydoc_parser import ANYDOC_GAINED_SUFFIXES
 
         if suffix_lower in ANYDOC_GAINED_SUFFIXES:
@@ -645,12 +834,11 @@ class SimpleDirectoryReader(BaseReader):
         parser_metadata: Dict[str, Any],
         data_list: List[str],
         metadata_list: List[Dict[str, Any]],
+        file_tokens: Optional[int] = None,
     ) -> None:
-        """Count a parsed file's tokens and append its text and metadata to the lists ``load_data`` builds."""
-        if isinstance(data, List):
-            file_tokens = sum(count_tokens_windowed(str(d)) for d in data)
-        else:
-            file_tokens = count_tokens_windowed(str(data))
+        """Append a parsed file's text and metadata, with its token count, to the lists ``load_data`` builds."""
+        if file_tokens is None:
+            file_tokens = self._count_tokens(data)
 
         full_path = str(input_file.resolve())
         self.file_token_counts[full_path] = file_tokens
@@ -686,6 +874,13 @@ class SimpleDirectoryReader(BaseReader):
             data_list.append(str(data))
             metadata_list.append(base_metadata.copy())
 
+    @staticmethod
+    def _count_tokens(data: Union[str, List[str]]) -> int:
+        """Tokens of a parsed file's text (or of its rows)."""
+        if isinstance(data, List):
+            return sum(count_tokens_windowed(str(d)) for d in data)
+        return count_tokens_windowed(str(data))
+
     def _file_hash(self, path: Path) -> str:
         """SHA-256 of a file's bytes, hashed once per reader."""
         hashes = self.__dict__.setdefault("_file_hashes", {})
@@ -695,19 +890,34 @@ class SimpleDirectoryReader(BaseReader):
             digest = hashes[key] = _file_sha256(Path(path))
         return digest
 
-    def _parse_one(self, parser: BaseParser, input_file: Path) -> Tuple[Union[str, List[str]], Dict]:
+    def _parse_one(
+        self, parser: BaseParser, input_file: Path, wait: bool = True,
+    ) -> Tuple[Union[str, List[str]], Dict]:
         """Parse one file, or reuse the user's stored parse of the same bytes.
 
         A hit skips the parser entirely (no init, no OCR). A miss parses and
         stores the result when it is complete; a parser that raises stores
         nothing, and the error propagates as before.
 
+        A miss is parsed holding the user's lock on the file's content
+        (``parse_cache.ParseLock``), so another parse of the same bytes that
+        runs at the same time does not pay for the same OCR: it waits for
+        this one's stored result, up to ``PARSE_CACHE_LOCK_WAIT`` seconds,
+        and parses the file itself only if none comes (the first parse
+        failed or stopped part way, its worker died, or the wait ran out).
+
         Args:
             parser: The parser for the file's suffix.
             input_file: The file.
+            wait: Whether to wait when another parse holds the lock. Off,
+                ``ParseInProgress`` is raised instead, so the caller can read
+                its other files first.
 
         Returns:
             ``(parser output, parser metadata)``.
+
+        Raises:
+            ParseInProgress: Another parse of these bytes is running, and ``wait`` is off.
         """
         cache = getattr(self, "_parse_cache", None)
         content_sha256 = None
@@ -719,19 +929,98 @@ class SimpleDirectoryReader(BaseReader):
                     content_sha256 = self._file_hash(input_file)
                 except OSError:
                     content_sha256 = None
-        if content_sha256 is not None:
-            hit = cache.lookup(content_sha256, parser)
-            if hit is not None:
-                self.cache_hits = getattr(self, "cache_hits", 0) + 1
-                logging.info(f"Reusing the stored parse of {input_file.name}")
-                return hit
-        if not parser.parser_config_set:
-            parser.init_parser()
-        data = parser.parse_file(input_file, errors=self.errors)
-        parser_metadata = parser.get_file_metadata(input_file)
-        if content_sha256 is not None:
+        if content_sha256 is None:
+            if not parser.parser_config_set:
+                parser.init_parser()
+            data = parser.parse_file(input_file, errors=self.errors)
+            return data, parser.get_file_metadata(input_file)
+
+        from docsgpt.parser.parse_cache import ParseInProgress, ParseLock, keeping_pages
+
+        hit = self._stored_parse(cache, content_sha256, parser, input_file)
+        if hit is not None:
+            return hit
+        lock = ParseLock(cache.user_id, content_sha256)
+        held = lock.acquire()
+        try:
+            if held is False:
+                if not wait:
+                    raise ParseInProgress(input_file.name)
+                hit = self._wait_for_parse(lock, cache, content_sha256, parser, input_file)
+                if hit is not None:
+                    return hit
+            elif held:
+                # Stored since the lookup above, by a parse that has just let go of the lock.
+                hit = self._stored_parse(cache, content_sha256, parser, input_file)
+                if hit is not None:
+                    return hit
+            if not parser.parser_config_set:
+                parser.init_parser()
+            # An OCR parser resumes from the pages an earlier, unfinished parse
+            # of these bytes recognised, and keeps what it recognises if it
+            # stops part way too: no page is paid for twice.
+            with keeping_pages(cache, content_sha256):
+                data = parser.parse_file(input_file, errors=self.errors)
+            parser_metadata = parser.get_file_metadata(input_file)
             cache.store(content_sha256, parser, data, parser_metadata)
-        return data, parser_metadata
+            return data, parser_metadata
+        finally:
+            lock.release()
+
+    def _stored_parse(
+        self, cache: Any, content_sha256: str, parser: BaseParser, input_file: Path,
+    ) -> Optional[Tuple[Union[str, List[str]], Dict]]:
+        """The user's stored parse of these bytes by this parser, counted as a hit; None when there is none."""
+        hit = cache.lookup(content_sha256, parser)
+        if hit is None:
+            return None
+        self.cache_hits = getattr(self, "cache_hits", 0) + 1
+        logging.info(f"Reusing the stored parse of {input_file.name}")
+        from docsgpt.parser.file.ocr_usage import log_cached_parse
+
+        # No OCR request is sent, so none is billed: say so where a billed parse says what it cost.
+        log_cached_parse(input_file.name, hit[1])
+        return hit
+
+    def _wait_for_parse(
+        self, lock: Any, cache: Any, content_sha256: str, parser: BaseParser, input_file: Path,
+    ) -> Optional[Tuple[Union[str, List[str]], Dict]]:
+        """Wait for the parse of these bytes that another job is running.
+
+        Every ``LOCK_POLL_SECONDS``, for at most ``PARSE_CACHE_LOCK_WAIT``
+        seconds: the stored parse if it is there; else the lock, if the other
+        job let go of it without storing one (it failed, stopped part way, or
+        its worker died and the lock lapsed).
+
+        Args:
+            lock: This parse's ``ParseLock``, not held.
+            cache: The user's parse cache.
+            content_sha256: SHA-256 of the file's bytes.
+            parser: The parser that would read it.
+            input_file: The file.
+
+        Returns:
+            The stored parse; or None when this parse is to read the file
+            itself: holding ``lock`` now, or without it once the wait ran out
+            or the lock could not be asked for.
+        """
+        from docsgpt.parser.parse_cache import LOCK_POLL_SECONDS
+
+        limit = max(0.0, float(settings.PARSE_CACHE_LOCK_WAIT or 0))
+        deadline = _monotonic() + limit
+        logging.info(f"Waiting for the parse of {input_file.name} that another job is running")
+        while _monotonic() < deadline:
+            _sleep(LOCK_POLL_SECONDS)
+            hit = self._stored_parse(cache, content_sha256, parser, input_file)
+            if hit is not None:
+                return hit
+            if lock.acquire() is not False:
+                # Held now (the other parse stored nothing this one can use), or there is no lock to ask for.
+                return None
+        logging.warning(
+            f"Another job has been parsing {input_file.name} for more than {limit:.0f}s; parsing it here too"
+        )
+        return None
 
     def scan_directory(self) -> dict:
         """Build ``directory_structure`` (each file's type, size and SHA-256) without parsing any file.

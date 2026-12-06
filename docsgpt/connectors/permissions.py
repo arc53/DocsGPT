@@ -15,6 +15,9 @@ from typing import Optional
 
 ACCESS_READ = "read"
 ACCESS_WRITE = "write"
+# Stamped (never taken from a server or client) on an action listed by a built-in connector's read-only
+# endpoint: the server itself refuses writes there, so the action reads whatever its name says.
+READ_ONLY_ENDPOINT = "read_only_endpoint"
 
 PERMISSION_ALWAYS = "always"
 PERMISSION_ASK = "ask"
@@ -33,6 +36,8 @@ _WRITE_WORDS = frozenset((
     "run", "invoke", "trigger", "start", "stop", "cancel", "close", "merge", "approve", "reject", "reply",
     "comment", "mark", "enable", "disable", "grant", "revoke", "transfer", "import", "sync", "lock", "unlock",
 ))
+# HTTP methods an API tool action reads with; every other method writes.
+READ_ONLY_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _NON_WORD = re.compile(r"[^A-Za-z0-9]+")
 
@@ -42,13 +47,32 @@ def _name_words(name: str) -> set[str]:
     return {word.lower() for word in _NON_WORD.split(_CAMEL_BOUNDARY.sub(" ", name)) if word}
 
 
+def name_writes(name: str) -> bool:
+    """Whether an action's name holds a write verb (``delete_repo``, ``get_or_create_page``)."""
+    return bool(_name_words(name or "") & _WRITE_WORDS)
+
+
+def hinted_read_only(action: dict) -> Optional[bool]:
+    """An MCP hint held to the name (a read needs no ``destructiveHint`` and no write verb); None without one."""
+    annotations = action.get("annotations")
+    if not isinstance(annotations, dict):
+        return None
+    if annotations.get("destructiveHint") is True or annotations.get("readOnlyHint") is False:
+        return False
+    if annotations.get("readOnlyHint") is True:
+        return not name_writes(action.get("name") or "")
+    return None
+
+
 def action_access(tool_name: Optional[str], action: dict) -> str:
     """Whether ``action`` reads or writes.
 
     Order of evidence: an explicit ``access`` on the action metadata, MCP tool
-    annotations (``readOnlyHint`` / ``destructiveHint``), the HTTP method of an
-    API tool action, then the action's name: a read only when one of its
-    words is a read verb and none is a write verb.
+    annotations (``readOnlyHint`` / ``destructiveHint``, a read only when the
+    name agrees), the HTTP method of an API tool action, then the action's
+    name: a read only when one of its words is a read verb and none is a
+    write verb. An API tool's actions are the client's to edit, so neither an
+    ``access`` nor a hint there makes a method other than GET, HEAD or OPTIONS a read.
 
     Args:
         tool_name: The ``user_tools`` name the action belongs to.
@@ -57,18 +81,18 @@ def action_access(tool_name: Optional[str], action: dict) -> str:
     Returns:
         ``read`` or ``write``.
     """
-    access = action.get("access")
-    if access in (ACCESS_READ, ACCESS_WRITE):
-        return access
-    annotations = action.get("annotations") or {}
-    if isinstance(annotations, dict):
-        if annotations.get("readOnlyHint") is True:
-            return ACCESS_READ
-        if annotations.get("destructiveHint") is True or annotations.get("readOnlyHint") is False:
-            return ACCESS_WRITE
     method = (action.get("method") or "").upper()
+    unsafe_api_method = tool_name == "api_tool" and method and method not in READ_ONLY_METHODS
+    access = action.get("access")
+    if access == ACCESS_WRITE or (access == ACCESS_READ and unsafe_api_method):
+        return ACCESS_WRITE
+    if access == ACCESS_READ:
+        return ACCESS_READ
+    hinted = hinted_read_only(action)
+    if hinted is not None and not (hinted and unsafe_api_method):
+        return ACCESS_READ if hinted else ACCESS_WRITE
     if tool_name == "api_tool" and method:
-        return ACCESS_READ if method in ("GET", "HEAD", "OPTIONS") else ACCESS_WRITE
+        return ACCESS_WRITE if unsafe_api_method else ACCESS_READ
     words = _name_words(action.get("name") or "")
     return ACCESS_READ if words & _READ_WORDS and not words & _WRITE_WORDS else ACCESS_WRITE
 

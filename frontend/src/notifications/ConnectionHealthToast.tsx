@@ -13,7 +13,7 @@ import {
   ToastTitle,
 } from '../components/ui/toast';
 import {
-  loadConnectors,
+  reloadConnectors,
   selectConnections,
   selectConnectorCatalog,
   selectConnectorsLoaded,
@@ -78,10 +78,12 @@ export default function ConnectionHealthToast() {
     if (visible.length >= MAX_VISIBLE) break;
   }
 
-  // Refresh the badges on the Connectors, Sources and Tools pages.
+  // Refresh the badges on the Connectors, Sources and Tools pages, and in a
+  // team its list too: Activity's Needs you shows the team's break to its
+  // Admins.
   const newest = visible[0]?.id;
   useEffect(() => {
-    if (newest) dispatch(loadConnectors({ token }));
+    if (newest) dispatch(reloadConnectors({ token }));
   }, [newest, dispatch, token]);
 
   if (visible.length === 0) return <>{modals}</>;

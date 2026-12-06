@@ -25,6 +25,9 @@ from docsgpt.storage.db.repositories.token_usage import TokenUsageRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.workspaces.principal import principal_id
 
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
+
 SELECTION = {"provider": "google_drive", "file_ids": ["f1"], "folder_ids": []}
 
 
@@ -140,7 +143,7 @@ class TestTheScheduler:
         _, principal = _team(pg_conn)
         src = _source(pg_conn, principal, _connection(pg_conn, principal, "adam"), created_by="eddie")
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         queued.assert_called_once_with(str(src["id"]))
         assert counts["sync_dispatched"] == 1
@@ -154,7 +157,7 @@ class TestTheScheduler:
         _source(pg_conn, principal, row, created_by="eddie")
         PAUSES[pause](pg_conn, tid, row)
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         queued.assert_not_called()
         assert counts["sync_skipped"] == 1
@@ -165,7 +168,7 @@ class TestTheScheduler:
         src = _source(pg_conn, principal, _connection(pg_conn, principal, "adam"), created_by="eddie")
         _set_role(pg_conn, tid, "adam", None)
 
-        worker.sync_worker(task_self, "daily")
+        worker.sync_worker(task_self)
 
         assert "sync_paused" not in (SourcesRepository(pg_conn).get_by_id(str(src["id"]))["metadata"] or {})
 
@@ -173,7 +176,7 @@ class TestTheScheduler:
         _out_of_allowance(pg_conn, "sam")
         src = _source(pg_conn, "sam", _connection(pg_conn, "sam"))
 
-        worker.sync_worker(task_self, "daily")
+        worker.sync_worker(task_self)
 
         queued.assert_called_once_with(str(src["id"]))
 
@@ -305,7 +308,7 @@ class TestRemoteSourcesOnATeamConnection:
         self._s3(pg_conn, principal, "adam", "eddie")
         task_self.request.id = "tick-1"
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         assert counts["sync_dispatched"] == 1
         assert dispatched.call_args.kwargs["kwargs"]["actor_id"] == "adam"
@@ -319,7 +322,7 @@ class TestRemoteSourcesOnATeamConnection:
         PAUSES[pause](pg_conn, tid, row)
         task_self.request.id = "tick-1"
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         dispatched.assert_not_called()
         assert counts["sync_no_payer"] == 1
@@ -418,7 +421,7 @@ class TestOneLookupPerSyncPass:
 
         event.listen(conn, "before_cursor_execute", _count)
         try:
-            counts = worker.sync_worker(task_self, "daily")
+            counts = worker.sync_worker(task_self)
         finally:
             event.remove(conn, "before_cursor_execute", _count)
         return counts, statements
@@ -434,8 +437,15 @@ class TestOneLookupPerSyncPass:
         self._seed(pg_conn, principal, row, 3)
         many_counts, many = self._statements(pg_conn, task_self)
 
-        assert one_counts["sync_dispatched"] == 3 and many_counts["sync_dispatched"] == 12
-        assert len(many) == len(one)
+        # The second tick finds the nine new sources due; the first three were handled by the first.
+        assert one_counts["sync_dispatched"] == 3 and many_counts["sync_dispatched"] == 9
+
+        def lookups(statements: list) -> int:
+            # Each due source is claimed for its slot with one UPDATE; what must not grow is what is read.
+            return len([s for s in statements if not s.lstrip().upper().startswith("UPDATE")])
+
+        assert lookups(many) == lookups(one)
+        assert len(many) - lookups(many) == 9 and len(one) - lookups(one) == 3
 
     def test_each_source_still_gets_its_own_payer(
         self, pg_conn, patch_worker_db, quota_db, task_self, queued, dispatched,
@@ -449,7 +459,7 @@ class TestOneLookupPerSyncPass:
         )
         TeamMembersRepository(pg_conn).add_member(tid, "vera", role="team_viewer")
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         assert sorted(call.get("actor_id") for call in dispatched) == ["adam"] * 2 + ["eddie"] * 2
         assert queued.call_count == 2

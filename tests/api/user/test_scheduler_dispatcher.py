@@ -224,6 +224,137 @@ class TestOverlap:
         assert row["next_run_at"] is None
 
 
+class TestWaitingRunOverlap:
+    """A recurring schedule whose earlier run waits for someone's answer skips its fires as an overlap."""
+
+    def _schedule(self, pg_engine):
+        with pg_engine.begin() as conn:
+            agent_id = _make_agent(conn)
+        return _create_schedule(
+            pg_engine,
+            user_id="u1", agent_id=agent_id, trigger_type="recurring",
+            instruction="i", cron="*/5 * * * *", next_run_at=_now() - timedelta(seconds=2),
+        )
+
+    def _workflow_run(self, conn, schedule_id: str, status: str = "waiting") -> str:
+        import json
+
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+        from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+
+        workflow_id = str(WorkflowsRepository(conn).create("u1", "Refunds")["id"])
+        run = WorkflowRunsRepository(conn).create(workflow_id, "u1", status)
+        conn.execute(
+            text("UPDATE workflow_runs SET checkpoint = CAST(:c AS jsonb) WHERE id = CAST(:id AS uuid)"),
+            {"c": json.dumps({"trigger": "schedule", "schedule_id": schedule_id}), "id": str(run["id"])},
+        )
+        return str(run["id"])
+
+    def _pause(self, conn, schedule_id: str) -> None:
+        import json
+
+        conn.execute(
+            text(
+                "INSERT INTO agent_run_pauses (current_call_id, trigger, state) "
+                "VALUES ('call-1', 'schedule', CAST(:s AS json))"
+            ),
+            {"s": json.dumps({"trigger": "schedule", "schedule_id": schedule_id})},
+        )
+
+    def _runs(self, pg_engine, schedule):
+        with pg_engine.connect() as conn:
+            return ScheduleRunsRepository(conn).list_runs(str(schedule["id"]), "u1")
+
+    @pytest.mark.parametrize("waits_on", ["step", "tool"])
+    def test_a_fire_is_skipped_while_a_run_waits(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch, waits_on,
+    ):
+        _set_postgres_uri(monkeypatch, pg_engine)
+        schedule = self._schedule(pg_engine)
+        with pg_engine.begin() as conn:
+            if waits_on == "step":
+                self._workflow_run(conn, str(schedule["id"]))
+            else:
+                self._pause(conn, str(schedule["id"]))
+
+        counts = dispatch_due_runs()
+
+        assert counts["enqueued"] == 0 and counts["skipped"] == 1
+        assert stub_enqueue == []
+        (skipped,) = self._runs(pg_engine, schedule)
+        assert (skipped["status"], skipped["error_type"]) == ("skipped", "overlap")
+        with pg_engine.connect() as conn:
+            stored = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert stored["next_run_at"] > schedule["next_run_at"], "the schedule moves on to its next fire"
+
+    def test_an_overlap_skip_of_the_last_fire_completes_the_schedule(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch,
+    ):
+        _set_postgres_uri(monkeypatch, pg_engine)
+        with pg_engine.begin() as conn:
+            agent_id = _make_agent(conn)
+        due = _now() - timedelta(seconds=2)
+        # Ending at the due fire leaves no fire after it, wherever the clock sits against the cron.
+        schedule = _create_schedule(
+            pg_engine,
+            user_id="u1", agent_id=agent_id, trigger_type="recurring",
+            instruction="i", cron="*/5 * * * *", next_run_at=due, end_at=due,
+        )
+        with pg_engine.begin() as conn:
+            self._workflow_run(conn, str(schedule["id"]))
+
+        counts = dispatch_due_runs()
+
+        assert counts["skipped"] == 1 and stub_enqueue == []
+        with pg_engine.connect() as conn:
+            stored = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert stored["status"] == "completed"
+        assert stored["next_run_at"] is None and stored["last_run_at"] is not None
+
+    def test_a_run_carrying_on_after_its_answer_still_blocks_a_fire(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch,
+    ):
+        _set_postgres_uri(monkeypatch, pg_engine)
+        schedule = self._schedule(pg_engine)
+        with pg_engine.begin() as conn:
+            self._workflow_run(conn, str(schedule["id"]), status="running")
+        assert dispatch_due_runs()["enqueued"] == 0
+
+    @pytest.mark.parametrize("status", ["completed", "failed"])
+    def test_a_finished_run_or_another_schedules_wait_does_not_block(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch, status,
+    ):
+        _set_postgres_uri(monkeypatch, pg_engine)
+        schedule = self._schedule(pg_engine)
+        other = self._schedule(pg_engine)
+        with pg_engine.begin() as conn:
+            self._workflow_run(conn, str(schedule["id"]), status=status)
+            self._workflow_run(conn, str(other["id"]))
+            conn.execute(
+                text("UPDATE schedules SET next_run_at = NULL WHERE id = CAST(:id AS uuid)"), {"id": str(other["id"])}
+            )
+        assert dispatch_due_runs()["enqueued"] == 1
+        assert [r["status"] for r in self._runs(pg_engine, schedule)] == ["pending"]
+
+    def test_a_paused_run_whose_end_is_recorded_does_not_block(
+        self, pg_engine, patched_engine, stub_enqueue, monkeypatch,
+    ):
+        # Its resume delivered it but could not delete the pause (``done``): the sweep deletes it later.
+        import json
+
+        _set_postgres_uri(monkeypatch, pg_engine)
+        schedule = self._schedule(pg_engine)
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO agent_run_pauses (current_call_id, trigger, status, state) "
+                    "VALUES ('call-1', 'schedule', 'resuming', CAST(:s AS json))"
+                ),
+                {"s": json.dumps({"trigger": "schedule", "schedule_id": str(schedule["id"]), "done": True})},
+            )
+        assert dispatch_due_runs()["enqueued"] == 1
+
+
 class TestOneTimeTaskDueDuringManualRun:
     """A one-time task that comes due while a Run now of it is going waits for it instead of being skipped."""
 

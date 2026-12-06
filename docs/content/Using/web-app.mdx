@@ -16,7 +16,7 @@ The sidebar holds:
 - **New Chat**: start a conversation. A chat without an agent uses the model you pick in the chat box, the prompt you picked for chats (see [Prompts](/Agents/prompts#pick-the-prompt-for-your-chats)) and the default chat tools.
 - **Activity**: what runs now, what waits for you and what runs next, with your schedules and monitors. The row counts what is running and shows a dot while something needs you. See [Activity](/Using/activity).
 - **Agents**: your pinned agents. With fewer than three pinned, your most recently used published agents fill the list up to three. Click one to chat with it. Hover over it to **Pin agent** or **Unpin agent**. The grid button next to the **Agents** heading opens **Manage Agents**, the agent library. With no pinned or published agents, a **Manage Agents** row takes the list's place.
-- **Chats**: your conversations, newest first. Each has a menu with **Rename**, **Share** (see [Sharing conversations](/Using/sharing)) and **Delete**, and can show one [status mark](/Using/activity#status-marks-on-sidebar-chats): working, waiting for you (an approval or clarifying questions), failed, unread or watching.
+- **Chats**: your conversations, newest first. Each has a menu with **Rename**, **Share** (see [Sharing conversations](/Using/sharing)) and **Delete**, and can show one [status mark](/Using/activity#status-marks-on-sidebar-chats): working, waiting for you (an approval, clarifying questions or a [request](/Using/activity#requests)), failed, unread or watching.
 - **Settings**, grouped into **Personal** (**General**, **Access Tokens**), **Workspace** (**Knowledge**, **Connectors**, **Tools**, **Prompts**, **Custom Models**, **Teams**) and **Monitoring** (**Analytics**, **Insights** while the operator has insights on, **Logs**). Admins also get **Admin**.
 
 ## Search your conversations
@@ -103,7 +103,7 @@ When your answer depends on something neither the chat nor your sources settle (
 - **Just answer** skips the questions: the assistant goes ahead with its best guess and says what it assumed.
 - You can also type a reply in the message box, which says **Or type your answer…** while the questions wait.
 
-Once answered, the questions fold into a short record of what you picked, which stays in the chat. A reply you typed instead shows as your own message under the questions. Questions waiting for you show in [Activity](/Using/activity#now) under **Needs you**; they expire like a tool approval, after which they're kept as not answered.
+Once answered, the questions fold into a short record of what you picked, which stays in the chat. A reply you typed instead shows as your own message under the questions. Questions waiting for you show in [Activity](/Using/activity#now) under **Needs you** and on the [**Waiting for you**](/Using/activity#notifications-for-requests) toast; they expire like a tool approval, after which they're kept as not answered.
 
 There's nothing to turn on: every chat and every agent with tools or sources can ask in the web app. An agent with neither answers straight away. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't ask: there the agent answers as before. An API client that can show the questions opts in; see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API.
 

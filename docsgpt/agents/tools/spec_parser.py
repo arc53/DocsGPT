@@ -8,11 +8,19 @@ to API Tool action definitions for use in DocsGPT.
 import json
 import logging
 import re
+from itertools import islice
 from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from docsgpt.agents.tools.action_contracts import RETURNS, bounded_schema, resolve_pointer
+
 logger = logging.getLogger(__name__)
+
+# Schema nodes the response schemas of one spec may take together; past it, actions get no ``returns``.
+SPEC_SCHEMA_NODES = 250_000
+# Response codes and media types looked at per operation.
+MAX_RESPONSE_CODES = 50
 
 SUPPORTED_METHODS = frozenset(
     {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -111,6 +119,7 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
 
     components = spec.get("components", {})
     definitions = spec.get("definitions", {})
+    schema_budget = [SPEC_SCHEMA_NODES]
 
     for path, path_item in paths.items():
         if not isinstance(path_item, dict):
@@ -132,6 +141,9 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
                     definitions=definitions,
                     is_swagger=is_swagger,
                 )
+                returns = _response_schema(operation, spec, is_swagger, schema_budget)
+                if returns:
+                    action[RETURNS] = returns
                 actions.append(action)
             except Exception as e:
                 logger.warning(
@@ -175,6 +187,62 @@ def _build_action(
         "body_content_type": body_content_type,
         "active": True,
     }
+
+
+def _success_response(responses: Any, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The operation's success response: 200, else the lowest other 2xx, else ``2XX``; refs resolved."""
+    if not isinstance(responses, dict):
+        return None
+    codes = sorted(
+        str(code) for code in islice(responses, MAX_RESPONSE_CODES) if re.fullmatch(r"2\d\d", str(code))
+    )
+    for code in ([c for c in codes if c == "200"] + [c for c in codes if c != "200"] + ["2XX", "2xx"]):
+        response = responses.get(code)
+        if response is None:
+            response = responses.get(int(code)) if code.isdigit() else None
+        for _ in range(5):
+            if not (isinstance(response, dict) and isinstance(response.get("$ref"), str)):
+                break
+            response = resolve_pointer(spec, response["$ref"])
+        if isinstance(response, dict):
+            return response
+    return None
+
+
+def _response_schema(
+    operation: Dict[str, Any], spec: Dict[str, Any], is_swagger: bool, budget: List[int]
+) -> Optional[Dict[str, Any]]:
+    """JSON Schema of the operation's 2xx JSON response body, bounded and charged to ``budget``; None without one."""
+    if budget[0] <= 0:
+        return None
+    try:
+        return _json_response_schema(operation, spec, is_swagger, budget)
+    except Exception as e:  # noqa: BLE001 - a malformed response section must not drop the action
+        logger.debug(f"Skipping the response schema of {operation.get('operationId')}: {e}")
+        return None
+
+
+def _json_response_schema(
+    operation: Dict[str, Any], spec: Dict[str, Any], is_swagger: bool, budget: List[int]
+) -> Optional[Dict[str, Any]]:
+    """The body of :func:`_response_schema`, which may raise on a malformed spec."""
+    response = _success_response(operation.get("responses"), spec)
+    if response is None:
+        return None
+    if is_swagger:
+        schema = response.get("schema")
+    else:
+        content = response.get("content")
+        if not isinstance(content, dict):
+            return None
+        types = list(islice(content, MAX_RESPONSE_CODES))
+        media = next((content[t] for t in types if str(t).split(";")[0].strip() == "application/json"), None)
+        if media is None:
+            media = next((content[t] for t in types if "json" in str(t).split(";")[0]), None)
+        if media is None:
+            media = content.get("*/*")
+        schema = media.get("schema") if isinstance(media, dict) else None
+    return bounded_schema(schema, root=spec, budget=budget)
 
 
 def _generate_action_name(operation: Dict[str, Any], method: str, path: str) -> str:

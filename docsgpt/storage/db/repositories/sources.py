@@ -729,6 +729,38 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def move_sync_slot(self, source_id: str, slot: Optional[str], previous: Optional[str]) -> bool:
+        """Set ``metadata.sync_scheduled_at`` to ``slot`` only while it still is ``previous``.
+
+        The scheduler's claim on a source for one of its slots
+        (``docsgpt.parser.sync_schedule``): of two ticks that read the same
+        value, one moves it and the other is told it did not. Not scoped to
+        an owner: the scheduler acts for none.
+
+        Args:
+            source_id: The source's UUID.
+            slot: The new value, an ISO time; None removes the key.
+            previous: The value read before; None for a source without the key.
+
+        Returns:
+            bool: Whether the value was moved.
+        """
+        unchanged = "(metadata->>'sync_scheduled_at') IS NOT DISTINCT FROM CAST(:previous AS text)"
+        if slot is None:
+            statement = (
+                "UPDATE sources SET metadata = COALESCE(metadata, '{}'::jsonb) - 'sync_scheduled_at' "
+                f"WHERE id = CAST(:sid AS uuid) AND {unchanged}"
+            )
+            params = {"sid": str(source_id), "previous": previous}
+        else:
+            statement = (
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), "
+                "'{sync_scheduled_at}', to_jsonb(CAST(:slot AS text))) "
+                f"WHERE id = CAST(:sid AS uuid) AND {unchanged}"
+            )
+            params = {"sid": str(source_id), "slot": slot, "previous": previous}
+        return self._conn.execute(text(statement), params).rowcount > 0
+
     def remove_metadata_key(self, source_id: str, user_id: str, key: str) -> bool:
         """Drop one top-level key of ``metadata``, keeping the others.
 

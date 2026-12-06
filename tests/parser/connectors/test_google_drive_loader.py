@@ -1531,3 +1531,215 @@ class TestListSelection:
         assert {k: v["kind"] for k, v in result["failures"].items()} == {
             "f1": "transient", "big": "permanent", "unknown": "transient",
         }
+
+
+class TestListingFilter:
+    """Code folders, media and oversized files are left out before anything is downloaded."""
+
+    MB = 1024 * 1024
+    TREE = {
+        "root": {"name": "Dump", "mimeType": FOLDER},
+        "doc": {"name": "a.pdf", "mimeType": "application/pdf", "parent": "root", "size": "2048",
+                "modifiedTime": "2026-10-01T00:00:00Z"},
+        "gdoc": {"name": "Notes", "mimeType": GDOC, "parent": "root"},
+        # Drive lists a size for a native file too: its storage bytes, not what the export weighs.
+        "gsheet": {"name": "Ledger", "mimeType": "application/vnd.google-apps.spreadsheet", "parent": "root",
+                   "size": str(80 * MB)},
+        "nm": {"name": "node_modules", "mimeType": FOLDER, "parent": "root"},
+        "pkg": {"name": "package.json", "mimeType": "application/json", "parent": "nm", "size": "10"},
+        "deep": {"name": "lib", "mimeType": FOLDER, "parent": "nm"},
+        "readme": {"name": "README.md", "mimeType": "text/markdown", "parent": "deep", "size": "10"},
+        "clip": {"name": "clip.mp4", "mimeType": "video/mp4", "parent": "root", "size": "900"},
+        "song": {"name": "song.mp3", "mimeType": "audio/mpeg", "parent": "root", "size": "900"},
+        "huge": {"name": "scan.pdf", "mimeType": "application/pdf", "parent": "root", "size": str(60 * MB)},
+        "other": {"name": "x.xyz", "mimeType": "application/octet-stream", "parent": "root", "size": "5"},
+    }
+    CONFIG = {"folder_ids": ["root"], "recursive": True}
+
+    @pytest.mark.unit
+    def test_the_listing_asks_for_each_files_size(self):
+        from docsgpt.parser.connectors.google_drive.loader import _ITEM_FIELDS
+
+        assert "size" in _ITEM_FIELDS.split(",")
+        assert "mimeType" in _ITEM_FIELDS.split(",")
+
+    @pytest.mark.unit
+    def test_entries_carry_size_and_mime_type(self, drive_loader):
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert {e.id: (e.size, e.mime_type) for e in listing.entries} == {
+            "doc": (2048, "application/pdf"),
+            "gdoc": (None, GDOC),
+            # Listed with its storage bytes, which say nothing about the exported file.
+            "gsheet": (None, "application/vnd.google-apps.spreadsheet"),
+        }
+
+    @pytest.mark.unit
+    def test_a_native_file_is_never_skipped_by_its_storage_size(self, drive_loader, tmp_path):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert "gsheet" in {e.id for e in listing.entries}
+        assert listing.skipped["file_too_big"] == 1
+        loader.download_to_directory(str(tmp_path), self.CONFIG)
+        assert "gsheet" in drive.media_calls
+
+    @pytest.mark.unit
+    def test_an_excluded_folder_reached_twice_is_counted_once(self, drive_loader):
+        tree = copy.deepcopy(self.TREE)
+        tree["link"] = {
+            "name": "node_modules", "mimeType": SHORTCUT, "parent": "root",
+            "shortcutDetails": {"targetId": "nm", "targetMimeType": FOLDER},
+        }
+        loader, drive = drive_loader(tree)
+        listing = loader.list_selection(self.CONFIG)
+        assert listing.skipped["excluded_dir"] == 1
+        assert [call["parent"] for call in drive.list_calls] == ["root"]
+
+    @pytest.mark.unit
+    def test_an_excluded_folder_is_never_listed(self, drive_loader):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        loader.list_selection(self.CONFIG)
+        assert [call["parent"] for call in drive.list_calls] == ["root"]
+
+    @pytest.mark.unit
+    def test_skips_are_counted_by_reason(self, drive_loader):
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert listing.skipped == {"excluded_dir": 1, "excluded_type": 2, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_nothing_skipped_is_downloaded(self, drive_loader, tmp_path):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        result = loader.download_to_directory(str(tmp_path), self.CONFIG)
+        assert sorted(drive.media_calls) == ["doc", "gdoc", "gsheet"]
+        assert _files(tmp_path) == ["Dump/Ledger.xlsx", "Dump/Notes.docx", "Dump/a.pdf"]
+        assert result["skipped"] == {"excluded_dir": 1, "excluded_type": 2, "file_too_big": 1}
+        # The folder, the two media files, the scan, and the type no parser reads.
+        assert result["files_skipped"] == 5
+        assert result["files_failed"] == 0
+        assert result["failures"] == {}
+
+    @pytest.mark.unit
+    def test_a_download_after_a_listing_reports_the_same_skips(self, drive_loader, tmp_path):
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        result = loader.download_to_directory(str(tmp_path), self.CONFIG)
+        assert result["skipped"] == listing.skipped
+
+    @pytest.mark.unit
+    def test_skipped_files_are_not_in_the_fingerprint(self, drive_loader):
+        tree = copy.deepcopy(self.TREE)
+        loader, _ = drive_loader(tree)
+        before = loader.sync_fingerprint(self.CONFIG)
+        tree["pkg"]["modifiedTime"] = "2026-11-01T00:00:00Z"
+        tree["clip"]["modifiedTime"] = "2026-11-01T00:00:00Z"
+        loader, _ = drive_loader(tree)
+        assert loader.sync_fingerprint(self.CONFIG) == before
+
+    @pytest.mark.unit
+    def test_a_folder_picked_by_itself_is_walked_whatever_its_name(self, drive_loader):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection({"folder_ids": ["nm"], "recursive": True})
+        assert sorted(e.id for e in listing.entries) == ["pkg", "readme"]
+        assert listing.skipped == {}
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("picked", [["root", "nm"], ["nm", "root"], ["root", "nm", "nm"]])
+    def test_a_folder_picked_beside_its_parent_is_read_in_either_order(self, drive_loader, picked):
+        """The parent's walk leaves it out for its name; its own pick still reads it, once."""
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection({"folder_ids": picked, "recursive": True})
+        assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "gsheet", "pkg", "readme"]
+        assert sorted(call["parent"] for call in drive.list_calls) == ["deep", "nm", "root"]
+
+    @pytest.mark.unit
+    def test_a_picked_file_is_filtered_too(self, drive_loader, tmp_path):
+        loader, drive = drive_loader(copy.deepcopy(self.TREE))
+        result = loader.download_to_directory(str(tmp_path), {"file_ids": ["huge", "clip", "doc"]})
+        assert drive.media_calls == ["doc"]
+        assert result["skipped"] == {"excluded_type": 1, "file_too_big": 1}
+
+    @pytest.mark.unit
+    def test_the_settings_turn_the_filter_off(self, drive_loader, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "INGEST_EXCLUDE_DIRS", [])
+        monkeypatch.setattr(settings, "INGEST_EXCLUDE_TYPES", [])
+        monkeypatch.setattr(settings, "INGEST_MAX_FILE_BYTES", 0)
+        loader, _ = drive_loader(copy.deepcopy(self.TREE))
+        listing = loader.list_selection(self.CONFIG)
+        assert sorted(e.id for e in listing.entries) == ["doc", "gdoc", "gsheet", "huge", "pkg", "readme"]
+        assert listing.skipped == {}
+
+
+class TestListingDeadline:
+    """A listing given a deadline stops when it passes, and is not kept as a walk."""
+
+    @pytest.mark.unit
+    def test_a_passed_deadline_stops_the_walk(self, drive_loader):
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        loader.listing_deadline = time.monotonic() - 1
+        with pytest.raises(ListingDeadlineExceeded):
+            loader.list_selection(TestListSelection.CONFIG)
+        assert drive.list_calls == []
+        # Nothing was cached: without the deadline the same selection lists in full.
+        loader.listing_deadline = None
+        assert len(loader.list_selection(TestListSelection.CONFIG).entries) == 2
+
+    @pytest.mark.unit
+    def test_a_deadline_forgets_the_walk_kept_from_before(self, drive_loader):
+        """A walk the deadline then cuts short must not leave an earlier one for ``download_files`` to use."""
+        import time
+
+        from docsgpt.parser.connectors.base import ListingDeadlineExceeded
+
+        loader, _ = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        assert len(loader.list_selection(TestListSelection.CONFIG).entries) == 2 and loader._listed
+
+        loader.set_listing_deadline(time.monotonic() - 1)
+        with pytest.raises(ListingDeadlineExceeded):
+            loader.list_selection(TestListSelection.CONFIG)
+
+        assert loader._listed == [] and loader._listing_key is None and loader._listed_skips == {}
+
+    @pytest.mark.unit
+    def test_a_listing_with_a_deadline_retries_no_request(self, drive_loader):
+        import time
+
+        loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        loader.list_selection(TestListSelection.CONFIG)
+        assert set(drive.retries) == {5}
+
+        loader, drive = drive_loader(copy.deepcopy(TestListSelection.TREE))
+        loader.set_listing_deadline(time.monotonic() + 60)
+        loader.list_selection(TestListSelection.CONFIG)
+        # The client's own backoff (up to a minute over five retries) would outlast any deadline.
+        assert set(drive.retries) == {0}
+
+    @pytest.mark.unit
+    def test_a_deadline_rebuilds_the_clients_so_no_request_outlasts_it(self, scoped_loader):
+        import time
+
+        loader, _, _ = scoped_loader(copy.deepcopy(REPORTS), sa_items=copy.deepcopy(REPORTS))
+        loader.auth.build_drive_service.reset_mock()
+
+        loader.set_listing_deadline(time.monotonic() + 20)
+
+        # Google's client waits 60 seconds on a socket by default.
+        (credentials,), kwargs = loader.auth.build_drive_service.call_args
+        assert credentials is loader.credentials and 19 < kwargs["timeout"] <= 20
+        assert loader.service is loader.auth.build_drive_service.return_value
+        # The service account's client, built on first use, gets the same timeout.
+        loader.list_selection({"folder_ids": ["root"]})
+        assert 19 < loader.auth.build_service_account_service.call_args.kwargs["timeout"] <= 20
+
+    @pytest.mark.unit
+    def test_without_a_deadline_the_clients_keep_the_librarys_timeout(self, scoped_loader):
+        loader, _, _ = scoped_loader(copy.deepcopy(REPORTS), sa_items=copy.deepcopy(REPORTS))
+        loader.list_selection({"folder_ids": ["root"]})
+        loader.auth.build_drive_service.assert_called_once_with(loader.credentials)
+        loader.auth.build_service_account_service.assert_called_once_with()

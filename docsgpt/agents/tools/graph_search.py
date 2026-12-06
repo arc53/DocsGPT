@@ -28,6 +28,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from docsgpt.agents.citations import register_citation
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.graphrag import graphrag_available
 from docsgpt.retriever.labels import labels_from_metadata
@@ -188,6 +189,21 @@ class GraphSearchTool(Tool):
         return "\n\n".join(parts)
 
     # -- metadata ------------------------------------------------------------
+    action_contracts = {
+        "search_entities": contract(
+            scalar("string", "Matching entities, one per line, or why none were found."),
+            read_only=True,
+        ),
+        "get_relationships": contract(
+            scalar("string", "The entity's relationships, one per line, or why none were found."),
+            read_only=True,
+        ),
+        "read_entity_pages": contract(
+            scalar("string", "The pages that mention the entity, each under a [n] header."),
+            read_only=True,
+        ),
+    }
+
     def get_actions_metadata(self):
         return [
             {

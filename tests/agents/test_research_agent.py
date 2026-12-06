@@ -23,6 +23,12 @@ from docsgpt.agents.research_agent import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
+
 # =====================================================================
 # CitationManager
 # =====================================================================
@@ -1709,6 +1715,7 @@ class TestExecuteStepToolsWithRefinement:
     ):
         """A huge result is cut to TOOL_RESULT_MAX_TOKENS before it enters the step's messages."""
         monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 30, raising=False)
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REFS_ENABLED", False, raising=False)
         agent = ResearchAgent(**agent_base_params)
 
         from docsgpt.llm.handlers.base import ToolCall

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Union
 
 from docsgpt.core.settings import settings
+from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.bulk import get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
 from docsgpt.utils import safe_filename
@@ -493,6 +494,13 @@ def parse_document_bytes(
     try:
         tmp_path.write_bytes(data)
         return _shape(tmp_path, suffix, output, ocr_enabled, engine, pages, max_chars, include_tables)
+    except OcrRefusedError as exc:
+        # Not a broken document: OCR may not run for this chat or run, and
+        # the document has no text without it. Say so in the caller's words.
+        return {
+            "error": f"{exc} This document has no text that can be read without OCR.",
+            "code": f"ocr_{exc.reason}",
+        }
     except Exception as exc:
         logger.exception("parse_document_bytes: parsing failed")
         return {"error": f"parsing failed: {type(exc).__name__}: {exc}"}
@@ -599,9 +607,10 @@ def _shape(
     else:
         text = _parse_to_text(parser, path)
     text = _apply_pages(text, pages)
+    ocr_note = _ocr_skipped_note(parser, path)
 
     if output == "chunks":
-        return {"output": "chunks", "chunks": _to_chunks(text, max_chars), "truncated": False}
+        return {"output": "chunks", "chunks": _to_chunks(text, max_chars), "truncated": False, **ocr_note}
 
     tables: List[Dict[str, Any]] = []
     if wants_tables:
@@ -613,10 +622,43 @@ def _shape(
         except Exception:
             tables = []
     bounded, truncated = _bounded(text)
-    payload: Dict[str, Any] = {"output": output, "content": bounded, "truncated": truncated}
+    payload: Dict[str, Any] = {"output": output, "content": bounded, "truncated": truncated, **ocr_note}
     if tables:
         payload["tables"] = tables
     return payload
+
+
+def _ocr_skipped_note(parser: Any, path: Path) -> Dict[str, Any]:
+    """What a result says when the document was read without the OCR some of its pages need.
+
+    OCR is refused for a chat or run whose payer is out of allowance, or that
+    nobody pays for; the pages with a text layer are still read. Whoever gets
+    the result (a model) must know the text is not the whole document.
+
+    Args:
+        parser: The parser that read the file; None for a plain-text read.
+        path: The file.
+
+    Returns:
+        ``{"ocr_skipped": {reason, pages}, "note": ...}``, or ``{}`` when OCR ran or was not needed.
+    """
+    if parser is None:
+        return {}
+    try:
+        metadata = parser.get_file_metadata(path) or {}
+    except Exception:  # noqa: BLE001 - metadata never fails a read
+        return {}
+    reason, pages = metadata.get("ocr_refused"), metadata.get("ocr_pages_refused")
+    if not reason or not pages:
+        return {}
+    why = "nobody can be billed for it" if reason == "no_payer" else "the usage quota is reached"
+    return {
+        "ocr_skipped": {"reason": str(reason), "pages": int(pages)},
+        "note": (
+            f"OCR was not run on {int(pages)} scanned page(s) of this document ({why}), so their text is "
+            "missing below. Only the pages with a text layer were read."
+        ),
+    }
 
 
 def _bounded(text: str) -> tuple[str, bool]:

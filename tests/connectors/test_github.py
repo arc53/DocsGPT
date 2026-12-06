@@ -39,7 +39,8 @@ def _db(conn):
             patch.multiple("docsgpt.connectors.service", db_session=_yield, db_readonly=_yield), \
             patch.multiple("docsgpt.connectors.mcp", db_session=_yield, db_readonly=_yield), \
             patch.multiple("docsgpt.connectors.resolve", db_readonly=_yield), \
-            patch.multiple("docsgpt.api.connector.routes", db_session=_yield, db_readonly=_yield):
+            patch.multiple("docsgpt.api.connector.routes", db_session=_yield, db_readonly=_yield), \
+            patch.multiple("docsgpt.api.user.sources.upload", db_session=_yield, db_readonly=_yield):
         yield
 
 
@@ -328,6 +329,56 @@ class TestSetup:
                 "create_tools": False, "sync": {"items": {"repo_url": "https://example.com/x"}},
             }, args=[cid])
         assert resp.status_code == 400
+
+    def test_a_repository_already_added_is_refused_before_any_tool_is_made(self, app, pg_conn):
+        """A refusal answers with no tools, so none may have been made by the time it is given."""
+        from docsgpt.api.connector.connections import ConnectionSetup
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        cid = _connection(pg_conn)
+        existing = SourcesRepository(pg_conn).create(
+            "octocat/private", user_id="alice", type="github", remote_data="https://github.com/octocat/private",
+        )
+        with _db(pg_conn), patch("docsgpt.connectors.mcp._discover") as discover, \
+                patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": True, "sync": {"items": {"repo_url": "octocat/private"}, "frequency": "daily"},
+            }, args=[cid])
+        assert resp.status_code == 409
+        body = resp.get_json()
+        assert body["code"] == "duplicate_source" and body["source"]["id"] == str(existing["id"])
+        apply.assert_not_called()
+        discover.assert_not_called()
+        assert pg_conn.execute(text("SELECT count(*) FROM user_tools")).scalar() == 0
+
+    def test_a_sync_that_is_a_bad_request_makes_no_tool(self, app, pg_conn):
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        cid = _connection(pg_conn)
+        with _db(pg_conn), patch("docsgpt.connectors.mcp._discover") as discover:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": True, "sync": {"items": {"repo_url": "https://example.com/x"}},
+            }, args=[cid])
+        assert resp.status_code == 400
+        discover.assert_not_called()
+        assert pg_conn.execute(text("SELECT count(*) FROM user_tools")).scalar() == 0
+
+    def test_a_sync_that_is_accepted_still_makes_the_tool(self, app, pg_conn):
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        cid = _connection(pg_conn)
+        actions = [{"name": "get_file_contents", "description": "Read a file", "annotations": {"readOnlyHint": True},
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}]
+        with _db(pg_conn), patch("docsgpt.connectors.mcp._discover", return_value=actions), \
+                patch("docsgpt.api.user.tasks.ingest_remote.apply_async", return_value=MagicMock(id="t")) as apply:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": True, "sync": {"items": {"repo_url": "octocat/private"}, "frequency": "daily"},
+            }, args=[cid])
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert [tool["name"] for tool in body["tools"]] == ["mcp_tool"]
+        assert body["sources"][0]["name"] == "octocat/private" and apply.call_count == 1
+        assert pg_conn.execute(text("SELECT count(*) FROM user_tools")).scalar() == 1
 
     def test_tools_are_the_read_only_mcp_server_with_discovered_actions(self, app, pg_conn):
         from docsgpt.api.connector.connections import ConnectionSetup

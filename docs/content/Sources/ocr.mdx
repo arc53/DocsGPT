@@ -346,10 +346,83 @@ document metadata (and on chat attachments):
 
 The worker also logs a line per parse attempt, e.g. `OCR of scan.pdf (deepseek): 4
 request(s), 1 rate limited (429), 2.0s waited, 3 page(s) billed, 2853 prompt
-token(s), 110 completion token(s)`; each retry is logged only at debug level. A
+token(s), 110 completion token(s), cost_usd=0.000089, user_id=alice,
+source_id=6f1c0f0e-..., cached=false`; each retry is logged only at debug level. A
 file parsed again after the cool-down logs a second line that counts only that
-attempt, so add the two for the file's cost.
-These counts are not charged to user quotas.
+attempt, so add the two for the file's cost. A parse reused from the parse cache
+sends no request and logs `OCR of scan.pdf (deepseek): cached, 3 page(s) reused,
+0 page(s) billed, cost_usd=0.000000, user_id=alice, source_id=6f1c0f0e-...,
+cached=true`, so billed and reused pages can be summed by user and by source from
+the logs. `user_id` is who the requests are billed to and `source_id` the source
+being read; each is `None` when there is none (an attachment has no source).
+
+#### How OCR is priced
+
+A request to a remote OCR endpoint is recorded as usage, like a model call: one
+record per billed request, with its pages, its tokens and its cost in USD, for
+whoever pays for the run that read the file (the person adding or syncing the
+source, or chatting with the attachment). It counts toward that person's
+[usage quota](/Deploying/Usage-Quotas). Once their allowance is used up no further
+page is sent: a file is indexed from the text it already holds and read again
+when the allowance resets or is raised.
+
+The price comes from an OCR model in the [model catalog](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir):
+an entry of `kind: ocr`, which is a price record and never a model to chat with.
+DocsGPT ships these:
+
+| `OCR_DEEPSEEK_PROVIDER` | Entry | Rate per 1M tokens (input / output) |
+|---|---|---|
+| `novita` | `novita/deepseek/deepseek-ocr-2` | $0.03 / $0.03 |
+| `deepinfra` | `deepinfra/deepseek-ai/DeepSeek-OCR` | $0.03 / $0.10. This rate could not be confirmed on DeepInfra's own price page: check it against your invoice. |
+| `ollama`, `vllm` | none needed | free |
+| `custom` | none: add one | |
+
+`OCR_MODEL` names the entry that prices OCR. Unset, the entry follows from the
+engine: for `deepseek` its id is `<OCR_DEEPSEEK_PROVIDER>/<model>`, as in the table.
+Set it to price a custom endpoint under a name of your own, or to share one entry
+between providers.
+
+To add a price or correct one, put a YAML in `MODELS_CONFIG_DIR` with
+`provider: ocr`. An entry with the id of a built-in one replaces it:
+
+```yaml
+provider: ocr
+models:
+  - id: deepinfra/deepseek-ai/DeepSeek-OCR   # the built-in id: this rate replaces it
+    input_cost_per_million: 0.03             # an engine billed by the token
+    output_cost_per_million: 0.10
+  - id: custom/my-ocr                        # <OCR_DEEPSEEK_PROVIDER>/<OCR_DEEPSEEK_MODEL>
+    cost_per_page: 0.004                     # an engine billed by the page
+  - id: ollama/deepseek-ocr:3b               # your own GPU, declared free
+    cost_per_page: 0
+```
+
+- A rate of `0` says the endpoint is free. Free OCR is charged nothing, counts
+  no tokens toward a token quota and is never refused. A local Ollama or vLLM
+  with no entry is free the same way, as are the engines that run inside the
+  worker (tesseract, ocrmac, rapidocr).
+- A rate above `0` is charged and held to the payer's allowance wherever the
+  model runs. To bill for your own GPU, give `ollama/deepseek-ocr:3b` (or the
+  entry `OCR_MODEL` names) a rate.
+- A hosted or custom endpoint with no entry, or an entry with no rate, is
+  recorded at cost 0, so no cost budget sees it; with
+  `QUOTA_UNPRICED_RATE_PER_MILLION` set it is charged at that fallback rate
+  instead, which does count toward the payer's cost budget. Either way it
+  records its tokens and needs someone to bill. With OCR on, the app logs a
+  `WARNING` at startup that names the model, and `docsgpt doctor` reports it.
+  Give the entry its rate, or `0`, to silence it. A local Ollama or vLLM that
+  `OCR_MODEL` doesn't name is the exception: an entry with no rate leaves it
+  free, and nothing is logged.
+- One rate is enough to price a model: an entry with only
+  `output_cost_per_million`, say, is charged for its output tokens.
+
+A source's page shows what its OCR was billed in the current
+[quota period](/Deploying/Usage-Quotas), as "OCR since 1 Nov 2026: 1,240 pages ·
+$4.96"; the sources API returns the same totals as the source's `ocr` field. The
+line appears once a page was billed in the period.
+
+The catalog's file format, and every field an entry can carry, are described in
+[`docsgpt/core/models/README.md`](https://github.com/arc53/DocsGPT/blob/main/docsgpt/core/models/README.md#ocr-models).
 
 ### Checking the endpoint
 

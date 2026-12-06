@@ -9,6 +9,8 @@ import {
 } from '../notifications/dismissedPersistence';
 import { sseEventReceived } from '../notifications/notificationsSlice';
 import { RootState } from '../store';
+import type { DuplicateSource } from './duplicateSource';
+import { ingestLimitMessage } from './ingestLimits';
 
 const DISMISSED_SOURCE_IDS_STORAGE_KEY = 'docsgpt:dismissedUploadSourceIds';
 // Must outlive the backend SSE backlog (``EVENTS_STREAM_MAXLEN`` ≈ 24h,
@@ -54,8 +56,21 @@ export interface Attachment {
    * ``no_text`` for a scanned PDF kept for models that read it natively.
    */
   extractionStatus?: string;
+  /**
+   * ``metadata.ocr_refused`` of a completed attachment: OCR was not run for
+   * its scanned pages, because the usage quota is used up (``budget``) or
+   * nobody can be billed for it (``no_payer``). The file is kept, with the
+   * text it has without OCR.
+   */
+  ocrRefused?: string;
   /** Why a ``failed`` attachment failed, when known (server or client gate). */
   errorMessage?: string;
+  /**
+   * The draft key of the chat the file was attached to, when the composer
+   * keeps drafts: a file still uploading stays with its own chat after a
+   * switch, and is neither shown in nor sent with another chat.
+   */
+  draftKey?: string;
   /**
    * How many ``attachment.queued`` / ``attachment.progress`` events the row
    * has taken, live or replayed. The composer's processing watchdog reads a
@@ -81,6 +96,12 @@ export interface UploadTask {
    */
   sourceId?: string;
   errorMessage?: string;
+  /**
+   * For a failed add of a remote source the workspace already has (409
+   * ``duplicate_source``): that source, so the card can offer to open or
+   * sync it instead.
+   */
+  duplicateOf?: DuplicateSource;
   dismissed?: boolean;
   /**
    * Ingest phase from the latest ``source.ingest.progress`` event:
@@ -187,13 +208,6 @@ export function attachmentFailureReason(
   return typeof error === 'string' && error.trim() ? error.trim() : undefined;
 }
 
-// Worded here so the message follows the UI language; the worker's
-// ``error`` is English.
-const CAPPED_INGEST_MESSAGES: Record<string, string> = {
-  too_many_files: 'modals.uploadDoc.progress.tooManyFiles',
-  too_many_tokens: 'modals.uploadDoc.progress.tooManyTokens',
-};
-
 /** Failures worded by their ``reason`` alone: the connected account was rejected. */
 const REASON_INGEST_MESSAGES: Record<string, string> = {
   reconnect: 'settings.connectors.detail.expired',
@@ -206,18 +220,14 @@ const REASON_INGEST_MESSAGES: Record<string, string> = {
  *   payload: The event's payload.
  *
  * Returns:
- *   The translated cap message for a source over a size cap, the reconnect
- *   message when the account was rejected, else the worker's ``error``,
- *   else a generic failure.
+ *   The translated cap message for a source over a size cap (worded by
+ *   ``ingestLimitMessage`` so it follows the UI language; the worker's
+ *   ``error`` is English), the reconnect message when the account was
+ *   rejected, else the worker's ``error``, else a generic failure.
  */
 export function ingestFailureMessage(payload: Record<string, unknown>): string {
-  const key =
-    typeof payload.reason === 'string'
-      ? CAPPED_INGEST_MESSAGES[payload.reason]
-      : undefined;
-  if (key && typeof payload.limit === 'number') {
-    return i18n.t(key, { limit: payload.limit.toLocaleString() });
-  }
+  const capped = ingestLimitMessage(i18n.t, payload);
+  if (capped) return capped;
   const reasonKey =
     typeof payload.reason === 'string'
       ? REASON_INGEST_MESSAGES[payload.reason]
@@ -284,6 +294,9 @@ function applyAttachmentEvent(
       }
       if (typeof payload.extraction_status === 'string') {
         attachment.extractionStatus = payload.extraction_status;
+      }
+      if (typeof payload.ocr_refused === 'string' && payload.ocr_refused) {
+        attachment.ocrRefused = payload.ocr_refused;
       }
       break;
     }
@@ -422,6 +435,27 @@ export const uploadSlice = createSlice({
       state.attachments = state.attachments.filter(
         (att) => att.status === 'uploading' || att.status === 'processing',
       );
+    },
+    // Opening a chat: its saved draft's files replace the last chat's. Files
+    // still uploading stay, since their upload is still running. Running it
+    // twice gives the same list, so a remount does not duplicate chips.
+    restoreDraftAttachments: (state, action: PayloadAction<Attachment[]>) => {
+      const attachments = action.payload;
+      // Uploads still running stay, and so do finished files of any chat
+      // that are not in its saved draft yet (storage refused the write):
+      // the composer hands them to their draft, and drops them, once a
+      // write succeeds.
+      const kept = state.attachments.filter(
+        (att) =>
+          att.status === 'uploading' ||
+          att.status === 'processing' ||
+          (att.status === 'completed' && !!att.draftKey),
+      );
+      const keptIds = new Set(kept.map((att) => att.id));
+      state.attachments = [
+        ...kept,
+        ...attachments.filter((att) => !keptIds.has(att.id)),
+      ];
     },
     addUploadTask: (state, action: PayloadAction<UploadTask>) => {
       state.tasks.unshift(action.payload);
@@ -635,6 +669,7 @@ export const {
   removeAttachment,
   reorderAttachments,
   clearAttachments,
+  restoreDraftAttachments,
   addUploadTask,
   updateUploadTask,
   dismissUploadTask,

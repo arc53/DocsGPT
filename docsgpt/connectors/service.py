@@ -238,6 +238,8 @@ def _connection_payload(row: dict, key: Optional[str], definition: Any, counts: 
         "tool_count": counts.get("tools", 0),
         "credential_mode": row.get("credential_mode"),
         "url_parameters": connection_url_parameters(row),
+        "broken_since": broken_since(row),
+        "admins_told_at": admins_told_at(row),
     }
 
 
@@ -663,6 +665,9 @@ def _has_refresh(secrets: dict) -> bool:
 def write_secrets(conn, row: dict, secrets: dict, **fields: Any) -> None:
     """Replace a connection's secrets and clear every plaintext copy.
 
+    Writing ``status=connected`` (a reconnect, or a refresh that worked) also drops
+    ``session_data.reconnect``: the next break gets its own ``since``, and its Admins are not shown as told.
+
     Args:
         conn: Open connection inside a transaction.
         row: The connection row (only ``id``, ``user_id`` and ``session_data``
@@ -672,9 +677,10 @@ def write_secrets(conn, row: dict, secrets: dict, **fields: Any) -> None:
     """
     from docsgpt.security.encryption import encrypt_json
 
+    dropped = _SECRET_SESSION_KEYS + (("reconnect",) if fields.get("status") == STATUS_CONNECTED else ())
     session_data = _json(row.get("session_data")) or {}
     if isinstance(session_data, dict):
-        session_data = {k: v for k, v in session_data.items() if k not in _SECRET_SESSION_KEYS}
+        session_data = {k: v for k, v in session_data.items() if k not in dropped}
     else:
         session_data = {}
     update = {
@@ -746,15 +752,27 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
     """
     from sqlalchemy import text
 
-    from docsgpt.events.publisher import publish_user_event
     with db_session() as conn:
         repo = ConnectorSessionsRepository(conn)
         row = repo.get(connection_id)
         if row is None:
             return
         already = normalize_status(row) == STATUS_RECONNECT
+        # An ``error`` row was broken already: its break keeps its time, read before the update moves it.
+        since = broken_since(row)
         counts = repo.resource_counts([connection_id]).get(str(connection_id), {})
         repo.update(connection_id, {"status": STATUS_RECONNECT, "last_error": error[:500]})
+        if not already:
+            # When it broke (Activity's "since 02:14"); a tell of the Admins today is kept.
+            conn.execute(
+                text(
+                    "UPDATE connector_sessions SET session_data = COALESCE(session_data, '{}'::jsonb) "
+                    "|| jsonb_build_object('reconnect', COALESCE(session_data -> 'reconnect', '{}'::jsonb) "
+                    "|| jsonb_build_object('since', COALESCE(to_jsonb(CAST(:since AS text)), to_jsonb(now())))) "
+                    "WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": connection_id, "since": since},
+            )
         conn.execute(
             text(
                 "UPDATE sources SET metadata = metadata || '{\"sync_state\": \"paused_reconnect\"}'::jsonb "
@@ -763,18 +781,161 @@ def mark_reconnect_needed(connection_id: str, error: str) -> None:
             {"id": connection_id},
         )
     if not already:
-        publish_user_event(
-            row["user_id"],
-            "connection.reconnect_needed",
-            {
-                "connection_id": connection_id,
-                "connector_key": catalog.connector_key_for_row(row),
-                "name": serialize_connection(row)["name"],
-                "source_count": counts.get("sources", 0),
-                "tool_count": counts.get("tools", 0),
-            },
-            scope={"kind": "connection", "id": connection_id},
-        )
+        publish_reconnect_notice(row, counts)
+
+
+def publish_reconnect_notice(row: dict, counts: dict, *, requested_by: Optional[str] = None) -> None:
+    """Publish ``connection.reconnect_needed`` to whoever can reconnect the connection.
+
+    A person's connection tells that person; a team's (owned by its principal) tells the team's owner and
+    Admins (``ADMIN_NOTICE_KINDS``). Sent when the connection first breaks, and again when a member tells
+    the Admins (:func:`tell_admins`).
+
+    Args:
+        row: The connection row.
+        counts: ``{sources, tools}`` linked to it.
+        requested_by: The member who asked the Admins to reconnect it, if any.
+    """
+    from docsgpt.events.publisher import publish_user_event
+
+    connection_id = str(row["id"])
+    payload = {
+        "connection_id": connection_id,
+        "connector_key": catalog.connector_key_for_row(row),
+        "name": serialize_connection(row)["name"],
+        "source_count": counts.get("sources", 0),
+        "tool_count": counts.get("tools", 0),
+    }
+    if requested_by:
+        payload["requested_by"] = requested_by
+    publish_user_event(
+        row["user_id"], "connection.reconnect_needed", payload, scope={"kind": "connection", "id": connection_id},
+    )
+
+
+#: How long one member's "Tell the Admins" holds for a connection, for every member.
+ADMINS_TOLD_INTERVAL_HOURS = 24
+
+
+def _reconnect_marker(row: dict) -> dict:
+    """``session_data.reconnect``: ``since`` (when it broke) and ``admins_told_at``; empty when unset."""
+    session_data = _json(row.get("session_data")) or {}
+    marker = session_data.get("reconnect") if isinstance(session_data, dict) else None
+    return marker if isinstance(marker, dict) else {}
+
+
+def _is_broken(row: dict) -> bool:
+    return normalize_status(row) in (STATUS_RECONNECT, STATUS_ERROR)
+
+
+def broken_since(row: dict) -> Optional[str]:
+    """When a connection that needs signing in again broke; None while it works.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        ISO time of the break (stamped by :func:`mark_reconnect_needed`); a row flagged before the stamp
+        existed falls back to its last change.
+    """
+    if not _is_broken(row):
+        return None
+    since = _reconnect_marker(row).get("since")
+    return since if isinstance(since, str) and since else _iso(row.get("updated_at"))
+
+
+def admins_told_at(row: dict) -> Optional[str]:
+    """When a member last told a broken team connection's Admins, while that still holds.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        The ISO time, or None: not a team's, working, never told, or told over a day ago (they may be
+        told again).
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from docsgpt.workspaces.principal import is_principal_id
+
+    if not is_principal_id(row.get("user_id")) or not _is_broken(row):
+        return None
+    told = _reconnect_marker(row).get("admins_told_at")
+    if not isinstance(told, str) or not told:
+        return None
+    try:
+        when = datetime.fromisoformat(told)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - when >= timedelta(hours=ADMINS_TOLD_INTERVAL_HOURS):
+        return None
+    return told
+
+
+def admins_told_until(told_at: Optional[str]) -> Optional[str]:
+    """When a tell holds until: after it, the Admins may be told again.
+
+    Args:
+        told_at: When they were told (:func:`admins_told_at`, :func:`tell_admins`), or None.
+
+    Returns:
+        The ISO time :data:`ADMINS_TOLD_INTERVAL_HOURS` after it, or None with no (readable) time.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if not told_at:
+        return None
+    try:
+        when = datetime.fromisoformat(told_at)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (when + timedelta(hours=ADMINS_TOLD_INTERVAL_HOURS)).isoformat()
+
+
+def tell_admins(conn, row: dict, user_id: str) -> tuple[bool, Optional[str]]:
+    """Record that a member told a broken team connection's Admins, at most once a day per connection.
+
+    The check and the write are one statement, so two members telling at once record (and send) one.
+    It also checks the connection is still broken: a reconnect or token refresh that doesn't take the
+    row lock may have fixed it since the caller read ``row``, and then there is nothing to tell.
+    The caller publishes the notice (:func:`publish_reconnect_notice`) once its transaction commits.
+
+    Args:
+        conn: Open connection inside a transaction.
+        row: The team's connection, already authorised for ``user_id`` and broken.
+        user_id: The member telling them.
+
+    Returns:
+        ``(told, told_at)``: True with the new time when this call told them; False with the earlier
+        time when they were already told within the day, or with None when it works again.
+    """
+    from sqlalchemy import text
+
+    result = conn.execute(
+        text(
+            "UPDATE connector_sessions SET session_data = COALESCE(session_data, '{}'::jsonb) "
+            "|| jsonb_build_object('reconnect', COALESCE(session_data -> 'reconnect', '{}'::jsonb) "
+            "|| jsonb_build_object('admins_told_at', now(), 'admins_told_by', CAST(:user AS text))) "
+            "WHERE id = CAST(:id AS uuid) AND lower(status) IN (:reconnect, :error) AND NOT COALESCE("
+            "  (session_data #>> '{reconnect,admins_told_at}')::timestamptz "
+            "    > now() - make_interval(hours => :hours), false) "
+            "RETURNING session_data #>> '{reconnect,admins_told_at}' AS told_at"
+        ),
+        {
+            "id": str(row["id"]), "user": user_id, "hours": ADMINS_TOLD_INTERVAL_HOURS,
+            "reconnect": STATUS_RECONNECT, "error": STATUS_ERROR,
+        },
+    ).fetchone()
+    if result is not None:
+        return True, result.told_at
+    current = ConnectorSessionsRepository(conn).get(str(row["id"])) or row
+    if not _is_broken(current):
+        return False, None
+    return False, _reconnect_marker(current).get("admins_told_at")
 
 
 def resume_sources(conn, connection_id: str) -> None:
@@ -2314,9 +2475,9 @@ def reencrypt_saved_secrets(batch_size: int = 500) -> dict:
     holds API keys and MCP per-tool credentials, and ``encrypted_action_secrets``,
     the API Tool's header and query secrets) and custom-model API keys
     (``user_custom_models.api_key_encrypted``). Each blob is read with
-    ENCRYPTION_SECRET_KEY, then ENCRYPTION_SECRET_KEY_PREVIOUS; one only the
-    previous key opens is rewritten, one neither opens is left as it is.
-    Running it again changes nothing.
+    ENCRYPTION_SECRET_KEY, then ENCRYPTION_SECRET_KEY_PREVIOUS; v2 blobs only
+    the previous key opens and legacy v1 blobs are rewritten to v2, one
+    neither opens is left as it is. Running it again changes nothing.
 
     Args:
         batch_size: Rows locked and rewritten per transaction.
@@ -2328,7 +2489,7 @@ def reencrypt_saved_secrets(batch_size: int = 500) -> dict:
 
     from sqlalchemy import text
 
-    from docsgpt.security.encryption import reseal_credentials
+    from docsgpt.security.encryption import reseal_tool_credentials
 
     counts = {"rewritten": 0, "current": 0, "failed": 0}
     last_id = "00000000-0000-0000-0000-000000000000"
@@ -2352,7 +2513,7 @@ def reencrypt_saved_secrets(batch_size: int = 500) -> dict:
                     blob = config.get(key)
                     if not blob or not isinstance(blob, str):
                         continue
-                    status, resealed = reseal_credentials(blob, row.user_id)
+                    status, resealed = reseal_tool_credentials(blob, row.user_id)
                     counts[status] += 1
                     if resealed:
                         patch[key] = resealed
@@ -2378,7 +2539,7 @@ def reencrypt_saved_secrets(batch_size: int = 500) -> dict:
                 last_id = str(row.id)
                 if not row.api_key_encrypted:
                     continue
-                status, resealed = reseal_credentials(row.api_key_encrypted, row.user_id)
+                status, resealed = reseal_tool_credentials(row.api_key_encrypted, row.user_id)
                 counts[status] += 1
                 if resealed:
                     conn.execute(

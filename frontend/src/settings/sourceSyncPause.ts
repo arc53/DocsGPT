@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 import { useSelector } from 'react-redux';
 
+import { abbreviateCount } from '../components/chunkUtils';
 import { selectCurrentTeamConnectors } from '../connectors/connectorsSlice';
 import { connectionCan } from '../connectors/teamConnections';
 import type { Connection } from '../connectors/types';
@@ -18,9 +19,83 @@ import {
   selectWorkspaceRoleOrNull,
   type WorkspaceState,
 } from '../workspace/workspaceSlice';
+import { formatCount } from '../utils/dateTimeUtils';
 import { selectInTeam } from './workspaceAccess';
 
 const noEscape = { interpolation: { escapeValue: false } };
+
+const PAUSED = 'settings.sources.syncPaused';
+
+/**
+ * Why a sync paused itself after failing (`sync_paused.reason` with its
+ * `detail`): over a size cap, nothing but scans that OCR may not read, or
+ * too many failures in a row. Sync now, a changed selection or a raised
+ * limit resumes it; after too many failures the source's schedule also
+ * tries it again, on the date the line gives.
+ *
+ * @returns The line, or an empty string for another kind of pause, or one
+ *   that lacks the numbers its wording needs.
+ */
+function failurePauseText(
+  t: TFunction,
+  paused: SourceSyncPaused,
+  language?: string,
+): string {
+  const detail = paused.detail ?? {};
+  const limit = typeof detail.limit === 'number' ? detail.limit : null;
+  switch (paused.reason) {
+    case 'too_many_files':
+      return limit === null
+        ? ''
+        : t(`${PAUSED}.tooManyFiles`, { limit: formatCount(limit) });
+    case 'too_many_tokens':
+      return limit === null
+        ? ''
+        : t(`${PAUSED}.tooManyTokens`, { limit: abbreviateCount(limit) });
+    case 'too_big_estimated':
+      return limit === null || typeof detail.tokens !== 'number'
+        ? ''
+        : t(`${PAUSED}.tooBigEstimated`, {
+            tokens: abbreviateCount(detail.tokens),
+            limit: abbreviateCount(limit),
+          });
+    case 'nothing_fits':
+      if (limit === null) return '';
+      // Some files wait for OCR that may not run: they are not over the
+      // cap, so the line says why they are out too.
+      if (detail.ocr)
+        return t(`${PAUSED}.nothingFitsOcr`, { limit: abbreviateCount(limit) });
+      return detail.file
+        ? t(`${PAUSED}.nothingFitsFile`, {
+            limit: abbreviateCount(limit),
+            file: detail.file,
+            ...noEscape,
+          })
+        : t(`${PAUSED}.nothingFits`, { limit: abbreviateCount(limit) });
+    case 'ocr_refused': {
+      const key =
+        detail.ocr === 'no_payer'
+          ? 'ocrNoPayer'
+          : detail.ocr === 'off'
+            ? 'ocrOff'
+            : 'ocrBudget';
+      return t(`${PAUSED}.${key}`, {});
+    }
+    case 'repeated_failures': {
+      // Its schedule tries it again at its first sync after the wait, which
+      // can be days after the wait is over: the date says when.
+      const date = formatPayerDate(detail.retry_at, language);
+      return date
+        ? t(`${PAUSED}.repeatedFailuresUntil`, {
+            count: detail.count ?? 0,
+            date,
+          })
+        : t(`${PAUSED}.repeatedFailures`, { count: detail.count ?? 0 });
+    }
+    default:
+      return '';
+  }
+}
 
 /**
  * Why a source doesn't sync now, from its `sync_paused`. A team account's
@@ -28,7 +103,9 @@ const noEscape = { interpolation: { escapeValue: false } };
  * left Operations.") stops every sync of it, an allowance pause ("Scheduled
  * sync paused: Lena is out of allowance until 1 Dec.") only the schedule,
  * since a person's Sync now is theirs to pay. A team source nobody can pay
- * for reads as before; a reason the app doesn't know still reads as paused.
+ * for reads as before; a sync that paused itself after failing says why
+ * ("Sync paused: this selection is too big (about 84M tokens, limit 20M).");
+ * a reason the app doesn't know still reads as paused.
  *
  * Args:
  *   t: The translate function.
@@ -57,6 +134,8 @@ export function sourceSyncPausedText(
   } = {},
 ): string {
   if (!paused) return '';
+  const failed = failurePauseText(t, paused, language);
+  if (failed) return failed;
   if (PAUSE_REASONS.includes(paused.reason as PauseReason)) {
     const person = connection?.connected_by;
     const reason = pauseReasonText(

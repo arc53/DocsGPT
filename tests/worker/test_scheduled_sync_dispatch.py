@@ -1,19 +1,25 @@
 """A scheduled sync runs as its own task on the ingest queue, never inline in the beat task.
 
-``schedule_syncs`` runs on the default queue next to chat and beat work; a
-sync can take hours. ``sync_worker`` only enqueues one ``sync_source`` per
-remote source, each under its own idempotency key, so a redelivered tick
-does not enqueue a source twice.
+``schedule_due_syncs`` runs on the default queue next to chat and beat work;
+a sync can take hours. ``sync_worker`` only enqueues one ``sync_source`` per
+due remote source, each claimed for its slot and under that slot's
+idempotency key, so a tick delivered again does not enqueue a source twice.
+(Which sources are due, and when: ``test_sync_spread.py``.)
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import text
 
 from docsgpt import worker
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
 
 USER = "sam"
 SITE = {"entries": [{"url": "https://x.io/", "mode": "site"}]}
@@ -47,7 +53,7 @@ class TestScheduledSyncDispatch:
         url = _seed(pg_conn, "Feed", type="url", remote_data={"url": "http://example.com"})
         task_self.request.id = "tick-1"
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         assert counts["total_sync_count"] == 2
         assert counts["sync_dispatched"] == 2
@@ -71,17 +77,38 @@ class TestScheduledSyncDispatch:
         _seed(pg_conn, "Docs", type="website", remote_data=SITE)
         task_self.request.id = "tick-1"
 
-        first = worker.sync_worker(task_self, "daily")
-        again = worker.sync_worker(task_self, "daily")
+        first = worker.sync_worker(task_self)
+        again = worker.sync_worker(task_self)
 
         assert first["sync_dispatched"] == 1
-        assert again["sync_dispatched"] == 0
-        assert again["sync_skipped"] == 1
+        # Handled for this slot: the tick does not even find it due.
+        assert again["sync_dispatched"] == 0 and again["total_sync_count"] == 0
         assert dispatched.call_count == 1
 
-        task_self.request.id = "tick-2"
-        assert worker.sync_worker(task_self, "daily")["sync_dispatched"] == 1
+        # Its next slot, a day on, is another sync under another key.
+        tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+        assert worker.sync_worker(task_self, now=tomorrow)["sync_dispatched"] == 1
         assert dispatched.call_count == 2
+        keys = [call.kwargs["kwargs"]["idempotency_key"] for call in dispatched.call_args_list]
+        assert len(set(keys)) == 2
+
+    def test_a_source_queued_for_a_slot_is_not_queued_for_it_again_if_its_claim_is_lost(
+        self, pg_conn, patch_worker_db, task_self, dispatched,
+    ):
+        """The claim on the source is the first guard; the key of the queued task, per slot, is the second."""
+        source_id = _seed(pg_conn, "Docs", type="website", remote_data=SITE)
+        now = datetime.now(timezone.utc)
+        assert worker.sync_worker(task_self, now=now)["sync_dispatched"] == 1
+        # As if the tick died before its claim was stored, and ran again.
+        pg_conn.execute(
+            text("UPDATE sources SET metadata = metadata - 'sync_scheduled_at' WHERE id = CAST(:id AS uuid)"),
+            {"id": source_id},
+        )
+
+        again = worker.sync_worker(task_self, now=now)
+
+        assert (again["sync_dispatched"], again["sync_skipped"]) == (0, 1)
+        assert dispatched.call_count == 1
 
     def test_a_failed_enqueue_releases_its_claim_and_the_rest_still_queue(
         self, pg_conn, patch_worker_db, task_self, dispatched,
@@ -97,18 +124,22 @@ class TestScheduledSyncDispatch:
                 raise ConnectionError("broker down")
 
         dispatched.side_effect = _broker_down_for_first
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         assert counts["sync_failure"] == 1
         assert counts["sync_dispatched"] == 1
         assert {call.kwargs["kwargs"]["doc_id"] for call in dispatched.call_args_list} == {first, second}
-        repo = IdempotencyRepository(pg_conn)
-        assert repo.get_task(f"scheduled-sync:tick-1:{first}") is None
+        # Its failed call carried the key it had claimed, which is released.
+        refused = next(
+            call.kwargs["kwargs"] for call in dispatched.call_args_list if call.kwargs["kwargs"]["doc_id"] == first
+        )
+        assert refused["idempotency_key"].startswith(f"scheduled-sync:{first}:")
+        assert IdempotencyRepository(pg_conn).get_task(refused["idempotency_key"]) is None
 
         # The same tick, delivered again, queues the source it could not queue before.
         dispatched.side_effect = None
         dispatched.reset_mock()
-        again = worker.sync_worker(task_self, "daily")
+        again = worker.sync_worker(task_self)
         assert again["sync_dispatched"] == 1
         assert [call.kwargs["kwargs"]["doc_id"] for call in dispatched.call_args_list] == [first]
 
@@ -119,7 +150,7 @@ class TestScheduledSyncDispatch:
 
         _seed(pg_conn, "Docs", type="website", remote_data=SITE)
         task_self.request.id = "tick-1"
-        worker.sync_worker(task_self, "daily")
+        worker.sync_worker(task_self)
 
         [call] = dispatched.call_args_list
         row = IdempotencyRepository(pg_conn).get_task(call.kwargs["kwargs"]["idempotency_key"])
@@ -129,8 +160,6 @@ class TestScheduledSyncDispatch:
     def test_a_connection_source_is_queued_with_its_connection(
         self, pg_conn, patch_worker_db, task_self, dispatched,
     ):
-        from sqlalchemy import text
-
         cid = pg_conn.execute(text(
             "INSERT INTO connector_sessions (user_id, provider, connector_key, auth_kind, status) "
             "VALUES (:u, 'github', 'github', 'oauth', 'connected') RETURNING id"
@@ -140,7 +169,7 @@ class TestScheduledSyncDispatch:
             text("UPDATE sources SET connection_id = :c WHERE id = CAST(:id AS uuid)"), {"c": cid, "id": doc_id},
         )
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         assert counts["sync_dispatched"] == 1
         [call] = dispatched.call_args_list

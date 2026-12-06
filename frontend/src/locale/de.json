@@ -80,7 +80,17 @@
       "watching": "Beobachtet",
       "when": "Wann"
     },
+    "duration": {
+      "days_one": "{{count}} Tag",
+      "days_other": "{{count}} Tage",
+      "hours_one": "{{count}} Stunde",
+      "hours_other": "{{count}} Stunden",
+      "minutes_one": "{{count}} Minute",
+      "minutes_other": "{{count}} Minuten",
+      "underMinute": "weniger als eine Minute"
+    },
     "history": {
+      "answeredBy": "{{answer}} von {{name}}",
       "columns": {
         "duration": "Dauer",
         "kind": "Art",
@@ -96,6 +106,7 @@
       "kind": {
         "job": "Hintergrund",
         "monitor": "Monitor",
+        "request": "Anfrage",
         "schedule": "Zeitplan",
         "webhook": "Webhook",
         "workflow": "Workflow"
@@ -105,6 +116,7 @@
         "all": "Alle",
         "job": "Hintergrund",
         "monitor": "Monitor-Weckrufe",
+        "request": "Anfragen",
         "schedule": "Zeitpläne",
         "webhook": "Webhooks",
         "workflow": "Workflows"
@@ -112,6 +124,7 @@
       "label": "Verlauf",
       "loadError": "Der Verlauf konnte nicht geladen werden",
       "loadMore": "Mehr laden",
+      "noAnswerIn": "Keine Antwort in {{time}}",
       "noMatches": "Keine Ausführungen passen zu diesen Filtern",
       "periodFilter": "Zeitraum",
       "period_one": "Letzter {{formatted}} Tag",
@@ -120,16 +133,23 @@
       "runLoadError": "Der Lauf konnte nicht geöffnet werden. Versuche es erneut.",
       "search": "Ausführungen durchsuchen",
       "status": {
+        "answered": "Beantwortet",
         "cancelled": "Abgebrochen",
+        "denied": "Abgelehnt",
+        "expired": "Abgelaufen",
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
         "success": "Erfolg",
-        "timeout": "Zeitüberschreitung"
+        "timeout": "Zeitüberschreitung",
+        "waiting": "Wartet"
       },
       "statusFilter": "Status",
       "statusFilters": {
         "all": "Alle Status",
+        "answered": "Beantwortet",
         "cancelled": "Abgebrochen",
+        "denied": "Abgelehnt",
+        "expired": "Abgelaufen",
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
         "success": "Erfolgreich"
@@ -143,9 +163,12 @@
         "monitor": "Änderung erkannt",
         "monitor_expired": "Monitor abgelaufen",
         "monitor_paused": "Monitor pausiert",
+        "step": "Workflow-Schritt",
+        "tool": "Tool-Freigabe",
         "trigger": "Webhook-Link",
         "webhook": "Webhook"
       },
+      "waited": "hat {{time}} auf eine Antwort gewartet",
       "yesterday": "Gestern"
     },
     "kind": {
@@ -198,11 +221,16 @@
         "owner_inactive": "pausiert: das Konto des Eigentümers ist deaktiviert",
         "payer_left": "pausiert: der Zahlende hat das Team verlassen oder die Rolle verloren",
         "payer_out_of_allowance": "der Zahlende hatte das Kontingent aufgebraucht",
+        "request_cancelled": "die Anfrage wurde abgebrochen",
+        "request_denied": "ein Werkzeugaufruf wurde abgelehnt",
+        "request_expired": "niemand hat die Anfrage rechtzeitig beantwortet",
         "stream_error": "der Antwortstrom brach ab",
         "timeout": "Zeitüberschreitung",
         "tool_not_allowed": "ein Werkzeug war nicht erlaubt"
       },
       "expires": "läuft ab {{time}}",
+      "feedsSources_one": "speist {{formatted}} Quelle",
+      "feedsSources_other": "speist {{formatted}} Quellen",
       "filter": "Anzeigen",
       "filters": {
         "all": "Alle",
@@ -235,6 +263,7 @@
       "review": "Prüfen",
       "running": "Läuft",
       "runningTitle": "Läuft",
+      "since": "seit {{time}}",
       "stats": {
         "approvalExpires": "Eine Freigabe läuft {{time}} ab",
         "background_one": "{{formatted}} im Hintergrund",
@@ -243,8 +272,12 @@
         "needsYou": "Braucht dich",
         "next24h": "Nächste 24 Stunden",
         "nextAt": "Als Nächstes um {{time}}, {{name}}",
+        "questionExpires": "Eine Frage läuft {{time}} ab",
+        "requestExpires": "Eine Anfrage läuft {{time}} ab",
         "running": "Läuft",
-        "viewInHistory": "Im Verlauf ansehen"
+        "viewInHistory": "Im Verlauf ansehen",
+        "waiting_one": "{{formatted}} wartet auf eine Antwort",
+        "waiting_other": "{{formatted}} warten auf eine Antwort"
       },
       "step": "Schritt {{step}}",
       "stepOf": "Schritt {{step}} von {{total}}",
@@ -260,10 +293,12 @@
       "syncBlocked_other": "{{formatted}} müssen neu verbunden werden",
       "syncSources_one": "{{formatted}} Quelle",
       "syncSources_other": "{{formatted}} Quellen",
+      "teamConnection": "Team-Verbindung",
       "thinking": "denkt nach",
       "timesToday_one": "{{formatted}} Ausführung in den nächsten 24 Stunden",
       "timesToday_other": "{{formatted}} Ausführungen in den nächsten 24 Stunden",
       "upNext": "Als Nächstes",
+      "viewRequest": "Anfrage ansehen",
       "viewRuns": "Ausführungen ansehen",
       "waitingForAnswer": "Wartet auf deine Antwort",
       "watching": "Beobachtet",
@@ -357,9 +392,32 @@
         "tokenLimit": "Token-Limit",
         "tokenLimiting": "Token-Limitierung",
         "tokenLimitingDescription": "Begrenze die täglich von diesem Agenten verwendbaren Tokens",
+        "unattended": {
+          "ask": "In der Aktivität fragen und warten",
+          "askHint": "Der Lauf pausiert, bis jemand die Aktion freigibt oder ablehnt.",
+          "deny": "Aktion ablehnen",
+          "denyHint": "Der Agent erfährt, dass er sie nicht ausführen darf, und macht ohne sie weiter.",
+          "errors": {
+            "noPeople": "Wähle mindestens eine Person aus",
+            "tooManyPeople": "Du kannst höchstens {{max}} Personen auswählen"
+          },
+          "hint": "Gilt für geplante, Webhook- und API-Läufe.",
+          "title": "Wenn ein Tool eine Freigabe braucht und niemand im Chat ist",
+          "wait": "Höchstens warten",
+          "waitHint": "Kommt bis dahin keine Antwort, wird die Aktion abgelehnt und der Lauf geht weiter.",
+          "who": {
+            "admins": "Admins",
+            "label": "Wer gefragt wird",
+            "people": "Bestimmte Personen",
+            "peopleLabel": "Gefragte Personen",
+            "personal": "Du wirst gefragt, als Inhaber des Agenten.",
+            "starter": "Wer den Zeitplan angelegt hat, sonst die Admins"
+          }
+        },
         "validJson": "Gültiges JSON"
       },
       "agentTypes": {
+        "agentic": "Agentisch",
         "classic": "Klassisch",
         "react": "ReAct",
         "research": "Recherche"
@@ -995,13 +1053,80 @@
         "loadListFailed": "Artefakte konnten nicht geladen werden",
         "untitled": "Artefakt {{id}}"
       },
+      "askPerson": {
+        "addAnswer": "Antwort hinzufügen",
+        "addField": "Feld hinzufügen",
+        "answerRow": "Antwort {{index}}",
+        "answers": "Antworten",
+        "answersDescription": "Jede Antwort ist eine Schaltfläche und ein eigener Ausgang des Schritts.",
+        "answersHint": "Bis zu {{max}} Antworten. „Keine Antwort“ ist immer da.",
+        "approve": "Genehmigen",
+        "details": "Abzufragende Angaben",
+        "detailsDescription": "Optional. Felder, die die Person vor dem Antworten ausfüllt.",
+        "fieldDefault": "Vorbelegt mit",
+        "fieldName": "Name",
+        "fieldOptions": "Auswahlmöglichkeiten",
+        "fieldOptionsHint": "Mit Kommas trennen.",
+        "fieldRow": "Feld {{index}}",
+        "fieldType": "Typ",
+        "fieldTypes": {
+          "choice": "Auswahl",
+          "long_text": "Langer Text",
+          "number": "Zahl",
+          "text": "Text"
+        },
+        "fieldVariableHint": "Lies es als <code>{{example}}</code>.",
+        "ifNobody": "Wenn niemand antwortet",
+        "intro": "Der Lauf hält hier an, bis jemand antwortet oder die Wartezeit abläuft.",
+        "message": "Nachricht",
+        "meta": "{{who}} · höchstens {{wait}}",
+        "noAnswer": "Keine Antwort",
+        "noAnswerWhen": "· wenn die Wartezeit abläuft",
+        "reject": "Ablehnen",
+        "removeAnswer": "Antwort {{index}} entfernen",
+        "removeField": "Feld {{index}} entfernen",
+        "savedAs": "Gespeichert als",
+        "savedAsHint": "Lies die Antwort als <code>{{example}}</code>, dazu <code>.comment</code>, <code>.by</code> und jedes Feld.",
+        "wait": {
+          "1d": "1 Tag",
+          "1h": "1 Stunde",
+          "30d": "30 Tage",
+          "3d": "3 Tage",
+          "7d": "7 Tage"
+        },
+        "waitHint": "Danach folgt der Lauf „Keine Antwort“. Führt „Keine Antwort“ nirgendwohin, endet der Lauf als abgelaufen.",
+        "waitLabel": "Höchstens warten",
+        "who": {
+          "admins": "Admins",
+          "editors": "Bearbeiter und Admins",
+          "hint": "Wer den Lauf gestartet hat, kann ebenfalls antworten, wenn er die gefragte Rolle hat. Ein Lauf, den niemand in der App gestartet hat (ein Zeitplan, Webhook oder API-Schlüssel), fragt die Person, die den Zeitplan eingerichtet hat, sonst die Admins des Teams.",
+          "people": "Bestimmte Personen",
+          "peopleCount_one": "{{count}} Person",
+          "peopleCount_other": "{{count}} Personen",
+          "peopleEmpty": "Keine Mitglieder gefunden",
+          "peopleHint": "Wähle Mitglieder von {{team}} aus.",
+          "peopleHintTeam": "Wähle Mitglieder des Teams aus.",
+          "peoplePlaceholder": "Personen auswählen",
+          "peopleSearch": "Mitglieder suchen",
+          "personLeft": "{{id}} (nicht mehr im Team)",
+          "personal": "Du wirst gefragt. Verschiebe den Workflow in ein Team, um andere zu fragen.",
+          "roleLabel": "Gefragte Rolle",
+          "roles": "Team-Rollen",
+          "rolesHint": "Alle mit der Rolle in {{team}}. Die erste Antwort zählt.",
+          "rolesHintTeam": "Alle mit der Rolle im Team. Die erste Antwort zählt.",
+          "starter": "Wer den Lauf gestartet hat",
+          "starterHint": "In einem Chat die Person, die chattet. Die Anfrage erscheint im Chat."
+        },
+        "whoTitle": "Wer gefragt wird"
+      },
       "builder": {
         "addAssignment": "Zuweisung hinzufügen",
         "addCondition": "Bedingung hinzufügen",
         "advancedSettings": "Erweiterte Einstellungen",
-        "agentType": "Agententyp",
         "agentTypePlaceholder": "Agententyp auswählen",
         "aiAgent": "KI-Agent",
+        "approvalToolWarning": "Einige Aktionen von {{tools}} stehen auf „Vorher fragen“, und ein Workflow-Schritt kann noch nicht auf eine Freigabe warten: Der Lauf bricht ab, wenn dieser Schritt eine davon nutzt. Stelle diese Aktionen in den Einstellungen des Tools auf „Erlauben“.",
+        "askPersonHint": "Für eine Freigabe oder Antwort anhalten",
         "assignValue": "Wert zuweisen",
         "assignment": "Zuweisung {{index}}",
         "branchName": "Name des Zweigs",
@@ -1031,10 +1156,29 @@
         "examplePlaceholder": "z. B. {{example}}",
         "filePassing": "Dateiübergabe",
         "filePassingHint": "Auto: nativ senden, wenn das Modell es unterstützt, sonst Text extrahieren. Nummerierte Zeilen: der ganze Text, jede Zeile mit [D#:L#] zum Zitieren markiert.",
+        "fromAgent": {
+          "confirmDescription": "Prompt, Wissen, Tools, Agententyp, Modell und JSON-Schema des Agenten ersetzen die dieses Schritts.",
+          "confirmSubmit": "Kopieren",
+          "confirmTitle": "\"{{name}}\" in diesen Schritt kopieren?",
+          "description": "Übernimmt seinen Prompt, sein Wissen, seine Tools, seinen Agententyp, sein Modell und sein JSON-Schema in diesen Schritt. Du kannst sie danach ändern.",
+          "empty": "Keine Agenten, mit denen du beginnen kannst",
+          "leftOut_one": "{{count}} Element von „{{name}}“ steht dir hier nicht zur Verfügung und wurde ausgelassen.",
+          "leftOut_other": "{{count}} Elemente von „{{name}}“ stehen dir hier nicht zur Verfügung und wurden ausgelassen.",
+          "loadError": "Deine Agenten konnten nicht geladen werden.",
+          "menu": "Von Agent kopieren…",
+          "placeholder": "Agenten wählen",
+          "promptKept": "Den Prompt von „{{name}}“ kannst du hier nicht verwenden, daher behält dieser Schritt seinen eigenen.",
+          "search": "Agenten suchen",
+          "sources_one": "{{count}} Quelle",
+          "sources_other": "{{count}} Quellen",
+          "title": "Mit einem Agenten beginnen",
+          "tools_one": "{{count}} Tool",
+          "tools_other": "{{count}} Tools"
+        },
         "inputFiles": "Eingabedateien",
         "inputFilesHint": "Artefakte/vorgelagerte Referenzen, die als Dateien in der Sandbox bereitgestellt werden (eine wird zu inputs/<name>).",
+        "inputOutput": "Eingabe und Ausgabe",
         "invalidSchema": "Ungültiges JSON-Schema: {{error}}",
-        "knowledge": "Wissen",
         "learnMore": "Mehr erfahren",
         "loadFailedDescription": "Es wurde nichts geändert. Versuche es erneut oder komm gleich wieder.",
         "loadFailedTitle": "Workflow kann nicht geladen werden",
@@ -1056,9 +1200,10 @@
         "loopOutputHint": "Die Liste der Ergebnisse, eines pro Element.",
         "loopResultVariable": "Elementergebnis",
         "loopResultVariableHint": "Die Variable, deren Wert das Ergebnis jedes Elements ist. Leer verwendet die Ausgabe des zuletzt ausgeführten Knotens.",
+        "message": "Nachricht",
+        "messageHint": "Was dieser Schritt an den Agenten sendet. Leer lassen, um die Nachricht des Nutzers zu senden.",
         "modeAdvanced": "Erweitert",
         "modeSimple": "Einfach",
-        "model": "Modell",
         "modelNoStructuredOutput": "Das ausgewählte Modell unterstützt keine strukturierte Ausgabe.",
         "modelPlaceholder": "Modell auswählen",
         "newWorkflow": "Neuer Workflow",
@@ -1074,8 +1219,14 @@
         "outputVariable": "Ausgabevariable",
         "outputVariablePlaceholder": "Variablenname für die Ausgabe",
         "paletteHint": "Auf die Arbeitsfläche ziehen oder zum Hinzufügen klicken.",
-        "promptTemplate": "Prompt-Vorlage",
+        "promptChangesApply": "Änderungen gelten überall sonst, wo dieser Prompt genutzt wird: {{usage}}.",
+        "promptOwnEdit": "Prompt für diesen Agenten bearbeiten",
+        "promptOwnTitle": "Prompt für diesen Agenten",
         "promptTemplatePlaceholder": "Verwende {{example}} für dynamische Inhalte",
+        "promptWriteHere": "Einen Prompt für diesen Agenten schreiben",
+        "promptWriteHereDescription": "Nur dieser Agent nutzt ihn",
+        "promptWritten": "Für diesen Agenten geschrieben",
+        "saveAsPrompt": "Als Prompt speichern",
         "saveFailed": "Workflow konnte nicht gespeichert werden",
         "setStateHint": "Workflow-Variablen ändern",
         "sources": "Wissen",
@@ -1085,10 +1236,8 @@
         "streamOutput": "Schrittdetails im Chat-Stream",
         "streamOutputHint": "Was das Ereignis eines abgeschlossenen Schritts im Chat-Stream enthält. Zusammenfassung sendet bei großer Ausgabe eine Vorschau; die vollständigen Werte bleiben im Lauf. Nur Status lässt die Ausgabe im Ereignis weg; damit auch die Antwort des Knotens nicht im Chat erscheint, schalte „Ausgabe an Nutzer streamen“ aus.",
         "streamToUser": "Ausgabe an Nutzer streamen",
-        "streamToUserDescription": "Die Antwort dieses Knotens beim Schreiben im Chat anzeigen",
+        "streamToUserDescription": "Die Antwort dieses Schritts beim Schreiben im Chat anzeigen",
         "structuredOutput": "Strukturierte Ausgabe (JSON-Schema)",
-        "systemPrompt": "System-Prompt",
-        "systemPromptPlaceholder": "System-Prompt für den Agenten",
         "timeout": "Zeitlimit (Sekunden)",
         "title": "Titel",
         "titlePlaceholder": "Knotentitel eingeben",
@@ -1134,6 +1283,7 @@
       },
       "nodes": {
         "agent": "Agent",
+        "askPerson": "Person fragen",
         "code": "Code",
         "condition": "Wenn / Sonst",
         "else": "Sonst",
@@ -1141,6 +1291,8 @@
         "end": "Ende",
         "endHint": "Abschluss des Workflows",
         "if": "Wenn",
+        "knowledgeCount_one": "{{count}} Wissensquelle",
+        "knowledgeCount_other": "{{count}} Wissensquellen",
         "loop": "Schleife",
         "loopEmpty": "Knoten hier ablegen, um sie für jedes Element einmal auszuführen",
         "loopNoItems": "Liste für die Schleife auswählen",
@@ -1148,6 +1300,7 @@
         "modeAdvanced": "erweitert",
         "modeSimple": "einfach",
         "noCode": "Noch kein Code",
+        "noPrompt": "Kein Prompt",
         "note": "Notiz",
         "operationCount_one": "{{count}} Operation",
         "operationCount_other": "{{count}} Operationen",
@@ -1155,6 +1308,8 @@
         "setState": "Zustand setzen",
         "start": "Start",
         "startHint": "Einstiegspunkt des Workflows",
+        "toolsCount_one": "{{count}} Tool",
+        "toolsCount_other": "{{count}} Tools",
         "valueTitle": "Wert: {{value}}",
         "variableCount_one": "{{count}} Variable",
         "variableCount_other": "{{count}} Variablen",
@@ -1221,8 +1376,27 @@
       "undoHint": "Rückgängig (Strg+Z)",
       "validation": {
         "agentModel": "Für Agent „{{name}}“ muss ein Modell ausgewählt sein",
+        "agentPrompt": "Agent „{{name}}“ braucht einen Prompt: Schreibe einen oder wähle einen gespeicherten",
         "agentSchema": "JSON-Schema von Agent „{{name}}“: {{error}}",
         "agentStructuredOutput": "Das für Agent „{{name}}“ ausgewählte Modell unterstützt keine strukturierte Ausgabe",
+        "askPerson": {
+          "answerConnections": "Antwort „{{answer}}“ von „{{name}}“ hat mehr als eine Verbindung: Behalte eine",
+          "answerHandle": "„{{name}}“ hat eine Antwort, die sich nicht verbinden lässt: Entferne sie und füge sie neu hinzu",
+          "answerLabel": "Antwort {{index}} von „{{name}}“ braucht eine Beschriftung",
+          "answerNoConnection": "Antwort „{{answer}}“ von „{{name}}“ ist mit keinem nächsten Schritt verbunden",
+          "choiceOptions": "Feld „{{field}}“ von „{{name}}“ braucht mindestens eine Auswahlmöglichkeit",
+          "fieldKey": "Zwei Felder von „{{name}}“ werden als „{{key}}“ gespeichert",
+          "fieldLabel": "Feld {{index}} von „{{name}}“ braucht einen Namen",
+          "fieldVariable": "Feld „{{field}}“ von „{{name}}“ kann nicht als „{{key}}“ gespeichert werden: Die Antwort selbst nutzt diesen Namen, oder er ist kein Variablenname. Benenne das Feld um",
+          "inLoop": "Schritt „{{name}}“ (Person fragen) darf nicht in einer Schleife liegen",
+          "message": "„{{name}}“ (Person fragen) braucht eine Nachricht",
+          "noAnswerConnections": "„Keine Antwort“ von „{{name}}“ hat mehr als eine Verbindung: Behalte eine",
+          "noAnswers": "Schritt „{{name}}“ braucht mindestens eine Antwort",
+          "noPeople": "„{{name}}“ fragt bestimmte Personen, nennt aber niemanden",
+          "reachEnd": "Antwort „{{answer}}“ von „{{name}}“ muss am Ende einen Endknoten erreichen",
+          "tooManyAnswers": "Schritt „{{name}}“ kann höchstens {{max}} Antworten haben",
+          "unknownBranch": "Schritt „{{name}}“ hat eine Verbindung von „{{handle}}“, das keine seiner Antworten ist"
+        },
         "branchReachEnd": "Verzweigung „{{handle}}“ von Bedingung „{{name}}“ muss schließlich einen Endknoten erreichen",
         "caseNoConnection": "Bedingung „{{name}}“, Fall „{{handle}}“ hat einen Ausdruck, aber keine Verzweigungsverbindung",
         "caseNoExpression": "Bedingung „{{name}}“, Fall „{{handle}}“ hat eine Verzweigungsverbindung, aber keinen Ausdruck",
@@ -1258,7 +1432,8 @@
         "empty": "Keine Variablen gefunden",
         "globalContext": "Globaler Kontext",
         "searchPlaceholder": "Variablen suchen...",
-        "workflowInput": "Workflow-Eingabe"
+        "workflowInput": "Workflow-Eingabe",
+        "workflowVariables": "Workflow-Variablen"
       },
       "zoomIn": "Vergrößern",
       "zoomOut": "Verkleinern"
@@ -1335,10 +1510,19 @@
         "monitor_expired": "Monitor abgelaufen",
         "monitor_paused": "Monitor pausiert",
         "payer_left": "Pausiert, bis jemand übernimmt",
+        "question": "Eine Frage an dich",
+        "request": "Wartet auf dich",
+        "request_answered": "Anfrage beantwortet",
+        "request_expired": "Anfrage abgelaufen",
         "schedule": "Geplante Aufgabe fertig",
         "schedule_failed": "Geplante Aufgabe fehlgeschlagen",
         "schedule_paused": "Geplante Aufgabe pausiert",
-        "trigger": "Webhook empfangen"
+        "source_ocr_skipped": "OCR für eine Quelle übersprungen",
+        "source_partial": "Quelle nur teilweise indexiert",
+        "source_paused": "Synchronisierung einer Quelle pausiert",
+        "tool_approval": "Tool-Freigabe erforderlich",
+        "trigger": "Webhook empfangen",
+        "workflow_stopped": "Workflow angehalten"
       }
     },
     "push": {
@@ -1360,6 +1544,8 @@
       "monitor_expired": "Monitor abgelaufen",
       "monitor_paused": "Monitor pausiert",
       "more": "+{{count}} weitere",
+      "person_request": "Anfrage beantwortet",
+      "person_request_expired": "Anfrage abgelaufen",
       "trigger": "Webhook empfangen"
     }
   },
@@ -1478,6 +1664,8 @@
       "knowledgeHintNoTools": "Diese Dateien sind größer, als das Modell auf einmal lesen kann. Einige werden ausgelassen.",
       "knowledgeName_one": "{{name}} und {{count}} weitere",
       "knowledgeName_other": "{{name}} und {{count}} weitere",
+      "ocrSkippedBudget": "Für {{name}} wurde keine OCR ausgeführt: Dein Nutzungskontingent ist aufgebraucht. Die gescannten Seiten haben keinen Text.",
+      "ocrSkippedNoPayer": "Für {{name}} wurde keine OCR ausgeführt: Niemand kann dafür belastet werden. Die gescannten Seiten haben keinen Text.",
       "processing": "Wird verarbeitet",
       "queued": "Wartet auf Upload",
       "remove": "Anhang entfernen",
@@ -1504,6 +1692,8 @@
       "contextLengthSized": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien.",
       "contextLengthSizedKnowledge": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "noAnswer": "Das Modell hat immer weiter nachgedacht, ohne mit einer Antwort zu beginnen, und wurde deshalb gestoppt. Versuche es erneut oder wähle ein anderes Modell.",
+      "requestCheckFailed": "Es ließ sich nicht prüfen, ob dieser Chat auf die Antwort einer Person wartet, daher wurde nichts geändert. Versuche es erneut.",
+      "requestOpen": "Dieser Chat wartet auf die Antwort einer Person. Frühere Nachrichten kannst du bearbeiten, sobald die Anfrage beantwortet oder abgebrochen ist.",
       "serverError": "Bitte versuche es später erneut. Wir entschuldigen uns für die Unannehmlichkeiten.",
       "stopped": "Du hast diese Antwort gestoppt, bevor etwas geschrieben wurde. Versuche es erneut, um eine zu erhalten.",
       "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert."
@@ -1547,6 +1737,24 @@
     },
     "openFile": "Datei öffnen",
     "opensInNewTab": "Öffnet sich in einem neuen Tab",
+    "personRequest": {
+      "alsoAsked": "Ebenfalls gefragt: {{names}}",
+      "askedAt": "gefragt {{time}}",
+      "cancelConfirm": "\"{{title}}\" abbrechen?",
+      "cancelConsequence": "Der Lauf endet bei diesem Schritt, und die Gefragten können nicht mehr antworten.",
+      "cancelledAt": "Abgebrochen · {{time}}",
+      "keepWaiting": "Weiter warten",
+      "needsYourAnswer": "Braucht deine Antwort",
+      "noAnswer": "Niemand hat rechtzeitig geantwortet",
+      "outside": "Dieser Lauf wartet auf die Antwort einer Person.",
+      "runEnded": {
+        "payer_left": "Die Person, die diesen Lauf bezahlt, kann ihn nicht mehr bezahlen, daher endete der Lauf nach der Antwort.",
+        "payer_out_of_allowance": "Die Person, die diesen Lauf bezahlt, hat ihr Kontingent aufgebraucht, daher endete der Lauf nach der Antwort.",
+        "resume_failed": "Der Lauf konnte nach der Antwort nicht weiterlaufen.",
+        "stopped": "Der Lauf endete bei diesem Schritt."
+      },
+      "waitingForTeam": "Wartet auf {{who}} von {{team}}"
+    },
     "question": {
       "collapse": "Weniger anzeigen",
       "expand": "Ganze Nachricht anzeigen"
@@ -1666,6 +1874,7 @@
       "wikiRead": "Lese Wiki-Seite {{path}}…"
     },
     "toolApproval": {
+      "adminsTold": "Admins wurden um {{time}} informiert",
       "approve": "Genehmigen",
       "approveAll": "Alle genehmigen ({{formatted}})",
       "approveAlways": "Genehmigen, nicht mehr fragen",
@@ -1690,6 +1899,8 @@
         "denied": "Abgelehnt",
         "notConnected": "Nicht verbunden"
       },
+      "tellAdmins": "Admins informieren",
+      "tellAdminsFailed": "Die Admins konnten nicht informiert werden. Versuch es noch einmal.",
       "title": "{{name}} · {{action}}",
       "undo": "Rückgängig",
       "waitingForOthers": "Wird gesendet, sobald über die anderen Anfragen dieser Antwort entschieden ist."
@@ -1818,7 +2029,8 @@
           "jsonSchema": "ein gültiges JSON-Antwortschema",
           "name": "einen Namen",
           "origins": "seine erlaubten Ursprünge",
-          "prompt": "einen Prompt"
+          "prompt": "einen Prompt",
+          "unattendedApprovals": "eine benannte Person für Tool-Freigaben"
         },
         "next": "Weiter: {{step}}",
         "nextShort": "Weiter",
@@ -2615,10 +2827,13 @@
         "expandDetails": "Upload-Details erweitern",
         "failed": "Upload fehlgeschlagen",
         "ingestionFailed": "Aufnahme fehlgeschlagen.",
+        "nothingFits": "Keine dieser Dateien konnte indexiert werden: Jede hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Die erste ist „{{file}}“. Teile die Dateien auf oder wähle andere.",
+        "nothingFitsOcr": "Keine dieser Dateien konnte indexiert werden: Einige brauchen OCR, das für sie gerade nicht laufen kann, und jede der anderen hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile diese Dateien auf oder wähle andere; die Scans werden gelesen, sobald OCR laufen kann.",
         "parsing": "Dateien werden verarbeitet...",
         "partialDownload_one": "{{count}} Element konnte nicht gelesen werden und wurde ausgelassen. Synchronisiere die Quelle, um es erneut zu versuchen.",
         "partialDownload_other": "{{count}} Elemente konnten nicht gelesen werden und wurden ausgelassen. Synchronisiere die Quelle, um es erneut zu versuchen.",
         "preparing": "Upload wird vorbereitet",
+        "tooBigEstimated": "Diese Auswahl enthält etwa {{tokens}} Tokens Text, eine Quelle kann {{limit}} enthalten. Dateien: {{files}}, Größe: {{size}}. Wähle einen kleineren Ordner oder teile die Auswahl auf.",
         "tooManyFiles": "Diese Quelle hat mehr als {{limit}} Dateien, mehr als eine Quelle enthalten kann. Wähle einen kleineren Ordner, Pfad oder eine kleinere Auswahl.",
         "tooManyTokens": "Diese Quelle hat mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile sie in kleinere Quellen auf.",
         "training": "Upload läuft",
@@ -2793,9 +3008,9 @@
     "sharedBody": "{{type}} mit deinem Team geteilt: {{name}} ({{access}})",
     "sharedBodyNoName": "{{type}} wurde mit deinem Team geteilt ({{access}})",
     "sharedTitle": "Mit dir geteilt",
-    "toolApprovalFallbackName": "Unterhaltung",
-    "toolApprovalReview": "Prüfen",
-    "toolApprovalTitle": "Tool-Freigabe erforderlich"
+    "waitingMeta": "{{workspace}} · {{source}}",
+    "waitingMore_one": "+{{formatted}} weitere in Aktivität",
+    "waitingMore_other": "+{{formatted}} weitere in Aktivität"
   },
   "pageNotFound": {
     "goHome": "Zur Startseite",
@@ -3006,6 +3221,64 @@
       "tokens_one": "{{formatted}} Token",
       "tokens_other": "{{formatted}} Tokens"
     }
+  },
+  "personRequests": {
+    "alsoAsked": "Ebenfalls gefragt: {{names}}. Die erste Antwort zählt.",
+    "alsoAskedRole": "Ebenfalls gefragt: die anderen {{who}} von {{team}} ({{names}}). Die erste Antwort zählt.",
+    "andMore_one": "{{name}} und {{formatted}} weitere",
+    "andMore_other": "{{name}} und {{formatted}} weitere",
+    "answerBy": "Antwort bis {{time}}",
+    "answerByLong": "Antwort bis {{time}}",
+    "answeredBy": "{{name}} hat „{{answer}}“ geantwortet · {{time}}",
+    "answeredByYou": "Du hast „{{answer}}“ geantwortet · {{time}}",
+    "asked": "Gefragt: {{names}}",
+    "askedRole": "Gefragt: {{who}} von {{team}} ({{names}}). Die erste Antwort zählt.",
+    "askedSeveral": "Gefragt: {{names}}. Die erste Antwort zählt.",
+    "cancel": "Anfrage abbrechen",
+    "cancelled": "Diese Anfrage wurde abgebrochen · {{time}}.",
+    "cancelledNoTime": "Diese Anfrage wurde abgebrochen.",
+    "cannotAnswer": "Du kannst diese Anfrage nicht mehr beantworten.",
+    "choose": "Auswählen",
+    "comment": "Kommentar (optional)",
+    "commentHint": "{{name}} sieht ihn mit deiner Antwort.",
+    "details": {
+      "action": "Aktion",
+      "arguments": "Argumente",
+      "argumentsWithheld": "Nicht angezeigt: Sie konnten nicht auf Geheimnisse geprüft werden.",
+      "tool": "Tool"
+    },
+    "errors": {
+      "already_answered": "Jemand hat diese Anfrage zuerst beantwortet.",
+      "bad_answer": "Diese Antwort gehört nicht zu dieser Anfrage. Lade neu und versuche es erneut.",
+      "bad_field_values": "Einige Angaben sind ungültig. Prüfe die markierten Felder.",
+      "bad_request": "Die Antwort konnte nicht gelesen werden. Versuche es erneut.",
+      "cancelled": "Diese Anfrage wurde abgebrochen.",
+      "comment_too_long": "Der Kommentar ist zu lang.",
+      "expired": "Diese Anfrage ist abgelaufen, bevor sie beantwortet wurde.",
+      "internal_error": "Etwas ist schiefgelaufen. Versuche es erneut.",
+      "network": "Der Server ist nicht erreichbar. Versuche es erneut.",
+      "not_allowed": "Du gehörst nicht zu den Personen, die diese Anfrage beantworten dürfen.",
+      "not_found": "Diese Anfrage gibt es nicht, oder du darfst sie nicht sehen.",
+      "not_starter": "Nur die Person, die die Ausführung gestartet hat, kann diese Anfrage abbrechen.",
+      "unauthorized": "Melde dich an, um Anfragen zu beantworten."
+    },
+    "expired": "Niemand hat rechtzeitig geantwortet, die Anfrage ist abgelaufen · {{time}}.",
+    "fieldInvalid": "Prüfe diesen Wert.",
+    "loadError": "Die Anfrage konnte nicht geladen werden",
+    "morePeople_one": "{{formatted}} weitere",
+    "morePeople_other": "{{formatted}} weitere",
+    "notFound": "Diese Anfrage gibt es nicht, oder du darfst sie nicht sehen.",
+    "nothingLeft": "Für dich ist nichts mehr zu tun.",
+    "numberInvalid": "Gib eine Zahl ein.",
+    "numberReadAs": "= {{value}}",
+    "numberSeparator": "Gib die Zahl ohne Tausendertrennzeichen ein, z. B. 1000. Für drei Nachkommastellen hänge eine Null an: 2,3750.",
+    "quoted": "„{{text}}“",
+    "refreshFailed": "Die Anfrage konnte nicht aktualisiert werden und ist vielleicht nicht mehr aktuell.",
+    "request": "Anfrage",
+    "setBy": "eingerichtet von {{name}}",
+    "startedBy": "gestartet von {{name}}",
+    "waitingFor": "Wartet auf {{name}}",
+    "waitingUntil": "Wartet bis {{time}} auf eine Antwort"
   },
   "prompts": {
     "checks": {
@@ -4208,7 +4481,8 @@
         "system": "System",
         "webhook": "Webhook",
         "workflow": "Workflow"
-      }
+      },
+      "waiting": "wartet auf eine Antwort"
     },
     "prompts": {
       "actions": "Aktionen für {{name}}",
@@ -4224,10 +4498,10 @@
       "delete": "Löschen",
       "deleteFailed": "Dieser Prompt konnte nicht gelöscht werden.",
       "deleteInChats": "Deine Chats verwenden ihn und nutzen danach den Standard-Prompt. Dies kann nicht rückgängig gemacht werden.",
-      "deleteUsedByInChats_one": "Von {{formatted}} Agenten und deinen Chats verwendet, die danach den Standard-Prompt nutzen. Dies kann nicht rückgängig gemacht werden.",
-      "deleteUsedByInChats_other": "Von {{formatted}} Agenten und deinen Chats verwendet, die danach den Standard-Prompt nutzen. Dies kann nicht rückgängig gemacht werden.",
-      "deleteUsedBy_one": "Von {{formatted}} Agenten verwendet, der danach den Standard-Prompt nutzt. Dies kann nicht rückgängig gemacht werden.",
-      "deleteUsedBy_other": "Von {{formatted}} Agenten verwendet, die danach den Standard-Prompt nutzen. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedByInChats_one": "Verwendet in: {{usage}} sowie in deinen Chats. Sie nutzen danach den Standard-Prompt. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedByInChats_other": "Verwendet in: {{usage}} sowie in deinen Chats. Sie nutzen danach den Standard-Prompt. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedBy_one": "Verwendet in: {{usage}}. Er nutzt danach den Standard-Prompt. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie nutzen danach den Standard-Prompt. Dies kann nicht rückgängig gemacht werden.",
       "duplicate": "Duplizieren",
       "edit": "Bearbeiten",
       "editConflict": "Jemand anderes hat diesen Prompt geändert. Öffne ihn erneut, um die geänderte Version zu sehen.",
@@ -4311,6 +4585,7 @@
           "saveFailed": "Konfiguration konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
         "prescreenInvalidHint": "Prüfe die Werte der LLM-Vorfilterung: Die abzurufenden Kandidaten müssen mindestens der Chunk-Anzahl entsprechen, und die zu behaltenden Chunks dürfen die Kandidatenzahl nicht überschreiten.",
+        "reingestForOcr": "Deine Änderungen wurden gespeichert. Die ausgelassenen gescannten Seiten und Bilder werden erst bei einem erneuten Indexieren gelesen. Jetzt erneut indexieren?",
         "reingestLater": "Später",
         "reingestRequired": "Deine Änderungen wurden gespeichert. Die geänderten Chunking-Einstellungen wirken erst nach einem erneuten Indexieren. Jetzt erneut indexieren?",
         "save": "Speichern",
@@ -4327,11 +4602,15 @@
       "deleteFileConsequence": "Ihre Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteItemFailed": "„{{name}}“ konnte nicht gelöscht werden.",
       "deleteSource": "Quelle löschen",
-      "deleteUsedBy_one": "Von {{formatted}} Agenten verwendet, der diese Quelle danach nicht mehr hat. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
-      "deleteUsedBy_other": "Von {{formatted}} Agenten verwendet, die diese Quelle danach nicht mehr haben. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedBy_one": "Verwendet in: {{usage}}. Er hat diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie haben diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteWarning": "\"{{name}}\" löschen?",
       "deleting": "Wird gelöscht…",
       "deletingTitle": "Wird gelöscht...",
+      "duplicate": {
+        "message": "Das ist bereits eine Quelle: „{{name}}“. Öffne oder synchronisiere sie, statt sie erneut hinzuzufügen.",
+        "open": "Vorhandene öffnen"
+      },
       "editChunk": "Chunk bearbeiten",
       "editChunkDescription": "{{file}} · Chunk {{n}} · {{tokens}} Tokens",
       "editChunkDescriptionUnplaced": "{{file}} · bearbeiteter Chunk · {{tokens}} Tokens",
@@ -4483,6 +4762,8 @@
       "noData": "Noch kein Wissen",
       "noKnowledgeFound": "Kein Wissen gefunden",
       "noResults": "Keine Ergebnisse gefunden",
+      "ocrUsage_one": "OCR seit {{date}}: {{pages}} Seite · {{cost}}",
+      "ocrUsage_other": "OCR seit {{date}}: {{pages}} Seiten · {{cost}}",
       "pageRange_one": "{{from}}–{{to}} von {{formatted}} Quelle",
       "pageRange_other": "{{from}}–{{to}} von {{formatted}} Quellen",
       "paused": "Sync pausiert. Verbinde {{name}} neu, um fortzufahren.",
@@ -4534,6 +4815,14 @@
           "seedStrategyHint": "Entitäten eignen sich für die meisten Dokumente. Beziehungen erreichen auch Entitäten, die in der Frage nicht vorkommen – ideal für Inhalte, die beschreiben, wie Dinge zusammenhängen.",
           "tag": "ohne Neuimport",
           "title": "Graph-Abruf"
+        },
+        "parsing": {
+          "ocrFree": "Gescannte Seiten und Bilder lesen",
+          "ocrFreeHint": "Gescannte Seiten und Bilder werden per OCR gelesen, was länger dauert. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
+          "ocrPaid": "Gescannte Seiten und Bilder lesen (verbraucht dein Guthaben)",
+          "ocrPaidHint": "Gescannte Seiten und Bilder werden per OCR gelesen, das auf deine Nutzung angerechnet wird. Aus: Nur der bereits in deinen Dateien enthaltene Text wird gelesen; Scans und Bilder werden ausgelassen.",
+          "tag": "gilt ab der nächsten Synchronisierung oder Neuindexierung",
+          "title": "Scans und Bilder"
         },
         "prescreen": {
           "batchSize": "Batch-Größe",
@@ -4604,6 +4893,19 @@
       },
       "shareWithTeam": "Teilen",
       "size": "Größe",
+      "status": {
+        "ocrSkippedBudgetHint": "Der Rest ist indexiert. Diese Dateien werden erneut gelesen, sobald das Kontingent zurückgesetzt oder erhöht wird.",
+        "ocrSkippedBudget_one": "OCR für {{files}} Datei übersprungen: Dein Nutzungskontingent ist aufgebraucht.",
+        "ocrSkippedBudget_other": "OCR für {{files}} Dateien übersprungen: Dein Nutzungskontingent ist aufgebraucht.",
+        "ocrSkippedNoPayerHint": "Der Rest ist indexiert. Diese Dateien werden gelesen, sobald jemand für OCR belastet werden kann.",
+        "ocrSkippedNoPayer_one": "OCR für {{files}} Datei übersprungen: Niemand kann dafür belastet werden.",
+        "ocrSkippedNoPayer_other": "OCR für {{files}} Dateien übersprungen: Niemand kann dafür belastet werden.",
+        "ocrSkippedOffHint": "Schalte in den Einstellungen der Quelle „Gescannte Seiten und Bilder lesen“ ein, um sie zu lesen.",
+        "ocrSkippedOff_one": "OCR ist aus: {{files}} Datei mit gescannten Seiten wurde nicht vollständig gelesen.",
+        "ocrSkippedOff_other": "OCR ist aus: {{files}} Dateien mit gescannten Seiten wurden nicht vollständig gelesen.",
+        "partial": "Teilweise: {{indexed}} von {{total}} Dateien indexiert, Limit {{limit}} Tokens.",
+        "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren."
+      },
       "subtitle": "Inhalte, die DocsGPT durchsuchen und zitieren kann: Uploads, Websites, Wikis und aus deinen Verbindungen synchronisierte Inhalte.",
       "syncConfirmation": "\"{{sourceName}}\" synchronisieren?",
       "syncConsequence": "Der Inhalt wird aus deinem Cloud-Speicher aktualisiert. Dabei können Änderungen an einzelnen Abschnitten überschrieben werden.",
@@ -4619,9 +4921,20 @@
         "account": "Synchronisierung pausiert: {{reason}}",
         "noPayer": "Geplante Synchronisierung pausiert: Niemand im Team kann dafür bezahlen.",
         "noPayerSince": "Geplante Synchronisierung seit {{date}} pausiert: Niemand im Team kann dafür bezahlen.",
+        "nothingFits": "Synchronisierung pausiert: Jede Datei hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile die Dateien auf oder wähle andere.",
+        "nothingFitsFile": "Synchronisierung pausiert: Jede Datei hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Die erste ist „{{file}}“. Teile die Dateien auf oder wähle andere.",
+        "nothingFitsOcr": "Synchronisierung pausiert: Einige Dateien brauchen OCR, das für diese Quelle gerade nicht laufen kann, und jede der anderen hat für sich allein mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile diese Dateien auf oder wähle andere.",
+        "ocrBudget": "Synchronisierung pausiert: Diese Dateien brauchen OCR, und dein Nutzungskontingent ist aufgebraucht. Sie wird fortgesetzt, sobald das Kontingent zurückgesetzt oder erhöht wird.",
+        "ocrNoPayer": "Synchronisierung pausiert: Diese Dateien brauchen OCR, und niemand kann dafür belastet werden.",
+        "ocrOff": "Synchronisierung pausiert: Diese Dateien brauchen OCR, das für diese Quelle ausgeschaltet ist. Schalte in den Einstellungen der Quelle „Gescannte Seiten und Bilder lesen“ ein oder wähle Dateien mit Text.",
         "other": "Geplante Synchronisierung pausiert.",
         "otherSince": "Geplante Synchronisierung seit {{date}} pausiert.",
-        "scheduled": "Geplante Synchronisierung pausiert: {{reason}}"
+        "repeatedFailures": "Synchronisierung pausiert: Sie ist {{count}}-mal in Folge fehlgeschlagen. Behebe die Ursache und klicke dann auf „Jetzt synchronisieren“.",
+        "repeatedFailuresUntil": "Synchronisierung pausiert: Sie ist {{count}}-mal in Folge fehlgeschlagen. Sie wird bei der nächsten geplanten Synchronisierung am {{date}} erneut versucht; klicke auf „Jetzt synchronisieren“, um es früher zu versuchen.",
+        "scheduled": "Geplante Synchronisierung pausiert: {{reason}}",
+        "tooBigEstimated": "Synchronisierung pausiert: Diese Auswahl ist zu groß (etwa {{tokens}} Tokens, Limit {{limit}}). Wähle einen Unterordner oder teile sie auf und klicke dann auf „Jetzt synchronisieren“.",
+        "tooManyFiles": "Synchronisierung pausiert: Diese Auswahl hat mehr als {{limit}} Dateien, mehr als eine Quelle enthalten kann. Wähle einen kleineren Ordner oder teile ihn auf und klicke dann auf „Jetzt synchronisieren“.",
+        "tooManyTokens": "Synchronisierung pausiert: Diese Quelle hat mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile sie in kleinere Quellen auf."
       },
       "syncStarted": "{{name}} wird synchronisiert…",
       "syncing": "Synchronisiere...",
@@ -5372,8 +5685,8 @@
       "deleteActionWarning": "\"{{name}}\" löschen?",
       "deleteConsequence": "Seine Einstellungen und Aktionen werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteFailed": "Dieses Tool konnte nicht gelöscht werden.",
-      "deleteUsedBy_one": "Von {{formatted}} Agenten verwendet, der es danach nicht mehr hat. Einstellungen und Aktionen des Werkzeugs werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
-      "deleteUsedBy_other": "Von {{formatted}} Agenten verwendet, die es danach nicht mehr haben. Einstellungen und Aktionen des Werkzeugs werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedBy_one": "Verwendet in: {{usage}}. Er hat das Werkzeug danach nicht mehr. Einstellungen und Aktionen des Werkzeugs werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
+      "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie haben das Werkzeug danach nicht mehr. Einstellungen und Aktionen des Werkzeugs werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteWarning": "\"{{toolName}}\" löschen?",
       "description": "Beschreibung",
       "descriptionPlaceholder": "Beschreibung eingeben",
@@ -5527,6 +5840,8 @@
       "view": "Ansehen"
     },
     "usage": {
+      "agentsAndWorkflows": "Verwendet in: {{agents}} und {{workflows}}",
+      "agentsAndWorkflowsShort": "{{agents}} und {{workflows}}",
       "agentsShort_one": "{{formatted}} Agent",
       "agentsShort_other": "{{formatted}} Agenten",
       "agents_one": "Von {{formatted}} Agenten verwendet",
@@ -5540,7 +5855,11 @@
       "inChatsOff": "In meinen Chats aus",
       "inChatsOn": "In meinen Chats an",
       "others_one": "und {{formatted}} weiterer in deinen Teams",
-      "others_other": "und {{formatted}} weitere in deinen Teams"
+      "others_other": "und {{formatted}} weitere in deinen Teams",
+      "workflowsShort_one": "{{formatted}} Workflow",
+      "workflowsShort_other": "{{formatted}} Workflows",
+      "workflows_one": "Von {{formatted}} Workflow verwendet",
+      "workflows_other": "Von {{formatted}} Workflows verwendet"
     }
   },
   "sharedConv": {
@@ -5837,7 +6156,8 @@
       "teamMeta_one": "{{count}} Person · {{role}}",
       "teamMeta_other": "{{count}} Personen · {{role}}",
       "teamRole": "Team · {{role}}",
-      "teams": "Teams"
+      "teams": "Teams",
+      "waitingElsewhere": "In einem anderen Arbeitsbereich wartet etwas auf dich"
     },
     "team": {
       "navEntry": "Team"

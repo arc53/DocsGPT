@@ -242,6 +242,20 @@ class TestRouteOwnerNotice:
         assert "schedule_failed" in ADMIN_NOTICE_KINDS
         assert route_owner_notice(pg_conn, principal_id(team_id), None, "schedule_failed") == ["alice", "erin"]
 
+    def test_a_paused_source_sync_with_no_actor_reaches_the_admins(self, pg_conn):
+        """A team source whose sync pauses itself on a schedule: its payer may have left, so the admins are told."""
+        team_id = str(_team(pg_conn, owner="alice")["id"])
+        members = TeamMembersRepository(pg_conn)
+        members.add_member(team_id, "alice", role="team_admin")
+        members.add_member(team_id, "bob", role="team_editor")
+        principal = principal_id(team_id)
+        assert route_owner_notice(pg_conn, principal, None, "source_paused") == ["alice"]
+        # Someone who left the team started it: the admins, not them.
+        assert route_owner_notice(pg_conn, principal, "gone", "source_paused") == ["alice"]
+        # A partial index or skipped OCR is for whoever pays or asked, not every admin.
+        assert route_owner_notice(pg_conn, principal, None, "source_partial") == []
+        assert route_owner_notice(pg_conn, principal, None, "source_ocr_skipped") == []
+
     def test_anything_else_with_no_actor_is_dropped(self, pg_conn):
         team_id = str(_team(pg_conn)["id"])
         assert route_owner_notice(pg_conn, principal_id(team_id), None, "source.ingest.completed") == []

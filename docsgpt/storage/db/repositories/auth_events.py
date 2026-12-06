@@ -14,6 +14,9 @@ from docsgpt.storage.db.base_repository import row_to_dict
 # action on a user's behalf, so the feed never reads as if the user did it.
 SYSTEM_ACTOR_SCIM = "system:scim"
 SYSTEM_ACTOR_OIDC = "system:oidc"
+# A request carrying an agent's API key (a widget, an API client): not a
+# person, and never the agent's owner, who did not act.
+SYSTEM_ACTOR_API_KEY = "system:api_key"
 
 
 class AuthEventsRepository:

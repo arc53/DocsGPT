@@ -156,6 +156,42 @@ class TestClassification:
             "create_issue": "write", "add_issue_comment": "write", "mark_all_notifications_read": "write",
         }
 
+    def test_read_only_endpoint_actions_are_reads_whatever_their_names(self):
+        """GitHub's /readonly server refuses writes itself: ``get_workflow_run_logs`` is a read there."""
+        from docsgpt.agents.tools.action_contracts import action_contract
+        from docsgpt.connectors.permissions import action_access, apply_default_permissions
+
+        connection = {"id": "c1", "auth_kind": "api_key", "status": "connected", "connector_key": "github"}
+        listed = READ_ACTIONS + [_action("get_workflow_run_logs", True), _action("download_workflow_run_artifact"),
+                                 _action("list_workflow_run_artifacts", True)]
+        fake = MagicMock()
+        fake.get_actions_metadata.return_value = [dict(a) for a in listed]
+        with patch.object(service, "access_credentials", return_value={"access_token": "t"}), \
+                patch("docsgpt.agents.tools.mcp_tool.MCPTool", return_value=fake):
+            actions = mcp.discover_connection_actions("alice", connection)
+
+        assert {a["name"]: a["access"] for a in actions} == {a["name"]: "read" for a in listed}
+        stamped = {a["name"]: action_access("mcp_tool", a) for a in actions}
+        assert set(stamped.values()) == {"read"}
+        tool = {"name": "mcp_tool", "actions": actions}
+        assert all(action_contract(tool, a["name"]).read_only for a in actions)
+        defaults = apply_default_permissions("mcp_tool", actions)
+        assert not any(a.get("require_approval") for a in defaults)
+
+    def test_the_read_only_mark_comes_only_from_that_endpoint(self):
+        from docsgpt.agents.tools.action_contracts import is_read_only
+
+        connection = {"id": "c1", "auth_kind": "api_key", "status": "connected", "connector_key": "github"}
+        fake = MagicMock()
+        fake.get_actions_metadata.return_value = [dict(a) for a in WRITE_ACTIONS]
+        with patch.object(service, "access_credentials", return_value={"access_token": "t"}), \
+                patch("docsgpt.agents.tools.mcp_tool.MCPTool", return_value=fake):
+            actions = mcp.discover_connection_actions("alice", connection, writes=True)
+
+        assert not any(a.get("read_only_endpoint") for a in actions)
+        assert is_read_only("mcp_tool", next(a for a in actions if a["name"] == "create_issue")) is False
+        assert is_read_only("mcp_tool", next(a for a in actions if a["name"] == "get_issue")) is True
+
 
 class TestSetup:
     def test_opting_in_uses_the_full_endpoint_and_writes_ask_first(self, app, pg_conn):

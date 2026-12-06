@@ -1,3 +1,8 @@
+import type { SourceOcr } from '../settings/ocrUsage';
+import type {
+  SourceIngestLimit,
+  SourceOcrSkipped,
+} from '../settings/sourceStatus';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
 
@@ -71,11 +76,21 @@ export type SourceGraphConfig = {
   gleanings?: number; // extra extraction passes per chunk, default 0
 };
 
+/**
+ * How a source's files are read. `ocr: 'off'` leaves scanned pages and
+ * images out (text layers only); `auto` reads them when the deployment has
+ * OCR on.
+ */
+export type SourceParsingConfig = {
+  ocr?: 'auto' | 'off';
+};
+
 export type SourceConfig = {
   kind?: string; // default 'classic'
   chunking?: SourceChunkingConfig;
   retrieval?: SourceRetrievalConfig;
   graph?: SourceGraphConfig;
+  parsing?: SourceParsingConfig;
 };
 
 export type Doc = {
@@ -109,6 +124,14 @@ export type Doc = {
   // Files a connector source's last sync couldn't read (download or parse);
   // left out of its index until a sync reads them (sources API).
   filesFailed?: number;
+  // What the source's remote OCR was billed: its last ingest or sync, and
+  // the current quota period (sources API); null when none was.
+  ocr?: SourceOcr | null;
+  // Partly indexed: the files that fit under its token limit (sources API);
+  // null when everything fits.
+  ingest_limit?: SourceIngestLimit | null;
+  // Files waiting for OCR that may not run (sources API); null when none.
+  ocr_skipped?: SourceOcrSkipped | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;

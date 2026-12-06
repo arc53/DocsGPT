@@ -209,9 +209,10 @@ export default function Prompts() {
   const detail = usePromptDetail({
     prompts,
     folderId,
-    // Saved: back on the list, which loads again.
-    onSaved: () => {
-      detail.close();
+    // Saved: back on the list, which loads again. A save landing after
+    // its prompt was left leaves the one open now.
+    onSaved: ({ current }) => {
+      if (current) detail.close();
       loadPrompts(true);
     },
   });
@@ -807,7 +808,9 @@ function PromptDetailPage({
                 ? t('modals.prompts.nameExists')
                 : undefined
             }
-            locked={streaming}
+            // A save sends the text as it stood: a later change would be
+            // lost.
+            locked={streaming || detail.saving}
             onReview={reviewFromHint}
             onBackToDrafter={
               drafterOn && !readOnly && !drawerOpen ? backToDrafter : undefined

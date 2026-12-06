@@ -19,8 +19,8 @@ export const newestFirst = (logs: LogData[]): LogData[] =>
  * Otherwise each refreshed page takes its slice of `fresh`, and the last one
  * the rest: the server adds running webhook rows to page 1 after paging, so
  * `fresh` can hold more rows than the pages do. Runs that were still going
- * drop out (their finished row is in `fresh`, or past it once paging moved
- * on); finished rows that newer ones pushed past the refreshed pages stay at
+ * or waiting drop out (their finished row is in `fresh`, past it once paging
+ * moved on, or out of the filter once it ended); finished rows that newer ones pushed past the refreshed pages stay at
  * the end of the last one, so nothing vanishes from a list being read. Pages
  * after `pages` are left as they are.
  *
@@ -59,7 +59,9 @@ export function mergeLoadedPages(
   const next = { ...previous };
   for (let n = 1; n <= pages; n++) {
     kept.push(
-      ...(previous[n] ?? []).filter((log) => !log.running && !ids.has(log.id)),
+      ...(previous[n] ?? []).filter(
+        (log) => !log.running && !log.waiting && !ids.has(log.id),
+      ),
     );
     next[n] = slice(n);
   }

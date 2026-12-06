@@ -342,6 +342,18 @@ class TestLists:
         assert _status(response) == 200, _json(response)
         assert AgentsRepository(pg_conn).list_for_user("s-adopter")[0]["starters"] == STARTERS
 
+    def test_a_template_adopted_into_personal_asks_its_owner_to_approve(self, app, pg_conn):
+        from docsgpt.api.user.agents.routes import AdoptAgent
+
+        setting = {"mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "1d"}
+        template = AgentsRepository(pg_conn).create(
+            "__system__", "Tpl", "template", description="d", config={"unattended_approvals": setting}
+        )
+        response = _call(app, pg_conn, AdoptAgent, "post", f"/api/adopt_agent?id={template['id']}", "s-adopter")
+        assert _status(response) == 200, _json(response)
+        adopted = AgentsRepository(pg_conn).list_for_user("s-adopter")[0]
+        assert adopted["config"]["unattended_approvals"]["ask"]["mode"] == "starter"
+
 
 # ---------------------------------------------------------------------------
 # export / import

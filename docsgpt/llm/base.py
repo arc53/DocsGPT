@@ -2,7 +2,6 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
-import httpx
 import httpx2
 import openai
 
@@ -10,6 +9,7 @@ from docsgpt.cache import gen_cache, stream_cache
 
 from docsgpt.core.settings import settings
 from docsgpt.core.run_budget import check_round, is_budget_exhausted
+from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.llm.deadlines import (
     StreamLengthNoAnswerError,
     StreamNoAnswerError,
@@ -45,21 +45,7 @@ class StreamDeadlines(NamedTuple):
 # google-genai and the MCP client run on httpx2, while elevenlabs,
 # qdrant-client and daytona are still on httpx. Naming only one silently stops
 # matching for half the providers — the retry just never fires.
-_TRANSPORT_ERROR_NAMES = (
-    "RemoteProtocolError",
-    "ReadError",
-    "ReadTimeout",
-    "WriteError",
-    "WriteTimeout",
-    "ConnectError",
-    "ConnectTimeout",
-    "PoolTimeout",
-)
-_STREAM_RETRYABLE_TRANSPORT_ERRORS = tuple(
-    getattr(module, name)
-    for module in (httpx2, httpx)
-    for name in _TRANSPORT_ERROR_NAMES
-) + (openai.APIConnectionError,)
+_STREAM_RETRYABLE_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
 
 
 def _check_run_limits() -> None:
