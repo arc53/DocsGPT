@@ -12019,6 +12019,8 @@ def _extract_graph(
 DOCUMENTS_STAMPED = "documents_stamped"
 #: Sources the beat's stamp pass visits per tick (``stamp_pending_sources``).
 STAMP_SOURCES_PER_TICK = 5
+#: How far down its queue a tick looks past busy sources, per source it may visit.
+STAMP_CANDIDATES_PER_SOURCE = 4
 
 
 def _stamp_rewrites_in_place() -> bool:
@@ -12147,10 +12149,13 @@ def stamp_source_documents(
 def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run: bool = False) -> Dict[str, Any]:
     """Run the stamp pass on the sources it has not finished, never-visited ones first (the beat's tick).
 
-    A source busy with a sync is left for a later tick without waiting.
+    A source busy with a sync is left for a later tick without waiting, and
+    does not count toward ``limit``: the pass goes on down the queue (at most
+    ``STAMP_CANDIDATES_PER_SOURCE`` times ``limit`` sources deep), so sources
+    that keep being busy at its head can't hold back the ones behind them.
 
     Args:
-        limit: At most this many sources; None for all of them.
+        limit: At most this many sources stamped or failed; None for all of them.
         dry_run: Report what would be written, writing nothing.
 
     Returns:
@@ -12163,9 +12168,17 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
         return {"sources": [], "skipped": "store_reembeds"}
     with db_readonly() as conn:
         ids = SourcesRepository(conn).list_to_stamp(
-            DOCUMENTS_STAMPED, STAMP_VERSION, limit if limit is not None else 2**31 - 1,
+            DOCUMENTS_STAMPED, STAMP_VERSION, limit * STAMP_CANDIDATES_PER_SOURCE if limit is not None else 2**31 - 1,
         )
-    reports = [stamp_source_documents(source_id, dry_run=dry_run, wait_seconds=0) for source_id in ids]
+    reports: List[Dict[str, Any]] = []
+    worked = 0
+    for source_id in ids:
+        if limit is not None and worked >= limit:
+            break
+        report = stamp_source_documents(source_id, dry_run=dry_run, wait_seconds=0)
+        reports.append(report)
+        if report.get("reason") != "busy":
+            worked += 1
     statuses = Counter(report["status"] for report in reports)
     return {
         "sources": reports,
