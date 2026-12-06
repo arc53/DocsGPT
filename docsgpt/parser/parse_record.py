@@ -7,7 +7,8 @@ unknown)::
     {
       "engine": "anydoc",              # what produced the text (anydoc, docling, pypdfium2,
                                        # tesseract, deepseek, pypdf, faster_whisper, markdown, text, ...)
-      "engine_version": "0.2.4",       # the engine's package version, when it is a package
+      "engine_version": "0.2.4",       # the engine's package version, when it is a package (for a
+                                       # cached parse, the version that produced it, absent if unknown)
       "settings": "<sha256>",          # parse_cache.parser_key: parser chain + parse settings
       "parsed_at": "2026-12-06T10:00:00+00:00",
       "duration_ms": 120,              # a parse run now, not one reused from the parse cache
@@ -74,6 +75,9 @@ _DISTRIBUTIONS = {
     "faster_whisper": "faster-whisper",
 }
 
+#: The parser metadata key a parse cache entry keeps the version of the engine that produced it under.
+ENGINE_VERSION_KEY = "parse_engine_version"
+
 #: The record keys a parse's metadata maps to directly.
 _SCALARS = {"pdf_pages": "pages", "page_count": "pages"}
 
@@ -135,6 +139,7 @@ def build_parse_record(
     duration_ms: Optional[int] = None,
     cached: bool = False,
     properties: Optional[Mapping[str, Any]] = None,
+    cached_engine_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The parse record of one file.
 
@@ -147,6 +152,10 @@ def build_parse_record(
         duration_ms: How long the parse took, for a parse run now.
         cached: Whether the parse was reused from the parse cache.
         properties: The document's own properties (author, created, modified).
+        cached_engine_version: For a parse reused from the cache, the engine
+            version it was stored with (``ENGINE_VERSION_KEY``); without one
+            the record names no version, since the installed one may not be
+            the one that produced the text.
 
     Returns:
         The record (see the module docstring).
@@ -154,7 +163,7 @@ def build_parse_record(
     meta = dict(parser_metadata or {})
     engine = engine_name(parser, meta)
     record: Dict[str, Any] = {"engine": engine}
-    version = engine_version(engine)
+    version = cached_engine_version if cached else engine_version(engine)
     if version:
         record["engine_version"] = version
     if settings:
@@ -188,6 +197,23 @@ def build_parse_record(
     if properties:
         record["properties"] = dict(properties)
     return record
+
+
+def with_engine_version(parser: Any, parser_metadata: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """A parse's metadata as the parse cache keeps it: with the version of the engine that produced it.
+
+    Args:
+        parser: The parser that read the file.
+        parser_metadata: What it reported.
+
+    Returns:
+        A copy of the metadata, with ``ENGINE_VERSION_KEY`` when the engine is a package.
+    """
+    meta = dict(parser_metadata or {})
+    version = engine_version(engine_name(parser, meta))
+    if version:
+        meta[ENGINE_VERSION_KEY] = version
+    return meta
 
 
 def stored_parse(record: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:

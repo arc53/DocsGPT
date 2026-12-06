@@ -25,7 +25,7 @@ from docsgpt.parser.file.image_parser import ImageParser
 from docsgpt.parser.file.audio_parser import AudioParser
 from docsgpt.parser.file.properties import document_properties
 from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, file_layout
-from docsgpt.parser.parse_record import build_parse_record
+from docsgpt.parser.parse_record import ENGINE_VERSION_KEY, build_parse_record, with_engine_version
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.stt.constants import SUPPORTED_AUDIO_EXTENSIONS
@@ -844,12 +844,28 @@ class SimpleDirectoryReader(BaseReader):
         self._note_parse(input_file, None, cached=False, started=started)
         return text, {}
 
-    def _note_parse(self, input_file: Path, parser: Optional[BaseParser], cached: bool, started: float) -> None:
-        """Remember how ``input_file`` was just parsed, for its parse record."""
+    def _note_parse(
+        self,
+        input_file: Path,
+        parser: Optional[BaseParser],
+        cached: bool,
+        started: float,
+        engine_version: Optional[str] = None,
+    ) -> None:
+        """Remember how ``input_file`` was just parsed, for its parse record.
+
+        Args:
+            input_file: The file.
+            parser: The parser that read it; None for a plain text read.
+            cached: Whether the parse was reused from the parse cache.
+            started: When the parse started (``_monotonic``).
+            engine_version: For a reused parse, the engine version it was stored with.
+        """
         self.__dict__.setdefault("_parse_info", {})[str(input_file)] = {
             "parser": parser,
             "cached": cached,
             "duration_ms": int(max(0.0, _monotonic() - started) * 1000),
+            "engine_version": engine_version,
         }
 
     def _add_parsed(
@@ -931,6 +947,7 @@ class SimpleDirectoryReader(BaseReader):
             duration_ms=info.get("duration_ms"),
             cached=bool(info.get("cached")),
             properties={key: value for key, value in properties.items() if key != "title"},
+            cached_engine_version=info.get("engine_version"),
         )
         if "pages" not in record and input_file.suffix.lower() == ".pdf":
             # An engine that does not count pages (or a parse stored before it did).
@@ -1048,7 +1065,7 @@ class SimpleDirectoryReader(BaseReader):
                 data = parser.parse_file(input_file, errors=self.errors)
             self._note_parse(input_file, parser, cached=False, started=started)
             parser_metadata = parser.get_file_metadata(input_file)
-            cache.store(content_sha256, parser, data, parser_metadata)
+            cache.store(content_sha256, parser, data, with_engine_version(parser, parser_metadata))
             return data, parser_metadata
         finally:
             lock.release()
@@ -1060,7 +1077,12 @@ class SimpleDirectoryReader(BaseReader):
         hit = cache.lookup(content_sha256, parser)
         if hit is None:
             return None
-        self._note_parse(input_file, parser, cached=True, started=_monotonic())
+        # The version belongs to the parse record, not to the documents' metadata.
+        version = hit[1].pop(ENGINE_VERSION_KEY, None)
+        self._note_parse(
+            input_file, parser, cached=True, started=_monotonic(),
+            engine_version=version if isinstance(version, str) and version else None,
+        )
         self.cache_hits = getattr(self, "cache_hits", 0) + 1
         logging.info(f"Reusing the stored parse of {input_file.name}")
         from docsgpt.parser.file.ocr_usage import log_cached_parse
